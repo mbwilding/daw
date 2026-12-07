@@ -563,6 +563,15 @@ Options > Preferences… (`preferences`, Ctrl+P). Pages on the left, a search bo
 | Open one modulation source at a time | `mod-auto-collapse` |
 | Hide modulation sources but XY pads | `mod-hide-sources` |
 
+### Video
+
+REAPER's video window options, which it keeps per machine; also the Video panel's right click menu, as REAPER's video window's.
+
+| Option | Cmd |
+| --- | --- |
+| Preserve video aspect ratio | `video-panel-aspect` |
+| Resize video window to original video size | `video-fit-window` |
+
 ## Project settings
 
 File > Project settings… (`project-settings`, Alt+Enter). Saved with the project and shared in a session, each change an `Edit`. OK keeps the changes as one undo step and Cancel takes them back.
@@ -627,6 +636,16 @@ File > Project settings… (`project-settings`, Alt+Enter). Saved with the proje
 | Always resize pictures to the preferred size | `video-resize-sources` |
 | Always resize the output to the preferred size | `video-resize-output` |
 | Keep the aspect ratio when resizing (letterbox) | `video-letterbox` |
+| Use high quality filtering when resizing | `video-smooth` |
+| Video is affected by the solo state of other tracks | `video-solo-hides` |
+| Video is affected by muted parent tracks | `video-muted-parents` |
+| Video colourspace > Auto | `video-colourspace-auto` |
+| Video colourspace > I420/YV12 | `video-colourspace-yuv420` |
+| Video colourspace > YUY2 | `video-colourspace-yuv422` |
+| Video colourspace > RGB | `video-colourspace-rgb` |
+| Gamut > BT.601 (SDTV) | `video-gamut-bt601` |
+| Gamut > BT.709 (HDTV) | `video-gamut-bt709` |
+| Gamut > BT.2020 (UHDTV) | `video-gamut-bt2020` |
 
 ## Right click menus
 
@@ -648,6 +667,7 @@ What a right click offers, by where it lands. The track header's menu is the Tra
 | Fade handle | Fade shape |
 | Effect block | REAPER's FX chain menu, below |
 | Docked tab | Open in a window |
+| Video panel | The video window's options, as Preferences > Video |
 | Piano roll notes | MIDI notes, as Edit > MIDI notes |
 | Piano roll lane picker | The lane shown, below |
 | Piano roll CC lane | REAPER's CC lane menu, below |
@@ -1057,7 +1077,7 @@ Every dialog is laid out the same way: a title, its controls, then a footer with
 ## What moved, and why
 
 - **Item menu.** Item commands left Edit for their own Item menu, as REAPER's: Item settings (mute, loop source, lock, loop section, preserve pitch, reverse, timebase), then group, take, processing, stretch markers, pitch and lanes. The item's right click menu follows the same order.
-- **Preferences.** The app's own settings left the menus for a searchable Preferences window with REAPER's pages: General (file type, recent projects), Project (item loop defaults, which was its own dialog), Audio (device, driver, metronome), Recording (count in, pre-roll), Editing behaviour (edge limits, transients, grouping matches), Mouse modifiers (was View > Mouse modifiers), Appearance (theme, colours, interface size, effects, was View) and Plug-ins (rescan, pictures, the modulation flow's options).
+- **Preferences.** The app's own settings left the menus for a searchable Preferences window with REAPER's pages: General (file type, recent projects), Project (item loop defaults, which was its own dialog), Audio (device, driver, metronome), Recording (count in, pre-roll), Editing behaviour (edge limits, transients, grouping matches), Mouse modifiers (was View > Mouse modifiers), Appearance (theme, colours, interface size, effects, was View), Plug-ins (rescan, pictures, the modulation flow's options) and Video (the video window's options, also its right click menu).
 - **Project settings.** Sample rate, frame rate, video, timebases, follow tempo, default pan law and solo behaviour left Options for File > Project settings…, as REAPER keeps them.
 - **Options** keeps what REAPER's does: record mode, auto-crossfade, ripple, grouping, snap and grid, metronome, themes and Preferences.
 - **Track menu.** Track options gathered into submenus in REAPER's order: lanes and spacers, meters, pan, timebase, automation, routing, FX, mute and solo, where it shows, then the master track (its automation and outputs, which were in Options).

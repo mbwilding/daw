@@ -50,6 +50,23 @@ impl State {
         self.panel_shown(Panel::Video)
     }
 
+    /// Size a floating Video window to the picture it shows when the option is on, as REAPER's
+    /// "Resize video window to original video size", each time the picture's size changes.
+    pub fn fit_video_window(&mut self) {
+        if !self.settings.video_fit_window || self.video.showing.is_none() {
+            return;
+        }
+        let size = self.video.pixels.size();
+        if size.0 == 0 || self.video.fitted == Some(size) {
+            return;
+        }
+        if let Some((_, h)) = self.windows.iter().find(|(p, _)| *p == Panel::Video) {
+            let pad = 2.0 * crate::views::dock::VIDEO_PAD;
+            h.resize((size.0 as f32 + pad, size.1 as f32 + pad));
+            self.video.fitted = Some(size);
+        }
+    }
+
     /// Whether panel `p` is showing, docked or in its window.
     pub fn panel_shown(&self, p: Panel) -> bool {
         if self.is_floating(p) {

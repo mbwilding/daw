@@ -147,6 +147,28 @@ mod tests {
         assert_eq!(p.pictures(video).count(), 3);
     }
 
+    /// REAPER's "Video is affected by the solo state of other tracks" and "by muted parent
+    /// tracks", both off by default.
+    #[test]
+    fn solo_and_muted_folders_hide_video_only_when_the_project_says() {
+        use crate::project::Item;
+        let (mut p, [folder, child, other]) = three();
+        let video = |p: &std::path::Path| p.extension().is_some_and(|e| e == "mp4");
+        p.track_mut(child).unwrap().parent = Some(folder);
+        p.track_mut(child).unwrap().items.push(Item::audio("child.mp4", 0.0, 10.0));
+        p.track_mut(other).unwrap().items.push(Item::audio("other.mp4", 0.0, 10.0));
+        let at = |p: &Project| p.picture_at(1.0, video).map(|(f, _)| f.to_string_lossy().into_owned());
+        p.track_mut(folder).unwrap().mute = true;
+        assert_eq!(at(&p).as_deref(), Some("child.mp4"), "a muted folder leaves its children's pictures by default");
+        p.video.muted_parents_hide = true;
+        assert_eq!(at(&p).as_deref(), Some("other.mp4"));
+        p.track_mut(folder).unwrap().mute = false;
+        p.track_mut(other).unwrap().solo = true;
+        assert_eq!(at(&p).as_deref(), Some("child.mp4"), "solo leaves pictures alone by default");
+        p.video.solo_hides = true;
+        assert_eq!(at(&p).as_deref(), Some("other.mp4"));
+    }
+
     #[test]
     fn pan_law_is_unity_at_centre() {
         let [l, r] = pan_gains(0.0);

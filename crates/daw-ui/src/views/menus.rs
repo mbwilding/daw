@@ -782,6 +782,20 @@ pub enum Cmd {
     VideoResizeSources,
     VideoResizeOutput,
     VideoLetterbox,
+    /// Smooth (bicubic) filtering when pictures are resized, as REAPER's high quality filtering.
+    VideoSmooth,
+    /// Whether another track's solo hides a track's pictures.
+    VideoSoloHides,
+    /// Whether a muted folder hides its tracks' pictures.
+    VideoMutedParents,
+    /// How a render stores its pictures' colours.
+    VideoColourspace(daw_core::video::Colourspace),
+    /// The colour standard a render converts and tags its pictures with.
+    VideoGamut(daw_core::video::Gamut),
+    /// The Video panel keeps pictures' aspect ratio, or stretches them.
+    VideoPanelAspect,
+    /// A floating Video window takes the size of its picture.
+    VideoFitWindow,
     Explode,
     RenameItem,
     /// Open the selected item's properties.
@@ -1125,6 +1139,13 @@ impl Cmd {
             "video-resize-sources" => Cmd::VideoResizeSources,
             "video-resize-output" => Cmd::VideoResizeOutput,
             "video-letterbox" => Cmd::VideoLetterbox,
+            "video-smooth" => Cmd::VideoSmooth,
+            "video-solo-hides" => Cmd::VideoSoloHides,
+            "video-muted-parents" => Cmd::VideoMutedParents,
+            c if c.starts_with("video-colourspace-") => Cmd::VideoColourspace(daw_core::video::Colourspace::ALL.into_iter().find(|x| super::prefs::snake(x) == c[18..])?),
+            g if g.starts_with("video-gamut-") => Cmd::VideoGamut(daw_core::video::Gamut::ALL.into_iter().find(|x| super::prefs::snake(x) == g[12..])?),
+            "video-panel-aspect" => Cmd::VideoPanelAspect,
+            "video-fit-window" => Cmd::VideoFitWindow,
             c if c.starts_with("clock-") => Cmd::ClockUnit(daw_core::timecode::TimeUnit::parse(&c[6..])?),
             r if r.starts_with("project-rate-") => Cmd::ProjectRate(Some(r[13..].parse().ok().filter(|r| super::prefs::PROJECT_RATES.contains(r))?)),
             "explode" => Cmd::Explode,
@@ -1694,6 +1715,20 @@ pub fn run(s: &mut State, cmd: Cmd) -> Ran {
         Cmd::VideoResizeSources => s.edit("Resize pictures to the preferred size", Edit::ProjectVideo { video: daw_core::video::ProjectVideo { resize_sources: !s.project.video.resize_sources, ..s.project.video } }),
         Cmd::VideoResizeOutput => s.edit("Resize the output to the preferred size", Edit::ProjectVideo { video: daw_core::video::ProjectVideo { resize_output: !s.project.video.resize_output, ..s.project.video } }),
         Cmd::VideoLetterbox => s.edit("Letterbox when resizing", Edit::ProjectVideo { video: daw_core::video::ProjectVideo { letterbox: !s.project.video.letterbox, ..s.project.video } }),
+        Cmd::VideoSmooth => s.edit("High quality video filtering", Edit::ProjectVideo { video: daw_core::video::ProjectVideo { smooth: !s.project.video.smooth, ..s.project.video } }),
+        Cmd::VideoSoloHides => s.edit("Video follows solo", Edit::ProjectVideo { video: daw_core::video::ProjectVideo { solo_hides: !s.project.video.solo_hides, ..s.project.video } }),
+        Cmd::VideoMutedParents => s.edit("Video follows muted folders", Edit::ProjectVideo { video: daw_core::video::ProjectVideo { muted_parents_hide: !s.project.video.muted_parents_hide, ..s.project.video } }),
+        Cmd::VideoColourspace(colourspace) => s.edit("Video colourspace", Edit::ProjectVideo { video: daw_core::video::ProjectVideo { colourspace, ..s.project.video } }),
+        Cmd::VideoGamut(gamut) => s.edit("Video gamut", Edit::ProjectVideo { video: daw_core::video::ProjectVideo { gamut, ..s.project.video } }),
+        Cmd::VideoPanelAspect => {
+            s.settings.video_stretch = !s.settings.video_stretch;
+            s.save_settings();
+        }
+        Cmd::VideoFitWindow => {
+            s.settings.video_fit_window = !s.settings.video_fit_window;
+            s.video.fitted = None;
+            s.save_settings();
+        }
         Cmd::ItemLane(by) => {
             if let Some(r) = s.item {
                 s.move_item_lane(r, by);
@@ -2274,11 +2309,24 @@ mod tests {
         run(&mut s, Cmd::parse("video-resize-output").unwrap());
         run(&mut s, Cmd::parse("video-covers-bottom").unwrap());
         run(&mut s, Cmd::parse("video-letterbox").unwrap());
-        let want = daw_core::video::ProjectVideo { size: Some((1280, 720)), top_covers: false, resize_sources: false, resize_output: true, letterbox: false };
+        let want = daw_core::video::ProjectVideo { size: Some((1280, 720)), top_covers: false, resize_output: true, letterbox: false, ..Default::default() };
         assert_eq!(s.project.video, want);
-        assert!(all(&s).iter().any(|(_, i)| i.id() == "video-size-1280x720"));
+        for id in ["video-smooth", "video-solo-hides", "video-muted-parents", "video-colourspace-yuv422", "video-gamut-bt2020"] {
+            assert!(all(&s).iter().any(|(_, i)| i.id() == id), "{id} is in Project settings > Video");
+            run(&mut s, Cmd::parse(id).unwrap());
+        }
+        let v = s.project.video;
+        assert_eq!((v.smooth, v.solo_hides, v.muted_parents_hide, v.colourspace, v.gamut), (false, true, true, daw_core::video::Colourspace::Yuv422, daw_core::video::Gamut::Bt2020));
         s.undo();
-        assert!(s.project.video.letterbox, "one undo step");
+        assert_eq!(s.project.video.gamut, daw_core::video::Gamut::Bt709, "one undo step each");
+        for id in ["video-panel-aspect", "video-fit-window"] {
+            assert!(all(&s).iter().any(|(_, i)| i.id() == id), "{id} is in Preferences > Video");
+            run(&mut s, Cmd::parse(id).unwrap());
+        }
+        assert!(s.settings.video_stretch && s.settings.video_fit_window);
+        s.undo();
+        assert_eq!(s.project.video.colourspace, daw_core::video::Colourspace::Auto, "the panel's options are personal, not undo steps");
+        assert!(all(&s).iter().any(|(_, i)| i.id() == "video-size-1280x720"));
         run(&mut s, Cmd::parse("video-size-none").unwrap());
         assert_eq!(s.project.video.size, None);
     }

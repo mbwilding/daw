@@ -1924,6 +1924,7 @@ pub(crate) fn tick(s: &mut State, t: f64) -> bool {
         s.lives.place_playhead(&s.project, s.clock_shown(), s.cursor, s.bars);
         if s.video_shown() {
             rebuild |= s.video.follow(&s.project, s.cursor);
+            s.fit_video_window();
         }
         return rebuild;
     };
@@ -2037,6 +2038,7 @@ pub(crate) fn tick(s: &mut State, t: f64) -> bool {
     s.lives.place_playhead(&s.project, s.clock_shown(), secs, s.bars);
     if s.video_shown() {
         rebuild |= s.video.follow(&s.project, if feed.playing { secs } else { s.cursor });
+        s.fit_video_window();
     }
     s.lane_seen = lane;
     let moving = s.lives.apply(&s.project, Some(&feed), Some(&analysis), feed.generation == generation, dt);

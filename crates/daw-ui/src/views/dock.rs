@@ -190,13 +190,27 @@ pub fn body(s: &State, panel: Dock, mixer_geo: mixer::Geo) -> El {
     }
 }
 
+/// The Video panel: the picture at the playhead, keeping its aspect ratio or stretched as
+/// REAPER's video window's options say, which its right click menu holds.
 fn video(s: &State) -> El {
     let picture = match &s.video.showing {
+        Some(_) if s.settings.video_stretch => el().w_full().h_full().pixels(&s.video.pixels),
         Some(_) => el().w_full().h_full().pixels_fit(&s.video.pixels, rune_ui::SurfaceFit::Fit),
         None => col().w_full().h_full().center().child(text("No video at the playhead").font(SMALL).color(FAINT())),
     };
-    well().grow(1.0).min_w(0.0).min_h(0.0).px(8.0).py(8.0).child(el().grow(1.0).w_full().min_h(0.0).radius(4.0).clip_rounded(4.0).fill(rune_ui::Color::BLACK).child(picture))
+    well()
+        .key("video-panel")
+        .grow(1.0)
+        .min_w(0.0)
+        .min_h(0.0)
+        .px(VIDEO_PAD)
+        .py(VIDEO_PAD)
+        .child(el().grow(1.0).w_full().min_h(0.0).radius(4.0).clip_rounded(4.0).fill(rune_ui::Color::BLACK).child(picture))
+        .on_secondary_press(|s: &mut State, at, tx: &mut Tx| super::menus::show(s, super::prefs::video_menu(s), at, tx))
 }
+
+/// The Video panel's padding around its picture.
+pub const VIDEO_PAD: f32 = 8.0;
 
 pub fn view(s: &State, mixer_geo: mixer::Geo) -> El {
     let docked = s.docked_panels();

@@ -24,23 +24,132 @@ pub struct ProjectVideo {
     /// stretches.
     #[serde(default = "crate::serde_util::yes", skip_serializing_if = "crate::serde_util::is_yes")]
     pub letterbox: bool,
+    /// Scale pictures with smooth (bicubic) filtering, as REAPER's "Use high quality filtering
+    /// when resizing"; off scales with quick bilinear filtering.
+    #[serde(default = "crate::serde_util::yes", skip_serializing_if = "crate::serde_util::is_yes")]
+    pub smooth: bool,
+    /// Hide the pictures of tracks another track's solo silences, as REAPER's "Video is
+    /// affected by the solo state of other tracks"; off, solo leaves the picture alone.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub solo_hides: bool,
+    /// Hide the pictures of tracks inside a muted folder, as REAPER's "Video is affected by
+    /// muted parent tracks"; off, only a track's own mute hides its pictures.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub muted_parents_hide: bool,
+    /// The pixels a render's FFV1 and Motion JPEG pictures are stored as, as REAPER's video
+    /// colourspace.
+    #[serde(default, skip_serializing_if = "Colourspace::is_auto")]
+    pub colourspace: Colourspace,
+    /// The colour standard a render converts its pictures with and tags them as.
+    #[serde(default, skip_serializing_if = "Gamut::is_709")]
+    pub gamut: Gamut,
+}
+
+/// How a render stores its pictures' colours, as REAPER's video colourspace setting.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum Colourspace {
+    /// Each codec's best: full colour for FFV1, 4:2:0 for Motion JPEG.
+    #[default]
+    Auto,
+    /// 4:2:0, REAPER's I420/YV12.
+    Yuv420,
+    /// 4:2:2, REAPER's YUY2.
+    Yuv422,
+    /// RGB for FFV1, full colour YUV for Motion JPEG.
+    Rgb,
+}
+
+impl Colourspace {
+    pub const ALL: [Colourspace; 4] = [Colourspace::Auto, Colourspace::Yuv420, Colourspace::Yuv422, Colourspace::Rgb];
+
+    fn is_auto(&self) -> bool {
+        *self == Colourspace::Auto
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Colourspace::Auto => "Auto",
+            Colourspace::Yuv420 => "I420/YV12",
+            Colourspace::Yuv422 => "YUY2",
+            Colourspace::Rgb => "RGB",
+        }
+    }
+}
+
+/// The colour standard of a render's pictures, as REAPER's gamut setting.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum Gamut {
+    /// BT.601, standard definition.
+    Bt601,
+    /// BT.709, high definition: REAPER's default.
+    #[default]
+    Bt709,
+    /// BT.2020, ultra high definition.
+    Bt2020,
+}
+
+impl Gamut {
+    pub const ALL: [Gamut; 3] = [Gamut::Bt601, Gamut::Bt709, Gamut::Bt2020];
+
+    fn is_709(&self) -> bool {
+        *self == Gamut::Bt709
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Gamut::Bt601 => "BT.601 (SDTV)",
+            Gamut::Bt709 => "BT.709 (HDTV)",
+            Gamut::Bt2020 => "BT.2020 (UHDTV)",
+        }
+    }
 }
 
 impl Default for ProjectVideo {
     fn default() -> Self {
-        ProjectVideo { size: None, top_covers: true, resize_sources: false, resize_output: false, letterbox: true }
+        ProjectVideo {
+            size: None,
+            top_covers: true,
+            resize_sources: false,
+            resize_output: false,
+            letterbox: true,
+            smooth: true,
+            solo_hides: false,
+            muted_parents_hide: false,
+            colourspace: Colourspace::Auto,
+            gamut: Gamut::Bt709,
+        }
     }
 }
 
 impl ProjectVideo {
-    /// From `VIDEO_CONFIG`'s width, height and flags: 0x100 lower numbered tracks cover
-    /// higher, 0x200 resize sources, 0x400 resize output, 0x1000 don't keep the aspect ratio
-    /// (0x800 low quality filtering, 0x2000 and 0x4000 solo and muted parents affecting video,
-    /// 0x8000 automation at the start of the frame, the low two bits the colourspace and bits
-    /// 16 and 17 the gamut aren't used).
+    /// From `VIDEO_CONFIG`'s width, height and flags, as REAPER 7.86 saves them: the low two
+    /// bits the colourspace (auto, I420/YV12, YUY2, RGB), 0x100 lower numbered tracks cover
+    /// higher, 0x200 resize sources, 0x400 resize output, 0x800 no high quality filtering,
+    /// 0x1000 don't keep the aspect ratio, 0x2000 solo affects video, 0x4000 muted parents
+    /// affect video and bits 16 and 17 the gamut (BT.601, BT.709, BT.2020). 0x8000, evaluating
+    /// video processor automation at the start of the frame, is dropped: there are no video
+    /// processors to automate.
     pub fn from_rpp(width: i64, height: i64, flags: i64) -> Self {
         let size = (width > 0 && height > 0).then(|| (width.min(MAX_SIDE as i64) as u32, height.min(MAX_SIDE as i64) as u32));
-        ProjectVideo { size, top_covers: flags & 0x100 != 0, resize_sources: flags & 0x200 != 0, resize_output: flags & 0x400 != 0, letterbox: flags & 0x1000 == 0 }
+        let gamut = match (flags >> 16) & 3 {
+            0 => Gamut::Bt601,
+            2 => Gamut::Bt2020,
+            _ => Gamut::Bt709,
+        };
+        ProjectVideo {
+            size,
+            top_covers: flags & 0x100 != 0,
+            resize_sources: flags & 0x200 != 0,
+            resize_output: flags & 0x400 != 0,
+            letterbox: flags & 0x1000 == 0,
+            smooth: flags & 0x800 == 0,
+            solo_hides: flags & 0x2000 != 0,
+            muted_parents_hide: flags & 0x4000 != 0,
+            colourspace: Colourspace::ALL[(flags & 3) as usize],
+            gamut,
+        }
     }
 
     /// The box a picture is resized into first, when the preferred size is set and something
@@ -72,11 +181,16 @@ pub struct VideoSpec {
     /// The video's bit rate in kbit/s; none picks one from the size and frame rate.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub kbps: Option<u32>,
+    /// REAPER's quality factor, 1 to 100 %: H.264 and Motion JPEG encode at it rather than at
+    /// a bit rate (100 the finest). None encodes them at `kbps`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub quality: Option<u8>,
     #[serde(default, skip_serializing_if = "VideoCodec::is_default")]
     pub codec: VideoCodec,
 }
 
-/// The codec a video render writes its pictures with, each one of FFmpeg's own encoders.
+/// The codec a video render writes its pictures with: FFmpeg's own encoders, OpenH264 and
+/// libvpx.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum VideoCodec {
@@ -89,10 +203,35 @@ pub enum VideoCodec {
     Ffv1,
     /// Apple ProRes 422 HQ.
     ProRes,
+    /// VP8, with Opus sound.
+    Vp8,
+    /// VP9, with Opus sound.
+    Vp9,
+    /// An animated GIF, without sound.
+    Gif,
+}
+
+/// How REAPER's FFmpeg render encodes a codec: at its quality factor, at its kbps, or at
+/// neither (a lossless or fixed rate codec, or none).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RppRate {
+    Quality,
+    Kbps,
+    Fixed,
+}
+
+/// The sound a video file carries.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum VideoSound {
+    Aac,
+    /// 24-bit PCM.
+    Pcm,
+    Opus,
+    None,
 }
 
 impl VideoCodec {
-    pub const ALL: [VideoCodec; 4] = [VideoCodec::H264, VideoCodec::Mjpeg, VideoCodec::Ffv1, VideoCodec::ProRes];
+    pub const ALL: [VideoCodec; 7] = [VideoCodec::H264, VideoCodec::Mjpeg, VideoCodec::Ffv1, VideoCodec::ProRes, VideoCodec::Vp8, VideoCodec::Vp9, VideoCodec::Gif];
 
     fn is_default(&self) -> bool {
         *self == VideoCodec::H264
@@ -104,19 +243,82 @@ impl VideoCodec {
             VideoCodec::Mjpeg => "Motion JPEG",
             VideoCodec::Ffv1 => "FFV1 (lossless)",
             VideoCodec::ProRes => "ProRes 422 HQ",
+            VideoCodec::Vp8 => "VP8",
+            VideoCodec::Vp9 => "VP9",
+            VideoCodec::Gif => "GIF",
         }
     }
 
-    /// Whether a file with extension `ext` can hold it: MP4 takes H.264 and Motion JPEG, MOV
-    /// and MKV everything.
+    /// Whether a file with extension `ext` can hold it: MP4 takes H.264 and Motion JPEG, AVI
+    /// those and FFV1, MOV those and ProRes, WebM VP8 and VP9, MKV everything but GIF, and a
+    /// GIF only itself.
     pub fn fits(self, ext: &str) -> bool {
-        matches!(self, VideoCodec::H264 | VideoCodec::Mjpeg) || matches!(ext, "mov" | "mkv")
+        use VideoCodec::*;
+        match ext {
+            "mp4" => matches!(self, H264 | Mjpeg),
+            "avi" => matches!(self, H264 | Mjpeg | Ffv1),
+            "mov" => matches!(self, H264 | Mjpeg | Ffv1 | ProRes),
+            "mkv" => self != Gif,
+            "webm" => matches!(self, Vp8 | Vp9),
+            "gif" => self == Gif,
+            _ => false,
+        }
     }
 
-    /// Its sound in a file with extension `ext`: AAC with H.264 or in MP4, otherwise 24-bit PCM
-    /// so a lossless or editing codec keeps its sound whole.
-    pub fn pcm_sound(self, ext: &str) -> bool {
-        self != VideoCodec::H264 && ext != "mp4"
+    /// The first codec a file with extension `ext` holds.
+    pub fn first_for(ext: &str) -> VideoCodec {
+        VideoCodec::ALL.into_iter().find(|c| c.fits(ext)).unwrap_or_default()
+    }
+
+    /// Its sound in a file with extension `ext`: none in a GIF, Opus in WebM or with VP8 and
+    /// VP9, 24-bit PCM in AVI (which holds AAC badly), AAC with H.264 or in MP4, otherwise
+    /// 24-bit PCM so a lossless or editing codec keeps its sound whole.
+    pub fn sound(self, ext: &str) -> VideoSound {
+        match ext {
+            "gif" => VideoSound::None,
+            "webm" => VideoSound::Opus,
+            "avi" => VideoSound::Pcm,
+            "mp4" => VideoSound::Aac,
+            _ if self == VideoCodec::H264 => VideoSound::Aac,
+            _ if matches!(self, VideoCodec::Vp8 | VideoCodec::Vp9) => VideoSound::Opus,
+            _ => VideoSound::Pcm,
+        }
+    }
+
+    /// Whether it encodes at REAPER's quality factor when one is set.
+    pub fn takes_quality(self) -> bool {
+        matches!(self, VideoCodec::H264 | VideoCodec::Mjpeg)
+    }
+
+    /// Whether it encodes at a bit rate.
+    pub fn takes_kbps(self) -> bool {
+        matches!(self, VideoCodec::H264 | VideoCodec::Mjpeg | VideoCodec::Vp8 | VideoCodec::Vp9)
+    }
+
+    /// The codec a REAPER project's FFmpeg render names: its container (0 AVI, 1 MPEG-1,
+    /// 2 MPEG-2 TS, 3 the old QT/MOV/MP4, 4 MKV, 5 FLV, 6 WebM, 7 MP4, 8 MOV) and its place in
+    /// that container's list as REAPER 7.86's lists run (AVI: XviD, H.264, DV, MJPEG, FFV1,
+    /// Huffyuv, MPEG-2, none; MKV: H.264, XviD, FFV1, Huffyuv, MJPEG, MPEG-2, none, H.265,
+    /// AV1; WebM: VP8, VP9, AV1, none; MP4 and MOV: H.264, H.265, AV1, MPEG-2, MJPEG, none).
+    /// Codecs we don't write come in as the nearest we do: Huffyuv as FFV1, AV1 in WebM as
+    /// VP9, and the rest (XviD, DV, MPEG-1, MPEG-2, FLV1, H.265, AV1 and none) as H.264. With it
+    /// comes how REAPER encodes the codec it names: H.264 (and H.265 and AV1, its kin in
+    /// REAPER's lists) and MJPEG at the quality factor, DV, FFV1, Huffyuv and none at neither,
+    /// and the rest at the kbps.
+    pub fn from_rpp(container: u32, index: u32) -> (VideoCodec, RppRate) {
+        use RppRate::*;
+        use VideoCodec::*;
+        let list: &[(VideoCodec, RppRate)] = match container {
+            0 => &[(H264, Kbps), (H264, Quality), (H264, Fixed), (Mjpeg, Quality), (Ffv1, Fixed), (Ffv1, Fixed), (H264, Kbps)],
+            1 | 2 => &[(H264, Kbps)],
+            3 => &[(H264, Quality), (H264, Kbps), (Mjpeg, Quality)],
+            4 => &[(H264, Quality), (H264, Kbps), (Ffv1, Fixed), (Ffv1, Fixed), (Mjpeg, Quality), (H264, Kbps), (H264, Fixed), (H264, Quality), (H264, Quality)],
+            5 => &[(H264, Quality), (H264, Kbps)],
+            6 => &[(Vp8, Kbps), (Vp9, Kbps), (Vp9, Kbps)],
+            7 | 8 => &[(H264, Quality), (H264, Quality), (H264, Quality), (H264, Kbps), (Mjpeg, Quality)],
+            _ => &[],
+        };
+        list.get(index as usize).copied().unwrap_or((H264, Fixed))
     }
 }
 
@@ -134,7 +336,7 @@ fn fps() -> f64 {
 
 impl Default for VideoSpec {
     fn default() -> Self {
-        VideoSpec { width: width(), height: height(), fps: fps(), keep_aspect: true, kbps: None, codec: VideoCodec::H264 }
+        VideoSpec { width: width(), height: height(), fps: fps(), keep_aspect: true, kbps: None, quality: None, codec: VideoCodec::H264 }
     }
 }
 
@@ -299,9 +501,37 @@ mod tests {
     fn video_config_flags_read_as_reaper_saves_them() {
         assert_eq!(ProjectVideo::from_rpp(0, 0, 65792), ProjectVideo::default(), "REAPER 7.86's default");
         let v = ProjectVideo::from_rpp(800, 600, 0x10100 | 0x200 | 0x400 | 0x1000);
-        assert_eq!(v, ProjectVideo { size: Some((800, 600)), top_covers: true, resize_sources: true, resize_output: true, letterbox: false });
+        assert_eq!(v, ProjectVideo { size: Some((800, 600)), resize_sources: true, resize_output: true, letterbox: false, ..Default::default() });
         assert!(!ProjectVideo::from_rpp(0, 0, 65536).top_covers, "higher numbered tracks cover lower");
         assert_eq!(v.resize_box(), Some(((800, 600), false)));
         assert_eq!(ProjectVideo::from_rpp(0, 0, 0x10300).resize_box(), None, "nothing to resize to");
+    }
+
+    /// Each of REAPER 7.86's Project Settings > Video choices, saved on its own over the
+    /// default 65792.
+    #[test]
+    fn the_rest_of_video_config_reads_as_reaper_saves_it() {
+        let one = |flags| ProjectVideo::from_rpp(0, 0, flags);
+        let base = ProjectVideo::default();
+        assert_eq!(one(67840), ProjectVideo { smooth: false, ..base }, "high quality filtering unticked");
+        assert_eq!(one(73984), ProjectVideo { solo_hides: true, ..base });
+        assert_eq!(one(82176), ProjectVideo { muted_parents_hide: true, ..base });
+        assert_eq!(one(98560), base, "automation at the start of the frame has nothing to act on");
+        assert_eq!([65793, 65794, 65795].map(|f| one(f).colourspace), [Colourspace::Yuv420, Colourspace::Yuv422, Colourspace::Rgb]);
+        assert_eq!([256, 65792, 131328].map(|f| one(f).gamut), [Gamut::Bt601, Gamut::Bt709, Gamut::Bt2020]);
+    }
+
+    #[test]
+    fn reapers_ffmpeg_codec_lists_come_in_by_container() {
+        use VideoCodec::*;
+        let codec = |c, i| VideoCodec::from_rpp(c, i).0;
+        assert_eq!([0, 1, 2, 3].map(|i| codec(6, i)), [Vp8, Vp9, Vp9, H264], "WebM: VP8, VP9, AV1, none");
+        assert_eq!([2, 3, 4, 7].map(|i| codec(4, i)), [Ffv1, Ffv1, Mjpeg, H264], "MKV: FFV1, Huffyuv, MJPEG, H.265");
+        assert_eq!([1, 3, 4, 5].map(|i| codec(0, i)), [H264, Mjpeg, Ffv1, Ffv1], "AVI: H.264, MJPEG, FFV1, Huffyuv");
+        assert_eq!([0, 4].map(|i| codec(7, i)), [H264, Mjpeg], "MP4: H.264 first, MJPEG fifth");
+        assert_eq!(codec(8, 4), Mjpeg);
+        assert_eq!([0, 2, 3, 6].map(|i| VideoCodec::from_rpp(0, i).1), [RppRate::Kbps, RppRate::Fixed, RppRate::Quality, RppRate::Kbps], "AVI's XviD, DV, MJPEG and MPEG-2");
+        assert_eq!((VideoCodec::first_for("webm"), VideoCodec::first_for("gif"), VideoCodec::first_for("avi")), (Vp8, Gif, H264));
+        assert_eq!((Gif.sound("gif"), Vp9.sound("webm"), H264.sound("avi"), Mjpeg.sound("mp4"), ProRes.sound("mov")), (VideoSound::None, VideoSound::Opus, VideoSound::Pcm, VideoSound::Aac, VideoSound::Pcm));
     }
 }

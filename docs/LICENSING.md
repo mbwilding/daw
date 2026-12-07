@@ -19,6 +19,7 @@ Probably fine, but confirm each one first.
 - `crates/daw-vst2-sys/`: clean room VST 2.4 definitions with no Steinberg headers. Steinberg no longer licenses VST2 and has acted against copies of its SDK. Ours isn't a copy, but "VST" is their trademark; check before publishing.
 - ASIO: `cpal`'s `asio` feature builds against Steinberg's ASIO SDK, which `cargo ffmpeg` downloads; it isn't in the repository. Publishing the source is fine, but shipping binaries with ASIO needs Steinberg's terms checked.
 - FFmpeg: linked statically (LGPL parts only). Publishing the source is fine; shipping a binary needs the LGPL's relinking terms met (object files to relink against, or dynamic linking).
+- Codecs vcpkg builds into FFmpeg on Windows: dav1d (BSD-2-Clause), OpenH264 (BSD-2-Clause) and libvpx (BSD-3-Clause), linked statically. Their notices are shown on the About page; a release must carry them. OpenH264's source build carries no patent licence for H.264 (Cisco's covers only its own binaries), so check that before shipping H.264 encoding.
 
 ## Ours, or open source with its notice kept
 

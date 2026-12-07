@@ -7,6 +7,8 @@ use daw_media::{WavFormat, write_wav};
 use std::path::Path;
 
 pub fn run(project: &Path, out: &Path, rate: u32, format: Format) -> Result<(), String> {
+    let ext = out.extension().and_then(|e| e.to_str()).unwrap_or_default().to_ascii_lowercase();
+    let rate = daw_core::render::RenderFormat::from_extension(&ext, daw_core::render::RenderFormat::Wav24).map_or(rate, |f| f.rate_for(rate));
     let format = match format {
         Format::F32 => WavFormat::Float32,
         Format::I24 => WavFormat::Int24,
@@ -29,7 +31,10 @@ pub fn run(project: &Path, out: &Path, rate: u32, format: Format) -> Result<(), 
     });
     eprintln!();
     if daw_ui::video::renders_video(out) {
-        let video = loaded.opened.as_ref().and_then(|o| o.render.as_ref()).map(|r| r.video).unwrap_or_default();
+        let mut video = loaded.opened.as_ref().and_then(|o| o.render.as_ref()).map(|r| r.video).unwrap_or_default();
+        if !video.codec.fits(&ext) {
+            video.codec = daw_core::video::VideoCodec::first_for(&ext);
+        }
         daw_ui::video::render(&loaded, &video, rate, &audio, out, 0.0, |_| {}).map_err(|e| format!("{}: {e}", out.display()))?;
     } else {
         write_wav(out, rate, &audio, format).map_err(|e| format!("{}: {e}", out.display()))?;

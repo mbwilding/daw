@@ -22,11 +22,11 @@ struct Cli {
 
 #[derive(Subcommand, Debug)]
 enum Command {
-    /// Render a project to a WAV file, or a video file (.mp4, .mov, .mkv) with its pictures, without a window or an audio device.
+    /// Render a project to a WAV file, or a video file (.mp4, .mov, .mkv, .avi, .webm, .gif) with its pictures, without a window or an audio device.
     Render {
         /// The project to render.
         project: PathBuf,
-        /// The file to write: .wav, or .mp4, .mov or .mkv for video.
+        /// The file to write: .wav, or .mp4, .mov, .mkv, .avi, .webm or .gif for video.
         out: PathBuf,
         /// Sample rate in Hz.
         #[arg(long, default_value_t = 48_000)]

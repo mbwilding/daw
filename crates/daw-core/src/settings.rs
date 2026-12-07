@@ -166,6 +166,14 @@ pub struct Settings {
     /// "Limit media item edge edits to source media content for unlooped media items".
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub limit_edges: bool,
+    /// The Video panel stretches pictures to fill it; off, it keeps their aspect ratio with
+    /// black bars, as REAPER's video window "Preserve video aspect ratio" (on by default).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub video_stretch: bool,
+    /// A floating Video window takes the size of the picture it shows, as REAPER's video
+    /// window "Resize video window to original video size".
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub video_fit_window: bool,
     /// The program audio items open in, as REAPER's primary external editor; the system's
     /// own choice for the file when none is set.
     #[serde(default, skip_serializing_if = "Option::is_none")]

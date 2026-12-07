@@ -19,23 +19,59 @@ fn largest(info: &VideoInfo) -> (u32, u32) {
     (info.width.min(MONITOR_MAX.0), info.height.min(MONITOR_MAX.1))
 }
 
+/// How the Video panel shows pictures: through the project's preferred size when it resizes
+/// to it (the box and whether pictures letterbox in it), and with smooth filtering or not.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Look {
+    resize: Option<((u32, u32), bool)>,
+    smooth: bool,
+}
+
+impl Look {
+    fn of(project: &Project) -> Look {
+        Look { resize: project.video.resize_box(), smooth: project.video.smooth }
+    }
+}
+
 struct Want {
     path: PathBuf,
     secs: f64,
+    look: Look,
+}
+
+/// The picture `frames` shows at `secs` as the Video panel draws it: at its own size, or, when
+/// the project resizes to its preferred size, in a black frame of that shape (up to
+/// [`MONITOR_MAX`]) placed as a render places it, as REAPER's video window shows it.
+fn monitor_image(frames: &mut Frames, secs: f64, look: Look) -> Option<daw_media::Image> {
+    frames.smooth = look.smooth;
+    let Some(((bw, bh), _)) = look.resize else { return frames.at(secs, largest(&frames.info)) };
+    let canvas = if bw <= MONITOR_MAX.0 && bh <= MONITOR_MAX.1 { (bw.max(2), bh.max(2)) } else { daw_media::fit(bw as f32 / bh.max(1) as f32, MONITOR_MAX) };
+    let (x0, y0, w, h) = daw_core::video::place(frames.info.aspect() as f64, canvas, true, look.resize);
+    let img = frames.at_size(secs, (w, h))?;
+    let row = canvas.0 as usize * 4;
+    let mut rgba = [0, 0, 0, 255].repeat(canvas.0 as usize * canvas.1 as usize);
+    let src = img.width as usize * 4;
+    for y in 0..img.height as usize {
+        let at = (y0 as usize + y) * row + x0 as usize * 4;
+        rgba[at..at + src].copy_from_slice(&img.rgba[y * src..(y + 1) * src]);
+    }
+    Some(daw_media::Image { width: canvas.0, height: canvas.1, rgba })
 }
 
 /// The Video panel's picture.
 pub struct Monitor {
     pub pixels: Pixels,
     want: Arc<(Mutex<Option<Want>>, Condvar)>,
-    last: Option<(PathBuf, i64)>,
+    last: Option<(PathBuf, i64, Look)>,
     /// The file and time showing, if any.
     pub showing: Option<(PathBuf, f64)>,
+    /// The picture size a floating Video window was last fitted to.
+    pub fitted: Option<(u32, u32)>,
 }
 
 impl Default for Monitor {
     fn default() -> Self {
-        Monitor { pixels: Pixels::new(), want: Arc::default(), last: None, showing: None }
+        Monitor { pixels: Pixels::new(), want: Arc::default(), last: None, showing: None, fitted: None }
     }
 }
 
@@ -50,11 +86,12 @@ impl Monitor {
             self.last = None;
             return changed;
         };
-        let key = (path.clone(), (t * 240.0) as i64);
+        let look = Look::of(project);
+        let key = (path.clone(), (t * 240.0) as i64, look);
         if self.last.as_ref() != Some(&key) {
             self.last = Some(key);
             self.start();
-            *self.want.0.lock().unwrap_or_else(|e| e.into_inner()) = Some(Want { path, secs: t });
+            *self.want.0.lock().unwrap_or_else(|e| e.into_inner()) = Some(Want { path, secs: t, look });
             self.want.1.notify_one();
         }
         changed
@@ -64,7 +101,7 @@ impl Monitor {
     pub fn show_now(&mut self, project: &Project, secs: f64) {
         self.showing = project.picture_at(secs, is_video).map(|(p, t)| (p.to_path_buf(), t));
         if let Some((path, t)) = &self.showing
-            && let Some(img) = Frames::open(path).ok().and_then(|mut f| f.at(*t, largest(&f.info)))
+            && let Some(img) = Frames::open(path).ok().and_then(|mut f| monitor_image(&mut f, *t, Look::of(project)))
         {
             self.pixels.set(img.width, img.height, img.rgba);
         }
@@ -89,7 +126,7 @@ impl Monitor {
                     open = Frames::open(&next.path).ok().map(|f| (next.path.clone(), f));
                 }
                 if let Some((_, frames)) = open.as_mut()
-                    && let Some(img) = frames.at(next.secs, largest(&frames.info))
+                    && let Some(img) = monitor_image(frames, next.secs, next.look)
                 {
                     pixels.set(img.width, img.height, img.rgba);
                 }
@@ -194,7 +231,17 @@ pub fn render(project: &Project, video: &VideoSpec, rate: u32, audio: &[f32], pa
     let (num, den) = video.fps_ratio();
     let resize = project.video.resize_box();
     let mut open: HashMap<PathBuf, Option<Frames>> = HashMap::new();
-    let out = daw_media::VideoOut { width: size.0, height: size.1, fps: daw_media::video::Rational(num, den), kbps: video.kbps, codec: video.codec };
+    let out = daw_media::VideoOut {
+        width: size.0,
+        height: size.1,
+        fps: daw_media::video::Rational(num, den),
+        kbps: video.kbps,
+        quality: video.quality,
+        codec: video.codec,
+        colourspace: project.video.colourspace,
+        gamut: project.video.gamut,
+    };
+    let smooth = project.video.smooth;
     daw_media::write_video(
         path,
         rate,
@@ -203,7 +250,10 @@ pub fn render(project: &Project, video: &VideoSpec, rate: u32, audio: &[f32], pa
         |t, buf| {
             let Some((file, secs)) = project.picture_at(start + t, is_video) else { return };
             if !open.contains_key(file) {
-                open.insert(file.to_path_buf(), Frames::open(file).ok());
+                open.insert(file.to_path_buf(), Frames::open(file).ok().map(|mut f| {
+                    f.smooth = smooth;
+                    f
+                }));
             }
             let Some(Some(frames)) = open.get_mut(file) else { return };
             let (x0, y0, w, h) = daw_core::video::place(frames.info.aspect() as f64, size, video.keep_aspect, resize);
@@ -264,7 +314,7 @@ mod tests {
 
     /// A second of `colour` at `size` and `fps`.
     fn clip(path: &Path, size: (u32, u32), fps: i32, colour: [u8; 3]) {
-        let out = daw_media::VideoOut { width: size.0, height: size.1, fps: daw_media::video::Rational(fps, 1), kbps: None, codec: Default::default() };
+        let out = daw_media::VideoOut { width: size.0, height: size.1, fps: daw_media::video::Rational(fps, 1), ..Default::default() };
         let [r, g, b] = colour;
         daw_media::write_video(path, 48_000, &vec![0.0; 48_000 * 4], out, |_, buf| buf.as_chunks_mut::<4>().0.fill([r, g, b, 255]), |_| {}).unwrap();
     }
@@ -363,6 +413,22 @@ mod tests {
         m.show_now(&p, 2.0);
         assert_eq!(m.showing.as_ref().map(|(_, t)| *t), Some(1.0));
         assert_eq!(m.pixels.size(), (160, 90));
+        p.video = daw_core::video::ProjectVideo { size: Some((64, 64)), resize_output: true, ..Default::default() };
+        m.show_now(&p, 2.0);
+        assert_eq!(m.pixels.size(), (64, 64), "the panel shows the frame at the preferred size, as REAPER's video window does");
+        let px = |m: &Monitor, x: u32, y: u32| {
+            let (w, _) = m.pixels.size();
+            let rgba = m.pixels.rgba();
+            let i = ((y * w + x) * 4) as usize;
+            [rgba[i], rgba[i + 1], rgba[i + 2]]
+        };
+        assert!(px(&m, 32, 4).iter().all(|c| *c < 30) && px(&m, 32, 32)[0] > 180, "letterboxed into it");
+        p.video.letterbox = false;
+        m.show_now(&p, 2.0);
+        assert!(px(&m, 32, 4)[0] > 180, "stretched into it without letterboxing");
+        p.video.resize_output = false;
+        m.show_now(&p, 2.0);
+        assert_eq!(m.pixels.size(), (160, 90), "its own size when nothing resizes");
         let thumbs = Thumbs::new(None);
         thumbs.prime(&source);
         assert!(thumbs.get(&source).is_some_and(|s| !s.frames.is_empty()));

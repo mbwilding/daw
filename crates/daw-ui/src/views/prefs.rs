@@ -105,7 +105,23 @@ pub const PREFERENCES: &[Page] = &[
     Page { name: "Mouse modifiers", child: true, rows: mouse },
     Page { name: "Appearance", child: false, rows: appearance },
     Page { name: "Plug-ins", child: false, rows: plugins },
+    Page { name: "Video", child: false, rows: video_window },
 ];
+
+/// A command id's ending for `v`: its name in snake case, as its serde name.
+pub fn snake<T: serde::Serialize>(v: &T) -> String {
+    serde_json::to_value(v).ok().and_then(|v| v.as_str().map(str::to_string)).unwrap_or_default()
+}
+
+/// REAPER's video window options, which it keeps per machine.
+fn video_window(s: &State) -> Vec<Row> {
+    vec![Row::Group("Video window"), toggle("video-panel-aspect", "Preserve video aspect ratio", !s.settings.video_stretch), toggle("video-fit-window", "Resize video window to original video size", s.settings.video_fit_window)]
+}
+
+/// The Video panel's right click menu, as REAPER's video window's.
+pub fn video_menu(s: &State) -> PopupMenu {
+    menu(s, &PREFERENCES[PREFERENCES.len() - 1])
+}
 
 pub const PROJECT: &[Page] = &[Page { name: "Project settings", child: false, rows: project_settings }, Page { name: "Video", child: false, rows: video }];
 
@@ -283,6 +299,13 @@ fn video(s: &State) -> Vec<Row> {
         toggle("video-resize-sources", "Always resize pictures to the preferred size", v.resize_sources).enabled(v.size.is_some()),
         toggle("video-resize-output", "Always resize the output to the preferred size", v.resize_output).enabled(v.size.is_some()),
         toggle("video-letterbox", "Keep the aspect ratio when resizing (letterbox)", v.letterbox),
+        toggle("video-smooth", "Use high quality filtering when resizing", v.smooth),
+        Row::Group("Tracks"),
+        toggle("video-solo-hides", "Video is affected by the solo state of other tracks", v.solo_hides),
+        toggle("video-muted-parents", "Video is affected by muted parent tracks", v.muted_parents_hide),
+        Row::Group("Rendering"),
+        choice("Video colourspace", PopupMenu::picker(daw_core::video::Colourspace::ALL.map(|c| (format!("video-colourspace-{}", snake(&c)), c.label().to_string())), &format!("video-colourspace-{}", snake(&v.colourspace)))),
+        choice("Gamut", PopupMenu::picker(daw_core::video::Gamut::ALL.map(|g| (format!("video-gamut-{}", snake(&g)), g.label().to_string())), &format!("video-gamut-{}", snake(&v.gamut)))),
     ]
 }
 

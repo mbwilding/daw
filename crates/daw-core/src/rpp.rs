@@ -1201,12 +1201,15 @@ fn render_format(c: &[u8]) -> Option<(crate::render::RenderFormat, Option<u32>, 
         _ if c.starts_with(b"SggO") => (RenderFormat::Opus, c.get(4..8).map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]])).filter(|k| k.is_finite()).map(|k| k.round() as u32).and_then(kbps), false),
         _ if c.starts_with(b"PMFF") || c.starts_with(b"FFMP") => {
             let format = match field(0) {
+                Some(0) => RenderFormat::Avi,
+                Some(3 | 8) => RenderFormat::Mov,
                 Some(4) => RenderFormat::Mkv,
-                Some(8) => RenderFormat::Mov,
+                Some(6) => RenderFormat::Webm,
                 _ => RenderFormat::Mp4,
             };
             (format, None, false)
         }
+        _ if c.starts_with(b" FIG") || c.starts_with(b"GIF ") => (RenderFormat::Gif, None, false),
         _ if c.starts_with(b"XAVF") || c.starts_with(b"FVAX") => (if field(0) == Some(2) { RenderFormat::Mov } else { RenderFormat::Mp4 }, None, false),
         _ if c.starts_with(b" FMW") && matches!(field(0), Some(0 | 2)) => (RenderFormat::Mp4, None, false),
         _ => return None,
@@ -1215,18 +1218,30 @@ fn render_format(c: &[u8]) -> Option<(crate::render::RenderFormat, Option<u32>, 
 
 /// The video settings of a video `RENDER_CFG`: FFmpeg's (`PMFF`: container, video codec, video
 /// kbps, audio codec, audio kbps, width, height, the frame rate as a float, keep source aspect
-/// ratio), macOS's (`FVAX`) and Windows Media's (` FMW`) alike, as REAPER 7.86 saves them. The
-/// container is 0 AVI, 3 the old QT/MOV/MP4, 4 MKV, 6 WebM, 7 MP4 and 8 MOV. A video kbps is
-/// kept from macOS and Windows Media, which encode H.264 at one; FFmpeg H.264 takes a quality.
+/// ratio, quality), macOS's (`FVAX`) and Windows Media's (` FMW`) alike, as REAPER 7.86 saves
+/// them, and its GIF's (` FIG`: width, height, the most frames a second as a float, then a
+/// byte for keeping the aspect ratio). The container is 0 AVI, 3 the old QT/MOV/MP4, 4 MKV,
+/// 6 WebM, 7 MP4 and 8 MOV, and the codec is its place in that container's list
+/// ([`VideoCodec::from_rpp`](crate::video::VideoCodec::from_rpp)). FFmpeg's H.264 and MJPEG
+/// encode at the quality, its other codecs at the kbps; macOS and Windows Media encode H.264 at
+/// the kbps.
 fn render_video(c: &[u8]) -> Option<crate::video::VideoSpec> {
-    if !(c.starts_with(b"PMFF") || c.starts_with(b"FFMP") || c.starts_with(b"XAVF") || c.starts_with(b"FVAX") || c.starts_with(b" FMW")) {
+    use crate::video::{FPS_RANGE, MAX_SIDE, RppRate, VideoCodec, VideoSpec};
+    let field = |k: usize| u32_at(c, 4 + 4 * k);
+    let float = |at: usize| c.get(at..at + 4).map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]]) as f64).filter(|f| FPS_RANGE.contains(f)).map(|f| (f * 1000.0).round() / 1000.0);
+    let side = |v: Option<u32>| v.filter(|v| *v <= MAX_SIDE);
+    if c.starts_with(b" FIG") || c.starts_with(b"GIF ") {
+        let keep_aspect = c.get(16).is_none_or(|k| k & 1 != 0);
+        return Some(VideoSpec { width: side(field(0))?, height: side(field(1))?, fps: float(12)?, keep_aspect, kbps: None, quality: None, codec: VideoCodec::Gif });
+    }
+    let ffmpeg = c.starts_with(b"PMFF") || c.starts_with(b"FFMP");
+    if !(ffmpeg || c.starts_with(b"XAVF") || c.starts_with(b"FVAX") || c.starts_with(b" FMW")) {
         return None;
     }
-    let field = |k: usize| u32_at(c, 4 + 4 * k);
-    let fps = c.get(32..36).map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]]) as f64).filter(|f| crate::video::FPS_RANGE.contains(f))?;
-    let side = |v: Option<u32>| v.filter(|v| *v <= crate::video::MAX_SIDE);
-    let kbps = field(2).filter(|k| !(c.starts_with(b"PMFF") || c.starts_with(b"FFMP")) && (16..=1_000_000).contains(k));
-    Some(crate::video::VideoSpec { width: side(field(5))?, height: side(field(6))?, fps: (fps * 1000.0).round() / 1000.0, keep_aspect: field(8).is_none_or(|k| k & 1 != 0), kbps, codec: Default::default() })
+    let (codec, rate) = if ffmpeg { VideoCodec::from_rpp(field(0).unwrap_or(7), field(1).unwrap_or(0)) } else { (VideoCodec::H264, RppRate::Kbps) };
+    let kbps = field(2).filter(|k| rate == RppRate::Kbps && codec.takes_kbps() && (16..=1_000_000).contains(k));
+    let quality = field(9).filter(|_| rate == RppRate::Quality && codec.takes_quality()).map(|q| q.clamp(1, 100) as u8);
+    Some(VideoSpec { width: side(field(5))?, height: side(field(6))?, fps: float(32)?, keep_aspect: field(8).is_none_or(|k| k & 1 != 0), kbps, quality, codec })
 }
 
 /// Render tags from a `RENDER_METADATA` block: a `TAG` line for each, its scheme and field
@@ -2927,7 +2942,7 @@ mod tests {
             (r.format, r.video, p.video)
         };
         let default = "UE1GRgAAAAACAAAAAAgAAAMAAACAAAAAgAcAADgEAAAAAPBBAQAAAF8AAAAAAA==";
-        assert_eq!(video(default, "0 0 65792"), (RenderFormat::Mp4, VideoSpec::default(), ProjectVideo::default()), "the FFmpeg defaults: 1920 x 1080 at 30, keeping the aspect ratio");
+        assert_eq!(video(default, "0 0 65792"), (RenderFormat::Avi, VideoSpec::default(), ProjectVideo::default()), "the FFmpeg defaults: AVI's DV (as H.264 at an automatic rate), 1920 x 1080 at 30, keeping the aspect ratio");
         let cfg = |container: u32, w: u32, h: u32, fps: f32, keep: u32| {
             let mut b = b"PMFF".to_vec();
             for v in [container, 4, 2048, 2, 128, w, h, fps.to_bits(), keep, 95] {
@@ -2937,11 +2952,36 @@ mod tests {
             b64(&b)
         };
         let (format, v, _) = video(&cfg(4, 1280, 720, 25.0, 1), "0 0 65792");
-        assert_eq!((format, v.width, v.height, v.fps, v.keep_aspect, v.kbps), (RenderFormat::Mkv, 1280, 720, 25.0, true, None), "MKV, and no kbps from FFmpeg");
+        assert_eq!((format, v.width, v.height, v.fps, v.keep_aspect, v.kbps), (RenderFormat::Mkv, 1280, 720, 25.0, true, None), "MKV, and no kbps for its MJPEG");
+        assert_eq!((v.codec, v.quality), (crate::video::VideoCodec::Mjpeg, Some(95)), "MKV's fifth codec at REAPER's quality");
         let (format, v, _) = video(&cfg(8, 640, 0, 29.97, 0), "0 0 65792");
+        assert_eq!(v.codec, crate::video::VideoCodec::Mjpeg, "MOV's fifth codec");
         assert_eq!((format, v.width, v.height, v.fps, v.keep_aspect), (RenderFormat::Mov, 640, 0, 29.97, false), "MOV, stretching, a 0 height kept for the render to fill in");
         assert_eq!(v.size(), (640, 360));
         assert_eq!(video(&cfg(7, 320, 240, 60.0, 1), "0 0 65792").0, RenderFormat::Mp4);
+        let codec = |container: u32, codec: u32| {
+            let mut b = b"PMFF".to_vec();
+            for v in [container, codec, 3000, 0, 128, 640, 360, 25f32.to_bits(), 1, 80] {
+                b.extend(v.to_le_bytes());
+            }
+            b.extend([0, 0]);
+            let (format, v, _) = video(&b64(&b), "0 0 65792");
+            (format, v.codec, v.kbps, v.quality)
+        };
+        use crate::video::VideoCodec as C;
+        assert_eq!(codec(6, 0), (RenderFormat::Webm, C::Vp8, Some(3000), None), "WebM's VP8, rendered by REAPER 7.86 from this, at its kbps");
+        assert_eq!(codec(6, 1), (RenderFormat::Webm, C::Vp9, Some(3000), None));
+        assert_eq!(codec(0, 4), (RenderFormat::Avi, C::Ffv1, None, None), "AVI's FFV1, as REAPER 7.86 renders it");
+        assert_eq!(codec(0, 3), (RenderFormat::Avi, C::Mjpeg, None, Some(80)), "AVI's MJPEG");
+        assert_eq!(codec(4, 2).1, C::Ffv1, "MKV's FFV1, as REAPER 7.86 renders it");
+        assert_eq!(codec(7, 0), (RenderFormat::Mp4, C::H264, None, Some(80)), "MP4's H.264 at its quality");
+        let mut gif = b" FIG".to_vec();
+        gif.extend(320u32.to_le_bytes());
+        gif.extend(180u32.to_le_bytes());
+        gif.extend(12.5f32.to_le_bytes());
+        gif.extend([0, 0]);
+        let (format, v, _) = video(&b64(&gif), "0 0 65792");
+        assert_eq!((format, v.width, v.height, v.fps, v.keep_aspect, v.codec), (RenderFormat::Gif, 320, 180, 12.5, false, C::Gif), "REAPER's own GIF format");
         let wmf = "IEZNVwAAAAAAAAAAAAgAAAAAAACAAAAAgAcAADgEAAAAAPBBAQAAAF8AAAAAAA==";
         let (format, v, _) = video(wmf, "0 0 65792");
         assert_eq!((format, v.kbps), (RenderFormat::Mp4, Some(2048)), "Windows Media encodes at its kbps");

@@ -2763,12 +2763,26 @@ impl Project {
     }
 
     /// The picture showing at `secs`: an image, or a video file (by `is_video`), of the highest
-    /// audible track with an unmuted item there, and how far into the file. Like REAPER, higher
-    /// tracks cover lower ones, or the other way round when the project's video settings say.
+    /// unmuted track with an unmuted item there, and how far into the file. Like REAPER, higher
+    /// tracks cover lower ones, or the other way round when the project's video settings say,
+    /// and a muted folder or another track's solo hides a track's pictures only when they say.
     pub fn picture_at(&self, secs: f64, is_video: impl Fn(&std::path::Path) -> bool) -> Option<(&std::path::Path, f64)> {
-        let audible = crate::mix::audible_all(&self.routing());
-        let mut tracks = self.tracks.iter().zip(audible).filter(|(_, a)| *a).map(|(t, _)| t);
+        let shown = self.shows_video();
+        let mut tracks = self.tracks.iter().zip(shown).filter(|(_, a)| *a).map(|(t, _)| t);
         if self.video.top_covers { tracks.find_map(|t| picture_on(t, secs, &is_video)) } else { tracks.rev().find_map(|t| picture_on(t, secs, &is_video)) }
+    }
+
+    /// Whether each track's pictures show, by index: not when it's muted, nor inside a muted
+    /// folder or silenced by another track's solo when the project's video settings say so.
+    fn shows_video(&self) -> Vec<bool> {
+        let r = self.routing();
+        let solo = (self.video.solo_hides && self.tracks.iter().any(|t| t.solo)).then(|| crate::mix::audible_all(&r));
+        let muted = |id: TrackId| self.track(id).is_some_and(|t| t.mute);
+        self.tracks
+            .iter()
+            .enumerate()
+            .map(|(k, t)| !t.mute && !(self.video.muted_parents_hide && r.ancestors(t.id).any(muted)) && solo.as_ref().is_none_or(|a| a[k]))
+            .collect()
     }
 
     /// Every picture file on the timeline: images, and videos by `is_video`.

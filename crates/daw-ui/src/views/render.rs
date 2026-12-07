@@ -254,6 +254,9 @@ fn video_fields(v: &VideoSpec) -> [rune_ui::TextEdit; 3] {
 /// The video kbit/s the dialog offers besides picking one from the size.
 const VIDEO_KBPS: [u32; 7] = [1000, 2000, 4000, 8000, 12_000, 20_000, 40_000];
 
+/// The quality factors the dialog offers for H.264 and Motion JPEG, REAPER's 95 % among them.
+const VIDEO_QUALITY: [u8; 9] = [100, 95, 90, 85, 80, 70, 60, 50, 30];
+
 /// The video section: size and frame rate fields, REAPER's menu of sizes, rates and where to
 /// take them from, the aspect ratio and the bit rate.
 fn video_section(s: &State, spec: &RenderSpec) -> El {
@@ -295,9 +298,17 @@ fn video_section(s: &State, spec: &RenderSpec) -> El {
             s.render_video = video_fields(&d.spec.video);
         },
     );
-    let kbps = spec.video.kbps;
+    let (kbps, quality) = (spec.video.kbps, spec.video.quality);
     let codec = spec.video.codec;
     let codecs = picker("render-video-codec", codec.label(), format!("{codec:?}"), |_, d| VideoCodec::ALL.iter().filter(|c| c.fits(d.spec.format.extension())).map(|c| (format!("{c:?}"), c.label().to_string())).collect(), pick_codec);
+    let quality_picker = codec.takes_quality().then(|| {
+        let label = quality.map_or("Off (bit rate)".into(), |q| format!("{q} %"));
+        field(
+            "Quality",
+            picker("render-video-quality", &label, quality.map_or("off".into(), |q| q.to_string()), |_, _| std::iter::once(("off".to_string(), "Off (bit rate)".to_string())).chain(VIDEO_QUALITY.iter().map(|q| (q.to_string(), format!("{q} %")))).collect(), |d, id| d.spec.video.quality = id.parse().ok()),
+        )
+    });
+    let by_rate = codec.takes_kbps() && (quality.is_none() || !codec.takes_quality());
     pair(
         vec![
             field("Size", size),
@@ -307,8 +318,11 @@ fn video_section(s: &State, spec: &RenderSpec) -> El {
         ],
         vec![
             toggle("render-video-aspect", spec.video.keep_aspect, "Keep source aspect ratio", true, |d| d.spec.video.keep_aspect = !d.spec.video.keep_aspect),
-            field("Video bit rate", picker("render-video-kbps", &kbps.map_or("Automatic".into(), |k| format!("{k} kbps")), kbps.map_or("auto".into(), |k| k.to_string()), |_, _| std::iter::once(("auto".to_string(), "Automatic".to_string())).chain(VIDEO_KBPS.iter().map(|k| (k.to_string(), format!("{k} kbps")))).collect(), |d, id| d.spec.video.kbps = id.parse().ok())),
-        ],
+        ]
+        .into_iter()
+        .chain(quality_picker)
+        .chain(by_rate.then(|| field("Video bit rate", picker("render-video-kbps", &kbps.map_or("Automatic".into(), |k| format!("{k} kbps")), kbps.map_or("auto".into(), |k| k.to_string()), |_, _| std::iter::once(("auto".to_string(), "Automatic".to_string())).chain(VIDEO_KBPS.iter().map(|k| (k.to_string(), format!("{k} kbps")))).collect(), |d, id| d.spec.video.kbps = id.parse().ok()))))
+        .collect(),
     )
 }
 
@@ -325,7 +339,7 @@ fn pick_format(d: &mut RenderDialog, id: &str) {
             d.spec.bitrate = None;
         }
         if !d.spec.video.codec.fits(f.extension()) {
-            d.spec.video.codec = VideoCodec::H264;
+            d.spec.video.codec = VideoCodec::first_for(f.extension());
         }
     }
 }
@@ -987,5 +1001,47 @@ mod tests {
         super::pick_codec(d, "Mjpeg");
         super::pick_format(d, "Mkv");
         assert_eq!(rt.state.render_choice().unwrap().0.video.codec, VideoCodec::Mjpeg, "and the render takes it");
+        let d = rt.state.render_dialog.as_mut().unwrap();
+        super::pick_format(d, "Webm");
+        assert_eq!(d.spec.video.codec, VideoCodec::Vp8, "WebM takes VP8 first");
+        super::pick_format(d, "Gif");
+        assert_eq!(d.spec.video.codec, VideoCodec::Gif);
+        super::pick_format(d, "Avi");
+        assert_eq!(d.spec.video.codec, VideoCodec::H264);
+        rt.frame(0.2);
+        crate::cursor::rect(&rt, "render-video-quality");
+        crate::cursor::rect(&rt, "render-video-kbps");
+        rt.update(|s, _| s.render_dialog.as_mut().unwrap().spec.video.quality = Some(95));
+        rt.frame(0.3);
+        assert!(!rt.elements().iter().any(|e| e.key.as_deref() == Some("render-video-kbps")), "REAPER's quality factor takes the place of the bit rate");
+        let (spec, path) = rt.state.render_choice().unwrap();
+        assert_eq!((spec.format, spec.video.quality, path.extension().and_then(|e| e.to_str())), (RenderFormat::Avi, Some(95), Some("avi")));
+    }
+
+    /// A render to each new container, through the render path, read back.
+    #[test]
+    fn renders_write_avi_webm_and_gif() {
+        use daw_core::render::RenderFormat;
+        use daw_core::video::VideoCodec;
+        let dir = daw_core::scratch::path("daw-ui-render-containers");
+        std::fs::create_dir_all(&dir).unwrap();
+        let source = dir.join("source.mp4");
+        let red = daw_media::VideoOut { width: 160, height: 90, fps: daw_media::video::Rational(25, 1), ..Default::default() };
+        daw_media::write_video(&source, 48_000, &vec![0.0; 48_000 * 4], red, |_, buf| buf.as_chunks_mut::<4>().0.fill([230, 20, 20, 255]), |_| {}).unwrap();
+        let mut p = daw_core::Project::default();
+        let mut t = p.new_track();
+        t.items.push(daw_core::Item::audio(&source, 0.0, 2.0));
+        p.tracks.push(t);
+        for (format, codec) in [(RenderFormat::Avi, VideoCodec::Ffv1), (RenderFormat::Webm, VideoCodec::Vp9), (RenderFormat::Gif, VideoCodec::Gif)] {
+            let out = dir.join(format!("out.{}", format.extension()));
+            let video = daw_core::video::VideoSpec { width: 160, height: 90, fps: 10.0, codec, ..Default::default() };
+            let rate = format.rate_for(44_100);
+            crate::video::render(&p, &video, rate, &vec![0.0; rate as usize * 2 * 2], &out, 0.0, |_| {}).unwrap_or_else(|e| panic!("{format:?}: {e}"));
+            let mut f = daw_media::Frames::open(&out).unwrap();
+            let img = f.at(1.0, (160, 90)).unwrap();
+            let mid = ((45 * 160 + 80) * 4) as usize;
+            assert!(img.rgba[mid] > 150 && img.rgba[mid + 2] < 100, "{format:?}: {:?}", &img.rgba[mid..mid + 3]);
+        }
+        let _ = std::fs::remove_dir_all(dir);
     }
 }

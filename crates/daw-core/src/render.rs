@@ -495,10 +495,33 @@ pub enum RenderFormat {
     Mp4,
     Mov,
     Mkv,
+    Avi,
+    /// VP8 or VP9 video with Opus sound.
+    Webm,
+    /// An animated GIF of the timeline's pictures, without sound, as REAPER's GIF format.
+    Gif,
 }
 
 impl RenderFormat {
-    pub const ALL: [RenderFormat; 14] = [Self::Wav16, Self::Wav24, Self::Wav32, Self::Flac16, Self::Flac24, Self::Aiff16, Self::Aiff24, Self::Mp3, Self::Aac, Self::Ogg, Self::Opus, Self::Mp4, Self::Mov, Self::Mkv];
+    pub const ALL: [RenderFormat; 17] = [
+        Self::Wav16,
+        Self::Wav24,
+        Self::Wav32,
+        Self::Flac16,
+        Self::Flac24,
+        Self::Aiff16,
+        Self::Aiff24,
+        Self::Mp3,
+        Self::Aac,
+        Self::Ogg,
+        Self::Opus,
+        Self::Mp4,
+        Self::Mov,
+        Self::Mkv,
+        Self::Avi,
+        Self::Webm,
+        Self::Gif,
+    ];
 
     pub fn extension(self) -> &'static str {
         match self {
@@ -512,6 +535,9 @@ impl RenderFormat {
             Self::Mp4 => "mp4",
             Self::Mov => "mov",
             Self::Mkv => "mkv",
+            Self::Avi => "avi",
+            Self::Webm => "webm",
+            Self::Gif => "gif",
         }
     }
 
@@ -531,11 +557,14 @@ impl RenderFormat {
             Self::Mp4 => "MP4 video",
             Self::Mov => "MOV video",
             Self::Mkv => "MKV video",
+            Self::Avi => "AVI video",
+            Self::Webm => "WebM video",
+            Self::Gif => "GIF (video only)",
         }
     }
 
     pub fn is_video(self) -> bool {
-        matches!(self, Self::Mp4 | Self::Mov | Self::Mkv)
+        matches!(self, Self::Mp4 | Self::Mov | Self::Mkv | Self::Avi | Self::Webm | Self::Gif)
     }
 
     /// Whether it's encoded at a bit rate.
@@ -556,7 +585,7 @@ impl RenderFormat {
     /// always 48 kHz and MP3 goes no higher.
     pub fn rate_for(self, wanted: u32) -> u32 {
         match self {
-            Self::Opus => 48_000,
+            Self::Opus | Self::Webm => 48_000,
             Self::Mp3 if wanted > 48_000 => if wanted.is_multiple_of(11_025) { 44_100 } else { 48_000 },
             Self::Mp3 if wanted < 32_000 => 32_000,
             _ => wanted,
@@ -608,6 +637,9 @@ impl RenderFormat {
             "mp4" => Self::Mp4,
             "mov" => Self::Mov,
             "mkv" => Self::Mkv,
+            "avi" => Self::Avi,
+            "webm" => Self::Webm,
+            "gif" => Self::Gif,
             _ => return None,
         })
     }

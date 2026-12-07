@@ -56,9 +56,13 @@ fn vcpkg(out: &Path) -> Vec<Native> {
     };
     let Some((version, text)) = port("ffmpeg") else { return missing("FFmpeg") };
     let mut natives = vec![ffmpeg(version, text)];
-    for (name, url) in [("dav1d", "https://code.videolan.org/videolan/dav1d"), ("openh264", "https://github.com/cisco/openh264")] {
+    for (name, licence, url) in [
+        ("dav1d", "BSD-2-Clause", "https://code.videolan.org/videolan/dav1d"),
+        ("openh264", "BSD-2-Clause", "https://github.com/cisco/openh264"),
+        ("libvpx", "BSD-3-Clause", "https://chromium.googlesource.com/webm/libvpx"),
+    ] {
         if let Some((version, text)) = port(name) {
-            natives.push(Native { name, version, licence: "BSD-2-Clause", url, text });
+            natives.push(Native { name, version, licence, url, text });
         }
     }
     natives
