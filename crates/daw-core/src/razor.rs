@@ -8,7 +8,8 @@ use crate::edit::Edit;
 use crate::project::{Item, ItemId, Project, TrackId};
 use serde::{Deserialize, Serialize};
 
-/// A stretch of time on one track.
+/// A stretch of time on one track, or on one of the master's envelope lanes with the track
+/// [`TrackId::MASTER`].
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct Area {
     pub track: TrackId,
@@ -87,8 +88,11 @@ impl<'p> Tracks<'p> {
         if let Some(k) = self.work.iter().position(|w| w.track == track) {
             return self.work.get_mut(k);
         }
-        let t = self.p.track(track)?;
-        self.work.push(Work { track, items: t.items.clone(), lanes: t.automation.clone(), changed_items: false, changed_lanes: false });
+        let (items, lanes) = match track {
+            TrackId::MASTER => (Vec::new(), self.p.master.automation.clone()),
+            _ => self.p.track(track).map(|t| (t.items.clone(), t.automation.clone()))?,
+        };
+        self.work.push(Work { track, items, lanes, changed_items: false, changed_lanes: false });
         self.work.last_mut()
     }
 
@@ -102,7 +106,10 @@ impl<'p> Tracks<'p> {
                 edits.push(Edit::SetItems { track: w.track, items: w.items });
             }
             if w.changed_lanes {
-                edits.push(Edit::SetAutomation { id: w.track, lanes: w.lanes });
+                edits.push(match w.track {
+                    TrackId::MASTER => Edit::MasterAutomation { lanes: w.lanes },
+                    id => Edit::SetAutomation { id, lanes: w.lanes },
+                });
             }
         }
         (!edits.is_empty()).then_some(Edit::Batch(edits))
@@ -211,6 +218,9 @@ pub fn split(p: &Project, areas: &[Area]) -> Option<Edit> {
 pub fn shift(p: &Project, areas: &[Area], secs: f64, rows: isize, list: &[TrackId], copy: bool) -> Option<(Edit, Vec<Area>)> {
     let secs = areas.iter().map(|a| a.start).fold(secs, |s, start| s.max(-start));
     let land = |t: TrackId| -> Option<TrackId> {
+        if t == TrackId::MASTER {
+            return Some(t);
+        }
         let row = list.iter().position(|&x| x == t)? as isize;
         Some(list[(row + rows).clamp(0, list.len() as isize - 1) as usize])
     };
@@ -223,9 +233,16 @@ pub fn shift(p: &Project, areas: &[Area], secs: f64, rows: isize, list: &[TrackI
     }
     let mut taken = Vec::new();
     for a in areas.iter().filter(|a| a.end > a.start) {
-        let (Some(t), Some(to)) = (p.track(a.track), land(a.track)) else { continue };
-        let items = t.items.iter().filter(|i| a.crosses(i)).filter_map(|i| i.cut(a.start, a.end).1).collect();
-        let points = t.automation.iter().filter(|l| !l.curve.is_empty() && a.takes(l)).map(|l| (l.target, cut_curve(&l.curve, a.start, a.end).1)).collect();
+        let Some(to) = land(a.track) else { continue };
+        let (items, lanes): (&[Item], &[Lane]) = match a.track {
+            TrackId::MASTER => (&[], &p.master.automation),
+            id => match p.track(id) {
+                Some(t) => (&t.items, &t.automation),
+                None => continue,
+            },
+        };
+        let items = items.iter().filter(|i| a.crosses(i)).filter_map(|i| i.cut(a.start, a.end).1).collect();
+        let points = lanes.iter().filter(|l| !l.curve.is_empty() && a.takes(l)).map(|l| (l.target, cut_curve(&l.curve, a.start, a.end).1)).collect();
         taken.push(Taken { to, from: a.track, area: *a, items, points });
     }
     if taken.is_empty() {
@@ -401,6 +418,24 @@ mod tests {
         assert_eq!(spans(&p, 0), [(0.0, 4.0), (5.0, 7.0)], "copying the volume lane's area copies no items");
         assert_eq!(p.tracks[0].automation[0].curve.value_at(6.0), Some(-12.0));
         assert_eq!(moved[0].envelope, Some(Target::Volume));
+    }
+
+    #[test]
+    fn an_area_on_a_master_envelope_takes_its_points_and_moves_only_along_the_master() {
+        let (mut p, ids) = project();
+        let mut vol = Lane::new(Target::Volume);
+        vol.curve = Curve::new(vec![Point::new(0.0, 0.0), Point::new(2.0, -12.0), Point::new(4.0, 0.0)]);
+        p.master.automation = vec![vol];
+        let area = Area { envelope: Some(Target::Volume), ..Area::new(TrackId::MASTER, 1.0, 3.0) };
+        assert!(linked(&p, &[area]).len() == 1 && split(&p, &[area]).is_none());
+        let (e, moved) = shift(&p, &[area], 4.0, 2, &ids, true).unwrap();
+        e.apply(&mut p).unwrap();
+        assert_eq!(p.master.automation[0].curve.value_at(6.0), Some(-12.0), "copied later on the master");
+        assert_eq!(moved[0].track, TrackId::MASTER, "rows don't take it onto a track");
+        assert_eq!(p.tracks[2].automation, [], "nor its points");
+        delete(&p, &[area]).unwrap().apply(&mut p).unwrap();
+        assert!(!p.master.automation[0].curve.points.iter().any(|q| q.at == 2.0));
+        assert_eq!(p.tracks[0].automation[0].curve.points.len(), 3, "a track's lane is left alone");
     }
 
     #[test]

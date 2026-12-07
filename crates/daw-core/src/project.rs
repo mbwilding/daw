@@ -243,6 +243,8 @@ pub const MAX_OVERSAMPLE: usize = 16;
 pub const TAKE_CHAIN: u64 = 1 << 62;
 /// The bit that marks a [`TrackId`] as naming a track's input effects.
 pub const INPUT_CHAIN: u64 = 1 << 61;
+/// The bit that marks a [`TrackId`] as standing for the master, see [`TrackId::MASTER`].
+pub const MASTER_TRACK: u64 = 1 << 60;
 
 impl ItemId {
     /// The owner that names this item's playing take's effects where an effect chain's owner
@@ -253,6 +255,9 @@ impl ItemId {
 }
 
 impl TrackId {
+    /// Stands for the master where a track is asked for: razor areas on its envelope lanes.
+    pub const MASTER: TrackId = TrackId(MASTER_TRACK);
+
     /// The owner that names this track's input effects where a chain's owner is asked for.
     pub fn input_chain(self) -> TrackId {
         TrackId(self.0 | INPUT_CHAIN)
@@ -2423,6 +2428,13 @@ pub struct Master {
     /// This person sees the master's automation lanes under its row.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub show_automation: bool,
+    /// This person keeps the master out of the arrange view's track panel, as REAPER's
+    /// `MASTERTRACKVIEW` with its first field 0.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub hide_in_arrange: bool,
+    /// This person keeps the master's strip out of the mixer, as REAPER's `MIXERUIFLAGS` 256.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub hide_in_mixer: bool,
     /// How many channels it carries, as REAPER's `MASTER_NCH`: even, from 2 to
     /// [`crate::chans::MAX_CHANNELS`]. Tracks with no folder land on its pairs by their
     /// `parent_chans`, and its plugins, meters, outputs and renders take every one.
@@ -2456,7 +2468,7 @@ fn first_pair() -> Vec<HwOut> {
 
 impl Default for Master {
     fn default() -> Self {
-        Master { volume_db: 0.0, pan: 0.0, fx: Vec::new(), outputs: first_pair(), mute: false, mono: Default::default(), polarity: false, automation: Vec::new(), auto_mode: Default::default(), show_automation: false, channels: crate::chans::STEREO, fx_oversample: Default::default(), fx_pdc: Default::default() }
+        Master { volume_db: 0.0, pan: 0.0, fx: Vec::new(), outputs: first_pair(), mute: false, mono: Default::default(), polarity: false, automation: Vec::new(), auto_mode: Default::default(), show_automation: false, hide_in_arrange: false, hide_in_mixer: false, channels: crate::chans::STEREO, fx_oversample: Default::default(), fx_pdc: Default::default() }
     }
 }
 

@@ -112,6 +112,8 @@ pub fn read(text: &str, dir: &Path) -> Result<Project, String> {
             p.master.pan = pan(num(v, 2));
         }
         "MASTERMUTESOLO" => p.master.mute = int(v, 1).unwrap_or(0) & 1 != 0,
+        "MASTERTRACKVIEW" => p.master.hide_in_arrange = int(v, 1) == Some(0),
+        "MIXERUIFLAGS" => p.master.hide_in_mixer = int(v, 2).unwrap_or(0) & 256 != 0,
         "MASTER_FX" => master_fx = flag(v, 1),
         "MASTER_NCH" => p.master.channels = crate::chans::clamp_channels(int(v, 1).unwrap_or(2).clamp(2, crate::chans::MAX_CHANNELS as i64) as u8),
         "MARKER" => marker(v, &cx, &mut p, &mut open),
@@ -4758,6 +4760,19 @@ GROUP_FLAGS {}
         assert_eq!(t.midi_out, Some(crate::project::MidiOut { port: format!("{PORT_BY_INDEX}2"), channel: 0 }));
         assert_eq!((t.armed, t.input, t.monitor), (true, crate::project::Input { channel: 2, stereo: true }, true));
         assert_eq!(p.tracks[1].play_offset, 0.0, "a bypassed offset doesn't apply");
+    }
+
+    #[test]
+    fn where_the_master_shows_comes_in_from_reaper_7_86s_lines() {
+        let p = project("MIXERUIFLAGS 11 48 0
+            MASTERTRACKVIEW 0 0.6667 0.5 0.5 0 0 0 0 0 0 0 0 0 0 1");
+        assert!(p.master.hide_in_arrange && !p.master.hide_in_mixer, "REAPER's own default: the mixer only");
+        let p = project("MIXERUIFLAGS 11 304 0
+            MASTERTRACKVIEW 1 0.6667 0.5 0.5 0 0 0 0 0 0 0 0 0 0 1");
+        assert!(!p.master.hide_in_arrange && p.master.hide_in_mixer);
+        let p = project("<TRACK
+            >");
+        assert!(!p.master.hide_in_arrange && !p.master.hide_in_mixer, "shown where the project doesn't say");
     }
 
     #[test]

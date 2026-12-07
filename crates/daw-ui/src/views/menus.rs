@@ -194,7 +194,7 @@ fn view_menu(s: &State) -> PopupMenu {
         .item(item("dock-matrix", "Routing matrix").checked(s.dock == Dock::Matrix));
     let panels = if cfg!(debug_assertions) { panels.item(item("dock-console", "Console").checked(s.dock == Dock::Console)) } else { panels };
     PopupMenu::new()
-        .item(item("toggle-master-track", "Master track").checked(s.settings.show_master))
+        .item(item("toggle-master-track", "Master track").checked(!s.project.master.hide_in_arrange))
         .item(item("toggle-tempo", "Tempo track").checked(s.settings.show_tempo))
         .separator()
         .item(item("toggle-browser", "Browser").checked(!s.settings.hide_browser))
@@ -236,6 +236,7 @@ fn view_menu(s: &State) -> PopupMenu {
 pub fn mixer_menu(s: &State) -> PopupMenu {
     PopupMenu::new()
         .item(item("mixer-top-level", "Show only top level tracks").checked(s.settings.mixer_top_level))
+        .item(item("toggle-master-mixer", "Show master track in mixer").checked(!s.project.master.hide_in_mixer))
         .item(item("master-left", "Show the master on the left").checked(s.settings.master_left))
         .item(item("show-all-tracks", "Show every hidden track").enabled(s.project.tracks.iter().any(|t| t.hide_in_mixer || t.hide_in_arrange || t.mixer_collapsed)))
 }
@@ -904,8 +905,10 @@ pub enum Cmd {
     TrackIo,
     /// Open the master's outputs window.
     MasterIo,
-    /// Show the master as a row at the top of the arrange view, or hide it.
+    /// Show the master at the top of the arrange view's track panel, or hide it.
     MasterTrack,
+    /// Show the master's strip in the mixer, or hide it.
+    MasterStrip,
     /// Show the master's automation lanes under its row, or hide them.
     MasterAutomation,
     MasterAutoMode(daw_core::Mode),
@@ -985,6 +988,7 @@ impl Cmd {
             "toggle-dock" => Cmd::ToggleDock,
             "toggle-tempo" => Cmd::ToggleTempo,
             "toggle-master-track" => Cmd::MasterTrack,
+            "toggle-master-mixer" => Cmd::MasterStrip,
             "master-automation" => Cmd::MasterAutomation,
             m if m.starts_with("master-auto-mode-") => Cmd::MasterAutoMode(daw_core::Mode::ALL.into_iter().find(|x| x.label().eq_ignore_ascii_case(&m[17..]))?),
             "automation" => Cmd::Automation,
@@ -1452,12 +1456,8 @@ pub fn run(s: &mut State, cmd: Cmd) -> Ran {
         Cmd::ToggleDock => s.toggle_dock(),
         Cmd::ToggleTempo => s.toggle_tempo(),
         Cmd::MasterTrack => s.toggle_master_row(),
-        Cmd::MasterAutomation => {
-            if !s.project.master.show_automation {
-                s.settings.show_master = true;
-            }
-            s.toggle_automation(None);
-        }
+        Cmd::MasterAutomation => s.toggle_automation(None),
+        Cmd::MasterStrip => s.toggle_master_strip(),
         Cmd::MasterAutoMode(mode) => s.set_owner_auto_mode(None, mode),
         Cmd::Automation => {
             if let Some(id) = s.selected {
@@ -2146,7 +2146,7 @@ fn master_automation(s: &State) -> PopupMenu {
     let m = &s.project.master;
     let modes = daw_core::Mode::ALL.map(|x| (format!("master-auto-mode-{}", x.label().to_lowercase()), x.label().to_string()));
     PopupMenu::new()
-        .item(PopupItem::new("master-automation", "Show master automation").checked(m.show_automation && s.settings.show_master))
+        .item(PopupItem::new("master-automation", "Show master automation").checked(m.show_automation && !m.hide_in_arrange))
         .item(PopupItem::new("playrate-lane", "Play rate envelope").checked(m.automation.iter().any(|l| l.target == daw_core::Target::PlayRate)))
         .submenu("Master automation mode", PopupMenu::picker(modes, &format!("master-auto-mode-{}", m.auto_mode.label().to_lowercase())))
 }
@@ -2154,7 +2154,7 @@ fn master_automation(s: &State) -> PopupMenu {
 /// The master's right click menu, in the arrange view and the mixers: its automation, outputs
 /// and levels, then showing it, and in a mixer how the mixer lays out.
 pub fn master_context_menu(s: &State, mixer: bool) -> PopupMenu {
-    let m = master_menu(s).separator().item(PopupItem::new("toggle-master-track", "Show master track in arrange view").checked(s.settings.show_master));
+    let m = master_menu(s).separator().item(PopupItem::new("toggle-master-track", "Show master track in track control panel").checked(!s.project.master.hide_in_arrange));
     if mixer { m.separator().submenu("Mixer", mixer_menu(s)) } else { m }
 }
 
@@ -2211,7 +2211,7 @@ pub fn arrange_menu(s: &State) -> PopupMenu {
 pub fn mixer_empty_menu(s: &State) -> PopupMenu {
     append(PopupMenu::new().item(PopupItem::new("track-add", "Insert new track")).separator(), &mixer_menu(s))
         .separator()
-        .item(PopupItem::new("toggle-master-track", "Show master track in arrange view").checked(s.settings.show_master))
+        .item(PopupItem::new("toggle-master-track", "Show master track in track control panel").checked(!s.project.master.hide_in_arrange))
 }
 
 /// A track's right click menu from its empty space, `secs` being where in time it was clicked.

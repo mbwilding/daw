@@ -402,6 +402,19 @@ fn circle([x, y]: [f32; 2], r: f32) -> Vec<[f32; 2]> {
     (0..16).map(|k| k as f32 / 16.0 * std::f32::consts::TAU).map(|a| [x + r * a.cos(), y + r * a.sin()]).collect()
 }
 
+/// Whether `x`, `y` in a lane `w` by `h` is on one of its points, their curve handles or a
+/// segment, where the envelope's own modifiers win over a razor drag.
+fn on_curve(s: &State, lane: LaneId, x: f32, y: f32, w: f32, h: f32) -> bool {
+    let spec = s.lane_spec(lane);
+    let f = frame(s, lane, spec, w, h);
+    let (pts, t) = (s.lane_points(lane), &s.project.tempo);
+    if f.hit(t, &pts, x, y).is_some() || (0..pts.len()).any(|i| f.handle(t, &pts, i).is_some_and(|[hx, hy]| (hx - x).hypot(hy - y) <= HIT)) {
+        return true;
+    }
+    let free = at_free(s, spec.axis, f.bar(x));
+    stretch(&pts, free).is_some_and(|i| i + 1 < pts.len() && daw_core::curve::value_at(&pts, free).is_some_and(|v| (f.y(v) - y).abs() <= HIT))
+}
+
 fn drag(s: &mut State, lane: LaneId, d: &mut Drag, tx: &mut Tx) {
     use crate::mouse::{Act, act_for};
     let spec = s.lane_spec(lane);
@@ -832,7 +845,7 @@ pub fn lane(s: &State, lane: LaneId, key: &str, w: f32, h: f32) -> El {
         .on_drag(move |s: &mut State, d: &mut Drag, tx: &mut Tx| {
             if tx.button() != rune_ui::PointerButton::Primary {
                 button_drag(s, lane, d, tx)
-            } else if !super::arrange::razor_on_lane(s, lane, d, tx) {
+            } else if (d.phase == Phase::Down && on_curve(s, lane, d.x, d.y, d.w, d.h)) || !super::arrange::razor_on_lane(s, lane, d, tx) {
                 drag(s, lane, d, tx)
             }
         })
@@ -1139,7 +1152,6 @@ mod tests {
     fn envelope_points_segments_and_lanes_take_reapers_mouse_modifiers() {
         use crate::cursor::{click_with, double_with, drag_with, mods};
         let mut s = State::new();
-        s.settings.show_master = true;
         s.add_lane(None, daw_core::Target::Volume);
         let lane = LaneId::Auto(None, 0);
         s.lane_set(lane, vec![Point::new(1.0, -12.0), Point::new(3.0, -12.0), Point::new(5.0, -6.0)], Gesture::Step);
@@ -1193,7 +1205,6 @@ mod tests {
         use rune_ui::PointerButton::Secondary;
         let mut s = State::new();
         s.add_track();
-        s.settings.show_master = true;
         s.add_lane(None, daw_core::Target::Volume);
         let lane = LaneId::Auto(None, 0);
         s.lane_set(lane, vec![Point::new(1.0, -12.0), Point::new(3.0, -12.0), Point::new(5.0, -6.0)], Gesture::Step);
@@ -1236,7 +1247,6 @@ mod tests {
     fn shift_alt_moves_a_segment_keeping_its_edges_and_ctrl_double_click_edits_a_point() {
         use crate::cursor::{double_with, drag_with, mods};
         let mut s = State::new();
-        s.settings.show_master = true;
         s.add_lane(None, daw_core::Target::Volume);
         let lane = LaneId::Auto(None, 0);
         s.lane_set(lane, vec![Point::new(1.0, -12.0), Point::new(3.0, -12.0), Point::new(5.0, -6.0)], Gesture::Step);

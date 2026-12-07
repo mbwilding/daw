@@ -73,6 +73,8 @@ A time signature change without a tempo point beside it drags by bars. A combine
 | | Alt click | Deselect items | Same | same (new) |
 | | Ctrl+Alt click | Clear time selection | Same | same (new) |
 | Track control panel (`tcp-double`) | double click | Select all items on the track | Same; on the name it renames, as REAPER's | same (was: rename anywhere) |
+| Master track panel | click | Select the master | Same: the master alone, the tracks deselected | same (new) |
+| Master track lane | drop media | (not checked) | A new track, as dropping below the last track does | new |
 | | Shift / Ctrl double click | Add / toggle the track's items | Same | same (new) |
 | Arrange right drag (`arrange-right`) | right drag | Marquee select items | Same, across every track the box covers; a right click without moving still opens the menu | same (new) |
 | | Shift right drag | Marquee add to item selection | Same | same (new) |
@@ -157,6 +159,7 @@ A time signature change without a tempo point beside it drags by bars. A combine
 | | Shift+Alt drag | Move segment preserving edge points | Same: points at the segment's ends stay and copies of them move | same (new) |
 | | Ctrl+Alt drag | Move segment finely | Same | same (new) |
 | Envelope segment (`env-segment-double`) | Alt double click | Reset curvature | Same | same (new) |
+| Envelope lane, a track's or the master's | Alt drag away from points and segments | Razor area on the lane alone | Same; on a point or segment the envelope's own Alt actions win | same |
 | Envelope lane (`env-lane`) | drag | Marquee (REAPER: right drag) | Marquee | differs: kept on the left drag too, as a left button way to the box |
 | Envelope lane (`arrange-right`) | right drag | The arrange view's right drag: marquee select points | Same: the box picks the lane's points, Shift adds, a toggle flips them; Ctrl selects time, Alt draws a razor area on the lane alone, Ctrl+Alt zooms, Ctrl+Alt+Shift hand scrolls, as over a track; a right click without moving still opens the lane's menu | same (new) |
 | | click | Deselect points | Same | same (was: added a point) |
@@ -246,6 +249,7 @@ REAPER 7.86's stock keys, read from its action list with no `reaper-kb.ini`. Pla
 | Alt+arrows | Scroll the view | `scroll-left`, `scroll-right`, `scroll-up`, `scroll-down` | same (new) |
 | Ctrl+Up / Ctrl+Down | Nudge track volume up / down | `track-volume-up` / `track-volume-down`, a decibel | same (new) |
 | Ctrl+Shift+Up / Down, Page Up / Down | Zoom in / out vertically | `zoom-taller` / `zoom-shorter` | same (new) |
-| Ctrl+Alt+Down / Ctrl+Alt+Up | Go to next / previous track | `track-next` / `track-prev`, scrolled just into view | same (new) |
+| Ctrl+Alt+Down / Ctrl+Alt+Up | Go to next / previous track | `track-next` / `track-prev`, scrolled just into view; from the selected master, down goes to track 1 and up stays, and up from track 1 never goes back to the master, as REAPER 7.86's | same (new) |
+| Ctrl+Alt+M | View: Toggle master track visible | `toggle-master-track` | same (new) |
 | Ctrl+Alt+Shift+Down / Up | The same, leaving other tracks selected | `track-next-add` / `track-prev-add` | same (new) |
 | Shift+Up / Shift+Down | Increase / decrease peaks display zoom | `zoom-peaks-in` / `zoom-peaks-out`, each step drawing waveforms 1.4 times as tall, up to 64 times | same (new) |

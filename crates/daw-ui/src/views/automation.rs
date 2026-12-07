@@ -237,8 +237,8 @@ impl State {
         if !self.project.master.show_automation {
             steps.push(Edit::MasterShowAutomation { on: true });
         }
-        self.settings.show_master = true;
-        self.edit("Playrate envelope", Edit::Batch(steps));
+        let e = self.with_master_row(Edit::Batch(steps));
+        self.edit("Playrate envelope", e);
     }
 
     pub fn toggle_automation(&mut self, id: impl Into<Owner>) {
@@ -247,7 +247,8 @@ impl State {
             return;
         }
         let on = !self.project.shows_automation(id);
-        self.edit(if on { "Show automation" } else { "Hide automation" }, Edit::show_lanes(id, on));
+        let e = if on && id.is_none() { self.with_master_row(Edit::show_lanes(id, on)) } else { Edit::show_lanes(id, on) };
+        self.edit(if on { "Show automation" } else { "Hide automation" }, e);
     }
 
     /// Set the automation mode of the master, or of a track and the tracks it moves with.

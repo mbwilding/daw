@@ -1,5 +1,7 @@
 //! The master as a row at the top of the arrange view, as REAPER shows it in its track panel:
-//! a header with what applies to the master, then its automation lanes.
+//! a header with what applies to the master, then its automation lanes. It stays put above
+//! the tracks as they scroll, as REAPER 7 pins it by default; clicking it selects it, and
+//! media dropped on it goes on a new track, as nothing but envelopes can go on the master.
 
 use super::arrange::{FADER_ROW_H, PANEL_W, READOUT_W};
 use super::automation::{master_color, master_height, master_rows};
@@ -25,9 +27,13 @@ pub fn view(s: &State, row_h: f32, width: f32) -> El {
         .key("master-row")
         .w_full()
         .h(row_h)
-        .on_secondary_press(|s: &mut State, at, tx| super::menus::master_context(s, at, tx))
+        .on_press(|s: &mut State| s.select_master())
+        .on_secondary_press(|s: &mut State, at, tx| {
+            s.select_master();
+            super::menus::master_context(s, at, tx)
+        })
         .child(header(s))
-        .child(el().grow(1.0).h_full().fill(fg(0.015)))
+        .child(super::arrange::new_track_drops(el().key("master-lane").grow(1.0).h_full().fill(fg(0.015)), Target::Master))
         .child(el().absolute(0.0, row_h - 1.0).w_full().h(1.0).fill(fg(0.05)))
         .children(hovered.then(|| el().absolute(0.0, 0.0).w_full().h(row_h).fill(CYAN().alpha(0.06)).border(1.5, CYAN().alpha(0.6)).motion(rune_ui::Spring::NONE)));
     col()
@@ -41,13 +47,14 @@ pub fn view(s: &State, row_h: f32, width: f32) -> El {
 fn header(s: &State) -> El {
     let m = &s.project.master;
     let color = master_color();
+    let selected = s.master_selected();
     let meter = &s.lives.master;
     let pan = m.pan;
     let title = row()
         .gap(6.0)
         .center_y()
         .child(el().w(18.0))
-        .child(text("Master").font(NAME).color(if m.mute { DIM() } else { TEXT() }).truncate().grow(1.0).min_w(0.0))
+        .child(text("MASTER").font(NAME).color(if m.mute { DIM() } else { TEXT() }).truncate().grow(1.0).min_w(0.0))
         .child(text(format!("→ {}", s.master_summary())).font(SMALL).color(FAINT()).truncate().max_w(90.0))
         .child(kit::knob("hpan-master", Bipolar { value: pan, reset: 0.0, size: 18.0 }, color, "Master pan", &kit::pan_text(pan), |s: &mut State, pan, g| s.gesture("Pan", Edit::MasterPan { pan }, g)));
     let toggles = row()
@@ -88,8 +95,9 @@ fn header(s: &State) -> El {
     row()
         .w(PANEL_W)
         .h_full()
-        .fill(STRIP_MASTER().alpha(0.55))
-        .child(el().w(4.0).h_full().fill(color).opacity(if m.mute { 0.35 } else { 1.0 }).box_shadow(glow(color, 10.0, 0.8)))
+        .fill(if selected { STRIP_MASTER().mix(color, 0.14) } else { STRIP_MASTER().alpha(0.55) })
+        .children(selected.then(|| el().key("master-picked").absolute(0.0, 0.0).w(PANEL_W).h_full().border(1.0, color.alpha(0.55))))
+        .child(el().w(4.0).h_full().fill(color).opacity(if m.mute { 0.35 } else { 1.0 }).box_shadow(glow(color, if selected { 18.0 } else { 10.0 }, 0.8)))
         .child(col().grow(1.0).min_w(0.0).pl(6.0).pr(10.0).py(6.0).justify_center().child(body))
 }
 
@@ -118,8 +126,7 @@ mod tests {
     fn the_lane_code_edits_the_masters_lanes_and_one_undo_takes_each_back() {
         let mut s = State::new();
         crate::demo::items(&mut s);
-        run(&mut s, Cmd::parse("toggle-master-track").unwrap());
-        assert!(s.settings.show_master);
+        assert!(!s.project.master.hide_in_arrange, "shown at the top of the track panel by default");
         s.add_lane(None, Target::Volume);
         s.add_lane(None, Target::Width);
         s.add_lane(None, Target::Pan);
@@ -149,7 +156,6 @@ mod tests {
     fn the_masters_row_draws_its_lanes_takes_points_and_moves_its_fader() {
         let mut s = State::new();
         crate::demo::items(&mut s);
-        s.settings.show_master = true;
         s.add_lane(None, Target::Volume);
         let mut rt = crate::cursor::window(s);
         for key in ["hpan-master", "arrange-master-mute", "arrange-master-mono", "auto-master", "fx-master-row", "io-master-row", "auto-add-master"] {
@@ -179,5 +185,106 @@ mod tests {
             assert!(m.volume_db < -1.0, "{}", m.volume_db);
             assert!(!m.show_automation, "the chip hides the lanes");
         });
+    }
+
+    fn keyed(s: State) -> rune_ui::Runtime<State> {
+        let mut rt = crate::cursor::window(s);
+        rt.on_key = Some(crate::app::on_key);
+        rt
+    }
+
+    fn has(rt: &rune_ui::Runtime<State>, key: &str) -> bool {
+        rt.elements().iter().any(|e| e.key.as_deref() == Some(key))
+    }
+
+    fn press(rt: &mut rune_ui::Runtime<State>, key: rune_ui::Key, mods: rune_ui::Mods, clock: &mut f64) {
+        rt.key(rune_ui::KeyEvent { key, mods });
+        settle(rt, clock);
+    }
+
+    fn settle(rt: &mut rune_ui::Runtime<State>, clock: &mut f64) {
+        for _ in 0..30 {
+            *clock += 0.05;
+            rt.frame(*clock);
+        }
+    }
+
+    #[test]
+    fn the_master_shows_in_the_track_panel_and_mixer_until_each_toggle_hides_it_for_this_person() {
+        let mut s = State::new();
+        crate::demo::items(&mut s);
+        let first = s.project.tracks[0].id;
+        let mut rt = keyed(s);
+        let mut clock = 0.1;
+        assert!(has(&rt, "master-row") && has(&rt, "dock-strip-master"), "both shown by default");
+        let ctrl_alt = rune_ui::Mods { cmd: true, ctrl: true, alt: true, ..Default::default() };
+        press(&mut rt, rune_ui::Key::Command('m'), ctrl_alt, &mut clock);
+        assert!(rt.state.project.master.hide_in_arrange, "Ctrl+Alt+M, as REAPER's View > Master track");
+        assert_eq!(rt.state.history.undo_label(), Some("Hide master track"));
+        assert!(!has(&rt, "master-row") && has(&rt, "dock-strip-master"));
+        rt.update(|s, _| {
+            run(s, Cmd::parse("toggle-master-mixer").unwrap());
+        });
+        settle(&mut rt, &mut clock);
+        assert!(!has(&rt, "dock-strip-master") && has(&rt, &format!("dock-strip-mute-{}", first.0)), "the tracks' strips stay");
+        let personal = [daw_core::Edit::MasterShowInArrange { on: true }, daw_core::Edit::MasterShowInMixer { on: true }];
+        assert!(personal.iter().all(|e| e.scope() == daw_core::Scope::Personal), "never sent to collaborators");
+        rt.update(|s, _| {
+            s.undo();
+            s.undo();
+        });
+        settle(&mut rt, &mut clock);
+        assert!(has(&rt, "master-row") && has(&rt, "dock-strip-master"));
+        rt.update(|s, _| {
+            run(s, Cmd::parse("toggle-master-track").unwrap());
+            run(s, Cmd::parse("master-automation").unwrap());
+        });
+        assert!(!rt.state.project.master.hide_in_arrange && rt.state.project.master.show_automation, "showing its lanes brings the row back");
+    }
+
+    #[test]
+    fn clicking_the_master_selects_it_and_the_next_track_key_goes_down_to_track_one() {
+        let mut s = State::new();
+        crate::demo::items(&mut s);
+        let ids: Vec<daw_core::TrackId> = s.project.tracks.iter().map(|t| t.id).collect();
+        s.select_tracks(&[ids[1]]);
+        let mut rt = keyed(s);
+        let mut clock = 0.1;
+        let lane = crate::cursor::rect(&rt, "master-lane");
+        click(&mut rt, [lane[0] + lane[2] / 2.0, lane[1] + lane[3] / 2.0], clock);
+        clock += 0.3;
+        assert!(rt.state.master_selected() && rt.state.selected_tracks().is_empty(), "the master alone");
+        assert!(has(&rt, "master-picked"));
+        let ctrl_alt = rune_ui::Mods { cmd: true, ctrl: true, alt: true, ..Default::default() };
+        press(&mut rt, rune_ui::Key::Up, ctrl_alt, &mut clock);
+        assert!(rt.state.master_selected(), "nothing above the master");
+        press(&mut rt, rune_ui::Key::Down, ctrl_alt, &mut clock);
+        assert_eq!((rt.state.selected, rt.state.master_selected()), (Some(ids[0]), false));
+        assert!(!has(&rt, "master-picked"));
+        press(&mut rt, rune_ui::Key::Up, ctrl_alt, &mut clock);
+        assert_eq!(rt.state.selected, Some(ids[0]), "REAPER 7.86's previous track stays on track 1");
+    }
+
+    #[test]
+    fn media_dropped_on_the_master_goes_on_a_new_track_and_a_track_dragged_onto_it_lands_first_at_the_top_level() {
+        let mut s = State::new();
+        crate::demo::items(&mut s);
+        let n = s.project.tracks.len();
+        let last = s.project.tracks[1].id;
+        let mut rt = keyed(s);
+        let mut clock = 0.1;
+        let lane = crate::cursor::rect(&rt, "master-lane");
+        rt.drop_files(vec![std::path::PathBuf::from("cover.png")], Some((lane[0] + 200.0, lane[1] + lane[3] / 2.0)));
+        settle(&mut rt, &mut clock);
+        let p = &rt.state.project;
+        assert_eq!(p.tracks.len(), n + 1, "a new track, as dropping below the tracks makes");
+        assert_eq!(p.tracks[n].items.len(), 1);
+        assert!(p.tracks[..n].iter().all(|t| t.items.iter().all(|i| i.take().is_none_or(|k| k.name != "cover.png"))));
+        let head = crate::cursor::rect(&rt, &format!("row-{}", last.0));
+        let row = crate::cursor::rect(&rt, "master-row");
+        crate::cursor::drag_with(&mut rt, (head[0] + 60.0, head[1] + 10.0), (0.0, row[1] + row[3] / 2.0 - head[1] - 10.0), rune_ui::Mods::default(), &mut clock);
+        let p = &rt.state.project;
+        assert_eq!(p.tracks[0].id, last, "above track one is as high as a track goes");
+        assert_eq!(p.routing().depth(last), 0, "never inside the master");
     }
 }

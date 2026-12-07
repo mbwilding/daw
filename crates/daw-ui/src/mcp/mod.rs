@@ -504,11 +504,14 @@ mod tests {
         assert!(!call(&mut s, "edit", json!({ "edit": { "ShowAutomation": { "id": id, "on": true } } })).0);
         assert!(!call(&mut s, "command", json!({ "id": "grid-8T" })).0);
         assert!(!call(&mut s, "command", json!({ "id": "toggle-tempo" })).0);
+        assert!(!call(&mut s, "command", json!({ "id": "toggle-master-mixer" })).0);
+        assert!(!call(&mut s, "edit", json!({ "edit": { "MasterShowInArrange": { "on": false } } })).0);
         let (_, state) = call(&mut s, "get_state", json!({}));
         let state: Value = serde_json::from_str(&state).unwrap();
         assert_eq!(state["tempo"]["map"]["changes"][0]["value"], 140.0);
         assert_eq!(state["tempo"]["map"]["signatures"][0]["num"], 7);
         assert_eq!(state["tempo"]["shown"], true);
+        assert_eq!((&state["master"]["row_shown"], &state["master"]["strip_shown"]), (&json!(false), &json!(false)));
         assert_eq!(state["snap"]["grid"], "1/8T");
         let lanes = &state["tracks"][0]["automation"];
         assert_eq!(lanes[0]["name"], "Volume");

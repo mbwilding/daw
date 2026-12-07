@@ -102,8 +102,22 @@ impl State {
         }
     }
 
+    /// Select the master alone, as clicking its row in the track panel does.
+    pub fn select_master(&mut self) {
+        self.selected = None;
+        self.picked.clear();
+        self.item = None;
+        self.master_picked = true;
+    }
+
+    /// Whether the master is selected: clicked last, with no track selected since.
+    pub fn master_selected(&self) -> bool {
+        self.master_picked && self.selected.is_none()
+    }
+
     /// Select tracks exactly, the last of them taking the keys and menus.
     pub fn select_tracks(&mut self, ids: &[TrackId]) {
+        self.master_picked = false;
         let kept: Vec<TrackId> = ids.iter().copied().filter(|&id| self.project.track(id).is_some()).collect();
         self.selected = kept.last().copied();
         self.picked.clear();
@@ -116,6 +130,7 @@ impl State {
     /// A click on track `id` with `mods` held.
     pub fn click_track(&mut self, id: TrackId, mods: Mods) {
         self.item = None;
+        self.master_picked = false;
         if mods.shift
             && let Some(from) = self.selected
         {

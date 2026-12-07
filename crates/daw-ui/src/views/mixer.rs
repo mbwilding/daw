@@ -29,6 +29,8 @@ pub struct Geo {
     pub height: f32,
     /// The master strip comes before the tracks.
     pub master_left: bool,
+    /// The master strip shows.
+    pub master: bool,
 }
 
 impl Geo {
@@ -37,7 +39,7 @@ impl Geo {
         let n = tracks as f32;
         let avail = width - 32.0 - GAP * n;
         let w = (avail / (n + 1.3)).clamp(116.0, 210.0);
-        Geo { w, master_w: (w * 1.3).max(150.0), band_h: (height * 0.16).clamp(124.0, 260.0), fader_h: fader_h.unwrap_or(FADER_H).max(40.0), from: DragFrom::Mixer, inserts: 4, sends: true, height, master_left: false }
+        Geo { w, master_w: (w * 1.3).max(150.0), band_h: (height * 0.16).clamp(124.0, 260.0), fader_h: fader_h.unwrap_or(FADER_H).max(40.0), from: DragFrom::Mixer, inserts: 4, sends: true, height, master_left: false, master: true }
     }
 
     /// Docked under the arrange view: laid out as in a window of its own when the panel is
@@ -65,12 +67,13 @@ impl Geo {
     }
 
     fn width(&self, n: usize) -> f32 {
-        n as f32 * (self.w + GAP) + self.master_w
+        n as f32 * (self.w + GAP) + if self.master { self.master_w } else { 0.0 }
     }
 
     fn centre(&self, i: Option<usize>, n: usize) -> f32 {
         match i {
             Some(i) => self.centre_at(i as f32),
+            None if !self.master => n as f32 * (self.w + GAP),
             None if self.master_left => self.master_w / 2.0,
             None => n as f32 * (self.w + GAP) + self.master_w / 2.0,
         }
@@ -78,7 +81,7 @@ impl Geo {
 
     /// Where the first track strip starts.
     fn lead(&self) -> f32 {
-        if self.master_left { self.master_w + GAP } else { 0.0 }
+        if self.master_left && self.master { self.master_w + GAP } else { 0.0 }
     }
 
     /// The middle of a strip at a slot that may be between two while it moves.
@@ -88,7 +91,7 @@ impl Geo {
 
     /// This layout as the settings arrange it.
     fn arranged(self, s: &State) -> Self {
-        Geo { master_left: s.settings.master_left, ..self }
+        Geo { master_left: s.settings.master_left, master: !s.project.master.hide_in_mixer, ..self }
     }
 }
 
@@ -485,7 +488,7 @@ fn routing(s: &State, shown: &[&Track], g: Geo) -> El {
         None => g.centre(None, n),
     };
     let pitch = g.w + GAP;
-    for i in 0..=n {
+    for i in 0..n + usize::from(g.master) {
         let (to, x) = match shown.get(i) {
             Some(t) => (Some(t.id), centre(Some(i))),
             None => (None, centre(None)),
@@ -1017,6 +1020,9 @@ fn strips(s: &State, g: Geo, at: std::rc::Rc<[(TrackId, usize, usize)]>) -> Vec<
             }
         },
     ).virtual_rows_version(&version[..]);
+    if !g.master {
+        return vec![tracks];
+    }
     let master = strip(s, master_spec(s, "master"), g.master_w, g);
     if g.master_left { vec![master, tracks] } else { vec![tracks, master] }
 }
