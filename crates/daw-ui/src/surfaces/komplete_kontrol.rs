@@ -13,9 +13,9 @@
 //! 4 the keyboard has no page for the app's effects, so, as ReaKontrol does, the encoder's press
 //! turns the mixer over to the focused effect's parameters.
 
-use super::{Act, Out, Surface, View, model::StripKind};
+use super::model::{StripKind, write_volume};
+use super::{Act, Out, Surface, View};
 use std::collections::HashMap;
-use std::fmt::Write as _;
 
 const CC: u8 = 0xBF;
 const HEAD: [u8; 10] = [0xF0, 0x00, 0x21, 0x09, 0x00, 0x00, 0x44, 0x43, 0x01, 0x00];
@@ -283,15 +283,6 @@ impl KompleteKontrol {
             self.sysex(out, PARAM_VALUE, 0, k, |b| ascii(b, &p.text, NAME_MAX));
             self.cc(out, KNOB_PARAM + k, to_cc(p.norm));
         }
-    }
-}
-
-/// A fader's level as the keyboard shows it, such as "-6.0 dB" or "-inf dB".
-fn write_volume(out: &mut String, db: f32) {
-    if db <= daw_core::mix::MIN_DB || !db.is_finite() {
-        out.push_str("-inf dB");
-    } else {
-        let _ = write!(out, "{:.1} dB", if db.abs() < 0.05 { 0.0 } else { db });
     }
 }
 

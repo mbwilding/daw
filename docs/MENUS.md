@@ -564,11 +564,13 @@ Options > Preferences… (`preferences`, Ctrl+P). Pages on the left, a search bo
 
 ### Control/OSC/web
 
-Control surfaces, kept in this machine's settings. Each surface added gets its own group of options, its commands numbered by its id (`{n}`).
+Control surfaces, kept in this machine's settings. Each surface added gets its own group of options, its commands numbered by its id (`{n}`). OSC and web surfaces have text fields in place of MIDI ports: Enter or leaving a field runs its command with what was typed after the colon.
 
 | Option | Cmd |
 | --- | --- |
 | Add > Komplete Kontrol S MK2 / A / M | `surface-add-komplete-kontrol` |
+| Add > OSC (Open Sound Control) | `surface-add-osc` |
+| Add > Web browser interface | `surface-add-web` |
 | Refresh all surfaces | `surfaces-refresh` |
 | MIDI input > None | `surface-{n}-in-none` |
 | MIDI input > each port | `surface-{n}-in:{port}` |
@@ -578,6 +580,16 @@ Control surfaces, kept in this machine's settings. Each surface added gets its o
 | Surface offset > None to 128 tracks | `surface-{n}-offset-{tracks}` |
 | Tracks at once (for surfaces without a fixed bank) | `surface-{n}-size-{tracks}` |
 | Follow the selected track | `surface-{n}-follow` |
+| Local listen port (OSC) or Port (web), a field | `surface-{n}-listen:{port}` |
+| Device address (OSC), a field; empty for whoever last sent | `surface-{n}-host:{address}` |
+| Device port (OSC), a field | `surface-{n}-send:{port}` |
+| Pattern > Default (built in) (OSC) | `surface-{n}-pattern-default` |
+| Pattern > each pattern in the `osc` folder (OSC) | `surface-{n}-pattern:{name}` |
+| Import a REAPER pattern (.ReaperOSC)… (OSC) | `surface-{n}-import` |
+| Open the OSC patterns folder (OSC) | `surfaces-osc-folder` |
+| Tracks and parameters at once (OSC) | `surface-{n}-size-{tracks}` |
+| Allow other machines on the network (web) | `surface-{n}-lan` |
+| Username:password (web), a field; empty for none | `surface-{n}-login:{user}:{password}` |
 | Turned off | `surface-{n}-off` |
 | Remove | `surface-{n}-remove` |
 

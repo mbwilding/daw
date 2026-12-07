@@ -636,6 +636,13 @@ pub(crate) fn run_command(s: &mut State, id: &str, cx: &mut Ctx) -> Result<bool,
             None => return Err("opening an external editor needs the window".into()),
         },
         Ran::Ui(Ui::PickExternalEditor) => return Err("this asks for a file: use the settings tool, setting external_editor to the program's path".into()),
+        Ran::Ui(Ui::ImportOscPattern(_)) => return Err("this asks for a file: use the surfaces tool with import set to the .ReaperOSC file's path".into()),
+        Ran::Ui(Ui::OscFolder) => match (cx.tx.as_deref_mut(), crate::surfaces::pattern_folder()) {
+            (Some(tx), Some(dir)) => {
+                let _ = tx.open_path(dir);
+            }
+            _ => return Err("the OSC patterns folder is in the app's data folder, under osc".into()),
+        },
     }
     Ok(true)
 }

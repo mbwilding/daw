@@ -5,6 +5,16 @@
 use crate::app::State;
 use daw_core::{TrackId, control_surface::SurfaceTracks};
 
+/// A fader's level as surfaces show it, such as "-6.0 dB" or "-inf dB".
+pub fn write_volume(out: &mut String, db: f32) {
+    use std::fmt::Write as _;
+    if db <= daw_core::mix::MIN_DB || !db.is_finite() {
+        out.push_str("-inf dB");
+    } else {
+        let _ = write!(out, "{:.1} dB", if db.abs() < 0.05 { 0.0 } else { db });
+    }
+}
+
 /// What a surface shows of a track.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Strip {
@@ -19,11 +29,13 @@ pub struct Strip {
     pub kind: StripKind,
     /// Its peaks, left and right, as gains, held and falling as meters do.
     pub meter: [f32; 2],
+    /// Its colour, as 0xRRGGBB.
+    pub color: u32,
 }
 
 impl Default for Strip {
     fn default() -> Self {
-        Self { id: TrackId(0), name: String::new(), db: 0.0, pan: 0.0, mute: false, solo: false, armed: false, selected: false, kind: StripKind::Audio, meter: [0.0; 2] }
+        Self { id: TrackId(0), name: String::new(), db: 0.0, pan: 0.0, mute: false, solo: false, armed: false, selected: false, kind: StripKind::Audio, meter: [0.0; 2], color: 0 }
     }
 }
 
@@ -53,6 +65,31 @@ pub struct Transport {
     pub writing: bool,
 }
 
+/// Where the playhead is, in seconds and in the tempo map's bars and beats.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Position {
+    pub secs: f64,
+    /// Quarter notes from the start.
+    pub qn: f64,
+    /// The bar it's in, counted from 0.
+    pub bar: f64,
+    /// Beats into the bar, with a fraction, counted from 0.
+    pub beat: f64,
+    pub num: u32,
+    pub den: u32,
+}
+
+/// A marker or region as surfaces list it.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Mark {
+    pub name: String,
+    pub start: f64,
+    /// Where a region ends; a marker's is its start.
+    pub end: f64,
+    /// As 0xRRGGBB, or 0 for none.
+    pub color: u32,
+}
+
 /// Everything surfaces show, built once a frame.
 #[derive(Default)]
 pub struct Model {
@@ -66,6 +103,17 @@ pub struct Model {
     /// The name the selected track's Komplete Kontrol (or other NI) plugin goes by, which the
     /// keyboard focuses, or empty.
     pub instance: String,
+    /// The master, its id unused.
+    pub master: Strip,
+    pub position: Position,
+    /// The project's markers and regions, in its order, kept while it doesn't change.
+    pub markers: Vec<Mark>,
+    pub regions: Vec<Mark>,
+    /// Every menu command, as (id, where it is and its title), for a surface that lists them,
+    /// filled the first time one asks.
+    pub actions: Vec<(String, String)>,
+    pub wants_actions: bool,
+    marks_of: Option<u64>,
     orders: [Vec<usize>; 3],
     orders_of: Option<(u64, bool, usize)>,
     instance_of: (Option<TrackId>, Vec<(u64, bool)>),
@@ -107,6 +155,7 @@ impl Model {
             strip.mute = t.mute;
             strip.solo = t.solo;
             strip.armed = t.armed;
+            strip.color = t.color.0 & 0xFF_FFFF;
             strip.selected = s.selected == Some(t.id) || s.picked.contains(&t.id);
             strip.kind = if p.tracks.get(i + 1).is_some_and(|n| n.parent == Some(t.id)) {
                 StripKind::Folder
@@ -115,6 +164,34 @@ impl Model {
             } else {
                 StripKind::Audio
             };
+        }
+        let m = &mut self.master;
+        let peak = s.feed.as_ref().map_or([0.0; 2], |f| f.master);
+        m.meter = [peak[0].abs().max(m.meter[0] * fall), peak[1].abs().max(m.meter[1] * fall)];
+        if m.name.is_empty() {
+            m.name.push_str("Master");
+        }
+        (m.db, m.pan, m.mute) = (p.master.volume_db, p.master.pan, p.master.mute);
+        let qn = p.tempo.qn_at(pos.max(0.0));
+        let bar = p.tempo.bar_at_qn(qn).floor().max(0.0);
+        let (num, den) = p.tempo.signature(bar);
+        let beat = (qn - p.tempo.qn_at_bar(bar)) / (4.0 / den.max(1) as f64);
+        self.position = Position { secs: pos, qn, bar, beat: beat.max(0.0), num, den };
+        if self.marks_of != Some(s.changes) {
+            self.marks_of = Some(s.changes);
+            self.markers.resize_with(p.markers.len(), Mark::default);
+            for (k, m) in self.markers.iter_mut().zip(&p.markers) {
+                k.name.clone_from(&m.name);
+                (k.start, k.end, k.color) = (m.position, m.position, 0);
+            }
+            self.regions.resize_with(p.regions.len(), Mark::default);
+            for (k, r) in self.regions.iter_mut().zip(&p.regions) {
+                k.name.clone_from(&r.name);
+                (k.start, k.end, k.color) = (r.start, r.end, r.color.0 & 0xFF_FFFF);
+            }
+        }
+        if self.wants_actions && self.actions.is_empty() {
+            self.actions = crate::views::menus::all(s).into_iter().map(|(path, item)| (item.id().to_string(), format!("{path} > {}", item.title()))).collect();
         }
         self.selected = s.selected.and_then(|id| p.index_of(id));
         self.soloing = p.tracks.iter().any(|t| t.solo);

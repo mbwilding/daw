@@ -12,14 +12,22 @@ pub enum SurfaceKind {
     /// NI's host integration: transport, the 4D encoder, the mixer on the screens and the
     /// keyboard following the selected track's Komplete Kontrol plugin.
     KompleteKontrol,
+    /// REAPER's OSC (Open Sound Control): messages over UDP to and from an app such as
+    /// TouchOSC, which addresses do what set by a pattern file.
+    Osc,
+    /// REAPER's web browser interface: a page a browser opens to drive the transport, the
+    /// mixer, markers and actions, from this machine or the network.
+    Web,
 }
 
 impl SurfaceKind {
-    pub const ALL: [SurfaceKind; 1] = [SurfaceKind::KompleteKontrol];
+    pub const ALL: [SurfaceKind; 3] = [SurfaceKind::KompleteKontrol, SurfaceKind::Osc, SurfaceKind::Web];
 
     pub fn label(self) -> &'static str {
         match self {
             SurfaceKind::KompleteKontrol => "Komplete Kontrol S MK2 / A / M",
+            SurfaceKind::Osc => "OSC (Open Sound Control)",
+            SurfaceKind::Web => "Web browser interface",
         }
     }
 
@@ -27,6 +35,8 @@ impl SurfaceKind {
     pub fn key(self) -> &'static str {
         match self {
             SurfaceKind::KompleteKontrol => "komplete-kontrol",
+            SurfaceKind::Osc => "osc",
+            SurfaceKind::Web => "web",
         }
     }
 
@@ -39,6 +49,8 @@ impl SurfaceKind {
     pub fn fixed_bank(self) -> Option<u16> {
         match self {
             SurfaceKind::KompleteKontrol => Some(8),
+            SurfaceKind::Osc => None,
+            SurfaceKind::Web => Some(u16::MAX),
         }
     }
 
@@ -50,8 +62,52 @@ impl SurfaceKind {
                 ["Komplete Kontrol DAW - 1", "Komplete Kontrol A DAW", "Komplete Kontrol M DAW", "MK3 - DAW"].iter().any(|s| name.ends_with(s))
                     || (name.starts_with("MIDIIN2 (KONTROL S") || name.starts_with("MIDIOUT2 (KONTROL S")) && name.ends_with("MK3)")
             }
+            SurfaceKind::Osc | SurfaceKind::Web => false,
         }
     }
+
+    /// It talks over the network rather than on MIDI ports.
+    pub fn network(self) -> bool {
+        matches!(self, SurfaceKind::Osc | SurfaceKind::Web)
+    }
+
+    /// The port it listens on unless told otherwise: TouchOSC's usual 8000 for OSC, and
+    /// REAPER's 8080 for the web interface.
+    pub fn default_listen(self) -> u16 {
+        match self {
+            SurfaceKind::Web => 8080,
+            _ => 8000,
+        }
+    }
+}
+
+/// The OSC device's port feedback goes to unless told otherwise, TouchOSC's usual.
+pub const OSC_SEND: u16 = 9000;
+
+/// How a network surface is reached: OSC's ports and device, or the web interface's port and
+/// login.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct NetSurface {
+    /// The port it listens on: OSC's UDP port, or the web interface's HTTP port.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub listen: Option<u16>,
+    /// The OSC device's address, which feedback goes to. With none it goes to wherever
+    /// messages last came from.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub host: Option<String>,
+    /// The OSC device's port, which feedback goes to.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub send: Option<u16>,
+    /// The OSC pattern, by the name of its file in the app's `osc` folder; none is the built-in
+    /// default.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pattern: Option<String>,
+    /// The web interface answers other machines on the network, not only this one.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub lan: bool,
+    /// The web interface asks for this `user:password`, as REAPER's access control does.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub login: Option<String>,
 }
 
 /// Which tracks a surface steps through, as REAPER's surfaces follow the track or mixer view.
@@ -117,16 +173,29 @@ pub struct ControlSurface {
     /// Kept but not opened.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub off: bool,
+    /// How a network surface is reached.
+    #[serde(default, skip_serializing_if = "crate::serde_util::is_default")]
+    pub net: NetSurface,
 }
 
 impl ControlSurface {
     pub fn new(id: u32, kind: SurfaceKind) -> Self {
-        Self { id, kind, input: None, output: None, follow: true, offset: 0, size: None, tracks: SurfaceTracks::All, off: false }
+        Self { id, kind, input: None, output: None, follow: true, offset: 0, size: None, tracks: SurfaceTracks::All, off: false, net: NetSurface::default() }
     }
 
     /// How many tracks it shows at once.
     pub fn bank(&self) -> usize {
         self.kind.fixed_bank().or(self.size).unwrap_or(8).max(1) as usize
+    }
+
+    /// The port a network surface listens on.
+    pub fn listen(&self) -> u16 {
+        self.net.listen.unwrap_or(self.kind.default_listen())
+    }
+
+    /// The OSC device's port feedback goes to.
+    pub fn send(&self) -> u16 {
+        self.net.send.unwrap_or(OSC_SEND)
     }
 
     /// The MIDI input it holds while it's on, kept away from tracks.
@@ -159,5 +228,17 @@ mod tests {
         assert!(kk.matches_port("Komplete Kontrol DAW - 1") && kk.matches_port("Native Instruments - KONTROL S61 MK3 - DAW") && kk.matches_port("MIDIIN2 (KONTROL S61 MK3)"));
         assert!(!kk.matches_port("KOMPLETE KONTROL - 1"), "the keys' own port isn't the DAW port");
         assert_eq!(SurfaceKind::parse(kk.key()), Some(kk));
+    }
+
+    #[test]
+    fn network_surfaces_keep_their_ports() {
+        let mut s = ControlSurface::new(1, SurfaceKind::Osc);
+        assert_eq!((s.listen(), s.send(), s.kind.network()), (8000, OSC_SEND, true));
+        assert!(!crate::yaml::to_string(&s).unwrap().contains("net"), "a default net isn't written");
+        s.net = NetSurface { listen: Some(9001), host: Some("10.0.0.2".into()), pattern: Some("Mine".into()), ..Default::default() };
+        let text = crate::yaml::to_string(&s).unwrap();
+        assert_eq!(serde_yaml_ng::from_str::<ControlSurface>(&text).unwrap(), s);
+        assert_eq!(ControlSurface::new(2, SurfaceKind::Web).listen(), 8080);
+        assert_eq!(SurfaceKind::parse("web"), Some(SurfaceKind::Web));
     }
 }

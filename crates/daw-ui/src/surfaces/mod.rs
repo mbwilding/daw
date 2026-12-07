@@ -11,9 +11,13 @@
 //! turns a [`View`] (the model through its bank of tracks) into messages. To add one, add it
 //! to `daw_core::control_surface::SurfaceKind`, give it a file here and make it in [`make`].
 
+pub mod http_port;
 pub mod komplete_kontrol;
 pub mod midi_port;
 pub mod model;
+pub mod osc;
+pub mod udp_port;
+pub mod web;
 
 use crate::app::State;
 use crate::views::prefs::Row;
@@ -41,12 +45,37 @@ pub trait Surface {
     fn status(&self) -> Option<String> {
         None
     }
+    /// It lists the menu commands, so the model needs them.
+    fn wants_actions(&self) -> bool {
+        false
+    }
 }
 
 /// Make the surface for a kind.
 pub fn make(kind: SurfaceKind) -> Box<dyn Surface> {
     match kind {
         SurfaceKind::KompleteKontrol => Box::new(komplete_kontrol::KompleteKontrol::default()),
+        SurfaceKind::Osc => Box::new(osc::Osc::new(&ControlSurface::new(0, kind))),
+        SurfaceKind::Web => Box::new(web::Web::new(&ControlSurface::new(0, kind))),
+    }
+}
+
+/// Make the surface for a surface's settings, for kinds that need more than their kind.
+pub fn make_for(c: &ControlSurface) -> Box<dyn Surface> {
+    match c.kind {
+        SurfaceKind::Osc => Box::new(osc::Osc::new(c)),
+        SurfaceKind::Web => Box::new(web::Web::new(c)),
+        kind => make(kind),
+    }
+}
+
+/// Open the transport a surface talks over: its MIDI ports, its UDP socket or its HTTP server.
+#[cfg_attr(test, allow(dead_code))]
+fn open_port(c: &ControlSurface, wake: Option<rune_ui::Waker>) -> Port {
+    match c.kind {
+        SurfaceKind::Osc => udp_port::open(c.listen(), c.net.host.clone(), c.send(), wake),
+        SurfaceKind::Web => http_port::open(c.listen(), c.net.lan, c.net.login.clone(), wake),
+        _ => Port::open(c.input.clone(), c.output.clone(), wake),
     }
 }
 
@@ -78,6 +107,23 @@ pub enum Act {
     /// Focus the effect at this place in the selected track's chain.
     Fx(usize),
     Tempo(f64),
+    /// Set a fader to this many dB.
+    SetVolume(Option<usize>, f32),
+    /// Set a pan, from -1 to 1.
+    SetPan(Option<usize>, f32),
+    /// Set the master's fader to this many dB.
+    MasterVolume(f32),
+    MasterPan(f32),
+    /// Turn the master's mute over.
+    MasterMute,
+    /// Move the edit cursor, and playback with it, to this many seconds.
+    Seek(f64),
+    /// Go to the marker at this place in the project's list.
+    Marker(usize),
+    /// Go to the start of the region at this place in the project's list.
+    Region(usize),
+    /// Run any menu command by its id.
+    Run(String),
 }
 
 /// Whether a surface's ports are open.
@@ -106,7 +152,8 @@ struct Running {
 
 /// A fader or pan a surface is turning: how it was, for undo, and when it last moved.
 struct Turn {
-    id: TrackId,
+    /// The track, or the master with none.
+    id: Option<TrackId>,
     pan: bool,
     before: Edit,
     last: f64,
@@ -170,6 +217,7 @@ impl Surfaces {
             Status::Opening => "Opening its ports".into(),
             Status::Failed(why) => why.clone(),
             Status::Open => match r.driver.status() {
+                Some(s) if c.kind.network() => s,
                 Some(s) => format!("Connected: {s}"),
                 None => "Connected".into(),
             },
@@ -198,9 +246,9 @@ impl Running {
         #[cfg(not(test))]
         let port = {
             let _ = &surfaces;
-            Port::open(config.input.clone(), config.output.clone(), wake)
+            open_port(&config, wake)
         };
-        Running { start: config.offset as usize, driver: make(config.kind), config, port, status: Status::Opening, page: 0, followed: None, fx: FxView::default(), opened: t }
+        Running { start: config.offset as usize, driver: make_for(&config), config, port, status: Status::Opening, page: 0, followed: None, fx: FxView::default(), opened: t }
     }
 
     /// Say goodbye if it got as far as hello, and close its ports.
@@ -251,6 +299,7 @@ impl State {
         }
         let mut sf = std::mem::take(&mut self.surfaces);
         let mut changed = self.reconcile_surfaces(&mut sf, t);
+        sf.model.wants_actions = sf.running.iter().any(|r| r.driver.wants_actions());
         sf.model.build(self, dt);
         let mut acts = Vec::new();
         let mut asked = Vec::new();
@@ -318,7 +367,7 @@ impl State {
             let wanted = self.settings.surfaces.iter().find(|c| c.id == r.config.id && !c.off);
             let retry = matches!(r.status, Status::Failed(_)) && t - r.opened >= RETRY;
             match wanted {
-                Some(c) if !refresh && !retry && (c.kind, &c.input, &c.output) == (r.config.kind, &r.config.input, &r.config.output) => {
+                Some(c) if !refresh && !retry && (c.kind, &c.input, &c.output, &c.net) == (r.config.kind, &r.config.input, &r.config.output, &r.config.net) => {
                     if *c != r.config {
                         let r = &mut sf.running[k];
                         if c.offset != r.config.offset || c.tracks != r.config.tracks {
@@ -436,6 +485,29 @@ impl State {
                 let e = self.tempo_here(bpm.clamp(daw_core::tempo::MIN_BPM, daw_core::tempo::MAX_BPM));
                 self.edit("Tempo", e);
             }
+            Act::SetVolume(slot, to) | Act::SetPan(slot, to) => {
+                if let Some(id) = track(slot) {
+                    self.surface_set(turns, Some(id), matches!(act, Act::SetPan(..)), to, t);
+                }
+            }
+            Act::MasterVolume(to) => self.surface_set(turns, None, false, to, t),
+            Act::MasterPan(to) => self.surface_set(turns, None, true, to, t),
+            Act::MasterMute => {
+                let on = !self.project.master.mute;
+                self.edit("Mute", Edit::MasterMute { on });
+            }
+            Act::Seek(secs) => self.seek(secs),
+            Act::Marker(k) => self.goto_marker(k),
+            Act::Region(k) => {
+                if let Some(at) = self.project.regions.get(k).map(|g| g.start) {
+                    self.seek(at);
+                }
+            }
+            Act::Run(id) => {
+                if let Some(cmd) = crate::views::menus::Cmd::parse(&id) {
+                    let _ = crate::views::menus::run(self, cmd);
+                }
+            }
         }
     }
 
@@ -444,7 +516,18 @@ impl State {
     fn surface_turn(&mut self, turns: &mut Vec<Turn>, id: TrackId, pan: bool, by: f32, t: f64) {
         use crate::kit::scale::{db_to_top, top_to_db};
         let Some(tr) = self.project.track(id) else { return };
-        let edit = if pan { Edit::Pan { id, pan: (tr.pan + by).clamp(-1.0, 1.0) } } else { Edit::Volume { id, db: top_to_db((db_to_top(tr.volume_db) - by).clamp(0.0, 1.0)) } };
+        let to = if pan { tr.pan + by } else { top_to_db((db_to_top(tr.volume_db) - by).clamp(0.0, 1.0)) };
+        self.surface_set(turns, Some(id), pan, to, t);
+    }
+
+    /// Set a track's fader or pan, or the master's with no track, as [`State::surface_turn`]
+    /// moves them.
+    fn surface_set(&mut self, turns: &mut Vec<Turn>, id: Option<TrackId>, pan: bool, to: f32, t: f64) {
+        if id.is_some_and(|id| self.project.track(id).is_none()) {
+            return;
+        }
+        let to = if pan { to.clamp(-1.0, 1.0) } else { to.clamp(daw_core::mix::MIN_DB, daw_core::mix::MAX_DB) };
+        let edit = turn_edit(id, pan, to);
         self.automate(&edit, true);
         let Ok(before) = edit.apply(&mut self.project) else { return };
         match turns.iter_mut().find(|x| x.id == id && x.pan == pan) {
@@ -464,9 +547,12 @@ impl State {
                 continue;
             }
             let x = turns.swap_remove(k);
-            if let Some(tr) = self.project.track(x.id) {
-                let now = if x.pan { Edit::Pan { id: x.id, pan: tr.pan } } else { Edit::Volume { id: x.id, db: tr.volume_db } };
-                self.automate(&now, false);
+            let now = match x.id {
+                Some(id) => self.project.track(id).map(|tr| if x.pan { tr.pan } else { tr.volume_db }),
+                None => Some(if x.pan { self.project.master.pan } else { self.project.master.volume_db }),
+            };
+            if let Some(v) = now {
+                self.automate(&turn_edit(x.id, x.pan, v), false);
             }
             self.history.record(if x.pan { "Pan" } else { "Volume" }, x.before);
             done = true;
@@ -510,6 +596,16 @@ impl State {
     }
 }
 
+/// The edit that sets a track's fader or pan, or the master's with no track, to `to`.
+fn turn_edit(id: Option<TrackId>, pan: bool, to: f32) -> Edit {
+    match (id, pan) {
+        (Some(id), true) => Edit::Pan { id, pan: to },
+        (Some(id), false) => Edit::Volume { id, db: to },
+        (None, true) => Edit::MasterPan { pan: to },
+        (None, false) => Edit::MasterVolume { db: to },
+    }
+}
+
 /// A Control/OSC/web page command, parsed from its id.
 #[derive(Clone, Debug, PartialEq)]
 pub enum SurfaceCmd {
@@ -523,6 +619,22 @@ pub enum SurfaceCmd {
     Offset(u32, u16),
     Size(u32, u16),
     Tracks(u32, SurfaceTracks),
+    /// The port a network surface listens on.
+    Listen(u32, u16),
+    /// The OSC device's address feedback goes to, or none for whoever last sent.
+    Host(u32, Option<String>),
+    /// The OSC device's port feedback goes to.
+    Send(u32, u16),
+    /// The OSC pattern, by name, or none for the built-in one.
+    Pattern(u32, Option<String>),
+    /// Ask for a REAPER `.ReaperOSC` file to read into a pattern of ours for this surface.
+    Import(u32),
+    /// Open the folder of OSC patterns.
+    PatternFolder,
+    /// Let the web interface answer other machines on the network.
+    Lan(u32),
+    /// The web interface's `user:password`, or none.
+    Login(u32, Option<String>),
 }
 
 /// The offsets and bank sizes the page offers.
@@ -533,6 +645,9 @@ impl SurfaceCmd {
     pub fn parse(id: &str) -> Option<SurfaceCmd> {
         if id == "surfaces-refresh" {
             return Some(SurfaceCmd::Refresh);
+        }
+        if id == "surfaces-osc-folder" {
+            return Some(SurfaceCmd::PatternFolder);
         }
         let rest = id.strip_prefix("surface-")?;
         if let Some(kind) = rest.strip_prefix("add-") {
@@ -551,6 +666,14 @@ impl SurfaceCmd {
             w if w.starts_with("offset-") => SurfaceCmd::Offset(n, w[7..].parse().ok()?),
             w if w.starts_with("size-") => SurfaceCmd::Size(n, w[5..].parse().ok().filter(|s| *s > 0)?),
             w if w.starts_with("tracks-") => SurfaceCmd::Tracks(n, SurfaceTracks::parse(&w[7..])?),
+            "lan" => SurfaceCmd::Lan(n),
+            "import" => SurfaceCmd::Import(n),
+            "pattern-default" => SurfaceCmd::Pattern(n, None),
+            w if w.starts_with("pattern:") => SurfaceCmd::Pattern(n, Some(w[8..].to_string())),
+            w if w.starts_with("listen:") => SurfaceCmd::Listen(n, w[7..].trim().parse().ok().filter(|p| *p > 0)?),
+            w if w.starts_with("send:") => SurfaceCmd::Send(n, w[5..].trim().parse().ok().filter(|p| *p > 0)?),
+            w if w.starts_with("host:") => SurfaceCmd::Host(n, Some(w[5..].trim()).filter(|h| !h.is_empty()).map(str::to_string)),
+            w if w.starts_with("login:") => SurfaceCmd::Login(n, Some(&w[6..]).filter(|l| !l.is_empty()).map(str::to_string)),
             _ => return None,
         })
     }
@@ -585,6 +708,25 @@ impl SurfaceCmd {
             SurfaceCmd::Tracks(n, tracks) => {
                 s.change_surface(n, |c| c.tracks = tracks);
             }
+            SurfaceCmd::Listen(n, port) => {
+                s.change_surface(n, |c| c.net.listen = Some(port).filter(|&p| p != c.kind.default_listen()));
+            }
+            SurfaceCmd::Host(n, host) => {
+                s.change_surface(n, |c| c.net.host = host);
+            }
+            SurfaceCmd::Send(n, port) => {
+                s.change_surface(n, |c| c.net.send = Some(port).filter(|&p| p != daw_core::control_surface::OSC_SEND));
+            }
+            SurfaceCmd::Pattern(n, name) => {
+                s.change_surface(n, |c| c.net.pattern = name);
+            }
+            SurfaceCmd::Lan(n) => {
+                s.change_surface(n, |c| c.net.lan = !c.net.lan);
+            }
+            SurfaceCmd::Login(n, login) => {
+                s.change_surface(n, |c| c.net.login = login);
+            }
+            SurfaceCmd::Import(_) | SurfaceCmd::PatternFolder => {}
         }
     }
 }
@@ -611,6 +753,10 @@ pub fn rows(s: &State) -> Vec<Row> {
     let ports = s.surfaces.ports();
     let (inputs, outputs) = (&ports.inputs, &ports.outputs);
     for c in &s.settings.surfaces {
+        if c.kind.network() {
+            net_rows(s, c, &mut rows);
+            continue;
+        }
         let id = c.id;
         let pick = |what: &str, k: &str| format!("surface-{id}-{what}-{k}");
         let mut offsets: Vec<u16> = OFFSETS.to_vec();
@@ -636,6 +782,84 @@ pub fn rows(s: &State) -> Vec<Row> {
         ]);
     }
     rows
+}
+
+/// An OSC or web surface's rows: its ports, its device or login, and for OSC its pattern and
+/// bank.
+fn net_rows(s: &State, c: &ControlSurface, rows: &mut Vec<Row>) {
+    let id = c.id;
+    let field = |what: &str, title: &str, value: String| Row::Field { id: format!("surface-{id}-{what}"), title: title.into(), value };
+    rows.extend([Row::Group(c.kind.label()), Row::Text(format!("Surface {id}: {}", s.surfaces.status(c)))]);
+    match c.kind {
+        SurfaceKind::Web => rows.extend([
+            field("listen", "Port", c.listen().to_string()),
+            Row::Toggle { id: format!("surface-{id}-lan"), title: "Allow other machines on the network".into(), on: c.net.lan, enabled: true },
+            field("login", "Username:password (empty for none)", c.net.login.clone().unwrap_or_default()),
+        ]),
+        _ => {
+            let pick = |what: &str, k: &str| format!("surface-{id}-{what}-{k}");
+            let names = osc::pattern::names();
+            let options = std::iter::once((format!("surface-{id}-pattern-default"), "Default (built in)".to_string())).chain(names.iter().chain(c.net.pattern.as_ref().filter(|p| !names.contains(p))).map(|n| (format!("surface-{id}-pattern:{n}"), n.clone())));
+            let patterns = PopupMenu::picker(options, &c.net.pattern.as_ref().map_or(format!("surface-{id}-pattern-default"), |n| format!("surface-{id}-pattern:{n}")));
+            let bank = c.bank() as u16;
+            let sizes = PopupMenu::picker(SIZES.into_iter().chain((!SIZES.contains(&bank)).then_some(bank)).map(|n| (pick("size", &n.to_string()), format!("{n} tracks"))), &pick("size", &bank.to_string()));
+            let tracks = PopupMenu::picker(SurfaceTracks::ALL.map(|t| (pick("tracks", t.key()), t.label().to_string())), &pick("tracks", c.tracks.key()));
+            rows.extend([
+                field("listen", "Local listen port", c.listen().to_string()),
+                field("host", "Device address (empty: whoever last sent)", c.net.host.clone().unwrap_or_default()),
+                field("send", "Device port", c.send().to_string()),
+                Row::Choice { title: "Pattern".into(), menu: patterns, enabled: true },
+                Row::Button { id: format!("surface-{id}-import"), title: "Import a REAPER pattern (.ReaperOSC)…".into(), enabled: true },
+                Row::Button { id: "surfaces-osc-folder".into(), title: "Open the OSC patterns folder".into(), enabled: true },
+                Row::Choice { title: "Tracks".into(), menu: tracks, enabled: true },
+                Row::Choice { title: "Tracks and parameters at once".into(), menu: sizes, enabled: true },
+                Row::Toggle { id: format!("surface-{id}-follow"), title: "Follow the selected track".into(), on: c.follow, enabled: true },
+            ]);
+        }
+    }
+    rows.extend([
+        Row::Toggle { id: format!("surface-{id}-off"), title: "Turned off".into(), on: c.off, enabled: true },
+        Row::Button { id: format!("surface-{id}-remove"), title: "Remove".into(), enabled: true },
+    ]);
+}
+
+impl State {
+    /// Ask for a REAPER `.ReaperOSC` file and use it, read into a pattern of ours, on surface
+    /// `id`.
+    pub fn pick_osc_pattern(&mut self, id: u32, tx: &mut rune_ui::Tx) {
+        let options = rune_ui::FileDialogOptions { title: "Import a REAPER OSC pattern".into(), filters: vec![("REAPER OSC pattern".into(), vec!["ReaperOSC".into()])], ..rune_ui::FileDialogOptions::default() };
+        tx.open_file(options, move |s: &mut State, r, _| {
+            if let Some(p) = s.chosen(r) {
+                s.import_osc_pattern(id, &p);
+            }
+        });
+    }
+
+    /// Read a REAPER `.ReaperOSC` file into a pattern of ours and use it on surface `id`.
+    pub fn import_osc_pattern(&mut self, id: u32, path: &std::path::Path) -> Option<String> {
+        match osc::pattern::import_reaper(path) {
+            Ok(name) => {
+                self.change_surface(id, |c| c.net.pattern = Some(name.clone()));
+                self.notice = Some(format!("Read {} into the OSC pattern {name}", path.display()));
+                Some(name)
+            }
+            Err(e) => {
+                self.notice = Some(e);
+                None
+            }
+        }
+    }
+}
+
+/// The OSC patterns folder, made with the built-in pattern in it to copy from.
+pub fn pattern_folder() -> Option<std::path::PathBuf> {
+    let dir = osc::pattern::folder()?;
+    std::fs::create_dir_all(&dir).ok()?;
+    let default = dir.join("Default.yaml");
+    if !default.exists() {
+        let _ = std::fs::write(default, osc::pattern::DEFAULT);
+    }
+    Some(dir)
 }
 
 #[cfg(test)]
