@@ -7,8 +7,8 @@ license.workspace = true
 
 # Windows links a static FFmpeg built by vcpkg into target/vcpkg: run `cargo ffmpeg` once.
 [package.metadata.vcpkg.target]
-x86_64-pc-windows-msvc = { triplet = "x64-windows-static-md", dependencies = ["ffmpeg[core,avcodec,avformat,swscale,swresample,dav1d,openh264,vpx]"] }
-aarch64-pc-windows-msvc = { triplet = "arm64-windows-static-md", dependencies = ["ffmpeg[core,avcodec,avformat,swscale,swresample,dav1d,openh264,vpx]"] }
+x86_64-pc-windows-msvc = { triplet = "x64-windows-static-md", dependencies = ["ffmpeg[core,avcodec,avformat,swscale,swresample,dav1d,openh264,svt-av1,vpx]"] }
+aarch64-pc-windows-msvc = { triplet = "arm64-windows-static-md", dependencies = ["ffmpeg[core,avcodec,avformat,swscale,swresample,dav1d,openh264,svt-av1,vpx]"] }
 
 [dependencies]
 daw-core.workspace = true

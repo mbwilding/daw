@@ -496,14 +496,20 @@ pub enum RenderFormat {
     Mov,
     Mkv,
     Avi,
-    /// VP8 or VP9 video with Opus sound.
+    /// VP8, VP9 or AV1 video with Opus or Vorbis sound.
     Webm,
+    /// An MPEG-1 system stream: MPEG-1 video with MP3 or MP2 sound.
+    Mpg,
+    /// An MPEG-2 transport stream: MPEG-2 video with AAC, MP3 or MP2 sound.
+    Ts,
+    /// Flash video: H.264 or FLV1 with MP3 or AAC sound.
+    Flv,
     /// An animated GIF of the timeline's pictures, without sound, as REAPER's GIF format.
     Gif,
 }
 
 impl RenderFormat {
-    pub const ALL: [RenderFormat; 17] = [
+    pub const ALL: [RenderFormat; 20] = [
         Self::Wav16,
         Self::Wav24,
         Self::Wav32,
@@ -520,6 +526,9 @@ impl RenderFormat {
         Self::Mkv,
         Self::Avi,
         Self::Webm,
+        Self::Mpg,
+        Self::Ts,
+        Self::Flv,
         Self::Gif,
     ];
 
@@ -537,6 +546,9 @@ impl RenderFormat {
             Self::Mkv => "mkv",
             Self::Avi => "avi",
             Self::Webm => "webm",
+            Self::Mpg => "mpg",
+            Self::Ts => "ts",
+            Self::Flv => "flv",
             Self::Gif => "gif",
         }
     }
@@ -559,12 +571,15 @@ impl RenderFormat {
             Self::Mkv => "MKV video",
             Self::Avi => "AVI video",
             Self::Webm => "WebM video",
+            Self::Mpg => "MPEG-1 video",
+            Self::Ts => "MPEG-2 TS video",
+            Self::Flv => "FLV video",
             Self::Gif => "GIF (video only)",
         }
     }
 
     pub fn is_video(self) -> bool {
-        matches!(self, Self::Mp4 | Self::Mov | Self::Mkv | Self::Avi | Self::Webm | Self::Gif)
+        matches!(self, Self::Mp4 | Self::Mov | Self::Mkv | Self::Avi | Self::Webm | Self::Mpg | Self::Ts | Self::Flv | Self::Gif)
     }
 
     /// Whether it's encoded at a bit rate.
@@ -639,6 +654,9 @@ impl RenderFormat {
             "mkv" => Self::Mkv,
             "avi" => Self::Avi,
             "webm" => Self::Webm,
+            "mpg" | "mpeg" => Self::Mpg,
+            "ts" => Self::Ts,
+            "flv" => Self::Flv,
             "gif" => Self::Gif,
             _ => return None,
         })

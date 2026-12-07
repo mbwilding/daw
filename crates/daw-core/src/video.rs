@@ -166,12 +166,14 @@ pub const MAX_SIDE: u32 = 16_384;
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct VideoSpec {
     /// Pixels across. 0 takes it from `height` at 16:9, and 0 for both is 1920 × 1080, as
-    /// REAPER does. Odd sizes are rounded up to even.
+    /// REAPER does. Odd sizes are rounded up to even. DV ignores it: it's always standard
+    /// definition.
     #[serde(default = "width")]
     pub width: u32,
     #[serde(default = "height")]
     pub height: u32,
     /// Frames a second; 29.97, 59.94 and 23.976 are written at their exact 1000/1001 rates.
+    /// MPEG-1 and MPEG-2 take the nearest of their standard rates, DV 25 or 29.97.
     #[serde(default = "fps")]
     pub fps: f64,
     /// Fit each picture inside with black bars, as REAPER's "Keep source aspect ratio"; off,
@@ -181,16 +183,32 @@ pub struct VideoSpec {
     /// The video's bit rate in kbit/s; none picks one from the size and frame rate.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub kbps: Option<u32>,
-    /// REAPER's quality factor, 1 to 100 %: H.264 and Motion JPEG encode at it rather than at
-    /// a bit rate (100 the finest). None encodes them at `kbps`.
+    /// REAPER's quality factor, 1 to 100 %: H.264, AV1 and Motion JPEG encode at it rather
+    /// than at a bit rate (100 the finest). None encodes them at `kbps`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub quality: Option<u8>,
     #[serde(default, skip_serializing_if = "VideoCodec::is_default")]
     pub codec: VideoCodec,
+    /// The sound's codec, as REAPER's audio codec; none picks the codec's usual one for the
+    /// file ([`VideoCodec::sound`]). One the file can't hold is ignored.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub audio: Option<VideoSound>,
+    /// The sound's bit rate in kbit/s for AAC, MP3, MP2, AC3 and Opus; none picks the codec's
+    /// usual rate.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub audio_kbps: Option<u32>,
+    /// A GIF ignores colour changes in this many of each channel's low bits (0 to 7), keeping
+    /// the last frame's pixel, as REAPER's "Ignore changes in low bits of color": smaller
+    /// files, coarser motion.
+    #[serde(default, skip_serializing_if = "crate::serde_util::is_default")]
+    pub gif_low_bits: u8,
+    /// A GIF leaves what no picture covers transparent, as REAPER's "Encode transparency".
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub gif_transparency: bool,
 }
 
-/// The codec a video render writes its pictures with: FFmpeg's own encoders, OpenH264 and
-/// libvpx.
+/// The codec a video render writes its pictures with: FFmpeg's own encoders, OpenH264, libvpx
+/// and SVT-AV1.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum VideoCodec {
@@ -209,6 +227,20 @@ pub enum VideoCodec {
     Vp9,
     /// An animated GIF, without sound.
     Gif,
+    /// MPEG-4 Part 2, the format REAPER's XviD writes.
+    Mpeg4,
+    /// DV, standard definition: 720 × 576 at 25 fps, or 720 × 480 at 29.97.
+    Dv,
+    /// Huffyuv: lossless.
+    Huffyuv,
+    /// MPEG-1 video, with MP3 sound in an MPEG-1 file.
+    Mpeg1,
+    /// MPEG-2 video.
+    Mpeg2,
+    /// Sorenson H.263, Flash video's FLV1.
+    Flv1,
+    /// AV1, from SVT-AV1.
+    Av1,
 }
 
 /// How REAPER's FFmpeg render encodes a codec: at its quality factor, at its kbps, or at
@@ -221,17 +253,131 @@ pub enum RppRate {
 }
 
 /// The sound a video file carries.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "snake_case")]
 pub enum VideoSound {
     Aac,
+    /// MP3, from LAME.
+    Mp3,
+    /// MPEG-1 Layer II.
+    Mp2,
+    /// Dolby Digital.
+    Ac3,
+    /// 16-bit PCM.
+    Pcm16,
     /// 24-bit PCM.
     Pcm,
+    /// 32-bit float PCM.
+    Float,
+    Vorbis,
     Opus,
+    /// No sound at all.
     None,
 }
 
+impl VideoSound {
+    pub const ALL: [VideoSound; 10] = [VideoSound::Aac, VideoSound::Mp3, VideoSound::Mp2, VideoSound::Ac3, VideoSound::Pcm16, VideoSound::Pcm, VideoSound::Float, VideoSound::Vorbis, VideoSound::Opus, VideoSound::None];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            VideoSound::Aac => "AAC",
+            VideoSound::Mp3 => "MP3",
+            VideoSound::Mp2 => "MP2",
+            VideoSound::Ac3 => "AC3",
+            VideoSound::Pcm16 => "16 bit PCM",
+            VideoSound::Pcm => "24 bit PCM",
+            VideoSound::Float => "32 bit FP",
+            VideoSound::Vorbis => "Vorbis",
+            VideoSound::Opus => "Opus",
+            VideoSound::None => "None",
+        }
+    }
+
+    /// Whether a file with extension `ext` can hold it, as REAPER's lists offer (with Vorbis
+    /// and Opus in MKV too): AVI MP3, AAC, AC3 and PCM; MPEG-1 MP3 and MP2; MPEG-2 TS AAC, MP3
+    /// and MP2; MP4, MOV and MKV AAC, MP3 and PCM; FLV MP3 and AAC; WebM Vorbis and Opus. Every
+    /// file but a GIF can go without.
+    pub fn fits(self, ext: &str) -> bool {
+        use VideoSound::*;
+        let pcm = matches!(self, Pcm16 | Pcm | Float);
+        match ext {
+            "avi" => matches!(self, Mp3 | Aac | Ac3 | None) || pcm,
+            "mpg" => matches!(self, Mp3 | Mp2 | None),
+            "ts" => matches!(self, Aac | Mp3 | Mp2 | None),
+            "mp4" | "mov" => matches!(self, Aac | Mp3 | None) || pcm,
+            "mkv" => matches!(self, Aac | Mp3 | Vorbis | Opus | None) || pcm,
+            "flv" => matches!(self, Mp3 | Aac | None),
+            "webm" => matches!(self, Vorbis | Opus | None),
+            "gif" => self == None,
+            _ => false,
+        }
+    }
+
+    /// Whether it's encoded at a bit rate.
+    pub fn takes_kbps(self) -> bool {
+        matches!(self, VideoSound::Aac | VideoSound::Mp3 | VideoSound::Mp2 | VideoSound::Ac3 | VideoSound::Opus)
+    }
+
+    /// The bit rate it's written at when none is set.
+    pub fn default_kbps(self) -> u32 {
+        match self {
+            VideoSound::Opus => 192,
+            VideoSound::Mp3 => 320,
+            VideoSound::Ac3 => 448,
+            _ => 256,
+        }
+    }
+
+    /// The bit rates the dialog offers for it.
+    pub fn bitrates(self) -> &'static [u32] {
+        match self {
+            VideoSound::Opus => &[64, 96, 128, 160, 192, 256],
+            VideoSound::Ac3 => &[192, 256, 384, 448, 640],
+            VideoSound::Mp2 => &[128, 160, 192, 256, 320, 384],
+            _ if self.takes_kbps() => &[128, 160, 192, 256, 320],
+            _ => &[],
+        }
+    }
+
+    /// The sound REAPER 7.86's FFmpeg render names: its place in the audio list of the
+    /// container (as [`VideoCodec::from_rpp`] numbers them). AVI: MP3, AAC, AC3, 16 bit PCM, 24
+    /// bit PCM, 32 bit FP, DV Audio, none; MPEG-1: MP3, MP2, none; MPEG-2 TS: AAC, MP3, MP2,
+    /// none; MKV: MP3, AAC, 16, 24, 32 bit, none; FLV: MP3, AAC, none; WebM: Vorbis, Opus,
+    /// none; MP4, MOV and the old QT/MOV/MP4: AAC, MP3, 16, 24, 32 bit, none. DV Audio, which
+    /// FFmpeg has no encoder for, comes in as 16 bit PCM, which DV's sound is.
+    pub fn from_rpp(container: u32, index: u32) -> Option<VideoSound> {
+        use VideoSound::*;
+        let list: &[VideoSound] = match container {
+            0 => &[Mp3, Aac, Ac3, Pcm16, Pcm, Float, Pcm16, None],
+            1 => &[Mp3, Mp2, None],
+            2 => &[Aac, Mp3, Mp2, None],
+            4 => &[Mp3, Aac, Pcm16, Pcm, Float, None],
+            5 => &[Mp3, Aac, None],
+            6 => &[Vorbis, Opus, None],
+            3 | 7 | 8 => &[Aac, Mp3, Pcm16, Pcm, Float, None],
+            _ => &[],
+        };
+        list.get(index as usize).copied()
+    }
+}
+
 impl VideoCodec {
-    pub const ALL: [VideoCodec; 7] = [VideoCodec::H264, VideoCodec::Mjpeg, VideoCodec::Ffv1, VideoCodec::ProRes, VideoCodec::Vp8, VideoCodec::Vp9, VideoCodec::Gif];
+    pub const ALL: [VideoCodec; 14] = [
+        VideoCodec::H264,
+        VideoCodec::Mjpeg,
+        VideoCodec::Ffv1,
+        VideoCodec::ProRes,
+        VideoCodec::Vp8,
+        VideoCodec::Vp9,
+        VideoCodec::Gif,
+        VideoCodec::Mpeg4,
+        VideoCodec::Dv,
+        VideoCodec::Huffyuv,
+        VideoCodec::Mpeg1,
+        VideoCodec::Mpeg2,
+        VideoCodec::Flv1,
+        VideoCodec::Av1,
+    ];
 
     fn is_default(&self) -> bool {
         *self == VideoCodec::H264
@@ -246,20 +392,32 @@ impl VideoCodec {
             VideoCodec::Vp8 => "VP8",
             VideoCodec::Vp9 => "VP9",
             VideoCodec::Gif => "GIF",
+            VideoCodec::Mpeg4 => "MPEG-4 (XviD)",
+            VideoCodec::Dv => "DV",
+            VideoCodec::Huffyuv => "Huffyuv (lossless)",
+            VideoCodec::Mpeg1 => "MPEG-1",
+            VideoCodec::Mpeg2 => "MPEG-2",
+            VideoCodec::Flv1 => "FLV1",
+            VideoCodec::Av1 => "AV1",
         }
     }
 
-    /// Whether a file with extension `ext` can hold it: MP4 takes H.264 and Motion JPEG, AVI
-    /// those and FFV1, MOV those and ProRes, WebM VP8 and VP9, MKV everything but GIF, and a
-    /// GIF only itself.
+    /// Whether a file with extension `ext` can hold it, as REAPER's lists offer and FFmpeg
+    /// writes: MP4 H.264, AV1, MPEG-4, MPEG-2 and Motion JPEG; MOV those but AV1 (which FFmpeg
+    /// puts only in MP4), DV, FFV1 and ProRes; AVI H.264, MPEG-4, DV, Motion JPEG, FFV1, Huffyuv
+    /// and MPEG-2; MKV everything but GIF; WebM VP8, VP9 and AV1; an MPEG-1 file MPEG-1; an
+    /// MPEG-2 transport stream MPEG-2; FLV H.264 and FLV1; and a GIF only itself.
     pub fn fits(self, ext: &str) -> bool {
         use VideoCodec::*;
         match ext {
-            "mp4" => matches!(self, H264 | Mjpeg),
-            "avi" => matches!(self, H264 | Mjpeg | Ffv1),
-            "mov" => matches!(self, H264 | Mjpeg | Ffv1 | ProRes),
+            "mp4" => matches!(self, H264 | Av1 | Mpeg4 | Mpeg2 | Mjpeg),
+            "avi" => matches!(self, H264 | Mpeg4 | Dv | Mjpeg | Ffv1 | Huffyuv | Mpeg2),
+            "mov" => matches!(self, H264 | Mpeg4 | Mpeg2 | Mjpeg | Dv | Ffv1 | ProRes),
             "mkv" => self != Gif,
-            "webm" => matches!(self, Vp8 | Vp9),
+            "webm" => matches!(self, Vp8 | Vp9 | Av1),
+            "mpg" => self == Mpeg1,
+            "ts" => self == Mpeg2,
+            "flv" => matches!(self, H264 | Flv1),
             "gif" => self == Gif,
             _ => false,
         }
@@ -270,16 +428,18 @@ impl VideoCodec {
         VideoCodec::ALL.into_iter().find(|c| c.fits(ext)).unwrap_or_default()
     }
 
-    /// Its sound in a file with extension `ext`: none in a GIF, Opus in WebM or with VP8 and
-    /// VP9, 24-bit PCM in AVI (which holds AAC badly), AAC with H.264 or in MP4, otherwise
+    /// Its usual sound in a file with extension `ext`: none in a GIF, Opus in WebM or with VP8
+    /// and VP9, 24-bit PCM in AVI (which holds AAC badly), MP3 in MPEG-1 and FLV files as
+    /// REAPER's lists start, AAC in MP4 and transport streams or with H.264 and AV1, otherwise
     /// 24-bit PCM so a lossless or editing codec keeps its sound whole.
     pub fn sound(self, ext: &str) -> VideoSound {
         match ext {
             "gif" => VideoSound::None,
             "webm" => VideoSound::Opus,
             "avi" => VideoSound::Pcm,
-            "mp4" => VideoSound::Aac,
-            _ if self == VideoCodec::H264 => VideoSound::Aac,
+            "mpg" | "flv" => VideoSound::Mp3,
+            "mp4" | "ts" => VideoSound::Aac,
+            _ if matches!(self, VideoCodec::H264 | VideoCodec::Av1) => VideoSound::Aac,
             _ if matches!(self, VideoCodec::Vp8 | VideoCodec::Vp9) => VideoSound::Opus,
             _ => VideoSound::Pcm,
         }
@@ -287,38 +447,56 @@ impl VideoCodec {
 
     /// Whether it encodes at REAPER's quality factor when one is set.
     pub fn takes_quality(self) -> bool {
-        matches!(self, VideoCodec::H264 | VideoCodec::Mjpeg)
+        matches!(self, VideoCodec::H264 | VideoCodec::Mjpeg | VideoCodec::Av1)
     }
 
     /// Whether it encodes at a bit rate.
     pub fn takes_kbps(self) -> bool {
-        matches!(self, VideoCodec::H264 | VideoCodec::Mjpeg | VideoCodec::Vp8 | VideoCodec::Vp9)
+        matches!(self, VideoCodec::H264 | VideoCodec::Mjpeg | VideoCodec::Vp8 | VideoCodec::Vp9 | VideoCodec::Mpeg4 | VideoCodec::Mpeg1 | VideoCodec::Mpeg2 | VideoCodec::Flv1 | VideoCodec::Av1)
     }
 
     /// The codec a REAPER project's FFmpeg render names: its container (0 AVI, 1 MPEG-1,
     /// 2 MPEG-2 TS, 3 the old QT/MOV/MP4, 4 MKV, 5 FLV, 6 WebM, 7 MP4, 8 MOV) and its place in
     /// that container's list as REAPER 7.86's lists run (AVI: XviD, H.264, DV, MJPEG, FFV1,
-    /// Huffyuv, MPEG-2, none; MKV: H.264, XviD, FFV1, Huffyuv, MJPEG, MPEG-2, none, H.265,
-    /// AV1; WebM: VP8, VP9, AV1, none; MP4 and MOV: H.264, H.265, AV1, MPEG-2, MJPEG, none).
-    /// Codecs we don't write come in as the nearest we do: Huffyuv as FFV1, AV1 in WebM as
-    /// VP9, and the rest (XviD, DV, MPEG-1, MPEG-2, FLV1, H.265, AV1 and none) as H.264. With it
-    /// comes how REAPER encodes the codec it names: H.264 (and H.265 and AV1, its kin in
-    /// REAPER's lists) and MJPEG at the quality factor, DV, FFV1, Huffyuv and none at neither,
-    /// and the rest at the kbps.
+    /// Huffyuv, MPEG-2, none; MPEG-1: MPEG-1, none; MPEG-2 TS: MPEG-2, none; the old
+    /// QT/MOV/MP4: H.264, MPEG-2, MJPEG, none; MKV: H.264, XviD, FFV1, Huffyuv, MJPEG, MPEG-2,
+    /// none, H.265, AV1; FLV: H.264, FLV1, none; WebM: VP8, VP9, AV1, none; MP4 and MOV:
+    /// H.264, H.265, AV1, MPEG-2, MJPEG, none). XviD comes in as MPEG-4 Part 2, the format it
+    /// writes. H.265, which has no encoder we can ship, AV1 in MOV, which FFmpeg won't put
+    /// there, and none come in as H.264 (as MPEG-1, MPEG-2 or VP8 in files that can't hold
+    /// it). With it
+    /// comes how REAPER encodes the codec it names: H.264, H.265, AV1 and MJPEG at the quality
+    /// factor, DV, FFV1, Huffyuv and none at neither, and the rest at the kbps.
     pub fn from_rpp(container: u32, index: u32) -> (VideoCodec, RppRate) {
         use RppRate::*;
         use VideoCodec::*;
         let list: &[(VideoCodec, RppRate)] = match container {
-            0 => &[(H264, Kbps), (H264, Quality), (H264, Fixed), (Mjpeg, Quality), (Ffv1, Fixed), (Ffv1, Fixed), (H264, Kbps)],
-            1 | 2 => &[(H264, Kbps)],
-            3 => &[(H264, Quality), (H264, Kbps), (Mjpeg, Quality)],
-            4 => &[(H264, Quality), (H264, Kbps), (Ffv1, Fixed), (Ffv1, Fixed), (Mjpeg, Quality), (H264, Kbps), (H264, Fixed), (H264, Quality), (H264, Quality)],
-            5 => &[(H264, Quality), (H264, Kbps)],
-            6 => &[(Vp8, Kbps), (Vp9, Kbps), (Vp9, Kbps)],
-            7 | 8 => &[(H264, Quality), (H264, Quality), (H264, Quality), (H264, Kbps), (Mjpeg, Quality)],
+            0 => &[(Mpeg4, Kbps), (H264, Quality), (Dv, Fixed), (Mjpeg, Quality), (Ffv1, Fixed), (Huffyuv, Fixed), (Mpeg2, Kbps)],
+            1 => &[(Mpeg1, Kbps)],
+            2 => &[(Mpeg2, Kbps)],
+            3 => &[(H264, Quality), (Mpeg2, Kbps), (Mjpeg, Quality)],
+            4 => &[(H264, Quality), (Mpeg4, Kbps), (Ffv1, Fixed), (Huffyuv, Fixed), (Mjpeg, Quality), (Mpeg2, Kbps), (H264, Fixed), (H264, Quality), (Av1, Quality)],
+            5 => &[(H264, Quality), (Flv1, Kbps)],
+            6 => &[(Vp8, Kbps), (Vp9, Kbps), (Av1, Quality)],
+            7 => &[(H264, Quality), (H264, Quality), (Av1, Quality), (Mpeg2, Kbps), (Mjpeg, Quality)],
+            8 => &[(H264, Quality), (H264, Quality), (H264, Quality), (Mpeg2, Kbps), (Mjpeg, Quality)],
             _ => &[],
         };
-        list.get(index as usize).copied().unwrap_or((H264, Fixed))
+        let none = match (container, list.first()) {
+            (1 | 2 | 6, Some((first, _))) => *first,
+            _ => H264,
+        };
+        list.get(index as usize).copied().unwrap_or((none, Fixed))
+    }
+
+    /// The frame rates its stream can carry, when it can't carry any: MPEG-1 and MPEG-2's
+    /// standard rates, DV's two.
+    fn rates(self) -> Option<&'static [f64]> {
+        match self {
+            VideoCodec::Mpeg1 | VideoCodec::Mpeg2 => Some(&[24000.0 / 1001.0, 24.0, 25.0, 30000.0 / 1001.0, 30.0, 50.0, 60000.0 / 1001.0, 60.0]),
+            VideoCodec::Dv => Some(&[25.0, 30000.0 / 1001.0]),
+            _ => None,
+        }
     }
 }
 
@@ -336,7 +514,7 @@ fn fps() -> f64 {
 
 impl Default for VideoSpec {
     fn default() -> Self {
-        VideoSpec { width: width(), height: height(), fps: fps(), keep_aspect: true, kbps: None, quality: None, codec: VideoCodec::H264 }
+        VideoSpec { width: width(), height: height(), fps: fps(), keep_aspect: true, kbps: None, quality: None, codec: VideoCodec::H264, audio: None, audio_kbps: None, gif_low_bits: 0, gif_transparency: false }
     }
 }
 
@@ -367,8 +545,8 @@ impl VideoSpec {
         }
     }
 
-    /// The size written: zeros filled in as REAPER fills them, rounded up to even sides.
-    pub fn size(&self) -> (u32, u32) {
+    /// The size asked for: zeros filled in as REAPER fills them, rounded up to even sides.
+    fn asked(&self) -> (u32, u32) {
         let (w, h) = match (self.width.min(MAX_SIDE), self.height.min(MAX_SIDE)) {
             (0, 0) => (width(), height()),
             (0, h) => ((h as f64 * 16.0 / 9.0).round() as u32, h),
@@ -378,15 +556,56 @@ impl VideoSpec {
         (even(w), even(h))
     }
 
-    /// The frame rate as a fraction: 1000/1001 rates exactly, whole rates over 1, anything
-    /// else to a thousandth.
-    pub fn fps_ratio(&self) -> (i32, i32) {
-        ratio(self.fps)
+    /// Whether DV writes NTSC (720 × 480 at 29.97) rather than PAL (720 × 576 at 25): when the
+    /// frame rate is nearer 29.97.
+    fn ntsc(&self) -> bool {
+        (self.fps() - 30000.0 / 1001.0).abs() < (self.fps() - 25.0).abs()
     }
 
-    /// The frame rate kept inside what REAPER allows.
+    /// The size written: the size asked for, except DV's own.
+    pub fn size(&self) -> (u32, u32) {
+        match self.codec {
+            VideoCodec::Dv if self.ntsc() => (720, 480),
+            VideoCodec::Dv => (720, 576),
+            _ => self.asked(),
+        }
+    }
+
+    /// How much wider than tall each pixel is shown: square, except DV's, which is 16:9 when
+    /// the size asked for is wider than 3:2 and 4:3 otherwise.
+    pub fn pixel_aspect(&self) -> (i32, i32) {
+        if self.codec != VideoCodec::Dv {
+            return (1, 1);
+        }
+        let (w, h) = self.asked();
+        match (w as f64 / h as f64 > 1.5, self.ntsc()) {
+            (true, true) => (32, 27),
+            (true, false) => (64, 45),
+            (false, true) => (8, 9),
+            (false, false) => (16, 15),
+        }
+    }
+
+    /// The frame rate as a fraction: 1000/1001 rates exactly, whole rates over 1, anything
+    /// else to a thousandth; the nearest a codec with set rates can carry.
+    pub fn fps_ratio(&self) -> (i32, i32) {
+        ratio(self.fps())
+    }
+
+    /// The frame rate kept inside what REAPER allows and, for MPEG-1, MPEG-2 and DV, moved to
+    /// the nearest rate they carry.
     pub fn fps(&self) -> f64 {
-        if self.fps.is_finite() { self.fps.clamp(*FPS_RANGE.start(), *FPS_RANGE.end()) } else { fps() }
+        let f = if self.fps.is_finite() { self.fps.clamp(*FPS_RANGE.start(), *FPS_RANGE.end()) } else { fps() };
+        match self.codec.rates() {
+            Some(rates) => rates.iter().copied().min_by(|a, b| (a - f).abs().total_cmp(&(b - f).abs())).unwrap_or(f),
+            None => f,
+        }
+    }
+
+    /// The sound written into a file with extension `ext`: the one chosen when the file holds
+    /// it, otherwise the codec's usual one.
+    pub fn sound(&self, ext: &str) -> VideoSound {
+        self.audio.filter(|a| a.fits(ext)).unwrap_or_else(|| self.codec.sound(ext))
     }
 }
 
@@ -525,13 +744,61 @@ mod tests {
     fn reapers_ffmpeg_codec_lists_come_in_by_container() {
         use VideoCodec::*;
         let codec = |c, i| VideoCodec::from_rpp(c, i).0;
-        assert_eq!([0, 1, 2, 3].map(|i| codec(6, i)), [Vp8, Vp9, Vp9, H264], "WebM: VP8, VP9, AV1, none");
-        assert_eq!([2, 3, 4, 7].map(|i| codec(4, i)), [Ffv1, Ffv1, Mjpeg, H264], "MKV: FFV1, Huffyuv, MJPEG, H.265");
-        assert_eq!([1, 3, 4, 5].map(|i| codec(0, i)), [H264, Mjpeg, Ffv1, Ffv1], "AVI: H.264, MJPEG, FFV1, Huffyuv");
-        assert_eq!([0, 4].map(|i| codec(7, i)), [H264, Mjpeg], "MP4: H.264 first, MJPEG fifth");
+        assert_eq!([0, 1, 2, 3].map(|i| codec(6, i)), [Vp8, Vp9, Av1, Vp8], "WebM: VP8, VP9, AV1, none");
+        assert_eq!([1, 2, 3, 4, 5, 7, 8].map(|i| codec(4, i)), [Mpeg4, Ffv1, Huffyuv, Mjpeg, Mpeg2, H264, Av1], "MKV: XviD, FFV1, Huffyuv, MJPEG, MPEG-2, H.265, AV1");
+        assert_eq!([0, 1, 2, 3, 4, 5, 6].map(|i| codec(0, i)), [Mpeg4, H264, Dv, Mjpeg, Ffv1, Huffyuv, Mpeg2], "AVI: XviD, H.264, DV, MJPEG, FFV1, Huffyuv, MPEG-2");
+        assert_eq!([codec(1, 0), codec(2, 0), codec(5, 1), codec(3, 1)], [Mpeg1, Mpeg2, Flv1, Mpeg2], "MPEG-1, MPEG-2 TS, FLV's FLV1 and the old QT's MPEG-2");
+        assert_eq!([0, 1, 2, 3, 4].map(|i| codec(7, i)), [H264, H264, Av1, Mpeg2, Mjpeg], "MP4: H.264, H.265, AV1, MPEG-2, MJPEG");
         assert_eq!(codec(8, 4), Mjpeg);
         assert_eq!([0, 2, 3, 6].map(|i| VideoCodec::from_rpp(0, i).1), [RppRate::Kbps, RppRate::Fixed, RppRate::Quality, RppRate::Kbps], "AVI's XviD, DV, MJPEG and MPEG-2");
+        assert_eq!(VideoCodec::from_rpp(6, 2).1, RppRate::Quality, "AV1 at the quality factor");
         assert_eq!((VideoCodec::first_for("webm"), VideoCodec::first_for("gif"), VideoCodec::first_for("avi")), (Vp8, Gif, H264));
+        assert_eq!((VideoCodec::first_for("mpg"), VideoCodec::first_for("ts"), VideoCodec::first_for("flv")), (Mpeg1, Mpeg2, H264));
         assert_eq!((Gif.sound("gif"), Vp9.sound("webm"), H264.sound("avi"), Mjpeg.sound("mp4"), ProRes.sound("mov")), (VideoSound::None, VideoSound::Opus, VideoSound::Pcm, VideoSound::Aac, VideoSound::Pcm));
+        assert_eq!((Mpeg1.sound("mpg"), Mpeg2.sound("ts"), Flv1.sound("flv"), Av1.sound("mkv")), (VideoSound::Mp3, VideoSound::Aac, VideoSound::Mp3, VideoSound::Aac));
+        for ext in ["mp4", "mov", "mkv", "avi", "webm", "mpg", "ts", "flv", "gif"] {
+            for c in VideoCodec::ALL.into_iter().filter(|c| c.fits(ext)) {
+                assert!(c.sound(ext).fits(ext), "{c:?}'s sound in {ext}");
+            }
+        }
+        for (container, ext) in ["avi", "mpg", "ts", "mov", "mkv", "flv", "webm", "mp4", "mov"].into_iter().enumerate() {
+            for i in 0..10 {
+                assert!(codec(container as u32, i).fits(ext), "{ext}'s codec {i}");
+            }
+        }
+    }
+
+    #[test]
+    fn reapers_audio_codec_lists_come_in_by_container() {
+        use VideoSound::*;
+        let sound = |c, i| VideoSound::from_rpp(c, i);
+        assert_eq!((0..8).map(|i| sound(0, i)).collect::<Vec<_>>(), [Mp3, Aac, Ac3, Pcm16, Pcm, Float, Pcm16, None].map(Some), "AVI, as REAPER 7.86's dialog numbers them");
+        assert_eq!((0..6).map(|i| sound(4, i)).collect::<Vec<_>>(), [Mp3, Aac, Pcm16, Pcm, Float, None].map(Some), "MKV");
+        assert_eq!([sound(6, 0), sound(6, 1), sound(6, 2)], [Some(Vorbis), Some(Opus), Some(None)], "WebM");
+        assert_eq!([sound(8, 2), sound(7, 0), sound(1, 1), sound(2, 0), sound(5, 0)], [Pcm16, Aac, Mp2, Aac, Mp3].map(Some), "MOV, MP4, MPEG-1, MPEG-2 TS and FLV");
+        assert_eq!(sound(5, 3), Option::None, "past the end");
+        for c in 0..9 {
+            let ext = ["avi", "mpg", "ts", "mov", "mkv", "flv", "webm", "mp4", "mov"][c as usize];
+            for i in 0..10 {
+                if let Some(s) = sound(c, i) {
+                    assert!(s.fits(ext), "{s:?} in {ext}");
+                }
+            }
+        }
+        let spec = VideoSpec { audio: Some(Ac3), ..Default::default() };
+        assert_eq!((spec.sound("avi"), spec.sound("mp4")), (Ac3, Aac), "a sound the file can't hold falls back to the usual one");
+    }
+
+    #[test]
+    fn dv_and_mpeg_take_the_sizes_and_rates_they_carry() {
+        let spec = |codec, width, height, fps| VideoSpec { width, height, fps, codec, ..Default::default() };
+        let pal = spec(VideoCodec::Dv, 1920, 1080, 30.0 - 4.0);
+        assert_eq!((pal.size(), pal.fps_ratio(), pal.pixel_aspect()), ((720, 576), (25, 1), (64, 45)), "16:9 PAL DV");
+        let ntsc = spec(VideoCodec::Dv, 640, 480, 30.0);
+        assert_eq!((ntsc.size(), ntsc.fps_ratio(), ntsc.pixel_aspect()), ((720, 480), (30000, 1001), (8, 9)), "4:3 NTSC DV");
+        assert_eq!(spec(VideoCodec::Mpeg1, 640, 360, 12.5).fps_ratio(), (24000, 1001), "MPEG-1's nearest standard rate");
+        assert_eq!(spec(VideoCodec::Mpeg2, 640, 360, 50.0).fps_ratio(), (50, 1));
+        assert_eq!(spec(VideoCodec::H264, 640, 360, 12.5).fps_ratio(), (25, 2), "others keep theirs");
+        assert_eq!(spec(VideoCodec::H264, 640, 360, 12.5).pixel_aspect(), (1, 1));
     }
 }

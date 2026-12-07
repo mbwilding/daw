@@ -60,6 +60,8 @@ fn vcpkg(out: &Path) -> Vec<Native> {
         ("dav1d", "BSD-2-Clause", "https://code.videolan.org/videolan/dav1d"),
         ("openh264", "BSD-2-Clause", "https://github.com/cisco/openh264"),
         ("libvpx", "BSD-3-Clause", "https://chromium.googlesource.com/webm/libvpx"),
+        ("svt-av1", "BSD-3-Clause-Clear AND AOM-Patent-License-1.0", "https://gitlab.com/AOMediaCodec/SVT-AV1"),
+        ("fastfeat", "BSD-3-Clause", "https://github.com/edrosten/fast-C-src"),
     ] {
         if let Some((version, text)) = port(name) {
             natives.push(Native { name, version, licence, url, text });

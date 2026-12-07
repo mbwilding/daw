@@ -6,7 +6,7 @@ use crate::theme::*;
 use daw_core::fx::Shaping;
 use daw_core::project::{RenderRow, RenderTarget};
 use daw_core::render::{Bounds, Measure, Normalise, RenderFormat, RenderSpec, RenderSpeed, Resample, Secondary, StemSound, WILDCARDS};
-use daw_core::video::{RATES as FRAME_RATES, SIZES, VideoCodec, VideoSpec};
+use daw_core::video::{RATES as FRAME_RATES, SIZES, VideoCodec, VideoSound, VideoSpec};
 use rune_ui::{El, PopupMenu, Tx, col, el, row, text, text_input};
 use std::path::{Path, PathBuf};
 
@@ -254,11 +254,12 @@ fn video_fields(v: &VideoSpec) -> [rune_ui::TextEdit; 3] {
 /// The video kbit/s the dialog offers besides picking one from the size.
 const VIDEO_KBPS: [u32; 7] = [1000, 2000, 4000, 8000, 12_000, 20_000, 40_000];
 
-/// The quality factors the dialog offers for H.264 and Motion JPEG, REAPER's 95 % among them.
+/// The quality factors the dialog offers for H.264, AV1 and Motion JPEG, REAPER's 95 % among them.
 const VIDEO_QUALITY: [u8; 9] = [100, 95, 90, 85, 80, 70, 60, 50, 30];
 
 /// The video section: size and frame rate fields, REAPER's menu of sizes, rates and where to
-/// take them from, the aspect ratio and the bit rate.
+/// take them from, the aspect ratio, codec and bit rate, the sound's codec and bit rate, and a
+/// GIF's transparency and low bits.
 fn video_section(s: &State, spec: &RenderSpec) -> El {
     let number = |key: &str, k: usize, label: &str, access: for<'a> fn(&'a mut State) -> &'a mut rune_ui::TextEdit| kit::field::plain(key, &s.render_video[k], label, access).w(76.0);
     let size = row()
@@ -300,7 +301,41 @@ fn video_section(s: &State, spec: &RenderSpec) -> El {
     );
     let (kbps, quality) = (spec.video.kbps, spec.video.quality);
     let codec = spec.video.codec;
-    let codecs = picker("render-video-codec", codec.label(), format!("{codec:?}"), |_, d| VideoCodec::ALL.iter().filter(|c| c.fits(d.spec.format.extension())).map(|c| (format!("{c:?}"), c.label().to_string())).collect(), pick_codec);
+    let codecs = picker("render-video-codec", codec.label(), format!("{codec:?}"), |_, d| VideoCodec::ALL.iter().filter(|c| c.fits(d.spec.format.extension()) && daw_media::video::writes(**c)).map(|c| (format!("{c:?}"), c.label().to_string())).collect(), pick_codec);
+    let ext = spec.format.extension();
+    let sound = spec.video.sound(ext);
+    let sound_label = match spec.video.audio.filter(|a| a.fits(ext)) {
+        Some(a) => a.label().to_string(),
+        None => format!("Automatic ({})", sound.label()),
+    };
+    let sounds = (codec != VideoCodec::Gif).then(|| {
+        field(
+            "Audio",
+            picker("render-video-audio", &sound_label, spec.video.audio.map_or("auto".into(), |a| format!("{a:?}")), |_, d| {
+                let ext = d.spec.format.extension();
+                std::iter::once(("auto".to_string(), format!("Automatic ({})", d.spec.video.codec.sound(ext).label()))).chain(VideoSound::ALL.iter().filter(|a| a.fits(ext)).map(|a| (format!("{a:?}"), a.label().to_string()))).collect()
+            }, |d, id| d.spec.video.audio = VideoSound::ALL.into_iter().find(|a| format!("{a:?}") == id)),
+        )
+    });
+    let audio_kbps = spec.video.audio_kbps;
+    let sound_rate = sound.takes_kbps().then(|| {
+        let label = audio_kbps.map_or(format!("Automatic ({} kbps)", sound.default_kbps()), |k| format!("{k} kbps"));
+        field(
+            "Audio bit rate",
+            picker("render-video-audio-kbps", &label, audio_kbps.map_or("auto".into(), |k| k.to_string()), |_, d| {
+                let sound = d.spec.video.sound(d.spec.format.extension());
+                std::iter::once(("auto".to_string(), format!("Automatic ({} kbps)", sound.default_kbps()))).chain(sound.bitrates().iter().map(|k| (k.to_string(), format!("{k} kbps")))).collect()
+            }, |d, id| d.spec.video.audio_kbps = id.parse().ok()),
+        )
+    });
+    let gif = (codec == VideoCodec::Gif).then(|| {
+        let bits = spec.video.gif_low_bits;
+        let label = if bits == 0 { "0 (full quality)".to_string() } else { bits.to_string() };
+        [
+            toggle("render-gif-transparency", spec.video.gif_transparency, "Encode transparency", true, |d| d.spec.video.gif_transparency = !d.spec.video.gif_transparency),
+            field("Ignore low bits", picker("render-gif-low-bits", &label, bits.to_string(), |_, _| (0..8u8).map(|b| (b.to_string(), if b == 0 { "0 (full quality)".to_string() } else { b.to_string() })).collect(), |d, id| d.spec.video.gif_low_bits = id.parse().unwrap_or(0))),
+        ]
+    });
     let quality_picker = codec.takes_quality().then(|| {
         let label = quality.map_or("Off (bit rate)".into(), |q| format!("{q} %"));
         field(
@@ -315,13 +350,18 @@ fn video_section(s: &State, spec: &RenderSpec) -> El {
             field("Frame rate", rate),
             field("Fill from", presets),
             field("Codec", codecs),
-        ],
+        ]
+        .into_iter()
+        .chain(sounds)
+        .chain(sound_rate)
+        .collect(),
         vec![
             toggle("render-video-aspect", spec.video.keep_aspect, "Keep source aspect ratio", true, |d| d.spec.video.keep_aspect = !d.spec.video.keep_aspect),
         ]
         .into_iter()
         .chain(quality_picker)
         .chain(by_rate.then(|| field("Video bit rate", picker("render-video-kbps", &kbps.map_or("Automatic".into(), |k| format!("{k} kbps")), kbps.map_or("auto".into(), |k| k.to_string()), |_, _| std::iter::once(("auto".to_string(), "Automatic".to_string())).chain(VIDEO_KBPS.iter().map(|k| (k.to_string(), format!("{k} kbps")))).collect(), |d, id| d.spec.video.kbps = id.parse().ok()))))
+        .chain(gif.into_iter().flatten())
         .collect(),
     )
 }
@@ -987,7 +1027,7 @@ mod tests {
     #[test]
     fn the_codec_picker_offers_what_the_file_holds() {
         use daw_core::render::RenderFormat;
-        use daw_core::video::VideoCodec;
+        use daw_core::video::{VideoCodec, VideoSound};
         let mut rt = crate::cursor::window(State::new());
         rt.update(|s, tx| s.open_render_dialog(tx));
         rt.update(|s, _| s.render_dialog.as_mut().unwrap().spec.format = RenderFormat::Mov);
@@ -1004,11 +1044,23 @@ mod tests {
         let d = rt.state.render_dialog.as_mut().unwrap();
         super::pick_format(d, "Webm");
         assert_eq!(d.spec.video.codec, VideoCodec::Vp8, "WebM takes VP8 first");
-        super::pick_format(d, "Gif");
-        assert_eq!(d.spec.video.codec, VideoCodec::Gif);
-        super::pick_format(d, "Avi");
-        assert_eq!(d.spec.video.codec, VideoCodec::H264);
+        super::pick_format(d, "Mpg");
+        assert_eq!(d.spec.video.codec, VideoCodec::Mpeg1, "an MPEG-1 file holds MPEG-1");
+        rt.update(|s, _| super::pick_format(s.render_dialog.as_mut().unwrap(), "Gif"));
+        assert_eq!(rt.state.render_dialog.as_ref().unwrap().spec.video.codec, VideoCodec::Gif);
+        rt.frame(0.15);
+        rt.frame(0.18);
+        crate::cursor::rect(&rt, "render-gif-low-bits");
+        crate::cursor::rect(&rt, "render-gif-transparency");
+        assert!(!rt.elements().iter().any(|e| e.key.as_deref() == Some("render-video-audio")), "a GIF has no sound");
+        rt.update(|s, _| super::pick_format(s.render_dialog.as_mut().unwrap(), "Avi"));
+        assert_eq!(rt.state.render_dialog.as_ref().unwrap().spec.video.codec, VideoCodec::H264);
         rt.frame(0.2);
+        crate::cursor::rect(&rt, "render-video-audio");
+        assert!(!rt.elements().iter().any(|e| e.key.as_deref() == Some("render-video-audio-kbps")), "AVI's usual 24-bit PCM has no bit rate");
+        rt.update(|s, _| s.render_dialog.as_mut().unwrap().spec.video.audio = Some(VideoSound::Ac3));
+        rt.frame(0.25);
+        crate::cursor::rect(&rt, "render-video-audio-kbps");
         crate::cursor::rect(&rt, "render-video-quality");
         crate::cursor::rect(&rt, "render-video-kbps");
         rt.update(|s, _| s.render_dialog.as_mut().unwrap().spec.video.quality = Some(95));
@@ -1018,9 +1070,9 @@ mod tests {
         assert_eq!((spec.format, spec.video.quality, path.extension().and_then(|e| e.to_str())), (RenderFormat::Avi, Some(95), Some("avi")));
     }
 
-    /// A render to each new container, through the render path, read back.
+    /// A render to each new container and codec, through the render path, read back.
     #[test]
-    fn renders_write_avi_webm_and_gif() {
+    fn renders_write_each_container_and_codec() {
         use daw_core::render::RenderFormat;
         use daw_core::video::VideoCodec;
         let dir = daw_core::scratch::path("daw-ui-render-containers");
@@ -1032,13 +1084,14 @@ mod tests {
         let mut t = p.new_track();
         t.items.push(daw_core::Item::audio(&source, 0.0, 2.0));
         p.tracks.push(t);
-        for (format, codec) in [(RenderFormat::Avi, VideoCodec::Ffv1), (RenderFormat::Webm, VideoCodec::Vp9), (RenderFormat::Gif, VideoCodec::Gif)] {
+        let more = [(RenderFormat::Mpg, VideoCodec::Mpeg1), (RenderFormat::Ts, VideoCodec::Mpeg2), (RenderFormat::Flv, VideoCodec::Flv1), (RenderFormat::Webm, VideoCodec::Av1), (RenderFormat::Avi, VideoCodec::Dv), (RenderFormat::Mkv, VideoCodec::Huffyuv), (RenderFormat::Mp4, VideoCodec::Mpeg4)];
+        for (format, codec) in [(RenderFormat::Avi, VideoCodec::Ffv1), (RenderFormat::Webm, VideoCodec::Vp9), (RenderFormat::Gif, VideoCodec::Gif)].into_iter().chain(more) {
             let out = dir.join(format!("out.{}", format.extension()));
             let video = daw_core::video::VideoSpec { width: 160, height: 90, fps: 10.0, codec, ..Default::default() };
             let rate = format.rate_for(44_100);
             crate::video::render(&p, &video, rate, &vec![0.0; rate as usize * 2 * 2], &out, 0.0, |_| {}).unwrap_or_else(|e| panic!("{format:?}: {e}"));
             let mut f = daw_media::Frames::open(&out).unwrap();
-            let img = f.at(1.0, (160, 90)).unwrap();
+            let img = f.at(1.0, (160, 90)).unwrap_or_else(|| panic!("{format:?} {codec:?}: {:?}", f.info));
             let mid = ((45 * 160 + 80) * 4) as usize;
             assert!(img.rgba[mid] > 150 && img.rgba[mid + 2] < 100, "{format:?}: {:?}", &img.rgba[mid..mid + 3]);
         }

@@ -229,7 +229,9 @@ fn strip(path: &Path) -> Option<Strip> {
 pub fn render(project: &Project, video: &VideoSpec, rate: u32, audio: &[f32], path: &Path, start: f64, progress: impl FnMut(f32)) -> Result<(), String> {
     let size = video.size();
     let (num, den) = video.fps_ratio();
-    let resize = project.video.resize_box();
+    let (pn, pd) = video.pixel_aspect();
+    let par = pn as f64 / pd as f64;
+    let resize = project.video.resize_box().map(|((w, h), letterbox)| (((w as f64 / par).round() as u32, h), letterbox));
     let mut open: HashMap<PathBuf, Option<Frames>> = HashMap::new();
     let out = daw_media::VideoOut {
         width: size.0,
@@ -240,6 +242,11 @@ pub fn render(project: &Project, video: &VideoSpec, rate: u32, audio: &[f32], pa
         codec: video.codec,
         colourspace: project.video.colourspace,
         gamut: project.video.gamut,
+        audio: video.audio,
+        audio_kbps: video.audio_kbps,
+        pixel_aspect: daw_media::video::Rational(pn, pd),
+        gif_low_bits: video.gif_low_bits,
+        gif_transparency: video.gif_transparency,
     };
     let smooth = project.video.smooth;
     daw_media::write_video(
@@ -256,7 +263,7 @@ pub fn render(project: &Project, video: &VideoSpec, rate: u32, audio: &[f32], pa
                 }));
             }
             let Some(Some(frames)) = open.get_mut(file) else { return };
-            let (x0, y0, w, h) = daw_core::video::place(frames.info.aspect() as f64, size, video.keep_aspect, resize);
+            let (x0, y0, w, h) = daw_core::video::place(frames.info.aspect() as f64 / par, size, video.keep_aspect, resize);
             let Some(img) = frames.at_size(secs, (w, h)) else { return };
             let (row, src) = (size.0 as usize * 4, img.width as usize * 4);
             for y in 0..img.height as usize {
