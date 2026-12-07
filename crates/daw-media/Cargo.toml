@@ -5,10 +5,13 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 
-# Windows links a static FFmpeg built by vcpkg into target/vcpkg: run `cargo ffmpeg` once.
+# FFmpeg is a static build vcpkg makes in target/vcpkg: run `cargo ffmpeg` once.
 [package.metadata.vcpkg.target]
 x86_64-pc-windows-msvc = { triplet = "x64-windows-static-md", dependencies = ["ffmpeg[core,avcodec,avformat,swscale,swresample,dav1d,openh264,svt-av1,vpx]"] }
 aarch64-pc-windows-msvc = { triplet = "arm64-windows-static-md", dependencies = ["ffmpeg[core,avcodec,avformat,swscale,swresample,dav1d,openh264,svt-av1,vpx]"] }
+x86_64-unknown-linux-gnu = { triplet = "x64-linux", dependencies = ["ffmpeg[core,avcodec,avformat,swscale,swresample,dav1d,openh264,svt-av1,vpx]"] }
+aarch64-unknown-linux-gnu = { triplet = "arm64-linux", dependencies = ["ffmpeg[core,avcodec,avformat,swscale,swresample,dav1d,openh264,svt-av1,vpx]"] }
+aarch64-apple-darwin = { triplet = "arm64-osx", dependencies = ["ffmpeg[core,avcodec,avformat,swscale,swresample,dav1d,openh264,svt-av1,vpx]"] }
 
 [dependencies]
 daw-core.workspace = true
@@ -24,7 +27,3 @@ rubato = "5.1"
 rustfft.workspace = true
 symphonia = { version = "0.6", features = ["all"] }
 thiserror.workspace = true
-
-# Elsewhere than Windows the build compiles FFmpeg from source into the exe.
-[target."cfg(not(windows))".dependencies]
-ffmpeg-next = { version = "9.1", default-features = false, features = ["build"] }

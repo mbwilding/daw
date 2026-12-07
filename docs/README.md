@@ -4,21 +4,19 @@ A digital audio workstation for Windows, macOS and Linux, built in Rust. It host
 
 ## Building
 
-You need a recent stable Rust (see `rust-version` in `Cargo.toml`). FFmpeg is linked into the executable for audio formats, video and rendering to video, and how it gets there depends on the OS.
-
-### Windows
-
-FFmpeg and the Steinberg ASIO SDK come from vcpkg, in `target/vcpkg`. You need the Visual Studio C++ build tools, Git, and LLVM (for libclang).
+You need a recent stable Rust (see `rust-version` in `Cargo.toml`). FFmpeg is linked into the executable for audio formats, video and rendering to video. vcpkg builds it, with dav1d, OpenH264, libvpx and SVT-AV1, in `target/vcpkg`:
 
 ```
-cargo install cargo-vcpkg   # once per machine
+cargo install cargo-vcpkg   # once per machine (the Nix flake includes it)
 cargo ffmpeg                # once per checkout, and again after cargo clean
 cargo build
 ```
 
-`cargo ffmpeg` clones the pinned vcpkg, builds FFmpeg and installs the ASIO SDK headers, which cpal's `asio` feature finds through `CPAL_ASIO_DIR` in `.cargo/config.toml`. The first time takes about ten minutes; after that, vcpkg's binary cache (in `%LOCALAPPDATA%\vcpkg\archives`) restores it in seconds. The vcpkg commit is pinned in `crates/daw/Cargo.toml` and the FFmpeg features in `crates/daw-media/Cargo.toml`.
+The first `cargo ffmpeg` takes about ten minutes; after that, vcpkg's binary cache restores it in seconds. The vcpkg commit is pinned in `crates/daw/Cargo.toml` and the FFmpeg features in `crates/daw-media/Cargo.toml`. If the build stops with `FFmpeg not found`, `target/vcpkg` is missing: run `cargo ffmpeg`, then build again.
 
-If the build stops with `FFmpeg not found` (it mentions `FFMPEG_DIR`, vcpkg and pkg-config), `target/vcpkg` is missing: run `cargo ffmpeg`, then build again.
+### Windows
+
+You need the Visual Studio C++ build tools, Git, and LLVM (for libclang). Here `cargo ffmpeg` also installs the Steinberg ASIO SDK headers, which cpal's `asio` feature finds through `CPAL_ASIO_DIR` in `.cargo/config.toml`.
 
 If `cargo ffmpeg` stops with `'bootstrap-vcpkg.bat' is not recognized` and `failed to run vcpkg bootstrap`, the environment variable `NoDefaultCurrentDirectoryInExePath` is set, which stops Windows running programs from the current folder. Some shells and tools set it. Clear it for that one command:
 
@@ -30,16 +28,14 @@ set "NoDefaultCurrentDirectoryInExePath=" && cargo ffmpeg                     # 
 
 ### macOS and Linux
 
-With Nix (Linux and macOS), `flake.nix` provides Rust and everything below: run `nix develop`, or `direnv allow` once to load it whenever you're in the checkout. The Rust version comes from `rust-toolchain.toml`; `nix flake update` moves the other tools and libraries to newer versions.
+With Nix (Linux, and macOS on Apple Silicon), `flake.nix` provides Rust and every tool and library: run `nix develop`, or `direnv allow` once to load it whenever you're in the checkout, then build as above. The Rust version comes from `rust-toolchain.toml`; `nix flake update` moves the other tools and libraries to newer versions.
 
-Without Nix you install them yourself. `cargo build` downloads FFmpeg's source and compiles it into the executable, so there's no separate step. You need Git, a C compiler, `make`, `nasm` and libclang:
+Without Nix you install them yourself. You need Git, a C and C++ compiler, `make`, CMake, Ninja, autotools, `nasm`, `pkg-config` and libclang:
 
-- macOS: the Xcode command line tools, then `brew install nasm llvm`
-- Debian and Ubuntu: `sudo apt install build-essential git nasm libclang-dev pkg-config libasound2-dev libjack-jackd2-dev`
+- macOS: the Xcode command line tools, then `brew install nasm pkgconf cmake ninja autoconf autoconf-archive automake libtool llvm`
+- Debian and Ubuntu: `sudo apt install build-essential git curl zip unzip tar nasm pkg-config cmake ninja-build autoconf autoconf-archive automake libtool libclang-dev libasound2-dev libjack-jackd2-dev libwayland-dev libxkbcommon-dev`
 
 Linux builds need the JACK headers but load libjack only when it's there, so JACK (or PipeWire's JACK layer) isn't needed to run. macOS uses CoreAudio.
-
-These builds don't include an H.264 encoder, libvpx or SVT-AV1, so renders to video use MPEG-4 Part 2 for H.264 there, and VP8, VP9 and AV1 aren't offered.
 
 ## Running
 

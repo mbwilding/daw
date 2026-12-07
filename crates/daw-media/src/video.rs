@@ -1016,10 +1016,7 @@ mod tests {
     #[test]
     fn each_codec_writes_and_reads_back_in_the_files_that_hold_it() {
         for codec in VideoCodec::ALL {
-            if !writes(codec) {
-                assert!(cfg!(not(windows)), "the Windows build has every encoder, {codec:?} among them");
-                continue;
-            }
+            assert!(writes(codec), "every build has every encoder, {codec:?} among them");
             for ext in RENDER_EXTENSIONS.iter().filter(|e| codec.fits(e)) {
                 let dv = codec == VideoCodec::Dv;
                 let out = VideoOut { width: if dv { 720 } else { 160 }, height: if dv { 576 } else { 90 }, fps: Rational(25, 1), codec, ..Default::default() };

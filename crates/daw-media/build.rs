@@ -1,5 +1,5 @@
-//! Finds the licences of the native libraries linked into daw (FFmpeg and, on Windows, the
-//! codecs vcpkg builds with it) and writes them to `$OUT_DIR/native.rs` for the About page.
+//! Finds the licences of the native libraries linked into daw (FFmpeg and the codecs
+//! vcpkg builds with it) and writes them to `$OUT_DIR/native.rs` for the About page.
 
 use std::env;
 use std::fs;
@@ -18,7 +18,7 @@ const LGPL_NOTE: &str = "FFmpeg is linked statically. To use daw with a modified
 fn main() {
     println!("cargo:rerun-if-changed=build.rs");
     let out = PathBuf::from(env::var("OUT_DIR").unwrap());
-    let natives = if env::var("CARGO_CFG_WINDOWS").is_ok() { vcpkg(&out) } else { from_source(&out) };
+    let natives = vcpkg(&out);
     let mut code = String::from("&[\n");
     for n in &natives {
         code += &format!("    Native {{ name: {:?}, version: {:?}, licence: {:?}, url: {:?}, text: {:?} }},\n", n.name, n.version, n.licence, n.url, n.text);
@@ -36,13 +36,15 @@ fn missing(what: &str) -> Vec<Native> {
     vec![ffmpeg(String::new(), "FFmpeg is licensed under the GNU Lesser General Public License, version 2.1 or later: https://www.gnu.org/licenses/old-licenses/lgpl-2.1.html".into())]
 }
 
-/// Windows: the copyright files vcpkg installs beside each port.
+/// The copyright files vcpkg installs beside each port.
 fn vcpkg(out: &Path) -> Vec<Native> {
-    let triplet = match env::var("CARGO_CFG_TARGET_ARCH").as_deref() {
-        Ok("aarch64") => "arm64-windows-static-md",
-        _ => "x64-windows-static-md",
+    let arch = if env::var("CARGO_CFG_TARGET_ARCH").as_deref() == Ok("aarch64") { "arm64" } else { "x64" };
+    let triplet = match env::var("CARGO_CFG_TARGET_OS").as_deref() {
+        Ok("windows") => format!("{arch}-windows-static-md"),
+        Ok("macos") => format!("{arch}-osx"),
+        _ => format!("{arch}-linux"),
     };
-    let Some(share) = out.ancestors().map(|a| a.join("vcpkg/installed").join(triplet).join("share")).find(|p| p.is_dir()) else {
+    let Some(share) = out.ancestors().map(|a| a.join("vcpkg/installed").join(&triplet).join("share")).find(|p| p.is_dir()) else {
         return missing("FFmpeg (no vcpkg tree)");
     };
     let port = |name: &str| -> Option<(String, String)> {
@@ -68,27 +70,4 @@ fn vcpkg(out: &Path) -> Vec<Native> {
         }
     }
     natives
-}
-
-/// Elsewhere: the source tree ffmpeg-sys-next downloads and builds, in its `out` folder under
-/// cargo's `build` folder: `build/ffmpeg-sys-next-<hash>/out`, or `build/ffmpeg-sys-next/<hash>/out`.
-fn from_source(out: &Path) -> Vec<Native> {
-    let Some(build) = out.ancestors().find(|a| a.file_name().is_some_and(|n| n == "build")) else { return missing("FFmpeg") };
-    let children = |p: &Path| fs::read_dir(p).into_iter().flatten().flatten().map(|e| e.path()).collect::<Vec<_>>();
-    let found = children(build)
-        .into_iter()
-        .filter(|p| p.file_name().is_some_and(|n| n.to_string_lossy().starts_with("ffmpeg-sys-next")))
-        .flat_map(|p| std::iter::once(p.join("out")).chain(children(&p).into_iter().map(|h| h.join("out"))).collect::<Vec<_>>())
-        .flat_map(|out| fs::read_dir(out).into_iter().flatten().flatten())
-        .filter_map(|e| {
-            let name = e.file_name().to_string_lossy().into_owned();
-            let version = name.strip_prefix("ffmpeg-")?.to_string();
-            let copying = e.path().join("COPYING.LGPLv2.1");
-            let modified = fs::metadata(&copying).and_then(|m| m.modified()).ok()?;
-            Some((modified, version, copying))
-        })
-        .max();
-    let Some((_, version, copying)) = found else { return missing("FFmpeg (no ffmpeg-sys-next source)") };
-    println!("cargo:rerun-if-changed={}", copying.display());
-    vec![ffmpeg(version, fs::read_to_string(copying).unwrap_or_default())]
 }

@@ -13,6 +13,9 @@ rev = "aa51188912cc6622d21fef9663697914f94e2855"
 [package.metadata.vcpkg.target]
 x86_64-pc-windows-msvc = { triplet = "x64-windows-static-md" }
 aarch64-pc-windows-msvc = { triplet = "arm64-windows-static-md" }
+x86_64-unknown-linux-gnu = { triplet = "x64-linux" }
+aarch64-unknown-linux-gnu = { triplet = "arm64-linux" }
+aarch64-apple-darwin = { triplet = "arm64-osx" }
 
 [dependencies]
 assert_no_alloc.workspace = true

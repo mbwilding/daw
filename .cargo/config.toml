@@ -1,5 +1,5 @@
 [alias]
-# Build FFmpeg for Windows into target/vcpkg, once per checkout (see CLAUDE.md).
+# Build FFmpeg into target/vcpkg, once per checkout (see CLAUDE.md).
 ffmpeg = "vcpkg build --manifest-path crates/daw/Cargo.toml"
 # Build the web remote into target/remote for daw-ui to embed (docs/README.md, Web remote).
 remote = "run -q -p xtask -- remote"
@@ -7,3 +7,7 @@ remote = "run -q -p xtask -- remote"
 [env]
 # The ASIO SDK headers `cargo ffmpeg` installs, for cpal's asio-sys.
 CPAL_ASIO_DIR = { value = "target/vcpkg/installed/x64-windows-static-md/include/asiosdk", relative = true }
+# Where `cargo ffmpeg` leaves FFmpeg and its codecs on macOS and Linux.
+PKG_CONFIG_PATH_x86_64_unknown_linux_gnu = { value = "target/vcpkg/installed/x64-linux/lib/pkgconfig", relative = true }
+PKG_CONFIG_PATH_aarch64_unknown_linux_gnu = { value = "target/vcpkg/installed/arm64-linux/lib/pkgconfig", relative = true }
+PKG_CONFIG_PATH_aarch64_apple_darwin = { value = "target/vcpkg/installed/arm64-osx/lib/pkgconfig", relative = true }

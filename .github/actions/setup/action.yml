@@ -1,5 +1,5 @@
 name: Set up the build
-description: The pinned Rust toolchain, the system libraries, the Rust cache and, on Windows, FFmpeg and the ASIO SDK.
+description: The pinned Rust toolchain, the system libraries, the Rust cache, FFmpeg and, on Windows, the ASIO SDK.
 
 inputs:
   cache-key:
@@ -23,12 +23,14 @@ runs:
       shell: bash
       run: |
         sudo apt-get update
-        sudo apt-get install -y --no-install-recommends nasm pkg-config libclang-dev libasound2-dev libjack-jackd2-dev libwayland-dev libxkbcommon-dev
+        sudo apt-get install -y --no-install-recommends nasm pkg-config cmake ninja-build autoconf autoconf-archive automake libtool libclang-dev libasound2-dev libjack-jackd2-dev libwayland-dev libxkbcommon-dev
+        # vcpkg has no tools of its own for arm64 Linux.
+        if [ "$RUNNER_ARCH" = ARM64 ]; then echo VCPKG_FORCE_SYSTEM_BINARIES=1 >> "$GITHUB_ENV"; fi
 
     - name: macOS tools
       if: runner.os == 'macOS'
       shell: bash
-      run: brew install nasm pkgconf
+      run: brew install nasm pkgconf cmake ninja autoconf autoconf-archive automake libtool
 
     - name: libclang
       if: runner.os == 'Windows'
@@ -44,14 +46,12 @@ runs:
         save-if: ${{ inputs.save-cache }}
 
     - name: vcpkg binary cache
-      if: runner.os == 'Windows'
       uses: actions/cache@v6
       with:
         path: ${{ runner.temp }}/vcpkg-archives
         key: vcpkg-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('crates/daw/Cargo.toml', 'crates/daw-media/Cargo.toml', 'crates/daw-engine/Cargo.toml') }}
 
     - name: FFmpeg
-      if: runner.os == 'Windows'
       shell: pwsh
       env:
         VCPKG_DEFAULT_BINARY_CACHE: ${{ runner.temp }}/vcpkg-archives
