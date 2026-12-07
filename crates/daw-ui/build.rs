@@ -84,6 +84,44 @@ fn main() {
     }
     code += "];\n";
     fs::write(PathBuf::from(env::var("OUT_DIR").unwrap()).join("crates.rs"), code).unwrap();
+    remote();
+}
+
+/// Embeds the web remote `cargo remote` left gzipped in `target/remote`, or nothing when it
+/// hasn't been built (the web interface then says to build it), as `$OUT_DIR/remote.rs`.
+fn remote() {
+    let out = PathBuf::from(env::var("OUT_DIR").unwrap());
+    // OUT_DIR is <target>[/<triple>]/<profile>/build/ then the package's folders.
+    let build = out.ancestors().find(|a| a.file_name().is_some_and(|n| n == "build")).expect("OUT_DIR inside the target folder");
+    let mut target = build.parent().and_then(Path::parent).expect("OUT_DIR inside the target folder").to_path_buf();
+    if env::var_os("TARGET").is_some_and(|t| target.ends_with(t)) {
+        target.pop();
+    }
+    let dir = target.join("remote");
+    // Watching a folder that's missing would run this script on every build.
+    let _ = fs::create_dir_all(&dir);
+    println!("cargo:rerun-if-changed={}", dir.display());
+    let mut files = Vec::new();
+    gz_files(&dir, &mut files);
+    files.sort();
+    let mut code = String::from("pub static FILES: &[(&str, &[u8])] = &[\n");
+    for f in &files {
+        let name = f.strip_prefix(&dir).unwrap().to_string_lossy().replace('\\', "/");
+        code += &format!("    ({:?}, include_bytes!({:?})),\n", name.trim_end_matches(".gz"), f.display().to_string());
+    }
+    code += "];\n";
+    fs::write(out.join("remote.rs"), code).unwrap();
+}
+
+fn gz_files(dir: &Path, files: &mut Vec<PathBuf>) {
+    for e in fs::read_dir(dir).into_iter().flatten().flatten() {
+        let p = e.path();
+        if p.is_dir() {
+            gz_files(&p, files);
+        } else if p.extension().is_some_and(|x| x == "gz") {
+            files.push(p);
+        }
+    }
 }
 
 fn licence_files(dir: &Path) -> Vec<PathBuf> {

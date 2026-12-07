@@ -18,6 +18,7 @@ pub mod model;
 pub mod osc;
 pub mod udp_port;
 pub mod web;
+pub mod web_remote;
 
 use crate::app::State;
 use crate::views::prefs::Row;

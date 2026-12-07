@@ -1,0 +1,21 @@
+[package]
+name = "daw-remote"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "The web remote: a rune app built for WebAssembly that daw's web interface serves."
+publish = false
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+rune-web.workspace = true
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+rune-web = { workspace = true, features = ["webgl"] }
+js-sys = "0.3"
+wasm-bindgen.workspace = true
+wasm-bindgen-futures = "0.4"
+web-sys = { version = "0.3", features = ["Document", "RequestCache", "RequestInit", "Response", "Window"] }
