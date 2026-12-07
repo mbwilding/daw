@@ -179,6 +179,30 @@ fn keyed(format: Format) {
     assert!(own > 0.06 && keyed < own * 0.5, "{format:?}: a quiet signal passes on its own ({own}) and ducks under a loud key ({keyed})");
 }
 
+/// The editor opens inside the host's window and draws there: dark, with its text on it.
+#[cfg(windows)]
+fn draws_its_editor(format: Format) {
+    let kind = kind_by_id("rs.daw.limiter").unwrap();
+    let mut plugin = load(format, kind);
+    let ceiling = plugin.names().iter().position(|n| n == "Ceiling").unwrap();
+    plugin.set(ceiling, -2.5);
+    let pic = plugin.picture_hidden(std::time::Duration::from_millis(1500)).unwrap_or_else(|e| panic!("{format:?}: {e}"));
+    let (w, h) = (pic.width as f32, pic.height as f32);
+    assert!((w / h - 480.0 / 360.0).abs() < 0.02, "{format:?}: {w}x{h}");
+    let px = |x: u32, y: u32| &pic.rgba[((y * pic.width + x) * 4) as usize..][..3];
+    let corner = px(pic.width - 2, pic.height - 2);
+    assert!(corner.iter().all(|&c| c < 50) && corner.iter().map(|&c| c as u32).sum::<u32>() > 20, "{format:?}: the background is rune's, {corner:?}");
+    let bright = pic.rgba.as_chunks::<4>().0.iter().filter(|p| p[..3].iter().all(|&c| c > 180)).count();
+    assert!(bright > 200, "{format:?}: there's text, {bright} bright pixels");
+}
+
+#[cfg(windows)]
+#[test]
+fn plugins_draw_their_editors_in_the_hosts_window() {
+    draws_its_editor(Format::Clap);
+    draws_its_editor(Format::Vst3);
+}
+
 #[test]
 fn every_built_in_is_listed_as_a_plugin() {
     listed(Format::Clap);

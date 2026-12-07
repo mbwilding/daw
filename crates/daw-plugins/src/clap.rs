@@ -92,6 +92,8 @@ struct Plugin {
     /// Only touched on the audio thread, or while the plugin is inactive.
     runner: UnsafeCell<Option<Runner>>,
     rate: AtomicU64,
+    #[cfg(windows)]
+    editor: crate::editor::Editor,
 }
 
 // SAFETY: `runner` follows CLAP's threading rules, above; the rest is shared safely.
@@ -299,6 +301,8 @@ unsafe extern "C" fn extension(_: *const clap_plugin, id: *const c_char) -> *con
         &PORTS as *const _ as _
     } else if id == CLAP_EXT_LATENCY {
         &LATENCY as *const _ as _
+    } else if id == clap_sys::ext::gui::CLAP_EXT_GUI {
+        gui::extension()
     } else {
         std::ptr::null()
     }
@@ -319,6 +323,8 @@ unsafe extern "C" fn create(_: *const clap_plugin_factory, host: *const clap_hos
         shared: Shared::new(k),
         runner: UnsafeCell::new(None),
         rate: AtomicU64::new(48_000f64.to_bits()),
+        #[cfg(windows)]
+        editor: Default::default(),
         raw: clap_plugin {
             desc: &d.desc,
             plugin_data: std::ptr::null_mut(),
@@ -339,6 +345,110 @@ unsafe extern "C" fn create(_: *const clap_plugin_factory, host: *const clap_hos
         &(*p).raw
     }
 }
+#[cfg(windows)]
+mod gui {
+    use super::*;
+    use crate::editor::Source;
+    use clap_sys::ext::gui::*;
+
+    fn win32(api: *const c_char, floating: bool) -> bool {
+        !floating && !api.is_null() && unsafe { CStr::from_ptr(api) } == CLAP_WINDOW_API_WIN32
+    }
+    unsafe extern "C" fn supported(_: *const clap_plugin, api: *const c_char, floating: bool) -> bool {
+        win32(api, floating)
+    }
+    unsafe extern "C" fn preferred(_: *const clap_plugin, api: *mut *const c_char, floating: *mut bool) -> bool {
+        unsafe {
+            *api = CLAP_WINDOW_API_WIN32.as_ptr();
+            *floating = false;
+        }
+        true
+    }
+    unsafe extern "C" fn create(_: *const clap_plugin, api: *const c_char, floating: bool) -> bool {
+        win32(api, floating)
+    }
+    unsafe extern "C" fn destroy(p: *const clap_plugin) {
+        this(p).editor.close();
+    }
+    unsafe extern "C" fn set_scale(p: *const clap_plugin, scale: f64) -> bool {
+        this(p).editor.set_scale(scale as f32);
+        true
+    }
+    unsafe extern "C" fn get_size(p: *const clap_plugin, w: *mut u32, h: *mut u32) -> bool {
+        unsafe { (*w, *h) = this(p).editor.pixels() };
+        true
+    }
+    unsafe extern "C" fn can_resize(_: *const clap_plugin) -> bool {
+        true
+    }
+    unsafe extern "C" fn hints(_: *const clap_plugin, h: *mut clap_gui_resize_hints) -> bool {
+        let h = unsafe { &mut *h };
+        h.can_resize_horizontally = true;
+        h.can_resize_vertically = true;
+        h.preserve_aspect_ratio = false;
+        h.aspect_ratio_width = 0;
+        h.aspect_ratio_height = 0;
+        true
+    }
+    unsafe extern "C" fn adjust(p: *const clap_plugin, w: *mut u32, h: *mut u32) -> bool {
+        let (min_w, min_h) = this(p).editor.smallest();
+        unsafe {
+            *w = (*w).max(min_w);
+            *h = (*h).max(min_h);
+        }
+        true
+    }
+    unsafe extern "C" fn set_size(p: *const clap_plugin, w: u32, h: u32) -> bool {
+        this(p).editor.set_pixels((w, h));
+        true
+    }
+    unsafe extern "C" fn set_parent(p: *const clap_plugin, window: *const clap_window) -> bool {
+        let me = this(p);
+        unsafe { me.editor.open((*window).specific.win32, Source::Shared(me.shared.clone())) }
+    }
+    unsafe extern "C" fn set_transient(_: *const clap_plugin, _: *const clap_window) -> bool {
+        false
+    }
+    unsafe extern "C" fn suggest_title(_: *const clap_plugin, _: *const c_char) {}
+    unsafe extern "C" fn show(p: *const clap_plugin) -> bool {
+        this(p).editor.show(true);
+        true
+    }
+    unsafe extern "C" fn hide(p: *const clap_plugin) -> bool {
+        this(p).editor.show(false);
+        true
+    }
+
+    static GUI: clap_plugin_gui = clap_plugin_gui {
+        is_api_supported: Some(supported),
+        get_preferred_api: Some(preferred),
+        create: Some(create),
+        destroy: Some(destroy),
+        set_scale: Some(set_scale),
+        get_size: Some(get_size),
+        can_resize: Some(can_resize),
+        get_resize_hints: Some(hints),
+        adjust_size: Some(adjust),
+        set_size: Some(set_size),
+        set_parent: Some(set_parent),
+        set_transient: Some(set_transient),
+        suggest_title: Some(suggest_title),
+        show: Some(show),
+        hide: Some(hide),
+    };
+
+    pub fn extension() -> *const c_void {
+        &GUI as *const _ as _
+    }
+}
+
+#[cfg(not(windows))]
+mod gui {
+    pub fn extension() -> *const std::ffi::c_void {
+        std::ptr::null()
+    }
+}
+
 static FACTORY: clap_plugin_factory = clap_plugin_factory { get_plugin_count: Some(count), get_plugin_descriptor: Some(descriptor), create_plugin: Some(create) };
 
 unsafe extern "C" fn entry_init(_: *const c_char) -> bool {

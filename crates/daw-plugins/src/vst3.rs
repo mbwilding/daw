@@ -6,6 +6,7 @@
 use crate::effect::{Kind, Runner, Shared, kinds};
 use std::cell::{Cell, RefCell, UnsafeCell};
 use std::ffi::{c_char, c_void};
+use std::rc::Rc;
 use std::sync::Arc;
 use vst3::Steinberg::Vst::*;
 use vst3::Steinberg::*;
@@ -235,8 +236,8 @@ impl IAudioProcessorTrait for Processor {
 
 struct Controller {
     kind: &'static Kind,
-    /// Each parameter's value, from 0 to 1.
-    values: RefCell<Vec<f64>>,
+    /// Each parameter's value, from 0 to 1, shared with its editor.
+    values: Rc<RefCell<Vec<f64>>>,
     handler: RefCell<Option<ComPtr<IComponentHandler>>>,
     /// What decides the effect's latency, as the values last stood.
     key: Cell<(u32, u32)>,
@@ -248,7 +249,7 @@ impl Class for Controller {
 
 impl Controller {
     fn new(kind: &'static Kind) -> Controller {
-        Controller { kind, values: RefCell::new(kind.params.iter().map(|p| p.normalise(p.default)).collect()), handler: RefCell::new(None), key: Cell::new(kind.default.latency_key()) }
+        Controller { kind, values: Rc::new(RefCell::new(kind.params.iter().map(|p| p.normalise(p.default)).collect())), handler: RefCell::new(None), key: Cell::new(kind.default.latency_key()) }
     }
 
     /// Tell the host the latency changed when a value changed what decides it.
@@ -342,8 +343,108 @@ impl IEditControllerTrait for Controller {
         *self.handler.borrow_mut() = unsafe { ComRef::from_raw(handler) }.map(|h| h.to_com_ptr());
         kResultOk
     }
+    #[cfg(windows)]
+    unsafe fn createView(&self, name: FIDString) -> *mut IPlugView {
+        if name.is_null() || unsafe { std::ffi::CStr::from_ptr(name) } != unsafe { std::ffi::CStr::from_ptr(ViewType::kEditor) } {
+            return std::ptr::null_mut();
+        }
+        let view = View { kind: self.kind, values: self.values.clone(), editor: Default::default(), frame: RefCell::new(None) };
+        ComWrapper::new(view).to_com_ptr::<IPlugView>().map_or(std::ptr::null_mut(), |p| p.into_raw())
+    }
+    #[cfg(not(windows))]
     unsafe fn createView(&self, _: FIDString) -> *mut IPlugView {
         std::ptr::null_mut()
+    }
+}
+
+/// A controller's editor, in a window of its own inside the host's.
+#[cfg(windows)]
+struct View {
+    kind: &'static Kind,
+    values: Rc<RefCell<Vec<f64>>>,
+    editor: crate::editor::Editor,
+    frame: RefCell<Option<ComPtr<IPlugFrame>>>,
+}
+
+#[cfg(windows)]
+impl Class for View {
+    type Interfaces = (IPlugView, IPlugViewContentScaleSupport);
+}
+
+#[cfg(windows)]
+fn hwnd(platform: FIDString) -> bool {
+    !platform.is_null() && unsafe { std::ffi::CStr::from_ptr(platform) } == unsafe { std::ffi::CStr::from_ptr(kPlatformTypeHWND) }
+}
+
+#[cfg(windows)]
+fn rect((w, h): (u32, u32)) -> ViewRect {
+    ViewRect { left: 0, top: 0, right: w as i32, bottom: h as i32 }
+}
+
+#[cfg(windows)]
+fn pixels(r: &ViewRect) -> (u32, u32) {
+    ((r.right - r.left).max(1) as u32, (r.bottom - r.top).max(1) as u32)
+}
+
+#[cfg(windows)]
+impl IPlugViewTrait for View {
+    unsafe fn isPlatformTypeSupported(&self, platform: FIDString) -> tresult {
+        if hwnd(platform) { kResultTrue } else { kResultFalse }
+    }
+    unsafe fn attached(&self, parent: *mut c_void, platform: FIDString) -> tresult {
+        if !hwnd(platform) || parent.is_null() {
+            return kResultFalse;
+        }
+        let source = crate::editor::Source::Normalised(self.kind, self.values.clone());
+        if unsafe { self.editor.open(parent, source) } { kResultOk } else { kResultFalse }
+    }
+    unsafe fn removed(&self) -> tresult {
+        self.editor.close();
+        kResultOk
+    }
+    unsafe fn onWheel(&self, _: f32) -> tresult {
+        kResultFalse
+    }
+    unsafe fn onKeyDown(&self, _: char16, _: int16, _: int16) -> tresult {
+        kResultFalse
+    }
+    unsafe fn onKeyUp(&self, _: char16, _: int16, _: int16) -> tresult {
+        kResultFalse
+    }
+    unsafe fn getSize(&self, size: *mut ViewRect) -> tresult {
+        let Some(size) = (unsafe { size.as_mut() }) else { return kInvalidArgument };
+        *size = rect(self.editor.pixels());
+        kResultOk
+    }
+    unsafe fn onSize(&self, size: *mut ViewRect) -> tresult {
+        let Some(size) = (unsafe { size.as_ref() }) else { return kInvalidArgument };
+        self.editor.set_pixels(pixels(size));
+        kResultOk
+    }
+    unsafe fn onFocus(&self, _: TBool) -> tresult {
+        kResultOk
+    }
+    unsafe fn setFrame(&self, frame: *mut IPlugFrame) -> tresult {
+        *self.frame.borrow_mut() = unsafe { ComRef::from_raw(frame) }.map(|f| f.to_com_ptr());
+        kResultOk
+    }
+    unsafe fn canResize(&self) -> tresult {
+        kResultTrue
+    }
+    unsafe fn checkSizeConstraint(&self, size: *mut ViewRect) -> tresult {
+        let Some(size) = (unsafe { size.as_mut() }) else { return kInvalidArgument };
+        let (w, h) = pixels(size);
+        let (min_w, min_h) = self.editor.smallest();
+        *size = ViewRect { left: size.left, top: size.top, right: size.left + w.max(min_w) as i32, bottom: size.top + h.max(min_h) as i32 };
+        kResultTrue
+    }
+}
+
+#[cfg(windows)]
+impl IPlugViewContentScaleSupportTrait for View {
+    unsafe fn setContentScaleFactor(&self, factor: f32) -> tresult {
+        self.editor.set_scale(factor);
+        kResultOk
     }
 }
 

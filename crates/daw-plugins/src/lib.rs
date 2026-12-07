@@ -2,6 +2,8 @@
 //! app runs them with.
 
 mod clap;
+#[cfg(windows)]
+mod editor;
 pub mod effect;
 mod vst3;
 

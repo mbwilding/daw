@@ -1465,9 +1465,11 @@ dependencies = [
  "daw-dsp",
  "daw-host",
  "rtrb",
+ "rune",
  "schemars",
  "serde_json",
  "vst3",
+ "windows-sys 0.101.0",
 ]
 
 [[package]]
