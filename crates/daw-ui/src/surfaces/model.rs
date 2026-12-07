@@ -19,11 +19,15 @@ pub struct Strip {
     pub kind: StripKind,
     /// Its peaks, left and right, as gains, held and falling as meters do.
     pub meter: [f32; 2],
+    /// How its automation plays.
+    pub auto: daw_core::Mode,
+    /// Its sends' levels, in order.
+    pub sends: Vec<f32>,
 }
 
 impl Default for Strip {
     fn default() -> Self {
-        Self { id: TrackId(0), name: String::new(), db: 0.0, pan: 0.0, mute: false, solo: false, armed: false, selected: false, kind: StripKind::Audio, meter: [0.0; 2] }
+        Self { id: TrackId(0), name: String::new(), db: 0.0, pan: 0.0, mute: false, solo: false, armed: false, selected: false, kind: StripKind::Audio, meter: [0.0; 2], auto: daw_core::Mode::Read, sends: Vec::new() }
     }
 }
 
@@ -51,6 +55,12 @@ pub struct Transport {
     pub can_redo: bool,
     /// The selected track's automation writes when its controls move.
     pub writing: bool,
+    /// Where the playhead is, in seconds: playing, where it's playing, or the edit cursor.
+    pub pos: f64,
+    /// The bar and beat there, from 1, and thousandths of the beat.
+    pub bbt: [u64; 3],
+    /// How the transport's second clock reads.
+    pub clock: crate::lives::Clock,
 }
 
 /// Everything surfaces show, built once a frame.
@@ -59,6 +69,8 @@ pub struct Model {
     pub transport: Transport,
     /// Every track, in the project's order.
     pub tracks: Vec<Strip>,
+    /// The master track, its name empty.
+    pub master: Strip,
     /// Where the selected track is in `tracks`.
     pub selected: Option<usize>,
     /// Some track is soloed.
@@ -90,6 +102,9 @@ impl Model {
             can_undo: s.history.undo_label().is_some(),
             can_redo: s.history.redo_label().is_some(),
             writing: selected.is_some_and(|t| t.auto_mode != daw_core::Mode::Read),
+            pos,
+            bbt: p.tempo.bbt_parts(pos),
+            clock: s.clock_shown(),
         };
         let fall = FALL.powf(dt.max(0.0));
         let peaks = s.feed.as_ref().map_or(&[][..], |f| &f.tracks[..]);
@@ -107,6 +122,9 @@ impl Model {
             strip.mute = t.mute;
             strip.solo = t.solo;
             strip.armed = t.armed;
+            strip.auto = t.auto_mode;
+            strip.sends.clear();
+            strip.sends.extend(t.sends.iter().map(|x| x.level_db));
             strip.selected = s.selected == Some(t.id) || s.picked.contains(&t.id);
             strip.kind = if p.tracks.get(i + 1).is_some_and(|n| n.parent == Some(t.id)) {
                 StripKind::Folder
@@ -116,6 +134,10 @@ impl Model {
                 StripKind::Audio
             };
         }
+        let peak = s.feed.as_ref().map_or([0.0; 2], |f| f.master);
+        let m = &mut self.master;
+        m.meter = [peak[0].abs().max(m.meter[0] * fall), peak[1].abs().max(m.meter[1] * fall)];
+        (m.db, m.pan, m.mute, m.auto) = (p.master.volume_db, p.master.pan, p.master.mute, p.master.auto_mode);
         self.selected = s.selected.and_then(|id| p.index_of(id));
         self.soloing = p.tracks.iter().any(|t| t.solo);
         let of = (s.changes, s.settings.mixer_top_level, p.tracks.len());

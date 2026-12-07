@@ -2,7 +2,7 @@
 
 use super::{Ctx, tool};
 use crate::app::State;
-use daw_core::control_surface::{SurfaceKind, SurfaceTracks};
+use daw_core::control_surface::{ControlTarget, Mapping, SurfaceControl, SurfaceKind, SurfaceTracks};
 use schemars::JsonSchema;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 pub fn tools() -> [super::Tool; 1] {
     [tool(
         "surfaces",
-        "This machine's control surfaces, as REAPER's Preferences > Control/OSC/web: list them (each with its id, kind, MIDI ports, options and how it's connected, and the MIDI ports there are), add one of a kind (on the ports that look like its device's unless given), set one's options by id, remove one, or refresh them all (open each again and send it everything). They're this machine's settings, not the project's. A surface's MIDI input is kept from tracks. Changes take effect on the next frame: list again to see a surface connect.",
+        "This machine's control surfaces, as REAPER's Preferences > Control/OSC/web: list them (each with its id, kind, MIDI ports, options and how it's connected, and the MIDI ports there are), add one of a kind (on the ports that look like its device's unless given), set one's options by id, remove one, or refresh them all (open each again and send it everything). Kinds: Komplete Kontrol, Mackie Control Universal and its extender (which banks after the main unit by its offset), HUI, and a generic MIDI controller. A generic controller does what its mappings say: map a control (CC, note, pitch bend or channel pressure) to a slot's or the selected track's volume, pan, mute, solo or arm, a track's selection, the master volume, a parameter of the selected track's focused effect, any menu command, or bank, track, parameter page and effect steps; mappings can send values back for motor faders and LED rings. A Mackie's buttons take mappings too, in place of their own job. Learn starts learning the next control moved on a surface's device for a target (no target stops). They're this machine's settings, not the project's. A surface's MIDI input is kept from tracks. Changes take effect on the next frame: list again to see a surface connect.",
         surfaces,
     )]
 }
@@ -24,6 +24,7 @@ pub enum SurfacesAction {
     Set,
     Remove,
     Refresh,
+    Learn,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -57,6 +58,27 @@ pub struct SurfacesArgs {
     /// Keep it but don't open it.
     #[serde(default)]
     off: Option<bool>,
+    /// Mackie: faders move only while they're touched.
+    #[serde(default)]
+    touch_only: Option<bool>,
+    /// Mackie: F1 to F8 go to markers 1 to 8.
+    #[serde(default)]
+    marker_keys: Option<bool>,
+    /// Mackie and HUI: bank on its own rather than with the others of its family.
+    #[serde(default)]
+    own_bank: Option<bool>,
+    /// Every mapping, replacing those it has.
+    #[serde(default)]
+    mappings: Option<Vec<Mapping>>,
+    /// A mapping to add, replacing any from the same control.
+    #[serde(default)]
+    map: Option<Mapping>,
+    /// A control whose mapping to take away.
+    #[serde(default)]
+    unmap: Option<SurfaceControl>,
+    /// For learn: what the next control moved on the device will do; none stops learning.
+    #[serde(default)]
+    target: Option<ControlTarget>,
 }
 
 fn port(name: &str) -> Option<String> {
@@ -86,6 +108,24 @@ fn apply(s: &mut State, id: u32, a: &SurfacesArgs) -> Result<(), String> {
         if let Some(v) = a.off {
             c.off = v;
         }
+        if let Some(v) = a.touch_only {
+            c.touch_only = v;
+        }
+        if let Some(v) = a.marker_keys {
+            c.marker_keys = v;
+        }
+        if let Some(v) = a.own_bank {
+            c.own_bank = v;
+        }
+        if let Some(v) = &a.mappings {
+            c.mappings.clone_from(v);
+        }
+        if let Some(m) = &a.map {
+            daw_core::control_surface::mapped(&mut c.mappings, m.clone());
+        }
+        if let Some(control) = a.unmap {
+            c.mappings.retain(|m| m.control != control);
+        }
     });
     if found { Ok(()) } else { Err(format!("there's no surface {id}")) }
 }
@@ -105,6 +145,13 @@ fn surfaces(s: &mut State, a: SurfacesArgs, _: &mut Ctx) -> Result<Value, String
             }
         }
         SurfacesAction::Refresh => s.refresh_surfaces(),
+        SurfacesAction::Learn => {
+            let id = a.id.ok_or("give the surface's id")?;
+            if !s.settings.surfaces.iter().any(|c| c.id == id) {
+                return Err(format!("there's no surface {id}"));
+            }
+            s.surfaces.learning = a.target.map(|t| (id, t));
+        }
     }
     let list: Vec<Value> = s
         .settings
@@ -122,8 +169,9 @@ fn surfaces(s: &mut State, a: SurfacesArgs, _: &mut Ctx) -> Result<Value, String
         })
         .collect();
     let kinds: Vec<Value> = SurfaceKind::ALL.iter().map(|k| json!({ "kind": k, "label": k.label() })).collect();
+    let learning = s.surfaces.learning.as_ref().map(|(id, t)| json!({ "id": id, "target": t, "label": crate::surfaces::target_label(t) }));
     let ports = s.surfaces.ports();
-    Ok(json!({ "surfaces": list, "kinds": kinds, "inputs": ports.inputs, "outputs": ports.outputs }))
+    Ok(json!({ "surfaces": list, "kinds": kinds, "learning": learning, "inputs": ports.inputs, "outputs": ports.outputs }))
 }
 
 #[cfg(test)]
@@ -145,5 +193,27 @@ mod tests {
         call(&mut s, json!({ "action": "remove", "id": id })).unwrap();
         assert!(s.settings.surfaces.is_empty());
         assert!(call(&mut s, json!({})).unwrap()["surfaces"].as_array().unwrap().is_empty(), "list is the default");
+    }
+
+    #[test]
+    fn the_tool_maps_a_generic_controller_and_learns() {
+        let mut s = State::new();
+        let mut cx = Ctx { tx: None, quit: false };
+        let mut call = |s: &mut State, args: Value| super::super::call(s, "surfaces", args, &mut cx).expect("the tool");
+        let map = json!({ "control": { "type": "cc", "channel": 0, "number": 7 }, "target": { "to": "volume", "slot": 0 }, "feedback": true });
+        let added = call(&mut s, json!({ "action": "add", "kind": "generic_midi", "map": map })).unwrap();
+        let c = &added["surfaces"][0];
+        assert_eq!(c["mappings"][0]["target"]["to"], "volume");
+        let id = c["id"].as_u64().unwrap();
+        call(&mut s, json!({ "action": "set", "id": id, "map": { "control": { "type": "note", "channel": 9, "note": 36 }, "target": { "to": "command", "id": "play-pause" } } })).unwrap();
+        assert_eq!(s.settings.surfaces[0].mappings.len(), 2);
+        call(&mut s, json!({ "action": "set", "id": id, "unmap": { "type": "cc", "channel": 0, "number": 7 } })).unwrap();
+        assert_eq!(s.settings.surfaces[0].mappings.len(), 1);
+        let learning = call(&mut s, json!({ "action": "learn", "id": id, "target": { "to": "mute" } })).unwrap();
+        assert_eq!(learning["learning"]["label"], "Selected track mute");
+        assert!(call(&mut s, json!({ "action": "learn", "id": id })).unwrap()["learning"].is_null(), "no target stops learning");
+        let mcu = call(&mut s, json!({ "action": "add", "kind": "mackie_extender", "offset": 8, "own_bank": true, "touch_only": true })).unwrap();
+        let ext = &mcu["surfaces"][1];
+        assert_eq!((ext["offset"].as_u64(), ext["own_bank"].as_bool(), ext["touch_only"].as_bool()), (Some(8), Some(true), Some(true)));
     }
 }

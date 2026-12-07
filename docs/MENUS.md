@@ -569,6 +569,10 @@ Control surfaces, kept in this machine's settings. Each surface added gets its o
 | Option | Cmd |
 | --- | --- |
 | Add > Komplete Kontrol S MK2 / A / M | `surface-add-komplete-kontrol` |
+| Add > Mackie Control Universal | `surface-add-mackie-control` |
+| Add > Mackie Control Extender | `surface-add-mackie-extender` |
+| Add > HUI | `surface-add-hui` |
+| Add > Generic MIDI controller | `surface-add-generic-midi` |
 | Refresh all surfaces | `surfaces-refresh` |
 | MIDI input > None | `surface-{n}-in-none` |
 | MIDI input > each port | `surface-{n}-in:{port}` |
@@ -579,6 +583,19 @@ Control surfaces, kept in this machine's settings. Each surface added gets its o
 | Tracks at once (for surfaces without a fixed bank) | `surface-{n}-size-{tracks}` |
 | Follow the selected track | `surface-{n}-follow` |
 | Turned off | `surface-{n}-off` |
+| Faders move only while touched (Mackie) | `surface-{n}-touch-only` |
+| F1 to F8 go to markers (Mackie) | `surface-{n}-marker-keys` |
+| Bank on its own, not with the others (Mackie and HUI) | `surface-{n}-own-bank` |
+| Each mapping > Absolute / Relative 1 / Relative 2 / Relative 3 (generic and Mackie) | `surface-{n}-map-{k}-mode-{absolute,relative,relative-offset,relative-signed}` |
+| Each mapping > Send values back | `surface-{n}-map-{k}-feedback` |
+| Each mapping > Remove | `surface-{n}-map-{k}-remove` |
+| Learn a control > Volume, Pan, Mute, Solo, Record arm > Selected track / Track 1 to 8 | `surface-{n}-learn-{volume,pan,mute,solo,arm}-{sel,0..7}` |
+| Learn a control > Select track > Track 1 to 8 | `surface-{n}-learn-select-{0..7}` |
+| Learn a control > Master volume | `surface-{n}-learn-master-volume` |
+| Learn a control > Effect parameter > 1 to 8 | `surface-{n}-learn-param-{0..7}` |
+| Learn a control > Navigate > Bank, Track, Parameter page, Effect: previous / next | `surface-{n}-learn-{bank,track,page,fx}-{-1,1}` |
+| Learn a control > Command > each command | `surface-{n}-learn-cmd:{command}` |
+| Stop learning | `surface-{n}-learn-cancel` |
 | Remove | `surface-{n}-remove` |
 
 ### Plug-ins

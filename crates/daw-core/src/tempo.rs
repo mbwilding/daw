@@ -426,13 +426,19 @@ impl Tempo {
     }
 
     pub fn bbt(&self, secs: f64) -> String {
+        let [bar, beat, ticks] = self.bbt_parts(secs);
+        format!("{bar}.{beat}.{ticks:03}")
+    }
+
+    /// The bar and beat at `secs`, both from 1, and the thousandths into the beat.
+    pub fn bbt_parts(&self, secs: f64) -> [u64; 3] {
         let qn = self.qn_at(secs.max(0.0));
         let bar = self.bar_at_qn(qn).floor().max(0.0);
         let (_, den) = self.signature(bar);
         let beat_len = 4.0 / den.max(1) as f64;
         let into = ((qn - self.qn_at_bar(bar)) / beat_len).max(0.0);
         let ticks = (into.fract() * 1000.0).floor().min(999.0);
-        format!("{}.{}.{:03}", bar as u64 + 1, into.floor() as u64 + 1, ticks as u64)
+        [bar as u64 + 1, into.floor() as u64 + 1, ticks as u64]
     }
 
     /// The first beat at or after `qn` quarter notes, and whether it starts a bar.

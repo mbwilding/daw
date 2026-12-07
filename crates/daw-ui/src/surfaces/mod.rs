@@ -11,13 +11,16 @@
 //! turns a [`View`] (the model through its bank of tracks) into messages. To add one, add it
 //! to `daw_core::control_surface::SurfaceKind`, give it a file here and make it in [`make`].
 
+pub mod generic_midi;
+pub mod hui;
 pub mod komplete_kontrol;
+pub mod mackie;
 pub mod midi_port;
 pub mod model;
 
 use crate::app::State;
 use crate::views::prefs::Row;
-use daw_core::control_surface::{ControlSurface, SurfaceKind, SurfaceTracks};
+use daw_core::control_surface::{ControlMode, ControlSurface, ControlTarget, Mapping, SurfaceControl, SurfaceKind, SurfaceTracks};
 use daw_core::{Edit, TrackId};
 pub use midi_port::{Event, Out, Port};
 pub use model::{FxView, Model, View};
@@ -41,12 +44,34 @@ pub trait Surface {
     fn status(&self) -> Option<String> {
         None
     }
+    /// Take up its settings, when it starts and whenever they change.
+    fn configure(&mut self, _config: &ControlSurface) {}
+    /// Time passing, in seconds, before the frame's messages: for what repeats, blinks or
+    /// waits, such as a held arrow or a double press.
+    fn tick(&mut self, _t: f64, _acts: &mut Vec<Act>) {}
+    /// What it shares with the surfaces it banks with.
+    fn link(&mut self, _link: &Link) {}
+}
+
+/// What surfaces that bank together share, as REAPER's Mackie units share one bank and flip.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Link {
+    /// Where the shared bank starts; each surface adds its own offset.
+    pub start: usize,
+    /// Faders move pans and V-pots move volumes.
+    pub flip: bool,
+    /// The selected track the bank last moved to.
+    followed: Option<TrackId>,
 }
 
 /// Make the surface for a kind.
 pub fn make(kind: SurfaceKind) -> Box<dyn Surface> {
     match kind {
         SurfaceKind::KompleteKontrol => Box::new(komplete_kontrol::KompleteKontrol::default()),
+        SurfaceKind::MackieControl => Box::new(mackie::Mackie::new(false)),
+        SurfaceKind::MackieExtender => Box::new(mackie::Mackie::new(true)),
+        SurfaceKind::Hui => Box::new(hui::Hui::default()),
+        SurfaceKind::GenericMidi => Box::new(generic_midi::GenericMidi::default()),
     }
 }
 
@@ -78,6 +103,36 @@ pub enum Act {
     /// Focus the effect at this place in the selected track's chain.
     Fx(usize),
     Tempo(f64),
+    /// Run a menu command by its id, as a mapping names it.
+    Run(String),
+    /// Put a fader at this much of its travel, 0 at the bottom and 1 at the top.
+    SetVolume(Option<usize>, f32),
+    /// Put a pan here, -1 hard left to 1 hard right.
+    SetPan(Option<usize>, f32),
+    /// Put the parameter in a slot of the page at this much of its range.
+    SetParam(usize, f32),
+    /// A fader is held, or let go: what it moves while held is one undo step, written as a
+    /// touch writes automation.
+    Touch(Option<usize>, bool),
+    /// Move the master fader by this much of its travel.
+    MasterVolume(f32),
+    SetMasterVolume(f32),
+    TouchMaster(bool),
+    /// Move a track's send, by its place among the track's sends, by this much of its travel.
+    Send(Option<usize>, usize, f32),
+    /// Add the track in a slot to the selection, or take it out.
+    SelectToggle(usize),
+    /// Move the bank this many tracks along.
+    Channel(i32),
+    /// Swap what faders and V-pots move, for the surfaces this one banks with.
+    Flip,
+    /// Step through the tracks the mixer shows, or back to those the track list shows, as a
+    /// Mackie's Global View.
+    GlobalView,
+    /// Move the edit cursor this many steps of a jog wheel, scrubbing the sound when asked.
+    Jog(i32, bool),
+    /// Focus the first effect in the selected track's chain whose name holds this, any case.
+    FxNamed(&'static str),
 }
 
 /// Whether a surface's ports are open.
@@ -102,14 +157,26 @@ struct Running {
     fx: FxView,
     /// When its ports were last opened, to try again a while after they fail.
     opened: f64,
+    /// What it shares with itself when it banks on its own.
+    own: Link,
+}
+
+/// What a surface's fader or knob moves.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Knob {
+    Volume(TrackId),
+    Pan(TrackId),
+    Send(TrackId, daw_core::project::SendId),
+    MasterVolume,
 }
 
 /// A fader or pan a surface is turning: how it was, for undo, and when it last moved.
 struct Turn {
-    id: TrackId,
-    pan: bool,
+    knob: Knob,
     before: Edit,
     last: f64,
+    /// Its fader is held, so it doesn't rest until it's let go.
+    held: bool,
 }
 
 /// How long a knob rests before its turn is one undo step, as MIDI learn's movements.
@@ -142,6 +209,15 @@ pub struct Surfaces {
     /// The fake devices behind tests' surfaces, by surface id.
     #[cfg(test)]
     pub devices: Vec<(u32, midi_port::Device)>,
+    /// What each family of surfaces that bank together shares.
+    links: Vec<(u8, Link)>,
+    /// The faders held: tracks, or the master for none.
+    touched: Vec<Option<TrackId>>,
+    /// A surface learning which control does what: its id and what the next control moved
+    /// will do.
+    pub learning: Option<(u32, ControlTarget)>,
+    /// When a jog wheel last scrubbed, to let the sound go once it rests.
+    scrubbed: Option<f64>,
 }
 
 impl Surfaces {
@@ -200,7 +276,14 @@ impl Running {
             let _ = &surfaces;
             Port::open(config.input.clone(), config.output.clone(), wake)
         };
-        Running { start: config.offset as usize, driver: make(config.kind), config, port, status: Status::Opening, page: 0, followed: None, fx: FxView::default(), opened: t }
+        let mut driver = make(config.kind);
+        driver.configure(&config);
+        Running { start: config.offset as usize, driver, config, port, status: Status::Opening, page: 0, followed: None, fx: FxView::default(), opened: t, own: Link::default() }
+    }
+
+    /// The family of surfaces it banks with, if it banks with others.
+    fn family(&self) -> Option<u8> {
+        (self.config.kind.links() && !self.config.own_bank).then_some(if self.config.kind == SurfaceKind::Hui { 1 } else { 0 })
     }
 
     /// Say goodbye if it got as far as hello, and close its ports.
@@ -254,10 +337,15 @@ impl State {
         sf.model.build(self, dt);
         let mut acts = Vec::new();
         let mut asked = Vec::new();
+        let mut learned = Vec::new();
         {
-            let Surfaces { running, model, .. } = &mut sf;
+            let Surfaces { running, model, learning, .. } = &mut sf;
             for (k, r) in running.iter_mut().enumerate() {
                 let mut out = Out::default();
+                if r.status == Status::Open {
+                    r.driver.tick(t, &mut asked);
+                    acts.extend(asked.drain(..).map(|a| (k, a)));
+                }
                 while let Some(e) = r.port.take() {
                     match e {
                         Event::Opened => {
@@ -271,6 +359,13 @@ impl State {
                             r.status = Status::Failed(why);
                             r.opened = t;
                         }
+                        Event::Message(m) if learning.as_ref().is_some_and(|(id, _)| *id == r.config.id) => {
+                            if let Some((control, _)) = SurfaceControl::read(&m).filter(|(c, v)| !matches!(c, SurfaceControl::Note { .. }) || *v > 0)
+                                && let Some((id, target)) = learning.take()
+                            {
+                                learned.push((id, Mapping::new(control, target)));
+                            }
+                        }
                         Event::Message(m) => {
                             let view = View { model, order: model.order(r.config.tracks), start: r.start, size: r.config.bank(), fx: Some(&r.fx) };
                             r.driver.receive(&m, &view, &mut asked, &mut out);
@@ -282,15 +377,35 @@ impl State {
                 r.port.send(out);
             }
         }
+        for (id, map) in learned {
+            self.notice = Some(format!("{} does {}", map.control.label(), target_label(&map.target)));
+            self.change_surface(id, |c| daw_core::control_surface::mapped(&mut c.mappings, map));
+            changed = true;
+        }
         if !acts.is_empty() {
             for (k, a) in acts {
                 self.surface_act(&mut sf, k, a, t);
             }
             sf.model.build(self, 0.0);
         }
-        let Surfaces { running, model, turns, .. } = &mut sf;
+        if sf.scrubbed.is_some_and(|at| t - at >= REST) {
+            sf.scrubbed = None;
+            self.scrub_to(None);
+        }
+        let Surfaces { running, model, turns, links, .. } = &mut sf;
+        follow_links(running, links, model);
         for r in running.iter_mut() {
-            r.follow(model);
+            match r.family() {
+                Some(f) => {
+                    if let Some((_, link)) = links.iter().find(|(g, _)| *g == f) {
+                        r.driver.link(link);
+                    }
+                }
+                None => {
+                    r.follow(model);
+                    r.driver.link(&r.own);
+                }
+            }
             if r.status != Status::Open {
                 continue;
             }
@@ -325,6 +440,7 @@ impl State {
                             r.start = c.offset as usize;
                         }
                         r.config = c.clone();
+                        r.driver.configure(c);
                         changed = true;
                     }
                     k += 1;
@@ -355,25 +471,44 @@ impl State {
 
     /// Do what a surface asked.
     fn surface_act(&mut self, sf: &mut Surfaces, k: usize, act: Act, t: f64) {
-        let Surfaces { running, model, turns, .. } = sf;
+        let Surfaces { running, model, turns, links, touched, scrubbed, .. } = sf;
+        let family = running.get(k).and_then(Running::family);
+        let reach = family.map(|f| running.iter().filter(|r| r.family() == Some(f)).map(|r| r.config.offset as usize + r.config.bank()).max().unwrap_or(8));
+        let members: Vec<u32> = match family {
+            Some(f) => running.iter().filter(|r| r.family() == Some(f)).map(|r| r.config.id).collect(),
+            None => running.get(k).map(|r| r.config.id).into_iter().collect(),
+        };
         let Some(r) = running.get_mut(k) else { return };
         let order = model.order(r.config.tracks);
         let size = r.config.bank();
+        let start = r.start;
         let track = |slot: Option<usize>| match slot {
-            Some(k) => order.get(r.start + k).and_then(|&i| model.tracks.get(i)).map(|s| s.id),
+            Some(k) => order.get(start + k).and_then(|&i| model.tracks.get(i)).map(|s| s.id),
             None => model.selected.and_then(|i| model.tracks.get(i)).map(|s| s.id),
         };
         match act {
-            Act::Command(id) => {
-                if let Some(cmd) = crate::views::menus::Cmd::parse(id) {
-                    let _ = crate::views::menus::run(self, cmd);
+            Act::Command(id) => self.surface_command(id),
+            Act::Run(id) => self.surface_command(&id),
+            Act::Bank(n) => match family.zip(reach) {
+                Some((f, reach)) => {
+                    let link = link_of(links, f);
+                    if n < 0 || link.start + reach < order.len() {
+                        link.start = (link.start as i64 + n as i64 * 8).clamp(0, order.len().saturating_sub(1) as i64) as usize;
+                    }
                 }
-            }
-            Act::Bank(n) => {
-                let to = r.start as i64 + n as i64 * size as i64;
-                if to >= 0 && (to as usize) < order.len() {
-                    r.start = to as usize;
+                None => {
+                    let to = r.start as i64 + n as i64 * size as i64;
+                    if to >= 0 && (to as usize) < order.len() {
+                        r.start = to as usize;
+                    }
                 }
+            },
+            Act::Channel(n) => {
+                let at = match family {
+                    Some(f) => &mut link_of(links, f).start,
+                    None => &mut r.start,
+                };
+                *at = (*at as i64 + n as i64).clamp(0, order.len().saturating_sub(1) as i64) as usize;
             }
             Act::Track(n) => {
                 let at = order.iter().position(|&i| Some(i) == model.selected);
@@ -390,6 +525,11 @@ impl State {
                     self.select_tracks(&[id]);
                 }
             }
+            Act::SelectToggle(slot) => {
+                if let Some(id) = track(Some(slot)) {
+                    self.click_track(id, rune_ui::Mods { cmd: true, ..Default::default() });
+                }
+            }
             Act::Mute(slot) | Act::Solo(slot) | Act::Arm(slot) => {
                 let what = match act {
                     Act::Mute(_) => "Mute",
@@ -400,17 +540,51 @@ impl State {
                     self.toggle_track(id, what);
                 }
             }
-            Act::Volume(slot, by) | Act::Pan(slot, by) => {
+            Act::Volume(slot, by) => {
                 if let Some(id) = track(slot) {
-                    self.surface_turn(turns, id, matches!(act, Act::Pan(..)), by, t);
+                    self.surface_move(turns, touched, Knob::Volume(id), Move::By(by), t);
                 }
             }
-            Act::Param(slot, by) => {
+            Act::Pan(slot, by) => {
+                if let Some(id) = track(slot) {
+                    self.surface_move(turns, touched, Knob::Pan(id), Move::By(by), t);
+                }
+            }
+            Act::SetVolume(slot, at) => {
+                if let Some(id) = track(slot) {
+                    self.surface_move(turns, touched, Knob::Volume(id), Move::To(at), t);
+                }
+            }
+            Act::SetPan(slot, at) => {
+                if let Some(id) = track(slot) {
+                    self.surface_move(turns, touched, Knob::Pan(id), Move::To(at), t);
+                }
+            }
+            Act::MasterVolume(by) => self.surface_move(turns, touched, Knob::MasterVolume, Move::By(by), t),
+            Act::SetMasterVolume(at) => self.surface_move(turns, touched, Knob::MasterVolume, Move::To(at), t),
+            Act::Send(slot, n, by) => {
+                if let Some(id) = track(slot)
+                    && let Some(send) = self.project.track(id).and_then(|tr| tr.sends.get(n)).map(|x| x.id)
+                {
+                    self.surface_move(turns, touched, Knob::Send(id, send), Move::By(by), t);
+                }
+            }
+            Act::Touch(slot, on) => {
+                if let Some(id) = track(slot) {
+                    surface_touch(turns, touched, Some(id), on);
+                }
+            }
+            Act::TouchMaster(on) => surface_touch(turns, touched, None, on),
+            Act::Param(slot, by) | Act::SetParam(slot, by) => {
                 let (Some(owner), Some(focus)) = (r.fx.track, r.fx.focus) else { return };
                 let Some(fx) = self.project.chain_of(Some(owner)).and_then(|c| c.get(focus)).map(|f| f.id) else { return };
                 let Some(p) = r.fx.params.get_mut(slot) else { return };
-                let norm = (p.norm + by).clamp(0.0, 1.0);
-                let norm = if p.switch { (by > 0.0) as u8 as f32 } else { norm };
+                let norm = match act {
+                    Act::SetParam(..) if p.switch => (by >= 0.5) as u8 as f32,
+                    Act::SetParam(..) => by.clamp(0.0, 1.0),
+                    _ if p.switch => (by > 0.0) as u8 as f32,
+                    _ => (p.norm + by).clamp(0.0, 1.0),
+                };
                 p.norm = norm;
                 let target = daw_core::midi_map::MidiTarget { owner: Some(owner), fx, param: p.index as u16 };
                 if self.move_param(target, norm, t) {
@@ -432,43 +606,122 @@ impl State {
                     r.page = 0;
                 }
             }
+            Act::FxNamed(name) => {
+                let chain = self.selected.and_then(|id| self.project.chain_of(Some(id))).unwrap_or(&[]);
+                if let Some(at) = chain.iter().position(|f| f.name.to_lowercase().contains(&name.to_lowercase())) {
+                    self.fx_focus = Some(at);
+                    r.page = 0;
+                }
+            }
             Act::Tempo(bpm) => {
                 let e = self.tempo_here(bpm.clamp(daw_core::tempo::MIN_BPM, daw_core::tempo::MAX_BPM));
                 self.edit("Tempo", e);
             }
+            Act::Flip => {
+                let link = match family {
+                    Some(f) => link_of(links, f),
+                    None => &mut r.own,
+                };
+                link.flip = !link.flip;
+            }
+            Act::GlobalView => {
+                let tracks = if r.config.tracks == SurfaceTracks::Mixer { SurfaceTracks::Arrange } else { SurfaceTracks::Mixer };
+                for c in self.settings.surfaces.iter_mut().filter(|c| members.contains(&c.id)) {
+                    c.tracks = tracks;
+                }
+                self.save_settings();
+            }
+            Act::Jog(n, scrub) => {
+                let id = if n > 0 { "cursor-right" } else { "cursor-left" };
+                if let Some(cmd) = crate::views::menus::Cmd::parse(id) {
+                    for _ in 0..n.unsigned_abs().min(64) {
+                        let _ = crate::views::menus::run(self, cmd.clone());
+                    }
+                }
+                if scrub {
+                    self.scrub_to(Some((self.cursor, daw_engine::ScrubMode::Scrub)));
+                    *scrubbed = Some(t);
+                }
+            }
         }
     }
 
-    /// Move a track's fader or pan from a knob, as a drag does: in place, recording automation
-    /// that's writing, and one undo step once the knob rests.
-    fn surface_turn(&mut self, turns: &mut Vec<Turn>, id: TrackId, pan: bool, by: f32, t: f64) {
+    /// Run a menu command a surface asked for. Saving goes ahead when the project has a file;
+    /// what needs the window, such as a file dialog, is left.
+    fn surface_command(&mut self, id: &str) {
+        use crate::views::menus::{Ran, Ui};
+        let Some(cmd) = crate::views::menus::Cmd::parse(id) else { return };
+        if let Ran::Ui(Ui::Save) = crate::views::menus::run(self, cmd)
+            && let Some(path) = self.path.clone()
+            && let Err(e) = self.try_save(&path)
+        {
+            self.notice = Some(e);
+        }
+    }
+
+    /// Move a fader, pan or send from a surface, as a drag does: in place, recording automation
+    /// that's writing, and one undo step once it rests or its fader is let go.
+    fn surface_move(&mut self, turns: &mut Vec<Turn>, touched: &[Option<TrackId>], knob: Knob, to: Move, t: f64) {
         use crate::kit::scale::{db_to_top, top_to_db};
-        let Some(tr) = self.project.track(id) else { return };
-        let edit = if pan { Edit::Pan { id, pan: (tr.pan + by).clamp(-1.0, 1.0) } } else { Edit::Volume { id, db: top_to_db((db_to_top(tr.volume_db) - by).clamp(0.0, 1.0)) } };
+        let level = |db: f32| match to {
+            Move::By(by) => top_to_db((db_to_top(db) - by).clamp(0.0, 1.0)),
+            Move::To(at) => top_to_db((1.0 - at).clamp(0.0, 1.0)),
+        };
+        let edit = match knob {
+            Knob::Volume(id) => {
+                let Some(tr) = self.project.track(id) else { return };
+                Edit::Volume { id, db: level(tr.volume_db) }
+            }
+            Knob::Pan(id) => {
+                let Some(tr) = self.project.track(id) else { return };
+                let pan = match to {
+                    Move::By(by) => tr.pan + by,
+                    Move::To(at) => at,
+                };
+                Edit::Pan { id, pan: pan.clamp(-1.0, 1.0) }
+            }
+            Knob::Send(id, send) => {
+                let Some(x) = self.project.track(id).and_then(|tr| tr.sends.iter().find(|x| x.id == send)) else { return };
+                Edit::PutSend { id, index: None, send: Box::new(daw_core::project::TrackSend { level_db: level(x.level_db), ..x.clone() }) }
+            }
+            Knob::MasterVolume => Edit::MasterVolume { db: level(self.project.master.volume_db) },
+        };
         self.automate(&edit, true);
         let Ok(before) = edit.apply(&mut self.project) else { return };
-        match turns.iter_mut().find(|x| x.id == id && x.pan == pan) {
+        let held = touched.contains(&knob.track());
+        match turns.iter_mut().find(|x| x.knob == knob) {
             Some(x) => x.last = t,
-            None => turns.push(Turn { id, pan, before, last: t }),
+            None => turns.push(Turn { knob, before, last: t, held }),
         }
         self.sync();
     }
 
-    /// Make each knob turn that has rested by `t` one undo step.
+    /// Make each knob turn that has rested by `t`, or whose fader was let go, one undo step.
     fn settle_turns(&mut self, turns: &mut Vec<Turn>, t: f64) -> bool {
         let mut done = false;
         let mut k = 0;
         while k < turns.len() {
-            if t - turns[k].last < REST {
+            if turns[k].held || t - turns[k].last < REST {
                 k += 1;
                 continue;
             }
             let x = turns.swap_remove(k);
-            if let Some(tr) = self.project.track(x.id) {
-                let now = if x.pan { Edit::Pan { id: x.id, pan: tr.pan } } else { Edit::Volume { id: x.id, db: tr.volume_db } };
+            let now = match x.knob {
+                Knob::Volume(id) => self.project.track(id).map(|tr| Edit::Volume { id, db: tr.volume_db }),
+                Knob::Pan(id) => self.project.track(id).map(|tr| Edit::Pan { id, pan: tr.pan }),
+                Knob::MasterVolume => Some(Edit::MasterVolume { db: self.project.master.volume_db }),
+                Knob::Send(..) => None,
+            };
+            if let Some(now) = now {
                 self.automate(&now, false);
             }
-            self.history.record(if x.pan { "Pan" } else { "Volume" }, x.before);
+            let label = match x.knob {
+                Knob::Volume(_) => "Volume",
+                Knob::Pan(_) => "Pan",
+                Knob::Send(..) => "Send volume",
+                Knob::MasterVolume => "Master volume",
+            };
+            self.history.record(label, x.before);
             done = true;
         }
         done
@@ -510,6 +763,116 @@ impl State {
     }
 }
 
+/// How far a surface moves a fader or pan.
+#[derive(Clone, Copy, Debug)]
+enum Move {
+    /// By this much: of a fader's travel, or of a pan's range from -1 to 1.
+    By(f32),
+    /// To here: a fader's travel from 0 at the bottom, or a pan from -1 to 1.
+    To(f32),
+}
+
+impl Knob {
+    /// The fader it's on: its track's, or the master's for none.
+    fn track(self) -> Option<TrackId> {
+        match self {
+            Knob::Volume(id) | Knob::Pan(id) | Knob::Send(id, _) => Some(id),
+            Knob::MasterVolume => None,
+        }
+    }
+}
+
+/// A fader held or let go: while it's held what it moves doesn't rest, and once it's let go
+/// it rests at once.
+fn surface_touch(turns: &mut [Turn], touched: &mut Vec<Option<TrackId>>, fader: Option<TrackId>, on: bool) {
+    touched.retain(|f| *f != fader);
+    if on {
+        touched.push(fader);
+    }
+    for x in turns.iter_mut().filter(|x| x.knob.track() == fader) {
+        x.held = on;
+        if !on {
+            x.last = f64::NEG_INFINITY;
+        }
+    }
+}
+
+/// The link a family of surfaces shares, made when it's first needed.
+fn link_of(links: &mut Vec<(u8, Link)>, family: u8) -> &mut Link {
+    let k = match links.iter().position(|(f, _)| *f == family) {
+        Some(k) => k,
+        None => {
+            links.push((family, Link::default()));
+            links.len() - 1
+        }
+    };
+    &mut links[k].1
+}
+
+/// Move each family's shared bank to show the selected track, as REAPER's Mackie units do
+/// together, and start each surface in the family that far along, past its own offset.
+fn follow_links(running: &mut [Running], links: &mut Vec<(u8, Link)>, model: &Model) {
+    for family in [0u8, 1] {
+        let mut members = running.iter().filter(|r| r.family() == Some(family));
+        let Some(first) = members.next() else { continue };
+        let tracks = first.config.tracks;
+        let mut follow = first.config.follow;
+        let mut reach = first.config.offset as usize + first.config.bank();
+        for r in members {
+            follow |= r.config.follow;
+            reach = reach.max(r.config.offset as usize + r.config.bank());
+        }
+        let order = model.order(tracks);
+        let link = link_of(links, family);
+        let selected = model.selected.and_then(|i| model.tracks.get(i)).map(|s| s.id);
+        if follow && selected != link.followed {
+            link.followed = selected;
+            if let Some(at) = order.iter().position(|&i| Some(i) == model.selected)
+                && !(link.start..link.start + reach).contains(&at)
+            {
+                link.start = at - at % reach;
+            }
+        }
+        link.start = link.start.min(order.len().saturating_sub(1));
+        for r in running.iter_mut().filter(|r| r.family() == Some(family)) {
+            r.start = link.start + r.config.offset as usize;
+        }
+    }
+}
+
+/// Menu commands a control can be learnt for from the Preferences page, with their titles.
+/// The surfaces tool maps any command.
+pub const COMMANDS: &[(&str, &str)] = &[
+    ("play-pause", "Play/pause"),
+    ("play-stop", "Play/stop"),
+    ("stop", "Stop"),
+    ("record", "Record"),
+    ("loop", "Repeat"),
+    ("metronome", "Metronome"),
+    ("count-in", "Count-in before recording"),
+    ("go-start", "Go to start of project"),
+    ("go-end", "Go to end of project"),
+    ("rewind", "Rewind a little"),
+    ("forward", "Fast forward a little"),
+    ("marker-prev", "Go to previous marker or project start"),
+    ("marker-next", "Go to next marker or project end"),
+    ("add-marker", "Insert marker"),
+    ("tap-tempo", "Tap tempo"),
+    ("undo", "Undo"),
+    ("redo", "Redo"),
+    ("save", "Save project"),
+    ("track-prev", "Go to previous track"),
+    ("track-next", "Go to next track"),
+    ("zoom-in", "Zoom in"),
+    ("zoom-out", "Zoom out"),
+    ("clear-solos", "Unsolo all tracks"),
+];
+
+/// A target as the Preferences page names it.
+pub fn target_label(t: &ControlTarget) -> String {
+    t.label(|id| COMMANDS.iter().find(|(c, _)| *c == id).map(|(_, title)| title.to_string()))
+}
+
 /// A Control/OSC/web page command, parsed from its id.
 #[derive(Clone, Debug, PartialEq)]
 pub enum SurfaceCmd {
@@ -523,6 +886,14 @@ pub enum SurfaceCmd {
     Offset(u32, u16),
     Size(u32, u16),
     Tracks(u32, SurfaceTracks),
+    TouchOnly(u32),
+    MarkerKeys(u32),
+    OwnBank(u32),
+    /// Map the next control moved to this, or stop learning with none.
+    Learn(u32, Option<ControlTarget>),
+    MapMode(u32, usize, ControlMode),
+    MapFeedback(u32, usize),
+    MapRemove(u32, usize),
 }
 
 /// The offsets and bank sizes the page offers.
@@ -544,6 +915,20 @@ impl SurfaceCmd {
             "remove" => SurfaceCmd::Remove(n),
             "follow" => SurfaceCmd::Follow(n),
             "off" => SurfaceCmd::Off(n),
+            "touch-only" => SurfaceCmd::TouchOnly(n),
+            "marker-keys" => SurfaceCmd::MarkerKeys(n),
+            "own-bank" => SurfaceCmd::OwnBank(n),
+            "learn-cancel" => SurfaceCmd::Learn(n, None),
+            w if w.starts_with("learn-") => SurfaceCmd::Learn(n, Some(ControlTarget::parse(&w[6..])?)),
+            w if w.starts_with("map-") => {
+                let (k, what) = w[4..].split_once('-')?;
+                let k: usize = k.parse().ok()?;
+                match what {
+                    "feedback" => SurfaceCmd::MapFeedback(n, k),
+                    "remove" => SurfaceCmd::MapRemove(n, k),
+                    m => SurfaceCmd::MapMode(n, k, ControlMode::parse(m.strip_prefix("mode-")?)?),
+                }
+            }
             "in-none" => SurfaceCmd::Input(n, None),
             "out-none" => SurfaceCmd::Output(n, None),
             w if w.starts_with("in:") => SurfaceCmd::Input(n, Some(w[3..].to_string())),
@@ -584,6 +969,29 @@ impl SurfaceCmd {
             }
             SurfaceCmd::Tracks(n, tracks) => {
                 s.change_surface(n, |c| c.tracks = tracks);
+            }
+            SurfaceCmd::TouchOnly(n) => {
+                s.change_surface(n, |c| c.touch_only = !c.touch_only);
+            }
+            SurfaceCmd::MarkerKeys(n) => {
+                s.change_surface(n, |c| c.marker_keys = !c.marker_keys);
+            }
+            SurfaceCmd::OwnBank(n) => {
+                s.change_surface(n, |c| c.own_bank = !c.own_bank);
+            }
+            SurfaceCmd::Learn(n, target) => s.surfaces.learning = target.filter(|_| s.settings.surfaces.iter().any(|c| c.id == n)).map(|t| (n, t)),
+            SurfaceCmd::MapMode(n, k, mode) => {
+                s.change_surface(n, |c| c.mappings.get_mut(k).into_iter().for_each(|m| m.mode = mode));
+            }
+            SurfaceCmd::MapFeedback(n, k) => {
+                s.change_surface(n, |c| c.mappings.get_mut(k).into_iter().for_each(|m| m.feedback = !m.feedback));
+            }
+            SurfaceCmd::MapRemove(n, k) => {
+                s.change_surface(n, |c| {
+                    if k < c.mappings.len() {
+                        c.mappings.remove(k);
+                    }
+                });
             }
         }
     }
@@ -632,10 +1040,67 @@ pub fn rows(s: &State) -> Vec<Row> {
             Row::Choice { title: "Tracks at once".into(), menu: sizes, enabled: c.kind.fixed_bank().is_none() },
             Row::Toggle { id: format!("surface-{id}-follow"), title: "Follow the selected track".into(), on: c.follow, enabled: true },
             Row::Toggle { id: format!("surface-{id}-off"), title: "Turned off".into(), on: c.off, enabled: true },
-            Row::Button { id: format!("surface-{id}-remove"), title: "Remove".into(), enabled: true },
         ]);
+        kind_rows(s, c, &mut rows);
+        rows.push(Row::Button { id: format!("surface-{id}-remove"), title: "Remove".into(), enabled: true });
     }
     rows
+}
+
+/// The rows a kind of surface has of its own: Mackie's options, and the mappings a generic
+/// controller works by (which a Mackie's buttons can have too).
+fn kind_rows(s: &State, c: &ControlSurface, rows: &mut Vec<Row>) {
+    let id = c.id;
+    let toggle = |what: &str, title: &str, on: bool| Row::Toggle { id: format!("surface-{id}-{what}"), title: title.into(), on, enabled: true };
+    let mackie = matches!(c.kind, SurfaceKind::MackieControl | SurfaceKind::MackieExtender);
+    if mackie {
+        rows.push(toggle("touch-only", "Faders move only while touched", c.touch_only));
+        rows.push(toggle("marker-keys", "F1 to F8 go to markers", c.marker_keys));
+    }
+    if c.kind.links() {
+        rows.push(toggle("own-bank", "Bank on its own, not with the others", c.own_bank));
+    }
+    if !mackie && c.kind != SurfaceKind::GenericMidi {
+        return;
+    }
+    if mackie {
+        rows.push(Row::Note("A button mapped below does what it's mapped to rather than its own job."));
+    }
+    for (k, m) in c.mappings.iter().enumerate() {
+        let key = |what: &str| format!("surface-{id}-map-{k}-{what}");
+        let menu = PopupMenu::picker(ControlMode::ALL.map(|mode| (key(&format!("mode-{}", mode.key())), mode.label().to_string())), &key(&format!("mode-{}", m.mode.key())))
+            .separator()
+            .item(PopupItem::new(key("feedback"), "Send values back").checked(m.feedback))
+            .item(PopupItem::new(key("remove"), "Remove"));
+        rows.push(Row::Choice { title: format!("{}: {}", m.control.label(), target_label(&m.target)), menu, enabled: true });
+    }
+    match &s.surfaces.learning {
+        Some((n, target)) if *n == id => {
+            rows.push(Row::Text(format!("Move a control on the device to map it to {}", target_label(target))));
+            rows.push(Row::Button { id: format!("surface-{id}-learn-cancel"), title: "Stop learning".into(), enabled: true });
+        }
+        _ => rows.push(Row::Choice { title: "Learn a control".into(), menu: learn_menu(id, c.bank()), enabled: true }),
+    }
+}
+
+/// What a control can be learnt for, each item starting to learn it.
+fn learn_menu(id: u32, bank: usize) -> PopupMenu {
+    let item = |t: ControlTarget| PopupItem::new(format!("surface-{id}-learn-{}", t.key()), target_label(&t));
+    let slots = |f: fn(Option<u16>) -> ControlTarget| (0..bank as u16).fold(PopupMenu::new().item(item(f(None))).separator(), |m, k| m.item(item(f(Some(k)))));
+    let numbered = |f: fn(u16) -> ControlTarget| (0..bank as u16).fold(PopupMenu::new(), |m, k| m.item(item(f(k))));
+    let navigate = [ControlTarget::Bank { by: -1 }, ControlTarget::Bank { by: 1 }, ControlTarget::Track { by: -1 }, ControlTarget::Track { by: 1 }, ControlTarget::Page { by: -1 }, ControlTarget::Page { by: 1 }, ControlTarget::Fx { by: -1 }, ControlTarget::Fx { by: 1 }];
+    let commands = COMMANDS.iter().fold(PopupMenu::new(), |m, (c, _)| m.item(item(ControlTarget::Command { id: c.to_string() })));
+    PopupMenu::new()
+        .submenu("Volume", slots(|slot| ControlTarget::Volume { slot }))
+        .submenu("Pan", slots(|slot| ControlTarget::Pan { slot }))
+        .submenu("Mute", slots(|slot| ControlTarget::Mute { slot }))
+        .submenu("Solo", slots(|slot| ControlTarget::Solo { slot }))
+        .submenu("Record arm", slots(|slot| ControlTarget::Arm { slot }))
+        .submenu("Select track", numbered(|slot| ControlTarget::Select { slot }))
+        .item(item(ControlTarget::MasterVolume))
+        .submenu("Effect parameter", numbered(|slot| ControlTarget::Param { slot }))
+        .submenu("Navigate", navigate.into_iter().fold(PopupMenu::new(), |m, t| m.item(item(t))))
+        .submenu("Command", commands)
 }
 
 #[cfg(test)]
