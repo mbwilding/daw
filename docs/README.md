@@ -30,7 +30,9 @@ set "NoDefaultCurrentDirectoryInExePath=" && cargo ffmpeg                     # 
 
 ### macOS and Linux
 
-`cargo build` downloads FFmpeg's source and compiles it into the executable, so there's no separate step. You need Git, a C compiler, `make`, `nasm` and libclang:
+With Nix (Linux and macOS), `flake.nix` provides Rust and everything below: run `nix develop`, or `direnv allow` once to load it whenever you're in the checkout. The Rust version comes from `rust-toolchain.toml`; `nix flake update` moves the other tools and libraries to newer versions.
+
+Without Nix you install them yourself. `cargo build` downloads FFmpeg's source and compiles it into the executable, so there's no separate step. You need Git, a C compiler, `make`, `nasm` and libclang:
 
 - macOS: the Xcode command line tools, then `brew install nasm llvm`
 - Debian and Ubuntu: `sudo apt install build-essential git nasm libclang-dev pkg-config libasound2-dev libjack-jackd2-dev`
