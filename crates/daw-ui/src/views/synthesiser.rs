@@ -135,8 +135,8 @@ fn link_dial(syn: &Synthesiser, id: Inst, target: u16, p: Param, value: f32, lab
     let typed = move |s: &mut State, v: f32, g: Gesture| s.change_synth(id, label, g, |x| typed_put(x, v));
     let dial = crate::kit::drag_number(&key, norm as f64, range, face, label, set)
         .on_wheel(move |s: &mut State, e: WheelEvent, _| {
-            let to = (norm + e.dy * if e.mods.shift { 0.0005 } else { 0.004 }).clamp(0.0, 1.0);
-            s.change_synth(id, label, Gesture::Step, |x| wheel_put(x, p.denormalise(to)));
+            let Some(to) = super::strip::wheel_value(s, super::strip::KNOB_WHEEL, &e, norm as f64, super::strip::KNOB_NOTCH, (0.0, 1.0)) else { return false };
+            s.change_synth(id, label, Gesture::Step, |x| wheel_put(x, p.denormalise(to as f32)));
             true
         })
         .on_payload_drop_as(move |s: &mut State, d: &SourceDrag, _, _| s.synth_connect(id, d.0, target));

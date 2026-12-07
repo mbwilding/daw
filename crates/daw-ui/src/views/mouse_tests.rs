@@ -207,6 +207,46 @@ fn the_wheel_over_a_fader_or_knob_adjusts_it_and_ctrl_finely() {
 }
 
 #[test]
+fn the_wheel_turns_effect_knobs_and_sends_with_ctrl_and_shift_fine() {
+    let (mut rt, id, below) = setup();
+    let mut clock = 1.0;
+    rt.update(|s, _| {
+        s.add_send(id, below);
+        s.add_fx(Some(id), "Compressor");
+        s.selected = Some(id);
+        s.show_dock(crate::app::Dock::Routing);
+    });
+    settle(&mut rt, &mut clock);
+    let k = rt.state.project.track(id).unwrap().sends[0].id;
+    let wheel = |rt: &mut Runtime<State>, key: &str, m: Mods, clock: &mut f64| {
+        let (x, y) = crate::cursor::middle(rt, key);
+        rt.wheel_event(rune_ui::WheelEvent::new(0.0, 80.0).at(x, y).mods(m).ticks(Some(2.0)));
+        settle(rt, clock);
+    };
+    let send = |rt: &Runtime<State>| rt.state.project.track(id).unwrap().sends[0].clone();
+    let was = send(&rt).level_db;
+    wheel(&mut rt, &format!("routing-send-{}-level", k.0), none(), &mut clock);
+    assert!((send(&rt).level_db - was - 1.0).abs() < 1e-4, "two notches up a send's level add a decibel: {}", send(&rt).level_db);
+    wheel(&mut rt, &format!("routing-send-{}-pan", k.0), mods(true, false, false), &mut clock);
+    assert!((send(&rt).pan - 0.008).abs() < 1e-4, "Ctrl turns its pan a tenth as far: {}", send(&rt).pan);
+    rt.update(|s, _| {
+        s.show_dock(crate::app::Dock::Fx);
+        s.fx_focus = Some(0);
+    });
+    settle(&mut rt, &mut clock);
+    let norm = |rt: &Runtime<State>| {
+        let b = rt.state.chain(Some(id))[0].builtin.unwrap();
+        b.params()[0].normalise(b.get(0).unwrap())
+    };
+    let before = norm(&rt);
+    let dial = format!("fx-{}-0-0", id.0);
+    wheel(&mut rt, &dial, none(), &mut clock);
+    assert!((norm(&rt) - before - 0.08).abs() < 1e-3, "two notches turn an effect knob: {} from {before}", norm(&rt));
+    wheel(&mut rt, &dial, mods(false, false, true), &mut clock);
+    assert!((norm(&rt) - before - 0.088).abs() < 1e-3, "Shift a tenth as far: {}", norm(&rt));
+}
+
+#[test]
 fn shift_up_and_down_zoom_the_peaks_and_the_cursor_handle_jogs() {
     let (mut rt, _, _) = setup();
     rt.on_key = Some(crate::app::on_key);

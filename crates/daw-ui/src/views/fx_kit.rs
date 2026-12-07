@@ -1198,7 +1198,8 @@ fn dial_reading(key: String, p: Param, value: f32, label: &'static str, color: C
     let face = crate::kit::dial_face_with(name, sh, super::typing::value(&key, text.unwrap_or_else(|| p.format(value)))).w(DIAL_W).children(badge);
     let wheel = set_norm.clone();
     let dial = crate::kit::drag_number(&key, norm as f64, range, face, name, set_norm).on_wheel(move |s: &mut State, e: WheelEvent, _| {
-        wheel(s, (norm + e.dy * if e.mods.shift { 0.0005 } else { 0.004 }).clamp(0.0, 1.0) as f64, Gesture::Step);
+        let Some(to) = super::strip::wheel_value(s, super::strip::KNOB_WHEEL, &e, norm as f64, super::strip::KNOB_NOTCH, (0.0, 1.0)) else { return false };
+        wheel(s, to, Gesture::Step);
         true
     });
     let dial = super::typing::typable(dial, &key, p, value, set);

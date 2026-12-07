@@ -1143,7 +1143,7 @@ fn thumbnails(strip: &crate::video::Strip, item: &Item, w: f32, (a, b): (f32, f3
     let tile = (h * strip.info.aspect()).max(8.0);
     let first = (a / tile).floor() as i32;
     let last = ((b / tile).ceil() as i32).min(first + 400);
-    el().absolute(0.0, 0.0).w_full().h(h).opacity(alpha).children((first..last).filter_map(|k| {
+    el().key("thumbs").absolute(0.0, 0.0).w_full().h(h).opacity(alpha).children((first..last).filter_map(|k| {
         let x = k as f32 * tile;
         let secs = item.offset + ((x + tile * 0.5) / w) as f64 * item.length;
         Some(el().absolute(x, 0.0).size(tile, h).pixels(strip.at(secs)?))
@@ -1449,7 +1449,7 @@ fn loop_notches(s: &State, item: &Item, w: f32, h: f32) -> Option<El> {
         sh = sh.fill_path(&rune_ui::Path::new().polygon(vec![[x - 4.0, h], [x + 4.0, h], [x, h - 5.0]]).close(), fg(0.75));
         sh = sh.rect([x - 0.5, BAR_H, 1.0, h - BAR_H], fg(0.12));
     }
-    Some(canvas(sh.view_box(w, h)).absolute(0.0, 0.0).size(w, h))
+    Some(canvas(sh.view_box(w, h)).key("loop-notches").absolute(0.0, 0.0).size(w, h))
 }
 
 const EDGE: f32 = 6.0;
@@ -1484,7 +1484,7 @@ fn fades(item: &Item, (fade_in, fade_out): (f64, f64), w: f32, h: f32, color: Co
         area.push([from, 0.0]);
         shape = shape.fill_path(&Path::new().polygon(area).close(), shade).stroke(edge, 1.5, line);
     }
-    canvas(shape.view_box(w.max(1.0), h)).absolute(0.0, 0.0).size(w.max(1.0), h)
+    canvas(shape.view_box(w.max(1.0), h)).key("fades").absolute(0.0, 0.0).size(w.max(1.0), h)
 }
 
 /// Where a fade takes the mouse, as REAPER's hit zones do: the handle at the item's top where
@@ -1931,11 +1931,11 @@ fn transient_marks(s: &State, item: &Item, w: f32, h: f32) -> Option<El> {
 /// The item's snap offset, the point that lands on the grid when it moves, as a faint line.
 fn snap_offset_mark(s: &State, item: &Item, w: f32, h: f32) -> Option<El> {
     let x = len_w(s, item.snap_offset);
-    (item.snap_offset > 0.0 && x < w).then(|| el().absolute(x, 18.0).size(1.0, h - 18.0).fill(fg(0.35)).label("Snap offset"))
+    (item.snap_offset > 0.0 && x < w).then(|| el().key("snap-offset").absolute(x, 18.0).size(1.0, h - 18.0).fill(fg(0.35)).label("Snap offset"))
 }
 
 fn edge(r: ItemRef, mode: DragMode, x: f32, h: f32, rows: &Rc<[TrackId]>) -> El {
-    el().absolute(x, 0.0).size(EDGE, h).cursor(Cursor::ResizeEw).role("slider").label(if mode == DragMode::TrimStart { "Trim start" } else { "Trim end" }).on_drag(drag_handler(r, mode, rows.clone()))
+    el().key(if mode == DragMode::TrimStart { "edge-start" } else { "edge-end" }).absolute(x, 0.0).size(EDGE, h).cursor(Cursor::ResizeEw).role("slider").label(if mode == DragMode::TrimStart { "Trim start" } else { "Trim end" }).on_drag(drag_handler(r, mode, rows.clone()))
 }
 
 /// The lane item `r` sits in when its track comps from it: it has a comp lane and `r` isn't on it.
@@ -3029,10 +3029,10 @@ fn track_row(s: &State, t: &Track, rows: &Rc<[TrackId]>, info: &RowInfo, dragged
             super::reorder(s, d, tx, id, index, ROW_H, super::DragFrom::Arrange)
         }))
         .child(if t.frozen.is_some() { lane(s, t, info, rows, dragged).opacity(0.55) } else { lane(s, t, info, rows, dragged) })
-        .child(el().absolute(0.0, row_h - 1.0).w_full().h(1.0).fill(fg(0.05)))
+        .child(el().key("row-line").absolute(0.0, row_h - 1.0).w_full().h(1.0).fill(fg(0.05)))
         .child(resize_handle(s, t, row_h))
         .children(s.spacer_move.is_some_and(|(from, to)| to == Some(id) && from != id).then(|| el().key(format!("spacer-drop-{}", id.0)).absolute(0.0, 0.0).w_full().h(3.0).fill(CYAN())))
-        .children((s.device_hover == Some(Target::Track(id))).then(|| exact(el().absolute(0.0, 0.0).w_full().h(row_h).fill(CYAN().alpha(0.06)).border(1.5, CYAN().alpha(0.6)))));
+        .children((s.device_hover == Some(Target::Track(id))).then(|| exact(el().key("device-hover").absolute(0.0, 0.0).w_full().h(row_h).fill(CYAN().alpha(0.06)).border(1.5, CYAN().alpha(0.6)))));
     let row = super::devices::target(row, Target::Track(id));
     let autos = super::automation::rows(s, t, PANEL_W, s.lives.lane_width.get());
     let row = if autos.is_empty() && t.spacer.is_none() { row } else { col().key(format!("track-box-{}", id.0)).w_full().children(t.spacer.map(|h| spacer(s, t, h, rows))).child(row).children(autos) };

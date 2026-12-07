@@ -341,7 +341,12 @@ fn plugin_knob(key: u64, p: &PanelParam) -> El {
     let index = p.index;
     let face = crate::kit::value_tile(p.name.as_str(), p.text.as_str(), 84.0);
     let range = NumberRange { per_point: 0.004, min: 0.0, max: 1.0, reset: p.default };
-    crate::kit::drag_number(&format!("plugin-{key}-{index}"), p.value, range, face, &p.name, move |s: &mut State, v, _| s.set_plugin_param(key, index, v))
+    let value = p.value;
+    crate::kit::drag_number(&format!("plugin-{key}-{index}"), p.value, range, face, &p.name, move |s: &mut State, v, _| s.set_plugin_param(key, index, v)).on_wheel(move |s: &mut State, e: rune_ui::WheelEvent, _| {
+        let Some(to) = super::strip::wheel_value(s, super::strip::KNOB_WHEEL, &e, value, super::strip::KNOB_NOTCH, (0.0, 1.0)) else { return false };
+        s.set_plugin_param(key, index, to);
+        true
+    })
 }
 
 /// A knob for a parameter of a plugin this computer lacks, set by name in the shared project.
@@ -352,7 +357,8 @@ fn missing_knob(owner: Option<TrackId>, slot: usize, id: u32, c: &crate::collab:
     let face = crate::kit::value_tile(c.name.as_str(), if c.steps > 0 { format!("{}", value.round()) } else { format!("{value:.2}") }, 84.0);
     let range = NumberRange { per_point: 0.004, min: 0.0, max: 1.0, reset: norm(c.default) };
     let (name, min, steps) = (c.name.clone(), c.min, c.steps);
-    crate::kit::drag_number(&format!("missing-{id}-{}", c.name), norm(value), range, face, &c.name, move |s: &mut State, v, g| {
+    let at = norm(value);
+    let set = move |s: &mut State, v: f64, g: Gesture| {
         let mut v = min + v * span;
         if steps > 0 {
             v = v.round();
@@ -366,6 +372,12 @@ fn missing_knob(owner: Option<TrackId>, slot: usize, id: u32, c: &crate::collab:
                 }
             }
         });
+    };
+    let wheel = set.clone();
+    crate::kit::drag_number(&format!("missing-{id}-{}", c.name), at, range, face, &c.name, set).on_wheel(move |s: &mut State, e: rune_ui::WheelEvent, _| {
+        let Some(to) = super::strip::wheel_value(s, super::strip::KNOB_WHEEL, &e, at, super::strip::KNOB_NOTCH, (0.0, 1.0)) else { return false };
+        wheel(s, to, Gesture::Step);
+        true
     })
 }
 

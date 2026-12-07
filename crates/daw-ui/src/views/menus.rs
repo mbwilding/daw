@@ -1943,7 +1943,12 @@ pub fn finish(s: &mut State, ui: Ui, tx: &mut Tx) {
         Ui::Reveal(id) => tx.scroll_into_view(format!("lane-{}", id.0)),
         Ui::OpenExternal(r) => s.open_external(r, tx),
         Ui::PickExternalEditor => s.pick_external_editor(tx),
-        Ui::ScrollDown(by) => tx.scroll_to_y("rows", (s.lives.rows_y.get() + by).max(0.0)),
+        Ui::ScrollDown(by) => {
+            if s.macro_steps.is_none() {
+                tx.live_only();
+            }
+            tx.scroll_to_y("rows", (s.lives.rows_y.get() + by).max(0.0));
+        }
         Ui::PaletteFile => {
             if let Some(f) = s.settings.palette.as_ref().and_then(|n| Some(crate::palette::folder()?.join(format!("{n}.yaml")))) {
                 let _ = tx.open_path(f);

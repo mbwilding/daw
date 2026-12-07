@@ -340,6 +340,7 @@ mod table {
         place("fader-wheel-tcp", "Fader (track control panel) mouse wheel", &[Adjust, AdjustFine], [Adjust, None, AdjustFine, None, None, None, None, None]),
         place("fader-wheel-mcp", "Fader (mixer control panel) mouse wheel", &[Adjust, AdjustFine], [Adjust, None, AdjustFine, None, None, None, None, None]),
         place("mcp-double", "Mixer control panel double click", &[ZoomTrack], [ZoomTrack, None, None, None, None, None, None, None]),
+        place("knob-wheel", "Effect, plugin and send knob mouse wheel", &[Adjust, AdjustFine], [Adjust, AdjustFine, AdjustFine, None, None, None, None, None]),
         place("midi-note", "MIDI note left drag", &[Move, MoveFree, Copy, CopyFree, OneAxis, Velocity, NotePitch], [Move, MoveFree, Copy, Velocity, OneAxis, None, NotePitch, NotePitch]),
         place("midi-note-click", "MIDI note left click", &[Pick, PickRange, PickToggle, SelectCursor, SelectCursorFree, SelectMeasure, SelectLater], [Pick, PickRange, PickToggle, SelectCursor, SelectCursorFree, SelectMeasure, SelectLater, None]),
         place("midi-note-double", "MIDI note double click", &[Delete], [Delete, None, None, None, None, None, None, None]),
@@ -500,6 +501,7 @@ mod tests {
         assert_eq!(row("fader-wheel-tcp")[..3], [Adjust, None, AdjustFine]);
         assert_eq!(row("fader-wheel-mcp")[..3], [Adjust, None, AdjustFine]);
         assert_eq!(row("mcp-double")[0], ZoomTrack);
+        assert_eq!(row("knob-wheel")[..3], [Adjust, AdjustFine, AdjustFine]);
         assert_eq!(row("midi-roll")[5..], [PaintNotesFree, PaintLine, PaintChords]);
         assert_eq!(row("midi-right")[..4], [Marquee, MarqueeAdd, MarqueeToggle, MarqueeTime]);
         assert_eq!(row("midi-right")[5..7], [MarqueeTimeFree, Touch]);

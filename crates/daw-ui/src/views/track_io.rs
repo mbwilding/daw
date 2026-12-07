@@ -91,6 +91,16 @@ fn output_picker(s: &State, t: &Track, base: &str) -> El {
     kit::on_menu(face, &key, move |s: &State| s.project.track(id).map_or_else(PopupMenu::new, |t| s.output_menu(t)), move |s: &mut State, p| s.pick_output(id, p))
 }
 
+/// The wheel over send `k` of track `id`'s level, half a decibel a notch.
+pub fn send_level_wheel(s: &mut State, id: TrackId, k: daw_core::SendId, e: &rune_ui::WheelEvent) -> bool {
+    let Some(db) = s.project.track(id).and_then(|t| t.send(k)).map(|x| x.level_db.max(-80.0) as f64) else { return false };
+    let Some(v) = super::strip::wheel_value(s, super::strip::KNOB_WHEEL, e, db, super::strip::LEVEL_NOTCH, (-80.0, daw_core::mix::MAX_DB as f64)) else { return false };
+    if let Some(e) = s.send_edit(id, k, |x| x.level_db = if v <= -80.0 { daw_core::mix::MIN_DB } else { v as f32 }) {
+        s.gesture("Send level", e, Gesture::Step);
+    }
+    true
+}
+
 /// One send, from track `from`, with the track at its other end named: its level, pan, where it
 /// taps the track, polarity, mono, what it carries, mute, and remove.
 fn send_row(from: &Track, snd: &TrackSend, (name, color): (&str, Color), key: &str) -> El {
@@ -106,11 +116,20 @@ fn send_row(from: &Track, snd: &TrackSend, (name, color): (&str, Color), key: &s
                 s.gesture("Send level", e, g)
             }
         },
-    );
+    )
+    .on_wheel(move |s: &mut State, e: rune_ui::WheelEvent, _| send_level_wheel(s, id, k, &e));
+    let pan_at = snd.pan;
     let pan = kit::pan_knob(&format!("{key}-pan"), snd.pan, rgb(from.color), &format!("Send to {name} pan"), move |s: &mut State, v, g| {
         if let Some(e) = s.send_edit(id, k, |x| x.pan = v) {
             s.gesture("Send pan", e, g)
         }
+    })
+    .on_wheel(move |s: &mut State, e: rune_ui::WheelEvent, _| {
+        let Some(v) = super::strip::wheel_value(s, super::strip::KNOB_WHEEL, &e, pan_at as f64, super::strip::KNOB_NOTCH, (-1.0, 1.0)) else { return false };
+        if let Some(e) = s.send_edit(id, k, |x| x.pan = v as f32) {
+            s.gesture("Send pan", e, Gesture::Step);
+        }
+        true
     });
     let flag = |what: &'static str, label: &'static str, on: bool, c: Color, aria: &str, w: f32, f: fn(&mut TrackSend)| {
         kit::chip(&format!("{key}-{what}"), label, on, c, aria.to_string(), w).on_press(move |s: &mut State| {
@@ -311,7 +330,17 @@ fn hw_row(s: &State, owner: Option<TrackId>, o: &HwOut, key: &str) -> El {
         &format!("{name} level"),
         move |s: &mut State, v, g| change(s, "Output level", g, &|o| o.level_db = if v <= -80.0 { daw_core::mix::MIN_DB } else { v as f32 }),
     );
-    let pan = kit::pan_knob(&format!("{key}-pan"), o.pan, TEAL(), &format!("{name} pan"), move |s: &mut State, v, g| change(s, "Output pan", g, &|o| o.pan = v));
+    let (db, pan_at) = (o.level_db.max(-80.0) as f64, o.pan as f64);
+    let level = level.on_wheel(move |s: &mut State, e: rune_ui::WheelEvent, _| {
+        let Some(v) = super::strip::wheel_value(s, super::strip::KNOB_WHEEL, &e, db, super::strip::LEVEL_NOTCH, (-80.0, daw_core::mix::MAX_DB as f64)) else { return false };
+        change(s, "Output level", Gesture::Step, &|o| o.level_db = if v <= -80.0 { daw_core::mix::MIN_DB } else { v as f32 });
+        true
+    });
+    let pan = kit::pan_knob(&format!("{key}-pan"), o.pan, TEAL(), &format!("{name} pan"), move |s: &mut State, v, g| change(s, "Output pan", g, &|o| o.pan = v)).on_wheel(move |s: &mut State, e: rune_ui::WheelEvent, _| {
+        let Some(v) = super::strip::wheel_value(s, super::strip::KNOB_WHEEL, &e, pan_at, super::strip::KNOB_NOTCH, (-1.0, 1.0)) else { return false };
+        change(s, "Output pan", Gesture::Step, &|o| o.pan = v as f32);
+        true
+    });
     let polarity = kit::chip(&format!("{key}-polarity"), "Ø", o.polarity, CYAN(), format!("Flip {name} polarity"), 28.0).on_press(move |s: &mut State| change(s, "Output polarity", Gesture::Step, &|o| o.polarity = !o.polarity));
     let mute = kit::chip(&format!("{key}-mute"), "M", o.mute, MUTE(), format!("Mute {name}"), 28.0).on_press(move |s: &mut State| change(s, "Mute output", Gesture::Step, &|o| o.mute = !o.mute));
     let remove = kit::ghost_button(&format!("{key}-remove"), icon::CLOSE, 26.0, format!("Stop playing to {name}")).on_press(move |s: &mut State| s.toggle_pair(owner, pair));

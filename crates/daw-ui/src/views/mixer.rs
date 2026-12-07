@@ -712,6 +712,7 @@ fn send_list(s: &State, t: Option<&Track>, color: Color, base: &str) -> El {
                 s.gesture("Send level", e, g);
             }
         })
+        .on_wheel(move |s: &mut State, e: rune_ui::WheelEvent, _| super::track_io::send_level_wheel(s, id, k, &e))
         .on_secondary_press(move |s: &mut State, at, tx| send_menu(s, id, k, at, tx))
     });
     let more = (sends.len() > SHOWN).then(|| text(format!("{} more in Routing", sends.len() - SHOWN)).font(SCALE).color(GHOST()));
