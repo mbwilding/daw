@@ -42,7 +42,7 @@ A modern, lightweight DAW for Windows, macOS and Linux.
 
 * **Name clash.** Rune UI's lib name is `rune`, and so is the scripting language crate. Rename in `Cargo.toml`:
   ```toml
-  rune-ui = { package = "rune", git = "https://github.com/anomalyco/rune", rev = "917f3684b07cb217b3f57375947f9da57e38e6b0" }
+  rune-ui = { package = "rune", git = "https://github.com/anomalyco/rune", rev = "5b1deb98847c1707dc22692bd76173be5151e051" }
   rune-script = { package = "rune", version = "0.14.2" }
   ```
   Only `daw-ui` depends on `rune-ui` and only `daw-script` depends on `rune-script`, so the clash never meets in one crate.
