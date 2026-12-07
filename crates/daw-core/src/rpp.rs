@@ -1351,6 +1351,8 @@ enum Scale {
     Rate,
     /// From -1 to 1, as a track's width.
     Width,
+    /// A take's pitch in semitones; an automation item's 0 to 1 spans REAPER's ±3.
+    Pitch,
     Plain,
 }
 
@@ -1362,6 +1364,7 @@ impl Scale {
             Scale::Gain if fader => fader_gain(n.max(0.0) * fader_pos(2.0)),
             Scale::Gain => n.max(0.0) * 2.0,
             Scale::Flip | Scale::Width => n * 2.0 - 1.0,
+            Scale::Pitch => (n * 2.0 - 1.0) * PITCH_RANGE,
             Scale::Unmute | Scale::Rate | Scale::Plain => n,
         }
     }
@@ -1404,6 +1407,43 @@ fn envelope(c: &Chunk, scale: Scale) -> Option<(Curve, bool)> {
     Some((scaled(raw, scale, fader)?, off))
 }
 
+/// The semitones either side a take pitch envelope's automation items span, REAPER's default
+/// (checked against REAPER 7.86: 2 semitones is saved as 0.8333).
+const PITCH_RANGE: f64 = 3.0;
+
+/// A take envelope with its automation items played into its line, as a take's envelope here
+/// holds only points: each item's pattern, repeated over it, replaces the line across it.
+fn take_curve(e: &Chunk, scale: Scale, pools: &AutoPools) -> Option<(Curve, bool)> {
+    let items = auto_items(e, scale, pools);
+    let (line, off) = envelope(e, scale).map_or((None, false), |(c, off)| (Some(c), off));
+    if items.is_empty() {
+        return line.map(|c| (c, off));
+    }
+    let range = match scale {
+        Scale::Pitch => Some((-PITCH_RANGE, PITCH_RANGE)),
+        Scale::Flip => Some((-1.0, 1.0)),
+        Scale::Unmute => Some((0.0, 1.0)),
+        _ => None,
+    };
+    let inside = |at: f64| items.iter().any(|i| at >= i.position && at <= i.end());
+    let mut points: Vec<Point> = line.as_ref().map_or(Vec::new(), |c| c.points.iter().filter(|p| !inside(p.at)).copied().collect());
+    for i in &items {
+        let shaped = |v: f64| range.map_or(v, |r| i.shape(v, r));
+        if let Some(v) = line.as_ref().and_then(|c| c.value_at(i.position - 1e-6)) {
+            points.push(Point::new(i.position - 1e-6, v));
+        }
+        points.extend(i.points().map(|p| Point { value: shaped(p.value), ..p }));
+        if let Some(v) = i.value_at(i.end() - 1e-6) {
+            points.push(Point::new(i.end() - 1e-6, shaped(v)));
+        }
+        if let Some(v) = line.as_ref().and_then(|c| c.value_at(i.end() + 1e-6)) {
+            points.push(Point::new(i.end() + 1e-6, v));
+        }
+    }
+    points.sort_by(|a, b| a.at.total_cmp(&b.at));
+    Some((Curve::new(points), off))
+}
+
 /// An envelope's points as a lane's line, as `scale` says.
 fn scaled(mut raw: Vec<Point>, scale: Scale, fader: bool) -> Option<Curve> {
     if raw.is_empty() {
@@ -1415,7 +1455,7 @@ fn scaled(mut raw: Vec<Point>, scale: Scale, fader: bool) -> Option<Curve> {
         Scale::Flip => raw.iter().map(|p| Point { value: (-p.value).clamp(-1.0, 1.0), ..*p }).collect(),
         Scale::Unmute => raw.iter().map(|p| Point { value: if p.value >= 0.5 { 0.0 } else { 1.0 }, ..*p }).collect(),
         Scale::Rate => raw.iter().map(|p| Point { value: p.value.clamp(crate::automation::RATE_MIN, crate::automation::RATE_MAX), ..*p }).collect(),
-        Scale::Plain | Scale::Width => raw,
+        Scale::Plain | Scale::Width | Scale::Pitch => raw,
     };
     Some(Curve::new(points))
 }
@@ -2123,7 +2163,7 @@ fn take_envelope(name: &str) -> Option<(TakeEnv, Scale)> {
         "VOLENV" => (TakeEnv::Volume, Scale::Gain),
         "PANENV" => (TakeEnv::Pan, Scale::Flip),
         "MUTEENV" => (TakeEnv::Mute, Scale::Unmute),
-        "PITCHENV" => (TakeEnv::Pitch, Scale::Plain),
+        "PITCHENV" => (TakeEnv::Pitch, Scale::Pitch),
         _ => return None,
     })
 }
@@ -2173,7 +2213,7 @@ fn item(c: &Chunk, cx: &Cx) -> Option<Item> {
                 } else if s.name() == "NOTES" {
                     item_notes = notes(s);
                 } else if let Some((kind, scale)) = take_envelope(s.name())
-                    && let Some((curve, false)) = envelope(s, scale)
+                    && let Some((curve, false)) = take_curve(s, scale, &cx.auto_pools)
                 {
                     t.envelopes.push((kind, curve));
                 }
@@ -2672,9 +2712,53 @@ mod tests {
         read(&format!("<REAPER_PROJECT 0.1 \"7.0/win64\" 0\n{body}\n>\n"), Path::new("proj")).unwrap()
     }
 
+    /// REAPER 7.86 saved this: a take pitch envelope whose automation item has points at -12,
+    /// 0, 3 and 12 semitones, stored over its ±3 semitone range.
+        #[test]
+    fn a_take_pitch_envelopes_automation_item_plays_into_its_line() {
+        let p = project(
+            "<POOLEDENV
+              ID 3
+              NAME \"\"
+              SRCLEN 4
+              LFO 0 0 0 0 0
+              PPT 0 0 0 0 0
+              PPT 1 0.5 0 0 0
+              PPT 2 1 0 0 0
+              PPT 3 0.8333333333 0 0 0
+            >
+            <TRACK
+              <ITEM
+                POSITION 0
+                LENGTH 8
+                <SOURCE WAVE
+                  FILE \"a.wav\"
+                >
+                <PITCHENV
+                  EGUID {00000000-0000-0000-0000-000000000001}
+                  ACT 1 -1
+                  VIS 1 1 1
+                  LANEHEIGHT 0 0
+                  ARM 0
+                  DEFSHAPE 0 -1 -1
+                  PT 0 0 0
+                  POOLEDENVINST 3 1 2 0 1 1 0.5 1 1 0 0 3 0 0 0.012 0 1
+                >
+              >
+            >",
+        );
+        let pitch = p.tracks[0].items[0].takes[0].pitch.as_ref().expect("a pitch envelope");
+        let at = |secs: f64| pitch.value_at(secs).unwrap();
+        assert!((at(1.0) + 3.0).abs() < 1e-6, "the item's first point, -3 at its bottom: {}", at(1.0));
+        assert!(at(1.5).abs() < 1e-6 && (at(2.0) - 3.0).abs() < 1e-6, "0 and +3");
+        assert!((at(2.5) - 2.0).abs() < 1e-6, "0.8333 is 2 semitones");
+        assert!(at(0.5).abs() < 1e-6 && at(3.5).abs() < 1e-6, "the line either side");
+    }
+
     /// A JS effect's chain as REAPER 7.86 saved it, its `@serialize` writing numbers and
     /// strings into a `JS_SER` chunk after the effect's own (its `WAK` set to show the TCP
     /// embed here, to check what follows the state still reaches the effect).
+
     #[test]
     fn js_state_comes_from_reapers_js_ser_chunk() {
         let p = project(
