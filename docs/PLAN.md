@@ -560,6 +560,9 @@ Kept in the order we mean to do them. Tick an item when it lands, and move anyth
 
 - [x] A clipper (Clipper in Add FX), after KClip, GClip and StandardCLIP: input, ceiling, knee, stereo link, mix and output; hard, soft, smooth and tube shapes; oversampling to 32x with a final clip at the ceiling; Delta and unity gain; the limiter's transfer curve and history.
 
+- [x] A transient shaper (Transient), after XLN's DS-10 Drum Shaper: attack and sustain, Mojo in a band by mode (Kick, Snare, Bus), Classic, Natural and Smooth algorithms, mix and output, drawn as the other dynamics. XLN's manual couldn't be read, so Mojo's bands and the algorithms' differences are our own.
+- [x] Limiter: a soft clip stage and transient emphasis, as Ozone's Maximizer; REAPER's item rate nudges (Shift+3 to Shift+6) and a Nudge rate submenu.
+
 ### Left out on purpose
 - Pulling models or settings out of Neural DSP's plugins (or anyone else's) by decompiling them: their licences forbid it and the models are protected. We capture what we own through the capture tool instead (see `docs/CAPTURING.md`). daw is private and for personal use, so captures of owned gear and plugins ship as built-ins.
 - Counterparts to FabFilter's Twin 3, One, Simplon and Micro: the first two are synths the Synthesiser already goes past, and the other two are cut-down filters the one Filter effect covers.

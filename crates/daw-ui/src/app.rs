@@ -3294,6 +3294,11 @@ pub fn run(options: Options) {
                 let id = s.selected;
                 crate::views::fx_kit::change::<daw_core::fx::Clipper>(s, id, 0, "Clipper", crate::kit::Gesture::Step, |c| (c.input_db, c.ceiling_db, c.knee) = (6.0, -3.0, 0.5));
             }),
+            ("fx-transient", |s| {
+                builtin_scene(s, "Transient");
+                let id = s.selected;
+                crate::views::fx_kit::change::<daw_core::fx::Transient>(s, id, 0, "Transient", crate::kit::Gesture::Step, |t| (t.attack, t.sustain, t.mojo, t.mode) = (0.6, -0.4, 0.3, daw_core::fx::TransientMode::Kick));
+            }),
             ("fx-utility", |s| builtin_scene(s, "Utility")),
             ("fx-eq-dynamic", |s| {
                 fx_scene(s);

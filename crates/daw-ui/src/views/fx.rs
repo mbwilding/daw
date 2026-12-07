@@ -481,6 +481,7 @@ fn editor(s: &State, owner: Option<TrackId>, focus: Option<usize>) -> El {
         Some(Builtin::Eq(e)) => super::eq::view(s, owner, k, e),
         Some(Builtin::Multiband(m)) => super::multiband::view(s, owner, k, m),
         Some(b @ (Builtin::Compressor(_) | Builtin::Gate(_) | Builtin::Limiter(_) | Builtin::Clipper(_))) => super::dynamics::view(s, owner, k, b),
+        Some(b @ Builtin::Transient(t)) => super::transient::view(s, owner, k, &b, &t),
         Some(Builtin::Saturation(m)) => super::saturation::view(s, owner, k, m),
         Some(Builtin::Delay(d)) => super::delay::view(s, owner, k, d),
         Some(Builtin::Reverb(r)) => super::reverb::view(s, owner, k, r),

@@ -187,7 +187,7 @@ pub(super) fn history_in(s: &State, b: &Builtin, owner: Option<TrackId>, slot: u
     let h = super::fx_kit::display_h(s);
     s.lives.fx_scroll.set(match b {
         Builtin::Limiter(l) => Some(l.meter.display),
-        Builtin::Clipper(_) => Some(daw_core::fx::DisplayMode::default()),
+        Builtin::Clipper(_) | Builtin::Transient(_) => Some(daw_core::fx::DisplayMode::default()),
         _ => None,
     });
     s.lives.set_history_size([w, h]);
@@ -199,15 +199,22 @@ pub(super) fn history_in(s: &State, b: &Builtin, owner: Option<TrackId>, slot: u
         grid = grid.rect([0.0, history_y(db, h), w, 1.0], fg(0.04));
         labels.push(text(format!("−{:.0}", -db)).font(SCALE).color(GHOST()).absolute(w - 20.0, history_y(db, h) + 2.0));
     }
+    let threshold = !matches!(b, Builtin::Transient(_));
     let line = history_y(corner(b), h);
-    grid = grid.rect([0.0, line, w, 1.5], AMBER().alpha(0.8));
+    if threshold {
+        grid = grid.rect([0.0, line, w, 1.5], AMBER().alpha(0.8));
+    }
     let name = match b {
         Builtin::Limiter(_) => "Limits from",
         Builtin::Clipper(_) => "Clips from",
         _ => "Threshold",
     };
     let at = if line < 20.0 { line + 5.0 } else { line - 19.0 };
-    labels.push(super::fx_kit::tag(format!("{name} {:.1} dB", corner(b)).replace('-', "−"), AMBER_TEXT(), 6.0, at));
+    if threshold {
+        labels.push(super::fx_kit::tag(format!("{name} {:.1} dB", corner(b)).replace('-', "−"), AMBER_TEXT(), 6.0, at));
+    } else {
+        labels.push(super::fx_kit::tag("Input, with the output over it".to_string(), GHOST(), 6.0, 5.0));
+    }
     labels.push(super::fx_kit::tag(format!("Reduction from the top, to −{REDUCTION_DB:.0} dB"), GHOST(), 6.0, h - 19.0));
     let layer = |spec: &'static std::thread::LocalKey<ShaderSpec>, u: ShaderUniforms| el().absolute(0.0, 0.0).size(w, h).fill(fg(0.0).alpha(0.001)).shader(ElementShader::new(spec.with(|s| s.clone())).uniforms(u));
     let output = match b {
@@ -216,7 +223,11 @@ pub(super) fn history_in(s: &State, b: &Builtin, owner: Option<TrackId>, slot: u
             Some(layer(&OUTPUT, s.lives.fx_output.iter().fold(ShaderUniforms::new(), |u, l| u.live_vec4(l))))
         }
         Builtin::Clipper(c) => {
-            s.lives.fx_lift.set(if c.unity { 0.0 } else { c.input_db });
+            s.lives.fx_lift.set(if c.unity { c.input_db } else { 0.0 });
+            Some(layer(&OUTPUT, s.lives.fx_output.iter().fold(ShaderUniforms::new(), |u, l| u.live_vec4(l))))
+        }
+        Builtin::Transient(_) => {
+            s.lives.fx_lift.set(0.0);
             Some(layer(&OUTPUT, s.lives.fx_output.iter().fold(ShaderUniforms::new(), |u, l| u.live_vec4(l))))
         }
         _ => None,

@@ -198,6 +198,10 @@ fn walk(b: &mut Builtin, w: &mut Walk) {
             w.switch("Mid/side", &mut g.mid_side);
             side_pulse(w, &mut g.side);
         }
+        Builtin::Transient(t) => {
+            pick!(w, "Mode", TransientMode, t.mode);
+            pick!(w, "Algorithm", TransientAlgo, t.algorithm);
+        }
         Builtin::Clipper(c) => {
             pick!(w, "Shape", ClipShape, c.shape);
             pick!(w, "Oversampling", Oversampling, c.oversampling);

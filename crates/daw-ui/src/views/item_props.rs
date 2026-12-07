@@ -87,6 +87,27 @@ impl State {
 
     /// Move the pitch of the selected audio items by `semitones`, as REAPER's "Item properties:
     /// Pitch item up one semitone" and its kin.
+    /// REAPER's "Increase/Decrease item rate": by `cents` of a semitone's ratio, the items
+    /// growing or shrinking to keep the same stretch of their source, preserve pitch cleared.
+    pub fn nudge_item_rate(&mut self, cents: i32) {
+        let k = 2f64.powf(cents as f64 / 1200.0);
+        let edits: Vec<Edit> = self
+            .selected_items()
+            .into_iter()
+            .filter_map(|r| {
+                let mut item = self.item(r).filter(|i| i.audio_path().is_some())?.clone();
+                item.set_rate(item.rate * k);
+                item.preserve_pitch = false;
+                Edit::set_item(&self.project, r.track, r.index, item)
+            })
+            .collect();
+        if edits.is_empty() {
+            self.notice = Some("Select an audio item to change its rate".into());
+            return;
+        }
+        self.edit("Item rate", Edit::Batch(edits));
+    }
+
     pub fn nudge_item_pitch(&mut self, semitones: f64) {
         let edits: Vec<Edit> = self
             .selected_items()
@@ -413,6 +434,19 @@ mod tests {
     use crate::app::State;
     use crate::media::ItemRef;
     use rune_ui::{Key, KeyEvent, Mods, Runtime};
+
+    #[test]
+    fn rate_nudges_keep_the_same_audio_and_clear_preserve_pitch() {
+        let mut s = State::new();
+        crate::demo::items(&mut s);
+        s.item = Some(crate::media::ItemRef { track: s.project.tracks[0].id, index: 0 });
+        let was = s.item(s.item.unwrap()).unwrap().clone();
+        crate::views::menus::run(&mut s, crate::views::menus::Cmd::parse("item-rate-up").unwrap());
+        let now = s.item(s.item.unwrap()).unwrap().clone();
+        assert!((now.rate / was.rate - 2f64.powf(1.0 / 12.0)).abs() < 1e-9);
+        assert!((now.length * now.rate - was.length * was.rate).abs() < 1e-9, "the same stretch of the source");
+        assert!(!now.preserve_pitch);
+    }
 
     #[test]
     fn item_properties_ok_is_one_step_and_cancel_takes_changes_back() {

@@ -250,6 +250,10 @@ impl Safety {
 }
 
 pub struct Limiter {
+    ceiling_db: f32,
+    soft_clip: f32,
+    emphasis: f32,
+    shaper: crate::transient::Shaper,
     input: f32,
     ceiling: f32,
     dither: Option<Ditherer>,
@@ -271,6 +275,10 @@ impl Limiter {
         let high = rate * factor as f32;
         let max = (crate::detect::MAX_LOOKAHEAD_MS * 0.001 * high) as usize + 2 + factor;
         let mut l = Limiter {
+            ceiling_db: 0.0,
+            soft_clip: 0.0,
+            emphasis: 0.0,
+            shaper: crate::transient::Shaper::new(fx::TransientAlgo::Natural, rate * 1.0),
             input: 1.0,
             ceiling: 1.0,
             dither: None,
@@ -320,6 +328,9 @@ impl Limiter {
         let rate = base * self.factor() as f32;
         self.input = db(l.gain_db);
         self.ceiling = db(l.ceiling_db);
+        self.ceiling_db = l.ceiling_db;
+        self.soft_clip = l.soft_clip.clamp(0.0, 1.0);
+        self.emphasis = l.emphasis.clamp(0.0, 1.0);
         if self.made != (l.dither, l.shaping) || self.dither.is_none() != l.dither.bits().is_none() {
             self.made = (l.dither, l.shaping);
             self.dither = l.dither.bits().map(|b| Ditherer::new(b, l.shaping));
@@ -380,6 +391,15 @@ impl Limiter {
                     self.dc_state[c] = [*v, y];
                     *v = y;
                 }
+            }
+            if self.emphasis > 0.0 {
+                let (attack, _) = self.shaper.tick(x[0].abs().max(x[1].abs()));
+                let lift = db(self.shaper.ease((attack * 0.5).min(6.0) * self.emphasis));
+                x = x.map(|v| v * lift);
+            }
+            if self.soft_clip > 0.0 {
+                let clip = fx::Clipper { shape: fx::ClipShape::Soft, ceiling_db: self.ceiling_db, knee: 0.6, ..fx::Clipper::default() };
+                x = x.map(|v| v + (crate::clip_sample(&clip, v) - v) * self.soft_clip);
             }
             let k = key.map(|k| [k[2 * i] * self.input, k[2 * i + 1] * self.input]);
             let mut y = match self.os.as_mut() {

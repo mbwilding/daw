@@ -6,6 +6,7 @@ mod analog;
 mod biquad;
 mod cab;
 mod clip;
+mod transient;
 pub mod capture;
 mod convolve;
 mod de_esser;
@@ -130,6 +131,7 @@ enum Kind {
     Convolution(Box<convolve::ConvolutionFx>),
     Limiter(Box<limiter::Limiter>),
     Clipper(Box<clip::ClipperFx>),
+    Transient(Box<transient::TransientFx>),
     Saturation(Box<saturate::SaturationFx>),
     DeEsser(Box<de_esser::DeEsserFx>),
     Motion(Box<motion::Motion>),
@@ -150,6 +152,7 @@ impl Fx {
             Builtin::Convolution(_) => Kind::Convolution(Box::new(convolve::ConvolutionFx::new(rate))),
             Builtin::Limiter(l) => Kind::Limiter(Box::new(limiter::Limiter::new(rate, l.oversampling))),
             Builtin::Clipper(c) => Kind::Clipper(Box::new(clip::ClipperFx::new(c, rate))),
+            Builtin::Transient(t) => Kind::Transient(Box::new(transient::TransientFx::new(t, rate))),
             Builtin::Saturation(s) => Kind::Saturation(Box::new(saturate::SaturationFx::new(s, rate))),
             Builtin::DeEsser(_) => Kind::DeEsser(Box::new(de_esser::DeEsserFx::new(rate))),
             Builtin::Filter(f) => Kind::Filter(Box::new(filter_fx::FilterDsp::new(f, rate))),
@@ -466,6 +469,7 @@ impl Fx {
             Kind::Gate(k) => one(&mut out, k.reduction_db()),
             Kind::Limiter(k) => one(&mut out, k.reduction_db()),
             Kind::Clipper(k) => one(&mut out, k.reduction_db()),
+            Kind::Transient(k) => one(&mut out, k.gain_db()),
             Kind::Motion(k) => k.readings(&mut out),
             _ => 0,
         };
@@ -485,6 +489,7 @@ fn set(kind: &mut Kind, settings: &Builtin, rate: f32, bpm: f32) -> bool {
         (Kind::Convolution(k), Builtin::Convolution(s)) => k.configure(s, rate, bpm),
         (Kind::Limiter(k), Builtin::Limiter(s)) => k.configure(s, rate),
         (Kind::Clipper(k), Builtin::Clipper(s)) => k.configure(s),
+        (Kind::Transient(k), Builtin::Transient(s)) => k.configure(s),
         (Kind::Saturation(k), Builtin::Saturation(s)) => k.configure(s, rate),
         (Kind::DeEsser(k), Builtin::DeEsser(s)) => k.configure(s, rate),
         (Kind::Filter(k), Builtin::Filter(s)) => k.configure(s),
@@ -562,6 +567,7 @@ fn process(kind: &mut Kind, (input, output): (&mut [f32; 2], &mut [f32; 2]), run
         (Kind::Convolution(k), _) => k.process(buf),
         (Kind::Limiter(k), _) => k.process(buf),
         (Kind::Clipper(k), _) => k.process(buf),
+        (Kind::Transient(k), _) => k.process(buf),
         (Kind::Saturation(k), _) => k.process(buf),
         (Kind::DeEsser(k), _) => k.process(buf),
         (Kind::Motion(k), _) => k.process(buf),

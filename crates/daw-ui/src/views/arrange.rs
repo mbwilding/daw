@@ -2742,6 +2742,7 @@ pub fn stretch_menu(s: &State, item: &Item) -> PopupMenu {
         .submenu(format!("Rate ({}×)", item.rate), rates)
         .submenu(format!("Pitch ({:+} st)", item.pitch), pitches)
         .submenu_enabled("Nudge pitch", super::menus::pitch_menu(), audio)
+        .submenu_enabled("Nudge rate", super::menus::rate_menu(), audio)
 }
 
 /// An item's right click menu, in REAPER's order: its settings and properties, takes, colour,

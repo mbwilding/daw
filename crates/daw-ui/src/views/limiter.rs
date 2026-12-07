@@ -190,7 +190,7 @@ pub fn editor_controls(s: &State, b: &Builtin, l: &Limiter, owner: Option<TrackI
     );
     let top = bar([style, oversampling, true_peak, dc, unity, audition, display], key_bar(s, owner, slot));
     let level = group("Level", std::iter::once(gain_dial(owner, slot, b)).chain(knobs(owner, slot, b, [1])));
-    let cards = controls([level, knob_group("Timing", owner, slot, b, [3, 2, 4]), knob_group("Link", owner, slot, b, [5, 6]), output, loudness, options]);
+    let cards = controls([level, knob_group("Timing", owner, slot, b, [3, 2, 4]), knob_group("Link", owner, slot, b, [5, 6]), knob_group("Maximize", owner, slot, b, [8, 9]), output, loudness, options]);
     (top, cards)
 }
 

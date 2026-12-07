@@ -941,6 +941,7 @@ pub enum Cmd {
     /// Move the selected audio items' pitch by this many cents.
     ItemPitch(i32),
     ItemPitchReset,
+    ItemRate(i32),
     MacroRemove(String),
     PaletteNew,
     PaletteFolder,
@@ -1366,6 +1367,10 @@ impl Cmd {
             "item-pitch-up-cent" => Cmd::ItemPitch(1),
             "item-pitch-down-cent" => Cmd::ItemPitch(-1),
             "item-pitch-reset" => Cmd::ItemPitchReset,
+            "item-rate-up" => Cmd::ItemRate(100),
+            "item-rate-down" => Cmd::ItemRate(-100),
+            "item-rate-up-fine" => Cmd::ItemRate(10),
+            "item-rate-down-fine" => Cmd::ItemRate(-10),
             m if m.starts_with("macro-remove:") => Cmd::MacroRemove(m[13..].to_string()),
             m if m.starts_with("macro:") => Cmd::Macro(m[6..].to_string()),
             "palette-none" => Cmd::Palette(None),
@@ -2146,6 +2151,7 @@ pub fn run(s: &mut State, cmd: Cmd) -> Ran {
             s.save_settings();
         }
         Cmd::ItemPitch(cents) => s.nudge_item_pitch(cents as f64 / 100.0),
+        Cmd::ItemRate(cents) => s.nudge_item_rate(cents),
         Cmd::ItemPitchReset => s.reset_item_pitch(),
         Cmd::RenameItem => {
             if let Some(r) = s.item.filter(|&r| s.item(r).is_some()) {
@@ -2492,6 +2498,15 @@ pub fn pitch_menu() -> PopupMenu {
         .item(item("item-pitch-up-cent", "Pitch up a cent"))
         .item(item("item-pitch-down-cent", "Pitch down a cent"))
         .item(item("item-pitch-reset", "Reset pitch"))
+}
+
+/// REAPER's rate nudges: a semitone (about 6%) or 10 cents, clearing preserve pitch.
+pub fn rate_menu() -> PopupMenu {
+    PopupMenu::new()
+        .item(item("item-rate-up", "Increase rate by a semitone"))
+        .item(item("item-rate-down", "Decrease rate by a semitone"))
+        .item(item("item-rate-up-fine", "Increase rate by 10 cents"))
+        .item(item("item-rate-down-fine", "Decrease rate by 10 cents"))
 }
 
 /// The selected item's take envelopes, those it has ticked.

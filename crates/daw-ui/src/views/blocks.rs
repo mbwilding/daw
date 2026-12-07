@@ -216,7 +216,7 @@ fn tint(f: &FxSlot) -> Color {
         Some(Builtin::Amp(_) | Builtin::Saturation(_)) => AMBER(),
         Some(Builtin::Cab(_) | Builtin::Convolution(_)) => TEAL(),
         Some(Builtin::Delay(_) | Builtin::Reverb(_) | Builtin::Chorus(_) | Builtin::Flanger(_) | Builtin::Phaser(_) | Builtin::Shifter(_) | Builtin::Dimension(_)) => VIOLET(),
-        Some(Builtin::Compressor(_) | Builtin::Gate(_) | Builtin::Limiter(_) | Builtin::Clipper(_) | Builtin::Multiband(_) | Builtin::DeEsser(_)) => CYAN(),
+        Some(Builtin::Compressor(_) | Builtin::Gate(_) | Builtin::Limiter(_) | Builtin::Clipper(_) | Builtin::Transient(_) | Builtin::Multiband(_) | Builtin::DeEsser(_)) => CYAN(),
         Some(_) => ORANGE(),
         None if f.plays_notes() => VIOLET(),
         None => super::mixer::format_color(f.format),

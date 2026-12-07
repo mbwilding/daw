@@ -2129,7 +2129,103 @@ pub struct Limiter {
     pub custom_lufs: f32,
     #[serde(default)]
     pub meter: LimiterMeter,
+    /// How much a soft clip at the ceiling shaves peaks before the limiter, from 0 to 1, as
+    /// Ozone's Maximizer's soft clip.
+    #[serde(default, skip_serializing_if = "crate::serde_util::is_default")]
+    pub soft_clip: f32,
+    /// How far attacks are lifted before limiting, up to 6 dB, to keep them through it, as
+    /// the Maximizer's transient emphasis.
+    #[serde(default, skip_serializing_if = "crate::serde_util::is_default")]
+    pub emphasis: f32,
 }
+
+/// What the transient shaper's Mojo works on, as DS-10's modes.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+pub enum TransientMode {
+    /// Mojo tightens or loosens the low end.
+    Kick,
+    /// Mojo works on the body.
+    Snare,
+    /// Mojo works on the presence.
+    #[default]
+    Bus,
+}
+
+impl TransientMode {
+    pub const ALL: [TransientMode; 3] = [TransientMode::Kick, TransientMode::Snare, TransientMode::Bus];
+
+    pub const fn name(self) -> &'static str {
+        match self {
+            TransientMode::Kick => "Kick",
+            TransientMode::Snare => "Snare",
+            TransientMode::Bus => "Bus",
+        }
+    }
+
+    /// What Mojo shapes in this mode.
+    pub const fn mojo(self) -> &'static str {
+        match self {
+            TransientMode::Kick => "Tightness",
+            TransientMode::Snare => "Body",
+            TransientMode::Bus => "Presence",
+        }
+    }
+}
+
+/// How the transient shaper hears attacks, as DS-10's algorithms.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+pub enum TransientAlgo {
+    /// Fast peaks and an immediate gain, the punchiest.
+    #[default]
+    Classic,
+    /// Levels by power, slower, and an eased gain.
+    Natural,
+    /// The slowest and gentlest.
+    Smooth,
+}
+
+impl TransientAlgo {
+    pub const ALL: [TransientAlgo; 3] = [TransientAlgo::Classic, TransientAlgo::Natural, TransientAlgo::Smooth];
+
+    pub const fn name(self) -> &'static str {
+        match self {
+            TransientAlgo::Classic => "Classic",
+            TransientAlgo::Natural => "Natural",
+            TransientAlgo::Smooth => "Smooth",
+        }
+    }
+}
+
+/// A transient shaper, as XLN's DS-10 Drum Shaper: attack and sustain each up or down, and
+/// Mojo shaping the punch in one band chosen by the mode.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(default)]
+pub struct Transient {
+    /// From -1 (softer attacks) to 1 (harder).
+    pub attack: f32,
+    /// From -1 (shorter tails) to 1 (longer).
+    pub sustain: f32,
+    /// From -1 to 1: more or less punch in the mode's band.
+    pub mojo: f32,
+    pub mix: f32,
+    pub output_db: f32,
+    pub mode: TransientMode,
+    pub algorithm: TransientAlgo,
+}
+
+impl Default for Transient {
+    fn default() -> Self {
+        Transient { attack: 0.0, sustain: 0.0, mojo: 0.0, mix: 1.0, output_db: 0.0, mode: TransientMode::Bus, algorithm: TransientAlgo::Classic }
+    }
+}
+
+const TRANSIENT: [Param; 5] = [
+    p("Attack", -1.0, 1.0, 0.0, Unit::Percent, false),
+    p("Sustain", -1.0, 1.0, 0.0, Unit::Percent, false),
+    p("Mojo", -1.0, 1.0, 0.0, Unit::Percent, false),
+    p("Mix", 0.0, 1.0, 1.0, Unit::Percent, false),
+    p("Output", -24.0, 12.0, 0.0, Unit::Db, false),
+];
 
 /// How a clipper bends a sample over its ceiling.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
@@ -2228,6 +2324,8 @@ impl Default for Limiter {
             target: LoudnessTarget::Off,
             custom_lufs: custom_lufs(),
             meter: LimiterMeter::default(),
+            soft_clip: 0.0,
+            emphasis: 0.0,
         }
     }
 }
@@ -2931,6 +3029,7 @@ pub enum Builtin {
     Convolution(Convolution),
     Limiter(Limiter),
     Clipper(Clipper),
+    Transient(Transient),
     Saturation(Saturation),
     DeEsser(DeEsser),
     Chorus(Chorus),
@@ -3087,7 +3186,7 @@ const GATE_BASE: [Param; 15] = [
     OUTPUT,
     LINK,
 ];
-const LIMITER: [Param; 8] = [
+const LIMITER: [Param; 10] = [
     p("Gain", 0.0, 24.0, 0.0, Unit::Db, false),
     p("Ceiling", -24.0, 0.0, -0.3, Unit::Db, false),
     p("Release", 1.0, 10_000.0, 60.0, Unit::Ms, true),
@@ -3096,9 +3195,11 @@ const LIMITER: [Param; 8] = [
     p("Transient link", 0.0, 1.0, 1.0, Unit::Percent, false),
     p("Release link", 0.0, 1.0, 1.0, Unit::Percent, false),
     p("Custom target", -36.0, -5.0, -16.0, Unit::Db, false),
+    p("Soft clip", 0.0, 1.0, 0.0, Unit::Percent, false),
+    p("Emphasis", 0.0, 1.0, 0.0, Unit::Percent, false),
 ];
 /// The limiter's parameters while it limits true peaks, its ceiling read in dBTP.
-const LIMITER_TP: [Param; 8] = {
+const LIMITER_TP: [Param; 10] = {
     let mut ps = LIMITER;
     ps[1].unit = Unit::DbTp;
     ps
@@ -3158,7 +3259,7 @@ const SAT_FILTER: [Param; 4] = [
 ];
 
 impl Builtin {
-    pub const KINDS: [&'static str; 20] = ["EQ", "Multiband", "Compressor", "Gate", "Delay", "Reverb", "Convolution", "Limiter", "Clipper", "Saturation", "De-esser", "Chorus", "Flanger", "Phaser", "Frequency shifter", "Dimension", "Filter", "Utility", "Amp", "Cab"];
+    pub const KINDS: [&'static str; 21] = ["EQ", "Multiband", "Compressor", "Gate", "Delay", "Reverb", "Convolution", "Limiter", "Clipper", "Transient", "Saturation", "De-esser", "Chorus", "Flanger", "Phaser", "Frequency shifter", "Dimension", "Filter", "Utility", "Amp", "Cab"];
 
     /// A built-in by name from [`Builtin::KINDS`], at its defaults.
     pub fn new(kind: &str) -> Option<Builtin> {
@@ -3172,6 +3273,7 @@ impl Builtin {
             "Convolution" => Builtin::Convolution(Convolution::default()),
             "Limiter" => Builtin::Limiter(Limiter::default()),
             "Clipper" => Builtin::Clipper(Clipper::default()),
+            "Transient" => Builtin::Transient(Transient::default()),
             "Saturation" => Builtin::Saturation(Saturation::default()),
             "De-esser" => Builtin::DeEsser(DeEsser::default()),
             "Chorus" => Builtin::Chorus(Chorus::default()),
@@ -3198,6 +3300,7 @@ impl Builtin {
             Builtin::Gate(g) => (g.input_db, g.output_db),
             Builtin::Saturation(s) => (s.input_db, 0.0),
             Builtin::Clipper(c) => (c.input_db, c.output_db - if c.unity { c.input_db } else { 0.0 }),
+            Builtin::Transient(t) => (0.0, t.output_db),
             Builtin::Delay(_) => (0.0, 0.0),
             Builtin::Reverb(r) => (r.input_db, r.output_db),
             Builtin::Convolution(c) => (c.input_db, c.output_db),
@@ -3304,6 +3407,7 @@ impl Builtin {
             Builtin::Convolution(_) => "Convolution",
             Builtin::Limiter(_) => "Limiter",
             Builtin::Clipper(_) => "Clipper",
+            Builtin::Transient(_) => "Transient",
             Builtin::Saturation(_) => "Saturation",
             Builtin::DeEsser(_) => "De-esser",
             Builtin::Chorus(_) => "Chorus",
@@ -3330,6 +3434,7 @@ impl Builtin {
             Builtin::Limiter(l) if l.true_peak => &LIMITER_TP,
             Builtin::Limiter(_) => &LIMITER,
             Builtin::Clipper(_) => &CLIPPER,
+            Builtin::Transient(_) => &TRANSIENT,
             Builtin::Saturation(_) => &SATURATION,
             Builtin::DeEsser(_) => &DE_ESSER,
             Builtin::Chorus(_) => &motion::CHORUS,
@@ -3444,8 +3549,9 @@ impl Builtin {
                 Builtin::Delay(d) => sub!(d, i),
                 Builtin::Reverb(r) => sub!(r, i),
                 Builtin::Convolution(c) => sub!(c, i),
-                Builtin::Limiter(l) => [r!(l.gain_db), r!(l.ceiling_db), r!(l.release_ms), r!(l.attack_ms), r!(l.lookahead_ms), r!(l.link), r!(l.release_link), r!(l.custom_lufs)].into_iter().nth(i),
+                Builtin::Limiter(l) => [r!(l.gain_db), r!(l.ceiling_db), r!(l.release_ms), r!(l.attack_ms), r!(l.lookahead_ms), r!(l.link), r!(l.release_link), r!(l.custom_lufs), r!(l.soft_clip), r!(l.emphasis)].into_iter().nth(i),
                 Builtin::Clipper(c) => [r!(c.input_db), r!(c.ceiling_db), r!(c.knee), r!(c.link), r!(c.mix), r!(c.output_db)].into_iter().nth(i),
+                Builtin::Transient(t) => [r!(t.attack), r!(t.sustain), r!(t.mojo), r!(t.mix), r!(t.output_db)].into_iter().nth(i),
                 Builtin::Saturation(s) => match i.checked_sub(5) {
                     None => [r!(s.drive_db), r!(s.tone), r!(s.mix), r!(s.output_db), r!(s.input_db)].into_iter().nth(i),
                     Some(j) if j == SAT_BANDS * SAT_BAND_PARAMS => Some(r!(s.balance)),
