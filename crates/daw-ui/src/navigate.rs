@@ -188,10 +188,14 @@ impl State {
     }
 
     /// Select the track below (or above) the selected one among those shown, alone or added to
-    /// the others selected, and keep it in view.
+    /// the others selected, and keep it in view. From the master, down goes to the first track
+    /// and up stays, as REAPER 7.86's "Go to previous track" never goes back up to the master.
     fn step_track(&mut self, down: bool, add: bool) -> Ran {
         let rows = crate::views::shown(&self.project);
         let Some(&first) = rows.first() else { return Ran::Done };
+        if self.master_selected() && !down {
+            return Ran::Done;
+        }
         let next = match self.selected.and_then(|id| rows.iter().position(|&r| r == id)) {
             Some(k) if down => rows.get(k + 1).copied().unwrap_or(rows[k]),
             Some(k) => rows[k.saturating_sub(1)],

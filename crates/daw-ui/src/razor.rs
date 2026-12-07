@@ -49,13 +49,18 @@ impl State {
         self.razor = out;
     }
 
-    /// Start drawing a razor area at `at` on track `track`'s automation lane for `target`, over
-    /// the areas there are with `add`, or in place of them.
+    /// Start drawing a razor area at `at` on track `track`'s automation lane for `target` (the
+    /// master's with [`TrackId::MASTER`]), over the areas there are with `add`, or in place of
+    /// them.
     pub fn razor_envelope_start(&mut self, track: TrackId, target: daw_core::Target, at: f64, add: bool) {
         let base = if add { std::mem::take(&mut self.razor) } else { Vec::new() };
         self.razor.clone_from(&base);
         self.razor_drag = Some(RazorDrag::Envelope { base, track, target, start: at });
-        self.selected = Some(track);
+        if track == TrackId::MASTER {
+            self.select_master();
+        } else {
+            self.selected = Some(track);
+        }
         self.item = None;
         self.picked_items.clear();
     }

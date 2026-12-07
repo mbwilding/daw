@@ -19,6 +19,7 @@ pub const DEFAULTS: &[(&str, &[&str])] = &[
     ("transient-prev", &["shift+tab"]),
     ("edit-inline", &["e"]),
     ("toggle-browser", &["mod+b"]),
+    ("toggle-master-track", &["mod+alt+m"]),
     ("toggle-dock", &["mod+j"]),
     ("zoom-in", &["=", "plus", "up"]),
     ("zoom-out", &["minus", "down"]),

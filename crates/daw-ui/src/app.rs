@@ -184,6 +184,9 @@ pub struct State {
     /// When the delay's tap button was last pressed, for tap tempo.
     pub delay_tapped: std::collections::VecDeque<std::time::Instant>,
     pub selected: Option<TrackId>,
+    /// The master was clicked last, so it's selected while no track is: see
+    /// [`State::master_selected`].
+    pub master_picked: bool,
     /// The tracks selected along with `selected`, when it's one of them.
     pub picked: std::collections::HashSet<TrackId>,
     /// Items picked with the one in `item`, by id.
@@ -682,6 +685,7 @@ impl State {
             delay_tapped: std::collections::VecDeque::new(),
             sat_grab: None,
             selected: None,
+            master_picked: false,
             renaming: None,
             renaming_item: None,
             renaming_take_marker: None,
@@ -1373,10 +1377,22 @@ impl State {
         self.save_settings();
     }
 
-    /// Show the master as a row at the top of the arrange view, or hide it.
+    /// Show the master at the top of the arrange view's track panel, or hide it, as REAPER's
+    /// View > Master track.
     pub fn toggle_master_row(&mut self) {
-        self.settings.show_master = !self.settings.show_master;
-        self.save_settings();
+        let on = self.project.master.hide_in_arrange;
+        self.edit(if on { "Show master track" } else { "Hide master track" }, Edit::MasterShowInArrange { on });
+    }
+
+    /// Show the master's strip in the mixer, or hide it.
+    pub fn toggle_master_strip(&mut self) {
+        let on = self.project.master.hide_in_mixer;
+        self.edit(if on { "Show master in mixer" } else { "Hide master in mixer" }, Edit::MasterShowInMixer { on });
+    }
+
+    /// `e`, showing the master's row first when it's hidden, for edits that show its lanes.
+    pub fn with_master_row(&self, e: Edit) -> Edit {
+        if self.project.master.hide_in_arrange { Edit::Batch(vec![Edit::MasterShowInArrange { on: true }, e]) } else { e }
     }
 
     pub fn toggle_dock(&mut self) {
@@ -2864,7 +2880,6 @@ pub fn run(options: Options) {
             ("master-row", |s| {
                 use daw_core::{Curve, Lane, Point, Shape, Target};
                 crate::demo::items(s);
-                s.settings.show_master = true;
                 let mut vol = Lane::new(Target::Volume);
                 vol.curve = Curve::new(vec![Point::new(0.0, -18.0).shaped(Shape::Slow), Point::new(4.0, 0.0), Point::new(12.0, 0.0).shaped(Shape::FastEnd), Point::new(16.0, -30.0)]);
                 let mut pan = Lane::new(Target::Pan);

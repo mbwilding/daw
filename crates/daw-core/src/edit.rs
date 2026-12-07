@@ -171,6 +171,11 @@ pub enum Edit {
     MasterAutoMode { mode: crate::automation::Mode },
     /// Show or hide the master's automation lanes under its row in the arrange view.
     MasterShowAutomation { on: bool },
+    /// Show or hide the master in the arrange view's track panel, as REAPER's View > Master
+    /// track.
+    MasterShowInArrange { on: bool },
+    /// Show or hide the master's strip in the mixer.
+    MasterShowInMixer { on: bool },
     /// How many channels a track carries: even, from 2 to 128. Routes to pairs past it go quiet.
     Channels { id: TrackId, channels: u8 },
     /// The pair a track plays into its folder from, and the folder's pair it lands on (the
@@ -312,7 +317,7 @@ impl Edit {
             | Edit::ProjectRate { .. }
             | Edit::AutoCrossfade { .. }
             | Edit::GroupItems { .. } => Scope::Shared,
-            Edit::MasterShowAutomation { .. } | Edit::Ripple { .. } => Scope::Personal,
+            Edit::MasterShowAutomation { .. } | Edit::MasterShowInArrange { .. } | Edit::MasterShowInMixer { .. } | Edit::Ripple { .. } => Scope::Personal,
             Edit::PreservePitch { .. } | Edit::FrameRate { .. } | Edit::ProjectVideo { .. } | Edit::WholeMatrix { .. } | Edit::Spacer { .. } => Scope::Shared,
             Edit::Batch(steps) => {
                 let rank = |s: &Scope| match s {
@@ -1087,6 +1092,8 @@ impl Edit {
             Edit::MasterAutoMode { mode } => Edit::MasterAutoMode { mode: std::mem::replace(&mut p.master.auto_mode, mode) },
             Edit::MasterChannels { channels } => Edit::MasterChannels { channels: std::mem::replace(&mut p.master.channels, crate::chans::clamp_channels(channels)) },
             Edit::MasterShowAutomation { on } => Edit::MasterShowAutomation { on: std::mem::replace(&mut p.master.show_automation, on) },
+            Edit::MasterShowInArrange { on } => Edit::MasterShowInArrange { on: !std::mem::replace(&mut p.master.hide_in_arrange, !on) },
+            Edit::MasterShowInMixer { on } => Edit::MasterShowInMixer { on: !std::mem::replace(&mut p.master.hide_in_mixer, !on) },
             Edit::ShowAutomation { id, on } => swap(p, id, |t| &mut t.show_automation, on, |id, on| Edit::ShowAutomation { id, on })?,
             Edit::Tempo { bpm } => {
                 let was = p.tempo.clone();
@@ -2002,6 +2009,8 @@ mod tests {
         assert_eq!(Edit::Meter { id, meter: Metering { pre_fader: true, rms: false } }.scope(), Scope::Personal);
         assert_eq!(Edit::MasterMono { mode: MonoMode::Mono }.scope(), Scope::Personal);
         assert_eq!(Edit::MasterShowAutomation { on: true }.scope(), Scope::Personal);
+        assert_eq!(Edit::MasterShowInArrange { on: false }.scope(), Scope::Personal);
+        assert_eq!(Edit::MasterShowInMixer { on: false }.scope(), Scope::Personal);
         let mut h = History::default();
         for e in edits {
             h.apply(&mut p, "x", e).unwrap();

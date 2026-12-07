@@ -144,9 +144,6 @@ pub struct Settings {
     /// The master strip sits left of the tracks in the mixer.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub master_left: bool,
-    /// The master shows as a row at the top of the arrange view, with its automation lanes.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub show_master: bool,
     /// Item groups and track media and razor edit grouping are off, as REAPER's toggle for them.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub no_item_grouping: bool,

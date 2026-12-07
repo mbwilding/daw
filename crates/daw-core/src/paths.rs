@@ -38,7 +38,7 @@ macro_rules! walkers {
             for t in tracks {
                 $track(t, f);
             }
-            let Master { fx, volume_db: _, pan: _, outputs: _, mute: _, mono: _, polarity: _, automation: _, auto_mode: _, show_automation: _, channels: _, fx_oversample: _, fx_pdc: _ } = master;
+            let Master { fx, volume_db: _, pan: _, outputs: _, mute: _, mono: _, polarity: _, automation: _, auto_mode: _, show_automation: _, hide_in_arrange: _, hide_in_mixer: _, channels: _, fx_oversample: _, fx_pdc: _ } = master;
             for s in fx {
                 $slot(s, f);
             }

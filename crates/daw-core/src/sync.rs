@@ -84,6 +84,8 @@ impl Project {
         self.master.outputs = from.master.outputs.clone();
         self.master.mono = from.master.mono;
         self.master.show_automation = from.master.show_automation;
+        self.master.hide_in_arrange = from.master.hide_in_arrange;
+        self.master.hide_in_mixer = from.master.hide_in_mixer;
         self.midi_maps.clone_from(&from.midi_maps);
     }
 
@@ -580,6 +582,7 @@ mod tests {
         b.master.automation.push(crate::automation::Lane::new(crate::automation::Target::Volume));
         b.master.auto_mode = crate::automation::Mode::Touch;
         b.master.show_automation = true;
+        (b.master.hide_in_arrange, b.master.hide_in_mixer) = (true, true);
         b.pan_law = PanLaw::Flat;
         let edits = diff(&a, &b);
         assert!(edits.iter().all(|e| e.scope() == crate::Scope::Shared), "{edits:?}");
@@ -590,6 +593,7 @@ mod tests {
         assert_eq!(c.tracks[0].meter, Metering::default(), "the meter stays with its listener");
         assert_eq!(c.master.mono, MonoMode::Stereo);
         assert!(!c.master.show_automation, "showing the master's lanes stays with its viewer");
+        assert!(!c.master.hide_in_arrange && !c.master.hide_in_mixer, "where the master shows stays with its viewer");
         assert_eq!(c.master.auto_mode, crate::automation::Mode::Touch);
         assert_eq!(shared(c, &b), b);
     }

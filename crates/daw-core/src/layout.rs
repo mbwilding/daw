@@ -173,9 +173,6 @@ pub struct Layout {
     pub main: Option<Frame>,
     #[serde(default, skip_serializing_if = "Sizes::is_empty")]
     pub sizes: Sizes,
-    /// The master's row shows at the top of the arrange view.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub show_master: bool,
 }
 
 #[cfg(test)]

@@ -2815,7 +2815,35 @@ fn item_menu(s: &mut State, r: ItemRef, at: rune_ui::PointerPress, tx: &mut Tx) 
     });
 }
 
-fn hover(s: &mut State, track: Option<TrackId>, h: &PayloadHover, x_offset: f32) {
+/// What `e`, spanning the timeline from the track panel's edge, does with media and devices
+/// dropped on it: media goes on a new track at the drop's time, as below the last track or on
+/// the master's lane, and devices go to `device`.
+pub(crate) fn new_track_drops(e: El, device: Target) -> El {
+    e.on_payload_drop(move |s: &mut State, p: &rune_ui::DragPayload, pt: PointerEvent, _| {
+        s.drop_hover = None;
+        s.device_hover = None;
+        if let Some(m) = p.downcast_ref::<MediaDrag>() {
+            let at = secs_at(s, pt.x - PANEL_W);
+            s.add_media(&m.0, None, at);
+        } else if let Some(d) = p.downcast_ref::<DeviceDrag>() {
+            s.drop_device(device, &d.0);
+        }
+    })
+    .on_payload_hover(move |s: &mut State, h: &PayloadHover, _| {
+        if h.downcast_ref::<DeviceDrag>().is_some() {
+            super::devices::hover(s, device, h);
+        } else {
+            drop_hover(s, None, h, PANEL_W);
+        }
+    })
+    .on_drop_files(|s: &mut State, files, tx| {
+        let at = tx.drop_point().map_or(s.cursor, |pt| secs_at(s, pt.x - PANEL_W));
+        s.drop_files(files, None, at);
+    })
+    .accepts_files(crate::media::droppable)
+}
+
+pub(crate) fn drop_hover(s: &mut State, track: Option<TrackId>, h: &PayloadHover, x_offset: f32) {
     s.drop_hover = match (h.phase(), h.point()) {
         (PayloadHoverPhase::Leave, _) | (_, None) => None,
         (_, Some(pt)) => Some((track, secs_at(s, pt.x - x_offset))),
@@ -3131,7 +3159,7 @@ fn lane(s: &State, t: &Track, info: &RowInfo, rows: &Rc<[TrackId]>, dragged: Opt
         let at = secs_at(s, pt.x);
         s.add_media(&m.0, Some(id), at);
     })
-    .on_payload_hover(move |s: &mut State, h: &PayloadHover, _| hover(s, Some(id), h, 0.0))
+    .on_payload_hover(move |s: &mut State, h: &PayloadHover, _| drop_hover(s, Some(id), h, 0.0))
     .on_drop_files(move |s: &mut State, files, tx| {
         let at = tx.drop_point().map_or(s.cursor, |pt| secs_at(s, pt.x));
         s.drop_files(files, Some(id), at);
@@ -3238,15 +3266,22 @@ fn razor_areas(s: &State, t: &Track, info: &RowInfo, rows: &Rc<[TrackId]>, mut l
     l
 }
 
+/// The track a razor area on automation lane `lane` names, [`TrackId::MASTER`] for the
+/// master's, and the target of the lane.
+fn razor_lane(s: &State, lane: super::curve::LaneId) -> Option<(TrackId, daw_core::Target)> {
+    let super::curve::LaneId::Auto(owner, i) = lane else { return None };
+    let target = s.project.lanes(owner)?.get(i)?.target;
+    Some((owner.unwrap_or(TrackId::MASTER), target))
+}
+
 /// A razor drag on automation lane `lane`: Alt drag (as the arrange's empty space has it)
-/// draws an area on that lane alone, as REAPER's razor edits on envelope lanes. Returns whether
-/// it took the drag.
+/// draws an area on that lane alone, as REAPER's razor edits on envelope lanes, the master's
+/// too. Returns whether it took the drag.
 pub(crate) fn razor_on_lane(s: &mut State, lane: super::curve::LaneId, d: &Drag, tx: &mut Tx) -> bool {
-    let super::curve::LaneId::Auto(Some(id), i) = lane else { return false };
     match d.phase {
         Phase::Down => {
             let act = mouse::act(&s.settings, "empty", mouse::combo(tx.mods()));
-            let Some(target) = s.project.track(id).and_then(|t| t.automation.get(i)).map(|l| l.target).filter(|_| matches!(act, Act::Razor | Act::RazorAdd)) else { return false };
+            let Some((id, target)) = razor_lane(s, lane).filter(|_| matches!(act, Act::Razor | Act::RazorAdd)) else { return false };
             let at = secs_at(s, d.x);
             s.razor_envelope_start(id, target, at, act == Act::RazorAdd);
             true
@@ -3267,11 +3302,11 @@ pub(crate) fn razor_on_lane(s: &mut State, lane: super::curve::LaneId, d: &Drag,
 /// The razor areas over automation lane `lane`: those drawn on it, and those over its whole
 /// track. Dragging one drawn on it moves (or with Ctrl copies) its points along the timeline.
 pub(crate) fn lane_razors(s: &State, lane: super::curve::LaneId, h: f32) -> Vec<El> {
-    let super::curve::LaneId::Auto(Some(id), i) = lane else { return Vec::new() };
-    let Some(target) = s.project.track(id).and_then(|t| t.automation.get(i)).map(|l| l.target) else { return Vec::new() };
     if s.razor.is_empty() {
         return Vec::new();
     }
+    let Some((id, target)) = razor_lane(s, lane) else { return Vec::new() };
+    let super::curve::LaneId::Auto(_, i) = lane else { return Vec::new() };
     let shift = match s.razor_drag {
         Some(RazorDrag::Move { dx, .. }) => dx,
         _ => 0.0,
@@ -3658,6 +3693,7 @@ pub fn view(s: &State, height: f32) -> El {
             }
             if d.phase == Phase::Down {
                 s.selected = None;
+                s.master_picked = false;
             }
             select_time(s, d, d.x - PANEL_W, tx.mods());
         })
@@ -3670,29 +3706,8 @@ pub fn view(s: &State, height: f32) -> El {
             let mut e = e;
             e.x -= PANEL_W;
             magnify(s, e, tx)
-        })
-        .on_payload_drop(|s: &mut State, p: &rune_ui::DragPayload, pt: PointerEvent, _| {
-            s.drop_hover = None;
-            s.device_hover = None;
-            if let Some(m) = p.downcast_ref::<MediaDrag>() {
-                let at = secs_at(s, pt.x - PANEL_W);
-                s.add_media(&m.0, None, at);
-            } else if let Some(d) = p.downcast_ref::<DeviceDrag>() {
-                s.drop_device(Target::NewTrack, &d.0);
-            }
-        })
-        .on_payload_hover(|s: &mut State, h: &PayloadHover, _| {
-            if h.downcast_ref::<DeviceDrag>().is_some() {
-                super::devices::hover(s, Target::NewTrack, h);
-            } else {
-                hover(s, None, h, PANEL_W);
-            }
-        })
-        .on_drop_files(|s: &mut State, files, tx| {
-            let at = tx.drop_point().map_or(s.cursor, |pt| secs_at(s, pt.x - PANEL_W));
-            s.drop_files(files, None, at);
-        })
-        .accepts_files(crate::media::droppable);
+        });
+    let tail = new_track_drops(tail, Target::NewTrack);
     let new_track = matches!(s.drop_hover, Some((None, _)));
     let device_new = s.device_hover == Some(Target::NewTrack);
     let tail = if p.tracks.is_empty() {
@@ -3750,7 +3765,7 @@ pub fn view(s: &State, height: f32) -> El {
 
     let tempo_lane = s.settings.show_tempo.then(|| tempo_track(s, width));
     let tempo_h = if tempo_lane.is_some() { TEMPO_H + 1.0 } else { 0.0 };
-    let master_row = s.settings.show_master.then(|| super::master_row::view(s, ROW_H, width));
+    let master_row = (!p.master.hide_in_arrange).then(|| super::master_row::view(s, ROW_H, width));
     let master_h = if master_row.is_some() { super::master_row::height(s, ROW_H) } else { 0.0 };
     let grid_h = (height - header_h(s) - 1.0).max(rows_h + tempo_h + master_h);
     let bars = s.bars;
@@ -4202,6 +4217,7 @@ mod tests {
             let mut vol = daw_core::Lane::new(daw_core::Target::Volume);
             vol.curve = daw_core::Curve::new(vec![daw_core::Point::new(0.0, 0.0), daw_core::Point::new(4.0, 0.0)]);
             s.edit("Lane", Edit::SetAutomation { id: below, lanes: vec![vol] });
+            s.edit("Room", Edit::MasterShowInArrange { on: false });
             s.edit("Show", Edit::ShowAutomation { id: below, on: true });
         });
         clock += 0.2;
@@ -4214,6 +4230,42 @@ mod tests {
         assert_eq!(areas, [(below, Some(daw_core::Target::Volume), 0.5, 1.5)]);
         assert_eq!(rt.state.project.track(below).unwrap().automation[0].curve.points.len(), 2, "drawing adds no point");
         assert!(crate::cursor::rect(&rt, &format!("razor-env-{}-0-0", below.0))[2] > 0.0, "the area shows on the lane");
+    }
+
+    #[test]
+    fn a_razor_drag_on_a_master_lane_draws_an_area_there_whose_points_delete_and_move() {
+        let (mut rt, id, _, _) = lane_window();
+        let mut clock = 0.1;
+        crate::mouse::set(&mut rt.state.settings, "empty", "none", Act::Razor);
+        rt.update(|s, _| {
+            (s.snap, s.view, s.bars) = (false, 0.0, 3.0);
+            let mut vol = daw_core::Lane::new(daw_core::Target::Volume);
+            vol.curve = daw_core::Curve::new(vec![daw_core::Point::new(0.0, 0.0), daw_core::Point::new(1.0, -12.0), daw_core::Point::new(4.0, 0.0)]);
+            s.set_automation(None, vec![vol]);
+            s.toggle_automation(None);
+        });
+        clock += 0.2;
+        rt.frame(clock);
+        let lane = crate::cursor::rect(&rt, "auto-lane-master-0");
+        let x = |s: &State, secs: f64| lane[0] + x_of(s, secs);
+        let (x0, x1) = (x(&rt.state, 0.5), x(&rt.state, 1.5));
+        drag(&mut rt, (x0, lane[1] + lane[3] / 2.0), (x1 - x0, 0.0), &mut clock);
+        let areas: Vec<_> = rt.state.razor.iter().map(|a| (a.track, a.envelope, (a.start * 1e3).round() / 1e3, (a.end * 1e3).round() / 1e3)).collect();
+        assert_eq!(areas, [(TrackId::MASTER, Some(daw_core::Target::Volume), 0.5, 1.5)]);
+        assert!(rt.state.master_selected(), "drawing on the master's lane selects it");
+        let key = format!("razor-env-{}-0-0", TrackId::MASTER.0);
+        assert!(crate::cursor::rect(&rt, &key)[2] > 0.0, "the area shows on the lane");
+        let (ax, ay) = middle(&rt, &key);
+        let shift = x(&rt.state, 3.0) - x(&rt.state, 2.0);
+        rt.physical_input(rune_ui::PhysicalInput::Modifiers(crate::cursor::mods(true, false, false)));
+        drag(&mut rt, (ax, ay), (shift, 0.0), &mut clock);
+        rt.physical_input(rune_ui::PhysicalInput::Modifiers(rune_ui::Mods::default()));
+        let vol = &rt.state.project.master.automation[0];
+        assert!(vol.curve.value_at(2.0).is_some_and(|v| (v + 12.0).abs() < 0.5), "Ctrl drag copies the dip a second on: {:?}", vol.curve.points);
+        rt.update(|s, _| s.razor_delete());
+        assert_eq!(rt.state.history.undo_label(), Some("Delete razor edit contents"));
+        assert!(rt.state.project.master.automation[0].curve.value_at(2.0).is_some_and(|v| v.abs() < 1e-6 || v > -11.0), "the copy's points go");
+        assert!(rt.state.project.track(id).unwrap().automation.is_empty(), "no track was touched");
     }
 
     #[test]

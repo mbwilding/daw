@@ -119,7 +119,7 @@ The menu bar, left to right. In a narrow window they fold into one menu, so ever
 
 | Item | Cmd |
 | --- | --- |
-| Master track | `toggle-master-track` |
+| Master track (Ctrl+Alt+M) | `toggle-master-track` |
 | Tempo track | `toggle-tempo` |
 | Browser | `toggle-browser` |
 | Bottom panel | `toggle-dock` |
@@ -144,6 +144,7 @@ The menu bar, left to right. In a narrow window they fold into one menu, so ever
 | Layouts > Save layout… | `layout-save` |
 | Layouts > Reset layout | `layout-reset` |
 | Mixer > Show only top level tracks | `mixer-top-level` |
+| Mixer > Show master track in mixer | `toggle-master-mixer` |
 | Mixer > Show the master on the left | `master-left` |
 | Mixer > Show every hidden track | `show-all-tracks` |
 | Effect editor > Full screen effect editor | `fx-full` |
@@ -752,6 +753,7 @@ The Track menu, then:
 | Item | Cmd |
 | --- | --- |
 | Mixer > Show only top level tracks | `mixer-top-level` |
+| Mixer > Show master track in mixer | `toggle-master-mixer` |
 | Mixer > Show the master on the left | `master-left` |
 | Mixer > Show every hidden track | `show-all-tracks` |
 
@@ -761,9 +763,10 @@ The Track menu, then:
 | --- | --- |
 | Insert new track | `track-add` |
 | Show only top level tracks | `mixer-top-level` |
+| Show master track in mixer | `toggle-master-mixer` |
 | Show the master on the left | `master-left` |
 | Show every hidden track | `show-all-tracks` |
-| Show master track in arrange view | `toggle-master-track` |
+| Show master track in track control panel | `toggle-master-track` |
 
 ### Master row
 
@@ -777,7 +780,7 @@ The Track menu, then:
 | Master automation mode > Write | `master-auto-mode-write` |
 | Master outputs and levels… | `master-io` |
 | Master outputs > Each pair of device outputs | `master-out-{n}` |
-| Show master track in arrange view | `toggle-master-track` |
+| Show master track in track control panel | `toggle-master-track` |
 
 ### Master strip
 
@@ -791,8 +794,9 @@ The Track menu, then:
 | Master automation mode > Write | `master-auto-mode-write` |
 | Master outputs and levels… | `master-io` |
 | Master outputs > Each pair of device outputs | `master-out-{n}` |
-| Show master track in arrange view | `toggle-master-track` |
+| Show master track in track control panel | `toggle-master-track` |
 | Mixer > Show only top level tracks | `mixer-top-level` |
+| Mixer > Show master track in mixer | `toggle-master-mixer` |
 | Mixer > Show the master on the left | `master-left` |
 | Mixer > Show every hidden track | `show-all-tracks` |
 
