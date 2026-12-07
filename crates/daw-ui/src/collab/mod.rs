@@ -305,11 +305,13 @@ impl State {
         let mut c = Collab::new(0, Role::Guest { conn: None, base: None, pending: VecDeque::new() }, password.clone(), self.project.clone());
         let listener = net::host(self.settings.collab.port, &password, sink, c.tx.clone(), wake.clone()).map_err(|e| format!("can't listen for others: {e}"))?;
         let port = listener.port;
-        let mut addrs: Vec<std::net::SocketAddr> = net::lan_ip().map(|ip| (ip, port).into()).into_iter().collect();
+        let mut addrs: Vec<std::net::SocketAddr> = if net::LOOPBACK_ONLY { Vec::new() } else { net::lan_ip().map(|ip| (ip, port).into()).into_iter().collect() };
         if addrs.is_empty() {
             addrs.push((std::net::Ipv4Addr::LOCALHOST, port).into());
         }
-        net::map_port(port, c.tx.clone(), wake);
+        if !net::LOOPBACK_ONLY {
+            net::map_port(port, c.tx.clone(), wake);
+        }
         c.role = Role::Host { listener, guests: Vec::new(), invite: Invite { addrs, password }, mapped: None };
         c.people = vec![Person { peer: 0, name: my_name(self), colour: colour(0) }];
         c.status = format!("Hosting on port {port}");
@@ -346,7 +348,9 @@ impl State {
             conn.close();
         }
         if let Role::Host { listener, .. } = &c.role {
-            net::unmap_port(listener.port);
+            if !net::LOOPBACK_ONLY {
+                net::unmap_port(listener.port);
+            }
         } else {
             self.left_as_guest();
         }

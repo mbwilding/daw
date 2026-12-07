@@ -300,9 +300,13 @@ impl Drop for Listener {
     }
 }
 
+/// Tests listen on loopback only, so the firewall doesn't ask about every new test build.
+pub const LOOPBACK_ONLY: bool = cfg!(test);
+
 /// Listen on `port` (or any free one if it's taken) for people with the password.
 pub fn host(port: u16, password: &str, sink: Sink, events: Sender<Event>, wake: Waker) -> io::Result<Listener> {
-    let listener = TcpListener::bind((Ipv4Addr::UNSPECIFIED, port)).or_else(|_| TcpListener::bind((Ipv4Addr::UNSPECIFIED, 0)))?;
+    let ip = if LOOPBACK_ONLY { Ipv4Addr::LOCALHOST } else { Ipv4Addr::UNSPECIFIED };
+    let listener = TcpListener::bind((ip, port)).or_else(|_| TcpListener::bind((ip, 0)))?;
     listener.set_nonblocking(true)?;
     let port = listener.local_addr()?.port();
     let stop = Arc::new(AtomicBool::new(false));
