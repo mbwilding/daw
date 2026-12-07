@@ -2224,12 +2224,12 @@ pub(crate) fn on_key_capture(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
         s.save_code();
         return true;
     }
-    if s.capture_key(e) || s.actions_key(e, tx) || s.fx_picker_key(e) || s.quantise_key(e) || s.custom_key(e) {
+    if s.capture_key(e, tx.physical_key().and_then(|code| crate::keys::pad_chord(code, e.mods))) || s.actions_key(e, tx) || s.fx_picker_key(e) || s.quantise_key(e) || s.custom_key(e) {
         return true;
     }
     if e.key == Key::Tab && !e.mods.alt && !e.mods.cmd && !s.dialog_open() {
         if !tx.text_focused()
-            && let Some(id) = crate::keys::find(&s.settings, e, tx)
+            && let Some(id) = crate::keys::find(&s.settings, e, tx, s.midi_focused())
         {
             views::menus::pick(s, &id, tx);
         }
@@ -2241,7 +2241,7 @@ pub(crate) fn on_key_capture(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
     if e.key == Key::Enter && e.mods == rune_ui::Mods::default() && s.dialog_open() {
         return !tx.key_repeat() && s.dialog_enter();
     }
-    let found = crate::keys::find(&s.settings, e, tx);
+    let found = crate::keys::find(&s.settings, e, tx, s.midi_focused());
     let id = match found.as_deref() {
         Some(id @ "play-stop") => id,
         Some(id @ "play-pause") if !s.dialog_open() => id,
@@ -2257,9 +2257,9 @@ pub(crate) fn on_key(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
     if s.quantise.is_some() {
         return false;
     }
-    let notes = s.midi_focused();
-    if let Some(id) = tx.physical_key().and_then(|code| crate::keys::numpad(code, e.mods, notes)) {
-        views::menus::pick(s, id, tx);
+    if let Some(pad) = tx.physical_key().and_then(|code| crate::keys::pad_chord(code, e.mods)) {
+        let Some(id) = crate::keys::find_pad(&s.settings, &pad, s.midi_focused()) else { return false };
+        views::menus::pick(s, &id, tx);
         return true;
     }
     if views::piano::on_key(s, e) || views::curve::on_key(s, e) {
@@ -2269,7 +2269,7 @@ pub(crate) fn on_key(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
         && s.fx_picker.is_none()
         && s.custom.is_none()
         && !((s.renaming.is_some() || s.renaming_item.is_some() || s.renaming_take_marker.is_some()) && e.key == Key::Enter)
-        && let Some(id) = crate::keys::find(&s.settings, e, tx)
+        && let Some(id) = crate::keys::find(&s.settings, e, tx, s.midi_focused())
     {
         views::menus::pick(s, &id, tx);
         return true;

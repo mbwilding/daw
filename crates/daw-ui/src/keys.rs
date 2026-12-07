@@ -28,8 +28,8 @@ pub const DEFAULTS: &[(&str, &[&str])] = &[
     ("toggle-browser", &["mod+alt+x"]),
     ("toggle-master-track", &["mod+alt+m"]),
     ("toggle-dock", &["alt+d"]),
-    ("zoom-in", &["=", "plus", "up"]),
-    ("zoom-out", &["minus", "down"]),
+    ("zoom-in", &["=", "plus", "up", "num+"]),
+    ("zoom-out", &["minus", "down", "num-"]),
     ("zoom-taller", &["mod+shift+up", "pageup"]),
     ("zoom-shorter", &["mod+shift+down", "pagedown"]),
     ("zoom-peaks-in", &["shift+up"]),
@@ -107,6 +107,36 @@ pub const DEFAULTS: &[(&str, &[&str])] = &[
     ("toggle-tempo", &["alt+t"]),
     ("about", &["mod+f1"]),
     ("quit", &["mod+q"]),
+    // The number pad, by its own keys, as REAPER binds it.
+    ("item-nudge-up", &["num8"]),
+    ("item-nudge-down", &["num2"]),
+    ("item-nudge-left", &["num4"]),
+    ("item-nudge-right", &["num6"]),
+    ("item-edges-left", &["num7"]),
+    ("item-edges-right", &["num9"]),
+    ("item-contents-left", &["num1"]),
+    ("item-contents-right", &["num3"]),
+    ("item-left-grow", &["mod+num4"]),
+    ("item-left-shrink", &["mod+num6"]),
+    ("item-right-shrink", &["alt+num4"]),
+    ("item-right-grow", &["alt+num6"]),
+    ("midi-zoom-in", &["num+"]),
+    ("midi-zoom-out", &["num-"]),
+    ("notes-up", &["num8"]),
+    ("notes-down", &["num2"]),
+    ("notes-octave-up", &["alt+num8"]),
+    ("notes-octave-down", &["alt+num2"]),
+    ("notes-left", &["num4"]),
+    ("notes-right", &["num6"]),
+    ("notes-left-pixel", &["alt+num4"]),
+    ("notes-right-pixel", &["alt+num6"]),
+    ("midi-cursor-left", &["mod+num4"]),
+    ("midi-cursor-right", &["mod+num6"]),
+    ("midi-cursor-left-pixel", &["mod+alt+num4"]),
+    ("midi-cursor-right-pixel", &["mod+alt+num6"]),
+    ("pitch-cursor-up", &["mod+num8"]),
+    ("pitch-cursor-down", &["mod+num2"]),
+    ("notes-insert", &["mod+num5"]),
 ];
 
 /// The keys bound to `id`, as written.
@@ -151,7 +181,7 @@ pub fn hint(settings: &Settings, menu: PopupMenu) -> PopupMenu {
 
 /// The keys bound to `id` as the platform writes them, such as "Ctrl+Shift+S".
 pub fn labels(settings: &Settings, id: &str) -> Vec<String> {
-    chords(settings, id).iter().map(Chord::label).collect()
+    bound(settings, id).into_iter().filter_map(|k| if is_pad(k) { Some(pad_label(k)) } else { k.parse::<Chord>().ok().map(|c| c.label()) }).collect()
 }
 
 /// Every action with keys of its own or by default.
@@ -167,59 +197,110 @@ thread_local! {
 }
 
 /// The action a key press runs.
-pub fn find(settings: &Settings, e: &KeyEvent, tx: &Tx) -> Option<String> {
+/// The action a key press runs: the MIDI editor's own while `midi`, as REAPER's sections.
+pub fn find(settings: &Settings, e: &KeyEvent, tx: &Tx, midi: bool) -> Option<String> {
     PARSED.with_borrow_mut(|parsed| {
         if parsed.as_ref().is_none_or(|(keys, _)| *keys != settings.keys) {
             let all = ids(settings).map(|id| (id.to_string(), chords(settings, id))).collect();
             *parsed = Some((settings.keys.clone(), all));
         }
         let (_, all) = parsed.as_ref()?;
-        all.iter().find(|(_, chords)| chords.iter().any(|c| c.matches_tx(e, tx))).map(|(id, _)| id.clone())
+        let mut hits = all.iter().filter(|(_, chords)| chords.iter().any(|c| c.matches_tx(e, tx))).map(|(id, _)| id);
+        let first = hits.next()?;
+        Some(std::iter::once(first).chain(hits).find(|id| midi_section(id) == midi).unwrap_or(first).clone())
     })
 }
 
-/// REAPER's number pad defaults, read from the physical key so Num Lock doesn't matter and
-/// the digits don't go to markers: the MIDI editor's while `midi`, else the arrange's.
-pub fn numpad(code: PhysicalKeyCode, m: rune_ui::Mods, midi: bool) -> Option<&'static str> {
+/// Whether `id` belongs to the MIDI editor, whose keys REAPER keeps apart from the arrange's.
+pub fn midi_section(id: &str) -> bool {
+    id.starts_with("notes-") || id.starts_with("midi-") || id.starts_with("pitch-cursor")
+}
+
+fn pad_name(code: PhysicalKeyCode) -> Option<&'static str> {
     use PhysicalKeyCode as K;
+    Some(match code {
+        K::Numpad0 => "num0",
+        K::Numpad1 => "num1",
+        K::Numpad2 => "num2",
+        K::Numpad3 => "num3",
+        K::Numpad4 => "num4",
+        K::Numpad5 => "num5",
+        K::Numpad6 => "num6",
+        K::Numpad7 => "num7",
+        K::Numpad8 => "num8",
+        K::Numpad9 => "num9",
+        K::NumpadAdd => "num+",
+        K::NumpadSubtract => "num-",
+        K::NumpadMultiply => "num*",
+        K::NumpadDivide => "num/",
+        _ => return None,
+    })
+}
+
+/// A number pad key with `m` held, written as its bindings are, such as "mod+num4". Read from
+/// the physical key, so Num Lock doesn't matter. Shift is left out, as it turns the pad's keys
+/// into others.
+pub fn pad_chord(code: PhysicalKeyCode, m: rune_ui::Mods) -> Option<String> {
+    let name = pad_name(code)?;
     if m.shift {
         return None;
     }
-    let (ctrl, alt) = (m.cmd || m.ctrl, m.alt);
-    Some(match (midi, code, ctrl, alt) {
-        (false, K::NumpadAdd, false, false) => "zoom-in",
-        (false, K::NumpadSubtract, false, false) => "zoom-out",
-        (false, K::Numpad8, false, false) => "item-nudge-up",
-        (false, K::Numpad2, false, false) => "item-nudge-down",
-        (false, K::Numpad4, false, false) => "item-nudge-left",
-        (false, K::Numpad6, false, false) => "item-nudge-right",
-        (false, K::Numpad7, false, false) => "item-edges-left",
-        (false, K::Numpad9, false, false) => "item-edges-right",
-        (false, K::Numpad1, false, false) => "item-contents-left",
-        (false, K::Numpad3, false, false) => "item-contents-right",
-        (false, K::Numpad4, true, false) => "item-left-grow",
-        (false, K::Numpad6, true, false) => "item-left-shrink",
-        (false, K::Numpad4, false, true) => "item-right-shrink",
-        (false, K::Numpad6, false, true) => "item-right-grow",
-        (true, K::NumpadAdd, false, false) => "midi-zoom-in",
-        (true, K::NumpadSubtract, false, false) => "midi-zoom-out",
-        (true, K::Numpad8, false, false) => "notes-up",
-        (true, K::Numpad2, false, false) => "notes-down",
-        (true, K::Numpad8, false, true) => "notes-octave-up",
-        (true, K::Numpad2, false, true) => "notes-octave-down",
-        (true, K::Numpad4, false, false) => "notes-left",
-        (true, K::Numpad6, false, false) => "notes-right",
-        (true, K::Numpad4, false, true) => "notes-left-pixel",
-        (true, K::Numpad6, false, true) => "notes-right-pixel",
-        (true, K::Numpad4, true, false) => "midi-cursor-left",
-        (true, K::Numpad6, true, false) => "midi-cursor-right",
-        (true, K::Numpad4, true, true) => "midi-cursor-left-pixel",
-        (true, K::Numpad6, true, true) => "midi-cursor-right-pixel",
-        (true, K::Numpad8, true, false) => "pitch-cursor-up",
-        (true, K::Numpad2, true, false) => "pitch-cursor-down",
-        (true, K::Numpad5, true, false) => "notes-insert",
-        _ => return None,
-    })
+    let mut parts = Vec::new();
+    if m.cmd {
+        parts.push("mod");
+    }
+    if m.ctrl && (cfg!(target_os = "macos") || !m.cmd) {
+        parts.push("ctrl");
+    }
+    if m.alt {
+        parts.push("alt");
+    }
+    parts.push(name);
+    Some(parts.join("+"))
+}
+
+/// Whether `k` is a key as bindings write them: a chord, or a number pad key like "alt+num6".
+pub fn is_key(k: &str) -> bool {
+    is_pad(k) || k.parse::<Chord>().is_ok()
+}
+
+/// A number pad key's modifiers and its pad name, such as (["alt"], "num+").
+fn pad_parts(mut k: &str) -> (Vec<&str>, &str) {
+    let mut mods = Vec::new();
+    while let Some((m, rest)) = ["mod", "ctrl", "alt"].iter().find_map(|m| k.strip_prefix(m).and_then(|r| r.strip_prefix('+')).map(|r| (*m, r))) {
+        mods.push(m);
+        k = rest;
+    }
+    (mods, k)
+}
+
+fn is_pad(k: &str) -> bool {
+    let (_, name) = pad_parts(k);
+    name.len() == 4 && name.starts_with("num")
+}
+
+/// The action a number pad key runs, the MIDI editor's own first while `midi`, falling back to
+/// the arrange's as REAPER passes unbound keys on.
+pub fn find_pad(settings: &Settings, key: &str, midi: bool) -> Option<String> {
+    let hits: Vec<&str> = ids(settings).filter(|id| bound(settings, id).contains(&key)).collect();
+    hits.iter().find(|id| midi_section(id) == midi).or(hits.first()).map(|id| id.to_string())
+}
+
+/// A number pad key as people write it, such as "Ctrl+Num 4".
+fn pad_label(k: &str) -> String {
+    let (mods, name) = pad_parts(k);
+    let mac = cfg!(target_os = "macos");
+    mods.into_iter()
+        .map(|m| match m {
+            "mod" if mac => "⌘",
+            "alt" if mac => "⌥",
+            "alt" => "Alt",
+            _ => "Ctrl",
+        })
+        .map(str::to_string)
+        .chain([format!("Num {}", &name[3..])])
+        .collect::<Vec<_>>()
+        .join("+")
 }
 
 /// The chord a key press makes, to bind it. Modifiers alone make none.
@@ -279,19 +360,26 @@ pub fn chord(e: &KeyEvent) -> Option<Chord> {
 /// Bind `chord` to `id` alone, or clear its keys with `None`. Returns the actions the chord
 /// was taken from.
 pub fn bind(settings: &mut Settings, id: &str, chord: Option<Chord>) -> Vec<String> {
+    bind_key(settings, id, chord.map(|c| c.to_string()))
+}
+
+/// [`bind`] for any key as written, number pad keys among them. Only actions in the same
+/// section as `id` lose it, as REAPER keeps the MIDI editor's keys apart.
+pub fn bind_key(settings: &mut Settings, id: &str, key: Option<String>) -> Vec<String> {
+    let same = |a: &str, b: &str| if is_pad(a) || is_pad(b) { a == b } else { a.parse::<Chord>().ok().is_some_and(|x| b.parse::<Chord>().ok() == Some(x)) };
     let mut taken = Vec::new();
-    if let Some(c) = chord {
-        let others: Vec<String> = ids(settings).filter(|o| *o != id).map(str::to_string).collect();
+    if let Some(k) = &key {
+        let others: Vec<String> = ids(settings).filter(|o| *o != id && midi_section(o) == midi_section(id)).map(str::to_string).collect();
         for other in others {
             let keys = bound(settings, &other);
-            let kept: Vec<String> = keys.iter().filter(|k| k.parse::<Chord>().ok() != Some(c)).map(|k| k.to_string()).collect();
+            let kept: Vec<String> = keys.iter().filter(|x| !same(x, k)).map(|x| x.to_string()).collect();
             if kept.len() != keys.len() {
                 settings.keys.insert(other.clone(), kept);
                 taken.push(other);
             }
         }
     }
-    let keys = chord.map_or(Vec::new(), |c| vec![c.to_string()]);
+    let keys: Vec<String> = key.into_iter().collect();
     if DEFAULTS.iter().any(|(d, k)| *d == id && k.iter().copied().eq(keys.iter().map(String::as_str))) {
         settings.keys.remove(id);
     } else {
@@ -347,7 +435,7 @@ mod tests {
     fn every_default_parses_and_names_a_command() {
         for (id, keys) in DEFAULTS {
             assert!(crate::views::menus::Cmd::parse(id).is_some(), "{id} isn't a command");
-            for k in *keys {
+            for k in keys.iter().filter(|k| !is_pad(k)) {
                 assert!(k.parse::<Chord>().is_ok(), "{k} for {id} isn't a chord");
             }
         }
@@ -371,20 +459,21 @@ mod tests {
     }
 
     #[test]
-    fn the_number_pad_edits_items_or_notes_and_names_commands() {
+    fn the_number_pad_follows_reaper_rebinds_and_keeps_its_sections_apart() {
         use PhysicalKeyCode as K;
+        let mut s = Settings::default();
         let none = Mods::default();
-        assert_eq!(numpad(K::Numpad8, none, false), Some("item-nudge-up"));
-        assert_eq!(numpad(K::Numpad8, none, true), Some("notes-up"));
-        assert_eq!(numpad(K::Digit8, none, false), None);
-        let held = [Mods::default(), Mods { cmd: true, ..none }, Mods { alt: true, ..none }, Mods { cmd: true, alt: true, ..none }];
-        for code in [K::Numpad1, K::Numpad2, K::Numpad3, K::Numpad4, K::Numpad5, K::Numpad6, K::Numpad7, K::Numpad8, K::Numpad9, K::NumpadAdd, K::NumpadSubtract] {
-            for (m, midi) in held.iter().flat_map(|&m| [(m, false), (m, true)]) {
-                if let Some(id) = numpad(code, m, midi) {
-                    assert!(crate::views::menus::Cmd::parse(id).is_some(), "{id} isn't a command");
-                }
-            }
-        }
+        let key = |code, m| pad_chord(code, m).unwrap();
+        assert_eq!(find_pad(&s, &key(K::Numpad8, none), false).as_deref(), Some("item-nudge-up"));
+        assert_eq!(find_pad(&s, &key(K::Numpad8, none), true).as_deref(), Some("notes-up"));
+        assert_eq!(find_pad(&s, &key(K::NumpadAdd, none), false).as_deref(), Some("zoom-in"));
+        assert_eq!(pad_chord(K::Digit8, none), None);
+        let taken = bind_key(&mut s, "item-nudge-left", Some("num8".into()));
+        assert_eq!(taken, vec!["item-nudge-up".to_string()], "the MIDI editor keeps its own");
+        assert_eq!(find_pad(&s, "num8", true).as_deref(), Some("notes-up"));
+        assert_eq!(labels(&s, "item-nudge-left"), vec!["Num 8"]);
+        assert_eq!(find_pad(&s, "num5", true).as_deref(), None);
+        assert_eq!(find_pad(&s, "mod+num5", false).as_deref(), Some("notes-insert"), "unbound in the arrange, the MIDI editor's runs");
     }
 
     #[test]

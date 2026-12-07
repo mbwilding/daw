@@ -472,6 +472,7 @@ pub struct ActionsArgs {
     /// An action id, as listed.
     #[serde(default)]
     id: Option<String>,
+    /// A chord such as "mod+shift+s", or a number pad key such as "alt+num6" or "num+".
     #[serde(default)]
     key: Option<String>,
     #[serde(default)]
@@ -497,8 +498,8 @@ fn actions(s: &mut State, a: ActionsArgs, _: &mut Ctx) -> Result<Value, String> 
         ActionsAction::List => {}
         ActionsAction::BindKey => {
             let id = action_id(id()?)?;
-            let chord = a.key.as_deref().map(|k| k.parse::<rune_ui::Chord>().map_err(|_| format!("{k:?} isn't a key chord"))).transpose()?;
-            crate::keys::bind(&mut s.settings, &id, chord);
+            let key = a.key.as_deref().map(|k| if crate::keys::is_key(k) { Ok(k.to_string()) } else { Err(format!("{k:?} isn't a key chord")) }).transpose()?;
+            crate::keys::bind_key(&mut s.settings, &id, key);
             s.save_settings();
         }
         ActionsAction::ResetKeys => {

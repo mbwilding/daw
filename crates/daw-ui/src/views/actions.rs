@@ -3,6 +3,7 @@
 //! control learned for it. Custom actions run several actions as one, and can undo as one.
 
 use crate::app::State;
+use daw_core::Settings;
 use crate::kit;
 use crate::theme::*;
 use rune_ui::{El, Key, KeyEvent, TextEdit, Tx, col, row, text};
@@ -242,7 +243,7 @@ impl State {
 
     /// Bind the press to the action waiting for one. Escape gives up, Backspace or Delete
     /// clears its keys.
-    pub fn capture_key(&mut self, e: &KeyEvent) -> bool {
+    pub fn capture_key(&mut self, e: &KeyEvent, pad: Option<String>) -> bool {
         if let Some(id) = self.actions.as_ref().and_then(|a| a.learning.clone()) {
             match e.key {
                 Key::Escape => {}
@@ -261,6 +262,7 @@ impl State {
         let Some(id) = self.actions.as_mut().and_then(|a| a.capturing.take()) else { return false };
         let chord = match e.key {
             Key::Escape => return true,
+            _ if pad.is_some() => None,
             Key::Backspace | Key::Delete if !e.mods.cmd && !e.mods.alt => None,
             _ => match crate::keys::chord(e) {
                 Some(c) => Some(c),
@@ -272,11 +274,13 @@ impl State {
                 }
             },
         };
-        let taken = crate::keys::bind(&mut self.settings, &id, chord);
+        let key = pad.clone().or_else(|| chord.map(|c| c.to_string()));
+        let shown = crate::keys::labels(&Settings { keys: [(id.clone(), key.iter().cloned().collect())].into(), ..Default::default() }, &id).pop();
+        let taken = crate::keys::bind_key(&mut self.settings, &id, key);
         self.save_settings();
         let names: Vec<String> = entries(self, "").into_iter().filter(|e| taken.contains(&e.id)).map(|e| e.name).collect();
-        self.notice = match (chord, names.is_empty()) {
-            (Some(c), false) => Some(format!("{} moved from {}", c.label(), names.join(", "))),
+        self.notice = match (shown, names.is_empty()) {
+            (Some(k), false) => Some(format!("{k} moved from {}", names.join(", "))),
             (None, _) => Some("Keys cleared".into()),
             _ => None,
         };
