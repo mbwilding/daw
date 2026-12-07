@@ -14,6 +14,7 @@ pub const DEFAULTS: &[(&str, &[&str])] = &[
     ("undo", &["mod+z"]),
     ("redo", &["mod+shift+z"]),
     ("split", &["s"]),
+    ("nudge-dialog", &["n"]),
     ("item-copy", &["mod+c"]),
     ("item-cut", &["mod+x"]),
     ("item-paste", &["mod+v"]),

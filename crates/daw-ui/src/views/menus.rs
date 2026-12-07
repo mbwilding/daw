@@ -344,6 +344,7 @@ fn item_menu(s: &State) -> PopupMenu {
         .separator()
         .item(item("edit-inline", "Edit MIDI notes in place").checked(s.piano.inline.is_some()).enabled(s.piano.inline.is_some() || crate::views::piano::target(s).is_some()))
         .separator()
+        .item(item("nudge-dialog", "Nudge…"))
         .submenu("Move and trim (number pad)", crate::nudge::Nudge::ALL.into_iter().fold(PopupMenu::new(), |m, (_, id, label)| m.item(item(id, label).enabled(s.item.is_some()))))
         .item(item("item-duplicate", "Duplicate items").enabled(any))
         .item(item("item-duplicate-pooled", "Duplicate items, pooled").enabled(any))
@@ -764,6 +765,16 @@ pub enum Cmd {
     NotesSplit,
     NotesJoin,
     NotesInsert,
+    NotesHumanise,
+    NotesTransposeDialog,
+    MidiFilter,
+    NotesPasteInPlace,
+    MidiDoubleLength,
+    MidiNextItem,
+    MidiPrevItem,
+    MidiModeRoll,
+    MidiModeList,
+    NudgeDialog,
     MidiView(&'static str),
     MidiRows(bool),
     MidiZoomIn,
@@ -1210,6 +1221,16 @@ impl Cmd {
             "notes-split" => Cmd::NotesSplit,
             "notes-join" => Cmd::NotesJoin,
             "notes-insert" => Cmd::NotesInsert,
+            "notes-humanise" => Cmd::NotesHumanise,
+            "notes-transpose" => Cmd::NotesTransposeDialog,
+            "midi-filter" => Cmd::MidiFilter,
+            "notes-paste-in-place" => Cmd::NotesPasteInPlace,
+            "midi-double-length" => Cmd::MidiDoubleLength,
+            "midi-next-item" => Cmd::MidiNextItem,
+            "midi-prev-item" => Cmd::MidiPrevItem,
+            "midi-mode-roll" => Cmd::MidiModeRoll,
+            "midi-mode-list" => Cmd::MidiModeList,
+            "nudge-dialog" => Cmd::NudgeDialog,
             "midi-velocity-handles" => Cmd::MidiView("velocity-handles"),
             "midi-note-names" => Cmd::MidiView("note-names"),
             "midi-velocity-numbers" => Cmd::MidiView("velocity-numbers"),
@@ -1823,6 +1844,16 @@ pub fn run(s: &mut State, cmd: Cmd) -> Ran {
             s.join_notes();
         }
         Cmd::NotesInsert => s.insert_note(),
+        Cmd::NotesHumanise => s.open_humanise(),
+        Cmd::NotesTransposeDialog => s.open_transpose(),
+        Cmd::MidiFilter => s.piano.filter_open = true,
+        Cmd::NotesPasteInPlace => s.paste_notes_in_place(),
+        Cmd::MidiDoubleLength => s.double_midi_length(),
+        Cmd::MidiNextItem => s.activate_midi_item(true),
+        Cmd::MidiPrevItem => s.activate_midi_item(false),
+        Cmd::MidiModeRoll => s.set_midi_mode(super::piano::MidiMode::PianoRoll),
+        Cmd::MidiModeList => s.set_midi_mode(super::piano::MidiMode::EventList),
+        Cmd::NudgeDialog => s.nudge_open = true,
         Cmd::MidiView(what) => s.toggle_midi_view(what),
         Cmd::MidiRows(taller) => s.zoom_rows(if taller { 1.25 } else { 0.8 }),
         Cmd::MidiZoomIn => s.zoom_notes(1.25),
@@ -2485,6 +2516,15 @@ pub fn notes_menu(s: &State) -> PopupMenu {
         .item(item("notes-insert", "Insert note at edit cursor (I)"))
         .item(item("notes-split", "Split notes at edit cursor (S)"))
         .item(item("notes-join", "Join notes (J)"))
+        .item(item("notes-humanise", "Humanise… (H)"))
+        .item(item("notes-transpose", "Transpose… (T)"))
+        .item(item("midi-filter", "Filter… (F)"))
+        .item(item("notes-paste-in-place", "Paste preserving position in measure (Ctrl+Shift+V)"))
+        .item(item("midi-double-length", "Double length of MIDI (Ctrl+Alt+2)"))
+        .item(item("midi-next-item", "Next MIDI item (Alt+N)"))
+        .item(item("midi-prev-item", "Previous MIDI item (Alt+Shift+N)"))
+        .item(item("midi-mode-roll", "Piano roll (Alt+1)"))
+        .item(item("midi-mode-list", "Event list (Alt+3)"))
         .item(item("midi-zoom-in", "Zoom in horizontally (Up)"))
         .item(item("midi-zoom-out", "Zoom out horizontally (Down)"))
         .item(item("midi-scroll-left", "Scroll left (Alt+Left)"))

@@ -192,8 +192,42 @@ impl RowView {
     }
 }
 
+/// REAPER's MIDI event filter: notes outside it are shown faded and left alone.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct NoteFilter {
+    pub on: bool,
+    pub low: u8,
+    pub high: u8,
+    pub vel_low: u8,
+    pub vel_high: u8,
+    pub channel: Option<u8>,
+}
+
+impl Default for NoteFilter {
+    fn default() -> Self {
+        NoteFilter { on: false, low: 0, high: 127, vel_low: 1, vel_high: 127, channel: None }
+    }
+}
+
+impl NoteFilter {
+    pub fn passes(&self, n: &Note) -> bool {
+        !self.on || (self.low..=self.high).contains(&n.pitch) && (self.vel_low..=self.vel_high).contains(&n.velocity) && self.channel.is_none_or(|c| c == n.channel)
+    }
+}
+
+/// How the MIDI editor shows notes, as REAPER's Mode menu.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum MidiMode {
+    #[default]
+    PianoRoll,
+    EventList,
+}
+
 #[derive(Clone, Debug)]
 pub struct Piano {
+    pub filter: NoteFilter,
+    pub filter_open: bool,
+    pub mode: MidiMode,
     /// How tall each note row is, zoomed vertically.
     pub row_h: f32,
     /// Where the pointer is over the lane under the notes, for its readout.
@@ -258,7 +292,7 @@ pub struct Piano {
 
 impl Default for Piano {
     fn default() -> Self {
-        Piano { row_h: ROW, lane_at: None, zoom: 1.0, scroll: 0.0, pitch_cursor: 60, low: 48, drag: None, cc_drag: None, expr_drag: None, marquee: None, marquee_roll: Roll::Dock, marquee_pick: Pick::Add, marquee_time: None, touching: None, paint: None, right: None, inline: None, inline_low: 48, selected: Vec::new(), velocity: 100, length: None, key: None, fitted: None, added: None, erasing: false, chord: Chord::Single, ghosts: true, lane: Lane::Velocity, cc_shape: (daw_core::Shape::Square, 0.0), rows: RowView::All, first: 0, channel: 0, cc_selected: Vec::new(), cc_marquee: None, row_drag: None, loop_drag: None }
+        Piano { filter: NoteFilter::default(), filter_open: false, mode: MidiMode::PianoRoll, row_h: ROW, lane_at: None, zoom: 1.0, scroll: 0.0, pitch_cursor: 60, low: 48, drag: None, cc_drag: None, expr_drag: None, marquee: None, marquee_roll: Roll::Dock, marquee_pick: Pick::Add, marquee_time: None, touching: None, paint: None, right: None, inline: None, inline_low: 48, selected: Vec::new(), velocity: 100, length: None, key: None, fitted: None, added: None, erasing: false, chord: Chord::Single, ghosts: true, lane: Lane::Velocity, cc_shape: (daw_core::Shape::Square, 0.0), rows: RowView::All, first: 0, channel: 0, cc_selected: Vec::new(), cc_marquee: None, row_drag: None, loop_drag: None }
     }
 }
 
@@ -285,6 +319,7 @@ struct Frame {
     row: f32,
     /// The beats a pass of a looped source lasts: the roll shows every pass, each edits it.
     period: Option<f64>,
+    filter: NoteFilter,
 }
 
 fn frame(s: &State, item: &Item, size: [f32; 2]) -> Frame {
@@ -321,7 +356,7 @@ fn frame_in(s: &State, item: &Item, [w, h]: [f32; 2], roll: Roll) -> Frame {
         Some((r, len)) if s.item(*r).is_some_and(|i| i.id == item.id) => Some(*len),
         _ => item.midi_loop(),
     };
-    Frame { origin, beats, per_beat: w / beats as f32, order, count, first, all: listed == 0, rows, anchor: t.qn_at(item.position - item.offset), row, period }
+    Frame { origin, beats, per_beat: w / beats as f32, order, count, first, all: listed == 0, rows, anchor: t.qn_at(item.position - item.offset), row, period, filter: s.piano.filter }
 }
 
 /// The rows a note row view shows, top down, written into `out`: how many. None means every row,
@@ -466,7 +501,7 @@ fn in_key(s: &State, pitch: u8) -> u8 {
 fn hit(f: &Frame, notes: &[Note], x: f32, y: f32) -> Option<(usize, bool)> {
     let pitch = f.pitch_at(y);
     f.shifts().find_map(|(_, shift)| {
-        notes.iter().enumerate().rev().find_map(|(i, n)| {
+        notes.iter().enumerate().rev().filter(|(_, n)| f.filter.passes(n)).find_map(|(i, n)| {
             let (a, b) = f.span(n)?;
             let (x0, x1) = (f.x(a + shift), f.x(b + shift));
             (n.pitch == pitch && x >= x0 && x <= x1.max(x0 + 3.0)).then_some((i, x >= x1 - EDGE.min((x1 - x0) / 3.0)))
@@ -739,7 +774,7 @@ fn grid_drag_in(s: &mut State, d: &mut Drag, tx: &mut Tx, roll: Roll) {
             let rows = f.index_at(y0.min(y1))..=f.index_at(y0.max(y1));
             let notes = item.notes().unwrap_or(&[]);
             let inside = |n: &Note| f.span(n).is_some_and(|(x, y)| f.shifts().any(|(_, k)| x + k < b && y + k > a));
-            let boxed: Vec<usize> = notes.iter().enumerate().filter(|(_, n)| inside(n) && f.index_of(n.pitch).is_some_and(|k| rows.contains(&k))).map(|(i, _)| i).collect();
+            let boxed: Vec<usize> = notes.iter().enumerate().filter(|(_, n)| f.filter.passes(n) && inside(n) && f.index_of(n.pitch).is_some_and(|k| rows.contains(&k))).map(|(i, _)| i).collect();
             s.piano.marquee = None;
             pick_boxed(&mut s.piano.selected, boxed, s.piano.marquee_pick);
             if let Some(free) = s.piano.marquee_time.take() {
@@ -997,7 +1032,9 @@ fn marks(selected: &[usize], count: usize) -> Vec<bool> {
 
 /// The selected notes, or every note when none are.
 fn chosen(s: &State, count: usize) -> Vec<usize> {
-    if s.piano.selected.is_empty() { (0..count).collect() } else { s.piano.selected.iter().copied().filter(|&i| i < count).collect() }
+    let notes = target(s).and_then(|(_, i)| i.notes()).unwrap_or(&[]);
+    let passes = |i: usize| notes.get(i).is_some_and(|n| s.piano.filter.passes(n));
+    if s.piano.selected.is_empty() { (0..count).filter(|&i| passes(i)).collect() } else { s.piano.selected.iter().copied().filter(|&i| i < count).collect() }
 }
 
 impl State {
@@ -1116,8 +1153,9 @@ impl State {
         let notes = item.notes().unwrap_or(&[]);
         let mut picked: Vec<Note> = self.piano.selected.iter().filter_map(|&i| notes.get(i).copied()).collect();
         let Some(first) = picked.iter().map(|n| n.start).reduce(f64::min) else { return };
+        let at = self.project.tempo.qn_at(item.position - item.offset) + first;
         picked.iter_mut().for_each(|n| n.start -= first);
-        self.note_clipboard = picked;
+        (self.note_clipboard, self.note_clip_at) = (picked, at);
     }
 
     pub fn cut_notes(&mut self) {
@@ -1129,19 +1167,92 @@ impl State {
 
     /// Paste at the edit cursor, pick what was pasted and move the cursor after it.
     pub fn paste_notes(&mut self) {
+        self.paste_notes_how(false);
+    }
+
+    /// REAPER's "Paste preserving position in measure": into the edit cursor's bar, each note
+    /// where it was in its own bar.
+    pub fn paste_notes_in_place(&mut self) {
+        self.paste_notes_how(true);
+    }
+
+    fn paste_notes_how(&mut self, in_place: bool) {
         let Some((r, item)) = target(self) else { return };
         let span = self.note_clipboard.iter().map(|n| n.start + n.length).fold(0.0, f64::max);
         if self.note_clipboard.is_empty() {
             return;
         }
-        let at = self.cursor_beat(&frame(self, item, self.lives.piano_size.get())).max(0.0);
+        let f = frame(self, item, self.lives.piano_size.get());
+        let at = if in_place {
+            let t = &self.project.tempo;
+            let into = |qn: f64| qn - t.qn_at_bar(t.bar_at_qn(qn).floor());
+            let bar = t.qn_at_bar(t.bar_at_qn(t.qn_at(self.cursor)).floor());
+            (bar + into(self.note_clip_at) - f.anchor).max(0.0)
+        } else {
+            self.cursor_beat(&f).max(0.0)
+        };
         let mut notes = item.notes().unwrap_or(&[]).to_vec();
         let from = notes.len();
         notes.extend(self.note_clipboard.iter().map(|n| Note { start: at + n.start, id: 0, ..*n }));
-        let end = self.project.tempo.secs_at(self.project.tempo.qn_at(self.cursor) + span);
+        let end = self.project.tempo.secs_at(f.anchor + at + span);
         let selected = (from..notes.len()).collect();
         store(self, r, "Paste notes", notes, selected);
         self.seek(end);
+    }
+
+    /// REAPER's "Double length of MIDI (repeating contents)": the item twice as long, a looped
+    /// one repeating, otherwise its notes copied into the new half.
+    pub fn double_midi_length(&mut self) {
+        let Some((r, item)) = target(self).map(|(r, i)| (r, i.clone())) else { return };
+        let mut next = item.clone();
+        let tempo = self.project.tempo.clone();
+        let clock = item.note_clock(&tempo);
+        let (from, beats) = (clock.qn(item.position), clock.qn(item.end()) - clock.qn(item.position));
+        next.trim_end(item.end() + item.length, &tempo);
+        if !next.looped
+            && let Some((notes, _)) = next.midi_mut()
+        {
+            let copies: Vec<Note> = notes.iter().filter(|n| n.start >= from && n.start < from + beats).map(|n| Note { start: n.start + beats, id: 0, ..*n }).collect();
+            notes.extend(copies);
+            daw_midi::sort(notes);
+        }
+        self.set_item("Double length of MIDI", r, next);
+    }
+
+    /// REAPER's "Activate next visible MIDI item", or the previous one: the next MIDI item in
+    /// time, across the tracks.
+    pub fn activate_midi_item(&mut self, forward: bool) {
+        let mut all: Vec<(f64, usize, ItemRef)> = self.project.tracks.iter().enumerate().flat_map(|(k, t)| t.items.iter().enumerate().filter(|(_, i)| i.notes().is_some()).map(move |(index, i)| (i.position, k, ItemRef { track: t.id, index }))).collect();
+        all.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+        let at = self.item.and_then(|r| all.iter().position(|x| x.2 == r));
+        let next = match (at, forward) {
+            (Some(k), true) => all.get(k + 1),
+            (Some(k), false) => k.checked_sub(1).and_then(|k| all.get(k)),
+            (None, _) => all.first(),
+        };
+        if let Some(&(_, _, r)) = next {
+            (self.item, self.selected) = (Some(r), Some(r.track));
+            self.picked_items.clear();
+            self.piano.selected.clear();
+            (self.piano.zoom, self.piano.scroll) = (1.0, 0.0);
+        }
+    }
+
+    pub fn set_midi_mode(&mut self, mode: MidiMode) {
+        self.piano.mode = mode;
+    }
+
+    fn set_note_velocity(&mut self, i: usize, v: u8, g: Gesture) {
+        let Some((r, item)) = target(self) else { return };
+        let mut next = item.clone();
+        if let Some((notes, _)) = next.midi_mut()
+            && let Some(n) = notes.get_mut(i)
+        {
+            n.velocity = v.clamp(1, 127);
+        }
+        if let Some(edit) = Edit::set_item(&self.project, r.track, r.index, next) {
+            self.gesture("Velocity", edit, g);
+        }
     }
 
     /// REAPER's "Duplicate events": the chosen notes again, straight after themselves.
@@ -1309,7 +1420,8 @@ impl State {
     }
 
     pub fn select_all_notes(&mut self) {
-        self.piano.selected = (0..target(self).and_then(|(_, i)| i.notes()).map_or(0, |n| n.len())).collect();
+        let filter = self.piano.filter;
+        self.piano.selected = target(self).and_then(|(_, i)| i.notes()).map_or(Vec::new(), |n| n.iter().enumerate().filter(|(_, n)| filter.passes(n)).map(|(i, _)| i).collect());
     }
 
     pub fn delete_notes(&mut self) {
@@ -1377,6 +1489,14 @@ pub fn on_key(s: &mut State, e: &KeyEvent) -> bool {
         _ if e.is_command('i') => s.invert_note_selection(),
         _ if letter("m") && m.alt && !m.cmd => s.mute_notes(),
         _ if letter("q") && plain => s.open_quantise(),
+        _ if letter("h") && plain => s.open_humanise(),
+        _ if letter("t") && plain => s.open_transpose(),
+        _ if letter("f") && plain => s.piano.filter_open = true,
+        _ if letter("v") && m.cmd && m.shift && !m.alt => s.paste_notes_in_place(),
+        _ if letter("2") && m.cmd && m.alt => s.double_midi_length(),
+        _ if letter("n") && m.alt && !m.cmd => s.activate_midi_item(!m.shift),
+        _ if letter("1") && m.alt && !m.cmd && !m.shift => s.set_midi_mode(MidiMode::PianoRoll),
+        _ if letter("3") && m.alt && !m.cmd && !m.shift => s.set_midi_mode(MidiMode::EventList),
         _ if letter("s") && plain => {
             s.split_notes();
         }
@@ -2425,7 +2545,7 @@ fn roll(s: &State, item: &Item, notes: &[Note], ghosts: &[Note], selected: &[boo
         }
         let y = f.y(n.pitch);
         let picked = selected.get(i).copied().unwrap_or(false);
-        let a = ghost * if n.muted { 0.2 } else { 0.9 };
+        let a = ghost * if n.muted { 0.2 } else { 0.9 } * if f.filter.passes(n) { 1.0 } else { 0.25 };
         let rect = [x0 + 0.5, y + 1.0, (x1 - x0 - 1.0).max(2.0), row - 2.0];
         if picked {
             sh = sh.rounded_rect([rect[0] - 1.0, rect[1] - 1.0, rect[2] + 2.0, rect[3] + 2.0], 4.0, fg(0.9));
@@ -2468,7 +2588,7 @@ fn roll_canvas(s: &State, id: String, r: ItemRef, item: &Item, notes: &[Note], s
         e.points.iter().for_each(|p| (p.at.to_bits(), p.value.to_bits()).hash(&mut k));
     }
     (notes.len(), ghosts.len(), selected, [w, h, color.r, color.g, color.b, color.a].map(f32::to_bits)).hash(&mut k);
-    (s.settings.midi_view, f.origin.to_bits(), f.beats.to_bits(), f.anchor.to_bits(), &f.order[f.first..f.count], f.rows, f.row.to_bits(), step(s).to_bits(), s.project.key, view == Roll::Dock, f.period.map(f64::to_bits)).hash(&mut k);
+    (s.settings.midi_view, format!("{:?}", f.filter), f.origin.to_bits(), f.beats.to_bits(), f.anchor.to_bits(), &f.order[f.first..f.count], f.rows, f.row.to_bits(), step(s).to_bits(), s.project.key, view == Roll::Dock, f.period.map(f64::to_bits)).hash(&mut k);
     super::arrange::tempo_key(&s.project.tempo).hash(&mut k);
     s.piano.marquee.filter(|_| s.piano.marquee_roll == view).map(|m| m.map(f32::to_bits)).hash(&mut k);
     let live = s.piano.expr_drag.as_ref().filter(|d| d.inline && d.item == r);
@@ -2690,8 +2810,16 @@ fn toolbar(s: &State, item: &Item, count: usize) -> El {
         .child(chords)
         .child(text_button("piano-rows", rows, (s.piano.rows != RowView::All).then(CYAN)).help("Which note rows show, as REAPER's note row views").on_press_tx(|s: &mut State, tx: &mut Tx| popup(tx, super::menus::rows_menu(s), "piano-rows")))
         .child(text_button("piano-channel", &format!("Ch {}", s.piano.channel + 1), None).help("The channel new notes take and names show for").on_press_tx(|s: &mut State, tx: &mut Tx| popup(tx, super::menus::channel_menu(s), "piano-channel")))
-        .child(text_button("quantise", "Quantise", None).on_press(|s: &mut State| s.open_quantise()))
-        .child(text_button("legato", "Legato", None).on_press(|s: &mut State| s.legato_notes()))
+        .child(text_button("midi-notes-menu", "Notes ▾", None).help("Quantise, humanise, transpose and the rest, on the picked notes or all of them").on_press_tx(|s: &mut State, tx: &mut Tx| {
+            let menu = crate::keys::hint(&s.settings, super::menus::notes_menu(s));
+            tx.popup_menu(menu, "midi-notes-menu", |s: &mut State, picked, tx| {
+                if let Some(id) = picked {
+                    super::menus::pick(s, id, tx);
+                }
+            });
+        }))
+        .child(chip("midi-filter", "Filter", s.piano.filter.on, AMBER(), "Show and edit only some notes (F)", 54.0).on_press(|s: &mut State| s.piano.filter_open = true))
+        .child(chip("midi-list", "List", s.piano.mode == MidiMode::EventList, CYAN(), "Show the notes as a list (Alt+3), or the piano roll (Alt+1)", 46.0).on_press(|s: &mut State| s.piano.mode = if s.piano.mode == MidiMode::EventList { MidiMode::PianoRoll } else { MidiMode::EventList }))
         .child(chip("ghosts", "Ghosts", s.piano.ghosts, CYAN(), "Show the track's other MIDI items", 58.0).on_press(|s: &mut State| s.piano.ghosts = !s.piano.ghosts))
 }
 
@@ -2796,13 +2924,109 @@ pub fn view(s: &State) -> El {
             }
         });
     let vel = row().h(LANE_H).child(picker).child(strip);
+    let body = match s.piano.mode {
+        MidiMode::PianoRoll => col().grow(1.0).min_h(0.0).child(lane).child(vel),
+        MidiMode::EventList => event_list(s, item, f.anchor),
+    };
     col()
         .grow(1.0)
         .min_h(0.0)
         .on_any_press(|s: &mut State, _, p: rune_ui::PointerEvent, _| s.midi_focus = (0.0..=p.w).contains(&p.x) && (0.0..=p.h).contains(&p.y))
         .child(header)
-        .child(lane)
-        .child(vel)
+        .child(body)
+}
+
+/// REAPER's event list: every note that passes the filter as a row, picked with a click
+/// (Ctrl adds), its velocity dragged.
+fn event_list(s: &State, item: &Item, anchor: f64) -> El {
+    let t = &s.project.tempo;
+    let notes = item.notes().unwrap_or(&[]);
+    let at = |qn: f64| {
+        let bar = t.bar_at_qn(qn).floor();
+        let beat = qn - t.qn_at_bar(bar);
+        format!("{}.{}.{:02}", bar as i64 + 1, beat.floor() as i64 + 1, ((beat.fract()) * 100.0).round() as i64 % 100)
+    };
+    let cell = |w: f32, s: String| text(s).font(MONO).color(TEXT_2()).w(w);
+    let head = row().h(24.0).px(10.0).gap(12.0).center_y().children(["Position", "Length", "Note", "Velocity", "Channel"].iter().zip([110.0, 80.0, 70.0, 90.0, 70.0]).map(|(n, w)| text(n.to_string()).font(SMALL).color(DIM()).w(w)));
+    let rows = notes.iter().enumerate().filter(|(_, n)| s.piano.filter.passes(n)).map(|(i, n)| {
+        let on = s.piano.selected.contains(&i);
+        let vel = crate::kit::drag_number(&format!("event-vel-{i}"), n.velocity as f64, crate::kit::NumberRange { per_point: 0.5, min: 1.0, max: 127.0, reset: 100.0 }, text(n.velocity.to_string()).font(MONO).color(TEXT()).w(90.0), "Velocity", move |s: &mut State, v, g| s.set_note_velocity(i, v.round() as u8, g));
+        row()
+            .key(format!("event-{i}"))
+            .h(24.0)
+            .px(10.0)
+            .gap(12.0)
+            .center_y()
+            .radius(6.0)
+            .fill(if on { CYAN().alpha(0.12) } else { fg(0.0) })
+            .hover_fill(fg(0.05))
+            .role("button")
+            .label(format!("{} at {}", note_name(n.pitch), at(anchor + n.start)))
+            .child(cell(110.0, at(anchor + n.start)))
+            .child(cell(80.0, format!("{:.3}", n.length)))
+            .child(cell(70.0, note_name(n.pitch)))
+            .child(vel)
+            .child(cell(70.0, (n.channel + 1).to_string()))
+            .on_press_tx(move |s: &mut State, tx: &mut Tx| {
+                if tx.mods().cmd || tx.mods().ctrl {
+                    match s.piano.selected.iter().position(|&k| k == i) {
+                        Some(k) => {
+                            s.piano.selected.remove(k);
+                        }
+                        None => s.piano.selected.push(i),
+                    }
+                } else {
+                    s.piano.selected = vec![i];
+                }
+            })
+    });
+    col().key("event-list").grow(1.0).min_h(0.0).child(head).child(col().grow(1.0).min_h(0.0).gap(1.0).scroll(rune_ui::ScrollSpec::default()).children(rows))
+}
+
+/// REAPER's MIDI filter window (F): which notes show and can be edited.
+pub fn filter_view(s: &State) -> El {
+    let f = s.piano.filter;
+    let set = |key: &str, label: &str, change: fn(&mut NoteFilter)| crate::kit::text_button(key, label, None).on_press(move |s: &mut State| {
+        change(&mut s.piano.filter);
+        s.piano.filter.on = true;
+    });
+    let line = |name: &str, body: El| row().gap(12.0).center_y().child(text(name.to_string()).font(SMALL).color(DIM()).w(80.0)).child(body);
+    let pair = |lo: String, hi: String, steps: [El; 4]| {
+        let [a, b, c, d] = steps;
+        row().gap(4.0).center_y().child(a).child(text(lo).font(MONO).color(TEXT()).w(48.0)).child(b).child(text("to").font(SMALL).color(DIM())).child(c).child(text(hi).font(MONO).color(TEXT()).w(48.0)).child(d)
+    };
+    let pitch = pair(note_name(f.low), note_name(f.high), [
+        set("filter-low-down", "−", |f| f.low = f.low.saturating_sub(1)),
+        set("filter-low-up", "+", |f| f.low = (f.low + 1).min(f.high)),
+        set("filter-high-down", "−", |f| f.high = f.high.saturating_sub(1).max(f.low)),
+        set("filter-high-up", "+", |f| f.high = (f.high + 1).min(127)),
+    ]);
+    let velocity = pair(f.vel_low.to_string(), f.vel_high.to_string(), [
+        set("filter-vel-low-down", "−", |f| f.vel_low = f.vel_low.saturating_sub(8).max(1)),
+        set("filter-vel-low-up", "+", |f| f.vel_low = (f.vel_low + 8).min(f.vel_high)),
+        set("filter-vel-high-down", "−", |f| f.vel_high = f.vel_high.saturating_sub(8).max(f.vel_low)),
+        set("filter-vel-high-up", "+", |f| f.vel_high = (f.vel_high + 8).min(127)),
+    ]);
+    let channel = crate::kit::text_button("filter-channel", &f.channel.map_or("Any".to_string(), |c| (c + 1).to_string()), None).help("Click for the next channel").on_press(|s: &mut State| {
+        let f = &mut s.piano.filter;
+        f.channel = match f.channel {
+            None => Some(0),
+            Some(15) => None,
+            Some(c) => Some(c + 1),
+        };
+        f.on = true;
+    });
+    let card = crate::kit::dialog::<State>("midi-filter", "Filter notes", 460.0, 16.0)
+        .gap(12.0)
+        .child(line("Filter", chip("filter-on", if f.on { "On" } else { "Off" }, f.on, AMBER(), "Notes outside the filter are faded and left alone", 54.0).on_press(|s: &mut State| s.piano.filter.on = !s.piano.filter.on)))
+        .child(line("Pitch", pitch))
+        .child(line("Velocity", velocity))
+        .child(line("Channel", channel))
+        .child(crate::kit::dialog_actions([
+            crate::kit::text_button("filter-reset", "Reset", None).on_press(|s: &mut State| s.piano.filter = NoteFilter::default()),
+            crate::kit::text_button("filter-close", "Close", Some(CYAN())).on_press(|s: &mut State| s.piano.filter_open = false),
+        ]));
+    crate::kit::scrim("midi-filter-scrim", card, |s: &mut State| s.piano.filter_open = false)
 }
 
 /// REAPER's MIDI source loop end marker: a handle at the end of the first pass of a looped
@@ -2993,6 +3217,43 @@ impl State {
 mod tests {
     use super::*;
     use crate::cursor::{at, rect, window};
+
+    #[test]
+    fn the_filter_paste_in_place_double_length_and_next_item_work_as_reapers() {
+        let mut s = State::new();
+        crate::demo::items(&mut s);
+        s.new_midi_item();
+        s.seek(target(&s).unwrap().1.position);
+        for _ in 0..4 {
+            s.insert_note();
+            s.move_pitch_cursor(5);
+        }
+        let len = |s: &State| target(s).and_then(|(_, i)| i.notes()).map_or(0, <[Note]>::len);
+        s.piano.filter = NoteFilter { on: true, low: 0, high: 64, ..NoteFilter::default() };
+        s.select_all_notes();
+        assert_eq!(s.piano.selected.len(), 1, "only notes that pass are picked");
+        s.piano.filter = NoteFilter::default();
+        s.select_all_notes();
+        s.copy_notes();
+        let was = target(&s).unwrap().1.clone();
+        s.seek(was.position + s.project.tempo.secs_at(4.0) + 0.05);
+        s.paste_notes_in_place();
+        let n = target(&s).unwrap().1.notes().unwrap().to_vec();
+        assert_eq!(n.len(), 8);
+        assert!(n.iter().any(|x| (x.start - (n[0].start + 4.0)).abs() < 1e-9), "a bar later, where it was in its bar: {n:?}");
+        s.double_midi_length();
+        let item = target(&s).unwrap().1.clone();
+        assert!((item.length - 2.0 * was.length).abs() < 1e-9);
+        assert!(item.looped || len(&s) == 16, "a looped item repeats; otherwise its notes are copied into the new half");
+        let first = s.item;
+        s.new_midi_item();
+        let second = s.item;
+        s.activate_midi_item(false);
+        assert_ne!(s.item, second);
+        s.item = first;
+        s.activate_midi_item(true);
+        assert!(s.item.is_some());
+    }
 
     #[test]
     fn the_wheel_and_a_pinch_act_on_the_roll_as_on_the_arrange() {
@@ -3190,7 +3451,7 @@ mod tests {
         s.transpose_notes(1);
         assert_eq!(pitches(&s), vec![(0.1, 62), (1.0, 64), (2.0, 69)]);
         s.open_quantise();
-        s.close_quantise(true);
+        s.close_note_tool(true);
         s.select_all_notes();
         assert_eq!(pitches(&s)[0], (0.0, 62));
         s.nudge_notes(-1.0);

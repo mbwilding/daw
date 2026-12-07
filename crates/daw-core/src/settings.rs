@@ -206,6 +206,9 @@ pub struct Settings {
     /// What custom colours tint, as REAPER's appearance preferences.
     #[serde(default, skip_serializing_if = "crate::serde_util::is_default")]
     pub tint: Tint,
+    /// How far REAPER's number pad item moves go, in seconds: its 10 ms when unset.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub nudge: Option<f64>,
     /// Colours picked lately, newest first.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub recent_colours: Vec<crate::Rgb>,
@@ -218,6 +221,12 @@ pub struct Settings {
 pub const RECENT_COLOURS: usize = 10;
 /// How many colours the picker's own palette holds, as REAPER's 16 custom colours.
 pub const CUSTOM_COLOURS: usize = 16;
+
+impl Settings {
+    pub fn nudge(&self) -> f64 {
+        self.nudge.unwrap_or(0.010).max(0.0001)
+    }
+}
 
 /// Which custom colours tint something: the track's, the item's and the take's, the most
 /// particular winning.

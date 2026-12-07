@@ -1,11 +1,11 @@
 //! REAPER's number pad item editing: move items, their edges or their contents by its nudge
-//! amount, 10 ms, whether snapping is on or not.
+//! amount (10 ms unless set in its nudge dialog), whether snapping is on or not.
 
 use crate::app::State;
 use daw_core::Item;
 
-/// REAPER's default nudge, in seconds.
-pub const NUDGE: f64 = 0.010;
+use crate::theme::*;
+use rune_ui::{El, row, text};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Nudge {
@@ -49,7 +49,8 @@ impl State {
         let refs = self.selected_items();
         let Some(at) = refs.first().and_then(|&r| self.item(r)).map(|i| i.position) else { return };
         let right = !matches!(how, Nudge::Left | Nudge::EdgesLeft | Nudge::ContentsLeft | Nudge::LeftGrow | Nudge::RightShrink);
-        let by = if right { NUDGE } else { -NUDGE };
+        let amount = self.settings.nudge();
+        let by = if right { amount } else { -amount };
         let tempo = self.project.tempo.clone();
         let edit = |s: &mut State, label: &str, f: &dyn Fn(&mut Item)| s.change_items(label, &refs, |i| f(i));
         match how {
@@ -80,6 +81,35 @@ impl State {
     }
 }
 
+/// REAPER's nudge dialog (N): how far the number pad moves items, and buttons to move them.
+pub fn view(s: &State) -> El {
+    let ms = s.settings.nudge() * 1000.0;
+    let step = |key: &str, label: &str, by: f64| crate::kit::text_button(key, label, None).on_press(move |s: &mut State| {
+        s.settings.nudge = Some((s.settings.nudge() * 1000.0 + by).max(1.0) / 1000.0);
+        s.save_settings();
+    });
+    let amount = row().gap(4.0).center_y().child(step("nudge-less-10", "−10", -10.0)).child(step("nudge-less", "−1", -1.0)).child(text(format!("{ms:.0} ms")).font(BODY).color(TEXT()).w(80.0)).child(step("nudge-more", "+1", 1.0)).child(step("nudge-more-10", "+10", 10.0));
+    let go = |key: &str, label: &str, how: Nudge| crate::kit::text_button(key, label, Some(CYAN())).on_press(move |s: &mut State| s.nudge_items(how));
+    let card = crate::kit::dialog::<State>("nudge", "Nudge items", 420.0, 16.0)
+        .gap(12.0)
+        .child(row().gap(12.0).center_y().child(text("By").font(SMALL).color(DIM()).w(40.0)).child(amount))
+        .child(row().gap(6.0).child(go("nudge-go-left", "◀ Nudge left", Nudge::Left)).child(go("nudge-go-right", "Nudge right ▶", Nudge::Right)))
+        .child(crate::kit::dialog_actions([crate::kit::text_button("nudge-close", "Close", None).on_press(|s: &mut State| s.nudge_open = false)]));
+    crate::kit::scrim("nudge-scrim", card, |s: &mut State| s.nudge_open = false)
+}
+
+impl State {
+    /// Escape or Enter closes the nudge or note filter dialog. Returns whether it took the key.
+    pub fn dialog_key(&mut self, e: &rune_ui::KeyEvent) -> bool {
+        let close = matches!(e.key, rune_ui::Key::Escape | rune_ui::Key::Enter);
+        if close && (self.nudge_open || self.piano.filter_open) {
+            (self.nudge_open, self.piano.filter_open) = (false, false);
+            return true;
+        }
+        false
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -95,7 +125,12 @@ mod tests {
         let was = get(&s);
         s.nudge_items(Nudge::Right);
         let step = get(&s).position - was.position;
-        assert!((step - NUDGE).abs() < 1e-9, "10 ms, snapping or not");
+        assert!((step - 0.010).abs() < 1e-9, "10 ms, snapping or not");
+        s.settings.nudge = Some(0.1);
+        let at = get(&s).position;
+        s.nudge_items(Nudge::Right);
+        assert!((get(&s).position - at - 0.1).abs() < 1e-9, "as far as the nudge dialog says");
+        s.settings.nudge = None;
         s.nudge_items(Nudge::RightShrink);
         assert!(get(&s).length < was.length);
         s.nudge_items(Nudge::LeftShrink);
