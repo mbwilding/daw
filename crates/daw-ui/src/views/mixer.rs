@@ -874,7 +874,14 @@ fn strip(s: &State, spec: StripSpec, width: f32, g: Geo) -> El {
         .fill(if master { STRIP_MASTER().alpha(0.82) } else { STRIP().alpha(0.74) })
         .backdrop_blur(crate::theme::blur(14.0))
         .border(1.0, if s.device_hover == Some(target) || (s.route_drag.is_some_and(|d| Some(d.from) != id) && s.route_hover == Some(id)) { CYAN().alpha(0.8) } else if selected { color.alpha(0.66) } else { fg(0.07) })
-        .child(el().w_full().h(4.0).radius(2.0).fill(color).box_shadow(glow(color, 14.0, 0.9)))
+        .child(match id {
+            Some(tid) => {
+                let key = g.part("strip-colour", &key);
+                let anchor = key.clone();
+                el().key(key).w_full().h(6.0).radius(3.0).fill(color).box_shadow(glow(color, 14.0, 0.9)).hover_fill(color.mix(fg(1.0), 0.3)).cursor(rune_ui::Cursor::Pointer).role("button").label(format!("{name} colour")).help("Click to colour this track, or every selected track when it's one of them; Ctrl or Shift click selects").on_press_tx(move |s: &mut State, tx: &mut Tx| s.colour_bar_press(tid, anchor.clone(), tx.mods()))
+            }
+            None => el().w_full().h(4.0).radius(2.0).fill(color).box_shadow(glow(color, 14.0, 0.9)),
+        })
         .child(
             row()
                 .gap(6.0)

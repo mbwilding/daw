@@ -258,6 +258,17 @@ fn appearance(s: &State) -> Vec<Row> {
         Row::Group("Track and item colours"),
         choice("New tracks get", new_track),
         toggle("colour-recording-pass", "Automatically colour any recording pass that adds takes or lanes", s.settings.colour_recording_pass),
+        toggle("tint-pooled", "Automatically colour any media items that share pooled MIDI events", s.settings.tint.pooled),
+        toggle("tint-track-label", "Set track label background to custom track colours", s.settings.tint.track_label),
+        toggle("tint-track-panel", "Tint track panel backgrounds", s.settings.tint.track_panel),
+        Row::Group("Tint media item waveform peaks to"),
+        toggle("tint-peaks-track", "Track colour", s.settings.tint.peaks.track),
+        toggle("tint-peaks-item", "Item colour", s.settings.tint.peaks.item),
+        toggle("tint-peaks-take", "Take colour", s.settings.tint.peaks.take),
+        Row::Group("Tint media item background to"),
+        toggle("tint-back-track", "Track colour", s.settings.tint.backgrounds.track),
+        toggle("tint-back-item", "Item colour", s.settings.tint.backgrounds.item),
+        toggle("tint-back-take", "Take colour", s.settings.tint.backgrounds.take),
         Row::Note("Set custom track colours from the Track menu, custom item and take colours from the Item menu."),
     ]
 }

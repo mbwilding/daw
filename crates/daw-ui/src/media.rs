@@ -346,8 +346,18 @@ impl State {
     pub fn duplicate_item(&mut self, r: ItemRef, pooled: bool) {
         if let Some(edit) = Edit::duplicate(&self.project, r.track, r.index, pooled) {
             let Some((end, length, lane)) = self.item(r).map(|i| (i.end(), i.length, i.lane)) else { return };
+            let uncoloured = self.item(r).is_some_and(|i| i.notes().is_some() && i.color.is_none() && i.take().is_some_and(|t| t.color.is_none()));
+            let depth = self.history.depth();
             self.ripple_edit(if pooled { "Duplicate pooled" } else { "Duplicate item" }, edit, &[(r.track, Some(lane), Gap::Shift { at: end, by: length })], &[]);
             self.item = self.project.track(r.track).and_then(|t| t.items.iter().position(|i| (i.position - end).abs() < 1e-9)).map(|index| ItemRef { track: r.track, index });
+            // REAPER colours items that share pooled MIDI alike, so they're seen together.
+            if pooled && uncoloured && self.settings.tint.pooled {
+                let pool = self.item(r).and_then(|i| i.pool());
+                let ids: Vec<daw_core::ItemId> = self.project.tracks.iter().flat_map(|t| t.items.iter()).filter(|i| pool.is_some() && i.pool() == pool).map(|i| i.id).collect();
+                let c = self.random_colour();
+                self.set_colour(&crate::colour::Target::Items(ids), Some(c));
+                self.history.squash(depth, "Duplicate pooled");
+            }
         }
     }
 

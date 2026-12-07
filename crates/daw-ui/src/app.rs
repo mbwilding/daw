@@ -3089,6 +3089,14 @@ pub fn run(options: Options) {
                     s.set_item("Fades", pad, i);
                 }
             }),
+            ("tints", |s| {
+                crate::demo::items(s);
+                let ids: Vec<_> = s.project.tracks.iter().map(|t| t.id).collect();
+                s.select_tracks(&ids);
+                s.random_colours(&s.track_target());
+                (s.settings.tint.track_label, s.settings.tint.track_panel) = (true, true);
+                s.select_tracks(&ids[1..2]);
+            }),
             ("midi-zoom", |s| {
                 crate::demo::items(s);
                 s.new_midi_item();

@@ -409,7 +409,7 @@ mod tests {
         let click = |rt: &mut rune_ui::Runtime<State>, k: usize, mods: Mods, t: f64| {
             rt.physical_input(rune_ui::PhysicalInput::Modifiers(mods));
             let r = crate::cursor::rect(rt, &format!("{}-{}", if t > 3.0 { "strip" } else { "row" }, ids[k].0));
-            let (x, y) = (r[0] + 60.0, r[1] + 8.0);
+            let (x, y) = (r[0] + 60.0, r[1] + 24.0);
             rt.pointer_down(x, y);
             rt.pointer_up(x, y);
             rt.frame(t);

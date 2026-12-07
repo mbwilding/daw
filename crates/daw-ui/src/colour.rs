@@ -379,6 +379,25 @@ impl State {
     }
 
     /// Open the colour picker on `target`, dropping from `anchor` when given.
+    /// A press on track `id`'s colour bar: with Ctrl or Shift it selects as the panel does,
+    /// otherwise it picks a colour.
+    pub fn colour_bar_press(&mut self, id: TrackId, anchor: String, mods: rune_ui::Mods) {
+        if mods.cmd || mods.ctrl || mods.shift {
+            self.click_track(id, mods);
+        } else {
+            self.pick_track_colour(id, anchor);
+        }
+    }
+
+    /// A click on track `id`'s colour: the picker for the selected tracks when it's one of them,
+    /// or for it alone, which it selects.
+    pub fn pick_track_colour(&mut self, id: TrackId, anchor: String) {
+        if !self.selected_tracks().contains(&id) {
+            self.select_tracks(&[id]);
+        }
+        self.open_colour_picker(self.track_target(), Some(anchor));
+    }
+
     pub fn open_colour_picker(&mut self, target: Target, anchor: Option<String>) {
         if target.is_empty() {
             self.notice = Some("Select something to colour first".into());
@@ -506,6 +525,31 @@ mod tests {
 
     fn colours(s: &State) -> Vec<Option<Rgb>> {
         s.project.tracks.iter().map(|t| t.color).collect()
+    }
+
+    #[test]
+    fn a_tracks_colour_bar_picks_for_the_selected_tracks_and_tints_follow_the_settings() {
+        let mut s = State::new();
+        crate::demo::items(&mut s);
+        let ids: Vec<TrackId> = s.project.tracks.iter().map(|t| t.id).collect();
+        s.select_tracks(&ids[..2]);
+        s.colour_bar_press(ids[1], "x".into(), Default::default());
+        assert!(s.colour_picker.is_some());
+        assert_eq!(s.selected_tracks(), ids[..2], "one of the selected: all of them");
+        s.colour_picker = None;
+        s.colour_bar_press(ids[3], "x".into(), Default::default());
+        assert_eq!(s.selected_tracks(), [ids[3]], "another: it alone");
+        s.colour_bar_press(ids[0], "x".into(), rune_ui::Mods { shift: true, ..Default::default() });
+        assert_eq!(s.selected_tracks().len(), 4, "Shift selects a run");
+        let mut item = s.project.tracks[0].items[0].clone();
+        item.color = Some(daw_core::Rgb(0x112233));
+        let track = Some(daw_core::Rgb(0x445566));
+        let mut by = daw_core::settings::TintBy::default();
+        assert_eq!(item.tinted(track, by), item.color);
+        by.item = false;
+        assert_eq!(item.tinted(track, by), track);
+        by.track = false;
+        assert_eq!(item.tinted(track, by), None);
     }
 
     #[test]

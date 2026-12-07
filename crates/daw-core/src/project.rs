@@ -1670,6 +1670,11 @@ impl Item {
 
     /// The custom colour it's drawn in: its playing take's, its own, then its track's `track`,
     /// as REAPER's take colours override item colours, which override track colours.
+    /// [`Item::shown_color`] from only the colours `by` allows.
+    pub fn tinted(&self, track: Option<Rgb>, by: crate::settings::TintBy) -> Option<Rgb> {
+        self.take().and_then(|t| t.color).filter(|_| by.take).or(self.color.filter(|_| by.item)).or(track.filter(|_| by.track))
+    }
+
     pub fn shown_color(&self, track: Option<Rgb>) -> Option<Rgb> {
         self.take().and_then(|t| t.color).or(self.color).or(track)
     }

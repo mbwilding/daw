@@ -203,6 +203,9 @@ pub struct Settings {
     /// color any recording pass that adds takes or lanes".
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub colour_recording_pass: bool,
+    /// What custom colours tint, as REAPER's appearance preferences.
+    #[serde(default, skip_serializing_if = "crate::serde_util::is_default")]
+    pub tint: Tint,
     /// Colours picked lately, newest first.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub recent_colours: Vec<crate::Rgb>,
@@ -215,6 +218,45 @@ pub struct Settings {
 pub const RECENT_COLOURS: usize = 10;
 /// How many colours the picker's own palette holds, as REAPER's 16 custom colours.
 pub const CUSTOM_COLOURS: usize = 16;
+
+/// Which custom colours tint something: the track's, the item's and the take's, the most
+/// particular winning.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(default)]
+pub struct TintBy {
+    pub track: bool,
+    pub item: bool,
+    pub take: bool,
+}
+
+impl Default for TintBy {
+    fn default() -> Self {
+        TintBy { track: true, item: true, take: true }
+    }
+}
+
+/// REAPER's colour tinting preferences, with its defaults, except the track label, which it
+/// has on and we leave as an option.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(default)]
+pub struct Tint {
+    /// "Tint media item waveform peaks to".
+    pub peaks: TintBy,
+    /// "Tint media item background to".
+    pub backgrounds: TintBy,
+    /// "Set track label background to custom track colors".
+    pub track_label: bool,
+    /// "Tint track panel backgrounds".
+    pub track_panel: bool,
+    /// "Automatically color any media items that share pooled MIDI events".
+    pub pooled: bool,
+}
+
+impl Default for Tint {
+    fn default() -> Self {
+        Tint { peaks: TintBy::default(), backgrounds: TintBy::default(), track_label: false, track_panel: false, pooled: true }
+    }
+}
 
 /// REAPER's MIDI editor View options, with its defaults.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, schemars::JsonSchema)]

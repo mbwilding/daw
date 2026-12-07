@@ -205,6 +205,9 @@ pub fn midi_view_menu(s: &State) -> PopupMenu {
         .item(item("midi-rows-shorter", "Zoom out vertically (PageDown)"))
 }
 
+/// The tint preferences, by the part of their command id after `tint-`.
+const TINTS: [&str; 9] = ["pooled", "track-label", "track-panel", "peaks-track", "peaks-item", "peaks-take", "back-track", "back-item", "back-take"];
+
 fn view_menu(s: &State) -> PopupMenu {
     let panels = PopupMenu::new()
         .item(item("dock-mixer", "Mixer").checked(s.dock == Dock::Mixer))
@@ -644,6 +647,7 @@ pub enum Cmd {
     CopyBuild,
     /// Stop unlooped items' edges at their source's start and end, or let them pass.
     LimitEdges,
+    Tint(&'static &'static str),
     /// REAPER's "Loop section of audio item source" for the selected items.
     ItemLoopSection,
     /// The dynamic split dialog.
@@ -1374,6 +1378,7 @@ impl Cmd {
             c if crate::colour::Action::parse(c).is_some() => Cmd::Colour(crate::colour::Action::parse(c)?),
             c if c.starts_with("new-track-colour-") => Cmd::NewTrackColour(daw_core::colour::NewTrackColour::ALL.into_iter().find(|x| x.key() == &c[17..])?),
             "colour-recording-pass" => Cmd::ColourRecordingPass,
+            t if t.starts_with("tint-") && matches!(&t[5..], "pooled" | "track-label" | "track-panel" | "peaks-track" | "peaks-item" | "peaks-take" | "back-track" | "back-item" | "back-take") => Cmd::Tint(&TINTS[TINTS.iter().position(|x| *x == &t[5..])?]),
             "item-timebase-track" => Cmd::ItemTimebase(None),
             m if m.starts_with("track-timebase-") => Cmd::TrackTimebase(Some(Timebase::parse(&m[15..])?)),
             m if m.starts_with("item-timebase-") => Cmd::ItemTimebase(Some(Timebase::parse(&m[14..])?)),
@@ -1659,6 +1664,22 @@ pub fn run(s: &mut State, cmd: Cmd) -> Ran {
         Cmd::CopyBuild => {
             s.notice = Some("Build details copied".into());
             return Ran::Ui(Ui::CopyText(crate::about::build().report()));
+        }
+        Cmd::Tint(what) => {
+            let t = &mut s.settings.tint;
+            let on = match *what {
+                "pooled" => &mut t.pooled,
+                "track-label" => &mut t.track_label,
+                "track-panel" => &mut t.track_panel,
+                "peaks-track" => &mut t.peaks.track,
+                "peaks-item" => &mut t.peaks.item,
+                "peaks-take" => &mut t.peaks.take,
+                "back-track" => &mut t.backgrounds.track,
+                "back-item" => &mut t.backgrounds.item,
+                _ => &mut t.backgrounds.take,
+            };
+            *on = !*on;
+            s.save_settings();
         }
         Cmd::LimitEdges => {
             s.settings.limit_edges = !s.settings.limit_edges;

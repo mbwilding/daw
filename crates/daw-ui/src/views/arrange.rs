@@ -826,6 +826,25 @@ struct RowInfo {
     layout: RowLayout,
 }
 
+/// The track's colour down its panel's edge: click it to colour the track, or every selected
+/// track when it's one of them.
+fn colour_bar(id: TrackId, name: &str, color: Color, audible: bool, selected: bool) -> El {
+    let key = format!("track-colour-{}", id.0);
+    let anchor = key.clone();
+    el().key(key)
+        .w(6.0)
+        .h_full()
+        .fill(color)
+        .opacity(if audible { 1.0 } else { 0.35 })
+        .box_shadow(glow(color, if selected { 18.0 } else { 10.0 }, 0.8))
+        .hover_fill(color.mix(fg(1.0), 0.3))
+        .cursor(Cursor::Pointer)
+        .role("button")
+        .label(format!("{name} colour"))
+        .help("Click to colour this track, or every selected track when it's one of them; Ctrl or Shift click selects")
+        .on_press_tx(move |s: &mut State, tx: &mut Tx| s.colour_bar_press(id, anchor.clone(), tx.mods()))
+}
+
 fn header(s: &State, t: &Track, info: RowInfo) -> El {
     let id = t.id;
     let color = track_rgb(t.color);
@@ -836,10 +855,14 @@ fn header(s: &State, t: &Track, info: RowInfo) -> El {
     let name: El = if s.renaming == Some(id) {
         kit::field::rename(kit::field::inline("rename", &s.rename, |s: &mut State| &mut s.rename), |s: &mut State| s.finish_rename(), |s: &mut State| s.renaming = None)
     } else {
+        let label = s.settings.tint.track_label && t.color.is_some();
         text(t.name.clone())
             .key(format!("track-name-{}", id.0))
             .font(NAME)
-            .color(if audible { TEXT() } else { DIM() })
+            .color(if label { INK() } else if audible { TEXT() } else { DIM() })
+            .fill(if label { color.alpha(if audible { 0.9 } else { 0.45 }) } else { Color::TRANSPARENT })
+            .px(if label { 6.0 } else { 0.0 })
+            .radius(5.0)
             .truncate()
             .grow(1.0)
             .min_w(0.0)
@@ -969,9 +992,9 @@ fn header(s: &State, t: &Track, info: RowInfo) -> El {
     row()
         .w(PANEL_W)
         .h_full()
-        .fill(if selected { PANEL().mix(color, 0.14) } else { PANEL().alpha(0.55) })
+        .fill(if selected { PANEL().mix(color, 0.14) } else if s.settings.tint.track_panel && t.color.is_some() { PANEL().mix(color, 0.035) } else { PANEL().alpha(0.55) })
         .children(selected.then(|| el().key(format!("track-picked-{}", id.0)).absolute(0.0, 0.0).w(PANEL_W).h_full().border(1.0, color.alpha(0.55))))
-        .child(el().w(4.0).h_full().fill(color).opacity(if audible { 1.0 } else { 0.35 }).box_shadow(glow(color, if selected { 18.0 } else { 10.0 }, 0.8)))
+        .child(colour_bar(id, &t.name, color, audible, selected))
         .child(
             col()
                 .grow(1.0)
@@ -1336,8 +1359,10 @@ fn item_el(s: &State, t: &Track, index: usize, info: &RowInfo, rows: &Rc<[TrackI
     let item = &t.items[index];
     let id = item.id.0;
     let r = ItemRef { track: t.id, index };
-    let tint = item.shown_color(t.color);
-    let color = track_rgb(tint);
+    let tints = s.settings.tint;
+    let color = track_rgb(item.tinted(t.color, tints.backgrounds));
+    let tint = item.tinted(t.color, tints.peaks);
+    let peak_tone = track_rgb(tint);
     let tint = tint.map_or(u32::MAX, |c| c.0);
     let selected = s.item_selected(r);
     let dragging = dragged.filter(|d| d.drag.item == r).map(|d| d.drag);
@@ -1369,13 +1394,13 @@ fn item_el(s: &State, t: &Track, index: usize, info: &RowInfo, rows: &Rc<[TrackI
             None => row().grow(1.0).px(8.0).center_y().child(text("Loading…").font(TINY).color(TEXT_2())),
         }
     } else if let Some(c) = item.click_source() {
-        let tone = if live { color.mix(fg(1.0), 0.35) } else { color.alpha(0.5) };
+        let tone = if live { peak_tone.mix(fg(1.0), 0.35) } else { peak_tone.alpha(0.5) };
         let (a, b) = visible;
         let vw = (b - a).max(1.0);
         let key = (vw as i32, a as i32, w.to_bits(), wave_h as i32, item.position.to_bits(), item.offset.to_bits(), item.length.to_bits(), item.looped, tint, live, crate::clicks::key(c), tempo_key(&s.project.tempo));
         el().w_full().h(wave_h).child(memo(format!("clicks-{id}"), key, || canvas(crate::clicks::ticks(item, c, &s.project.tempo, (w, wave_h), (a, b), tone)).absolute(0.0, 0.0).size(w, wave_h)))
     } else if let Some(notes) = item.notes() {
-        let tone = if live { color.mix(fg(1.0), 0.35) } else { color.alpha(0.5) };
+        let tone = if live { peak_tone.mix(fg(1.0), 0.35) } else { peak_tone.alpha(0.5) };
         let key = (w as i32, wave_h as i32, item.offset.to_bits(), item.length.to_bits(), tint, live, (item.looped, item.midi_length().map(f64::to_bits)), notes.len(), notes.iter().map(|n| n.start.to_bits() ^ (n.pitch as u64) << 3 ^ n.length.to_bits()).fold(0u64, |a, b| a.rotate_left(5) ^ b));
         let tempo = &s.project.tempo;
         let key = (key, tempo_key(tempo));
@@ -1390,12 +1415,12 @@ fn item_el(s: &State, t: &Track, index: usize, info: &RowInfo, rows: &Rc<[TrackI
             let period = item.loop_period(clip.secs());
             let zoom = s.peaks_zoom;
             let key = ((vw as i32, wave_h as i32, item.offset.to_bits(), item.length.to_bits(), span.0.to_bits(), span.1.to_bits(), tint, live, clip.frames(), warp.as_ref().map_or(0, |w| w.key())), item.channels.label(), clip.source_channels, period.map(f64::to_bits), zoom.to_bits());
-            let tone = if live { color.mix(fg(1.0), 0.2) } else { color.alpha(0.5) };
+            let tone = if live { peak_tone.mix(fg(1.0), 0.2) } else { peak_tone.alpha(0.5) };
             let thumbs = item.audio_path().filter(|p| daw_media::is_video(p)).and_then(|p| s.thumbs.get(p)).map(|strip| thumbnails(&strip, item, w, (a, b), wave_h, if live { 0.55 } else { 0.25 }));
             el().w_full().h(wave_h).children(thumbs).child(memo(format!("wave-{id}"), key, || canvas(waveform(&clip.peaks, clip.rate, clip.source_channels, item, warp.as_ref(), span, (vw, wave_h), tone, period, zoom)).absolute(a, 0.0).size(vw, wave_h)))
         }
         Some(Status::Failed(e)) => row().grow(1.0).px(8.0).center_y().child(text(format!("Missing: {e}")).font(TINY).color(REC()).truncate()),
-        _ => match live_wave(s, t.id, Some((item.position, item.end())), x, wave_h, if live { color.mix(fg(1.0), 0.2) } else { color.alpha(0.5) }) {
+        _ => match live_wave(s, t.id, Some((item.position, item.end())), x, wave_h, if live { peak_tone.mix(fg(1.0), 0.2) } else { peak_tone.alpha(0.5) }) {
             Some(wave) => el().w_full().h(wave_h).child(wave),
             None => {
                 let path = item.source_key();
@@ -1404,7 +1429,7 @@ fn item_el(s: &State, t: &Track, index: usize, info: &RowInfo, rows: &Rc<[TrackI
                 let (a, b) = visible;
                 let wave = path.and_then(|p| s.media.partial(p)).filter(|_| b - a >= 1.0).map(|(peaks, rate)| {
                     let span = (a as f64 / w as f64, b as f64 / w as f64);
-                    canvas(waveform(&peaks, rate, 1, item, item.warp().as_ref(), span, (b - a, wave_h), if live { color.mix(fg(1.0), 0.2) } else { color.alpha(0.5) }, None, s.peaks_zoom)).absolute(a, 0.0).size(b - a, wave_h)
+                    canvas(waveform(&peaks, rate, 1, item, item.warp().as_ref(), span, (b - a, wave_h), if live { peak_tone.mix(fg(1.0), 0.2) } else { peak_tone.alpha(0.5) }, None, s.peaks_zoom)).absolute(a, 0.0).size(b - a, wave_h)
                 });
                 el().w_full().h(wave_h).children(wave).child(loading_badge(pct, a))
             }
