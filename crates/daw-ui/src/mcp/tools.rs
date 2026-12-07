@@ -2751,7 +2751,9 @@ fn layout(s: &mut State, a: LayoutArgs, cx: &mut Ctx) -> Result<Value, String> {
                 s.settings.sizes.browser = Some(w.min(s.browser_most()).max(BROWSER_MIN));
             }
             if let Some(h) = a.dock_height {
-                s.settings.sizes.dock = Some(h.min(s.dock_most()).max(DOCK_MIN));
+                let h = h.min(s.dock_most()).max(DOCK_MIN);
+                s.settings.sizes.dock = Some(h);
+                s.settings.sizes.docks.insert(s.dock, h);
             }
             s.save_settings();
         }

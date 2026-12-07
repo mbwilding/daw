@@ -353,7 +353,7 @@ impl State {
     }
 
     pub fn dock_h(&self) -> f32 {
-        self.settings.sizes.dock().min(self.dock_most())
+        self.settings.sizes.dock_for(self.dock).min(self.dock_most())
     }
 
     /// How wide the browser can be: until the arrange is down to its track panel and some lanes.

@@ -148,7 +148,8 @@ fn edge() -> El {
                         rune_ui::Phase::Down => s.resize_from = Some(s.dock_h()),
                         rune_ui::Phase::Move => {
                             if let Some(from) = s.resize_from {
-                                s.settings.sizes.dock = Some((from - d.dy).clamp(daw_core::layout::DOCK_MIN, s.dock_most()));
+                                let h = (from - d.dy).clamp(daw_core::layout::DOCK_MIN, s.dock_most());
+                                s.settings.sizes.docks.insert(s.dock, h);
                             }
                         }
                         _ => {

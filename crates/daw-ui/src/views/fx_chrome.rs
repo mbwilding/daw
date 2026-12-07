@@ -165,18 +165,18 @@ fn browser(s: &State, owner: Option<TrackId>, slot: usize) -> El {
 /// A/B: which state shows, pressed to switch, and copying either over the other.
 fn ab(s: &State, owner: Option<TrackId>, slot: usize) -> El {
     let (b, same) = s.ab_state(owner, slot);
-    let switch = fx_kit::toggle("fx-ab", if b { "B" } else { "A" }, b, VIOLET(), "Switch between two states to compare them", move |s: &mut State| {
+    let switch = fx_kit::toggle("fx-ab", if b { "A/B: B" } else { "A/B: A" }, b, VIOLET(), "Switch between two states to compare them", move |s: &mut State| {
         let done = s.ab_switch(owner, slot).map(drop);
         report(s, done)
     });
-    let (key, label, help) = if b { ("fx-ab-to-a", "→A", "Copy B over A") } else { ("fx-ab-to-b", "→B", "Copy A over B") };
-    let copy = action(key, label, help, 36.0);
+    let (key, label, help) = if b { ("fx-ab-to-a", "Copy to A", "Copy B over A") } else { ("fx-ab-to-b", "Copy to B", "Copy A over B") };
+    let copy = action(key, label, help, 68.0);
     let copy = if same { copy.opacity(0.45) } else { copy };
     let copy = copy.on_press(move |s: &mut State| {
         let done = s.ab_copy(owner, slot, !b);
         report(s, done)
     });
-    row().gap(2.0).center_y().child(switch.w(36.0)).child(copy)
+    row().gap(2.0).center_y().child(switch.w(64.0)).child(copy)
 }
 
 /// What sits beside every built-in editor's name: the preset browser, or the name field while
@@ -188,9 +188,7 @@ pub fn head(s: &State, owner: Option<TrackId>, slot: usize) -> El {
     };
     let kind = s.chain(owner).get(slot).and_then(|f| f.builtin).map_or("", |b| b.kind());
     let on = s.fx_chrome.instances;
-    let instances = crate::kit::ghost_button("fx-instances", crate::kit::icon::GRID, 30.0, format!("Every {kind} in the project: open one, or lay its curve over this one's"));
-    let instances = if on { instances.fill(TEAL().alpha(0.18)).border(1.0, TEAL().alpha(0.7)) } else { instances };
-    let instances = instances.role("switch").on_press(|s: &mut State| s.fx_chrome.instances = !s.fx_chrome.instances);
+    let instances = fx_kit::toggle("fx-instances", &format!("All {kind}s"), on, TEAL(), "Every one of these in the project: open one, or lay its curve over this one's", |s: &mut State| s.fx_chrome.instances = !s.fx_chrome.instances);
     row().gap(6.0).center_y().child(presets).child(ab(s, owner, slot)).child(instances)
 }
 

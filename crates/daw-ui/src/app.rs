@@ -1453,7 +1453,7 @@ impl State {
     /// The mixer docked and as tall as the window lets it be, so it lays out in full.
     pub fn big_mixer(&mut self) {
         self.show_dock(Dock::Mixer);
-        self.settings.sizes.dock = Some(self.dock_most());
+        self.settings.sizes.docks.insert(Dock::Mixer, self.dock_most());
     }
 
     pub fn toggle_loop(&mut self) {
@@ -2414,7 +2414,7 @@ fn synth_scene(s: &mut State, tab: crate::views::synthesiser::SynthTab) {
     syn.oscs[1].keys = [36, 72];
     s.change_chain(Some(id), "Synthesiser", Gesture::Step, |fx| fx.insert(0, daw_core::FxSlot::instrument(daw_core::Instrument::Synthesiser(Box::new(syn)))));
     s.fx_focus = Some(0);
-    s.settings.sizes.dock = Some(900.0);
+    (s.settings.sizes.dock, s.settings.sizes.docks) = (Some(900.0), Default::default());
     s.synth_tab = tab;
     s.synth_source = ModSource::Lfo(0);
     s.synth_step = Some(3);
@@ -2812,7 +2812,7 @@ pub fn run(options: Options) {
             ("squashed", |s| {
                 crate::demo::items(s);
                 s.selected = Some(s.project.tracks[1].id);
-                s.settings.sizes.dock = Some(200.0);
+                (s.settings.sizes.dock, s.settings.sizes.docks) = (Some(200.0), [(Dock::Fx, 200.0)].into());
             }),
             ("recent", |s| {
                 crate::demo::items(s);

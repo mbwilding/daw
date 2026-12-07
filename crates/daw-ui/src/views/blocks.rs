@@ -258,9 +258,8 @@ fn block(s: &State, g: &Grid, owner: Option<TrackId>, k: usize, f: &FxSlot, focu
     let power = el()
         .key(format!("block-on-{k}"))
         .size(14.0, 14.0)
-        .radius(7.0)
-        .fill(if on { color } else { fg(0.06) })
-        .border(1.5, if on { color } else { GHOST() })
+        .center()
+        .child(crate::kit::icon::POWER.el(13.0, if on { color } else { GHOST() }))
         .role("switch")
         .label(format!("{} on", f.name))
         .help(if on { "Bypass this block" } else { "Turn this block on" })
@@ -496,6 +495,7 @@ fn plug(owner: Option<TrackId>, n: usize, from: From, to: Option<usize>, (gain, 
         .fill(PANEL())
         .border(1.0, fg(0.18))
         .hover_fill(CYAN().alpha(0.3))
+        .group_opacity(if gain != 0.0 || mapped { 1.0 } else { 0.0 }, 1.0)
         .role("button")
         .label("Add a block here")
         .help("Press to put a block here, drop a block to move it here, right click for the cable's level and channels")
@@ -580,7 +580,7 @@ pub fn view(s: &State, owner: Option<TrackId>, focus: Option<usize>, tall: bool)
         };
         sh = sh.stroke_path(&path, 6.0, LineCap::Round, tone.alpha(0.07)).stroke_path(&path, 1.8, LineCap::Round, tone.alpha(if gain != 0.0 { 0.9 } else { 0.5 }));
     }
-    let mut board = el().key("blocks").size(w, h).child(canvas(sh).absolute(0.0, 0.0).size(w, h));
+    let mut board = el().key("blocks").hover_group().size(w, h).child(canvas(sh).absolute(0.0, 0.0).size(w, h));
     for &(f, to, _, _) in &all {
         let [a, b, c, d] = handles(out_of(&g, f), into(&g, f, to, w));
         let (lo, hi) = ([a[0].min(d[0]) - 6.0, a[1].min(d[1]) - 6.0], [a[0].max(d[0]) + 6.0, a[1].max(d[1]) + 6.0]);

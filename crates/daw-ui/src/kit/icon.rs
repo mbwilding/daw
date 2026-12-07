@@ -41,6 +41,7 @@ pub const DRIVE: Icon = line(&["M3 14h18v5a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1z", "M3 
 pub const FOLDER: Icon = line(&["M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"]);
 pub const FILE: Icon = line(&["M6 3h8l4 4v14H6z", "M14 3v4h4", "M9 15v-3", "M12 17v-7", "M15 15v-2"]);
 pub const CLOSE: Icon = line(&["M6 6l12 12", "M18 6L6 18"]);
+pub const POWER: Icon = line(&["M12 3v9", "M6.3 7a8 8 0 1 0 11.4 0"]);
 pub const PLUS: Icon = line(&["M12 5v14", "M5 12h14"]);
 pub const MENU: Icon = line(&["M4 7h16", "M4 12h16", "M4 17h16"]);
 pub const GRID: Icon = line(&["M5 4h5a1 1 0 0 1 1 1v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1z", "M14 4h5a1 1 0 0 1 1 1v5a1 1 0 0 1-1 1h-5a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1z", "M5 13h5a1 1 0 0 1 1 1v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1v-5a1 1 0 0 1 1-1z", "M14 13h5a1 1 0 0 1 1 1v5a1 1 0 0 1-1 1h-5a1 1 0 0 1-1-1v-5a1 1 0 0 1 1-1z"]);

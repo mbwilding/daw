@@ -127,19 +127,25 @@ pub const DOCK_MIN: f32 = 160.0;
 /// How tall the bottom panel is until it's dragged, whichever tab shows.
 pub const DOCK_H: f32 = 440.0;
 
+/// The FX chain starts taller, so its editors have room under the blocks.
+pub const FX_DOCK_H: f32 = 560.0;
+
 /// Panel sizes dragged away from their defaults.
 #[derive(Clone, PartialEq, Debug, Default, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct Sizes {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub browser: Option<f32>,
-    /// The bottom panel's height, the same for every tab.
+    /// The bottom panel's height, for tabs without one of their own.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dock: Option<f32>,
+    /// Each tab's own height, once it's been dragged.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub docks: BTreeMap<Panel, f32>,
 }
 
 impl Sizes {
     pub fn is_empty(&self) -> bool {
-        self.browser.is_none() && self.dock.is_none()
+        self.browser.is_none() && self.dock.is_none() && self.docks.is_empty()
     }
 
     pub fn browser(&self) -> f32 {
@@ -148,6 +154,15 @@ impl Sizes {
 
     pub fn dock(&self) -> f32 {
         self.dock.map_or(DOCK_H, |h| h.max(DOCK_MIN))
+    }
+
+    /// How tall the bottom panel is while it shows `p`.
+    pub fn dock_for(&self, p: Panel) -> f32 {
+        match self.docks.get(&p) {
+            Some(h) => h.max(DOCK_MIN),
+            None if p == Panel::Fx => self.dock().max(FX_DOCK_H),
+            None => self.dock(),
+        }
     }
 }
 
