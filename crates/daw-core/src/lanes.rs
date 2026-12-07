@@ -264,7 +264,7 @@ mod tests {
     use crate::project::{Item, TrackId};
 
     fn track(items: &[(u16, f64, f64)]) -> Track {
-        let mut t = Track::new(TrackId(1), "t", crate::project::Rgb(0));
+        let mut t = Track::new(TrackId(1), "t", None);
         t.fixed_lanes = Some(FixedLanes::new(3));
         t.items = items.iter().map(|&(lane, at, len)| Item { lane, ..Item::audio("a.wav", at, len) }).collect();
         t

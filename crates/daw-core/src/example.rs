@@ -66,6 +66,7 @@ pub fn song() -> Project {
     let add = |p: &mut Project, name: &str| {
         let mut t = p.new_track();
         t.name = name.into();
+        t.color = Some(crate::PALETTE[p.tracks.len() % crate::PALETTE.len()]);
         p.tracks.push(t);
         p.tracks.len() - 1
     };
@@ -119,7 +120,7 @@ pub fn song() -> Project {
     }));
     FxSlot::number(&mut p.master.fx);
     let bar = bar_secs();
-    p.regions = [("Intro", 0, 4), ("Groove", 4, 8), ("Full", 8, BARS)].map(|(name, a, b)| Region { name: name.into(), start: a as f64 * bar, end: b as f64 * bar, color: crate::PALETTE[a % crate::PALETTE.len()], matrix: Default::default() }).to_vec();
+    p.regions = [("Intro", 0, 4), ("Groove", 4, 8), ("Full", 8, BARS)].map(|(name, a, b)| Region { name: name.into(), start: a as f64 * bar, end: b as f64 * bar, color: Some(crate::PALETTE[a % crate::PALETTE.len()]), matrix: Default::default() }).to_vec();
     p.markers.push(Marker::new(8.0 * bar, "Arp in"));
     p.assign_item_ids();
     p

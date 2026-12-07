@@ -334,12 +334,12 @@ fn tempo(t: &crate::Tempo, gap: &Gap) -> crate::Tempo {
 mod tests {
     use super::*;
     use crate::automation::Target;
-    use crate::project::{Item, Marker, Region, Rgb, Track};
+    use crate::project::{Item, Marker, Region, Track};
 
     fn project() -> Project {
         let mut p = Project::default();
         for k in 0..2 {
-            let mut t = Track::new(TrackId(10 + k), format!("T{k}"), Rgb(0));
+            let mut t = Track::new(TrackId(10 + k), format!("T{k}"), None);
             for (n, at) in [0.0, 4.0, 8.0].into_iter().enumerate() {
                 let mut i = Item::audio("a.wav", at, 2.0);
                 i.id = ItemId(100 + k * 10 + n as u64);
@@ -351,7 +351,7 @@ mod tests {
             p.tracks.push(t);
         }
         p.markers = vec![Marker::new(5.0, "A"), Marker::new(9.0, "B")];
-        p.regions = vec![Region { name: "R".into(), start: 4.0, end: 10.0, color: Rgb(0), matrix: Default::default() }];
+        p.regions = vec![Region { name: "R".into(), start: 4.0, end: 10.0, color: None, matrix: Default::default() }];
         p.tempo.changes = vec![Point::new(20.0, 140.0)];
         p.next_id = 1000;
         p

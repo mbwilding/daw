@@ -778,6 +778,9 @@ pub struct Take {
     /// over the item without splitting or stretching it.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub guides: Vec<f64>,
+    /// Its custom colour, over its item's and track's, as REAPER's take colour.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub color: Option<Rgb>,
 }
 
 /// A mark inside a take, as REAPER's take markers.
@@ -853,7 +856,7 @@ impl TakeEnv {
 
 impl Take {
     pub fn midi(notes: Vec<Note>) -> Self {
-        Take { name: "MIDI".into(), source: Source::Midi { notes, cc: Vec::new(), pool: None, expression: Vec::new(), text: Vec::new(), tempo: None, length: 0.0 }, volume: None, pan: None, mute: None, pitch: None, fx: Vec::new(), fx_oversample: Default::default(), fx_pdc: Default::default(), markers: Vec::new(), gain_db: 0.0, balance: 0.0, polarity: false, guides: Vec::new() }
+        Take { name: "MIDI".into(), source: Source::Midi { notes, cc: Vec::new(), pool: None, expression: Vec::new(), text: Vec::new(), tempo: None, length: 0.0 }, volume: None, pan: None, mute: None, pitch: None, fx: Vec::new(), fx_oversample: Default::default(), fx_pdc: Default::default(), markers: Vec::new(), gain_db: 0.0, balance: 0.0, polarity: false, guides: Vec::new(), color: None }
     }
 
     pub fn audio(path: impl Into<PathBuf>) -> Self {
@@ -872,7 +875,7 @@ impl Take {
     /// A take of the file at `path`, named after it.
     fn named(path: PathBuf, source: impl FnOnce(PathBuf) -> Source) -> Self {
         let name = path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
-        Take { name, source: source(path), volume: None, pan: None, mute: None, pitch: None, fx: Vec::new(), fx_oversample: Default::default(), fx_pdc: Default::default(), markers: Vec::new(), gain_db: 0.0, balance: 0.0, polarity: false, guides: Vec::new() }
+        Take { name, source: source(path), volume: None, pan: None, mute: None, pitch: None, fx: Vec::new(), fx_oversample: Default::default(), fx_pdc: Default::default(), markers: Vec::new(), gain_db: 0.0, balance: 0.0, polarity: false, guides: Vec::new(), color: None }
     }
 }
 
@@ -905,7 +908,7 @@ pub struct Item {
     pub active_take: usize,
     pub muted: bool,
     /// Overrides the track colour.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub color: Option<Rgb>,
     /// What a tempo change does to it, or its track's choice.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1660,6 +1663,12 @@ impl Item {
         self.takes.get(self.active_take)
     }
 
+    /// The custom colour it's drawn in: its playing take's, its own, then its track's `track`,
+    /// as REAPER's take colours override item colours, which override track colours.
+    pub fn shown_color(&self, track: Option<Rgb>) -> Option<Rgb> {
+        self.take().and_then(|t| t.color).or(self.color).or(track)
+    }
+
     /// The gain it plays at: its volume and its playing take's, the take's polarity flipping it.
     pub fn play_gain(&self) -> f32 {
         let (db, flip) = self.take().map_or((0.0, false), |t| (t.gain_db, t.polarity));
@@ -1876,7 +1885,9 @@ impl Input {
 pub struct Track {
     pub id: TrackId,
     pub name: String,
-    pub color: Rgb,
+    /// Its custom colour, or none to draw in the theme's, as REAPER's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub color: Option<Rgb>,
     pub volume_db: f32,
     pub pan: f32,
     /// A mono track mixes its items and input to one channel before its effects, so its pan
@@ -2329,7 +2340,7 @@ impl Track {
         crate::strip::Stage { db: self.volume_db, pan: self.pan, width: self.width, dual: self.dual_pan, mode: self.pan_mode, law: self.pan_law.unwrap_or(law), polarity: self.polarity }
     }
 
-    pub fn new(id: TrackId, name: impl Into<String>, color: Rgb) -> Self {
+    pub fn new(id: TrackId, name: impl Into<String>, color: Option<Rgb>) -> Self {
         Self {
             id,
             name: name.into(),
@@ -2465,7 +2476,9 @@ pub struct Region {
     pub name: String,
     pub start: f64,
     pub end: f64,
-    pub color: Rgb,
+    /// Its custom colour, or none for the theme's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub color: Option<Rgb>,
     /// Its row of the region render matrix.
     #[serde(flatten)]
     pub matrix: RenderRow,
@@ -2537,12 +2550,15 @@ pub struct Marker {
     /// Which of the ruler's marker lanes it sits in, from the top, as REAPER 7's ruler lanes.
     #[serde(default, skip_serializing_if = "crate::serde_util::is_default")]
     pub lane: u16,
+    /// Its custom colour, or none for the theme's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub color: Option<Rgb>,
 }
 
 impl Marker {
     /// A marker at `position` seconds in the first marker lane.
     pub fn new(position: f64, name: impl Into<String>) -> Self {
-        Marker { position, name: name.into(), lane: 0 }
+        Marker { position, name: name.into(), lane: 0, color: None }
     }
 }
 
@@ -2788,7 +2804,7 @@ impl Project {
     pub fn new_track(&mut self) -> Track {
         let id = self.alloc_id();
         let n = self.tracks.len();
-        Track::new(id, format!("Track {}", n + 1), PALETTE[n % PALETTE.len()])
+        Track::new(id, format!("Track {}", n + 1), None)
     }
 
     pub fn index_of(&self, id: TrackId) -> Option<usize> {

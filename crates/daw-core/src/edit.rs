@@ -22,7 +22,8 @@ pub enum Edit {
     SetMidiOut { id: TrackId, out: Option<crate::project::MidiOut> },
     SetInput { id: TrackId, input: Input },
     Rename { id: TrackId, name: String },
-    Color { id: TrackId, color: Rgb },
+    /// A track's custom colour, or none to draw it in the theme's, as REAPER's track colour.
+    Color { id: TrackId, color: Option<Rgb> },
     Parent { id: TrackId, parent: Option<TrackId> },
     Collapse { id: TrackId, on: bool },
     /// Set how tall a track's row is in the arrange view, in points, or `None` for the default.
@@ -198,6 +199,11 @@ pub enum Edit {
     /// trim together; 0 takes them out of their groups. A new group's number is any unused one
     /// (get_state's next_id).
     GroupItems { ids: Vec<ItemId>, group: u64 },
+    /// An item's custom colour, by its id, over its track's, or none.
+    ItemColor { id: ItemId, color: Option<Rgb> },
+    /// The custom colour of an item's take, by the item's id and the take's place, over the
+    /// item's, or none.
+    TakeColor { id: ItemId, take: usize, color: Option<Rgb> },
     /// Whether the play rate, the transport's and the master's play rate lane, keeps the pitch.
     PreservePitch { on: bool },
     /// The project's video frame rate, which timecode and frame counts use: `base` frames a
@@ -311,7 +317,9 @@ impl Edit {
             | Edit::ProjectNotes { .. }
             | Edit::ProjectRate { .. }
             | Edit::AutoCrossfade { .. }
-            | Edit::GroupItems { .. } => Scope::Shared,
+            | Edit::GroupItems { .. }
+            | Edit::ItemColor { .. }
+            | Edit::TakeColor { .. } => Scope::Shared,
             Edit::MasterShowAutomation { .. } | Edit::Ripple { .. } => Scope::Personal,
             Edit::PreservePitch { .. } | Edit::FrameRate { .. } | Edit::ProjectVideo { .. } | Edit::WholeMatrix { .. } | Edit::Spacer { .. } => Scope::Shared,
             Edit::Batch(steps) => {
@@ -1150,6 +1158,17 @@ impl Edit {
                 let mut back: Vec<Edit> = was.into_iter().map(|(group, ids)| Edit::GroupItems { ids, group }).collect();
                 if back.len() == 1 { back.pop().expect("one") } else { Edit::Batch(back) }
             }
+            Edit::ItemColor { id, color } => {
+                let (track, index) = p.find_item(id).ok_or_else(|| EditError::Invalid(format!("no item with id {}", id.0)))?;
+                let item = p.track_mut(track).and_then(|t| t.items.get_mut(index)).ok_or(EditError::NoItem(track, index))?;
+                Edit::ItemColor { id, color: std::mem::replace(&mut item.color, color) }
+            }
+            Edit::TakeColor { id, take, color } => {
+                let (track, index) = p.find_item(id).ok_or_else(|| EditError::Invalid(format!("no item with id {}", id.0)))?;
+                let item = p.track_mut(track).and_then(|t| t.items.get_mut(index)).ok_or(EditError::NoItem(track, index))?;
+                let t = item.takes.get_mut(take).ok_or_else(|| EditError::Invalid(format!("item {} has no take {take}", id.0)))?;
+                Edit::TakeColor { id, take, color: std::mem::replace(&mut t.color, color) }
+            }
             Edit::InsertMarker { index, marker } => {
                 let index = index.min(p.markers.len());
                 p.markers.insert(index, marker);
@@ -1938,6 +1957,29 @@ mod tests {
         assert_eq!(shape(&p), ["A", "B", "B/C", "D"], "back out to the top at the end");
         assert_eq!(Edit::nest_range(&p, b, 1), (0, 0, 1));
         assert_eq!(Edit::nest_range(&p, d, 2), (1, 1, 1), "between a folder and its first track it can only go inside");
+    }
+
+    #[test]
+    fn colours_set_by_id_and_undo() {
+        let mut p = with_tracks(1);
+        let id = p.tracks[0].id;
+        let mut item = Item::audio("a.wav", 0.0, 1.0);
+        item.takes.push(item.takes[0].clone());
+        p.tracks[0].items.push(item);
+        p.assign_item_ids();
+        let item = p.tracks[0].items[0].id;
+        let before = p.clone();
+        let mut h = History::default();
+        h.apply(&mut p, "Set track colour", Edit::Color { id, color: Some(Rgb(0x112233)) }).unwrap();
+        h.apply(&mut p, "Set item colour", Edit::ItemColor { id: item, color: Some(Rgb(0x445566)) }).unwrap();
+        h.apply(&mut p, "Set take colour", Edit::TakeColor { id: item, take: 1, color: Some(Rgb(0x778899)) }).unwrap();
+        let t = &p.tracks[0];
+        assert_eq!((t.color, t.items[0].color, t.items[0].takes[0].color, t.items[0].takes[1].color), (Some(Rgb(0x112233)), Some(Rgb(0x445566)), None, Some(Rgb(0x778899))));
+        assert!(Edit::TakeColor { id: item, take: 2, color: None }.apply(&mut p.clone()).is_err(), "no such take");
+        assert!(Edit::ItemColor { id: ItemId(999), color: None }.apply(&mut p.clone()).is_err(), "no such item");
+        assert_eq!(Edit::ItemColor { id: item, color: None }.scope(), Scope::Shared);
+        while h.undo(&mut p).is_some() {}
+        assert_eq!(p, before);
     }
 
     #[test]

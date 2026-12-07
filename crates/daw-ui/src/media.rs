@@ -318,11 +318,10 @@ impl State {
                     (id, self.project.track(id).map_or(0, |t| t.items.len()))
                 }
                 None => {
-                    let mut t = self.project.new_track();
+                    let mut t = self.fresh_track(added);
                     t.name = name;
                     t.note_names = names;
                     t.fx = self.default_track_fx();
-                    t.color = daw_core::PALETTE[(self.project.tracks.len() + added) % daw_core::PALETTE.len()];
                     let id = t.id;
                     steps.push(Edit::InsertTrack { index: at, track: Box::new(t) });
                     at += 1;
@@ -502,7 +501,7 @@ impl State {
         let mut edits = Vec::new();
         let mut ids = Vec::new();
         for n in 0..channels {
-            let mut track = self.project.new_track();
+            let mut track = self.fresh_track(n as usize);
             track.name = format!("{name} ch {}", n + 1);
             track.color = color;
             track.parent = Some(r.track);
@@ -587,7 +586,7 @@ impl State {
     }
 
     pub fn set_item_color(&mut self, r: ItemRef, color: Option<Rgb>) {
-        self.change_item("Item colour", r, |i| i.color = color);
+        self.change_item("Set item colour", r, |i| i.color = color);
     }
 
     /// Play `take` for this item, or for the time selection's part of it.

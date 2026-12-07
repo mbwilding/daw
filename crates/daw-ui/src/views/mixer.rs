@@ -314,7 +314,7 @@ fn wires(s: &State, shown: &[&Track]) -> Vec<Wire> {
     let name = |to: Option<usize>| to.map_or("Master", |i| shown[i].name.as_str());
     let mut out = Vec::new();
     for (i, t) in shown.iter().enumerate() {
-        let c = rgb(t.color);
+        let c = track_rgb(t.color);
         if t.parent_send {
             let to = t.parent.and_then(slot);
             let land = super::chans::landing(to.map(|j| shown[j]), Chans { to: if to.is_some() { t.parent_chans.to } else { 0 }, ..t.parent_chans });
@@ -345,7 +345,7 @@ fn wires(s: &State, shown: &[&Track]) -> Vec<Wire> {
                 let t = shown[from];
                 let key = if f.key_pair > 0 { format!("Key {}", daw_core::chans::pair_label(f.key_pair)) } else { "Key".to_string() };
                 let plug = super::chans::Plug::Key(to.map(|j| shown[j].id), k);
-                out.push(Wire { from, to, kind: Kind::Key(k), drag: None, color: rgb(t.color), land: Some(format!("{key} · {}", f.name)), route: format!("{} → {}, {}keying {}", t.name, name(to), if f.key_pair > 0 { format!("channels {} ", daw_core::chans::pair_label(f.key_pair)) } else { String::new() }, f.name), nth: 0, plug });
+                out.push(Wire { from, to, kind: Kind::Key(k), drag: None, color: track_rgb(t.color), land: Some(format!("{key} · {}", f.name)), route: format!("{} → {}, {}keying {}", t.name, name(to), if f.key_pair > 0 { format!("channels {} ", daw_core::chans::pair_label(f.key_pair)) } else { String::new() }, f.name), nth: 0, plug });
             }
         }
     }
@@ -355,7 +355,7 @@ fn wires(s: &State, shown: &[&Track]) -> Vec<Wire> {
         let src = shown[from];
         let plugin = src.fx.iter().find(|f| f.id == o.fx).map_or("a plugin", |f| f.name.as_str());
         let pair = format!("{}/{}", o.pair * 2 + 1, o.pair * 2 + 2);
-        out.push(Wire { from, to: Some(to), kind: Kind::Tap, drag: None, color: rgb(src.color), land: Some(format!("Out {pair}")), route: format!("{} → {}, {plugin} outputs {pair}", src.name, t.name), nth: 0, plug: super::chans::Plug::Tap(t.id) });
+        out.push(Wire { from, to: Some(to), kind: Kind::Tap, drag: None, color: track_rgb(src.color), land: Some(format!("Out {pair}")), route: format!("{} → {}, {plugin} outputs {pair}", src.name, t.name), nth: 0, plug: super::chans::Plug::Tap(t.id) });
     }
     out
 }
@@ -516,7 +516,7 @@ fn routing(s: &State, shown: &[&Track], g: Geo) -> El {
             continue;
         }
         let (x0, x1) = ends(k, w);
-        let key = (width as i32, band_h as i32, x0 as i32, x1 as i32, w.kind, shown[w.from].color.0);
+        let key = (width as i32, band_h as i32, x0 as i32, x1 as i32, w.kind, shown[w.from].color.map_or(u32::MAX, |c| c.0));
         let meter = s.lives.track(from);
         band = band.child(memo(format!("wire-{k}"), key, || canvas(wire_shape(w.kind, w.color, x0, x1, g, n)).absolute(0.0, 0.0).size(width, band_h)).live_opacity(&meter.activity));
     }
@@ -593,10 +593,10 @@ fn routing(s: &State, shown: &[&Track], g: Geo) -> El {
             band = band.child(el().absolute(x1 - 4.0, y - 4.0).size(8.0, 8.0).radius(4.0).fill(BG()).border(1.5, w.color)).child(super::fx_kit::tag(land.clone(), w.color, pill_x(land, x1, width), y - 26.0 - up));
         }
     }
-    let node_key = shown.iter().enumerate().fold((width.to_bits(), band_h.to_bits(), centre(None).to_bits(), 0u64), |(w, h, m, k), (i, t)| (w, h, m, k.rotate_left(7) ^ (centre(Some(i)).to_bits() as u64) << 24 ^ t.color.0 as u64));
+    let node_key = shown.iter().enumerate().fold((width.to_bits(), band_h.to_bits(), centre(None).to_bits(), 0u64), |(w, h, m, k), (i, t)| (w, h, m, k.rotate_left(7) ^ (centre(Some(i)).to_bits() as u64) << 24 ^ t.color.map_or(u32::MAX, |c| c.0) as u64));
     let nodes = memo("routing-nodes", node_key, || {
         let sh = (0..=n).fold(Shape::new(), |sh, i| {
-            let (slot, color) = if i < n { (Some(i), rgb(shown[i].color)) } else { (None, TEXT()) };
+            let (slot, color) = if i < n { (Some(i), track_rgb(shown[i].color)) } else { (None, TEXT()) };
             let (x, y) = (centre(slot), band_h - 12.0);
             let mut ring: Vec<[f32; 2]> = Vec::with_capacity(25);
             ring.extend((0..24).map(|k| {
@@ -612,7 +612,7 @@ fn routing(s: &State, shown: &[&Track], g: Geo) -> El {
     let legend = |name: &str, c: Color| row().gap(6.0).center_y().child(kit::dot(c, 6.0)).child(text(name.to_string()).font(SMALL).color(DIM()));
     let starts = shown.iter().enumerate().map(|(i, t)| {
         let x = centre(Some(i));
-        let node = el().key(format!("routing-node-{}", t.id.0)).absolute(x - 8.0, band_h - 20.0).size(16.0, 16.0).radius(8.0).hover_fill(rgb(t.color).alpha(0.4)).role("button").label(format!("New send from {}", t.name)).help("Drag onto another strip to send there");
+        let node = el().key(format!("routing-node-{}", t.id.0)).absolute(x - 8.0, band_h - 20.0).size(16.0, 16.0).radius(8.0).hover_fill(track_rgb(t.color).alpha(0.4)).role("button").label(format!("New send from {}", t.name)).help("Drag onto another strip to send there");
         cable(node, RouteDrag { from: t.id, wire: RouteWire::New }, format!("Send from {}", t.name))
     });
     band.child(nodes)
@@ -743,7 +743,7 @@ fn fold_in_mixer(s: &State, t: &Track, key: &str) -> Option<El> {
             .role("button")
             .label(if folded { format!("Show the tracks in {} in the mixer", t.name) } else { format!("Fold the tracks in {} away in the mixer", t.name) })
             .on_press(move |s: &mut State| s.edit("Fold in mixer", Edit::CollapseInMixer { id, on: !folded }))
-            .child(if folded { icon::CHEVRON_RIGHT } else { icon::CHEVRON_DOWN }.el(13.0, rgb(t.color))),
+            .child(if folded { icon::CHEVRON_RIGHT } else { icon::CHEVRON_DOWN }.el(13.0, track_rgb(t.color))),
     )
 }
 
@@ -957,11 +957,11 @@ fn track_spec<'a>(t: &'a Track, meter: &'a Meter, key: String, sub: String, inde
         id: Some(t.id),
         name: t.name.clone(),
         sub,
-        color: rgb(t.color),
+        color: track_rgb(t.color),
         db: t.volume_db,
         pan: t.pan,
         meter,
-        palette: Palette::of(rgb(t.color)),
+        palette: Palette::of(track_rgb(t.color)),
         fx: &t.fx,
         track: Some(t),
         index,

@@ -222,6 +222,7 @@ fn marker_flag(s: &State, index: usize) -> El {
     let label = if name.is_empty() { (index + 1).to_string() } else { format!("{} {name}", index + 1) };
     let held = s.mark_drag.as_ref().is_some_and(|d| d.moved && d.mark == Mark::Marker(index));
     let picked = s.mark_picked(Mark::Marker(index));
+    let tone = s.project.markers[index].color.map_or_else(REC, rgb);
     row()
         .key(format!("marker-{index}"))
         .motion(if held { Spring::snappy(0.14, 0.0) } else { Spring::snappy(0.32, 0.0) })
@@ -230,9 +231,9 @@ fn marker_flag(s: &State, index: usize) -> El {
         .px(5.0)
         .center_y()
         .radius(4.0)
-        .fill(REC().alpha(if held || picked { 1.0 } else { 0.85 }))
+        .fill(tone.alpha(if held || picked { 1.0 } else { 0.85 }))
         .border(if picked { 1.5 } else { 0.0 }, fg(0.9))
-        .hover_fill(REC())
+        .hover_fill(tone)
         .role("button")
         .label(format!("Marker {}: click to select and go there, double click to rename, drag to move (Ctrl copies), Alt click removes, right click for options", index + 1))
         .cursor(if held { Cursor::Grabbing } else { Cursor::Grab })
@@ -243,6 +244,8 @@ fn marker_flag(s: &State, index: usize) -> El {
             tx.popup_menu(crate::keys::hint(&s.settings, menu), at, move |s: &mut State, picked, tx| match picked {
                 Some("go") => s.goto_marker(index),
                 Some("edit") => s.edit_mark(Mark::Marker(index), Some(tx)),
+                Some("mark-colour") => s.open_colour_picker(crate::colour::Target::Marker(index), Some(format!("marker-{index}"))),
+                Some("mark-colour-default") => s.set_colour(&crate::colour::Target::Marker(index), None),
                 Some("delete") => {
                     if !(s.mark_picked(Mark::Marker(index)) && s.delete_picked_marks()) {
                         s.delete_marker(index);
@@ -311,6 +314,9 @@ pub fn marker_menu(s: &State) -> PopupMenu {
         .item(PopupItem::new("edit", "Edit marker…"))
         .item(PopupItem::new("delete", "Remove marker"))
         .separator()
+        .item(PopupItem::new("mark-colour", "Set marker colour…"))
+        .item(PopupItem::new("mark-colour-default", "Set marker to default colour"))
+        .separator()
         .submenu("Marker timebase", super::menus::anchor_menu(s, "marker", s.project.marker_timebase))
 }
 
@@ -357,7 +363,7 @@ fn ruler(s: &State, lane: f32) -> El {
     for (k, g) in p.regions.iter().enumerate() {
         use super::marks::Mark;
         let (x, w) = (pos_x(s, g.start) + 2.0, len_w(s, g.end - g.start) - 4.0);
-        let c = rgb(g.color);
+        let c = g.color.map_or_else(REGION, rgb);
         let picked = s.mark_picked(Mark::Region(k));
         let w = w.max(8.0);
         let edge = |end: bool| {
@@ -503,6 +509,9 @@ pub fn region_context_menu(s: &State, name: &str) -> PopupMenu {
         .item(PopupItem::new("render", "Render region…"))
         .item(PopupItem::new("remove", "Remove region"))
         .separator()
+        .item(PopupItem::new("mark-colour", "Set region colour…"))
+        .item(PopupItem::new("mark-colour-default", "Set region to default colour"))
+        .separator()
         .submenu("Region timebase", super::menus::anchor_menu(s, "region", s.project.region_timebase))
 }
 
@@ -518,6 +527,8 @@ fn region_menu(s: &mut State, k: usize, at: rune_ui::PointerPress, tx: &mut Tx) 
             s.render(tx);
         }
         Some("remove") => s.remove_region(k),
+        Some("mark-colour") => s.open_colour_picker(crate::colour::Target::Region(k), Some(format!("region-{k}"))),
+        Some("mark-colour-default") => s.set_colour(&crate::colour::Target::Region(k), None),
         Some(id) => run_id(s, id),
         None => {}
     });
@@ -814,7 +825,7 @@ struct RowInfo {
 
 fn header(s: &State, t: &Track, info: RowInfo) -> El {
     let id = t.id;
-    let color = rgb(t.color);
+    let color = track_rgb(t.color);
     let RowInfo { depth, audible, folder, .. } = info;
     let selected = s.track_selected(id);
     let meter = s.lives.track(id);
@@ -1319,8 +1330,9 @@ fn item_el(s: &State, t: &Track, index: usize, info: &RowInfo, rows: &Rc<[TrackI
     let item = &t.items[index];
     let id = item.id.0;
     let r = ItemRef { track: t.id, index };
-    let tint = item.color.unwrap_or(t.color);
-    let color = rgb(tint);
+    let tint = item.shown_color(t.color);
+    let color = track_rgb(tint);
+    let tint = tint.map_or(u32::MAX, |c| c.0);
     let selected = s.item_selected(r);
     let dragging = dragged.filter(|d| d.drag.item == r).map(|d| d.drag);
     let moved = dragged.and_then(|d| d.of(r));
@@ -1354,11 +1366,11 @@ fn item_el(s: &State, t: &Track, index: usize, info: &RowInfo, rows: &Rc<[TrackI
         let tone = if live { color.mix(fg(1.0), 0.35) } else { color.alpha(0.5) };
         let (a, b) = visible;
         let vw = (b - a).max(1.0);
-        let key = (vw as i32, a as i32, w.to_bits(), wave_h as i32, item.position.to_bits(), item.offset.to_bits(), item.length.to_bits(), item.looped, tint.0, live, crate::clicks::key(c), tempo_key(&s.project.tempo));
+        let key = (vw as i32, a as i32, w.to_bits(), wave_h as i32, item.position.to_bits(), item.offset.to_bits(), item.length.to_bits(), item.looped, tint, live, crate::clicks::key(c), tempo_key(&s.project.tempo));
         el().w_full().h(wave_h).child(memo(format!("clicks-{id}"), key, || canvas(crate::clicks::ticks(item, c, &s.project.tempo, (w, wave_h), (a, b), tone)).absolute(0.0, 0.0).size(w, wave_h)))
     } else if let Some(notes) = item.notes() {
         let tone = if live { color.mix(fg(1.0), 0.35) } else { color.alpha(0.5) };
-        let key = (w as i32, wave_h as i32, item.offset.to_bits(), item.length.to_bits(), tint.0, live, (item.looped, item.midi_length().map(f64::to_bits)), notes.len(), notes.iter().map(|n| n.start.to_bits() ^ (n.pitch as u64) << 3 ^ n.length.to_bits()).fold(0u64, |a, b| a.rotate_left(5) ^ b));
+        let key = (w as i32, wave_h as i32, item.offset.to_bits(), item.length.to_bits(), tint, live, (item.looped, item.midi_length().map(f64::to_bits)), notes.len(), notes.iter().map(|n| n.start.to_bits() ^ (n.pitch as u64) << 3 ^ n.length.to_bits()).fold(0u64, |a, b| a.rotate_left(5) ^ b));
         let tempo = &s.project.tempo;
         let key = (key, tempo_key(tempo));
         el().w_full().h(wave_h).child(memo(format!("notes-{id}"), key, || canvas(mini_roll(item, tempo, w, wave_h, tone)).absolute(0.0, 0.0).size(w, wave_h))).children(lyrics(item, tempo, w, wave_h, visible))
@@ -1371,7 +1383,7 @@ fn item_el(s: &State, t: &Track, index: usize, info: &RowInfo, rows: &Rc<[TrackI
             let warp = item.warp();
             let period = item.loop_period(clip.secs());
             let zoom = s.peaks_zoom;
-            let key = ((vw as i32, wave_h as i32, item.offset.to_bits(), item.length.to_bits(), span.0.to_bits(), span.1.to_bits(), tint.0, live, clip.frames(), warp.as_ref().map_or(0, |w| w.key())), item.channels.label(), clip.source_channels, period.map(f64::to_bits), zoom.to_bits());
+            let key = ((vw as i32, wave_h as i32, item.offset.to_bits(), item.length.to_bits(), span.0.to_bits(), span.1.to_bits(), tint, live, clip.frames(), warp.as_ref().map_or(0, |w| w.key())), item.channels.label(), clip.source_channels, period.map(f64::to_bits), zoom.to_bits());
             let tone = if live { color.mix(fg(1.0), 0.2) } else { color.alpha(0.5) };
             let thumbs = item.audio_path().filter(|p| daw_media::is_video(p)).and_then(|p| s.thumbs.get(p)).map(|strip| thumbnails(&strip, item, w, (a, b), wave_h, if live { 0.55 } else { 0.25 }));
             el().w_full().h(wave_h).children(thumbs).child(memo(format!("wave-{id}"), key, || canvas(waveform(&clip.peaks, clip.rate, clip.source_channels, item, warp.as_ref(), span, (vw, wave_h), tone, period, zoom)).absolute(a, 0.0).size(vw, wave_h)))
@@ -2680,8 +2692,6 @@ pub fn edge_moved(s: &State, act: Act, start: bool, item: &Item, to: f64) -> Ite
     next
 }
 
-const COLOUR_NAMES: [&str; 8] = ["Orange", "Pink", "Yellow", "Violet", "Blue", "Teal", "Lime", "Cyan"];
-
 /// Stretching an audio item: markers, then its rate and pitch.
 pub fn stretch_menu(s: &State, item: &Item) -> PopupMenu {
     let audio = item.audio_path().is_some();
@@ -2706,8 +2716,6 @@ pub fn stretch_menu(s: &State, item: &Item) -> PopupMenu {
 /// processing and stretch markers, then duplicating and gluing, then splitting and removing.
 pub fn item_context_menu(s: &State, r: ItemRef, item: &Item) -> PopupMenu {
     let audio = item.audio_path().is_some();
-    let current = item.color.map_or("track".to_string(), |c| c.0.to_string());
-    let colours = PopupMenu::picker(std::iter::once(("track".to_string(), "Track colour".to_string())).chain(daw_core::PALETTE.iter().zip(COLOUR_NAMES).map(|(c, n)| (c.0.to_string(), n.to_string()))), &current);
     let browsed = s.browser.selected.as_ref().filter(|p| daw_media::is_audio(p));
     let takes = item
         .takes
@@ -2743,7 +2751,7 @@ pub fn item_context_menu(s: &State, r: ItemRef, item: &Item) -> PopupMenu {
         .item(PopupItem::new("edit-inline", "Edit MIDI notes in place").checked(s.piano.inline == Some(item.id)).enabled(item.notes().is_some()))
         .separator()
         .submenu(format!("Take ({})", item.takes.len()), takes)
-        .submenu("Item colour", colours)
+        .submenu("Item and take colours", super::menus::item_colour_menu())
         .submenu("Item processing", processing)
         .submenu_enabled("Stretch markers, rate and pitch", stretch_menu(s, item), audio)
         .separator()
@@ -2797,18 +2805,12 @@ fn item_menu(s: &mut State, r: ItemRef, at: rune_ui::PointerPress, tx: &mut Tx) 
                 s.change_item("Item channels", r, |i| i.channels = m);
             }
         }
-        Some("track") => s.set_item_color(r, None),
         Some(id) if id.starts_with("take-") => {
             if let Ok(k) = id[5..].parse() {
                 s.set_take(r, k);
             }
         }
-        Some(id) if super::menus::Cmd::parse(id).is_some() => run_id(s, id),
-        Some(id) => {
-            if let Ok(c) = id.parse() {
-                s.set_item_color(r, Some(daw_core::Rgb(c)));
-            }
-        }
+        Some(id) => run_id(s, id),
         None => {}
     });
 }
@@ -2896,7 +2898,7 @@ fn drop_ghost(s: &State, key: &str, path: &std::path::Path, at: f64, x_offset: f
 
 fn lane(s: &State, t: &Track, info: &RowInfo, rows: &Rc<[TrackId]>, dragged: Option<&Dragged>) -> El {
     let id = t.id;
-    let color = rgb(t.color);
+    let color = track_rgb(t.color);
     let landing = || dragged.into_iter().flat_map(Dragged::all).filter(move |m| m.0.track != id && m.1 == id);
     let target = landing().next().is_some();
     let tint = if target { color.alpha(0.08) } else if s.track_selected(id) { color.alpha(0.05) } else { fg(0.0) };
@@ -2961,7 +2963,7 @@ fn lane(s: &State, t: &Track, info: &RowInfo, rows: &Rc<[TrackId]>, dragged: Opt
     let key = |what: &str, r: ItemRef, item: &Item| if lead == Some(r) { what.to_string() } else { format!("{what}-{}", item.id.0) };
     for (from, _, next) in landing() {
         let src = s.project.track(from.track);
-        let tint = rgb(next.color.or(src.map(|f| f.color)).unwrap_or(t.color));
+        let tint = track_rgb(next.shown_color(src.map_or(t.color, |f| f.color)));
         l = l.child(exact(el().key(key("drop-landing", from, next)).absolute(pos_x(s, next.position), 5.0).size(len_w(s, next.length).max(6.0), base_h(t) - 10.0).radius(7.0).fill(tint.alpha(0.3)).border(1.5, fg(0.85))));
     }
     if let Some(d) = dragged.filter(|d| d.drag.act.copies()) {

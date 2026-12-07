@@ -219,6 +219,15 @@ The menu bar, left to right. In a narrow window they fold into one menu, so ever
 | Take > Add take marker at play position or edit cursor | `take-marker-add` |
 | Take > Delete take markers | `take-markers-delete` |
 | Take > Take FX… | `item-take-fx` |
+| Item and take colours > Set items to custom colour… | `item-colour` |
+| Item and take colours > Set items to random colours | `item-colour-random` |
+| Item and take colours > Set items to one random colour | `item-colour-one-random` |
+| Item and take colours > Set items to default colour | `item-colour-default` |
+| Item and take colours > Set active takes to custom colour… | `item-take-colour` |
+| Item and take colours > Set active takes to one random colour | `item-take-colour-one-random` |
+| Item and take colours > Set active takes to default colour | `item-take-colour-default` |
+| Item and take colours > Set all takes of selected items to default colour | `item-takes-colour-default` |
+| Item and take colours > Set all items that share the same source media to the same random colour | `item-colour-same-source` |
 | Item processing > Dynamic split items… | `dynamic-split` |
 | Item processing > Transient detection settings… | `transient-settings` |
 | Item processing > Explode multichannel audio to new one-channel items | `explode` |
@@ -282,6 +291,12 @@ The menu bar, left to right. In a narrow window they fold into one menu, so ever
 | Track timebase > Beats (position only) | `track-timebase-beats` |
 | Track timebase > Beats (position, length, rate) | `track-timebase-beats-stretch` |
 | Track timebase > Beats (auto-stretch at tempo changes) | `track-timebase-auto-stretch` |
+| Track colour > Set tracks to custom colour… | `track-colour` |
+| Track colour > Set tracks to random colours | `track-colour-random` |
+| Track colour > Set tracks to one random colour | `track-colour-one-random` |
+| Track colour > Set tracks to default colour | `track-colour-default` |
+| Track colour > Set tracks to colour gradient | `track-colour-gradient` |
+| Track colour > Set children to folder colour | `track-colour-children` |
 | Invert polarity | `polarity` |
 | Mono | `mono` |
 | Show track automation | `automation` |
@@ -561,6 +576,10 @@ Options > Preferences… (`preferences`, Ctrl+P). Pages on the left, a search bo
 | Blur and glow > Full | `effects-full` |
 | Blur and glow > Low, to save power | `effects-low` |
 | Ambient background | `ambient` |
+| New tracks get > Default colour | `new-track-colour-default` |
+| New tracks get > A random colour each | `new-track-colour-random` |
+| New tracks get > Palette colours in turn | `new-track-colour-palette` |
+| Automatically colour any recording pass that adds takes or lanes | `colour-recording-pass` |
 
 ### Control/OSC/web
 
@@ -852,8 +871,15 @@ The Track menu, then:
 | Take (n) > Take envelopes > Take mute envelope | `take-mute-envelope` (local) |
 | Take (n) > Take envelopes > Take pitch envelope | `take-pitch-envelope` (local) |
 | Take (n) > Take FX… (n) | `item-take-fx` (local) |
-| Item colour > Track colour | `track` (local) |
-| Item colour > Each colour | `{colour}` (local) |
+| Item and take colours > Set items to custom colour… | `item-colour` |
+| Item and take colours > Set items to random colours | `item-colour-random` |
+| Item and take colours > Set items to one random colour | `item-colour-one-random` |
+| Item and take colours > Set items to default colour | `item-colour-default` |
+| Item and take colours > Set active takes to custom colour… | `item-take-colour` |
+| Item and take colours > Set active takes to one random colour | `item-take-colour-one-random` |
+| Item and take colours > Set active takes to default colour | `item-take-colour-default` |
+| Item and take colours > Set all takes of selected items to default colour | `item-takes-colour-default` |
+| Item and take colours > Set all items that share the same source media to the same random colour | `item-colour-same-source` |
 | Item processing > Dynamic split items… | `dynamic-split` (local) |
 | Item processing > Transient detection settings… | `transient-settings` (local) |
 | Item processing > Explode multichannel audio to new one-channel items | `explode` (local) |
@@ -921,6 +947,8 @@ The Track menu, then:
 | Marker timebase > Project default (Time) | `marker-timebase-project` (local) |
 | Marker timebase > Time | `marker-timebase-time` (local) |
 | Marker timebase > Beats | `marker-timebase-beats` (local) |
+| Set marker colour… | `mark-colour` (local) |
+| Set marker to default colour | `mark-colour-default` (local) |
 
 ### Tempo marker
 
@@ -941,6 +969,8 @@ The Track menu, then:
 | Region timebase > Project default (Time) | `region-timebase-project` (local) |
 | Region timebase > Time | `region-timebase-time` (local) |
 | Region timebase > Beats | `region-timebase-beats` (local) |
+| Set region colour… | `mark-colour` (local) |
+| Set region to default colour | `mark-colour-default` (local) |
 
 ### Automation lane head
 

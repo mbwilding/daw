@@ -174,7 +174,7 @@ impl State {
             LaneId::Auto(id, i) | LaneId::AutoItem(id, i, _) => self.auto_spec(id, i),
             LaneId::Take(id, item, kind) => {
                 let t = self.project.track(id);
-                let color = t.and_then(|t| t.items.iter().find(|i| i.id == item).map(|i| rgb(i.color.unwrap_or(t.color)))).unwrap_or(VIOLET());
+                let color = t.and_then(|t| t.items.iter().find(|i| i.id == item).map(|i| track_rgb(i.shown_color(t.color)))).unwrap_or(VIOLET());
                 let (min, max, rest) = kind.range();
                 Spec { min, max, axis: Axis::Secs, fixed_first: false, color, toggle: kind == daw_core::TakeEnv::Mute, rest: Some(rest) }
             }

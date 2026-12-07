@@ -540,7 +540,7 @@ mod tests {
         s.edit("Item", Edit::SetItems { track: id, items: vec![Item::audio("a.wav", 2.0, 1.0)] });
         let markers = [1.0, 3.0, 5.0].map(|position| Marker::new(position, String::new())).to_vec();
         s.edit("Markers", Edit::SetMarkers { markers });
-        s.edit("Region", Edit::SetRegions { regions: vec![Region { name: "Verse".into(), start: 2.0, end: 4.0, color: daw_core::Rgb(0x3366ff), matrix: Default::default() }] });
+        s.edit("Region", Edit::SetRegions { regions: vec![Region { name: "Verse".into(), start: 2.0, end: 4.0, color: Some(daw_core::Rgb(0x3366ff)), matrix: Default::default() }] });
         (s.snap, s.view, s.bars) = (false, 0.0, 8.0);
         window(s)
     }

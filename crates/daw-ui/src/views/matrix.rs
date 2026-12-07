@@ -88,14 +88,14 @@ pub fn view(s: &State) -> El {
     let heads = columns.iter().map(|&c| match c {
         Column::Track(id) => {
             let t = routing.track(id).expect("a track column");
-            head(t.name.clone(), rgb(t.color), format!("Send to {}", t.name))
+            head(t.name.clone(), track_rgb(t.color), format!("Send to {}", t.name))
         }
         Column::Parent => head("Master".into(), TEXT(), "The parent send: play through the track's folder, or the master when it has none".into()),
         Column::Pair(k) => head(format!("{}/{}", 2 * k + 1, 2 * k + 2), FAINT(), s.pair_name(k)),
     });
     let top = row().gap(GAP).child(el().w(NAME_W)).children(heads.collect::<Vec<_>>());
     let rows = p.tracks.iter().map(|t| {
-        let (from, c) = (t.id, rgb(t.color));
+        let (from, c) = (t.id, track_rgb(t.color));
         let parent = t.parent.and_then(|f| routing.track(f)).map_or("the master", |f| f.name.as_str());
         let cells = columns.iter().map(|&to| {
             let cell = s.matrix_cell(&routing, t, to);

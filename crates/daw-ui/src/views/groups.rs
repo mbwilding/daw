@@ -6,7 +6,7 @@ use crate::kit::{self, empty_state, icon};
 use crate::theme::*;
 use daw_core::group::{Group, GroupId, Membership, Param, Role, Vca};
 use daw_core::{Edit, PALETTE, Track, TrackId};
-use rune_ui::{El, PopupItem, PopupMenu, Tx, col, el, row, text};
+use rune_ui::{El, Tx, col, el, row, text};
 
 /// The next role a click on a grouping cell gives, round as Reaper's matrix does.
 pub fn next_role(r: Option<Role>) -> Option<Role> {
@@ -118,16 +118,14 @@ fn group_row(s: &State, g: &Group, shown: bool) -> El {
     let (id, c) = (g.id, rgb(g.color));
     let count = s.project.tracks.iter().filter(|t| t.membership(id).is_some()).count();
     let swatch_key = format!("group-colour-{}", id.0);
-    let swatch = kit::on_menu(
-        kit::dot(c, 12.0).key(swatch_key.as_str()).role("button").label(format!("{} colour", g.name)),
-        swatch_key.clone(),
-        |_: &State| PALETTE.iter().enumerate().fold(PopupMenu::new(), |m, (k, c)| m.item(PopupItem::new(format!("{k}"), format!("#{:06X}", c.0)))),
-        move |s: &mut State, p| {
-            if let Some(c) = p.parse::<usize>().ok().and_then(|k| PALETTE.get(k)) {
-                s.change_group(id, "Group colour", |g| g.color = *c);
-            }
-        },
-    );
+    let swatch = kit::dot(c, 12.0)
+        .key(swatch_key.as_str())
+        .role("button")
+        .focusable(true)
+        .press_on_return()
+        .label(format!("{} colour", g.name))
+        .help("Set group colour…")
+        .on_press(move |s: &mut State| s.open_colour_picker(crate::colour::Target::Group(id), Some(swatch_key.clone())));
     let name: El = if s.group_renaming == Some(id) {
         kit::field::rename(kit::field::inline("group-rename", &s.rename, |s: &mut State| &mut s.rename), |s: &mut State| s.finish_group_rename(), |s: &mut State| s.group_renaming = None)
     } else {
@@ -191,7 +189,7 @@ fn member_row(t: &Track, g: &Group) -> El {
         .gap(6.0)
         .h(28.0)
         .center_y()
-        .child(row().w(NAME_W).gap(8.0).center_y().child(kit::dot(rgb(t.color), 7.0)).child(text(t.name.clone()).font(BODY).color(TEXT_2()).truncate().min_w(0.0)))
+        .child(row().w(NAME_W).gap(8.0).center_y().child(kit::dot(track_rgb(t.color), 7.0)).child(text(t.name.clone()).font(BODY).color(TEXT_2()).truncate().min_w(0.0)))
         .children(roles)
         .child(vca)
         .child(reverse("volume", m.reverse_volume, |m| m.reverse_volume = !m.reverse_volume))

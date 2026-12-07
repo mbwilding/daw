@@ -15,6 +15,7 @@ pub mod de_esser;
 pub mod delay;
 pub mod browser;
 pub mod collab;
+pub mod colour_picker;
 pub mod devices;
 pub mod code;
 pub mod dock;
@@ -448,6 +449,9 @@ pub fn root(s: &State, z: Sizes) -> El {
     }
     if let Some(d) = &s.notes_editor {
         root = root.child(notes::view(s, d));
+    }
+    if let Some(p) = &s.colour_picker {
+        root = root.child(colour_picker::view(s, p));
     }
     if let Some(name) = &s.layout_name {
         root = root.child(crate::windows::name_dialog(s, name));

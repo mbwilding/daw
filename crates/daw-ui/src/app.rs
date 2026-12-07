@@ -229,6 +229,10 @@ pub struct State {
     pub lyrics_editor: Option<views::midi_extras::LyricsEditor>,
     pub track_lyrics: Option<views::midi_extras::TrackLyricsDialog>,
     pub notes_editor: Option<views::notes::NotesEditor>,
+    /// The colour picker, while it's open.
+    pub colour_picker: Option<crate::colour::ColourPicker>,
+    /// Where random colours go next, or 0 before the first.
+    pub colour_seed: u64,
     /// Panels open in windows of their own.
     pub windows: Vec<(Dock, rune_ui::WindowHandle)>,
     /// The pop-up menu open in the main window, drawn there.
@@ -702,6 +706,8 @@ impl State {
             lyrics_editor: None,
             track_lyrics: None,
             notes_editor: None,
+            colour_picker: None,
+            colour_seed: 0,
             windows: Vec::new(),
             popup: None,
             windows_opened: false,
@@ -1035,7 +1041,7 @@ impl State {
     }
 
     pub fn add_track(&mut self) {
-        let mut track = self.project.new_track();
+        let mut track = self.fresh_track(0);
         let (index, parent) = match self.selected.and_then(|id| self.project.index_of(id)) {
             Some(i) => (i + 1, self.project.tracks[i].parent),
             None => (self.project.tracks.len(), None),
@@ -1943,7 +1949,7 @@ pub(crate) fn tick(s: &mut State, t: f64) -> bool {
     s.autosave_tick();
     s.fit_piano();
     let mut rebuild = s.notice_tick(t) | s.pace_effects(dt) | s.collab_tick(t);
-    rebuild |= s.surfaces_tick(t, dt);
+    rebuild |= s.surfaces_tick(t, dt) | s.colour_poll();
     rebuild |= s.media_poll() | s.render_poll() | s.freeze_poll() | s.glue_poll() | s.transients_poll() | s.split_preview_tick() | s.subproject_poll() | s.resolve_param_lanes() | s.eq_match_poll() | s.palette_poll() | s.panels_poll() | s.record_poll() | s.plugin_scan_poll() | s.code_poll() | s.capture_poll() | s.models_poll() | s.browser.poll() | s.pictures_poll() | s.thumbs.poll();
     let routing = s.ease_slots(dt);
     rebuild |= routing;

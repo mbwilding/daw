@@ -148,6 +148,8 @@ tokens! {
     THUMB_TOP = 0x3A4150, 0xC6CCD6;
     STRETCH_FAST = 0xFF5C5C, 0xD62828;
     STRETCH_SLOW = 0x5C9DFF, 0x2466D6;
+    TRACK = 0x8E9BB4, 0x66748C;
+    REGION = 0x8C9EC8, 0x5A6E9C;
 }
 
 #[allow(non_snake_case)]
@@ -201,4 +203,9 @@ pub fn blur(sigma: f32) -> f32 {
 
 pub const fn rgb(c: Rgb) -> Color {
     hex(c.0)
+}
+
+/// A track's colour: its own, or the theme's for a track with none, as REAPER draws them.
+pub fn track_rgb(c: Option<Rgb>) -> Color {
+    c.map_or_else(TRACK, rgb)
 }

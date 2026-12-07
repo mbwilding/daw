@@ -569,7 +569,7 @@ pub fn panel(s: &State) -> El {
         Some(id) if id.input_track().is_some() => (track.map_or_else(String::new, |t| t.name.clone()), "Input FX"),
         _ => (track.map_or("Master".to_string(), |t| t.name.clone()), "FX chain"),
     };
-    let colour = track.map_or(fg(0.7), |t| rgb(t.color));
+    let colour = track.map_or(fg(0.7), |t| track_rgb(t.color));
     let header = row()
         .key("fx-header")
         .w_full()

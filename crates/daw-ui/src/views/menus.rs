@@ -308,6 +308,7 @@ fn item_menu(s: &State) -> PopupMenu {
         .separator()
         .submenu("Group", group)
         .submenu_enabled("Take", take, any)
+        .submenu_enabled("Item and take colours", item_colour_menu(), any)
         .submenu_enabled("Item processing", processing, any)
         .submenu_enabled("Stretch markers", stretch, audio)
         .submenu_enabled("Pitch", pitch_menu(), audio)
@@ -399,6 +400,7 @@ pub fn track_menu(s: &State) -> PopupMenu {
         .submenu_enabled("Pan mode", pan_mode, has)
         .submenu_enabled("Pan law", pan_law, has)
         .submenu_enabled("Track timebase", timebase, has)
+        .submenu_enabled("Track colour", colour_menu(&TRACK_COLOURS, s.selected_tracks().len() > 1), has)
         .item(item("polarity", "Invert polarity").enabled(has).checked(track.is_some_and(|t| t.polarity)))
         .item(item("mono", "Mono").enabled(has).checked(track.is_some_and(|t| t.mono)))
         .separator()
@@ -418,6 +420,31 @@ pub fn track_menu(s: &State) -> PopupMenu {
         .item(item("group-new", "New group from selected tracks").enabled(has))
         .separator()
         .submenu("Master track", master_menu(s))
+}
+
+const TRACK_COLOURS: [crate::colour::Action; 6] = {
+    use crate::colour::Action::*;
+    [TrackCustom, TrackRandom, TrackOneRandom, TrackDefault, TrackGradient, TrackChildren]
+};
+
+const ITEM_COLOURS: [crate::colour::Action; 9] = {
+    use crate::colour::Action::*;
+    [ItemCustom, ItemRandom, ItemOneRandom, ItemDefault, TakeCustom, TakeOneRandom, TakeDefault, AllTakesDefault, SameSource]
+};
+
+/// REAPER's Track colour and Item and take colours submenus: a line before take colours
+/// and the extras.
+pub fn colour_menu(actions: &[crate::colour::Action], many: bool) -> PopupMenu {
+    use crate::colour::Action;
+    actions.iter().fold(PopupMenu::new(), |m, &a| {
+        let m = if matches!(a, Action::TrackGradient | Action::TakeCustom | Action::SameSource) { m.separator() } else { m };
+        m.item(item(a.id(), a.title()).enabled(a != Action::TrackGradient || many))
+    })
+}
+
+/// The Item and take colours submenu.
+pub fn item_colour_menu() -> PopupMenu {
+    colour_menu(&ITEM_COLOURS, true)
 }
 
 /// The master's outputs, levels and automation, for the Track menu and the master's right
@@ -884,6 +911,12 @@ pub enum Cmd {
     ProjectTimebase(Timebase),
     /// The selected tracks' own timebase, or the project's with `None`.
     TrackTimebase(Option<Timebase>),
+    /// A colour command for the selected tracks, items or takes.
+    Colour(crate::colour::Action),
+    /// What colour new tracks get.
+    NewTrackColour(daw_core::colour::NewTrackColour),
+    /// Colour each recording pass's items with one random colour, or stop.
+    ColourRecordingPass,
     /// The chosen item's own timebase, or its track's with `None`.
     ItemTimebase(Option<Timebase>),
     /// What later tempo changes keep when an earlier one changes.
@@ -1232,6 +1265,9 @@ impl Cmd {
             m if m.starts_with("pan-mode-") => Cmd::PanMode(daw_core::strip::PanMode::ALL.into_iter().find(|x| format!("{x:?}").eq_ignore_ascii_case(&m[9..]))?),
             m if m.starts_with("pan-law-") => Cmd::PanLaw(Some(daw_core::strip::PanLaw::ALL.into_iter().find(|x| format!("{x:?}").eq_ignore_ascii_case(&m[8..]))?)),
             "track-timebase-project" => Cmd::TrackTimebase(None),
+            c if crate::colour::Action::parse(c).is_some() => Cmd::Colour(crate::colour::Action::parse(c)?),
+            c if c.starts_with("new-track-colour-") => Cmd::NewTrackColour(daw_core::colour::NewTrackColour::ALL.into_iter().find(|x| x.key() == &c[17..])?),
+            "colour-recording-pass" => Cmd::ColourRecordingPass,
             "item-timebase-track" => Cmd::ItemTimebase(None),
             m if m.starts_with("track-timebase-") => Cmd::TrackTimebase(Some(Timebase::parse(&m[15..])?)),
             m if m.starts_with("item-timebase-") => Cmd::ItemTimebase(Some(Timebase::parse(&m[14..])?)),
@@ -1368,6 +1404,15 @@ pub fn run(s: &mut State, cmd: Cmd) -> Ran {
             }
         }
         Cmd::RecentClear => s.clear_recent(),
+        Cmd::Colour(a) => s.colour_action(a),
+        Cmd::NewTrackColour(c) => {
+            s.settings.new_track_colour = c;
+            s.save_settings();
+        }
+        Cmd::ColourRecordingPass => {
+            s.settings.colour_recording_pass = !s.settings.colour_recording_pass;
+            s.save_settings();
+        }
         Cmd::RecentMax(n) => s.set_recent_max(n),
         Cmd::Float(p) => return Ran::Ui(Ui::Float(p)),
         Cmd::FxFull => {

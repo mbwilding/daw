@@ -604,7 +604,7 @@ fn marker<'a>(v: &[&'a str], cx: &Cx, p: &mut Project, open: &mut Vec<(&'a str, 
     let name = v.get(3).copied().unwrap_or("").to_string();
     if int(v, 4).unwrap_or(0) & 1 == 0 {
         let lane = int(v, 10).unwrap_or(0).clamp(0, u16::MAX as i64) as u16;
-        p.markers.push(Marker { position: at, name, lane });
+        p.markers.push(Marker { position: at, name, lane, color: colour(v.get(5).copied(), cx.bgr) });
         return;
     }
     if let Some(k) = open.iter().position(|(i, _)| *i == idx) {
@@ -612,7 +612,7 @@ fn marker<'a>(v: &[&'a str], cx: &Cx, p: &mut Project, open: &mut Vec<(&'a str, 
         r.end = at.max(r.start);
         p.regions.push(r);
     } else {
-        let color = colour(v.get(5).copied(), cx.bgr).unwrap_or(PALETTE[(p.regions.len() + open.len()) % PALETTE.len()]);
+        let color = colour(v.get(5).copied(), cx.bgr);
         open.push((idx, Region { name, start: at, end: at, color, matrix: Default::default() }));
     }
 }
@@ -827,11 +827,7 @@ fn track(c: &Chunk, t: &mut Track, cx: &Cx, index: usize, recvs: &mut Vec<Recv>,
                 t.name = n.to_string();
             }
         }
-        "PEAKCOL" => {
-            if let Some(c) = colour(v.get(1).copied(), cx.bgr) {
-                t.color = c;
-            }
-        }
+        "PEAKCOL" => t.color = colour(v.get(1).copied(), cx.bgr),
         "VOLPAN" => {
             t.volume_db = db(num(v, 1).unwrap_or(1.0));
             t.pan = pan(num(v, 2));
@@ -2256,7 +2252,7 @@ fn item(c: &Chunk, cx: &Cx) -> Option<Item> {
     item.snap_offset = snap_offset.min(length);
     item.notes = item_notes;
     item.group = group;
-    item.color = color.or(a.color);
+    item.color = color;
     item.timebase = timebase_of;
     item.channels = a.channels;
     item.lane = ypos.filter(|&(_, h)| h > 1e-6).map_or(0, |(top, h)| (top / h).round().clamp(0.0, crate::project::MAX_FIXED_LANES as f64 - 1.0) as u16);
@@ -2300,6 +2296,7 @@ fn item(c: &Chunk, cx: &Cx) -> Option<Item> {
             }
             (take.fx, take.fx_oversample) = (t.fx, t.fx_oversample);
             take.markers = t.markers;
+            take.color = t.color;
             (take.gain_db, take.balance, take.polarity) = (db(t.gain.abs()), t.pan.clamp(-1.0, 1.0) as f32, t.gain < 0.0);
             Some(match t.name {
                 Some(name) => Take { name, ..take },
@@ -2836,13 +2833,43 @@ mod tests {
             >",
         );
         let t = &p.tracks[0];
-        assert_eq!(t.color, Rgb(0xFFFF00), "Windows keeps blue first: 0x00FFFF is yellow");
+        assert_eq!(t.color, Some(Rgb(0xFFFF00)), "Windows keeps blue first: 0x00FFFF is yellow");
         assert!((t.volume_db + 6.0206).abs() < 1e-3);
         assert_eq!(t.pan, -0.25);
         assert!(t.mute && !t.solo && t.solo_defeat && t.polarity && !t.parent_send);
         assert_eq!(t.channels, 6);
         assert_eq!(colour(Some("16842751"), false), Some(Rgb(0x00FFFF)));
         assert_eq!(colour(Some("16576"), true), None, "no flag, no colour");
+    }
+
+    /// REAPER 7.86 saves a new track's PEAKCOL as 16576 with no flag, and keeps item and take
+    /// colours apart, the take's drawn over the item's.
+    #[test]
+    fn default_colours_stay_default_and_takes_keep_their_own() {
+        let p = project(
+            "<TRACK
+              PEAKCOL 16576
+              <ITEM
+                POSITION 0
+                LENGTH 1
+                COLOR 16777471 B
+                <SOURCE WAVE
+                  FILE \"a.wav\"
+                >
+                TAKE SEL
+                TAKECOLOR 16842496 B
+                <SOURCE WAVE
+                  FILE \"b.wav\"
+                >
+              >
+            >",
+        );
+        let t = &p.tracks[0];
+        assert_eq!(t.color, None);
+        let i = &t.items[0];
+        assert_eq!(i.color, Some(Rgb(0xFF0000)));
+        assert_eq!((i.takes[0].color, i.takes[1].color), (None, Some(Rgb(0x00FF00))));
+        assert_eq!(i.shown_color(t.color), Some(Rgb(0x00FF00)), "the playing take's colour shows");
     }
 
     #[test]
@@ -3457,7 +3484,7 @@ RENDER_1X {fields}"));
             ",
         );
         assert_eq!(p.markers, [Marker::new(1.5, "Verse one"), Marker::new(3.0, "Chorus")]);
-        assert_eq!(p.regions, [Region { name: "Intro".into(), start: 0.0, end: 12.0, color: Rgb(0xFF0000), matrix: Default::default() }]);
+        assert_eq!(p.regions, [Region { name: "Intro".into(), start: 0.0, end: 12.0, color: Some(Rgb(0xFF0000)), matrix: Default::default() }]);
         assert!(p.looping);
         assert_eq!(p.loop_range, (4.0, 8.0));
     }
