@@ -196,6 +196,10 @@ pub(crate) struct Shared {
     pub moving: AtomicU32,
     pub capturing: AtomicBool,
     pub rec_start: AtomicI64,
+    /// The frame of the monitoring ring the recording's first input frame came in at.
+    pub rec_mix_start: AtomicI64,
+    /// A recording wants what input FX give, so the processor hands it to the writer.
+    pub printing: AtomicBool,
     pub overruns: AtomicU64,
     /// Times the input device dropped samples while recording.
     pub dropouts: AtomicU64,
@@ -284,6 +288,8 @@ impl Shared {
             moving: AtomicU32::new(1.0f32.to_bits()),
             capturing: AtomicBool::new(false),
             rec_start: AtomicI64::new(i64::MIN),
+            rec_mix_start: AtomicI64::new(0),
+            printing: AtomicBool::new(false),
             overruns: AtomicU64::new(0),
             dropouts: AtomicU64::new(0),
             reopen: AtomicBool::new(false),
@@ -841,6 +847,7 @@ pub(crate) struct Ports {
     pub midi_rec: rtrb::Producer<(i64, [u8; 3])>,
     pub live_rec: rtrb::Producer<Captured>,
     pub midi_out: rtrb::Producer<OutMidi>,
+    pub printed: rtrb::Producer<crate::record::Wet>,
 }
 
 /// Offline only: tracks whose output is kept, by id with their place in the order asked for,
@@ -884,6 +891,10 @@ pub struct Processor {
     preview_at: usize,
     misses: u64,
     input: rtrb::Consumer<f32>,
+    /// Frames taken off the monitoring ring so far, read or skipped.
+    taken: i64,
+    /// What input FX give while a recording wants it.
+    printed: rtrb::Producer<crate::record::Wet>,
     in_buf: [f32; MAX_BLOCK * MAX_INPUTS],
     in_ch: usize,
     primed: bool,
@@ -921,7 +932,7 @@ pub struct Processor {
 
 impl Processor {
     pub(crate) fn new(graph: Box<Graph>, ports: Ports, shared: Arc<Shared>, sample_rate: f32) -> Self {
-        let Ports { commands, garbage, feed, taps, watch_taps, other_taps, input, midi_in, midi_rec, live_rec, midi_out } = ports;
+        let Ports { commands, garbage, feed, taps, watch_taps, other_taps, input, midi_in, midi_rec, live_rec, midi_out, printed } = ports;
         Self {
             graph,
             spare: None,
@@ -951,6 +962,8 @@ impl Processor {
             preview_at: 0,
             misses: 0,
             input,
+            taken: 0,
+            printed,
             in_buf: [0.0; MAX_BLOCK * MAX_INPUTS],
             in_ch: 0,
             primed: false,
@@ -1040,8 +1053,10 @@ impl Processor {
         let wanted = if self.graph.monitoring && ch > 0 { frames * ch * 4 } else { 0 };
         if have > wanted {
             let skip = if wanted == 0 { have } else { have - frames * ch * 2 };
-            if let Ok(c) = self.input.read_chunk(skip - skip % ch.max(1)) {
+            let skip = skip - skip % ch.max(1);
+            if let Ok(c) = self.input.read_chunk(skip) {
                 c.commit_all();
+                self.taken += (skip / ch.max(1)) as i64;
             }
         }
         if wanted == 0 {
@@ -1110,7 +1125,9 @@ impl Processor {
         }
     }
 
-    fn read_input(&mut self, n: usize) {
+    /// Take `n` frames of input for monitoring, or silence when the ring runs short. Gives the
+    /// frame of the ring the first came in at, when they came.
+    fn read_input(&mut self, n: usize) -> Option<i64> {
         let want = n * self.in_ch;
         let buf = &mut self.in_buf[..want];
         if self.primed
@@ -1121,10 +1138,12 @@ impl Processor {
             buf[..a.len()].copy_from_slice(a);
             buf[a.len()..].copy_from_slice(b);
             c.commit_all();
-            return;
+            self.taken += n as i64;
+            return Some(self.taken - n as i64);
         }
         self.primed = false;
         buf.fill(0.0);
+        None
     }
 
     /// Fill an interleaved output buffer with `channels` channels.
@@ -1422,9 +1441,8 @@ impl Processor {
         for buf in g.buffers.iter_mut().chain(g.extra.iter_mut().flat_map(|e| e.iter_mut())).chain(g.master_extra.iter_mut()) {
             buf[..n * 2].fill(0.0);
         }
-        if g.monitoring && self.in_ch > 0 {
-            self.read_input(n);
-        }
+        let came = if g.monitoring && self.in_ch > 0 { self.read_input(n) } else { None };
+        let printing = came.filter(|_| self.shared.printing.load(Ordering::Relaxed));
         let g = &mut *self.graph;
         let mix = &mut self.mix[offset * 2..(offset + n) * 2];
         mix.fill(0.0);
@@ -1512,6 +1530,11 @@ impl Processor {
                     for (t, b) in tap.iter_mut().zip(std::iter::once(&g.buffers[slot]).chain(g.extra[slot].iter())) {
                         t[..n * 2].copy_from_slice(&b[..n * 2]);
                     }
+                }
+                if let Some(came) = printing
+                    && let Some(track) = node.track.input_track()
+                {
+                    crate::record::print(&mut self.printed, track, came - node.latency as i64, &g.buffers[slot][..n * 2]);
                 }
                 for o in &node.outs {
                     let Some(at) = node.fx.iter().position(|(k, _)| *k == o.stage) else { continue };

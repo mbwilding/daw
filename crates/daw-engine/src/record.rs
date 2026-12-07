@@ -2,9 +2,16 @@
 //! another the processor reads for monitoring. Recorded audio is placed by matching the input
 //! capture time against the playback time of a known playhead position, which takes both
 //! device latencies into account.
+//!
+//! A track with input FX records what they give, as REAPER's record input does: the processor
+//! runs them on the monitoring ring's input and hands their output to the writer through a third
+//! ring, each piece marked with where its input came in on that ring, which the input callback
+//! also marks where recording starts. The writer puts each frame's processed sound in the place
+//! of its input, so knobs turned during the take are in the file.
 
 use crate::processor::Shared;
 use daw_core::TrackId;
+use std::collections::VecDeque;
 use std::fs::File;
 use std::io::BufWriter;
 use std::path::{Path, PathBuf};
@@ -22,6 +29,35 @@ pub struct RecordTarget {
     /// Files go in `dir` as `{name}-001.wav` and so on.
     pub dir: PathBuf,
     pub name: String,
+    /// It records through its input FX: what they give is written, not the input, which is
+    /// written only where they gave nothing (before they were added, or after they went).
+    pub printed: bool,
+}
+
+/// Frames of input FX output in each piece handed to the writer.
+pub(crate) const WET_FRAMES: usize = 128;
+
+/// A piece of a track's input FX output: `len` frames of stereo whose input came in at frame
+/// `at` of the monitoring ring.
+#[derive(Clone, Copy)]
+pub(crate) struct Wet {
+    track: TrackId,
+    at: i64,
+    len: usize,
+    frames: [[f32; 2]; WET_FRAMES],
+}
+
+pub(crate) type WetTap = Arc<Mutex<rtrb::Consumer<Wet>>>;
+
+/// Hand the writer `buf`, interleaved stereo out of `track`'s input FX, whose first frame's input
+/// came in at frame `at` of the monitoring ring. Dropped when the ring is full. For the audio
+/// thread: never allocates.
+pub(crate) fn print(p: &mut rtrb::Producer<Wet>, track: TrackId, at: i64, buf: &[f32]) {
+    for (k, chunk) in buf.as_chunks::<2>().0.chunks(WET_FRAMES).enumerate() {
+        let mut w = Wet { track, at: at + (k * WET_FRAMES) as i64, len: chunk.len(), frames: [[0.0; 2]; WET_FRAMES] };
+        w.frames[..chunk.len()].copy_from_slice(chunk);
+        let _ = p.push(w);
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -131,6 +167,8 @@ pub struct Capture {
     shared: Arc<Shared>,
     disk: rtrb::Producer<f32>,
     mix: rtrb::Producer<f32>,
+    /// Frames handed to the monitoring ring so far, which the processor counts as it takes them.
+    mixed: i64,
     rolling: bool,
     reamp: crate::reamp::Ends,
 }
@@ -148,7 +186,7 @@ pub(crate) fn push(p: &mut rtrb::Producer<f32>, n: usize, it: impl Iterator<Item
 
 impl Capture {
     pub(crate) fn new(shared: Arc<Shared>, disk: rtrb::Producer<f32>, mix: rtrb::Producer<f32>, reamp: crate::reamp::Ends) -> Self {
-        Self { shared, disk, mix, rolling: false, reamp }
+        Self { shared, disk, mix, mixed: 0, rolling: false, reamp }
     }
 
     /// Take a block of interleaved input. `start` gives the timeline frame of the block's first
@@ -180,17 +218,18 @@ impl Capture {
             s.fresh.store(true, Ordering::Release);
         }
         let samples = || data.chunks_exact(channels).flat_map(|f| f[..ch].iter().copied());
-        if s.monitoring.load(Ordering::Relaxed) {
-            push(&mut self.mix, frames * ch, samples());
-        }
         let recording = s.recording.load(Ordering::Acquire);
         if recording && !self.rolling {
             if let Some(at) = start() {
+                s.rec_mix_start.store(self.mixed, Ordering::Relaxed);
                 s.rec_start.store(at, Ordering::Release);
                 self.rolling = true;
             }
         } else if !recording {
             self.rolling = false;
+        }
+        if s.monitoring.load(Ordering::Relaxed) && push(&mut self.mix, frames * ch, samples()) {
+            self.mixed += frames as i64;
         }
         if self.rolling && !push(&mut self.disk, frames * ch, samples()) {
             s.overruns.fetch_add(1, Ordering::Relaxed);
@@ -207,44 +246,57 @@ pub(crate) struct Session {
 }
 
 impl Session {
-    pub fn start(shared: Arc<Shared>, tap: Tap, plan: RecordPlan, rate: u32, live: Live) -> Session {
+    pub fn start(shared: Arc<Shared>, (tap, wet): (Tap, WetTap), plan: RecordPlan, rate: u32, live: Live) -> Session {
         let stop = Arc::new(AtomicBool::new(false));
         let flag = stop.clone();
         let handle = std::thread::Builder::new()
             .name("record".into())
             .spawn(move || {
                 let mut ring = tap.lock().unwrap_or_else(|e| e.into_inner());
+                let mut wet = wet.lock().unwrap_or_else(|e| e.into_inner());
                 let stale = ring.slots();
                 if let Ok(c) = ring.read_chunk(stale) {
                     c.commit_all();
                 }
+                while wet.pop().is_ok() {}
                 shared.rec_start.store(i64::MIN, Ordering::Relaxed);
+                let printing = plan.targets.iter().any(|t| t.printed);
+                shared.printing.store(printing, Ordering::Release);
                 shared.recording.store(true, Ordering::Release);
                 let ch = (shared.in_channels.load(Ordering::Relaxed) as usize).clamp(1, MAX_INPUTS);
                 let mut w = Writer::new(plan, rate, ch, live);
+                let patience = rate as usize / 4;
                 let mut stopping_since: Option<Instant> = None;
                 let result = loop {
-                    let n = ring.slots() / ch * ch;
+                    while let Ok(piece) = wet.pop() {
+                        w.wet(&piece);
+                    }
+                    let start = shared.rec_start.load(Ordering::Acquire);
+                    let mix = shared.rec_mix_start.load(Ordering::Relaxed);
+                    let have = ring.slots() / ch;
+                    let stopping = flag.load(Ordering::Acquire).then(|| *stopping_since.get_or_insert_with(Instant::now));
+                    let waited = have > patience || stopping.is_some_and(|s| s.elapsed() > Duration::from_millis(150));
+                    let n = if waited || start == i64::MIN { have } else { have.min(w.ready(mix)) };
                     if n > 0 {
-                        let chunk = ring.read_chunk(n).expect("slots were counted");
+                        let chunk = ring.read_chunk(n * ch).expect("slots were counted");
                         let (a, b) = chunk.as_slices();
-                        let start = shared.rec_start.load(Ordering::Acquire);
-                        let r = w.samples(start, a.iter().chain(b).copied());
+                        let r = w.samples(start, mix, a.iter().chain(b).copied());
                         chunk.commit_all();
                         if let Err(e) = r {
                             break Err(e);
                         }
                         continue;
                     }
-                    if flag.load(Ordering::Acquire) {
-                        let since = *stopping_since.get_or_insert_with(Instant::now);
-                        if !shared.capturing.load(Ordering::Acquire) || since.elapsed() > Duration::from_millis(500) {
-                            break Ok(());
-                        }
+                    if let Some(since) = stopping
+                        && have == 0
+                        && (!shared.capturing.load(Ordering::Acquire) || since.elapsed() > Duration::from_millis(500))
+                    {
+                        break Ok(());
                     }
                     std::thread::sleep(Duration::from_millis(2));
                 };
                 shared.recording.store(false, Ordering::Release);
+                shared.printing.store(false, Ordering::Release);
                 result.and_then(|_| w.finish()).map_err(|e| e.to_string())
             })
             .expect("spawn record thread");
@@ -285,6 +337,52 @@ struct Lane {
     /// Finished files, how many frames of each were recorded rather than padding, and how many
     /// it holds.
     done: Vec<(PathBuf, i64, i64)>,
+    /// What its input FX gave, when it records through them.
+    wet: Option<Printed>,
+}
+
+/// A track's input FX output waiting to be written: `frames` from frame `from` of the monitoring
+/// ring on, a frame of NaN where nothing came.
+#[derive(Default)]
+struct Printed {
+    from: i64,
+    frames: VecDeque<[f32; 2]>,
+}
+
+impl Printed {
+    /// The most frames kept ahead of what's written.
+    const ROOM: usize = 1 << 18;
+
+    fn end(&self) -> i64 {
+        self.from + self.frames.len() as i64
+    }
+
+    fn take(&mut self, w: &Wet) {
+        let piece = &w.frames[..w.len.min(WET_FRAMES)];
+        if self.frames.is_empty() || w.at > self.end() + Self::ROOM as i64 {
+            self.frames.clear();
+            self.from = w.at;
+        }
+        let gap = (w.at - self.end()).max(0) as usize;
+        self.frames.extend(std::iter::repeat_n([f32::NAN; 2], gap));
+        let skip = (self.end() - w.at).max(0) as usize;
+        self.frames.extend(piece.iter().skip(skip));
+        let over = self.frames.len().saturating_sub(Self::ROOM);
+        self.frames.drain(..over);
+        self.from += over as i64;
+    }
+
+    /// What came for frame `at` of the monitoring ring, once, dropping what came before it.
+    fn at(&mut self, at: i64) -> Option<[f32; 2]> {
+        let old = ((at - self.from).max(0) as usize).min(self.frames.len());
+        self.frames.drain(..old);
+        self.from += old as i64;
+        if self.from != at || self.frames.is_empty() {
+            return None;
+        }
+        self.from += 1;
+        self.frames.pop_front().filter(|f| !f[0].is_nan())
+    }
 }
 
 struct Writer {
@@ -304,6 +402,8 @@ struct Writer {
     /// Where the open file starts on the timeline.
     origin: i64,
     live: Live,
+    /// Input frames taken so far, the first being where the monitoring ring was when it started.
+    taken: i64,
 }
 
 fn safe(name: &str) -> String {
@@ -319,9 +419,23 @@ fn next_free(dir: &Path, name: &str) -> PathBuf {
 
 impl Writer {
     fn new(plan: RecordPlan, rate: u32, ch: usize, live: Live) -> Self {
-        let lanes = plan.targets.iter().cloned().map(|target| Lane { target, peak: [0.0; 2], count: 0, fresh: Vec::new(), open: None, done: Vec::new() }).collect();
+        let lanes = plan.targets.iter().cloned().map(|target| Lane { wet: target.printed.then(Printed::default), target, peak: [0.0; 2], count: 0, fresh: Vec::new(), open: None, done: Vec::new() }).collect();
         *live.lock().unwrap_or_else(|e| e.into_inner()) = Vec::new();
-        Self { plan, rate, ch, lanes, pos: None, pass: 0, first: None, real: 0, written: 0, warp: Vec::new(), origin: 0, live }
+        Self { plan, rate, ch, lanes, pos: None, pass: 0, first: None, real: 0, written: 0, warp: Vec::new(), origin: 0, live, taken: 0 }
+    }
+
+    /// Keep a piece of a track's input FX output for when its input is written.
+    fn wet(&mut self, w: &Wet) {
+        if let Some(p) = self.lanes.iter_mut().find(|l| l.target.track == w.track).and_then(|l| l.wet.as_mut()) {
+            p.take(w);
+        }
+    }
+
+    /// How many more input frames can be written with their input FX output to hand, the
+    /// first input frame having come in at frame `mix` of the monitoring ring.
+    fn ready(&self, mix: i64) -> usize {
+        let next = mix + self.taken;
+        self.lanes.iter().filter_map(|l| l.wet.as_ref()).map(|p| (p.end() - next).max(0) as usize).min().unwrap_or(usize::MAX)
     }
 
     /// Hand the peaks summed so far to the live takes.
@@ -394,7 +508,9 @@ impl Writer {
         self.plan.speed.as_ref().map_or(1.0, |s| s.at(at, self.rate))
     }
 
-    fn samples(&mut self, start: i64, mut it: impl Iterator<Item = f32>) -> std::io::Result<()> {
+    /// Write input frames, interleaved, the first landing on timeline frame `start` and having
+    /// come in at frame `mix` of the monitoring ring.
+    fn samples(&mut self, start: i64, mix: i64, mut it: impl Iterator<Item = f32>) -> std::io::Result<()> {
         if start == i64::MIN {
             return Ok(());
         }
@@ -409,6 +525,8 @@ impl Writer {
                     None => break 'frames,
                 }
             }
+            let came = mix + self.taken;
+            self.taken += 1;
             let pos = at.floor() as i64;
             if let Some((a, b)) = self.plan.looping
                 && pos >= b
@@ -428,11 +546,11 @@ impl Writer {
             for lane in &mut self.lanes {
                 let Some((_, wav)) = lane.open.as_mut() else { continue };
                 let t = &lane.target;
-                let l = frame.get(t.left).copied().unwrap_or(0.0);
+                let dry = [frame.get(t.left).copied().unwrap_or(0.0), t.right.map_or(0.0, |r| frame.get(r).copied().unwrap_or(0.0))];
+                let [l, r] = lane.wet.as_mut().and_then(|p| p.at(came)).unwrap_or(dry);
                 wav.write_sample(l).map_err(std::io::Error::other)?;
                 let r = match t.right {
-                    Some(r) => {
-                        let r = frame.get(r).copied().unwrap_or(0.0);
+                    Some(_) => {
                         wav.write_sample(r).map_err(std::io::Error::other)?;
                         r
                     }
@@ -499,7 +617,7 @@ mod tests {
 
     fn writer(looping: Option<(i64, i64)>) -> (Writer, Live, PathBuf) {
         let dir = daw_core::scratch::path("daw-live");
-        let target = RecordTarget { track: TrackId(7), left: 0, right: Some(1), dir: dir.clone(), name: "Vox".into() };
+        let target = RecordTarget { track: TrackId(7), left: 0, right: Some(1), dir: dir.clone(), name: "Vox".into(), printed: false };
         let live = Live::default();
         (Writer::new(RecordPlan { targets: vec![target], from: 1_000, looping, speed: None }, 48_000, 2, live.clone()), live, dir)
     }
@@ -509,7 +627,7 @@ mod tests {
         let (mut w, live, dir) = writer(None);
         let frames = LIVE_FRAMES as usize * 10 + 5;
         let input: Vec<f32> = (0..frames).flat_map(|i| if i < LIVE_FRAMES as usize { [0.5, -0.25] } else { [0.1, 0.1] }).collect();
-        w.samples(1_000, input.into_iter()).unwrap();
+        w.samples(1_000, 0, input.into_iter()).unwrap();
         {
             let live = live.lock().unwrap();
             assert_eq!(live.len(), 1);
@@ -526,7 +644,7 @@ mod tests {
     fn each_loop_pass_starts_the_live_take_again() {
         let (mut w, live, dir) = writer(Some((0, LIVE_FRAMES * 4)));
         let input = vec![0.2f32; LIVE_FRAMES as usize * 6 * 2];
-        w.samples(LIVE_FRAMES * 2, input.into_iter()).unwrap();
+        w.samples(LIVE_FRAMES * 2, 0, input.into_iter()).unwrap();
         let take = live.lock().unwrap()[0].clone();
         assert_eq!(take.start, 0, "the second pass starts at the loop start");
         assert_eq!(take.peaks.len(), 4);
@@ -544,7 +662,7 @@ mod tests {
         };
         let (mut w, dir) = rated(None, "steady");
         w.plan.speed = Some(Speed { rate: 2.0, lane: None });
-        w.samples(800, std::iter::repeat_n(0.3f32, 4_000 * 2)).unwrap();
+        w.samples(800, 0, std::iter::repeat_n(0.3f32, 4_000 * 2)).unwrap();
         let r = w.finish().unwrap();
         assert_eq!(r[0].position, 1_000, "the count in still ends where the timeline reaches it");
         assert_eq!((r[0].real, r[0].length), (3_900, 7_800), "each real frame passed two of the timeline");
@@ -555,7 +673,7 @@ mod tests {
 
         let (mut w, dir) = rated(Some((0, 9_600)), "loop");
         w.plan.speed = Some(Speed { rate: 0.5, lane: None });
-        w.samples(2_400, std::iter::repeat_n(0.3f32, 30_000 * 2)).unwrap();
+        w.samples(2_400, 0, std::iter::repeat_n(0.3f32, 30_000 * 2)).unwrap();
         let r = w.finish().unwrap();
         assert_eq!((r[0].length, r[0].real), (9_600, 19_200), "a whole pass at half speed takes twice as long");
         let _ = std::fs::remove_dir_all(dir);
@@ -565,7 +683,7 @@ mod tests {
         lane.curve = daw_core::Curve::new(vec![daw_core::Point::new(0.0, 1.0), daw_core::Point::new(1.0, 2.0)]);
         lane.curve.points[0].shape = daw_core::Shape::Square;
         w.plan.speed = Some(Speed { rate: 1.0, lane: Some(lane) });
-        w.samples(1_000, std::iter::repeat_n(0.3f32, 96_000 * 2)).unwrap();
+        w.samples(1_000, 0, std::iter::repeat_n(0.3f32, 96_000 * 2)).unwrap();
         let r = w.finish().unwrap();
         let warp = &r[0].warp;
         assert_eq!((warp[0], *warp.last().unwrap()), ((0, 0), (r[0].length, r[0].real)));

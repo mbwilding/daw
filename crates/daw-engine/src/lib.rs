@@ -66,6 +66,7 @@ pub struct Engine {
     capture: Option<record::Capture>,
     reamp: reamp::Rings,
     tap: record::Tap,
+    wet: record::WetTap,
     session: Option<record::Session>,
     live: record::Live,
     midi_in: Arc<Mutex<rtrb::Producer<LiveMidi>>>,
@@ -191,7 +192,8 @@ fn parts(project: &Project, info: DeviceInfo) -> Parts {
     let (live_tx, live_rec) = rtrb::RingBuffer::new(2048);
     let (out_tx, out_rx) = rtrb::RingBuffer::new(16384);
     let (cc_tx, cc_rx) = rtrb::RingBuffer::new(1024);
-    let ports = processor::Ports { commands: rx, garbage: gc_tx, feed: feed_in, taps: taps_tx, watch_taps: watch_tx, other_taps: other_tx, input: mix_rx, midi_in, midi_rec: rec_tx, live_rec: live_tx, midi_out: out_tx };
+    let (wet_tx, wet_rx) = rtrb::RingBuffer::new(info.sample_rate as usize * 4 / record::WET_FRAMES);
+    let ports = processor::Ports { commands: rx, garbage: gc_tx, feed: feed_in, taps: taps_tx, watch_taps: watch_tx, other_taps: other_tx, input: mix_rx, midi_in, midi_rec: rec_tx, live_rec: live_tx, midi_out: out_tx, printed: wet_tx };
     let processor = Processor::new(graph, ports, shared.clone(), info.sample_rate as f32);
     let (reamp, ends) = reamp::rings();
     let capture = Some(record::Capture::new(shared.clone(), disk_tx, mix_tx, ends));
@@ -212,6 +214,7 @@ fn parts(project: &Project, info: DeviceInfo) -> Parts {
         capture,
         reamp,
         tap: Arc::new(Mutex::new(disk_rx)),
+        wet: Arc::new(Mutex::new(wet_rx)),
         session: None,
         live: Default::default(),
         midi_in: Arc::new(Mutex::new(midi_tx)),
@@ -831,7 +834,7 @@ impl Engine {
         }
         self.shared.overruns.store(0, Ordering::Relaxed);
         self.shared.dropouts.store(0, Ordering::Relaxed);
-        self.session = Some(record::Session::start(self.shared.clone(), self.tap.clone(), plan, self.info.sample_rate, self.live.clone()));
+        self.session = Some(record::Session::start(self.shared.clone(), (self.tap.clone(), self.wet.clone()), plan, self.info.sample_rate, self.live.clone()));
         Ok(())
     }
 
@@ -2326,7 +2329,7 @@ mod stream_tests {
     }
 
     fn target(dir: &Path, track: daw_core::TrackId, stereo: bool) -> RecordTarget {
-        RecordTarget { track, left: 0, right: stereo.then_some(1), dir: dir.to_path_buf(), name: "Vox".into() }
+        RecordTarget { track, left: 0, right: stereo.then_some(1), dir: dir.to_path_buf(), name: "Vox".into(), printed: false }
     }
 
     #[test]
@@ -2382,6 +2385,69 @@ mod stream_tests {
         assert_eq!((first[0], first[2400 * 2], first.len()), (0.0, 0.0, 4800 * 2));
         assert_eq!(read_wav(&r[0].files[1])[0], 2400.0);
         assert_eq!(read_wav(&r[0].files[2])[2], 7201.0);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A track with input FX records what they give as it records, unheard while it doesn't
+    /// monitor, each frame where its input would have gone, and a knob turned half way through
+    /// is in the file from there on. A track beside it records the same input dry.
+    #[test]
+    fn input_fx_are_recorded_as_they_play_with_knobs_turned_during_the_take() {
+        let dir = daw_core::scratch::path("daw-rec-input-fx");
+        let mut p = Project { metronome: false, ..Default::default() };
+        let gain = |db: f32| {
+            let mut b = daw_core::Builtin::new("Utility").unwrap();
+            b.set(0, db);
+            daw_core::FxSlot::builtin(b)
+        };
+        let mut t = p.new_track();
+        (t.armed, t.input) = (true, daw_core::Input { channel: 0, stereo: false });
+        t.input_fx.push(gain(-6.0206));
+        let wet = t.id;
+        p.tracks.push(t);
+        let mut t = p.new_track();
+        (t.armed, t.input) = (true, daw_core::Input { channel: 0, stereo: false });
+        let dry = t.id;
+        p.tracks.push(t);
+        let (mut engine, mut proc) = Engine::offline(&p, 48_000);
+        engine.sync(&p, |_| None);
+        let mut capture = engine.capture.take().unwrap();
+        capture.input(&[0.0, 0.0], 2, || None);
+        run(&mut proc, 64);
+        let targets = vec![RecordTarget { printed: true, ..target(&dir, wet, false) }, target(&dir, dry, false)];
+        engine.record(RecordPlan { targets, from: 0, looping: None, speed: None }).unwrap();
+        armed(&engine);
+        let signal = |i: usize| 0.1 + (i % 97) as f32 / 97.0 * 0.5;
+        let (blocks, block) = (200, 480);
+        let mut heard = 0.0f32;
+        for b in 0..blocks {
+            if b == blocks / 2 {
+                p.tracks[0].input_fx[0] = daw_core::FxSlot { id: p.tracks[0].input_fx[0].id, ..gain(-20.0) };
+                engine.sync(&p, |_| None);
+            }
+            let input: Vec<f32> = (b * block..(b + 1) * block).flat_map(|i| [signal(i), 0.0]).collect();
+            let mut out = vec![0.0; block * 2];
+            assert_no_alloc::assert_no_alloc(|| {
+                capture.input(&input, 2, || Some((b * block) as i64));
+                proc.process(&mut out, 2);
+            });
+            heard = heard.max(peak(&out));
+        }
+        assert_eq!(heard, 0.0, "not monitoring, the input FX aren't heard");
+        engine.stop_recording();
+        capture.input(&[], 2, || None);
+        for _ in 0..20 {
+            run(&mut proc, block);
+        }
+        let r = recording(&mut engine);
+        let file = |id| read_wav(&r.iter().find(|r| r.track == id).unwrap().files[0]);
+        let (w, d) = (file(wet), file(dry));
+        assert_eq!(w.len(), d.len());
+        let half = blocks * block / 2;
+        let off = |range: std::ops::Range<usize>, g: f32| range.map(|k| (w[k] - d[k] * g).abs()).fold(0.0f32, f32::max);
+        assert!(off(4_800..half - 4_800, 0.5) < 1e-4, "the input FX are in the file, frame for frame: {}", off(4_800..half - 4_800, 0.5));
+        assert!(off(half + 4_800..w.len() - 4_800, 0.1) < 1e-4, "and the knob turned half way: {}", off(half + 4_800..w.len() - 4_800, 0.1));
+        assert!((d[10_000] - signal(10_000)).abs() < 1e-6, "the plain track records dry");
         let _ = std::fs::remove_dir_all(dir);
     }
 
