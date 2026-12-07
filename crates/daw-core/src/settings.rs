@@ -405,7 +405,8 @@ impl Material {
     }
 }
 
-/// REAPER's transient detection settings, with the kind of sound to look for.
+/// REAPER's transient detection settings, with the kind of sound to look for. Sensitivity 50% and
+/// threshold -24 dB are REAPER 7.86's own defaults, read from it.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(default)]
 pub struct Transients {
@@ -420,7 +421,7 @@ pub struct Transients {
 
 impl Default for Transients {
     fn default() -> Self {
-        Transients { sensitivity: 50.0, threshold_db: -40.0, zero_crossings: true, material: Material::Auto }
+        Transients { sensitivity: 50.0, threshold_db: -24.0, zero_crossings: true, material: Material::Auto }
     }
 }
 
