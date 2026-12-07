@@ -1399,6 +1399,17 @@ fn fx_chain(c: &Chunk, on: bool, channels: usize, pools: &AutoPools) -> Chain {
     chain
 }
 
+/// The effects of an `.RfxChain` file: our own chain when it holds one, else REAPER's chunks
+/// read as a project's chain is.
+pub fn fx_chain_file(text: &str) -> Result<Vec<FxSlot>, String> {
+    let root = parse(text)?;
+    if let Some(c) = root.chunk("DAW_CHAIN") {
+        let bytes = decode(c).ok_or("its chain doesn't decode")?;
+        return serde_json::from_slice(&bytes).map_err(|e| e.to_string());
+    }
+    Ok(fx_chain(&root, true, 2, &AutoPools::new()).slots)
+}
+
 /// MIDI controls learned to plugin parameters, as this machine's mappings for the chain of
 /// `owner`.
 fn learned(p: &mut Project, owner: Option<TrackId>, learned: Vec<(u32, u16, crate::midi_map::Control)>) {
@@ -1847,7 +1858,7 @@ fn js(c: &Chunk) -> Option<FxSlot> {
 
 /// The marker REAPER puts before a VST2 plugin's parameter values when it saves them in place
 /// of a chunk.
-const PARAM_MARKER: [u8; 8] = [0xEF, 0xBE, 0xAD, 0xDE, 0x0D, 0xF0, 0xAD, 0xDE];
+pub(crate) const PARAM_MARKER: [u8; 8] = [0xEF, 0xBE, 0xAD, 0xDE, 0x0D, 0xF0, 0xAD, 0xDE];
 
 /// A VST2 plugin's parameter values as REAPER saves them: the marker, then one value from 0 to
 /// 1 per parameter in order. They're named by index, which the host matches to the plugin's ids.

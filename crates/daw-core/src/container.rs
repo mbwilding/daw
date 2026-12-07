@@ -406,3 +406,56 @@ pub fn unwrap(chain: &mut Vec<FxSlot>, k: usize) -> bool {
     crate::flow::settle(chain);
     true
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn fx(name: &str) -> FxSlot {
+        FxSlot::plugin(name, crate::PluginFormat::Clap, crate::plugin::PluginRef::new(name, "", None))
+    }
+
+    fn heard(chain: &[FxSlot]) -> Vec<(String, Vec<u32>)> {
+        (0..chain.len()).map(|k| (chain[k].name.clone(), sources(chain, k).map(|(_, l)| l.from).collect())).collect()
+    }
+
+    #[test]
+    fn a_container_plays_as_its_effects_in_its_place() {
+        let mut nested = vec![fx("A"), FxSlot::container(vec![fx("B"), fx("C")]), fx("D")];
+        FxSlot::number(&mut nested);
+        assert_eq!(walk(&nested).count(), 5, "ids reach inside");
+        let flat = playable(&nested, 2);
+        let names: Vec<&str> = flat.iter().map(|s| s.name.as_str()).collect();
+        assert_eq!(names, ["A", "B", "C", "D"], "a plain container leaves no slot of its own");
+        assert!(flat.iter().all(|s| s.inputs.is_empty()), "and plays as a plain chain");
+        assert!(matches!(playable(&[fx("A")], 2), Cow::Borrowed(_)));
+    }
+
+    #[test]
+    fn moving_effects_into_a_container_and_out_again_keeps_the_chain() {
+        let mut chain = vec![fx("A"), fx("B"), fx("C"), fx("D")];
+        FxSlot::number(&mut chain);
+        let before = heard(&chain);
+        let k = wrap(&mut chain, &[1, 2]).unwrap();
+        assert_eq!((k, chain.len()), (1, 3));
+        let c = chain[1].container.as_ref().unwrap();
+        assert_eq!(c.fx.iter().map(|s| s.name.as_str()).collect::<Vec<_>>(), ["B", "C"]);
+        assert!(chain.iter().all(|s| s.inputs.is_empty()), "still one plain line");
+        assert_eq!(heard(&playable(&chain, 2)), before, "it sounds the same");
+        assert!(unwrap(&mut chain, 1));
+        assert_eq!(heard(&chain), before);
+    }
+
+    #[test]
+    fn copies_get_their_own_plugins_and_offline_effects_unload() {
+        let mut chain = vec![FxSlot::container(vec![fx("A")])];
+        let copy = chain[0].duplicate();
+        let instance = |s: &FxSlot| s.container.as_ref().unwrap().fx[0].plugin.as_ref().unwrap().instance;
+        assert_ne!(instance(&copy), instance(&chain[0]));
+        chain[0].offline = true;
+        assert!(playable(&chain, 2).iter().all(|s| s.plugin.is_none()), "nothing inside an offline container loads");
+        chain[0].offline = false;
+        chain[0].bypass = true;
+        assert!(playable(&chain, 2).iter().all(|s| s.bypass || s.plugin.is_none()));
+    }
+}
