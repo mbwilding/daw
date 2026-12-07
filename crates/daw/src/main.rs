@@ -44,6 +44,27 @@ enum Command {
         #[arg(long)]
         headless: bool,
     },
+    /// Run a Rhai script headless against a project, with the state and engine `daw mcp
+    /// --headless` uses: its edits apply as one undo step, its notices and the value it ends
+    /// with print, and a failure exits non-zero.
+    Script {
+        /// The .rhai file to run. Paths in it are named from its folder.
+        file: PathBuf,
+        /// A project to open first.
+        #[arg(long)]
+        project: Option<PathBuf>,
+        /// Save the project once the script is done: to this path, or the project's own file.
+        #[arg(long, num_args = 0..=1)]
+        save: Option<Option<PathBuf>>,
+        /// Call this function of the script in place of its top level. One taking a value is
+        /// given the args as a map.
+        #[arg(long)]
+        call: Option<String>,
+        /// A value the script reads with args(), as name=value; a value that reads as JSON,
+        /// such as a number, is one.
+        #[arg(long = "arg", value_name = "NAME=VALUE", value_parser = name_value)]
+        args: Vec<(String, String)>,
+    },
     /// Serve the Language Server Protocol over stdin and stdout for JS effect files (.jsfx and
     /// .jsfx-inc): highlighting, problems, completion, hover and go to definition.
     Lsp,
@@ -92,6 +113,10 @@ pub enum Format {
     /// 16-bit integer.
     #[value(name = "16")]
     I16,
+}
+
+fn name_value(s: &str) -> Result<(String, String), String> {
+    s.split_once('=').filter(|(k, _)| !k.is_empty()).map(|(k, v)| (k.to_string(), v.to_string())).ok_or_else(|| format!("{s:?} isn't name=value"))
 }
 
 fn rune_flag(arg: &str) -> Option<&'static FlagSpec> {
@@ -186,6 +211,7 @@ fn main() -> ExitCode {
             }
         },
         Some(Command::Mcp { project, headless }) => daw_ui::mcp::serve(project, headless),
+        Some(Command::Script { file, project, save, call, args }) => daw_ui::run_script(daw_ui::ScriptCli { file, project, save, call, args }),
         Some(Command::Lsp) => daw_ui::lsp::serve(),
         Some(Command::ScanPlugin { format, path }) => daw_ui::plugins::scan_one(&format, &path),
         Some(Command::SnapPlugin { format, path, id }) => daw_ui::pictures::snap_one(&format, &path, &id),
@@ -235,6 +261,13 @@ mod tests {
         assert!(matches!(cli.command, Some(Command::Render { rate: 48_000, format: Format::I16, .. })));
         let cli = Cli::try_parse_from(["daw", "mcp", "--headless"]).unwrap();
         assert!(matches!(cli.command, Some(Command::Mcp { headless: true, project: None })));
+        let cli = Cli::try_parse_from(["daw", "script", "tidy.rhai", "--project", "a.daw", "--save", "--arg", "gain=-6", "--arg", "name=Lead"]).unwrap();
+        let Some(Command::Script { file, project, save, call: None, args }) = cli.command else { panic!("{cli:?}") };
+        assert_eq!((file, project, save), (PathBuf::from("tidy.rhai"), Some(PathBuf::from("a.daw")), Some(None)));
+        assert_eq!(args, [("gain".to_string(), "-6".to_string()), ("name".to_string(), "Lead".to_string())]);
+        let cli = Cli::try_parse_from(["daw", "script", "tidy.rhai", "--save", "out.daw", "--call", "tidy"]).unwrap();
+        assert!(matches!(cli.command, Some(Command::Script { save: Some(Some(_)), call: Some(_), .. })));
+        assert!(Cli::try_parse_from(["daw", "script", "tidy.rhai", "--arg", "novalue"]).is_err());
         let cli = Cli::try_parse_from(["daw", "song.daw"]).unwrap();
         assert_eq!(cli.project, Some(PathBuf::from("song.daw")));
     }

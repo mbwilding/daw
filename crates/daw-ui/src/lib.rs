@@ -55,3 +55,4 @@ mod views;
 pub mod video;
 
 pub use app::{Options, run};
+pub use scripts::{Cli as ScriptCli, cli as run_script};

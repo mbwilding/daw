@@ -66,6 +66,7 @@ fn make() -> Vec<Tool> {
         tool("actions", "The action list, as REAPER's: every action with its keys and mouse or MIDI triggers, filtered by `query`. Bind keys (a chord such as \"mod+shift+k\", or none to clear) or a trigger (\"mouse:middle\", \"shift+mouse:back\", \"mod+alt+mouse:forward\", \"midi:note:9:36\" or \"midi:cc:0:64\", channel from 0) to an action id. Make, change or remove custom actions, which run several actions in order under one name (their id is macro:NAME) and with one_undo set undo as one step. Run any action with the command tool.", actions),
         tool("collaborate", "Share the session with others over the network, with no server: host (answers the invite code and password to give them), join by invite code or host name and password (replacing the open project with the host's, so save first), leave, list the people in it with where each is playing, follow the host's playback, or start everyone playing from a place. Volume, pan, mute, effects and the song are shared; solo, the listen mute (command listen-mute), arming and inputs are each person's own. A guest without one of the host's plugins hears the host's render of that track.", collaborate),
         tool("panel", "List the controls scripts lay out in the Scripts panel (each script defining fn panel()), or use one: press a button, set a slider, or set a toggle. A control's index counts from 0 in its script's list. Its edits undo as one step.", panel),
+        tool("script", "Run a Rhai script (a file, or its source) against the project, as the scripts in Actions > Scripts run: its top level, or one of its functions with `call`. It reads the project, makes any change the edit tool takes (one undo step for all of them), runs commands, opens, saves and renders projects (render takes the render tool's options), and reads files named from its folder. Answers the value it ended with, its notices, how many edits it made, the commands it ran and the files it rendered and saved.", script),
         tool("reverb_match", "Set a built-in reverb to sound like an impulse response file: its predelay, decay time, decay per frequency (as decay EQ bands) and tone (as post EQ bands), in the Modern style, keeping its mix. One undo step.", reverb_match),
         tool("synth_osc", "List, add, remove or duplicate a track's Synthesiser oscillators, as its + panel and each oscillator's menu do. It holds up to eight, each in its own slot from 0 (A) to 7 (H) that keeps its parameters, links, automation and controllers while others come and go; a new one takes the first empty slot. Removing one drops the matrix links to and from it and points whatever else read it at something still there. Each change is one undo step, shared with collaborators. Answers the oscillators there are and the slot made. Their settings are in get_state and change with the edit tool's SetFx or plugin parameters as any other.", synth_osc),
         tool("synth_sfz", "Load an SFZ instrument into one of a track's Synthesiser oscillators, making it a multisample: each region's sample plays across its keys and velocities at its root, tune and volume, looped as the file says. One undo step. The regions then show in get_state and can be changed with the edit tool's SetInstrument.", synth_sfz),
@@ -532,8 +533,15 @@ fn command(s: &mut State, a: CommandArgs, cx: &mut Ctx) -> Result<Value, String>
     if let Some(t) = track(s, a.track)? {
         s.selected = Some(t);
     }
-    let cmd = Cmd::parse(&id).ok_or_else(|| format!("no command {id:?}; call command with no id to list them"))?;
-    s.record_step(&id);
+    run_command(s, &id, cx)?;
+    Ok(json!({ "done": id, "notice": s.notice }))
+}
+
+/// Run the menu command `id`, reaching the window through `cx` when there is one. Gives false
+/// when all it does is in the window and there's none.
+pub(crate) fn run_command(s: &mut State, id: &str, cx: &mut Ctx) -> Result<bool, String> {
+    let cmd = Cmd::parse(id).ok_or_else(|| format!("no command {id:?}; call command with no id to list them"))?;
+    s.record_step(id);
     match menus::run(s, cmd) {
         Ran::Done => {}
         Ran::NoTrack => return Err("no track selected: pass track".into()),
@@ -543,11 +551,10 @@ fn command(s: &mut State, a: CommandArgs, cx: &mut Ctx) -> Result<Value, String>
             }
         }
         Ran::Ui(Ui::Quit) => cx.quit = true,
-        Ran::Ui(Ui::FullScreen(on)) => {
-            if let Some(tx) = cx.tx.as_deref_mut() {
-                tx.set_full_screen(on);
-            }
-        }
+        Ran::Ui(Ui::FullScreen(on)) => match cx.tx.as_deref_mut() {
+            Some(tx) => tx.set_full_screen(on),
+            None => return Ok(false),
+        },
         Ran::Ui(Ui::Save) => {
             let path = s.path.clone().ok_or("the project has no file yet: use the file tool with a path")?;
             s.try_save(&path)?;
@@ -561,21 +568,18 @@ fn command(s: &mut State, a: CommandArgs, cx: &mut Ctx) -> Result<Value, String>
         Ran::Ui(Ui::LayoutReset) => s.reset_layout(cx.tx.as_deref_mut()),
         Ran::Ui(Ui::LayoutSave) => return Err("use the layout tool with a name".into()),
         Ran::Ui(Ui::CrashReports | Ui::PaletteFile | Ui::PaletteFolder | Ui::ScriptFile | Ui::ScriptFolder) => {}
-        Ran::Ui(Ui::Actions) => {
-            if let Some(tx) = cx.tx.as_deref_mut() {
-                s.open_actions(tx);
-            }
-        }
-        Ran::Ui(Ui::Collaborate(join)) => {
-            if let Some(tx) = cx.tx.as_deref_mut() {
-                s.open_collab(join, tx);
-            }
-        }
-        Ran::Ui(Ui::CopyText(text)) => {
-            if let Some(tx) = cx.tx.as_deref_mut() {
-                tx.copy(text);
-            }
-        }
+        Ran::Ui(Ui::Actions) => match cx.tx.as_deref_mut() {
+            Some(tx) => s.open_actions(tx),
+            None => return Ok(false),
+        },
+        Ran::Ui(Ui::Collaborate(join)) => match cx.tx.as_deref_mut() {
+            Some(tx) => s.open_collab(join, tx),
+            None => return Ok(false),
+        },
+        Ran::Ui(Ui::CopyText(text)) => match cx.tx.as_deref_mut() {
+            Some(tx) => tx.copy(text),
+            None => return Ok(false),
+        },
         Ran::Ui(Ui::Midi(menus::MidiUi::Ask)) => {
             s.ask = None;
             return Err("this asks for text: use midi_text or note_names".into());
@@ -598,7 +602,34 @@ fn command(s: &mut State, a: CommandArgs, cx: &mut Ctx) -> Result<Value, String>
         },
         Ran::Ui(Ui::PickExternalEditor) => return Err("this asks for a file: use the settings tool, setting external_editor to the program's path".into()),
     }
-    Ok(json!({ "done": id, "notice": s.notice }))
+    Ok(true)
+}
+
+#[derive(Deserialize, JsonSchema, Default)]
+pub struct ScriptArgs {
+    /// A Rhai script file to run; its relative paths are named from its folder.
+    #[serde(default)]
+    file: Option<PathBuf>,
+    /// Rhai source to run in place of a file; its relative paths are named from the project's
+    /// folder.
+    #[serde(default)]
+    source: Option<String>,
+    /// A function of the script to call in place of its top level. One taking a value is given
+    /// `args`.
+    #[serde(default)]
+    call: Option<String>,
+    /// Values the script reads with args().
+    #[serde(default)]
+    args: std::collections::BTreeMap<String, Value>,
+    /// Wait for the renders it asks for to finish.
+    #[serde(default)]
+    wait: bool,
+}
+
+fn script(s: &mut State, a: ScriptArgs, cx: &mut Ctx) -> Result<Value, String> {
+    let args = a.args.into_iter().map(|(k, v)| Ok((k.into(), rhai::serde::to_dynamic(v).map_err(|e| e.to_string())?))).collect::<Result<rhai::Map, String>>()?;
+    let report = s.run_script_request(crate::scripts::Request { file: a.file, source: a.source, call: a.call, args, wait: a.wait }, cx)?;
+    Ok(json!(report))
 }
 
 #[derive(Deserialize, JsonSchema)]

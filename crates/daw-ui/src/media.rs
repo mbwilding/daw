@@ -1001,29 +1001,82 @@ impl State {
     /// Start rendering the files `spec` makes, named from `base`, on a thread of their own, or
     /// queue it to follow the render already running. Returns where they will go.
     pub fn start_render(&mut self, spec: daw_core::render::RenderSpec, base: PathBuf) -> Result<Vec<PathBuf>, String> {
-        let spec = daw_core::render::RenderSpec { rate: spec.rate.or(self.project.sample_rate), ..spec };
+        self.render_project(None, spec, base)
+    }
+
+    /// [`State::start_render`] of `project`, such as a script's project as it was when it
+    /// asked, in place of the open one when given.
+    pub fn render_project(&mut self, project: Option<daw_core::Project>, spec: daw_core::render::RenderSpec, base: PathBuf) -> Result<Vec<PathBuf>, String> {
+        let rate = project.as_ref().unwrap_or(&self.project).sample_rate;
+        let spec = daw_core::render::RenderSpec { rate: spec.rate.or(rate), ..spec };
         if self.rendering.is_some() {
-            let paths = self.queue_render(spec, base)?;
+            let paths = self.queue_render_of(project, spec, base)?;
             self.render_queue_running = true;
             self.notice = Some(format!("Queued to render after the current one ({} waiting)", self.render_queue.len()));
             return Ok(paths);
         }
         self.capture_plugins();
-        let (jobs, clips) = self.render_ready(&self.project, &spec, &base)?;
-        let paths = self.spawn_render(self.project.clone(), spec.clone(), jobs, clips);
+        let project = project.unwrap_or_else(|| self.project.clone());
+        let (jobs, clips) = self.render_ready(&project, &spec, &base)?;
+        let paths = self.spawn_render(project, spec.clone(), jobs, clips);
         self.render_spec = spec;
         Ok(paths)
     }
 
     /// Put a render in the queue with the project as it is now. Returns where it will go.
     pub fn queue_render(&mut self, spec: daw_core::render::RenderSpec, base: PathBuf) -> Result<Vec<PathBuf>, String> {
-        let jobs = self.render_plan(&self.project, &spec, &base)?;
+        self.queue_render_of(None, spec, base)
+    }
+
+    fn queue_render_of(&mut self, project: Option<daw_core::Project>, spec: daw_core::render::RenderSpec, base: PathBuf) -> Result<Vec<PathBuf>, String> {
+        let jobs = self.render_plan(project.as_ref().unwrap_or(&self.project), &spec, &base)?;
         self.capture_plugins();
+        let project = project.unwrap_or_else(|| self.project.clone());
         let name = base.file_stem().map_or_else(|| "Render".into(), |n| n.to_string_lossy().into_owned());
         let files: Vec<PathBuf> = jobs.into_iter().map(|j| j.path).collect();
-        self.render_queue.push_back(QueuedRender { name, spec: spec.clone(), base, project: self.project.clone(), files: files.clone() });
+        self.render_queue.push_back(QueuedRender { name, spec: spec.clone(), base, project, files: files.clone() });
         self.render_spec = spec;
         Ok(files)
+    }
+
+    /// Wait, up to a couple of minutes, for the files `project` (or the open project) plays to
+    /// load, asking for any not asked for yet.
+    pub fn settle_media(&mut self, project: Option<&daw_core::Project>) {
+        let started = std::time::Instant::now();
+        while started.elapsed() < std::time::Duration::from_secs(120) {
+            self.media_poll();
+            let Err(missing) = self.clips_for([project.unwrap_or(&self.project)]) else { return };
+            let mut loading = false;
+            for path in &missing {
+                match self.media.status(path) {
+                    Some(Status::Loading) => loading = true,
+                    None => {
+                        self.media.request(path);
+                        loading = true;
+                    }
+                    _ => {}
+                }
+            }
+            if !loading {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+    }
+
+    /// Wait for the render running and any queued after it to finish. Gives the failure when
+    /// one fails.
+    pub fn await_renders(&mut self) -> Result<(), String> {
+        while self.rendering.is_some() || (self.render_queue_running && !self.render_queue.is_empty()) {
+            if !self.render_poll() {
+                std::thread::sleep(std::time::Duration::from_millis(5));
+                continue;
+            }
+            if let Some(n) = self.notice.as_deref().filter(|n| n.starts_with("Render failed") || n.starts_with("The render queue stopped")) {
+                return Err(n.to_string());
+            }
+        }
+        Ok(())
     }
 
     /// Render everything queued, one after another, after any render already running.
