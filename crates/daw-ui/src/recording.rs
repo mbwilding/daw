@@ -4,9 +4,7 @@
 use crate::app::State;
 use daw_core::{Edit, Item, Source, Take, TrackId};
 use daw_engine::{RecordPlan, RecordTarget, Recording};
-use std::path::{Path, PathBuf};
-use std::sync::Arc;
-use std::sync::mpsc::{Receiver, TryRecvError};
+use std::path::PathBuf;
 
 /// A note recorded so far, in seconds on the timeline; one still held ends at the playhead.
 #[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -90,78 +88,7 @@ pub struct Rec {
     pub reader: NoteReader,
 }
 
-/// A stopped take whose files are being played through their tracks' input FX, as REAPER prints
-/// them, before it goes in.
-pub struct Printing {
-    rec: Rec,
-    list: Vec<Recording>,
-    rate: f64,
-    overruns: u64,
-    dropouts: u64,
-    done: Receiver<Result<(), String>>,
-}
-
-/// A track playing nothing but `t`'s input FX at unity, for printing them.
-fn input_chain(t: &daw_core::Track) -> daw_core::Track {
-    daw_core::Track { fx: t.input_fx.clone(), fx_oversample: t.input_fx_oversample, pan_law: Some(daw_core::strip::PanLaw::Flat), ..daw_core::Track::new(t.id, t.name.clone(), t.color) }
-}
-
-/// Play the file at `path` through `track`'s effects and write what comes out back in its place,
-/// with as many channels as it had.
-fn print(base: &daw_core::Project, mut track: daw_core::Track, path: &Path, rate: u32, catalog: &daw_engine::daw_host::Catalog) -> Result<(), String> {
-    let clip = Arc::new(daw_media::load(path, rate, None).map_err(|e| e.to_string())?);
-    let secs = clip.secs();
-    if secs <= 0.0 {
-        return Ok(());
-    }
-    track.items = vec![Item::audio(path, 0.0, secs)];
-    let mut p = base.clone();
-    (p.tracks, p.metronome) = (vec![track], false);
-    let out = daw_engine::render_range(&p, rate, catalog, |q| (q == path).then(|| clip.clone()), (0.0, secs), 0.0, |_| {});
-    let frames = clip.frames().min(out.len() / 2);
-    let mono = clip.source_channels == 1;
-    let data: Vec<f32> = if mono { out[..frames * 2].iter().step_by(2).copied().collect() } else { out[..frames * 2].to_vec() };
-    let tmp = path.with_extension("printing.wav");
-    daw_media::write_wav_with(&tmp, rate, &data, if mono { 1 } else { 2 }, daw_media::WavFormat::Float32, &[], &[]).map_err(|e| e.to_string())?;
-    std::fs::rename(&tmp, path).map_err(|e| e.to_string())
-}
-
 impl State {
-    /// The work that prints input FX into the files in `list`, for those recorded on tracks with
-    /// any playing; none when there are none.
-    fn print_job(&self, list: &[Recording]) -> Option<impl FnOnce() -> Result<(), String> + Send + 'static> {
-        let jobs: Vec<(PathBuf, daw_core::Track)> = list
-            .iter()
-            .filter_map(|r| Some((r, self.project.track(r.track).filter(|t| t.input_fx.iter().any(|f| !f.bypass))?)))
-            .flat_map(|(r, t)| r.files.iter().map(move |f| (f.clone(), input_chain(t))))
-            .collect();
-        if jobs.is_empty() {
-            return None;
-        }
-        let base = self.project.with(Vec::new(), daw_core::project::Master::default());
-        let (catalog, rate) = (self.catalog.clone(), self.media.rate());
-        Some(move || jobs.into_iter().try_for_each(|(path, track)| print(&base, track, &path, rate, &catalog)))
-    }
-
-    /// Put a printed take in once its files are done. Returns whether it went in.
-    fn printing_poll(&mut self) -> bool {
-        let Some(p) = &self.printing else { return false };
-        let result = match p.done.try_recv() {
-            Ok(r) => r,
-            Err(TryRecvError::Empty) => return false,
-            Err(TryRecvError::Disconnected) => Err("the printing thread stopped".into()),
-        };
-        let Some(p) = self.printing.take() else { return false };
-        if self.notice.as_deref() == Some("Printing input FX…") {
-            self.notice = None;
-        }
-        self.commit_recording(Some(Ok(p.list)), p.rate, p.rec, p.overruns, p.dropouts);
-        if let Err(e) = result {
-            self.notice = Some(format!("Couldn't print the input FX ({e}); some takes are dry"));
-        }
-        true
-    }
-
     pub fn is_recording(&self) -> bool {
         self.recording.is_some()
     }
@@ -207,7 +134,8 @@ impl State {
                 self.notice = Some(format!("{} records {}, but the input has {channels} channels", t.name, t.input.label()));
                 continue;
             }
-            targets.push(RecordTarget { track: t.id, left, right, dir: dir.clone(), name: t.name.clone() });
+            let printed = t.input_fx.iter().any(|f| !f.bypass);
+            targets.push(RecordTarget { track: t.id, left, right, dir: dir.clone(), name: t.name.clone(), printed });
         }
         if targets.is_empty() && midi.is_empty() {
             return;
@@ -254,9 +182,6 @@ impl State {
     }
 
     pub fn record_poll(&mut self) -> bool {
-        if self.printing_poll() {
-            return true;
-        }
         let Some(engine) = self.engine.as_mut() else { return false };
         let Some(rec) = self.recording.as_ref() else { return false };
         if !rec.stopping {
@@ -274,21 +199,6 @@ impl State {
         let overruns = engine.overruns();
         let dropouts = engine.dropouts();
         let rec = self.recording.take().expect("checked above");
-        let done = match done {
-            Some(Ok(list)) => match self.print_job(&list).map(|job| self.on_thread("print input FX", job)) {
-                Some(Ok(rx)) => {
-                    self.printing = Some(Printing { rec, list, rate, overruns, dropouts, done: rx });
-                    self.notice = Some("Printing input FX…".into());
-                    return true;
-                }
-                Some(Err(e)) => {
-                    self.notice = Some(format!("Couldn't print the input FX ({e}); the takes are dry"));
-                    Some(Ok(list))
-                }
-                None => Some(Ok(list)),
-            },
-            other => other,
-        };
         self.commit_recording(done, rate, rec, overruns, dropouts);
         true
     }
@@ -530,38 +440,6 @@ mod tests {
         assert!((warp.source_at(0.5) - 0.5).abs() < 1e-9 && (warp.source_at(1.0) - 1.5).abs() < 1e-9, "stretch markers follow the lane");
     }
 
-    #[test]
-    fn input_fx_are_printed_into_what_was_recorded() {
-        let (mut s, id) = one_track();
-        let dir = daw_core::scratch::path("daw-print-input-fx");
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        let rate = s.media.rate();
-        let (wet, dry) = (dir.join("wet.wav"), dir.join("dry.wav"));
-        for path in [&wet, &dry] {
-            daw_media::write_wav_with(path, rate, &vec![0.5f32; rate as usize / 2], 1, daw_media::WavFormat::Float32, &[], &[]).unwrap();
-        }
-        let mut gain = daw_core::Builtin::new("Utility").unwrap();
-        gain.set(0, -6.0206);
-        s.edit("FX", Edit::SetFx { owner: Some(id.input_chain()), fx: vec![daw_core::FxSlot::builtin(gain)] });
-        s.add_track();
-        let plain = s.project.tracks.iter().find(|t| t.id != id).unwrap().id;
-        let list = vec![Recording { files: vec![wet.clone()], ..take("", 0, 100, id, 0) }, Recording { files: vec![dry.clone()], ..take("", 0, 100, plain, 0) }];
-        let job = s.print_job(&list).expect("a track records through input FX");
-        job().unwrap();
-        let level = |p: &Path| {
-            let c = daw_media::load(p, rate, None).unwrap();
-            (c.source_channels, c.frame(c.frames() / 2).unwrap()[0])
-        };
-        let (ch, v) = level(&wet);
-        assert_eq!(ch, 1, "a mono take stays mono");
-        assert!((v - 0.25).abs() < 1e-3, "the input FX are in the file: {v}");
-        assert!((level(&dry).1 - 0.5).abs() < 1e-6, "a track without them records dry");
-        s.edit("Bypass", Edit::SetFx { owner: Some(id.input_chain()), fx: vec![daw_core::FxSlot { bypass: true, ..s.project.track(id).unwrap().input_fx[0].clone() }] });
-        assert!(s.print_job(&list).is_none(), "bypassed input FX aren't printed");
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
     const SR: usize = 48_000;
 
     /// A burst of `hz` for `frames` at `level`, starting at frame `at` of `buf` (left of each
@@ -649,7 +527,7 @@ mod tests {
         engine.sync(&s.project, move |_| Some(c.clone()));
         engine.set_rate(rate, keep);
         engine.offline_input(&[], 2, None);
-        engine.record(RecordPlan { targets: vec![RecordTarget { track: id, left: 0, right: None, dir: dir.clone(), name: "Along".into() }], from: 0, looping: None, speed: Some(daw_engine::Speed { rate: rate as f64, lane }) }).unwrap();
+        engine.record(RecordPlan { targets: vec![RecordTarget { track: id, left: 0, right: None, dir: dir.clone(), name: "Along".into(), printed: false }], from: 0, looping: None, speed: Some(daw_engine::Speed { rate: rate as f64, lane }) }).unwrap();
         let began = std::time::Instant::now();
         while !engine.offline_input(&[], 2, None) {
             assert!(began.elapsed().as_secs() < 5, "recording never started");

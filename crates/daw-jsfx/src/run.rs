@@ -198,12 +198,25 @@ pub struct Midi {
     /// The SysEx bytes the output's events point into, and how many there are.
     pub syx_out: Box<[u8]>,
     pub syx_out_len: usize,
+    /// Where the piece of the block being run starts, when a block is cut at slider changes:
+    /// the code reads and sends frames from it.
+    pub base: u32,
 }
 
 impl Midi {
     fn new() -> Self {
         let events = || vec![MidiEvent::default(); MIDI_MAX].into_boxed_slice();
-        Midi { input: events(), in_len: 0, in_pos: 0, output: events(), out_len: 0, syx_in: Box::new([]), syx_in_len: 0, syx_out: Box::new([]), syx_out_len: 0 }
+        Midi { input: events(), in_len: 0, in_pos: 0, output: events(), out_len: 0, syx_in: Box::new([]), syx_in_len: 0, syx_out: Box::new([]), syx_out_len: 0, base: 0 }
+    }
+
+    /// A frame the code reads, from where the piece starts.
+    fn local(&self, frame: u32) -> f64 {
+        frame.saturating_sub(self.base) as f64
+    }
+
+    /// A frame the code sends at, from the block's start.
+    fn global(&self, frame: f64) -> u32 {
+        (frame.max(0.0) as u32).saturating_add(self.base)
     }
 
     /// Make room for SysEx both ways. Not for the audio thread.
@@ -529,7 +542,8 @@ impl Machine {
                     self.midi.pass(e);
                 };
                 let [a, b, c] = e.data.map(f64::from);
-                let vals: [f64; 4] = if p.len() >= 4 { [e.frame as f64, a, b, c] } else { [e.frame as f64, a, b + c * 256.0, 0.0] };
+                let at = self.midi.local(e.frame);
+                let vals: [f64; 4] = if p.len() >= 4 { [at, a, b, c] } else { [at, a, b + c * 256.0, 0.0] };
                 for (place, x) in p.iter().zip(vals) {
                     self.put(place, x);
                 }
@@ -544,13 +558,13 @@ impl Machine {
                     let bc = arg(self, 2) as i64;
                     ((bc & 0xff) as f64, ((bc >> 8) & 0xff) as f64)
                 };
-                self.midi.send(MidiEvent { frame: frame.max(0.0) as u32, data: [a as i64 as u8, b as i64 as u8, c as i64 as u8] });
+                self.midi.send(MidiEvent { frame: self.midi.global(frame), data: [a as i64 as u8, b as i64 as u8, c as i64 as u8] });
                 a
             }
             Ext::MidiSendBuf | Ext::MidiSyx => {
                 let (frame, buf, len) = (arg(self, 0), arg(self, 1), arg(self, 2));
                 let r = self.span(buf, len);
-                let frame = frame.max(0.0) as u32;
+                let frame = self.midi.global(frame);
                 let bytes = self.ram[r.clone()].iter().map(|x| *x as i64 as u8);
                 let first = self.ram.get(r.start).map_or(0, |x| *x as i64 as u8);
                 if e == Ext::MidiSendBuf && (1..=3).contains(&r.len()) && (0x80..0xF0).contains(&first) {
@@ -581,7 +595,8 @@ impl Machine {
                     *s = *d as f64;
                 }
                 if let Some(place) = p.first() {
-                    self.put(place, e.frame as f64);
+                    let at = self.midi.local(e.frame);
+                    self.put(place, at);
                 }
                 len as f64
             }

@@ -433,9 +433,6 @@ impl Audio for JsAudio {
         while let Some((id, v)) = self.queue.next() {
             self.inst.set_slider(id, v);
         }
-        for p in io.params {
-            self.inst.set_slider(p.id, p.value);
-        }
         while let Ok((id, data)) = self.files.pop() {
             self.inst.set_slider_file(id, data);
         }
@@ -443,7 +440,8 @@ impl Audio for JsAudio {
         for (d, e) in self.midi_in.iter_mut().zip(&events[..n]) {
             *d = MidiEvent { frame: e.frame.min(io.frames as u32), data: e.data };
         }
-        self.inst.process_channels(io.input, io.output, &self.midi_in[..n], &self.transport);
+        let changes = io.params.iter().map(|p| (p.frame, p.id, p.value));
+        self.inst.process_timed(io.input, io.output, &self.midi_in[..n], &self.transport, changes);
         for (id, v) in self.inst.take_changes() {
             self.queue.report(id, v);
         }

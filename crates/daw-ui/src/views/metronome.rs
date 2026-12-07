@@ -154,7 +154,7 @@ const WAVES: [(Wave, &str); 4] = [(Wave::Sine, "Sine"), (Wave::Triangle, "Triang
 const SPEEDS: [(ClickSpeed, &str); 4] = [(ClickSpeed::Half, "0.5x"), (ClickSpeed::One, "1x"), (ClickSpeed::Two, "2x"), (ClickSpeed::Four, "4x")];
 
 /// The project's pattern from its start, a cell a click of its first bar, at its speed. A time
-/// signature change can set its own, through MCP's `SetTempo`.
+/// signature change can set its own, in its tempo marker's editor or through MCP's `SetTempo`.
 fn pattern(s: &State) -> El {
     let t = &s.project.tempo;
     let n = daw_core::click::measure_clicks(t.num, t.click_speed);

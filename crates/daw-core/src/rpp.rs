@@ -1724,29 +1724,45 @@ fn text_pins(c: Option<&Chunk>, pins: usize) -> ChanMap {
     m
 }
 
-/// A pin connector from REAPER's masks, each pin's channels as 64 bits, or none when each pin
+/// A pin connector from REAPER's masks, each pin's channels as 128 bits, or none when each pin
 /// is on its own channel, as with no pin connector.
-fn pins_of(ins: &[u64], outs: &[u64]) -> Option<Pins> {
-    let straight = |m: &[u64]| m.iter().enumerate().all(|(i, &b)| i < 64 && b == 1u64 << i);
+fn pins_of(ins: &[u128], outs: &[u128]) -> Option<Pins> {
+    let straight = |m: &[u128]| m.iter().enumerate().all(|(i, &b)| i < 128 && b == 1u128 << i);
     if straight(ins) && straight(outs) {
         return None;
     }
-    let map = |m: &[u64]| {
+    let map = |m: &[u128]| {
         let mut d = Box::new([0u128; crate::chans::PIN_CHANNELS]);
         for (e, &b) in d.iter_mut().zip(m) {
-            *e = b as u128;
+            *e = b;
         }
         ChanMap::from_dense(&d)
     };
     Some(Pins { ins: map(ins), outs: map(outs) })
 }
 
-/// Pin masks at `at` in `data`: a count, then each pin's channels as 64 bits. Also returns
-/// where they end.
-fn masks(data: &[u8], at: usize) -> Option<(Vec<u64>, usize)> {
-    let n = (u32_at(data, at)? as usize).min(64);
-    let list = (0..n).map(|k| Some(u64::from_le_bytes(data.get(at + 4 + k * 8..at + 12 + k * 8)?.try_into().ok()?))).collect::<Option<Vec<u64>>>()?;
-    Some((list, at + 4 + n * 8))
+/// The 64 bit word `k` of a list starting at `at` in `data`.
+fn word_at(data: &[u8], at: usize, k: usize) -> Option<u64> {
+    Some(u64::from_le_bytes(data.get(at + k * 8..at + k * 8 + 8)?.try_into().ok()?))
+}
+
+/// Pin masks at `at` in `data`: a count of 64 bit words, then each pin's channels. Also returns
+/// where they end. While a pin reaches past channel 64, REAPER 7.86 writes each pin's first 64
+/// channels, then each pin's next 64, padded with nothing to 12 words, then a word holding 2
+/// (words a pin) and the count of pins, and three it leaves as they were in memory.
+fn masks(data: &[u8], at: usize) -> Option<(Vec<u128>, usize)> {
+    let n = u32_at(data, at)? as usize;
+    let (first, end) = (at + 4, at + 4 + n * 8);
+    let wide = n.checked_sub(4).and_then(|k| Some((k, word_at(data, first, k)?))).and_then(|(k, w)| {
+        let pins = (w >> 32) as usize;
+        (w as u32 == 2 && pins > 0 && (pins * 2).max(12) == k).then_some(pins)
+    });
+    let list = match wide {
+        Some(pins) => (0..pins.min(crate::chans::PIN_CHANNELS)).map(|p| Some(word_at(data, first, p)? as u128 | (word_at(data, first, pins + p)? as u128) << 64)).collect::<Option<Vec<u128>>>()?,
+        None => (0..n.min(crate::chans::PIN_CHANNELS)).map(|k| word_at(data, first, k).map(u128::from)).collect::<Option<Vec<u128>>>()?,
+    };
+    data.get(..end)?;
+    Some((list, end))
 }
 
 /// The pin maps at the head of REAPER's wrapping of a VST, VST3 or AU, after its id and magic
@@ -1758,11 +1774,16 @@ fn header_pins(data: &[u8]) -> Option<Pins> {
 }
 
 /// A JS effect's pin connector from its `JS_PINMAP`: a version, then for its inputs and for its
-/// outputs a record's size, two words and its pins' masks.
+/// outputs a record's size, a version, the track's channels, the count of pins and their masks:
+/// past 64 channels, each pin's first 64, then each pin's next 64 (REAPER 7.86).
 fn js_pins(data: &[u8]) -> Option<Pins> {
-    let record = |at: usize| -> Option<(Vec<u64>, usize)> {
+    let record = |at: usize| -> Option<(Vec<u128>, usize)> {
         let len = u32_at(data, at)? as usize;
-        let (list, end) = masks(data, at + 12)?;
+        let wide = u32_at(data, at + 8)? > 64;
+        let n = u32_at(data, at + 12)? as usize;
+        let first = at + 16;
+        let end = first + n * if wide { 16 } else { 8 };
+        let list = (0..n.min(crate::chans::PIN_CHANNELS)).map(|p| Some(word_at(data, first, p)? as u128 | if wide { (word_at(data, first, n + p)? as u128) << 64 } else { 0 })).collect::<Option<Vec<u128>>>()?;
         (end == at + 4 + len).then_some((list, end))
     };
     let (ins, at) = record(4)?;
@@ -1871,10 +1892,10 @@ fn preset(c: &Chunk) -> String {
     c.lines().find_map(|l| l.strip_prefix("PRESETNAME ")).and_then(|l| tokens(l).next()).filter(|n| !n.is_empty() && *n != "-").unwrap_or("").to_string()
 }
 
-/// A CLAP plugin's pin connector. A CLAP's state has no wrapping to hold masks, so this takes
-/// it to be kept as a container's is, in `IN_PINS` and `OUT_PINS` chunks inside its own, a
-/// `PIN` line for each pin moved off its own channel (counted from 0, any of the 128). No
-/// project to hand has one, so it's a best guess: a pin left unlisted stays on its own channel.
+/// A CLAP plugin's pin connector. A CLAP's state has no wrapping to hold masks, so REAPER keeps
+/// it as a container's, in `IN_PINS` and `OUT_PINS` chunks inside its own: a `PIN` line for each
+/// pin moved off its own channel (counted from 0, any of the 128), none after it when the pin
+/// plays nowhere, and a pin left unlisted on its own channel (checked against REAPER 7.86).
 fn clap_pins(c: &Chunk) -> Option<Pins> {
     let (ins, outs) = (c.chunk("IN_PINS"), c.chunk("OUT_PINS"));
     let all = crate::chans::PIN_CHANNELS;
@@ -3565,6 +3586,57 @@ RENDER_1X {fields}"));
         assert!(fx.iter().all(|s| s.inputs.is_empty()), "pins don't make a chain a graph");
     }
 
+    /// Masks past channel 64 in the layout REAPER 7.86 saves (checked by setting pins with
+    /// `TrackFX_SetPinMappings` on a 128 channel track and reading its state back): each pin's
+    /// first 64 channels, then each pin's next 64, padded to 12 words, a word of 2 and the count
+    /// of pins, and three words of whatever was in memory. A JS effect's `JS_PINMAP` gives the
+    /// track's channels, and past 64 each pin's two halves the same way, with no padding.
+    #[test]
+    fn pin_maps_past_channel_64_come_in_as_reaper_writes_them() {
+        let wide = |lows: &[u64], highs: &[u64]| {
+            let n = lows.len();
+            let mut words: Vec<u64> = lows.iter().chain(highs).copied().collect();
+            words.resize((n * 2).max(12), 0);
+            words.extend([2 | (n as u64) << 32, 0xFEFE_FEFF_FEEE_FFEF, 0xFFFF_FFFF_EE7E_F77F, 0x7FE7_FE7F_E777_F77F]);
+            let mut b = (words.len() as u32).to_le_bytes().to_vec();
+            b.extend(words.iter().flat_map(|w| w.to_le_bytes()));
+            b
+        };
+        let mut head = [1u32, 0xFEED_5EEE].map(u32::to_le_bytes).concat();
+        head.extend(wide(&[1, 2, 4, 8, 0x10, 0x20, 0x40, 0], &[0, 0, 0, 0, 0, 0, 0, 1 << 56]));
+        head.extend(wide(&[0, 2], &[1, 0]));
+        for w in [1u32, 1, 0x0010_0000] {
+            head.extend(w.to_le_bytes());
+        }
+        head.push(b'x');
+        let pins = header_pins(&head).expect("pins past channel 64");
+        let mut ins: Vec<u128> = (0..7).map(|i| 1 << i).collect();
+        ins.push(1 << 120);
+        assert_eq!(bits(&pins.ins), ins, "the eighth input on channel 121");
+        assert_eq!(bits(&pins.outs), [1 << 64, 2], "the first output on channel 65");
+        assert_eq!(unwrap_vst(&head, true), Some((&b"x"[..], true)), "and the plugin's own bytes still come after them");
+        let mut few = [1u32, 0xFEED_5EEE].map(u32::to_le_bytes).concat();
+        few.extend(wide(&[1, 2, 4, 0], &[0, 0, 0, 2]));
+        few.extend(2u32.to_le_bytes());
+        few.extend([1u64, 2].map(u64::to_le_bytes).concat());
+        assert_eq!(bits(&header_pins(&few).unwrap().ins), [1, 2, 4, 1 << 65], "four pins padded to 12 words, beside two plain outputs");
+
+        let record = |channels: u32, lows: &[u64], highs: &[u64]| {
+            let words: Vec<u64> = lows.iter().chain(highs).copied().collect();
+            let mut b = ((12 + words.len() * 8) as u32).to_le_bytes().to_vec();
+            for w in [1000, channels, lows.len() as u32] {
+                b.extend(w.to_le_bytes());
+            }
+            b.extend(words.iter().flat_map(|w| w.to_le_bytes()));
+            b
+        };
+        let mut js = 1000u32.to_le_bytes().to_vec();
+        js.extend(record(66, &[1, 2], &[0, 0]));
+        js.extend(record(66, &[1, 0], &[0, 2]));
+        let pins = js_pins(&js).expect("a JS effect's pins past channel 64");
+        assert_eq!((bits(&pins.ins), bits(&pins.outs)), (vec![1, 2], vec![1, 1 << 65]), "inputs on their own channels, the second output on channel 66");
+    }
+
     #[test]
     fn a_containers_documented_pin_maps_route_its_channels_and_pass_the_rest() {
         // The layout the REAPER chunk reference documents: four channels, inputs 2 and 4 from
@@ -3719,6 +3791,18 @@ RENDER_1X {fields}"));
         assert_eq!((pins.outs.get(30), pins.outs.get(0)), (1, 1));
         assert_eq!((pins.ins.entries(), pins.outs.entries()), (2, 1), "only the moved pins are kept");
         assert_eq!(fx[1].pins, None, "empty lists are no pin connector");
+    }
+
+    /// As REAPER 7.86 saves a CLAP on a 128 channel track after `TrackFX_SetPinMappings` moved
+    /// input 1 to channel 69, input 2 to channel 6, cleared output 1 and moved output 2 to 35.
+    #[test]
+    fn a_claps_pins_come_in_as_reaper_saves_them() {
+        let p = project(
+            "<TRACK\nNCHAN 128\n<FXCHAIN\nBYPASS 0 0 0\n<CLAP \"CLAP: Test Gain Stereo (daw)\" rs.daw.test-gain-stereo \"\"\nCFG 4 0 0 \"\"\n<IN_PINS\nPIN 0 68\nPIN 1 5\n>\n<OUT_PINS\nPIN 0\nPIN 1 34\n>\n<STATE\nZ2Fpbj0wCm1vZGU9MAo=\n>\n>\n>\n>",
+        );
+        let pins = p.tracks[0].fx[0].pins.clone().expect("the pins REAPER moved");
+        assert_eq!((pins.ins.get(0), pins.ins.get(1), pins.ins.get(2), pins.ins.get(3)), (1 << 68, 1 << 5, 1 << 2, 1 << 3), "the sidechain pins it didn't list stay put");
+        assert_eq!((pins.outs.get(0), pins.outs.get(1), pins.outs.get(2)), (0, 1 << 34, 1 << 2), "a listed pin with no channels plays nowhere");
     }
 
     #[test]

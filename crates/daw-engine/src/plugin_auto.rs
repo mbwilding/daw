@@ -56,13 +56,16 @@ pub struct PluginAuto {
     rate: f64,
 }
 
-/// Where the block is: seconds and quarter notes at its first frame, and its frames at the
-/// project's rate.
+/// Where the block is: seconds and quarter notes at its first frame, its frames at the
+/// project's rate, and where each of them reads the timeline.
 #[derive(Clone, Copy, Debug)]
-pub struct At {
+pub struct At<'a> {
     pub secs: f64,
     pub qn: f64,
     pub frames: usize,
+    /// Timeline frames past `secs` each output frame reads, with one more for where the next
+    /// block starts: `i` for frame `i` at a play rate of 1, further apart or closer as it moves.
+    pub reads: &'a [f64],
     /// How many frames late the plugin hears its sound, as when oversampled: its lanes are read
     /// that much earlier, so a change meets the sound it was set against.
     pub lead: f64,
@@ -100,10 +103,14 @@ impl PluginAuto {
     pub fn run(&mut self, p: &mut Processor, at: At, factor: usize, heard: impl Fn(usize) -> f64) {
         let rate = self.rate.max(1.0);
         let frame = |f: usize| (f * factor) as u32;
-        let at = At { secs: at.secs - at.lead / rate, ..at };
+        let pace = match at.reads {
+            [first, .., last] if at.frames > 0 => (last - first) / at.frames as f64,
+            _ => 1.0,
+        };
+        let at = At { secs: at.secs - at.lead * pace / rate, ..at };
         for LaneRun { lane, target, last } in self.lanes.iter_mut() {
             for f in frames_of(&lane.curve.points, at, rate) {
-                let Some(v) = lane.value_at(at.secs + f as f64 / rate) else { continue };
+                let Some(v) = lane.value_at(secs_of(at, f, rate)) else { continue };
                 if (v - *last).abs() > 1e-9 || last.is_nan() {
                     *last = v;
                     p.schedule(ParamPoint { frame: frame(f), id: target.id, value: target.audio(v) });
@@ -171,14 +178,20 @@ pub fn fill(g: &mut crate::graph::Graph, project: &daw_core::Project, rate: f64,
     links
 }
 
+/// The timeline second output frame `f` of the block reads.
+fn secs_of(at: At, f: usize, rate: f64) -> f64 {
+    at.secs + at.reads.get(f).copied().unwrap_or(f as f64) / rate
+}
+
 /// The frames of a block a lane is read at, in order: each of its points inside it, on the
-/// frame at or after it, and every [`STEP`] frames.
-fn frames_of(points: &[daw_core::curve::Point], at: At, rate: f64) -> impl Iterator<Item = usize> + '_ {
-    let end = at.secs + at.frames as f64 / rate;
-    let mut k = points.partition_point(|q| q.at <= at.secs);
+/// first frame reading it or later, and every [`STEP`] frames.
+fn frames_of<'a>(points: &'a [daw_core::curve::Point], at: At<'a>, rate: f64) -> impl Iterator<Item = usize> + 'a {
+    let (start, end) = (secs_of(at, 0, rate), secs_of(at, at.frames, rate));
+    let reads = &at.reads[..at.frames.min(at.reads.len())];
+    let mut k = points.partition_point(|q| q.at <= start);
     let mut grid = 0;
     std::iter::from_fn(move || {
-        let next = points.get(k).filter(|q| q.at < end).map(|q| (((q.at - at.secs) * rate).ceil() as usize).min(at.frames.saturating_sub(1)));
+        let next = points.get(k).filter(|q| q.at < end).map(|q| reads.partition_point(|&x| at.secs + x / rate < q.at).min(at.frames.saturating_sub(1)));
         match next {
             Some(n) if n <= grid => {
                 k += 1;
@@ -214,7 +227,8 @@ mod tests {
     fn a_lane_is_read_on_its_points_frames_and_every_step() {
         let rate = 48_000.0;
         let points = [Point::new(0.0, -10.0).shaped(Shape::Square), Point::new(100.5 / rate, 0.0).shaped(Shape::Linear), Point::new(1.0, 12.0)];
-        let at = At { secs: 0.0, qn: 0.0, frames: 256, lead: 0.0 };
+        let reads: Vec<f64> = (0..=256).map(|i| i as f64).collect();
+        let at = At { secs: 0.0, qn: 0.0, frames: 256, reads: &reads, lead: 0.0 };
         let seen: Vec<usize> = frames_of(&points, at, rate).collect();
         assert!(seen.contains(&101), "the point at frame 100.5 is read at 101: {seen:?}");
         assert_eq!(seen.len(), 256 / STEP + 1);
@@ -222,6 +236,27 @@ mod tests {
         let later: Vec<usize> = frames_of(&points, At { secs: 0.5, ..at }, rate).collect();
         assert_eq!(later.len(), 256 / STEP, "no points in this block");
         assert!(PluginAuto::new(Vec::new(), Vec::new(), rate).is_none());
+    }
+
+    #[test]
+    fn a_point_lands_on_the_frame_reading_it_at_any_play_rate() {
+        let rate = 48_000.0;
+        let points = [Point::new(0.0, 0.0), Point::new(200.0 / rate, 1.0), Point::new(1.0, 1.0)];
+        let fast: Vec<f64> = (0..=256).map(|i| 0.5 + i as f64 * 2.0).collect();
+        let at = At { secs: 0.0, qn: 0.0, frames: 256, reads: &fast, lead: 0.0 };
+        let seen: Vec<usize> = frames_of(&points, at, rate).collect();
+        assert!(seen.contains(&100), "at twice the speed frame 100 reads timeline frame 200.5: {seen:?}");
+        assert!(!seen.contains(&200));
+        let mut slow = vec![0.0; 257];
+        let mut x = 0.0;
+        for (i, r) in slow.iter_mut().enumerate() {
+            *r = x;
+            x += if i < 128 { 1.0 } else { 0.25 };
+        }
+        let points = [Point::new(0.0, 0.0), Point::new(140.0 / rate, 1.0), Point::new(1.0, 1.0)];
+        let seen: Vec<usize> = frames_of(&points, At { reads: &slow, ..at }, rate).collect();
+        assert!(seen.contains(&176), "a lane slowing to a quarter reaches timeline frame 140 at frame 176: {seen:?}");
+        assert!((secs_of(At { reads: &slow, ..at }, 176, rate) * rate - 140.0).abs() < 1e-9);
     }
 
     #[test]

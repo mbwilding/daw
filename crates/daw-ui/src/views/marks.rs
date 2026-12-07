@@ -144,7 +144,8 @@ impl State {
                 let bpm = t.bpm_at(t.secs_at(qn));
                 let shape = t.points().find(|p| (p.at - qn).abs() < 1e-9).map(|p| p.shape);
                 let gradual = if shape.is_some_and(|s| s != daw_core::Shape::Square) { " gradual" } else { "" };
-                self.ask("Tempo, time signature (as 120 4/4, add \"gradual\" to ramp)", &format!("{} {num}/{den}{gradual}", trim(bpm)), AskFor::Tempo(qn), tx);
+                let pattern = marker_pattern(t, qn).map(|p| format!(" {}", p.as_str())).unwrap_or_default();
+                self.ask("Tempo, time signature and metronome pattern (as 120 4/4 ABBB, A to D and . for a rest; add \"gradual\" to ramp)", &format!("{} {num}/{den}{pattern}{gradual}", trim(bpm)), AskFor::Tempo(qn), tx);
             }
         }
     }
@@ -175,19 +176,25 @@ impl State {
         self.edit("Rename region", Edit::SetRegions { regions });
     }
 
-    /// Set the tempo marker at `qn` from text such as "140 3/4 gradual": its tempo, the time
-    /// signature from its bar, and whether the tempo ramps to the next marker.
+    /// Set the tempo marker at `qn` from text such as "140 3/4 ABC gradual": its tempo, the time
+    /// signature from its bar, the metronome pattern from there on (as REAPER's tempo marker
+    /// dialog sets one with its time signature: given a signature and no pattern, it has none),
+    /// and whether the tempo ramps to the next marker.
     pub fn set_tempo_marker(&mut self, qn: f64, text: &str) {
         let mut t = self.project.tempo.clone();
         let mut pts: Vec<Point> = t.points().collect();
         let mut changed = false;
+        let (mut signed, mut pattern) = (false, None);
         let gradual = text.split_whitespace().any(|w| w.eq_ignore_ascii_case("gradual"));
         for word in text.split_whitespace() {
             if let Some((Ok(num), Ok(den))) = word.split_once('/').map(|(n, d)| (n.parse::<u32>(), d.parse::<u32>())) {
                 if num > 0 && den > 0 {
                     t.set_signature(qn, Some((num, den)));
-                    changed = true;
+                    (changed, signed) = (true, true);
                 }
+            } else if word.bytes().all(|c| matches!(c, b'A'..=b'D' | b'.')) {
+                pattern = Some(daw_core::click::ClickPattern::new(word));
+                changed = true;
             } else if let Ok(bpm) = word.parse::<f64>() {
                 let shape = if gradual { daw_core::Shape::Linear } else { daw_core::Shape::Square };
                 match pts.iter_mut().find(|p| (p.at - qn).abs() < 1e-9) {
@@ -205,6 +212,9 @@ impl State {
         }
         if !changed {
             return;
+        }
+        if signed || pattern.is_some() {
+            set_marker_pattern(&mut t, qn, pattern);
         }
         t.set_points(pts);
         let edit = self.tempo_edit(t, &self.project.tempo);
@@ -337,6 +347,31 @@ fn regions_of(e: &Edit) -> Option<&[Region]> {
 fn trim(bpm: f64) -> String {
     let s = format!("{bpm:.3}");
     s.trim_end_matches('0').trim_end_matches('.').to_string()
+}
+
+/// The metronome pattern a tempo marker at `qn` sets: its time signature change's, or the
+/// project's at the start.
+fn marker_pattern(t: &daw_core::Tempo, qn: f64) -> Option<daw_core::click::ClickPattern> {
+    if qn <= 1e-9 {
+        return t.pattern;
+    }
+    t.signatures.iter().find(|s| (s.at - qn).abs() <= 1e-9).and_then(|s| s.pattern)
+}
+
+/// Give the tempo marker at `qn` the metronome pattern `pattern`, or none, making its bar's
+/// signature a change of its own when it wasn't one.
+fn set_marker_pattern(t: &mut daw_core::Tempo, qn: f64, pattern: Option<daw_core::click::ClickPattern>) {
+    if qn <= 1e-9 {
+        t.pattern = pattern;
+        return;
+    }
+    if !t.signatures.iter().any(|s| (s.at - qn).abs() <= 1e-9) {
+        let sig = t.signature(t.bar_at_qn(qn).floor());
+        t.set_signature(qn, Some(sig));
+    }
+    if let Some(s) = t.signatures.iter_mut().find(|s| (s.at - qn).abs() <= 1e-9) {
+        s.pattern = pattern;
+    }
 }
 
 /// The tempo points with point `i` dragged to land at `target` seconds: moved there keeping
@@ -663,5 +698,28 @@ mod tests {
         let p = t.points().nth(1).unwrap();
         assert_eq!((p.value, p.shape), (90.0, daw_core::Shape::Linear));
         assert!(t.signatures.iter().any(|g| (g.at - qn).abs() < 1e-9 && (g.num, g.den) == (6, 8)));
+    }
+
+    /// A tempo marker's editor sets the metronome pattern from it on, as REAPER's tempo marker
+    /// dialog does with its time signature, shows it when it's opened again, and clears it when
+    /// the signature is given without one. At the start it's the project's.
+    #[test]
+    fn a_tempo_markers_editor_sets_its_metronome_pattern() {
+        let mut s = State::new();
+        let mut t = s.project.tempo.clone();
+        t.set_points(vec![Point::new(0.0, 120.0), Point::new(8.0, 140.0)]);
+        s.edit("Tempo", Edit::SetTempo { tempo: Box::new(t), retime: false });
+        s.set_tempo_marker(8.0, "140 4/4 A.CB");
+        let at = |s: &State| s.project.tempo.signatures.iter().find(|g| (g.at - 8.0).abs() < 1e-9).and_then(|g| g.pattern).map(|p| p.as_str().to_string());
+        assert_eq!(at(&s).as_deref(), Some("A.CB"));
+        assert_eq!(s.project.tempo.click_pattern_at(9.0).map(|p| p.as_str()), Some("A.CB"), "the metronome follows it from there");
+        s.edit_mark(Mark::Tempo(1), None);
+        assert_eq!(s.ask.as_ref().map(|a| a.edit.text.as_str()), Some("140 4/4 A.CB"), "it shows when opened again");
+        s.set_tempo_marker(8.0, "DDDD");
+        assert_eq!(at(&s).as_deref(), Some("DDDD"), "a pattern alone sets it");
+        s.set_tempo_marker(8.0, "140 4/4");
+        assert_eq!(at(&s), None, "a signature without one clears it");
+        s.set_tempo_marker(0.0, "120 4/4 ABBB");
+        assert_eq!(s.project.tempo.pattern.map(|p| p.as_str().to_string()).as_deref(), Some("ABBB"), "the first marker's is the project's");
     }
 }

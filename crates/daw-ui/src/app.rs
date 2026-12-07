@@ -390,8 +390,6 @@ pub struct State {
     pub recovery: Option<crate::autosave::Recovery>,
     pub autosave: crate::autosave::Autosave,
     pub recording: Option<crate::recording::Rec>,
-    /// A stopped take having its input FX printed.
-    pub printing: Option<crate::recording::Printing>,
     pub piano: crate::views::piano::Piano,
     /// What to draw as being recorded, in seconds.
     pub rec_span: Option<(f64, f64)>,
@@ -788,7 +786,6 @@ impl State {
             recovery: None,
             autosave: Default::default(),
             recording: None,
-            printing: None,
             piano: Default::default(),
             rec_span: None,
             live: Default::default(),

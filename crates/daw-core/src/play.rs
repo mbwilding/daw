@@ -1,6 +1,8 @@
 //! The project as the engine plays it: frozen tracks play their renders, track playback
 //! offsets move their items, and take and input effects run as tracks of their own inside the
-//! track they belong to, so their sound joins it ahead of its effects.
+//! track they belong to, so their sound joins it ahead of its effects. An armed track's input
+//! FX run whether it monitors or not, as REAPER's do, so a recording can take what they give;
+//! they're heard only while it monitors.
 
 use crate::project::{Project, Track};
 use std::borrow::Cow;
@@ -10,7 +12,7 @@ use std::borrow::Cow;
 pub fn playable(p: &Project) -> Cow<'_, Project> {
     let frozen = crate::freeze::playable(p);
     let takes = |t: &Track| t.items.iter().any(|i| t.plays(i) && i.take().is_some_and(|k| !k.fx.is_empty()));
-    let input = |t: &Track| !t.input_fx.is_empty() && t.armed && t.monitor;
+    let input = |t: &Track| !t.input_fx.is_empty() && t.armed;
     if !frozen.tracks.iter().any(|t| t.play_offset != 0.0 || takes(t) || input(t)) {
         return frozen;
     }
@@ -59,6 +61,7 @@ pub fn playable(p: &Project) -> Cow<'_, Project> {
         if input(t) {
             let mut c = inside(t, t.id.input_chain(), "input FX");
             (c.armed, c.monitor, c.input, c.fx, c.fx_oversample) = (true, true, t.input, std::mem::take(&mut t.input_fx), t.input_fx_oversample);
+            c.mute = !t.monitor;
             t.monitor = false;
             extra.push(c);
         }
@@ -132,14 +135,16 @@ mod tests {
         t.input_fx.push(reverb());
         let id = t.id;
         p.tracks.push(t);
-        assert_eq!(playable(&p).tracks.len(), 1, "input effects play only while monitoring");
+        assert_eq!(playable(&p).tracks.len(), 1, "input effects run only while armed");
         assert_eq!(playable(&p).tracks[0].items[0].position, 0.75);
         p.tracks[0].armed = true;
+        let q = playable(&p);
+        assert!(q.tracks[1].mute, "armed but not monitoring, they run for the recording unheard");
         p.tracks[0].monitor = true;
         let q = playable(&p);
         assert!(!q.tracks[0].monitor && q.tracks[0].input_fx.is_empty());
         let c = &q.tracks[1];
-        assert_eq!((c.id, c.parent, c.armed, c.monitor, c.fx.len()), (id.input_chain(), Some(id), true, true, 1));
+        assert_eq!((c.id, c.parent, c.armed, c.monitor, c.mute, c.fx.len()), (id.input_chain(), Some(id), true, true, false, 1));
         assert!(matches!(playable(&Project::default()), Cow::Borrowed(_)));
     }
 }
