@@ -407,28 +407,16 @@ impl Instance {
         self.changed[..n].iter().copied()
     }
 
-    /// Process a block of stereo in place of the outputs, with the track's MIDI. Never
-    /// allocates, locks or formats.
-    pub fn process(&mut self, input: [&[f32]; 2], output: [&mut [f32]; 2], midi: &[MidiEvent], t: &Transport) {
-        let [l, r] = output;
-        self.process_channels(&input, &mut [l, r], midi, t);
-    }
-
-    /// [`Self::process`] over any number of channels up to 64, `spl0` being the first.
-    pub fn process_channels(&mut self, input: &[&[f32]], output: &mut [&mut [f32]], midi: &[MidiEvent], t: &Transport) {
+    /// Run frames `a` to `b` of a block: the transport where they start, `@slider` when a
+    /// slider changed, `@block` and `@sample`.
+    fn piece(&mut self, input: &[&[f32]], output: &mut [&mut [f32]], (a, b): (usize, usize), t: &Transport) {
         let ch = input.len().min(output.len()).min(CHANNELS);
-        let frames = input[..ch].iter().map(|c| c.len()).chain(output[..ch].iter().map(|c| c.len())).min().unwrap_or(0);
-        let n = midi.len().min(MIDI_MAX);
-        self.m.midi.input[..n].copy_from_slice(&midi[..n]);
-        self.m.midi.in_len = n;
-        self.m.midi.in_pos = 0;
-        self.m.midi.out_len = 0;
-        self.m.midi.syx_out_len = 0;
+        let secs = a as f64 / self.srate.max(1.0);
         let v = &mut self.m.vars;
         v[compile::TEMPO as usize] = t.tempo;
         v[compile::PLAY_STATE as usize] = if t.playing { 1.0 } else { 0.0 };
-        v[compile::PLAY_POSITION as usize] = t.seconds;
-        v[compile::BEAT_POSITION as usize] = t.beats;
+        v[compile::PLAY_POSITION as usize] = t.seconds + if t.playing { secs } else { 0.0 };
+        v[compile::BEAT_POSITION as usize] = t.beats + if t.playing { secs * t.tempo / 60.0 } else { 0.0 };
         v[compile::TS_NUM as usize] = t.ts_num;
         v[compile::TS_DENOM as usize] = t.ts_denom;
         if t.playing && !self.playing && v[compile::EXT_NOINIT as usize] == 0.0 {
@@ -440,12 +428,12 @@ impl Instance {
         if std::mem::take(&mut self.slider_due) {
             self.run(|p| &p.slider);
         }
-        self.m.vars[compile::SAMPLESBLOCK as usize] = frames as f64;
+        self.m.vars[compile::SAMPLESBLOCK as usize] = (b - a) as f64;
         self.run(|p| &p.block);
         let lift = if self.m.vars[compile::EXT_NODENORM as usize] == 0.0 { DENORMAL_LIFT } else { 0.0 };
         match &self.program.sample {
             Some(sample) => {
-                for i in 0..frames {
+                for i in a..b {
                     for (v, x) in self.m.vars[..ch].iter_mut().zip(input) {
                         *v = x[i] as f64 + lift;
                     }
@@ -457,15 +445,66 @@ impl Instance {
             }
             None => {
                 for (out, x) in output.iter_mut().zip(input).take(ch) {
-                    out[..frames].copy_from_slice(&x[..frames]);
+                    out[a..b].copy_from_slice(&x[a..b]);
                 }
             }
         }
-        let midi = &mut self.m.midi;
-        for k in midi.in_pos..midi.in_len {
-            let e = midi.input[k];
-            midi.pass(e);
+    }
+
+    /// Process a block of stereo in place of the outputs, with the track's MIDI. Never
+    /// allocates, locks or formats.
+    pub fn process(&mut self, input: [&[f32]; 2], output: [&mut [f32]; 2], midi: &[MidiEvent], t: &Transport) {
+        let [l, r] = output;
+        self.process_channels(&input, &mut [l, r], midi, t);
+    }
+
+    /// [`Self::process`] over any number of channels up to 64, `spl0` being the first.
+    pub fn process_channels(&mut self, input: &[&[f32]], output: &mut [&mut [f32]], midi: &[MidiEvent], t: &Transport) {
+        self.process_timed(input, output, midi, t, std::iter::empty());
+    }
+
+    /// [`Self::process_channels`] with slider changes inside the block, `(frame, slider, value)`
+    /// in frame order: the block is cut at each, and `@slider`, `@block` and `@sample` run on
+    /// each piece, so a change lands on its frame. MIDI is read and sent from the piece's start.
+    pub fn process_timed(&mut self, input: &[&[f32]], output: &mut [&mut [f32]], midi: &[MidiEvent], t: &Transport, changes: impl Iterator<Item = (u32, u32, f64)>) {
+        let ch = input.len().min(output.len()).min(CHANNELS);
+        let frames = input[..ch].iter().map(|c| c.len()).chain(output[..ch].iter().map(|c| c.len())).min().unwrap_or(0);
+        let n = midi.len().min(MIDI_MAX);
+        self.m.midi.input[..n].copy_from_slice(&midi[..n]);
+        self.m.midi.in_len = n;
+        self.m.midi.in_pos = 0;
+        self.m.midi.out_len = 0;
+        self.m.midi.syx_out_len = 0;
+        let mut changes = changes.peekable();
+        let mut a = 0;
+        loop {
+            while let Some(&(_, s, v)) = changes.peek().filter(|c| c.0 as usize <= a) {
+                self.set_slider(s, v);
+                changes.next();
+            }
+            let b = changes.peek().map_or(frames, |c| (c.0 as usize).clamp(a + 1, frames.max(a + 1))).min(frames);
+            let last = b >= frames;
+            let midi = &mut self.m.midi;
+            midi.base = a as u32;
+            let end = if last { n } else { midi.in_pos + midi.input[midi.in_pos..n].partition_point(|e| (e.frame as usize) < b) };
+            midi.in_len = end;
+            self.piece(input, output, (a, b), t);
+            let midi = &mut self.m.midi;
+            for k in midi.in_pos..end {
+                let e = midi.input[k];
+                midi.pass(e);
+            }
+            midi.in_pos = end;
+            if last {
+                break;
+            }
+            a = b;
         }
+        for (_, s, v) in changes {
+            self.set_slider(s, v);
+        }
+        let midi = &mut self.m.midi;
+        midi.base = 0;
         let out = &mut midi.output[..midi.out_len];
         for i in 1..out.len() {
             let mut j = i;

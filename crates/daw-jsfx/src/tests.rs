@@ -422,6 +422,24 @@ fn a_midi_transposer_moves_notes_and_passes_the_rest() {
 }
 
 #[test]
+fn slider_changes_inside_a_block_land_on_their_frame() {
+    let mut i = started(
+        "desc:Steps\nslider1:1<0,2,0.01>Level\n@slider\ng = slider1;\n@block\nblocks += 1; sizes += samplesblock;\n\
+         while (midirecv(o, a, b, c)) (midisend(o, a, b, c); seen = o;);\n@sample\nspl0 = g;\nspl1 = play_position;\n",
+    );
+    let (mut l, mut r) = (vec![0.0f32; 32], vec![0.0f32; 32]);
+    let midi = [MidiEvent { frame: 4, data: [0x90, 60, 100] }, MidiEvent { frame: 20, data: [0x80, 60, 0] }];
+    let t = Transport { playing: true, seconds: 1.0, ..Transport::default() };
+    i.process_timed(&[&[0.0; 32], &[0.0; 32]], &mut [&mut l, &mut r], &midi, &t, [(10, 1, 0.5), (24, 1, 2.0)].into_iter());
+    assert!(l[..10].iter().all(|&x| x == 1.0) && l[10..24].iter().all(|&x| x == 0.5) && l[24..].iter().all(|&x| x == 2.0), "{l:?}");
+    assert_eq!((i.var("blocks"), i.var("sizes")), (Some(3.0), Some(32.0)), "@block runs once a piece");
+    assert_eq!(i.var("seen"), Some(10.0), "a piece's MIDI is read from where it starts");
+    assert_eq!(i.midi_out(), midi, "and sent back at the block's frames");
+    assert!((r[24] as f64 - (1.0 + 24.0 / 48000.0)).abs() < 1e-6, "each piece's play position is where it starts");
+    assert_eq!(i.slider(1), 2.0);
+}
+
+#[test]
 fn sysex_goes_in_and_out_whole() {
     let mut i = started(
         "desc:SysEx\n@block\n\

@@ -405,7 +405,7 @@ type Sent<'a> = Option<(&'a mut Vec<daw_host::Event>, &'a mut Vec<u8>)>;
 /// Run a chain in place, sending the watched effect's output and gain changes to the UI.
 /// Returns whether a plugin in it passed MIDI on, which `sent` then holds.
 #[allow(clippy::too_many_arguments)]
-fn run_chain((chain, wet, overs): (&mut [(usize, crate::graph::Stage)], &[f32], &mut crate::over::Overs), mut flow: Option<&mut crate::flow::Flow>, buf: &mut [f32], (keys, keyed, (slot, own)): Keys, (events, ctx, transport): (&[daw_host::Event], daw_dsp::modulate::Ctx, &daw_host::Transport), watch: u64, node: u64, (mut taps, mut other): (Option<&mut rtrb::Producer<f32>>, Option<&mut rtrb::Producer<f32>>), shared: &Shared, spent: &[AtomicU64], sent: Sent) -> bool {
+fn run_chain((chain, wet, overs): (&mut [(usize, crate::graph::Stage)], &[f32], &mut crate::over::Overs), mut flow: Option<&mut crate::flow::Flow>, buf: &mut [f32], (keys, keyed, (slot, own)): Keys, (events, ctx, transport, reads): (&[daw_host::Event], daw_dsp::modulate::Ctx, &daw_host::Transport, &[f64]), watch: u64, node: u64, (mut taps, mut other): (Option<&mut rtrb::Producer<f32>>, Option<&mut rtrb::Producer<f32>>), shared: &Shared, spent: &[AtomicU64], sent: Sent) -> bool {
     let compared = if other.is_some() { shared.other.load(Ordering::Relaxed) } else { 0 };
     let flowing = watch >> 32 == node >> 32;
     if let Some(f) = flow.as_deref_mut() {
@@ -479,7 +479,7 @@ fn run_chain((chain, wet, overs): (&mut [(usize, crate::graph::Stage)], &[f32], 
         let over = over.as_deref_mut();
         let factor = over.as_ref().map_or(1, |o| o.factor());
         if let crate::graph::Stage::Plugin { run: Some(p), auto: Some(a), .. } = stage {
-            let at = crate::plugin_auto::At { secs: transport.seconds, qn: ctx.beats, frames, lead: over.as_ref().map_or(0.0, |o| o.lead()) };
+            let at = crate::plugin_auto::At { secs: transport.seconds, qn: ctx.beats, frames, reads, lead: over.as_ref().map_or(0.0, |o| o.lead()) };
             a.run(p, at, factor, |pair| crate::plugin_auto::pair_db(buf, own, pair));
         }
         let mut dry = dry.as_deref_mut().filter(|_| share < 1.0);
@@ -1494,7 +1494,7 @@ impl Processor {
                     let other = (compared >> 32 == code >> 32).then(|| unsafe { compare.get() });
                     let cells = &costs[node.cost..=node.cost + node.fx.len()];
                     let sent = node.out.is_some().then_some((&mut node.sent, &mut node.sent_sysex));
-                    node.passes_midi = run_chain((&mut node.fx, &node.wet, &mut node.over), node.flow.as_deref_mut(), buf, (&node.keys, taps, (slot, own)), (&node.events, ctx, transport), watch, code, (out, other), shared, &cells[1..], sent);
+                    node.passes_midi = run_chain((&mut node.fx, &node.wet, &mut node.over), node.flow.as_deref_mut(), buf, (&node.keys, taps, (slot, own)), (&node.events, ctx, transport, span.at), watch, code, (out, other), shared, &cells[1..], sent);
                     node.events.clear();
                     cells[0].fetch_add(began.elapsed().as_nanos() as u64, Ordering::Relaxed);
                 });
@@ -1588,7 +1588,7 @@ impl Processor {
 
         let began = Instant::now();
         let cells = &g.costs[g.master_cost..=g.master_cost + g.master_fx.len()];
-        run_chain((&mut g.master_fx, &g.master_wet, &mut g.master_over), g.master_flow.as_deref_mut(), &mut mix[..n * 2], (&[], &[], (usize::MAX, &mut g.master_extra)), (&[], ctx, transport), watch, watch_code(None, 0), (Some(&mut self.watch_taps), Some(&mut self.other_taps)), &self.shared, &cells[1..], None);
+        run_chain((&mut g.master_fx, &g.master_wet, &mut g.master_over), g.master_flow.as_deref_mut(), &mut mix[..n * 2], (&[], &[], (usize::MAX, &mut g.master_extra)), (&[], ctx, transport, &reads[..=n]), watch, watch_code(None, 0), (Some(&mut self.watch_taps), Some(&mut self.other_taps)), &self.shared, &cells[1..], None);
         cells[0].fetch_add(began.elapsed().as_nanos() as u64, Ordering::Relaxed);
         let clock = self.clock + offset as i64;
         for node in &g.nodes {

@@ -553,6 +553,44 @@ fn plugin_automation_lands_on_its_frame_inside_a_block() {
     }
 }
 
+/// At twice the speed, a step at timeline frame 1000.5 is reached on output frame 501, inside
+/// the block, for a CLAP and for a JS effect, which cuts its block there.
+#[test]
+fn plugin_automation_follows_the_play_rate_and_reaches_js_effects_inside_a_block() {
+    use daw_core::curve::Shape;
+    let path = installed();
+    let clap = daw_host::describe(Format::Clap, &path).unwrap().remove(0);
+    let dir = daw_core::scratch::path("daw-engine-tests-js-auto");
+    std::fs::create_dir_all(&dir).unwrap();
+    let gain = dir.join("gain");
+    std::fs::write(&gain, "desc:Gain\nslider1:0<-60,12,0.1>Gain (dB)\n@slider\ng = 10 ^ (slider1 / 20);\n@sample\nspl0 *= g;\nspl1 *= g;\n").unwrap();
+    let js = daw_host::describe(Format::Js, &gain).unwrap().remove(0);
+    let catalog = Catalog { plugins: vec![clap.clone(), js.clone()], ..Default::default() };
+    let rate = 48_000usize;
+    let clip = Arc::new(Clip::from_planes("dc.wav", rate as u32, [vec![1.0; rate], vec![1.0; rate]]));
+    for (speed, slot) in [(2.0, FxSlot::plugin(&clap.name, PluginFormat::Clap, PluginRef::new(&clap.id, &clap.vendor, Some(path.clone())))), (2.0, FxSlot::plugin(&js.name, PluginFormat::Js, js.reference())), (1.0, FxSlot::plugin(&js.name, PluginFormat::Js, js.reference()))] {
+        let mut project = Project { metronome: false, preserve_pitch: false, ..Default::default() };
+        let mut lane = Lane::new(Target::PlayRate);
+        lane.curve = Curve::new(vec![Point::new(0.0, speed)]);
+        project.master.automation.push(lane);
+        let mut t = project.new_track();
+        t.items.push(Item::audio("dc.wav", 0.0, 1.0));
+        let name = slot.name.clone();
+        let param = if slot.format == PluginFormat::Js { 1 } else { 0 };
+        t.fx.push(slot);
+        FxSlot::number(&mut t.fx);
+        let mut lane = Lane::new(Target::Param { fx: t.fx[0].id, param });
+        lane.curve = Curve::new(vec![Point::new(0.0, 0.0).shaped(Shape::Square), Point::new(1000.5 / rate as f64, -60.0).shaped(Shape::Square)]);
+        t.automation.push(lane);
+        project.tracks.push(t);
+        let rendered = daw_engine::render_range(&project, rate as u32, &catalog, |_| Some(clip.clone()), (0.0, 0.05), 0.0, |_| {});
+        let left: Vec<f32> = rendered.iter().step_by(2).copied().collect();
+        let step = if speed == 2.0 { 501 } else { 1001 };
+        assert!((left[step - 1] - 1.0).abs() < 1e-2, "{name} at {speed}: 0 dB up to frame {}: {}", step - 1, left[step - 1]);
+        assert!((left[step] - 0.001).abs() < 1e-4, "{name} at {speed}: -60 dB from frame {step}: {}", left[step]);
+    }
+}
+
 /// Parameter modulation runs on the audio thread once a block, on a track's chain and on a
 /// take's: a square LFO at 1 Hz moves the gain from its base of -24 dB up half the range, to
 /// +12 dB, for the second half of each second, with nothing moving it from the main thread.

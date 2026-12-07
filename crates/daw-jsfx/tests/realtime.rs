@@ -44,6 +44,9 @@ fn processing_never_allocates() {
             i.save_state(&mut state);
             let _ = i.take_changes().count();
         }
+        let t = Transport { playing: true, ..Transport::default() };
+        i.process_timed(&[&input, &input], &mut [&mut l, &mut r], &[], &t, [(100, 1, 700.0), (300, 1, 900.0)].into_iter());
+        i.process([&input, &input], [&mut l, &mut r], &[midi[0], MidiEvent::sysex(2, 0)], &t);
     });
     assert_eq!(i.midi_out(), [MidiEvent::sysex(0, 3), MidiEvent { frame: 1, data: [0x90, 61, 100] }, MidiEvent::sysex(2, 0)]);
     assert_eq!(i.sysex_out(), [0xF0, 0x7E, 0xF7, 0xF0, 0x43, 0x10, 0xF7], "what midirecv passed over goes first");
