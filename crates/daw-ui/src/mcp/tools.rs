@@ -2738,7 +2738,7 @@ pub struct LayoutArgs {
 }
 
 fn layout(s: &mut State, a: LayoutArgs, cx: &mut Ctx) -> Result<Value, String> {
-    use daw_core::layout::{BROWSER_MAX, BROWSER_MIN, DOCK_MIN};
+    use daw_core::layout::{BROWSER_MIN, DOCK_MIN};
     let panel = || a.panel.ok_or_else(|| "pass panel".to_string());
     let name = || a.name.clone().ok_or_else(|| "pass name".to_string());
     match a.action {
@@ -2747,10 +2747,10 @@ fn layout(s: &mut State, a: LayoutArgs, cx: &mut Ctx) -> Result<Value, String> {
         LayoutAction::Dock => s.dock_panel(panel()?),
         LayoutAction::Resize => {
             if let Some(w) = a.browser_width {
-                s.settings.sizes.browser = Some(w.clamp(BROWSER_MIN, BROWSER_MAX));
+                s.settings.sizes.browser = Some(w.min(s.browser_most()).max(BROWSER_MIN));
             }
             if let Some(h) = a.dock_height {
-                s.settings.sizes.dock = Some(h.clamp(DOCK_MIN, daw_core::layout::DOCK_MAX));
+                s.settings.sizes.dock = Some(h.min(s.dock_most()).max(DOCK_MIN));
             }
             s.save_settings();
         }
@@ -2771,8 +2771,8 @@ fn layout(s: &mut State, a: LayoutArgs, cx: &mut Ctx) -> Result<Value, String> {
         "floating": now.floating,
         "frames": now.frames,
         "main": now.main,
-        "browser_width": s.settings.sizes.browser(),
-        "dock_height": s.settings.sizes.dock(),
+        "browser_width": s.browser_w(),
+        "dock_height": s.dock_h(),
         "layouts": s.settings.layouts.iter().map(|l| l.name.clone()).collect::<Vec<_>>(),
     }))
 }

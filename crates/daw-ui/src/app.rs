@@ -1394,7 +1394,7 @@ impl State {
     /// The mixer docked and as tall as the window lets it be, so it lays out in full.
     pub fn big_mixer(&mut self) {
         self.show_dock(Dock::Mixer);
-        self.settings.sizes.dock = Some(daw_core::layout::DOCK_MAX);
+        self.settings.sizes.dock = Some(self.dock_most());
     }
 
     pub fn toggle_loop(&mut self) {
@@ -2222,6 +2222,9 @@ pub(crate) fn view(s: &State, cx: &mut Cx<State>) -> El {
     }
     if let Some([_, h]) = cx.layout_size("work") {
         s.lives.work_h.set(h);
+    }
+    if let Some([w, _]) = cx.layout_size("arrange-screen") {
+        s.lives.screen_w.set(w);
     }
     if let Some([_, h]) = cx.layout_size("rows-scroll-area") {
         s.lives.rows_h.set(h);

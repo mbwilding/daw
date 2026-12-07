@@ -31,6 +31,7 @@ pub struct Lives {
     pub lane_width: Cell<f32>,
     /// The height the arrange view and the dock share.
     pub work_h: Cell<f32>,
+    pub screen_w: Cell<f32>,
     /// The height of the arrange view's track rows as shown.
     pub rows_h: Cell<f32>,
     pub piano_size: Cell<[f32; 2]>,
@@ -330,6 +331,7 @@ impl Lives {
             lane_width: Cell::new(920.0),
             rows_y: Live::new(0.0),
             work_h: Cell::new(f32::MAX),
+            screen_w: Cell::new(f32::MAX),
             rows_h: Cell::new(400.0),
             piano_size: Cell::new([900.0, 160.0]),
             spectrum_size: Cell::new([900.0, 150.0]),

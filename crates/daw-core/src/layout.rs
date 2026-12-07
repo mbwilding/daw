@@ -117,12 +117,11 @@ impl Frame {
     }
 }
 
-/// How wide the browser is until it's dragged wider or narrower, and its limits.
+/// How wide the browser is until it's dragged wider or narrower, and how narrow it goes. The
+/// window, not a constant, sets how wide the browser and how tall the bottom panel can be.
 pub const BROWSER_W: f32 = 288.0;
 pub const BROWSER_MIN: f32 = 264.0;
-pub const BROWSER_MAX: f32 = 560.0;
 pub const DOCK_MIN: f32 = 160.0;
-pub const DOCK_MAX: f32 = 900.0;
 /// How tall the bottom panel is until it's dragged, whichever tab shows.
 pub const DOCK_H: f32 = 440.0;
 
@@ -142,11 +141,11 @@ impl Sizes {
     }
 
     pub fn browser(&self) -> f32 {
-        self.browser.map_or(BROWSER_W, |w| w.clamp(BROWSER_MIN, BROWSER_MAX))
+        self.browser.map_or(BROWSER_W, |w| w.max(BROWSER_MIN))
     }
 
     pub fn dock(&self) -> f32 {
-        self.dock.map_or(DOCK_H, |h| h.clamp(DOCK_MIN, DOCK_MAX))
+        self.dock.map_or(DOCK_H, |h| h.max(DOCK_MIN))
     }
 }
 

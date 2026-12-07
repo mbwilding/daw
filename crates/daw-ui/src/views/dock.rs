@@ -154,10 +154,10 @@ fn edge() -> El {
                 .on_drag(move |s: &mut State, d: &mut rune_ui::Drag, tx: &mut Tx| {
                     tx.instant();
                     match d.phase {
-                        rune_ui::Phase::Down => s.resize_from = Some(s.settings.sizes.dock()),
+                        rune_ui::Phase::Down => s.resize_from = Some(s.dock_h()),
                         rune_ui::Phase::Move => {
                             if let Some(from) = s.resize_from {
-                                s.settings.sizes.dock = Some((from - d.dy).clamp(daw_core::layout::DOCK_MIN, daw_core::layout::DOCK_MAX));
+                                s.settings.sizes.dock = Some((from - d.dy).clamp(daw_core::layout::DOCK_MIN, s.dock_most()));
                             }
                         }
                         _ => {
@@ -239,7 +239,7 @@ pub fn view(s: &State, mixer_geo: mixer::Geo) -> El {
     col()
         .key("docker")
         .w_full()
-        .h(s.settings.sizes.dock().min((s.lives.work_h.get() - super::arrange::LEAST_H).max(daw_core::layout::DOCK_MIN)))
+        .h(s.dock_h())
         .min_h(0.0)
         .shrink()
         .fill(SIDE().alpha(0.84))
@@ -349,5 +349,38 @@ mod tests {
             let (above, below) = (tab[1] - bar[1], bar[1] + bar[3] - tab[1] - tab[3]);
             assert!((above - below).abs() < 0.5 && above >= 6.0, "hidden {hide}: {above} above, {below} below");
         }
+    }
+
+    fn drag(rt: &mut rune_ui::Runtime<State>, from: (f32, f32), to: (f32, f32)) {
+        rt.pointer_move(from.0, from.1);
+        rt.pointer_down(from.0, from.1);
+        for i in 1..=10 {
+            let f = i as f32 / 10.0;
+            rt.pointer_move(from.0 + (to.0 - from.0) * f, from.1 + (to.1 - from.1) * f);
+            rt.frame(f as f64);
+        }
+        rt.pointer_up(to.0, to.1);
+        for i in 0..4 {
+            rt.frame(1.0 + i as f64 / 60.0);
+        }
+    }
+
+    #[test]
+    fn the_bottom_panel_and_browser_drag_as_far_as_the_window_lets_them() {
+        let mut s = State::new();
+        crate::demo::items(&mut s);
+        s.dock = crate::app::Dock::Mixer;
+        let mut rt = rune_ui::Runtime::new(s, crate::app::view, (2560.0, 1440.0), rune_ui::Env::new(true, 1.0));
+        rt.frame(0.0);
+        let edge = crate::cursor::rect(&rt, "dock-edge");
+        drag(&mut rt, (800.0, edge[1]), (800.0, 0.0));
+        let work = crate::cursor::rect(&rt, "work");
+        let dock = rt.state.dock_h();
+        assert!(dock > 1000.0 && (dock - (work[3] - super::super::arrange::LEAST_H)).abs() < 1.0, "the panel went up until the arrange kept its ruler and a track: {dock} in {}", work[3]);
+        let browser = crate::cursor::rect(&rt, "browser");
+        drag(&mut rt, (browser[0] + browser[2], 400.0), (2560.0, 400.0));
+        let shown = crate::cursor::rect(&rt, "browser")[2];
+        assert!(shown > 1500.0, "the browser widened well past its old limit: {shown}");
+        assert!(crate::cursor::rect(&rt, "arrange")[2] >= super::super::arrange::LEAST_W - 1.0, "the arrange kept its track panel and some lanes");
     }
 }

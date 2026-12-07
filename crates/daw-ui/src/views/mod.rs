@@ -343,6 +343,26 @@ pub struct Sizes {
 }
 
 /// The line between the browser and the arrange view: drag it to make the browser wider.
+impl State {
+    /// How tall the bottom panel can be: until the arrange is down to its ruler and a track.
+    pub fn dock_most(&self) -> f32 {
+        (self.lives.work_h.get() - arrange::LEAST_H).max(daw_core::layout::DOCK_MIN)
+    }
+
+    pub fn dock_h(&self) -> f32 {
+        self.settings.sizes.dock().min(self.dock_most())
+    }
+
+    /// How wide the browser can be: until the arrange is down to its track panel and some lanes.
+    pub fn browser_most(&self) -> f32 {
+        (self.lives.screen_w.get() - arrange::LEAST_W).max(daw_core::layout::BROWSER_MIN)
+    }
+
+    pub fn browser_w(&self) -> f32 {
+        self.settings.sizes.browser().min(self.browser_most())
+    }
+}
+
 fn browser_edge(folded: bool) -> El {
     let line = el().w(1.0).h_full().fill(fg(0.06));
     if folded {
@@ -359,10 +379,10 @@ fn browser_edge(folded: bool) -> El {
             .on_drag(|s: &mut State, d: &mut Drag, tx: &mut Tx| {
                 tx.instant();
                 match d.phase {
-                    Phase::Down => s.resize_from = Some(s.settings.sizes.browser()),
+                    Phase::Down => s.resize_from = Some(s.browser_w()),
                     Phase::Move => {
                         if let Some(from) = s.resize_from {
-                            s.settings.sizes.browser = Some((from + d.dx).clamp(daw_core::layout::BROWSER_MIN, daw_core::layout::BROWSER_MAX));
+                            s.settings.sizes.browser = Some((from + d.dx).clamp(daw_core::layout::BROWSER_MIN, s.browser_most()));
                         }
                     }
                     _ => {

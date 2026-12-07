@@ -582,7 +582,7 @@ fn rail() -> El {
 }
 
 fn tabs(current: Tab) -> El {
-    kit::segmented(&[(Tab::Media, "Media"), (Tab::Plugins, "Plugins"), (Tab::Projects, "Projects")], current, |s: &mut State, t| s.browser.tab = t)
+    kit::segmented_fill(&[(Tab::Media, "Media"), (Tab::Plugins, "Plugins"), (Tab::Projects, "Projects")], current, |s: &mut State, t| s.browser.tab = t)
 }
 
 pub(crate) fn section(name: &str, rows: Vec<El>) -> Option<El> {
@@ -658,7 +658,7 @@ pub fn view(s: &State) -> El {
                 .child(kit::ghost_button("browser-hide", icon::SIDEBAR, 30.0, "Hide the browser (Ctrl+B)").on_press(|s: &mut State| s.toggle_browser())),
         )
         .child(tabs(b.tab));
-    let panel = col().key("browser").w(s.settings.sizes.browser()).h_full().gap(14.0).padding(14.0).fill(SIDE().alpha(0.72)).child(top);
+    let panel = col().key("browser").w(s.browser_w()).h_full().gap(14.0).padding(14.0).fill(SIDE().alpha(0.72)).child(top);
     let device_card = || b.device.as_ref().and_then(|k| devices::all(s).iter().find(|d| &d.kind == k).map(|d| devices::card(s, d)));
     if !q.is_empty() {
         return panel.child(results(s, &q)).children(device_card());
@@ -757,5 +757,29 @@ mod tests {
         assert_eq!(names, ["boom.wav", "song.daw"]);
         assert!(hit("Deep Kick 01.wav", &words("kick DEEP")));
         assert!(!hit("Deep Kick 01.wav", &words("kick snare")));
+    }
+
+    #[test]
+    fn at_its_narrowest_the_browser_still_fits_its_three_tabs() {
+        for tab in [super::Tab::Media, super::Tab::Plugins, super::Tab::Projects] {
+            let mut s = crate::app::State::new();
+            s.settings.sizes.browser = Some(0.0);
+            s.browser.tab = tab;
+            let rt = crate::cursor::window(s);
+            let els = rt.elements();
+            let panel = crate::cursor::rect(&rt, "browser");
+            let inside = |r: [f32; 4], o: [f32; 4], m: f32| r[0] >= o[0] + m - 0.5 && r[0] + r[2] <= o[0] + o[2] - m + 0.5;
+            let list = els.iter().find(|e| e.role == "tablist" && inside(e.rect, panel, 0.0)).expect("the tabs").rect;
+            assert!(inside(list, panel, 14.0), "{tab:?}: the tabs sit inside the panel's padding: {list:?} in {panel:?}");
+            let row = |r: [f32; 4]| r[1] >= list[1] && r[1] + r[3] <= list[1] + list[3];
+            let tabs: Vec<_> = els.iter().filter(|e| e.role == "tab" && row(e.rect)).collect();
+            assert_eq!(tabs.len(), 3, "{tab:?}: all three tabs");
+            for t in tabs {
+                let name = t.label.as_deref().unwrap_or_default();
+                let words = els.iter().find(|e| e.text.as_deref() == Some(name) && row(e.rect)).expect("the tab's name").rect;
+                assert!(inside(t.rect, list, 3.0), "{tab:?}: {name} stays inside the tabs' outline: {:?} in {list:?}", t.rect);
+                assert!(inside(words, t.rect, 8.0), "{tab:?}: {name} fits its tab with room either side: {words:?} in {:?}", t.rect);
+            }
+        }
     }
 }

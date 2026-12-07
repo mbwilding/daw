@@ -64,4 +64,4 @@ pub use icon::Icon;
 pub use meter::{Axis, Level, Meter, Palette};
 pub use picker::{on_menu, picker};
 pub use surface::{caption, card, dot, empty_state, hairline, label, pill, stat, vrule, well};
-pub use tabs::{segmented, tab, tab_bar};
+pub use tabs::{segmented, segmented_fill, tab, tab_bar};

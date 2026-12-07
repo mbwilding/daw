@@ -32,6 +32,8 @@ pub(super) const FADER_ROW_H: f32 = 12.0;
 pub(super) const READOUT_W: f32 = 36.0;
 /// The least of the arrange view the dock leaves: its header and a track.
 pub const LEAST_H: f32 = HEADER_H + ROW_H;
+/// The arrange's narrowest when the browser is dragged wide: its track panel and some lanes.
+pub const LEAST_W: f32 = PANEL_W + 160.0;
 /// Each take's lane under a track that shows its takes.
 const TAKE_H: f32 = 30.0;
 /// The least a fixed item lane is tall.
