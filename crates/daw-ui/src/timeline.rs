@@ -18,11 +18,16 @@ impl State {
     }
 
     pub fn add_marker_at(&mut self, at: f64) {
-        if self.project.markers.iter().any(|m| (m.position - at).abs() < 1e-6) {
+        self.add_marker_in(at, 0);
+    }
+
+    /// Add a marker at `at` seconds in marker lane `lane`.
+    pub fn add_marker_in(&mut self, at: f64, lane: u16) {
+        if self.project.markers.iter().any(|m| m.lane == lane && (m.position - at).abs() < 1e-6) {
             return;
         }
         let index = self.project.marker_index(at);
-        self.edit("Add marker", Edit::InsertMarker { index, marker: Marker { position: at, name: String::new() } });
+        self.edit("Add marker", Edit::InsertMarker { index, marker: Marker { lane, ..Marker::new(at, String::new()) } });
         self.notice = Some(format!("Added marker {}", index + 1));
     }
 

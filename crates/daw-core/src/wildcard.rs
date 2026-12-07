@@ -804,7 +804,7 @@ mod tests {
         let color = p.tracks[0].color;
         let region = |name: &str, start: f64, end: f64| Region { name: name.into(), start, end, color, matrix: Default::default() };
         p.regions = vec![region("Verse", 0.0, 4.0), region("Chorus", 4.0, 8.0), region("Verse", 8.0, 12.0), region("isrc=AB12;year=2026", 12.0, 16.0)];
-        p.markers = vec![Marker { position: 0.0, name: "Intro".into() }, Marker { position: 4.0, name: "lyric=hello;pace=slow".into() }];
+        p.markers = vec![Marker::new(0.0, "Intro"), Marker::new(4.0, "lyric=hello;pace=slow")];
         p
     }
 

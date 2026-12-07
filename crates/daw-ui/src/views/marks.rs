@@ -37,6 +37,14 @@ pub struct MarkDrag {
     group: Vec<usize>,
 }
 
+impl MarkDrag {
+    /// How many marker lanes the markers held a drag that moves them between lanes, once it
+    /// has moved.
+    pub fn lanes_held(&self) -> Option<usize> {
+        (self.moved && matches!(self.mark, Mark::Marker(_)) && !self.act.keeps_lane()).then(|| self.markers.iter().map(|m| m.lane as usize + 1).max().unwrap_or(1))
+    }
+}
+
 /// How far a drag must go before it moves anything, in points.
 const SLOP: f32 = 3.0;
 
@@ -254,8 +262,8 @@ impl State {
         }
     }
 
-    /// The edit a drag of `d` points across makes.
-    fn mark_drag_edit(&self, md: &MarkDrag, dx: f32) -> Option<(&'static str, Edit)> {
+    /// The edit a drag of `dx` points across and `dy` down makes.
+    fn mark_drag_edit(&self, md: &MarkDrag, dx: f32, dy: f32) -> Option<(&'static str, Edit)> {
         let t = &md.tempo;
         let bars = (dx / self.lives.lane_width.get().max(1.0) * self.bars) as f64;
         let to = |secs: f64| {
@@ -265,10 +273,15 @@ impl State {
         match md.mark {
             Mark::Marker(i) => {
                 let from = md.markers.get(i)?.position;
-                let by = to(from) - from;
+                let by = if md.act.lanes_only() { 0.0 } else { to(from) - from };
+                let lanes = if md.act.keeps_lane() { 0 } else { (dy / super::arrange::RULER_LANE).round() as i32 };
+                let low = md.group.iter().map(|&k| md.markers[k].lane as i32).min().unwrap_or(0);
+                let high = md.group.iter().map(|&k| md.markers[k].lane as i32).max().unwrap_or(0);
+                let lanes = lanes.clamp(-low, (super::arrange::MARKER_LANES as i32 - 1 - high).max(0));
                 let mut markers = md.markers.clone();
                 for &k in &md.group {
-                    let moved = Marker { position: (md.markers[k].position + by).max(0.0), ..md.markers[k].clone() };
+                    let m = &md.markers[k];
+                    let moved = Marker { position: (m.position + by).max(0.0), lane: (m.lane as i32 + lanes) as u16, ..m.clone() };
                     if md.act.copies() { markers.push(moved) } else { markers[k] = moved }
                 }
                 Some((if md.act.copies() { "Copy marker" } else { "Move marker" }, Edit::SetMarkers { markers }))
@@ -456,13 +469,14 @@ pub fn drag(s: &mut State, mark: Mark, edge: Option<bool>, d: &mut Drag, tx: &mu
         }
         Phase::Move => {
             let Some(mut md) = s.mark_drag.take() else { return };
-            if md.act == Act::None || (!md.moved && d.dx.abs() <= SLOP) {
+            let lanes = matches!(mark, Mark::Marker(_)) && !md.act.keeps_lane();
+            if md.act == Act::None || (!md.moved && d.dx.abs() <= SLOP && !(lanes && d.dy.abs() > SLOP)) {
                 s.mark_drag = Some(md);
                 return;
             }
             let first = !md.moved;
             md.moved = true;
-            if let Some((label, edit)) = s.mark_drag_edit(&md, d.dx) {
+            if let Some((label, edit)) = s.mark_drag_edit(&md, d.dx, d.dy) {
                 s.gesture(label, edit, if first { Gesture::Begin } else { Gesture::Update });
             }
             s.mark_drag = Some(md);
@@ -490,7 +504,7 @@ pub fn drag(s: &mut State, mark: Mark, edge: Option<bool>, d: &mut Drag, tx: &mu
                 s.gesture("", Edit::Batch(Vec::new()), Gesture::Cancel);
                 return;
             }
-            let Some((label, edit)) = s.mark_drag_edit(&md, d.dx) else {
+            let Some((label, edit)) = s.mark_drag_edit(&md, d.dx, d.dy) else {
                 s.gesture("", Edit::Batch(Vec::new()), Gesture::Cancel);
                 return;
             };
@@ -524,7 +538,7 @@ mod tests {
         s.add_track();
         let id = s.project.tracks[0].id;
         s.edit("Item", Edit::SetItems { track: id, items: vec![Item::audio("a.wav", 2.0, 1.0)] });
-        let markers = [1.0, 3.0, 5.0].map(|position| Marker { position, name: String::new() }).to_vec();
+        let markers = [1.0, 3.0, 5.0].map(|position| Marker::new(position, String::new())).to_vec();
         s.edit("Markers", Edit::SetMarkers { markers });
         s.edit("Region", Edit::SetRegions { regions: vec![Region { name: "Verse".into(), start: 2.0, end: 4.0, color: daw_core::Rgb(0x3366ff), matrix: Default::default() }] });
         (s.snap, s.view, s.bars) = (false, 0.0, 8.0);
@@ -544,6 +558,33 @@ mod tests {
 
     fn near(a: f64, b: f64) -> bool {
         (a - b).abs() < 1e-3
+    }
+
+    #[test]
+    fn markers_move_between_ruler_lanes_as_reapers_and_the_ruler_grows_to_hold_them() {
+        let mut rt = setup();
+        let mut clock = 1.0;
+        let lane = super::super::arrange::RULER_LANE;
+        let tall = rect(&rt, "ruler")[3];
+        let lanes = |s: &State| s.project.markers.iter().map(|m| m.lane).collect::<Vec<_>>();
+        drag_with(&mut rt, "marker-1", (0.0, lane), none(), &mut clock);
+        assert_eq!((positions(&rt.state), lanes(&rt.state)), (vec![1.0, 3.0, 5.0], vec![0, 1, 0]), "a drag down a lane moves it into a new lane under the others");
+        assert_eq!(rect(&rt, "ruler")[3], tall + lane, "the ruler grows a lane to show it");
+        assert!(rect(&rt, "marker-1")[1] > rect(&rt, "marker-0")[1] + lane / 2.0, "drawn in its lane");
+        let second = ruler_x(&rt, 2.0) - ruler_x(&rt, 1.0);
+        drag_with(&mut rt, "marker-0", (second, lane), none(), &mut clock);
+        assert_eq!((positions(&rt.state), lanes(&rt.state)), (vec![2.0, 3.0, 5.0], vec![1, 1, 0]), "a plain drag moves in time and between lanes together");
+        drag_with(&mut rt, "marker-2", (second, lane), mods(false, true, false), &mut clock);
+        assert_eq!((positions(&rt.state), lanes(&rt.state)), (vec![2.0, 3.0, 5.0], vec![1, 1, 1]), "Alt moves it between lanes only, keeping its time");
+        assert_eq!(rect(&rt, "ruler")[3], tall + lane, "an emptied lane closes up");
+        let (x, y) = (ruler_x(&rt, 7.0), rect(&rt, "marker-0")[1] + 2.0);
+        drag_with(&mut rt, (x, y), (6.0, 0.0), mods(false, false, true), &mut clock);
+        let added: Vec<(f64, u16)> = rt.state.project.markers.iter().filter(|m| m.position > 6.5).map(|m| (m.position, m.lane)).collect();
+        assert!(added.len() == 1 && added[0].1 == 1, "Shift drag in a marker lane adds a marker in that lane: {added:?}");
+        rt.update(|s, _| mouse::set(&mut s.settings, "marker", mouse::COMBOS[0], Act::NoLane));
+        drag_with(&mut rt, "marker-1", (second, -lane), none(), &mut clock);
+        assert_eq!(rt.state.project.markers[1].lane, 1, "no lane change keeps the lane while it moves in time");
+        assert!(near(rt.state.project.markers[1].position, 4.0));
     }
 
     #[test]

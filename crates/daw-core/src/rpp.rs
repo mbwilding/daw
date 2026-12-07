@@ -168,6 +168,12 @@ pub fn read(text: &str, dir: &Path) -> Result<Project, String> {
         }
     }
     p.markers.sort_by(|a, b| a.position.total_cmp(&b.position));
+    let mut used: Vec<u16> = p.markers.iter().map(|m| m.lane).collect();
+    used.sort_unstable();
+    used.dedup();
+    for m in &mut p.markers {
+        m.lane = used.binary_search(&m.lane).unwrap_or(0) as u16;
+    }
     p.regions.sort_by(|a, b| a.start.total_cmp(&b.start));
     if let Some(range) = loop_points.filter(|(a, b)| b > a).or(selection.filter(|(a, b)| b > a)) {
         p.loop_range = range;
@@ -586,7 +592,8 @@ fn marker<'a>(v: &[&'a str], cx: &Cx, p: &mut Project, open: &mut Vec<(&'a str, 
     let (Some(&idx), Some(at)) = (v.get(1), num(v, 2)) else { return };
     let name = v.get(3).copied().unwrap_or("").to_string();
     if int(v, 4).unwrap_or(0) & 1 == 0 {
-        p.markers.push(Marker { position: at, name });
+        let lane = int(v, 10).unwrap_or(0).clamp(0, u16::MAX as i64) as u16;
+        p.markers.push(Marker { position: at, name, lane });
         return;
     }
     if let Some(k) = open.iter().position(|(i, _)| *i == idx) {
@@ -3279,6 +3286,24 @@ RENDER_1X {fields}"));
     }
 
     #[test]
+    fn markers_keep_the_ruler_lanes_they_sit_in_closed_up_from_the_top() {
+        let p = project(
+            "RULERLANE 1 4 \"\" 0 -1 {L1}
+            RULERLANE 2 8 Main 0 -1 {L2}
+            RULERLANE 3 0 Verse 0 -1 {L3}
+            RULERLANE 4 0 \"\" 0 -1 {L4}
+            MARKER 1 1 A 0 0 1 R {A} 0 2
+            MARKER 2 2 B 0 0 1 R {B} 0 4
+            MARKER 3 5 C 0 0 1 R {C} 0 2
+            MARKER 4 3 R 1 0 1 R {D} 0 1
+            MARKER 4 4 \"\" 1
+            ",
+        );
+        let lanes: Vec<(&str, u16)> = p.markers.iter().map(|m| (m.name.as_str(), m.lane)).collect();
+        assert_eq!(lanes, [("A", 0), ("B", 1), ("C", 0)], "REAPER 7.86 writes a marker's ruler lane last; empty lanes close up");
+    }
+
+    #[test]
     fn markers_regions_and_the_loop_come_in() {
         let p = project(
             "LOOP 1
@@ -3289,7 +3314,7 @@ RENDER_1X {fields}"));
             MARKER 3 1.5 \"Verse one\" 0 0 1 R
             ",
         );
-        assert_eq!(p.markers, [Marker { position: 1.5, name: "Verse one".into() }, Marker { position: 3.0, name: "Chorus".into() }]);
+        assert_eq!(p.markers, [Marker::new(1.5, "Verse one"), Marker::new(3.0, "Chorus")]);
         assert_eq!(p.regions, [Region { name: "Intro".into(), start: 0.0, end: 12.0, color: Rgb(0xFF0000), matrix: Default::default() }]);
         assert!(p.looping);
         assert_eq!(p.loop_range, (4.0, 8.0));
@@ -4330,7 +4355,7 @@ GROUP_FLAGS {}
         assert_eq!(proxy_of(path).unwrap().file_name().unwrap(), "verse.rpp");
         assert!(proxy_of(Path::new("a.wav")).is_none());
         let mut sub = Project::default();
-        sub.markers = vec![Marker { position: 1.0, name: "=START".into() }, Marker { position: 3.0, name: "=END".into() }];
+        sub.markers = vec![Marker::new(1.0, "=START"), Marker::new(3.0, "=END")];
         assert_eq!(proxy_span(&sub), (1.0, 3.0));
     }
 

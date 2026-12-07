@@ -1154,7 +1154,7 @@ mod tests {
     #[test]
     fn markers_and_custom_bounds_make_their_spans() {
         let mut p = project();
-        p.markers = vec![crate::Marker { position: 2.0, name: "A".into() }, crate::Marker { position: 5.0, name: "B".into() }];
+        p.markers = vec![crate::Marker::new(2.0, "A"), crate::Marker::new(5.0, "B")];
         let spec = RenderSpec { bounds: Bounds::Markers, tail: 0.0, ..Default::default() };
         let jobs = plan(&p, &spec, Path::new("$marker.wav"), &Stamp::default()).unwrap();
         let spans: Vec<(f64, f64, String)> = jobs.iter().map(|j| (j.start, j.end, j.path.to_string_lossy().into_owned())).collect();

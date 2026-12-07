@@ -261,7 +261,7 @@ impl State {
         let length = tempo.secs_at(at + smf.length) - p.position;
         if options.markers && !smf.markers.is_empty() {
             let mut markers = self.project.markers.clone();
-            markers.extend(smf.markers.iter().map(|(qn, name)| daw_core::Marker { position: tempo.secs_at(at + qn), name: name.clone() }));
+            markers.extend(smf.markers.iter().map(|(qn, name)| daw_core::Marker::new(tempo.secs_at(at + qn), name.clone())));
             markers.sort_by(|a, b| a.position.total_cmp(&b.position));
             steps.push(Edit::SetMarkers { markers });
         }

@@ -22,8 +22,8 @@ Status: **same** matches REAPER; **differs** is deliberate, with the reason; **m
 | Edit cursor handle (`cursor-handle`) | drag | Jog audio | Plays from wherever the handle is dragged, starting playback for the drag and stopping where it's let go | same (new) |
 | | Ctrl drag | Scrub | Same: the stopped transport plays at the mouse's speed, backwards when it goes left, and falls silent where it stops (the engine follows the mouse with no allocation) | same (new) |
 | | Alt drag / Ctrl+Alt drag | Jog / scrub (looped-segment mode) | Same: a tenth of a second from the mouse plays over and over, forwards for the jog and the way the mouse last moved for the scrub | same (new) |
-| Ruler lanes (`ruler-lanes`) | drag | Hand scroll | Same: the ruler has REAPER 7's lanes above the timeline, regions, then markers, then tempo and time signature markers; a drag in the region or marker lane scrolls the view, a click there moves the edit cursor | same (new) |
-| | Shift drag | Add marker | Same, where it's let go | same (new) |
+| Ruler lanes (`ruler-lanes`) | drag | Hand scroll | Same: the ruler has REAPER 7's lanes above the timeline, regions, then as many marker lanes as the markers use, then tempo and time signature markers; a drag in the region or marker lanes scrolls the view, a click there moves the edit cursor | same (new); differs: there's no ruler lane manager, so marker lanes come and go with the markers in them (a spare one shows under the others while a marker drag can move into it), have no names, and regions keep a lane of their own (REAPER lets any lane hold both). A `.rpp`'s marker lanes come in closed up, in order |
+| | Shift drag | Add marker | Same, where it's let go and in the marker lane it's let go in | same (new) |
 | | Ctrl drag | Hand scroll and horizontal zoom | Same: up and down zooms around where the drag began | same (new) |
 | | Alt drag | Draw region | Same, snapped to the grid | same (new) |
 
@@ -31,10 +31,11 @@ Status: **same** matches REAPER; **differs** is deliberate, with the reason; **m
 
 | Context | Input | REAPER default | Ours | Status |
 | --- | --- | --- | --- | --- |
-| Marker (`marker`) | drag | Move marker | Same; picked markers move together | same (was: moved, no modifiers) |
+| Marker (`marker`) | drag | Move marker | Same: in time and between lanes together; picked markers move together | same (was: moved, no modifiers) |
 | | Shift drag | Move ignoring snap | Same | same (new) |
 | | Ctrl drag / Ctrl+Shift drag | Copy marker / ignoring snap | Same | same (new) |
-| | Alt drag | Move marker between lanes | Nothing | missing: there's one marker lane, REAPER 7's extra lanes aren't kept |
+| | Alt drag | Move marker between lanes only | Same, keeping its time; dragging under the last lane makes a new one | same (was: missing) |
+| | unassigned | Move or copy marker, no lane change (and ignoring snap); copy marker between lanes only | Same, to pick in Preferences > Mouse modifiers | same (new) |
 | Region (`region`) | drag | Move region and its contents | Same: items, razor shift of every shown track, one undo step | same (new) |
 | | Shift drag | The same ignoring snap | Same | same (new) |
 | | Ctrl drag / Ctrl+Shift drag | Copy region and contents / ignoring snap | Same | same (new) |

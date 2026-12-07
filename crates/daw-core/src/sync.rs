@@ -459,7 +459,7 @@ mod tests {
         b.tracks.iter_mut().find(|t| t.id == t0).unwrap().fx.push(FxSlot::builtin(crate::fx::Builtin::new("EQ").unwrap()));
         crate::FxSlot::number(&mut b.tracks.iter_mut().find(|t| t.id == t0).unwrap().fx);
         b.master.fx.reverse();
-        b.markers.push(Marker { position: 9.0, name: "Bridge".into() });
+        b.markers.push(Marker::new(9.0, "Bridge"));
         b.markers.sort_by(|x, y| x.position.total_cmp(&y.position));
         b.loop_range = (2.0, 6.0);
         b.looping = !a.looping;

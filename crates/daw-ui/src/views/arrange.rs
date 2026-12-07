@@ -19,7 +19,9 @@ pub const PANEL_W: f32 = 272.0;
 const HEADER_H: f32 = 72.0;
 /// The ruler's lanes, as REAPER 7's: regions, markers, then tempo and time signature markers
 /// above the timeline, each this tall.
-const RULER_LANE: f32 = 16.0;
+pub(super) const RULER_LANE: f32 = 16.0;
+/// The most marker lanes the ruler has: REAPER 7's 48 ruler lanes less the one for regions.
+pub(super) const MARKER_LANES: u16 = 47;
 const MARKER_Y: f32 = RULER_LANE;
 const TEMPO_Y: f32 = 2.0 * RULER_LANE;
 const TIMELINE_Y: f32 = 3.0 * RULER_LANE;
@@ -173,6 +175,40 @@ fn pos_x(s: &State, secs: f64) -> f32 {
     bar_x(s, s.project.tempo.to_bars(secs))
 }
 
+/// How many marker lanes the ruler shows: down to the last one holding a marker, and a spare
+/// one under those while a drag moves markers between lanes, to move them into.
+pub fn marker_lanes(s: &State) -> usize {
+    let now = s.project.markers.iter().map(|m| m.lane as usize + 1).max().unwrap_or(1);
+    let spare = s.mark_drag.as_ref().and_then(super::marks::MarkDrag::lanes_held).map_or(0, |n| n + 1);
+    now.max(spare).min(MARKER_LANES as usize)
+}
+
+/// How much taller the ruler is for its marker lanes past the first.
+fn lanes_extra(s: &State) -> f32 {
+    (marker_lanes(s) - 1) as f32 * RULER_LANE
+}
+
+fn header_h(s: &State) -> f32 {
+    HEADER_H + lanes_extra(s)
+}
+
+fn tempo_y(s: &State) -> f32 {
+    TEMPO_Y + lanes_extra(s)
+}
+
+fn timeline_y(s: &State) -> f32 {
+    TIMELINE_Y + lanes_extra(s)
+}
+
+fn loop_y(s: &State) -> f32 {
+    LOOP_Y + lanes_extra(s)
+}
+
+/// The marker lane at `y` points down the ruler.
+fn marker_lane_at(s: &State, y: f32) -> u16 {
+    (((y - MARKER_Y) / RULER_LANE).floor().max(0.0) as usize).min(marker_lanes(s) - 1) as u16
+}
+
 /// Points wide for a duration.
 fn len_w(s: &State, secs: f64) -> f32 {
     (s.project.tempo.to_bars(secs) / s.bars as f64) as f32 * s.lives.lane_width.get()
@@ -189,7 +225,7 @@ fn marker_flag(s: &State, index: usize) -> El {
     row()
         .key(format!("marker-{index}"))
         .motion(if held { Spring::snappy(0.14, 0.0) } else { Spring::snappy(0.32, 0.0) })
-        .absolute(pos_x(s, s.project.markers[index].position), MARKER_Y + 1.0)
+        .absolute(pos_x(s, s.project.markers[index].position), MARKER_Y + s.project.markers[index].lane as f32 * RULER_LANE + 1.0)
         .h(RULER_LANE - 2.0)
         .px(5.0)
         .center_y()
@@ -245,7 +281,7 @@ fn tempo_flag(s: &State, mark: super::marks::Mark, qn: f64, label: String) -> El
     };
     row()
         .key(key)
-        .absolute(x - w, TEMPO_Y + 1.0)
+        .absolute(x - w, tempo_y(s) + 1.0)
         .size(w + 2.0, RULER_LANE - 2.0)
         .pl(4.0)
         .center_y()
@@ -307,8 +343,8 @@ fn selection_x(s: &State) -> Option<(f32, f32)> {
 fn ruler(s: &State, lane: f32) -> El {
     let p = &s.project;
     let bars = s.bars;
-    let mut r = el().key("ruler").grow(1.0).h(HEADER_H).clip_rounded(0.0).fill(SIDE().alpha(0.6)).role("slider").label("Timeline: click to move the cursor, drag to set loop points, drag the loop's edges or bar to change it, pinch or Ctrl and scroll to zoom. Above it, the region and marker lanes: drag to scroll, Shift adds a marker, Alt draws a region");
-    for k in 1..4 {
+    let mut r = el().key("ruler").grow(1.0).h(header_h(s)).clip_rounded(0.0).fill(SIDE().alpha(0.6)).role("slider").label("Timeline: click to move the cursor, drag to set loop points, drag the loop's edges or bar to change it, pinch or Ctrl and scroll to zoom. Above it, the region and marker lanes: drag to scroll, Shift adds a marker, Alt draws a region");
+    for k in 1..(3 + marker_lanes(s)) {
         r = r.child(el().absolute(0.0, k as f32 * RULER_LANE - 0.5).w_full().h(1.0).fill(fg(0.05)));
     }
     if let Some(ButtonDrag::Region { from, to, .. }) = s.button_drag {
@@ -316,7 +352,7 @@ fn ruler(s: &State, lane: f32) -> El {
         r = r.child(exact(el().key("region-drawn").absolute(x0, 1.0).size((x1 - x0).max(2.0), RULER_LANE - 2.0).radius(5.0).fill(CYAN().alpha(0.2)).border(1.5, CYAN().alpha(0.8))));
     }
     if let Some((x0, x1)) = selection_x(s) {
-        r = r.child(exact(el().key("ruler-selection").absolute(x0, 0.0).size(x1 - x0, HEADER_H).fill(CYAN().alpha(0.08))));
+        r = r.child(exact(el().key("ruler-selection").absolute(x0, 0.0).size(x1 - x0, header_h(s)).fill(CYAN().alpha(0.08))));
     }
     for (k, g) in p.regions.iter().enumerate() {
         use super::marks::Mark;
@@ -367,24 +403,24 @@ fn ruler(s: &State, lane: f32) -> El {
         let grabbing = matches!(s.loop_drag, Some(LoopDrag::Move { .. }));
         r = r.child(
             el().key("loop-bar")
-                .absolute(a, LOOP_Y - 6.0)
+                .absolute(a, loop_y(s) - 6.0)
                 .size((b - a).max(2.0), LOOP_H + 12.0)
                 .cursor(if grabbing { Cursor::Grabbing } else { Cursor::Grab })
                 .role("slider")
                 .label("Loop: drag to move")
                 .child(loop_bar)
-                .on_drag(held(a, LOOP_Y - 6.0)),
+                .on_drag(held(a, loop_y(s) - 6.0)),
         );
         for (k, x) in [a, b].into_iter().enumerate() {
             r = r.child(
                 el().key(format!("loop-edge-{k}"))
-                    .absolute(x - EDGE, TIMELINE_Y)
-                    .size(2.0 * EDGE, HEADER_H - TIMELINE_Y)
+                    .absolute(x - EDGE, timeline_y(s))
+                    .size(2.0 * EDGE, header_h(s) - timeline_y(s))
                     .cursor(Cursor::ResizeEw)
                     .role("slider")
                     .label(if k == 0 { "Loop start: drag to move" } else { "Loop end: drag to move" })
-                    .child(el().absolute(EDGE - 1.0, LOOP_Y - TIMELINE_Y - 5.0).size(2.0, LOOP_H + 10.0).radius(1.0).fill(tone))
-                    .on_drag(held(x - EDGE, TIMELINE_Y)),
+                    .child(el().absolute(EDGE - 1.0, loop_y(s) - timeline_y(s) - 5.0).size(2.0, LOOP_H + 10.0).radius(1.0).fill(tone))
+                    .on_drag(held(x - EDGE, timeline_y(s))),
             );
         }
     }
@@ -396,7 +432,7 @@ fn ruler(s: &State, lane: f32) -> El {
         let major = bar % (step * 4) == 0;
         r = r.child(
             row()
-                .absolute(bar_x(s, bar as f64), TIMELINE_Y + 8.0)
+                .absolute(bar_x(s, bar as f64), timeline_y(s) + 8.0)
                 .h(14.0)
                 .gap(4.0)
                 .child(el().w(1.0).h_full().fill(fg(if major { 0.25 } else { 0.08 })))
@@ -413,7 +449,7 @@ fn ruler(s: &State, lane: f32) -> El {
                 if qn >= end - 1e-9 {
                     break;
                 }
-                r = r.child(el().absolute(bar_x(s, t.bar_at_qn(qn)), TIMELINE_Y + 16.0).size(1.0, 6.0).fill(fg(0.08)));
+                r = r.child(el().absolute(bar_x(s, t.bar_at_qn(qn)), timeline_y(s) + 16.0).size(1.0, 6.0).fill(fg(0.08)));
             }
         }
     }
@@ -512,14 +548,14 @@ fn ruler_drag(s: &mut State, d: &mut Drag, tx: &mut Tx) {
                 }
                 return;
             }
-            if d.y < TEMPO_Y {
+            if d.y < tempo_y(s) {
                 return ruler_lanes_drag(s, d, tx);
             }
             let act = mouse::act_for(&s.settings, "ruler", tx.mods());
             let free = act.free();
             let (a, b) = s.project.loop_range;
             let (ax, bx) = (pos_x(s, a), pos_x(s, b));
-            let on_bar = (LOOP_Y - 8.0..=LOOP_Y + LOOP_H + 8.0).contains(&d.y) && x > ax && x < bx;
+            let on_bar = (loop_y(s) - 8.0..=loop_y(s) + LOOP_H + 8.0).contains(&d.y) && x > ax && x < bx;
             let from = at(s, free);
             s.loop_drag = match act {
                 Act::None => None,
@@ -589,7 +625,7 @@ fn ruler_lanes_drag(s: &mut State, d: &mut Drag, tx: &mut Tx) {
                     ButtonDrag::Region { from, to: from, free }
                 }
                 Act::HandScroll | Act::HandScrollZoom => ButtonDrag::Hand { view, bars, rows_y, zoom: act == Act::HandScrollZoom, vertical: false },
-                _ => ButtonDrag::Pressed { act, view, bars, rows_y, middle: false },
+                _ => return,
             });
             ruler_lanes_drag(s, d, tx);
         }
@@ -607,7 +643,8 @@ fn ruler_lanes_drag(s: &mut State, d: &mut Drag, tx: &mut Tx) {
                 Some(ButtonDrag::Region { from, to, .. }) if (to - from).abs() > 1e-6 => s.add_region_at(from.min(to), from.max(to)),
                 Some(ButtonDrag::Pressed { act: Act::AddMarker, .. }) => {
                     let at = secs_at(s, x);
-                    s.add_marker_at(at);
+                    let lane = marker_lane_at(s, d.y);
+                    s.add_marker_in(at, lane);
                 }
                 Some(ButtonDrag::Pressed { .. }) if !moved => ruler_click(s, x, mouse::act_for(&s.settings, "ruler-click", tx.mods())),
                 _ => {}
@@ -3573,7 +3610,7 @@ pub fn view(s: &State, height: f32) -> El {
     let width = s.lives.lane_width.get();
     let header_row = row()
         .w_full()
-        .h(HEADER_H)
+        .h(header_h(s))
         .child(
             row()
                 .w(PANEL_W)
@@ -3609,7 +3646,7 @@ pub fn view(s: &State, height: f32) -> El {
         .key("arrange-empty")
         .w_full()
         .grow(1.0)
-        .min_h((height - HEADER_H - ROW_H).max(ROW_H))
+        .min_h((height - header_h(s) - ROW_H).max(ROW_H))
         .role("button")
         .label("Drag to select time, double click to add a track")
         .on_drag(|s: &mut State, d: &mut Drag, tx: &mut Tx| {
@@ -3713,7 +3750,7 @@ pub fn view(s: &State, height: f32) -> El {
     let tempo_h = if tempo_lane.is_some() { TEMPO_H + 1.0 } else { 0.0 };
     let master_row = s.settings.show_master.then(|| super::master_row::view(s, ROW_H, width));
     let master_h = if master_row.is_some() { super::master_row::height(s, ROW_H) } else { 0.0 };
-    let grid_h = (height - HEADER_H - 1.0).max(rows_h + tempo_h + master_h);
+    let grid_h = (height - header_h(s) - 1.0).max(rows_h + tempo_h + master_h);
     let bars = s.bars;
     let step = step_of(p, s.grid, width, bars, s.view);
     let grid_key = (width as i32, grid_h as i32, s.view.to_bits(), bars.to_bits(), step_key(step), tempo_key(&p.tempo));
@@ -3724,10 +3761,10 @@ pub fn view(s: &State, height: f32) -> El {
         .pin(Some(PANEL_W - 140.0), Some(0.0), None, Some(0.0))
         .w(154.0)
         .live_offset(&s.lives.playhead)
-        .child(el().pin(Some(139.0), Some(30.0), None, Some(0.0)).w(2.0).fill(play_color))
+        .child(el().pin(Some(139.0), Some(30.0 + lanes_extra(s)), None, Some(0.0)).w(2.0).fill(play_color))
         .child(
             el().key("playhead-handle")
-                .absolute(126.0, 26.0)
+                .absolute(126.0, 26.0 + lanes_extra(s))
                 .size(28.0, 20.0)
                 .cursor(if s.scrub.is_some() { Cursor::Grabbing } else { Cursor::Grab })
                 .role("slider")
@@ -3743,13 +3780,13 @@ pub fn view(s: &State, height: f32) -> El {
         .min_h(LEAST_H)
         .clip_rounded(0.0)
         .children((s.settings.ambient && !crate::theme::low_effects()).then(|| {
-            el().key("ambient").absolute(PANEL_W, HEADER_H).size(width, grid_h).fill(fg(0.0)).shader(crate::shaders::background(&s.lives.pulse, [CYAN(), VIOLET()], s.playing))
+            el().key("ambient").absolute(PANEL_W, header_h(s)).size(width, grid_h).fill(fg(0.0)).shader(crate::shaders::background(&s.lives.pulse, [CYAN(), VIOLET()], s.playing))
         }))
-        .child(memo("grid", grid_key, || canvas(grid(p, width, grid_h, s.view, bars, step)).absolute(PANEL_W, HEADER_H).size(width, grid_h)))
+        .child(memo("grid", grid_key, || canvas(grid(p, width, grid_h, s.view, bars, step)).absolute(PANEL_W, header_h(s)).size(width, grid_h)))
         .children(selection_x(s).map(|(x0, x1)| {
             el().key("selection")
                 .motion(Spring::NONE)
-                .absolute(PANEL_W + x0, HEADER_H)
+                .absolute(PANEL_W + x0, header_h(s))
                 .size(x1 - x0, grid_h)
                 .fill(CYAN().alpha(0.06))
                 .child(el().absolute(0.0, 0.0).size(1.0, grid_h).fill(CYAN().alpha(0.5)))
@@ -3758,9 +3795,9 @@ pub fn view(s: &State, height: f32) -> El {
         .child(col().w_full().h_full().child(header_row).child(el().w_full().h(1.0).fill(fg(0.07))).children(master_row).children(tempo_lane).child(rows).child(across_bar(s, width)))
         .children((0..p.markers.len()).filter_map(|i| {
             let x = pos_x(s, p.markers[i].position);
-            (0.0..=width).contains(&x).then(|| exact(el().key(format!("marker-line-{i}")).absolute(PANEL_W + x, HEADER_H).size(1.0, grid_h).fill(REC().alpha(0.4))))
+            (0.0..=width).contains(&x).then(|| exact(el().key(format!("marker-line-{i}")).absolute(PANEL_W + x, header_h(s)).size(1.0, grid_h).fill(REC().alpha(0.4))))
         }))
-        .children((cursor_x >= PANEL_W).then(|| exact(el().key("edit-cursor").absolute(cursor_x, HEADER_H).size(1.0, grid_h).fill(fg(0.22)))))
+        .children((cursor_x >= PANEL_W).then(|| exact(el().key("edit-cursor").absolute(cursor_x, header_h(s)).size(1.0, grid_h).fill(fg(0.22)))))
         .children(others(s, width, grid_h))
         .child(playhead)
 }
@@ -3822,10 +3859,10 @@ fn others(s: &State, width: f32, grid_h: f32) -> Vec<El> {
             (0.0..=width).contains(&at).then(|| {
                 let colour = rgb(p.colour);
                 [
-                    exact(el().key(format!("playhead-{peer}")).absolute(PANEL_W + at, HEADER_H).size(1.5, grid_h).fill(colour.alpha(if x.playing { 0.85 } else { 0.45 }))),
+                    exact(el().key(format!("playhead-{peer}")).absolute(PANEL_W + at, header_h(s)).size(1.5, grid_h).fill(colour.alpha(if x.playing { 0.85 } else { 0.45 }))),
                     exact(
                         el().key(format!("playhead-name-{peer}"))
-                            .absolute(PANEL_W + at + 1.5, HEADER_H)
+                            .absolute(PANEL_W + at + 1.5, header_h(s))
                             .px(5.0)
                             .py(1.0)
                             .radius(3.0)

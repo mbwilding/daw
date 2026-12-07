@@ -36,6 +36,12 @@ acts! {
     MoveFree "move-free" "Move, ignoring snap",
     Copy "copy" "Copy",
     CopyFree "copy-free" "Copy, ignoring snap",
+    NoLane "no-lane" "Move, no lane change",
+    NoLaneFree "no-lane-free" "Move ignoring snap, no lane change",
+    LanesOnly "lanes-only" "Move between lanes only",
+    CopyNoLane "copy-no-lane" "Copy, no lane change",
+    CopyNoLaneFree "copy-no-lane-free" "Copy ignoring snap, no lane change",
+    CopyLanesOnly "copy-lanes-only" "Copy between lanes only",
     TimeOnly "time-only" "Move in time only",
     TrackOnly "track-only" "Move to another track only",
     Slip "slip" "Move the contents, ignoring snap",
@@ -215,6 +221,8 @@ impl Act {
             self,
             Act::MoveFree
                 | Act::CopyFree
+                | Act::NoLaneFree
+                | Act::CopyNoLaneFree
                 | Act::Slip
                 | Act::TrimFree
                 | Act::TrimAloneFree
@@ -298,7 +306,17 @@ impl Act {
     }
 
     pub fn copies(self) -> bool {
-        matches!(self, Act::Copy | Act::CopyFree | Act::CopyContents | Act::CopyContentsFree)
+        matches!(self, Act::Copy | Act::CopyFree | Act::CopyContents | Act::CopyContentsFree | Act::CopyNoLane | Act::CopyNoLaneFree | Act::CopyLanesOnly)
+    }
+
+    /// Whether a marker drag keeps the lanes its markers are in.
+    pub fn keeps_lane(self) -> bool {
+        matches!(self, Act::NoLane | Act::NoLaneFree | Act::CopyNoLane | Act::CopyNoLaneFree)
+    }
+
+    /// Whether a marker drag keeps its markers' time, moving them between lanes alone.
+    pub fn lanes_only(self) -> bool {
+        matches!(self, Act::LanesOnly | Act::CopyLanesOnly)
     }
 }
 
@@ -347,7 +365,7 @@ mod table {
         place("arrange-right", "Arrange view right drag", &[MarqueeItems, MarqueeItemsAdd, MarqueeToggle, MarqueeTime, MarqueeTimeFree, SelectTime, Razor, RazorAdd, MarqueeZoom, HandScroll, CompArea, CompAreaFree], [MarqueeItems, MarqueeItemsAdd, SelectTime, Razor, CompArea, RazorAdd, MarqueeZoom, HandScroll]),
         place("arrange-middle", "Arrange view middle drag", &[Jog, Scrub, JogLooped, ScrubLooped, CursorOnly, HandScroll, MarqueeZoom], [Jog, HandScroll, Scrub, JogLooped, None, CursorOnly, ScrubLooped, None]),
         place("arrange-middle-click", "Arrange view middle click", &[Cursor, CursorFree, ZoomPrev], [CursorFree, None, ZoomPrev, None, None, None, None, None]),
-        place("marker", "Marker left drag", &[Move, MoveFree, Copy, CopyFree], [Move, MoveFree, Copy, None, CopyFree, None, None, None]),
+        place("marker", "Marker left drag", &[Move, MoveFree, NoLane, NoLaneFree, LanesOnly, Copy, CopyFree, CopyNoLane, CopyNoLaneFree, CopyLanesOnly], [Move, MoveFree, Copy, LanesOnly, CopyFree, None, None, None]),
         place("region", "Region left drag", &[MoveContents, MoveContentsFree, CopyContents, CopyContentsFree, Move, MoveFree, Copy, CopyFree], [MoveContents, MoveContentsFree, CopyContents, Move, CopyContentsFree, MoveFree, Copy, CopyFree]),
         place("region-edge", "Region edge left drag", &[Trim, TrimFree], [Trim, TrimFree, None, None, None, None, None, None]),
         place("mark-click", "Region/marker left click", &[Pick, PickAdd, PickToggle, Delete], [Pick, PickAdd, PickToggle, Delete, None, None, None, None]),
@@ -491,7 +509,7 @@ mod tests {
         assert_eq!(row("ruler"), [LoopEdit, LoopMove, LoopEditFree, LoopEdit, LoopMoveFree, LoopMove, LoopEditFree, LoopMoveFree]);
         assert_eq!(row("ruler-click"), [Cursor, LoopExtend, CursorFree, Seek, LoopExtendFree, None, ClearLoop, None]);
         assert_eq!(row("ruler-double")[0], LoopRegion);
-        assert_eq!(row("marker"), [Move, MoveFree, Copy, None, CopyFree, None, None, None]);
+        assert_eq!(row("marker"), [Move, MoveFree, Copy, LanesOnly, CopyFree, None, None, None]);
         assert_eq!(row("mark-click")[..4], [Pick, PickAdd, PickToggle, Delete]);
         assert_eq!(row("mark-double"), [LoopOrEdit, EditMark, LoopRegion, None, None, LoopRegion, LoopRegion, None]);
         assert_eq!(row("region"), [MoveContents, MoveContentsFree, CopyContents, Move, CopyContentsFree, MoveFree, Copy, CopyFree]);

@@ -2534,6 +2534,16 @@ pub struct Marker {
     pub position: f64,
     #[serde(default)]
     pub name: String,
+    /// Which of the ruler's marker lanes it sits in, from the top, as REAPER 7's ruler lanes.
+    #[serde(default, skip_serializing_if = "crate::serde_util::is_default")]
+    pub lane: u16,
+}
+
+impl Marker {
+    /// A marker at `position` seconds in the first marker lane.
+    pub fn new(position: f64, name: impl Into<String>) -> Self {
+        Marker { position, name: name.into(), lane: 0 }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]

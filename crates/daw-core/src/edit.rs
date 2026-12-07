@@ -1500,7 +1500,7 @@ mod tests {
                 Edit::InsertItem { track: a, index: 0, item: Box::new(Item::audio("a.wav", 1.0, 2.0)) },
                 Edit::InsertItem { track: a, index: 1, item: Box::new(Item::audio("b.wav", 4.0, 1.0)) },
                 Edit::SetFx { owner: Some(a), fx: vec![FxSlot::builtin(crate::fx::Builtin::new("EQ").expect("EQ")), FxSlot::builtin(crate::fx::Builtin::new("Compressor").expect("Compressor"))] },
-                Edit::InsertMarker { index: 0, marker: crate::project::Marker { position: 2.0, name: "Verse".into() } },
+                Edit::InsertMarker { index: 0, marker: crate::project::Marker::new(2.0, "Verse") },
                 Edit::Batch(vec![Edit::Mute { id: a, on: true }, Edit::Rename { id: a, name: "Gtr".into() }]),
             ]
         };
@@ -1752,7 +1752,7 @@ mod tests {
         let id = p.tracks[0].id;
         for at in [4.0, 1.0, 2.0] {
             let index = p.marker_index(at);
-            Edit::InsertMarker { index, marker: Marker { position: at, name: String::new() } }.apply(&mut p).unwrap();
+            Edit::InsertMarker { index, marker: Marker::new(at, String::new()) }.apply(&mut p).unwrap();
         }
         assert_eq!(p.markers.iter().map(|m| m.position).collect::<Vec<_>>(), vec![1.0, 2.0, 4.0]);
         let before = p.clone();

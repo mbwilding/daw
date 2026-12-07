@@ -282,7 +282,7 @@ mod tests {
         t.items.push(Item::audio("a.wav", 2.0, 1.0));
         t.items.push(Item::midi(4.0, 2.0, Vec::new()));
         p.tracks.push(t);
-        p.markers.push(crate::Marker { position: 1.0, name: "A".into() });
+        p.markers.push(crate::Marker::new(1.0, "A"));
         p
     }
 
