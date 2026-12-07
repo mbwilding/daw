@@ -585,6 +585,27 @@ fn tabs(current: Tab) -> El {
     kit::segmented_fill(&[(Tab::Media, "Media"), (Tab::Plugins, "Plugins"), (Tab::Projects, "Projects")], current, |s: &mut State, t| s.browser.tab = t)
 }
 
+/// A section whose heading folds it away.
+fn foldable(s: &State, name: &'static str, rows: impl FnOnce() -> Vec<El>) -> El {
+    let open = !s.settings.folded.contains(name);
+    let head = row()
+        .key(format!("browser-fold-{name}"))
+        .gap(4.0)
+        .pb(4.0)
+        .center_y()
+        .role("button")
+        .label(format!("{name}: {}", if open { "fold away" } else { "show" }))
+        .child(if open { icon::CHEVRON_DOWN } else { icon::CHEVRON_RIGHT }.el(12.0, FAINT()))
+        .child(caption(name))
+        .on_press(move |s: &mut State| {
+            if !s.settings.folded.remove(name) {
+                s.settings.folded.insert(name.to_string());
+            }
+            s.save_settings();
+        });
+    col().gap(2.0).child(head).children(if open { rows() } else { Vec::new() })
+}
+
 pub(crate) fn section(name: &str, rows: Vec<El>) -> Option<El> {
     (!rows.is_empty()).then(|| col().gap(2.0).child(caption(name).pb(4.0)).children(rows))
 }
@@ -670,14 +691,18 @@ pub fn view(s: &State) -> El {
     }
     let current = b.dir.clone();
     let colors = [ORANGE(), TEAL(), VIOLET(), hex(0x5B8CFF)];
-    let places = col().gap(2.0).child(caption("Places").pb(4.0)).children(places().into_iter().zip(colors).map(|((name, path), c)| {
-        let on = current.as_ref() == Some(&path);
-        place_row(name, path, on, icon::FOLDER, c)
-    }));
-    let drives = col().gap(2.0).child(caption("Drives").pb(4.0)).children(drives().into_iter().map(|(name, path)| {
-        let on = current.as_ref() == Some(&path);
-        place_row(&name, path, on, icon::DRIVE, DIM())
-    }));
+    let places = foldable(s, "Places", || {
+        places().into_iter().zip(colors).map(|((name, path), c)| {
+            let on = current.as_ref() == Some(&path);
+            place_row(name, path, on, icon::FOLDER, c)
+        }).collect()
+    });
+    let drives = foldable(s, "Drives", || {
+        drives().into_iter().map(|(name, path)| {
+            let on = current.as_ref() == Some(&path);
+            place_row(&name, path, on, icon::DRIVE, DIM())
+        }).collect()
+    });
     let up = current.as_ref().and_then(|d| d.parent()).map(Path::to_path_buf);
     let name = current.as_ref().map(|d| d.file_name().map_or_else(|| d.display().to_string(), |n| n.to_string_lossy().into_owned())).unwrap_or_else(|| "Files".into());
     let heading = caption(&name).truncate();

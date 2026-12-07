@@ -183,6 +183,7 @@ pub fn stretch(s: &mut State) {
 
 /// A reverb bus fed by the vocal before its fader and the pad after, with the vocal selected.
 pub fn routing(s: &mut State) {
+    s.settings.mixer_routing = true;
     items(s);
     let mut bus = s.project.new_track();
     bus.name = "Reverb bus".into();

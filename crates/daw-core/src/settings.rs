@@ -147,6 +147,12 @@ pub struct Settings {
     /// The master strip sits left of the tracks in the mixer.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub master_left: bool,
+    /// The mixer draws its routing cables above the strips.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub mixer_routing: bool,
+    /// The browser's sections folded away, by name.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeSet::is_empty")]
+    pub folded: std::collections::BTreeSet<String>,
     /// Item groups and track media and razor edit grouping are off, as REAPER's toggle for them.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub no_item_grouping: bool,

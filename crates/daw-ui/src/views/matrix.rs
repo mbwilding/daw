@@ -8,10 +8,10 @@ use crate::theme::*;
 use daw_core::{Track, TrackId};
 use rune_ui::{Color, El, col, el, row, text};
 
-const NAME_W: f32 = 150.0;
+const NAME_W: f32 = 180.0;
 /// The width of each column, its heading and its cells alike.
-const COL: f32 = 56.0;
-const CELL: f32 = 30.0;
+const COL: f32 = 76.0;
+const CELL: f32 = 38.0;
 const HEAD_H: f32 = 30.0;
 const GAP: f32 = 2.0;
 

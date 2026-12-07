@@ -620,7 +620,7 @@ fn routing(s: &State, shown: &[&Track], g: Geo) -> El {
     });
     band.child(nodes)
         .children(starts.collect::<Vec<_>>())
-        .child(kit::label("Routing").absolute(14.0, 12.0))
+        .child(routing_toggle("Routing ▾").absolute(8.0, 6.0))
         .child(
             row()
                 .pin(None, Some(12.0), Some(16.0), None)
@@ -632,6 +632,14 @@ fn routing(s: &State, shown: &[&Track], g: Geo) -> El {
                 .child(el().w(8.0))
                 .children(PluginFormat::ALL.into_iter().filter(|&f| daw_engine::daw_host::supports(f)).map(|f| legend(f.label(), format_color(f)))),
         )
+}
+
+fn routing_toggle(label: &str) -> El {
+    kit::text_button("mixer-routing", label, None).help("Show or hide the routing cables").on_press_tx(|s: &mut State, tx: &mut rune_ui::Tx| super::menus::pick(s, "mixer-routing", tx))
+}
+
+fn routing_folded() -> El {
+    row().w_full().child(routing_toggle("Routing ▸"))
 }
 
 fn insert_list(s: &State, fx: &[FxSlot], owner: &str, id: Option<TrackId>, g: Geo) -> El {
@@ -951,7 +959,7 @@ pub fn view(s: &State, g: Geo) -> El {
         .label("Mixer: double click empty space to add a track, right click for the mixer's options")
         .on_double_press(|s: &mut State| s.add_track())
         .on_secondary_press(|s: &mut State, at, tx: &mut Tx| menus::show(s, menus::mixer_empty_menu(s), at, tx))
-        .child(col().gap(10.0).grow(1.0).min_h(0.0).items_center().children((!tracks.is_empty()).then(|| routing(s, &tracks, g))).child(strip_row))
+        .child(col().gap(10.0).grow(1.0).min_h(0.0).items_center().children((!tracks.is_empty()).then(|| if s.settings.mixer_routing { routing(s, &tracks, g) } else { routing_folded() })).child(strip_row))
 }
 
 fn track_spec<'a>(t: &'a Track, meter: &'a Meter, key: String, sub: String, index: usize) -> StripSpec<'a> {
