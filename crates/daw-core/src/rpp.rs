@@ -1233,8 +1233,11 @@ fn render_format(c: &[u8]) -> Option<(crate::render::RenderFormat, Option<u32>, 
         _ if c.starts_with(b"PMFF") || c.starts_with(b"FFMP") => {
             let format = match field(0) {
                 Some(0) => RenderFormat::Avi,
+                Some(1) => RenderFormat::Mpg,
+                Some(2) => RenderFormat::Ts,
                 Some(3 | 8) => RenderFormat::Mov,
                 Some(4) => RenderFormat::Mkv,
+                Some(5) => RenderFormat::Flv,
                 Some(6) => RenderFormat::Webm,
                 _ => RenderFormat::Mp4,
             };
@@ -1251,28 +1254,35 @@ fn render_format(c: &[u8]) -> Option<(crate::render::RenderFormat, Option<u32>, 
 /// kbps, audio codec, audio kbps, width, height, the frame rate as a float, keep source aspect
 /// ratio, quality), macOS's (`FVAX`) and Windows Media's (` FMW`) alike, as REAPER 7.86 saves
 /// them, and its GIF's (` FIG`: width, height, the most frames a second as a float, then a
-/// byte for keeping the aspect ratio). The container is 0 AVI, 3 the old QT/MOV/MP4, 4 MKV,
-/// 6 WebM, 7 MP4 and 8 MOV, and the codec is its place in that container's list
-/// ([`VideoCodec::from_rpp`](crate::video::VideoCodec::from_rpp)). FFmpeg's H.264 and MJPEG
+/// byte for keeping the aspect ratio and one holding encode transparency in its lowest bit and
+/// the low bits of colour to ignore in the three above). The container is 0 AVI, 1 MPEG-1,
+/// 2 MPEG-2 TS, 3 the old QT/MOV/MP4, 4 MKV, 5 FLV, 6 WebM, 7 MP4 and 8 MOV, and the video and
+/// audio codecs are their places in that container's lists
+/// ([`VideoCodec::from_rpp`](crate::video::VideoCodec::from_rpp),
+/// [`VideoSound::from_rpp`](crate::video::VideoSound::from_rpp)). FFmpeg's H.264, AV1 and MJPEG
 /// encode at the quality, its other codecs at the kbps; macOS and Windows Media encode H.264 at
 /// the kbps.
 fn render_video(c: &[u8]) -> Option<crate::video::VideoSpec> {
-    use crate::video::{FPS_RANGE, MAX_SIDE, RppRate, VideoCodec, VideoSpec};
+    use crate::video::{FPS_RANGE, MAX_SIDE, RppRate, VideoCodec, VideoSound, VideoSpec};
     let field = |k: usize| u32_at(c, 4 + 4 * k);
     let float = |at: usize| c.get(at..at + 4).map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]]) as f64).filter(|f| FPS_RANGE.contains(f)).map(|f| (f * 1000.0).round() / 1000.0);
     let side = |v: Option<u32>| v.filter(|v| *v <= MAX_SIDE);
     if c.starts_with(b" FIG") || c.starts_with(b"GIF ") {
         let keep_aspect = c.get(16).is_none_or(|k| k & 1 != 0);
-        return Some(VideoSpec { width: side(field(0))?, height: side(field(1))?, fps: float(12)?, keep_aspect, kbps: None, quality: None, codec: VideoCodec::Gif });
+        let flags = c.get(17).copied().unwrap_or(0);
+        return Some(VideoSpec { width: side(field(0))?, height: side(field(1))?, fps: float(12)?, keep_aspect, codec: VideoCodec::Gif, gif_low_bits: flags >> 1 & 7, gif_transparency: flags & 1 != 0, ..Default::default() });
     }
     let ffmpeg = c.starts_with(b"PMFF") || c.starts_with(b"FFMP");
     if !(ffmpeg || c.starts_with(b"XAVF") || c.starts_with(b"FVAX") || c.starts_with(b" FMW")) {
         return None;
     }
-    let (codec, rate) = if ffmpeg { VideoCodec::from_rpp(field(0).unwrap_or(7), field(1).unwrap_or(0)) } else { (VideoCodec::H264, RppRate::Kbps) };
+    let container = field(0).unwrap_or(7);
+    let (codec, rate) = if ffmpeg { VideoCodec::from_rpp(container, field(1).unwrap_or(0)) } else { (VideoCodec::H264, RppRate::Kbps) };
     let kbps = field(2).filter(|k| rate == RppRate::Kbps && codec.takes_kbps() && (16..=1_000_000).contains(k));
     let quality = field(9).filter(|_| rate == RppRate::Quality && codec.takes_quality()).map(|q| q.clamp(1, 100) as u8);
-    Some(VideoSpec { width: side(field(5))?, height: side(field(6))?, fps: float(32)?, keep_aspect: field(8).is_none_or(|k| k & 1 != 0), kbps, quality, codec })
+    let audio = field(3).filter(|_| ffmpeg).and_then(|a| VideoSound::from_rpp(container, a));
+    let audio_kbps = field(4).filter(|k| audio.is_some_and(VideoSound::takes_kbps) && (8..=1_000).contains(k));
+    Some(VideoSpec { width: side(field(5))?, height: side(field(6))?, fps: float(32)?, keep_aspect: field(8).is_none_or(|k| k & 1 != 0), kbps, quality, codec, audio, audio_kbps, ..Default::default() })
 }
 
 /// Render tags from a `RENDER_METADATA` block: a `TAG` line for each, its scheme and field
@@ -3071,7 +3081,8 @@ mod tests {
             (r.format, r.video, p.video)
         };
         let default = "UE1GRgAAAAACAAAAAAgAAAMAAACAAAAAgAcAADgEAAAAAPBBAQAAAF8AAAAAAA==";
-        assert_eq!(video(default, "0 0 65792"), (RenderFormat::Avi, VideoSpec::default(), ProjectVideo::default()), "the FFmpeg defaults: AVI's DV (as H.264 at an automatic rate), 1920 x 1080 at 30, keeping the aspect ratio");
+        let dv = VideoSpec { codec: crate::video::VideoCodec::Dv, audio: Some(crate::video::VideoSound::Pcm16), ..VideoSpec::default() };
+        assert_eq!(video(default, "0 0 65792"), (RenderFormat::Avi, dv, ProjectVideo::default()), "the FFmpeg defaults: AVI's DV with 16 bit PCM, 1920 x 1080 at 30, keeping the aspect ratio");
         let cfg = |container: u32, w: u32, h: u32, fps: f32, keep: u32| {
             let mut b = b"PMFF".to_vec();
             for v in [container, 4, 2048, 2, 128, w, h, fps.to_bits(), keep, 95] {
@@ -3104,6 +3115,28 @@ mod tests {
         assert_eq!(codec(0, 3), (RenderFormat::Avi, C::Mjpeg, None, Some(80)), "AVI's MJPEG");
         assert_eq!(codec(4, 2).1, C::Ffv1, "MKV's FFV1, as REAPER 7.86 renders it");
         assert_eq!(codec(7, 0), (RenderFormat::Mp4, C::H264, None, Some(80)), "MP4's H.264 at its quality");
+        assert_eq!(codec(0, 0), (RenderFormat::Avi, C::Mpeg4, Some(3000), None), "AVI's XviD, as the MPEG-4 Part 2 it writes");
+        assert_eq!(codec(1, 0), (RenderFormat::Mpg, C::Mpeg1, Some(3000), None), "MPEG-1");
+        assert_eq!(codec(2, 0), (RenderFormat::Ts, C::Mpeg2, Some(3000), None), "MPEG-2 TS");
+        assert_eq!(codec(5, 1), (RenderFormat::Flv, C::Flv1, Some(3000), None), "FLV's FLV1");
+        assert_eq!(codec(6, 2), (RenderFormat::Webm, C::Av1, None, Some(80)), "WebM's AV1 at its quality");
+        assert_eq!((codec(4, 3).1, codec(0, 2).1, codec(7, 3).1), (C::Huffyuv, C::Dv, C::Mpeg2), "MKV's Huffyuv, AVI's DV and MP4's MPEG-2");
+        let sound = |container: u32, audio: u32, kbps: u32| {
+            let mut b = b"PMFF".to_vec();
+            for v in [container, 0, 3000, audio, kbps, 640, 360, 25f32.to_bits(), 1, 80] {
+                b.extend(v.to_le_bytes());
+            }
+            b.extend([0, 0]);
+            let v = video(&b64(&b), "0 0 65792").1;
+            (v.audio, v.audio_kbps)
+        };
+        use crate::video::VideoSound as S;
+        assert_eq!(sound(0, 2, 192), (Some(S::Ac3), Some(192)), "AVI's AC3 at its kbps");
+        assert_eq!(sound(0, 4, 192), (Some(S::Pcm), None), "24 bit PCM has no kbps");
+        assert_eq!(sound(1, 1, 256), (Some(S::Mp2), Some(256)), "MPEG-1's MP2");
+        assert_eq!(sound(6, 1, 128), (Some(S::Opus), Some(128)), "WebM's Opus");
+        assert_eq!(sound(7, 5, 128), (Some(S::None), None), "MP4 without sound");
+        assert_eq!(sound(7, 9, 128), (None, None), "past the list");
         let mut gif = b" FIG".to_vec();
         gif.extend(320u32.to_le_bytes());
         gif.extend(180u32.to_le_bytes());
@@ -3111,6 +3144,19 @@ mod tests {
         gif.extend([0, 0]);
         let (format, v, _) = video(&b64(&gif), "0 0 65792");
         assert_eq!((format, v.width, v.height, v.fps, v.keep_aspect, v.codec), (RenderFormat::Gif, 320, 180, 12.5, false, C::Gif), "REAPER's own GIF format");
+        assert_eq!((v.gif_low_bits, v.gif_transparency), (0, false));
+        let gif = |flags: [u8; 2]| {
+            let mut b = b" FIG".to_vec();
+            b.extend(640u32.to_le_bytes());
+            b.extend(360u32.to_le_bytes());
+            b.extend(30f32.to_le_bytes());
+            b.extend(flags);
+            let v = video(&b64(&b), "0 0 65792").1;
+            (v.keep_aspect, v.gif_low_bits, v.gif_transparency)
+        };
+        assert_eq!(gif([0, 0x0B]), (false, 5, true), "REAPER 7.86 saved transparency and 5 low bits as 0x0B");
+        assert_eq!(gif([0, 0x0E]), (false, 7, false), "7 low bits without transparency");
+        assert_eq!(gif([1, 0x02]), (true, 1, false), "preserving the aspect ratio, 1 low bit");
         let wmf = "IEZNVwAAAAAAAAAAAAgAAAAAAACAAAAAgAcAADgEAAAAAPBBAQAAAF8AAAAAAA==";
         let (format, v, _) = video(wmf, "0 0 65792");
         assert_eq!((format, v.kbps), (RenderFormat::Mp4, Some(2048)), "Windows Media encodes at its kbps");

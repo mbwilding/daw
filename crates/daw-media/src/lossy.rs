@@ -35,16 +35,18 @@ fn id3(tags: &[(&str, String)]) -> Vec<u8> {
     out
 }
 
-/// Write `audio` (interleaved, `channels` of them) as a constant bit rate MP3 with LAME, with
-/// an ID3 tag and LAME's info frame for gapless playback.
-pub fn write_mp3(path: &Path, rate: u32, audio: &[f32], channels: usize, kbps: u32, tags: &[(&str, String)], mut progress: impl FnMut(f32)) -> Result<(), MediaError> {
-    use mp3lame_sys as lame;
-    struct Lame(*mut lame::lame_global_flags);
-    impl Drop for Lame {
-        fn drop(&mut self) {
-            unsafe { lame::lame_close(self.0) };
-        }
+struct Lame(*mut mp3lame_sys::lame_global_flags);
+
+impl Drop for Lame {
+    fn drop(&mut self) {
+        unsafe { mp3lame_sys::lame_close(self.0) };
     }
+}
+
+/// Encode `audio` (interleaved, `channels` of them) as constant bit rate MP3 with LAME, handing
+/// `sink` the stream as it comes, leaving room for LAME's info frame when `tag`.
+fn lame_encode(rate: u32, audio: &[f32], channels: usize, kbps: u32, tag: bool, mut sink: impl FnMut(&[u8]) -> Result<(), MediaError>, mut progress: impl FnMut(f32)) -> Result<Lame, MediaError> {
+    use mp3lame_sys as lame;
     let l = Lame(unsafe { lame::lame_init() });
     if l.0.is_null() {
         return Err(fail("LAME could not start"));
@@ -57,14 +59,11 @@ pub fn write_mp3(path: &Path, rate: u32, audio: &[f32], channels: usize, kbps: u
         lame::lame_set_VBR(l.0, lame::vbr_mode::vbr_off);
         lame::lame_set_brate(l.0, kbps as i32);
         lame::lame_set_quality(l.0, 2);
-        lame::lame_set_bWriteVbrTag(l.0, 1);
+        lame::lame_set_bWriteVbrTag(l.0, tag as i32);
         if lame::lame_init_params(l.0) < 0 {
             return Err(MediaError::Unsupported(format!("MP3 can't be written at {rate} Hz and {kbps} kbps")));
         }
     }
-    let mut f = std::fs::File::create(path).map_err(io)?;
-    let tag = id3(tags);
-    f.write_all(&tag).map_err(io)?;
     let frames = audio.len() / channels;
     const CHUNK: usize = 8192;
     let mut buf = vec![0u8; CHUNK * 5 / 4 + 7200];
@@ -82,20 +81,42 @@ pub fn write_mp3(path: &Path, rate: u32, audio: &[f32], channels: usize, kbps: u
         if wrote < 0 {
             return Err(fail("LAME could not encode"));
         }
-        f.write_all(&buf[..wrote as usize]).map_err(io)?;
+        sink(&buf[..wrote as usize])?;
         at += n;
         progress(at as f32 / frames.max(1) as f32);
     }
     let wrote = unsafe { lame::lame_encode_flush(l.0, buf.as_mut_ptr(), buf.len() as i32) };
     if wrote > 0 {
-        f.write_all(&buf[..wrote as usize]).map_err(io)?;
+        sink(&buf[..wrote as usize])?;
     }
-    let size = unsafe { lame::lame_get_lametag_frame(l.0, buf.as_mut_ptr(), buf.len()) };
+    Ok(l)
+}
+
+/// Write `audio` (interleaved, `channels` of them) as a constant bit rate MP3 with LAME, with
+/// an ID3 tag and LAME's info frame for gapless playback.
+pub fn write_mp3(path: &Path, rate: u32, audio: &[f32], channels: usize, kbps: u32, tags: &[(&str, String)], progress: impl FnMut(f32)) -> Result<(), MediaError> {
+    let mut f = std::fs::File::create(path).map_err(io)?;
+    let tag = id3(tags);
+    f.write_all(&tag).map_err(io)?;
+    let l = lame_encode(rate, audio, channels, kbps, true, |b| f.write_all(b).map_err(io), progress)?;
+    let mut buf = vec![0u8; 7200];
+    let size = unsafe { mp3lame_sys::lame_get_lametag_frame(l.0, buf.as_mut_ptr(), buf.len()) };
     if size > 0 && size <= buf.len() {
         f.seek(SeekFrom::Start(tag.len() as u64)).map_err(io)?;
         f.write_all(&buf[..size]).map_err(io)?;
     }
     Ok(())
+}
+
+/// `audio` (interleaved stereo) as a bare constant bit rate MP3 stream, without tags or info
+/// frame, to go inside a video file.
+pub(crate) fn mp3_stream(rate: u32, audio: &[f32], kbps: u32) -> Result<Vec<u8>, MediaError> {
+    let mut out = Vec::new();
+    lame_encode(rate, audio, 2, kbps, false, |b| {
+        out.extend_from_slice(b);
+        Ok(())
+    }, |_| {})?;
+    Ok(out)
 }
 
 /// Write `audio` as Ogg Vorbis with aoTuV, aiming at `kbps`.
