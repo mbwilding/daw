@@ -1211,11 +1211,21 @@ impl State {
 
     /// Zoom the roll along time by `by`, keeping the edit cursor in place when it's in view.
     pub fn zoom_notes(&mut self, by: f64) {
+        self.zoom_notes_at(by, None);
+    }
+
+    /// [`State::zoom_notes`] keeping the beat `at` of the way across in place, as the arrange
+    /// zooms around the pointer.
+    pub fn zoom_notes_at(&mut self, by: f64, at: Option<f64>) {
         let Some((from, beats)) = self.item_beats() else { return };
         let was = beats / self.piano.zoom.max(1.0);
         let left = self.piano.scroll.clamp(0.0, beats - was);
         let cursor = self.project.tempo.qn_at(self.cursor) - from;
-        let keep = if (left..=left + was).contains(&cursor) { cursor } else { left + was / 2.0 };
+        let keep = match at {
+            Some(k) => left + was * k.clamp(0.0, 1.0),
+            None if (left..=left + was).contains(&cursor) => cursor,
+            None => left + was / 2.0,
+        };
         self.piano.zoom = (self.piano.zoom * by).clamp(1.0, 256.0);
         let now = beats / self.piano.zoom;
         self.piano.scroll = (keep - (keep - left) * now / was).clamp(0.0, beats - now);
@@ -2272,28 +2282,52 @@ fn keys_drag(s: &mut State, d: &mut Drag) {
     }
 }
 
-/// The wheel over the roll, as REAPER's MIDI editor: it zooms along time, Ctrl zooms the
-/// rows, Alt or a sideways wheel scrolls along time, Ctrl+Alt scrolls the rows and Shift
-/// changes the picked notes' velocity. A trackpad scrolls both ways instead, which reads
-/// better than zooming on every swipe.
-fn wheel(s: &mut State, e: WheelEvent) -> bool {
-    let notches = e.ticks.unwrap_or(e.dy / 40.0);
-    let m = e.mods;
-    let ctrl = m.cmd || m.ctrl;
-    if e.precise && !ctrl && !m.alt && !m.shift {
-        if e.dx != 0.0 {
-            s.scroll_notes(-e.dx as f64 / s.lives.piano_size.get()[0].max(1.0) as f64);
+/// The wheel over the roll does what it does over the arrange (see [`crate::app::Wheel::of`]):
+/// a mouse wheel zooms along time, Ctrl makes the rows taller, Alt or a sideways wheel scrolls
+/// along time and Ctrl+Alt scrolls the rows; a trackpad swipe scrolls the way it moves and
+/// Ctrl zooms. Shift with a mouse wheel changes the picked notes' velocity, as in REAPER's
+/// MIDI editor. `at` is the pointer's share of the way across, to zoom around.
+fn wheel(s: &mut State, e: WheelEvent, at: Option<f64>, tx: &mut Tx) -> bool {
+    use crate::app::Wheel;
+    let trackpad = e.precise || (cfg!(windows) && !e.notch && !e.touch);
+    if e.mods.shift && !trackpad && !s.piano.selected.is_empty() {
+        s.wheel_velocity(e.ticks.unwrap_or(e.dy / 40.0));
+    } else {
+        match Wheel::of(e.dx, e.dy, e.mods, trackpad, false) {
+            Wheel::List => {
+                scroll_rows(s, e.dy);
+            }
+            w => piano_wheel(s, w, at),
         }
-        return scroll_rows(s, e.dy);
     }
-    match (ctrl, m.alt, m.shift) {
-        (_, _, true) => s.wheel_velocity(notches),
-        (true, true, _) => return scroll_rows(s, e.dy),
-        (true, false, _) => s.zoom_rows(1.15f32.powf(notches)),
-        (false, true, _) => s.scroll_notes(-0.1 * notches as f64),
-        _ if e.dx != 0.0 && e.dy == 0.0 => s.scroll_notes(-e.dx as f64 / s.lives.piano_size.get()[0].max(1.0) as f64),
-        _ => s.zoom_notes(1.2f64.powf(notches as f64)),
+    tx.instant();
+    true
+}
+
+fn piano_wheel(s: &mut State, w: crate::app::Wheel, at: Option<f64>) {
+    use crate::app::Wheel;
+    let width = s.lives.piano_size.get()[0].max(1.0) as f64;
+    match w {
+        Wheel::ZoomAcross(f) => s.zoom_notes_at(1.0 / f.max(1e-3) as f64, at),
+        Wheel::Across(points) => s.scroll_notes(points as f64 / width),
+        Wheel::Down(points) => {
+            scroll_rows(s, -points);
+        }
+        Wheel::Taller(f) => s.zoom_rows(f),
+        Wheel::List => {}
     }
+}
+
+/// A pinch zooms along time, as over the arrange. Ctrl and a wheel, which some systems send
+/// as a pinch, does what it does over the arrange.
+fn magnify(s: &mut State, e: rune_ui::MagnifyEvent, at: Option<f64>, tx: &mut Tx) -> bool {
+    let mods = tx.mods();
+    let held = mods.ctrl || mods.cmd;
+    match crate::app::Wheel::of_ctrl_magnify(e.delta, mods).filter(|_| e.wheel && held) {
+        Some(w) => piano_wheel(s, w, at),
+        None => s.zoom_notes_at((1.0 + e.delta).max(0.1) as f64, at),
+    }
+    tx.instant();
     true
 }
 
@@ -2692,12 +2726,19 @@ pub fn view(s: &State) -> El {
         .pointer_buttons([rune_ui::PointerButton::Primary, rune_ui::PointerButton::Secondary])
         .on_drag(grid_drag)
         .on_secondary_press_local(|s: &mut State, at: rune_ui::PointerEvent, tx: &mut Tx| note_menu_at(s, at, Roll::Dock, tx))
-        .on_wheel(|s: &mut State, e: WheelEvent, _| wheel(s, e));
+        .on_wheel(|s: &mut State, e: WheelEvent, tx: &mut Tx| {
+            let at = (e.x / s.lives.piano_size.get()[0].max(1.0)) as f64;
+            wheel(s, e, Some(at), tx)
+        })
+        .on_magnify(|s: &mut State, e: rune_ui::MagnifyEvent, tx: &mut Tx| {
+            let at = (e.x / s.lives.piano_size.get()[0].max(1.0)) as f64;
+            magnify(s, e, Some(at), tx)
+        });
     let grid = crate::cursor::hover(grid, "piano-grid", |s, p| target(s).map_or(Cursor::Default, |(r, item)| note_cursor(s, r, item, p, Roll::Dock)));
     let lane = row()
         .grow(1.0)
         .min_h(0.0)
-        .child(keyboard(&f, h, s.piano.key, s.project.key, &super::midi_extras::row_names(s, r.track, f.shown()), s.settings.midi_view.key_names).children(f.shown().find(|&(_, p)| p == s.piano.pitch_cursor).map(|(k, _)| el().key("pitch-cursor").absolute(0.0, k as f32 * f.row).size(4.0, f.row).fill(AMBER()))).cursor(Cursor::Pointer).on_drag(|s: &mut State, d: &mut Drag, _| keys_drag(s, d)).on_wheel(|s: &mut State, e: WheelEvent, _| wheel(s, e)))
+        .child(keyboard(&f, h, s.piano.key, s.project.key, &super::midi_extras::row_names(s, r.track, f.shown()), s.settings.midi_view.key_names).children(f.shown().find(|&(_, p)| p == s.piano.pitch_cursor).map(|(k, _)| el().key("pitch-cursor").absolute(0.0, k as f32 * f.row).size(4.0, f.row).fill(AMBER()))).cursor(Cursor::Pointer).on_drag(|s: &mut State, d: &mut Drag, _| keys_drag(s, d)).on_wheel(|s: &mut State, e: WheelEvent, tx: &mut Tx| wheel(s, e, None, tx)))
         .child(grid);
     let strip = match s.piano.lane {
         Lane::Velocity => el().key("piano-vel").grow(1.0).h_full().min_w(0.0).cursor(Cursor::ResizeNs).child(canvas(velocities(s, item, shown, selected, w)).absolute(0.0, 0.0).size(w, LANE_H)).on_drag(|s: &mut State, d: &mut Drag, _| velocity_drag(s, d)),
@@ -2952,6 +2993,22 @@ impl State {
 mod tests {
     use super::*;
     use crate::cursor::{at, rect, window};
+
+    #[test]
+    fn the_wheel_and_a_pinch_act_on_the_roll_as_on_the_arrange() {
+        use crate::app::Wheel;
+        let mut s = State::new();
+        crate::demo::items(&mut s);
+        s.new_midi_item();
+        let shown = |s: &State| frame(s, target(s).unwrap().1, [1000.0, 200.0]).beats;
+        let all = shown(&s);
+        piano_wheel(&mut s, Wheel::of(0.0, 120.0, Default::default(), false, false), Some(0.75));
+        assert!(shown(&s) < all, "a mouse wheel zooms along time, as over the arrange");
+        let rows = s.piano.row_h;
+        piano_wheel(&mut s, Wheel::of(0.0, 120.0, rune_ui::Mods { cmd: true, ctrl: true, ..Default::default() }, false, false), None);
+        assert!(s.piano.row_h > rows, "Ctrl makes the rows taller");
+        assert!(matches!(Wheel::of(0.0, 30.0, Default::default(), true, false), Wheel::List), "a trackpad swipe scrolls");
+    }
 
     #[test]
     fn the_midi_editors_keys_work_on_notes_only_while_it_has_focus() {
