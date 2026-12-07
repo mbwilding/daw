@@ -888,6 +888,9 @@ pub struct Item {
     /// Whether the pitch stays put when the rate changes; otherwise it moves with it, as on tape.
     #[serde(default = "crate::serde_util::yes", skip_serializing_if = "crate::serde_util::is_yes")]
     pub preserve_pitch: bool,
+    /// What stretches and pitch shifts it, as REAPER's take pitch shift mode.
+    #[serde(default, skip_serializing_if = "crate::serde_util::is_default")]
+    pub stretch_mode: crate::StretchMode,
     /// Moments of the source pinned to places along the stretched take, in order.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub stretch: Vec<crate::StretchMarker>,
@@ -1152,7 +1155,7 @@ impl Item {
         if self.stretch.is_empty() && self.rate == 1.0 && self.pitch == 0.0 && bend.is_none() {
             return None;
         }
-        let mut w = crate::Warp::new(&self.stretch, self.rate, self.pitch, self.preserve_pitch);
+        let mut w = crate::Warp { mode: self.stretch_mode, ..crate::Warp::new(&self.stretch, self.rate, self.pitch, self.preserve_pitch) };
         if let Some(c) = bend {
             w.bend = crate::Curve { points: c.points.iter().map(|p| crate::Point { at: p.at / self.rate.max(1e-6), ..*p }).collect() };
         }
@@ -1277,7 +1280,7 @@ impl Item {
 
     pub fn audio(path: impl Into<PathBuf>, position: f64, length: f64) -> Self {
         let path = path.into();
-        Self { id: ItemId(0), timebase: None, channels: ChannelMode::Normal, midi_channel: MidiChannel::ALL, position, length, offset: 0.0, gain_db: 0.0, fade_in: 0.0, fade_out: 0.0, fade_in_shape: FadeShape::default(), fade_out_shape: FadeShape::default(), fade_in_curve: 0.0, fade_out_curve: 0.0, takes: vec![Take::audio(path)], active_take: 0, muted: false, color: None, rate: 1.0, pitch: 0.0, preserve_pitch: true, stretch: Vec::new(), looped: false, lane: 0, reversed: None, locked: false, snap_offset: 0.0, notes: String::new(), group: 0 }
+        Self { id: ItemId(0), timebase: None, channels: ChannelMode::Normal, midi_channel: MidiChannel::ALL, stretch_mode: crate::StretchMode::Signalsmith, position, length, offset: 0.0, gain_db: 0.0, fade_in: 0.0, fade_out: 0.0, fade_in_shape: FadeShape::default(), fade_out_shape: FadeShape::default(), fade_in_curve: 0.0, fade_out_curve: 0.0, takes: vec![Take::audio(path)], active_take: 0, muted: false, color: None, rate: 1.0, pitch: 0.0, preserve_pitch: true, stretch: Vec::new(), looped: false, lane: 0, reversed: None, locked: false, snap_offset: 0.0, notes: String::new(), group: 0 }
     }
 
     pub fn midi(position: f64, length: f64, notes: Vec<Note>) -> Self {

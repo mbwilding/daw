@@ -1,7 +1,7 @@
 //! Audio items played at a rate, stretched or pitch shifted live, as REAPER plays them:
-//! Signalsmith Stretch follows an item's [`Warp`] and the project's play rate block by block,
-//! and a rate that lets the pitch follow it is resampled. Stretchers are made off the audio
-//! thread and lent to items as they play.
+//! Signalsmith Stretch (or our own windowed stretch, as the item's mode asks) follows an item's
+//! [`Warp`] and the project's play rate block by block, and a rate that lets the pitch follow
+//! it is resampled. Stretchers are made off the audio thread and lent to items as they play.
 //!
 //! The graph runs in real time whatever the play rate: only reading media follows it, so live
 //! input and everything after the items sounds as it does at 1.
@@ -12,7 +12,8 @@
 //! working out that latency's worth of sound at once.
 
 use crate::graph::MAX_BLOCK;
-use daw_core::{ItemId, Warp};
+use crate::windowed::Windowed;
+use daw_core::{ItemId, StretchMode, Warp};
 use daw_media::{Clip, PAGE};
 use signalsmith_stretch::Stretch;
 use std::sync::{Arc, LazyLock, Mutex};
@@ -107,9 +108,23 @@ pub fn latency(rate: u32) -> Latency {
     l
 }
 
-/// A stretcher and the buffer its input is read into, lent to one item at a time.
+/// The delays of the stretcher `mode` uses, at `rate`.
+pub fn latency_of(rate: u32, mode: StretchMode) -> Latency {
+    match mode {
+        StretchMode::Signalsmith => latency(rate),
+        StretchMode::Windowed { window_ms, .. } => {
+            let (input, preroll) = crate::windowed::delays(crate::windowed::frames(window_ms, rate));
+            Latency { input, output: 0, preroll }
+        }
+    }
+}
+
+/// The stretchers and the buffer their input is read into, lent to one item at a time.
 pub struct Voice {
     st: Stretch,
+    win: Windowed,
+    /// The windowed stretcher plays, not Signalsmith's.
+    windowed: bool,
     rate: u32,
     input: Box<[f32]>,
 }
@@ -117,12 +132,41 @@ pub struct Voice {
 impl Voice {
     /// Allocates: make it off the audio thread.
     pub fn new(rate: u32) -> Box<Voice> {
-        let l = latency(rate);
-        Box::new(Voice { st: Stretch::preset_default(2, rate), rate, input: vec![0.0; (l.preroll + SPAN) * 2].into_boxed_slice() })
+        let most = latency(rate).preroll.max(latency_of(rate, StretchMode::windowed(StretchMode::MAX_WINDOW_MS, 1.0)).preroll) + SPAN;
+        Box::new(Voice { st: Stretch::preset_default(2, rate), win: Windowed::new(rate, most), windowed: false, rate, input: vec![0.0; most * 2].into_boxed_slice() })
     }
 
     pub fn rate(&self) -> u32 {
         self.rate
+    }
+
+    /// Start afresh with the stretcher `mode` asks for.
+    fn begin(&mut self, mode: StretchMode, seed: u32) {
+        match mode {
+            StretchMode::Signalsmith => {
+                self.windowed = false;
+                self.st.reset();
+                self.st.seed(seed);
+            }
+            StretchMode::Windowed { window_ms, fade_ms } => {
+                self.windowed = true;
+                self.win.configure(crate::windowed::frames(window_ms, self.rate), crate::windowed::frames(fade_ms, self.rate));
+            }
+        }
+    }
+
+    fn transpose(&mut self, by: f32) {
+        if self.windowed { self.win.set_transpose_factor(by) } else { self.st.set_transpose_factor(by, None) }
+    }
+
+    /// Start from the first `n` frames of its input buffer.
+    fn seek(&mut self, n: usize, speed: f64) {
+        if self.windowed { self.win.seek(&self.input[..n * 2], speed) } else { self.st.seek(&self.input[..n * 2], speed) }
+    }
+
+    /// Take the first `k` frames of its input buffer and give `out`.
+    fn process(&mut self, k: usize, out: &mut [f32]) {
+        if self.windowed { self.win.process(&self.input[..k * 2], out) } else { self.st.process(&self.input[..k * 2], out) }
     }
 }
 
@@ -228,7 +272,7 @@ impl Live {
             _ => Mode::Stretch,
         };
         LazyLock::force(&KERNEL);
-        let lat = latency(rate as u32);
+        let lat = latency_of(rate as u32, warp.mode);
         let mut h = Fnv(0xcbf2_9ce4_8422_2325);
         for v in [warp.key(), (start - offset) as u64, period.map_or(u64::MAX, f64::to_bits), Arc::as_ptr(clip) as usize as u64] {
             h.put(v);
@@ -369,12 +413,11 @@ impl Live {
         let q = self.map.take(from, at);
         let head = self.map.source(q + ahead).round() as i64 + lin;
         let n = self.lat.preroll;
-        v.st.reset();
-        v.st.seed(self.item.0 as u32);
+        v.begin(self.map.warp.mode, self.item.0 as u32);
         clip.read(head - n as i64, &mut v.input[..n * 2]);
-        v.st.set_transpose_factor((self.map.transpose(q + ahead) * pitch) as f32, None);
+        v.transpose((self.map.transpose(q + ahead) * pitch) as f32);
         let speed = self.map.speed(q) * rate;
-        v.st.seek(&v.input[..n * 2], speed);
+        v.seek(n, speed);
         (self.head, self.speed, self.next, self.played) = (head, speed, Some(from), self.key);
         let mut scratch = [0.0f32; MAX_BLOCK * 2];
         let total = if warm { self.lat.output } else { 0 };
@@ -396,18 +439,18 @@ impl Live {
         let end = self.map.take(tb, at);
         let target = self.map.source(end + ahead).round() as i64 + lin;
         let mid = self.map.take(ta + ((tb - ta) / 2.0).floor(), at) + ahead;
-        v.st.set_transpose_factor((self.map.transpose(mid) * pitch) as f32, None);
+        v.transpose((self.map.transpose(mid) * pitch) as f32);
         let need = target - self.head;
         if need < 0 || need as usize > v.input.len() / 2 {
             let m = self.lat.preroll;
             clip.read(target - m as i64, &mut v.input[..m * 2]);
             self.speed = self.map.speed(mid) * (tb - ta) / n.max(1) as f64;
-            v.st.seek(&v.input[..m * 2], self.speed);
-            v.st.process(&v.input[..0], out);
+            v.seek(m, self.speed);
+            v.process(0, out);
         } else {
             let k = need as usize;
             clip.read(self.head, &mut v.input[..k * 2]);
-            v.st.process(&v.input[..k * 2], &mut *out);
+            v.process(k, out);
             self.speed = k as f64 / n as f64;
         }
         self.head = target;
@@ -419,7 +462,7 @@ impl Live {
     fn coast(&mut self, v: &mut Voice, clip: &Clip, out: &mut [f32]) {
         let k = ((out.len() / 2) as f64 * self.speed).round().clamp(0.0, (v.input.len() / 2) as f64) as usize;
         clip.read(self.head, &mut v.input[..k * 2]);
-        v.st.process(&v.input[..k * 2], out);
+        v.process(k, out);
         self.head += k as i64;
     }
 

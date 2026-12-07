@@ -366,3 +366,30 @@ fn the_play_rate_reads_items_at_the_rate_without_allocating_or_clicking() {
     let quiet = left.chunks(480).skip(5).map(|c| c.iter().fold(0.0f32, |m, s| m.max(s.abs()))).fold(1.0f32, f32::min);
     assert!(quiet > 0.2, "nor drops out: {quiet}");
 }
+
+#[test]
+fn reapers_simple_windowed_stretch_plays_live_on_time_and_in_tune() {
+    let windowed = |mut i: Item| {
+        i.stretch_mode = daw_core::StretchMode::windowed(50.0, 10.0);
+        i
+    };
+    let src = sine(441.0, 3.0);
+    let mut slow = windowed(item(0.0, 2.0));
+    slow.set_rate(0.5);
+    let out = play(&project(vec![slow]), &src, (2.2 * R) as usize, 256);
+    let body = &out[(0.3 * R) as usize * 2..(1.8 * R) as usize * 2];
+    assert!(power(body, 441.0) > 100.0 * power(body, 220.5), "half speed keeps the pitch");
+    assert!((rms(body) / centre() - 0.5 / 2f32.sqrt()).abs() < 0.05, "at about full level: {}", rms(body) / centre());
+
+    let mut up = windowed(item(0.0, 2.0));
+    up.pitch = 12.0;
+    let out = play(&project(vec![up]), &src, (2.0 * R) as usize, 256);
+    let body = &out[(0.3 * R) as usize * 2..(1.8 * R) as usize * 2];
+    assert!(power(body, 882.0) > 30.0 * power(body, 441.0), "an octave up");
+
+    let src = hit(0.0, 1.0);
+    let mut late = windowed(item(1.0, 0.5));
+    late.set_rate(0.5);
+    let t = onset(&play(&project(vec![late]), &src, (1.6 * R) as usize, 256));
+    assert!((t - 1.0).abs() < 0.01, "it starts on time: {t}");
+}

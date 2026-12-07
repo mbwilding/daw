@@ -9,7 +9,7 @@ use crate::media::ItemRef;
 use crate::theme::*;
 use crate::views::typing;
 use daw_core::fx::{Param, Unit};
-use daw_core::{ChannelMode, Edit, FadeShape, Item, ItemId, Source};
+use daw_core::{ChannelMode, Edit, FadeShape, Item, ItemId, Source, StretchMode};
 use rune_ui::{El, PopupMenu, TextEdit, Tx, col, row, text};
 use std::rc::Rc;
 
@@ -258,7 +258,25 @@ pub fn view(s: &State, props: &ItemProps) -> El {
                 p.rate_sets_length = !p.rate_sets_length;
             }
         }))
-        .child(text("Stretched and pitch shifted as it plays, with Signalsmith Stretch; without preserve pitch, a rate change resamples, as on tape.").font(SMALL).color(GHOST()).wrap().max_w(440.0));
+        .child(text("Stretched and pitch shifted as it plays, with the mode picked; without preserve pitch, a rate change resamples, as on tape.").font(SMALL).color(GHOST()).wrap().max_w(440.0));
+    let mode = item.stretch_mode;
+    let windowed = matches!(mode, StretchMode::Windowed { .. });
+    let mode_name = if windowed { "Simple windowed" } else { "Signalsmith Stretch" };
+    let mut modes = vec![kit::picker("props-stretch-mode", mode_name, 180.0, move |_: &State| PopupMenu::picker([("props-mode-signalsmith".to_string(), "Signalsmith Stretch".to_string()), ("props-mode-windowed".to_string(), "Simple windowed".to_string())], if windowed { "props-mode-windowed" } else { "props-mode-signalsmith" }), |s: &mut State, id| {
+        s.change_props("Item pitch shift mode", Gesture::Step, |i| {
+            i.stretch_mode = match (id, i.stretch_mode) {
+                ("props-mode-windowed", StretchMode::Signalsmith) => StretchMode::windowed(50.0, 25.0),
+                ("props-mode-signalsmith", _) => StretchMode::Signalsmith,
+                (_, m) => m,
+            }
+        })
+    })];
+    if let StretchMode::Windowed { window_ms, fade_ms } = mode {
+        let ms = |name| param(name, 1.0, StretchMode::MAX_WINDOW_MS as f64, Unit::Ms);
+        modes.push(number("props-window", "Window", window_ms as f64, ms("Window"), (0.5, 50.0), move |s, v, g| s.change_props("Item stretch window", g, |i| i.stretch_mode = StretchMode::windowed(v as f32, fade_ms))));
+        modes.push(number("props-window-fade", "Fade", fade_ms as f64, ms("Fade"), (0.25, 25.0), move |s, v, g| s.change_props("Item stretch window", g, |i| i.stretch_mode = StretchMode::windowed(window_ms, v as f32))));
+    }
+    let stretch_flags = stretch_flags.child(fields(modes));
     let channels = s.source_channels(r);
     let take = item.take();
     let name_field = kit::field::rename(kit::field::plain("props-take-name", &props.name, "Take name", State::props_name).w(220.0), |s: &mut State| s.finish_props_name(), |s: &mut State| s.reset_props_name());
@@ -495,6 +513,26 @@ mod tests {
         rt.pointer_up(b[0] + 4.0, b[1] + b[3] / 2.0);
         rt.frame(t + 1.0);
         assert!(read(&mut rt, |s| s.item(r).unwrap().take().unwrap().polarity), "and polarity a switch");
+    }
+
+    #[test]
+    fn the_simple_windowed_mode_shows_its_window_and_fade() {
+        use crate::kit::Gesture;
+        use daw_core::StretchMode;
+        let (mut s, r) = setup();
+        s.open_item_props(r);
+        let mut rt = crate::cursor::window(s);
+        let mut t = 1.0;
+        let has = |rt: &mut Runtime<State>, key: &str| rt.elements().into_iter().any(|e| e.key.as_deref() == Some(key));
+        assert!(has(&mut rt, "props-stretch-mode") && !has(&mut rt, "props-window"), "Signalsmith has nothing more to set");
+        rt.update(|s, _| s.change_props("Item pitch shift mode", Gesture::Step, |i| i.stretch_mode = StretchMode::windowed(50.0, 25.0)));
+        rt.frame(0.5);
+        type_into(&mut rt, "props-window", "100", &mut t);
+        type_into(&mut rt, "props-window-fade", "80", &mut t);
+        assert_eq!(read(&mut rt, |s| s.item(r).unwrap().stretch_mode), StretchMode::Windowed { window_ms: 100.0, fade_ms: 50.0 }, "a fade is at most half the window");
+        assert_eq!(read(&mut rt, |s| s.item(r).unwrap().warp().map(|w| w.mode)), None, "unstretched, it plays as it is");
+        type_into(&mut rt, "props-rate", "0.5", &mut t);
+        assert_eq!(read(&mut rt, |s| s.item(r).unwrap().warp().map(|w| w.mode)), Some(StretchMode::Windowed { window_ms: 100.0, fade_ms: 50.0 }), "the engine stretches it with that mode");
     }
 
     #[test]

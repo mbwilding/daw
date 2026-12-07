@@ -75,15 +75,18 @@ pub fn read(text: &str, dir: &Path) -> Result<Project, String> {
     let mut pools = HashMap::new();
     pooled_events(proj, &mut pools, 0);
     let mut rate = 44100.0;
+    let mut pitch_mode = crate::StretchMode::Signalsmith;
     each_line(proj, |v| {
         if v[0] == "SAMPLERATE" {
             rate = num(v, 1).filter(|r| (8000.0..=384000.0).contains(r)).unwrap_or(rate);
             p.sample_rate = flag(v, 2).then_some(rate as u32);
+        } else if v[0] == "DEFPITCHMODE" {
+            pitch_mode = int(v, 1).and_then(crate::StretchMode::from_rpp).unwrap_or(pitch_mode);
         }
     });
     let track_notes = proj.chunk("EXTENSIONS").into_iter().flat_map(|e| e.chunks("S&M_TRACKNOTES")).filter_map(|c| Some((c.arg(0)?, notes(c)))).collect();
     let auto_pools = proj.chunks("POOLEDENV").filter_map(|c| Some((c.lines().find_map(|l| l.strip_prefix("ID ")).and_then(|v| v.trim().parse().ok())?, c))).collect();
-    let cx = Cx { dir, finder: crate::paths::Finder::new(dir), tempo: TempoMap::new(p.tempo.clone()), bgr, pools, rate, track_notes, auto_pools };
+    let cx = Cx { dir, finder: crate::paths::Finder::new(dir), tempo: TempoMap::new(p.tempo.clone()), bgr, pools, rate, track_notes, auto_pools, pitch_mode };
     let (mut selection, mut loop_points) = (None, None);
     let mut master_fx = true;
     let mut opened = crate::project::Opened::default();
@@ -327,6 +330,8 @@ struct Cx<'d> {
     /// Track notes the SWS extension kept, by track id.
     track_notes: HashMap<&'d str, String>,
     auto_pools: AutoPools<'d>,
+    /// The project's default pitch shift mode, for takes that leave theirs at -1.
+    pitch_mode: crate::StretchMode,
 }
 
 /// Pooled automation patterns, `POOLEDENV` chunks by their ids.
@@ -2028,6 +2033,8 @@ struct TakeInfo {
     offset: f64,
     rate: f64,
     pitch: f64,
+    /// Its pitch shift mode, or `None` for the project's.
+    mode: Option<crate::StretchMode>,
     preserve: bool,
     gain: f64,
     pan: f64,
@@ -2044,7 +2051,7 @@ struct TakeInfo {
 
 impl TakeInfo {
     fn new(selected: bool) -> Self {
-        TakeInfo { name: None, source: None, reversed: None, section: None, offset: 0.0, rate: 1.0, pitch: 0.0, preserve: true, gain: 1.0, pan: 0.0, channels: ChannelMode::Normal, stretch: Vec::new(), selected, color: None, envelopes: Vec::new(), fx: Vec::new(), fx_oversample: Oversampling::Off, markers: Vec::new() }
+        TakeInfo { name: None, source: None, reversed: None, section: None, offset: 0.0, rate: 1.0, pitch: 0.0, preserve: true, mode: None, gain: 1.0, pan: 0.0, channels: ChannelMode::Normal, stretch: Vec::new(), selected, color: None, envelopes: Vec::new(), fx: Vec::new(), fx_oversample: Oversampling::Off, markers: Vec::new() }
     }
 }
 
@@ -2145,6 +2152,7 @@ fn item(c: &Chunk, cx: &Cx) -> Option<Item> {
                 t.rate = num(v, 1).filter(|r| *r > 0.0).unwrap_or(1.0).clamp(MIN_RATE, MAX_RATE);
                 t.preserve = num(v, 2).is_none_or(|p| p != 0.0);
                 t.pitch = num(v, 3).unwrap_or(0.0).clamp(-48.0, 48.0);
+                t.mode = int(v, 4).and_then(crate::StretchMode::from_rpp);
             }
             Some("CHANMODE") => {
                 t.channels = match int(v, 1) {
@@ -2198,6 +2206,7 @@ fn item(c: &Chunk, cx: &Cx) -> Option<Item> {
     if !midi {
         item.reversed = a.reversed;
         (item.rate, item.pitch, item.preserve_pitch) = (rate, a.pitch, a.preserve);
+        item.stretch_mode = a.mode.unwrap_or(cx.pitch_mode);
         item.stretch = a.stretch.iter().map(|m| StretchMarker { pos: (a.offset + start + m.pos) / rate, source: m.source + start, slope: m.slope }).collect();
     }
     item.looped = looped;
@@ -2869,6 +2878,21 @@ mod tests {
         assert_eq!((cc[0].channel, cc[0].controller, cc[0].shape, cc[0].tension), (2, 74, crate::curve::Shape::Bezier, 0.5));
         assert_eq!(cc[1].shape, crate::curve::Shape::Square);
         assert_eq!(i.text(), [crate::midi_text::TextEvent::new(0.0, crate::midi_text::TextKind::Lyric, "Hel")]);
+    }
+
+    #[test]
+    fn reapers_simple_windowed_pitch_modes_come_in_and_others_play_with_signalsmith() {
+        use crate::StretchMode;
+        let mode = |head: &str, playrate: &str| {
+            let p = project(&format!("{head}\n<TRACK\n<ITEM\nPOSITION 0\nLENGTH 1\nPLAYRATE {playrate}\n<SOURCE WAVE\nFILE \"a.wav\"\n>\n>\n>"));
+            p.tracks[0].items[0].stretch_mode
+        };
+        assert_eq!(mode("", "1 1 0 -1 0 0.0025"), StretchMode::Signalsmith);
+        assert_eq!(mode("", "1 1 0 131072 0 0.0025"), StretchMode::Windowed { window_ms: 50.0, fade_ms: 25.0 }, "Simple windowed's first submode: 50 ms, 25 ms fades");
+        assert_eq!(mode("", "1 1 0 131083 0 0.0025"), StretchMode::Windowed { window_ms: 100.0, fade_ms: 14.0 }, "submode 11: 100 ms, fades a seventh of it");
+        assert_eq!(mode("", "1 1 0 131112 0 0.0025"), StretchMode::Windowed { window_ms: 5.0, fade_ms: 2.0 });
+        assert_eq!(mode("DEFPITCHMODE 131092 0", "1 1 0 -1 0 0.0025"), StretchMode::Windowed { window_ms: 300.0, fade_ms: 150.0 }, "-1 takes the project's default");
+        assert_eq!(mode("DEFPITCHMODE 131092 0", "1 1 0 589824 0 0.0025"), StretchMode::Signalsmith, "elastique and the rest play with Signalsmith");
     }
 
     #[test]

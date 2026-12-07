@@ -102,7 +102,7 @@ pub use chans::Chans;
 pub use settings::{RecordSettings, AudioSettings, Ports, Settings, Theme};
 pub use automation::{AutoItem, Lane, Mode, Owner, Target};
 pub use curve::{Curve, Point, Shape};
-pub use stretch::{RateEdit, StretchMarker, Warp};
+pub use stretch::{RateEdit, StretchMarker, StretchMode, Warp};
 pub use tempo::{Signature, Tempo, TempoMap, Timing, clock};
 pub use timebase::{Anchor, Timebase};
 pub use timecode::{FrameRate, Pulldown};
