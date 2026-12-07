@@ -12,7 +12,6 @@ pub enum Panel {
     Mixer,
     Midi,
     Fx,
-    Routing,
     Analyser,
     /// The picture of the video at the playhead.
     Video,
@@ -25,20 +24,25 @@ pub enum Panel {
     /// Track groups: making, naming, colouring and who's in them.
     Groups,
     /// Every track's sends and outputs as a grid.
+    #[serde(alias = "routing")]
     Matrix,
     /// The code editor for JS effects. Its tab shows while a file is open in it.
     Code,
 }
 
 impl Panel {
-    pub const ALL: [Panel; 12] = [Panel::Mixer, Panel::Midi, Panel::Fx, Panel::Routing, Panel::Analyser, Panel::Video, Panel::Scripts, Panel::Performance, Panel::Groups, Panel::Matrix, Panel::Code, Panel::Console];
+    /// Whether its tab is always in the dock, rather than only once opened.
+    pub fn core(self) -> bool {
+        matches!(self, Panel::Mixer | Panel::Midi | Panel::Fx | Panel::Analyser)
+    }
+
+    pub const ALL: [Panel; 11] = [Panel::Mixer, Panel::Midi, Panel::Fx, Panel::Analyser, Panel::Video, Panel::Scripts, Panel::Performance, Panel::Groups, Panel::Matrix, Panel::Code, Panel::Console];
 
     pub fn name(self) -> &'static str {
         match self {
             Panel::Mixer => "Mixer",
             Panel::Midi => "MIDI Editor",
             Panel::Fx => "FX Chain",
-            Panel::Routing => "Routing",
             Panel::Analyser => "Analyser",
             Panel::Video => "Video",
             Panel::Scripts => "Scripts",
@@ -55,7 +59,6 @@ impl Panel {
             Panel::Mixer => "mixer",
             Panel::Midi => "midi",
             Panel::Fx => "fx",
-            Panel::Routing => "routing",
             Panel::Analyser => "analyser",
             Panel::Video => "video",
             Panel::Scripts => "scripts",
@@ -78,7 +81,6 @@ impl Panel {
             Panel::Mixer => (1280.0, 760.0),
             Panel::Midi => (1100.0, 560.0),
             Panel::Fx => (1100.0, 520.0),
-            Panel::Routing => (760.0, 420.0),
             Panel::Analyser => (980.0, 420.0),
             Panel::Video => (960.0, 580.0),
             Panel::Scripts => (520.0, 480.0),

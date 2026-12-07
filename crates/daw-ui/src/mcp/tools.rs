@@ -2386,7 +2386,6 @@ pub enum DockName {
     Mixer,
     Midi,
     Fx,
-    Routing,
     Analyser,
     /// The picture of the video at the playhead.
     Video,
@@ -2399,6 +2398,7 @@ pub enum DockName {
     /// Track groups: make, name, colour and assign them.
     Groups,
     /// Every track's sends and outputs as a grid.
+    #[serde(alias = "routing")]
     Matrix,
     /// The code editor for JS effects, while a file is open in it; the jsfx tool reads it.
     Code,
@@ -2897,7 +2897,6 @@ fn view(s: &mut State, a: View, _: &mut Ctx) -> Result<Value, String> {
             DockName::Mixer => Dock::Mixer,
             DockName::Midi => Dock::Midi,
             DockName::Fx => Dock::Fx,
-            DockName::Routing => Dock::Routing,
             DockName::Analyser => Dock::Analyser,
             DockName::Video => Dock::Video,
             DockName::Scripts => Dock::Scripts,

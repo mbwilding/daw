@@ -86,13 +86,30 @@ impl State {
         }
     }
 
+    fn has_tab(&self, p: Panel) -> bool {
+        p.core() || p == self.dock || p == Panel::Code || self.settings.dock_tabs.contains(&p) || p == Panel::Video && self.project.pictures(daw_media::is_video).next().is_some()
+    }
+
+    /// The panels the dock can open that have no tab yet.
+    pub fn more_panels(&self) -> impl Iterator<Item = Panel> + '_ {
+        Panel::ALL.into_iter().filter(|p| self.panel_offered(*p) && !self.is_floating(*p) && !self.has_tab(*p))
+    }
+
+    pub fn close_tab(&mut self, p: Panel) {
+        self.settings.dock_tabs.retain(|q| *q != p);
+        if self.dock == p {
+            self.dock = Panel::Mixer;
+        }
+        self.save_settings();
+    }
+
     /// The panels docked under the arrange view, in tab order.
     pub fn docked_panels(&self) -> Vec<Panel> {
         self.docked().collect()
     }
 
     fn docked(&self) -> impl Iterator<Item = Panel> + '_ {
-        Panel::ALL.into_iter().filter(|p| self.panel_offered(*p) && !self.is_floating(*p))
+        Panel::ALL.into_iter().filter(|p| self.panel_offered(*p) && !self.is_floating(*p) && self.has_tab(*p))
     }
 
     /// Give `p` a window of its own, or bring its window forward.
@@ -133,8 +150,7 @@ impl State {
             h.close();
         }
         self.settings.floating.retain(|q| *q != p);
-        self.dock = p;
-        self.settings.hide_dock = false;
+        self.show_dock(p);
         self.save_settings();
     }
 
@@ -295,10 +311,10 @@ fn place(h: &WindowHandle, f: &Frame) {
 /// functions, so each panel gets its own.
 macro_rules! per_panel {
     ($p:expr, $f:ident) => {
-        [$f::<0>, $f::<1>, $f::<2>, $f::<3>, $f::<4>, $f::<5>, $f::<6>, $f::<7>, $f::<8>, $f::<9>, $f::<10>, $f::<11>][Panel::ALL.iter().position(|q| *q == $p).expect("every panel is in ALL")]
+        [$f::<0>, $f::<1>, $f::<2>, $f::<3>, $f::<4>, $f::<5>, $f::<6>, $f::<7>, $f::<8>, $f::<9>, $f::<10>][Panel::ALL.iter().position(|q| *q == $p).expect("every panel is in ALL")]
     };
 }
-const _: () = assert!(Panel::ALL.len() == 12, "per_panel names a function for each panel");
+const _: () = assert!(Panel::ALL.len() == 11, "per_panel names a function for each panel");
 
 fn view_at<const K: usize>(s: &State, cx: &mut Cx<State>) -> El {
     window_view(s, cx, Panel::ALL[K])

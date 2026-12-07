@@ -98,6 +98,9 @@ pub struct Settings {
     /// Panels in windows of their own.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub floating: Vec<crate::layout::Panel>,
+    /// The panels given a dock tab by being opened, beside those that always have one.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub dock_tabs: Vec<crate::layout::Panel>,
     /// Where each panel's window last sat.
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub frames: std::collections::BTreeMap<crate::layout::Panel, crate::layout::Frame>,

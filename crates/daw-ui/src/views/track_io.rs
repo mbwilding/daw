@@ -1,6 +1,6 @@
 //! The routing window, as Reaper's: where a track plays, its sends, the sends it receives and
 //! its outputs straight to the device, each with its controls; or the master's outputs. The
-//! dock's Routing panel shows the same for the selected track.
+//! routing matrix shows every track's at once.
 
 use crate::app::State;
 use crate::kit::{self, Gesture, icon};

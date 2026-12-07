@@ -297,7 +297,7 @@ fn the_wheel_turns_effect_knobs_and_sends_with_ctrl_and_shift_fine() {
         s.add_send(id, below);
         s.add_fx(Some(id), "Compressor");
         s.selected = Some(id);
-        s.show_dock(crate::app::Dock::Routing);
+        s.io_window = Some(Some(id));
     });
     settle(&mut rt, &mut clock);
     let k = rt.state.project.track(id).unwrap().sends[0].id;
@@ -308,11 +308,12 @@ fn the_wheel_turns_effect_knobs_and_sends_with_ctrl_and_shift_fine() {
     };
     let send = |rt: &Runtime<State>| rt.state.project.track(id).unwrap().sends[0].clone();
     let was = send(&rt).level_db;
-    wheel(&mut rt, &format!("routing-send-{}-level", k.0), none(), &mut clock);
+    wheel(&mut rt, &format!("io-send-{}-level", k.0), none(), &mut clock);
     assert!((send(&rt).level_db - was - 1.0).abs() < 1e-4, "two notches up a send's level add a decibel: {}", send(&rt).level_db);
-    wheel(&mut rt, &format!("routing-send-{}-pan", k.0), mods(true, false, false), &mut clock);
+    wheel(&mut rt, &format!("io-send-{}-pan", k.0), mods(true, false, false), &mut clock);
     assert!((send(&rt).pan - 0.008).abs() < 1e-4, "Ctrl turns its pan a tenth as far: {}", send(&rt).pan);
     rt.update(|s, _| {
+        s.io_window = None;
         s.show_dock(crate::app::Dock::Fx);
         s.fx_focus = Some(0);
     });

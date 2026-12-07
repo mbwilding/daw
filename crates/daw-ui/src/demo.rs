@@ -181,7 +181,7 @@ pub fn stretch(s: &mut State) {
     s.edit("Track height", daw_core::Edit::Height { id: b, height: Some(48.0) });
 }
 
-/// A reverb bus fed by the vocal before its fader and the pad after, in the routing panel.
+/// A reverb bus fed by the vocal before its fader and the pad after, with the vocal selected.
 pub fn routing(s: &mut State) {
     items(s);
     let mut bus = s.project.new_track();
@@ -194,7 +194,6 @@ pub fn routing(s: &mut State) {
     s.edit("Add send", daw_core::Edit::SetSends { id: vox, sends: vec![send(-4.5, daw_core::SendMode::PreFader, 0.0)] });
     s.edit("Add send", daw_core::Edit::SetSends { id: pad, sends: vec![send(-12.0, daw_core::SendMode::PostFader, -0.3)] });
     s.selected = Some(vox);
-    s.dock = crate::app::Dock::Routing;
 }
 
 /// The routing demo with sends of every kind: the drums send twice to the bus, once before the

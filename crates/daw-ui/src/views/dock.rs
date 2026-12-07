@@ -1,6 +1,6 @@
 use super::mixer;
 use crate::app::{Dock, State};
-use crate::kit::{self, empty_state, icon, meter, stat, well};
+use crate::kit::{self, icon, meter, stat, well};
 use crate::theme::*;
 use rune_ui::{Color, El, PopupItem, PopupMenu, Tx, col, el, row, text};
 
@@ -84,13 +84,6 @@ fn analyser(s: &State) -> El {
     row().grow(1.0).min_h(0.0).gap(16.0).padding(16.0).pt(14.0).items_stretch().child(spectrum).child(loudness)
 }
 
-fn routing(s: &State) -> El {
-    let Some(t) = s.selected.and_then(|id| s.project.track(id)) else {
-        return empty_state(icon::ROUTE, "No track selected", "Select a track to see where its signal goes.");
-    };
-    col().key("routing-scroll").grow(1.0).min_h(0.0).padding(18.0).scroll(rune_ui::ScrollSpec::default()).child(super::track_io::body(s, Some(t.id), "routing"))
-}
-
 /// Pick a track for `id` to send to, leaving out ones that would feed back.
 pub(crate) fn add_send_menu(s: &State, id: daw_core::TrackId, anchor: &str, tx: &mut Tx) {
     if s.project.track(id).is_none() {
@@ -125,10 +118,11 @@ fn tabs(s: &State) -> El {
             })
             .on_secondary_press_local(move |_: &mut State, e: rune_ui::PointerEvent, tx: &mut Tx| {
                 let menu = PopupMenu::new().item(PopupItem::new("float", "Open in a window"));
-                tx.popup_menu(menu, e.window(), move |s: &mut State, id: Option<&str>, tx: &mut Tx| {
-                    if id == Some("float") {
-                        s.float_panel(p, Some(tx));
-                    }
+                let menu = if p.core() { menu } else { menu.item(PopupItem::new("close", "Close tab")) };
+                tx.popup_menu(menu, e.window(), move |s: &mut State, id: Option<&str>, tx: &mut Tx| match id {
+                    Some("float") => s.float_panel(p, Some(tx)),
+                    Some("close") => s.close_tab(p),
+                    _ => {}
                 });
             })
     }))
@@ -176,7 +170,6 @@ pub fn body(s: &State, panel: Dock, mixer_geo: mixer::Geo) -> El {
         Dock::Analyser => analyser(s),
         Dock::Midi => super::piano::view(s),
         Dock::Fx => super::fx::panel(s),
-        Dock::Routing => routing(s),
         Dock::Video => video(s),
         Dock::Scripts => super::panels::view(s),
         Dock::Performance => super::performance::view(s),
@@ -220,6 +213,16 @@ pub fn view(s: &State, mixer_geo: mixer::Geo) -> El {
         .gap(6.0)
         .center_y()
         .child(tabs(s))
+        .children(s.more_panels().next().is_some().then(|| {
+            kit::text_button("dock-more", "More ▾", None).help("Open another panel; it keeps a tab until you close it").on_press_tx(|s: &mut State, tx: &mut Tx| {
+                let menu = s.more_panels().fold(PopupMenu::new(), |m, p| m.item(PopupItem::new(p.id(), p.name())));
+                tx.popup_menu(menu, "dock-more", |s: &mut State, id: Option<&str>, _| {
+                    if let Some(p) = id.and_then(crate::app::Dock::parse) {
+                        s.show_dock(p);
+                    }
+                });
+            })
+        }))
         .children((floating > 0).then(|| text(format!("{floating} in {}", if floating == 1 { "a window" } else { "windows" })).font(SMALL).color(FAINT()).px(8.0)))
         .child(el().grow(1.0))
         .children(shown.then(|| {

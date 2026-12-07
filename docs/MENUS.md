@@ -133,7 +133,6 @@ The menu bar, left to right. In a narrow window they fold into one menu, so ever
 | Panels in windows > Mixer | `float-mixer` |
 | Panels in windows > MIDI Editor | `float-midi` |
 | Panels in windows > FX Chain | `float-fx` |
-| Panels in windows > Routing | `float-routing` |
 | Panels in windows > Analyser | `float-analyser` |
 | Panels in windows > Video | `float-video` |
 | Panels in windows > Scripts | `float-scripts` |

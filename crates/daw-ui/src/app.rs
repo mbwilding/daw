@@ -1441,6 +1441,10 @@ impl State {
     /// Show a panel under the arrange view, unfolding it if it was folded away.
     pub fn show_dock(&mut self, dock: Dock) {
         self.dock = dock;
+        if !dock.core() && !self.settings.dock_tabs.contains(&dock) {
+            self.settings.dock_tabs.push(dock);
+            self.save_settings();
+        }
         if self.settings.hide_dock {
             self.toggle_dock();
         }
@@ -2630,10 +2634,6 @@ pub fn run(options: Options) {
                 groups_scene(s);
                 s.dock = Dock::Groups;
             }),
-            ("tab-routing", |s| {
-                crate::demo::items(s);
-                s.dock = Dock::Routing;
-            }),
             ("tab-video", |s| {
                 crate::demo::items(s);
                 s.dock = Dock::Video;
@@ -2763,8 +2763,7 @@ pub fn run(options: Options) {
                 let r = daw_core::plugin::PluginRef::new("com.northside.drums", "Northside Audio", None);
                 s.edit("Add", daw_core::Edit::SetFx { owner: Some(id), fx: vec![daw_core::FxSlot::plugin("Kit Box", daw_core::PluginFormat::Clap, r)] });
                 s.plugin_out_tracks(id, 0, 2);
-                s.selected = Some(s.project.tracks[1].id);
-                s.dock = Dock::Routing;
+                s.io_window = Some(Some(s.project.tracks[1].id));
             }),
             ("analyser", |s| {
                 s.dock = Dock::Analyser;
@@ -3391,7 +3390,10 @@ pub fn run(options: Options) {
             ("about", |s| s.about = Some(1)),
             ("loading", crate::demo::loading),
             ("stretch", crate::demo::stretch),
-            ("routing", crate::demo::routing),
+            ("routing", |s| {
+                crate::demo::routing(s);
+                s.io_window = Some(s.selected);
+            }),
             ("render", crate::demo::render),
             ("big", crate::demo::big),
             ("actions", |s| {

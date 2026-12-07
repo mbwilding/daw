@@ -162,7 +162,7 @@ FX offline unloads a plugin while keeping its state, and its sound passes by unt
 
 ## Plugin outputs
 
-A plugin with more than one stereo output, such as a drum sampler, shows "Tracks for outputs 3 to N" in the FX tab. It adds a track for each extra pair, after the plugin's track, and each plays its pair through its own effects, fader and sends. The Routing tab shows which plugin a track plays, with a button to stop. Over MCP, it's the `PluginOut` edit.
+A plugin with more than one stereo output, such as a drum sampler, shows "Tracks for outputs 3 to N" in the FX tab. It adds a track for each extra pair, after the plugin's track, and each plays its pair through its own effects, fader and sends. The track's I/O window shows which plugin it plays, with a button to stop. Over MCP, it's the `PluginOut` edit.
 
 ## Presets, A/B and MIDI learn
 

@@ -191,6 +191,7 @@ fn view_menu(s: &State) -> PopupMenu {
         .item(item("dock-video", "Video").checked(s.dock == Dock::Video))
         .item(item("dock-scripts", "Script panels").checked(s.dock == Dock::Scripts))
         .item(item("dock-groups", "Track groups").checked(s.dock == Dock::Groups))
+        .item(item("dock-performance", "Performance").checked(s.dock == Dock::Performance))
         .item(item("dock-matrix", "Routing matrix").checked(s.dock == Dock::Matrix));
     let panels = if cfg!(debug_assertions) { panels.item(item("dock-console", "Console").checked(s.dock == Dock::Console)) } else { panels };
     PopupMenu::new()
@@ -1005,6 +1006,7 @@ impl Cmd {
             "dock-scripts" => Cmd::Dock(Dock::Scripts),
             "dock-console" => Cmd::Dock(Dock::Console),
             "dock-groups" => Cmd::Dock(Dock::Groups),
+            "dock-performance" => Cmd::Dock(Dock::Performance),
             "dock-matrix" => Cmd::Dock(Dock::Matrix),
             "solo-plain" => Cmd::SoloPlain,
             "solo-exclusive" => Cmd::SoloExclusive,
