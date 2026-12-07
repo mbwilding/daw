@@ -535,7 +535,13 @@ pub fn panel(s: &State) -> El {
         .child(el().grow(1.0).min_w(8.0))
         .child(chip("fx-master", "Master", s.fx_master, AMBER(), "Edit the master's FX", 58.0).on_press(|s: &mut State| s.fx_master = !s.fx_master))
         .child(text_button("fx-rigs", "Rigs", Some(AMBER())).help("Load a whole rig in place of this chain, or keep this one as a rig").on_press_tx(move |s: &mut State, tx: &mut Tx| super::rigs::menu(s, owner, "fx-rigs", tx)))
-        .child(text_button("fx-add", "+ Add", Some(TEAL())).help(if owner.is_some() { "Add an instrument or effect" } else { "Add an effect" }).on_press_tx(move |s: &mut State, tx: &mut Tx| s.open_fx_picker(owner, tx)));
+        .child(text_button("fx-add", "+ Add", Some(TEAL())).help(if owner.is_some() { "Add an instrument or effect" } else { "Add an effect" }).on_press_tx(move |s: &mut State, tx: &mut Tx| s.open_fx_picker(owner, tx)))
+        .children((!s.chain(owner).is_empty()).then(|| {
+            text_button("fx-parallel", "+ Parallel", Some(VIOLET())).help("Add an effect in parallel with the selected one: both hear the same sound and mix back together").on_press_tx(move |s: &mut State, tx: &mut Tx| {
+                s.fx_place = s.focused_fx(owner).map(super::blocks::Place::Beside);
+                s.open_fx_picker(owner, tx);
+            })
+        }));
     let room = s.lives.fx_panel.get()[1];
     let tall = room <= 0.0 || room - super::blocks::tall_height(s.chain(owner)) - HEADER_H >= EDITOR_H;
     let board = row().key("fx-blocks").w_full().min_w(0.0).max_h(220.0).scroll(rune_ui::ScrollSpec::default()).child(super::blocks::view(s, owner, focus, tall));

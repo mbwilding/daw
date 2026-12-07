@@ -260,6 +260,40 @@ pub fn branch(chain: &mut Vec<FxSlot>, from: From, mut slot: FxSlot) -> usize {
     chain.iter().position(|s| s.id == id).unwrap_or(0)
 }
 
+/// Put `slot` in parallel with slot `k`: hearing what it hears and rejoining where it goes.
+pub fn beside(chain: &mut Vec<FxSlot>, k: usize, slot: FxSlot) -> usize {
+    spell(chain);
+    let of = chain[k].id;
+    let at = |chain: &[FxSlot], id: u32| chain.iter().position(|s| s.id == id);
+    let from: Vec<Option<u32>> = sources(chain, k).map(|(f, _)| match f {
+        From::Input => None,
+        From::Slot(j) => Some(chain[j].id),
+    }).collect();
+    let into: Vec<u32> = (0..chain.len()).filter(|&j| sources(chain, j).any(|(f, _)| f == From::Slot(k))).map(|j| chain[j].id).collect();
+    let heard = outputs(chain)[k];
+    let from_of = |chain: &[FxSlot], id: Option<u32>| id.and_then(|id| at(chain, id)).map_or(From::Input, From::Slot);
+    let first = from_of(chain, from.first().copied().flatten());
+    let n = branch(chain, first, slot);
+    let new = chain[n].id;
+    for &id in from.iter().skip(1) {
+        let (f, to) = (from_of(chain, id), at(chain, new));
+        if let Some(to) = to {
+            connect(chain, f, to);
+        }
+    }
+    for id in into {
+        if let (Some(n), Some(to)) = (at(chain, new), at(chain, id)) {
+            connect(chain, From::Slot(n), to);
+        }
+    }
+    if let (true, Some(n), Some(k)) = (heard, at(chain, new), at(chain, of))
+        && outputs(chain)[k]
+    {
+        to_output(chain, n);
+    }
+    at(chain, new).unwrap_or(0)
+}
+
 /// Take slot `k` out, the slots that heard it hearing what it heard instead.
 pub fn remove(chain: &mut Vec<FxSlot>, k: usize) -> Option<FxSlot> {
     if k >= chain.len() {

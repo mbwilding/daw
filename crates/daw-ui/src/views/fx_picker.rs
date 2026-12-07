@@ -31,6 +31,10 @@ impl State {
         tx.focus("fx-picker-search", false);
     }
 
+    fn close_fx_picker(&mut self) {
+        (self.fx_picker, self.fx_place) = (None, None);
+    }
+
     fn pick_fx(&mut self, kind: &Kind) {
         let Some(owner) = self.fx_picker.take().map(|p| p.owner) else { return };
         let before = self.chain(owner).len();
@@ -49,7 +53,7 @@ impl State {
     pub fn fx_picker_key(&mut self, e: &KeyEvent) -> bool {
         let Some(p) = &self.fx_picker else { return false };
         match e.key {
-            Key::Escape => self.fx_picker = None,
+            Key::Escape => self.close_fx_picker(),
             Key::Down | Key::Up => {
                 let last = matching(self, p).len().saturating_sub(1);
                 let at = if e.key == Key::Down { p.at + 1 } else { p.at.saturating_sub(1) };
@@ -107,7 +111,7 @@ pub fn view(s: &State, p: &FxPicker) -> El {
         }))
         .child(col().key("fx-picker-list").w_full().max_h(420.0).gap(2.0).scroll(rune_ui::ScrollSpec::default()).children(rows).children(empty))
         .child(row().child(kit::text_button("fx-picker-rescan", if scanning { "Looking for plugins…" } else { "Rescan plugins" }, None).on_press(|s: &mut State| s.rescan_plugins())));
-    kit::scrim("fx-picker-scrim", card, |s: &mut State| s.fx_picker = None)
+    kit::scrim("fx-picker-scrim", card, |s: &mut State| s.close_fx_picker())
 }
 
 #[cfg(test)]

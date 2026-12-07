@@ -29,6 +29,7 @@ thread_local! {
 pub enum Place {
     Wire(From, Option<usize>),
     Branch(From),
+    Beside(usize),
 }
 
 /// A block being dragged onto a cable.
@@ -44,6 +45,7 @@ pub fn put(fx: &mut Vec<FxSlot>, slot: FxSlot, place: Option<Place>) -> usize {
     match place {
         Some(Place::Wire(from, to)) => flow::insert(fx, from, to, slot),
         Some(Place::Branch(from)) => flow::branch(fx, from, slot),
+        Some(Place::Beside(k)) if k < fx.len() => flow::beside(fx, k, slot),
         _ => {
             fx.push(slot);
             fx.len() - 1
@@ -348,7 +350,7 @@ fn port(key: &str, color: Color, from: From, owner: Option<TrackId>) -> El {
         .hover_fill(color.alpha(0.4))
         .role("button")
         .label("Output")
-        .help("Drag onto a block to send this there too, or press to start a new path from here")
+        .help("Press to send this to a new parallel path, or drag onto a block to feed it too")
         .drag_payload(WireDrag(from))
         .drag_preview_label("Send to…")
         .on_press_tx(move |s: &mut State, tx: &mut Tx| {
@@ -368,7 +370,7 @@ fn block_menu(s: &mut State, owner: Option<TrackId>, k: usize, tx: &mut Tx) {
     let merges = flow::sources(s.chain(owner), k).count() > 1;
     let chain_os = s.project.chain_oversample(owner).unwrap_or_default();
     let (oversample, pins, notes) = (f.oversample, f.pins.is_some(), f.plays_notes());
-    let menu = super::fx_chain::menu(s, owner, Some(k), true, |m| m.item(PopupItem::new("duplicate", "Duplicate beside")).children_if(merges, |m| m.item(PopupItem::new("unmerge", "Hear only the first cable"))))
+    let menu = super::fx_chain::menu(s, owner, Some(k), true, |m| m.item(PopupItem::new("duplicate", "Duplicate beside")).item(PopupItem::new("parallel", "Add FX in parallel with this…")).item(PopupItem::new("split-off", "Send this to a new parallel path…")).children_if(merges, |m| m.item(PopupItem::new("unmerge", "Hear only the first cable"))))
         .submenu(format!("Chain oversampling ({})", chain_os.short()), oversample_menu("os-all", Some(chain_os)))
         .submenu(format!("FX instance oversampling ({})", oversample.short()), oversample_menu("os", Some(oversample)));
     let menu = super::fx_chain::menu_tail(s, owner, Some(k), menu)
@@ -381,6 +383,14 @@ fn block_menu(s: &mut State, owner: Option<TrackId>, k: usize, tx: &mut Tx) {
             let chain = s.chain(owner);
             let to = (0..chain.len()).find(|&j| flow::sources(chain, j).any(|(f, _)| f == From::Slot(k)));
             s.fx_place = Some(Place::Wire(From::Slot(k), to));
+            s.open_fx_picker(owner, tx);
+        }
+        Some("parallel") => {
+            s.fx_place = Some(Place::Beside(k));
+            s.open_fx_picker(owner, tx);
+        }
+        Some("split-off") => {
+            s.fx_place = Some(Place::Branch(From::Slot(k)));
             s.open_fx_picker(owner, tx);
         }
         Some("duplicate") => s.rewire(owner, "Duplicate block", |fx| {
@@ -614,6 +624,20 @@ mod tests {
 
     fn slot(kind: &str) -> FxSlot {
         FxSlot::builtin(Builtin::new(kind).unwrap())
+    }
+
+    #[test]
+    fn an_effect_added_in_parallel_hears_the_same_and_rejoins() {
+        let mut fx = vec![slot("Gate"), slot("Amp"), slot("Cab")];
+        put(&mut fx, slot("Delay"), Some(Place::Beside(1)));
+        let at = |n: &str| fx.iter().position(|f| f.name == n).unwrap();
+        let hears = |n: &str| flow::sources(&fx, at(n)).map(|(f, _)| f).collect::<Vec<_>>();
+        assert_eq!(hears("Delay"), [From::Slot(at("Gate"))]);
+        assert_eq!(hears("Cab").len(), 2, "both paths mix back before the cab");
+        assert!(!flow::outputs(&fx)[at("Delay")]);
+        let last = fx.len() - 1;
+        put(&mut fx, slot("Reverb"), Some(Place::Beside(last)));
+        assert_eq!(flow::outputs(&fx).iter().filter(|o| **o).count(), 2, "beside the last, both play out");
     }
 
     #[test]
