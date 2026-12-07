@@ -171,6 +171,9 @@ fn serve(mut stream: TcpStream, id: u64, c: &Conn) {
             Err(_) => respond(&mut stream, "503 Service Unavailable", "text/plain", "", b"The app didn't answer"),
         };
     }
+    if let Some(r) = super::web_remote::serve(&req.path) {
+        return respond(&mut stream, "200 OK", r.kind, if r.gzip { "Content-Encoding: gzip\r\n" } else { "" }, r.body);
+    }
     if path == "/" || path == "/index.html" {
         return respond(&mut stream, "200 OK", "text/html; charset=utf-8", "", PAGE.as_bytes());
     }
@@ -182,10 +185,12 @@ fn serve(mut stream: TcpStream, id: u64, c: &Conn) {
     }
 }
 
-fn content_type(file: &str) -> &'static str {
+pub(super) fn content_type(file: &str) -> &'static str {
     match file.rsplit('.').next().map(str::to_ascii_lowercase).as_deref() {
         Some("html" | "htm") => "text/html; charset=utf-8",
-        Some("js") => "text/javascript; charset=utf-8",
+        Some("js" | "mjs") => "text/javascript; charset=utf-8",
+        Some("wasm") => "application/wasm",
+        Some("ttf") => "font/ttf",
         Some("css") => "text/css; charset=utf-8",
         Some("json") => "application/json",
         Some("png") => "image/png",
@@ -250,9 +255,9 @@ mod tests {
         s.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
         let auth = auth.map_or(String::new(), |a| format!("Authorization: Basic {a}\r\n"));
         write!(s, "GET {path} HTTP/1.1\r\nHost: x\r\n{auth}\r\n").unwrap();
-        let mut text = String::new();
-        s.read_to_string(&mut text).unwrap();
-        text
+        let mut bytes = Vec::new();
+        s.read_to_end(&mut bytes).unwrap();
+        String::from_utf8_lossy(&bytes).into_owned()
     }
 
     /// A server on loopback, a stand-in UI thread answering each command with its reverse.
@@ -313,6 +318,23 @@ mod tests {
         let mine = get(at, "/mine.html", Some("bWU6c2VjcmV0"));
         assert!(mine.starts_with("HTTP/1.1 200") && mine.ends_with("my page"), "{mine}");
         assert!(get(at, "/../mine.html", Some("bWU6c2VjcmV0")).starts_with("HTTP/1.1 404"), "nothing outside the folder");
+        done.store(true, Ordering::Relaxed);
+        ui.join().unwrap();
+    }
+
+    #[test]
+    fn the_rune_remote_is_served_with_its_types() {
+        let (at, ui, done) = serving(None, None);
+        let index = get(at, "/?rune", None);
+        assert!(index.starts_with("HTTP/1.1 200") && index.contains("text/html"), "{index}");
+        let page = get(at, "/", None);
+        assert!(page.contains("<!DOCTYPE html>") && !page.contains("/remote/app.js"), "the HTML page stays the default");
+        if index.contains("/remote/app.js") {
+            let wasm = get(at, "/remote/app_bg.wasm", None);
+            assert!(wasm.starts_with("HTTP/1.1 200"), "{}", wasm.chars().take(200).collect::<String>());
+            let head = &wasm[..wasm.find("\r\n\r\n").unwrap()];
+            assert!(head.contains("Content-Type: application/wasm") && head.contains("Content-Encoding: gzip"), "{head}");
+        }
         done.store(true, Ordering::Relaxed);
         ui.join().unwrap();
     }

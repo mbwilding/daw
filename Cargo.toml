@@ -29,12 +29,17 @@ rtrb = "0.4"
 rustfft = "6.4"
 rune-ui = { package = "rune", git = "https://github.com/anomalyco/rune", rev = "917f3684b07cb217b3f57375947f9da57e38e6b0", features = ["native-file-dialog"] }
 rune-kit = { git = "https://github.com/anomalyco/rune", rev = "917f3684b07cb217b3f57375947f9da57e38e6b0" }
+# The same rune for the web remote (crates/daw-remote), without the desktop-only features.
+rune-web = { package = "rune", git = "https://github.com/anomalyco/rune", rev = "917f3684b07cb217b3f57375947f9da57e38e6b0", default-features = false, features = ["embedded-fonts"] }
 schemars = "1.2"
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 serde_yaml_ng = "0.10"
 thiserror = "2.0"
 vst3 = "0.3"
+# The CLI support (xtask) must be the very version the remote links, so both are pinned.
+wasm-bindgen = "=0.2.130"
+wasm-bindgen-cli-support = "=0.2.130"
 windows-sys = "0.101"
 
 [profile.dev.package."*"]
@@ -64,6 +69,13 @@ lto = false
 codegen-units = 16
 incremental = true
 strip = false
+
+# The web remote's wasm (`cargo remote`): small rather than fast, as a phone downloads it.
+[profile.remote]
+inherits = "release"
+opt-level = "z"
+# Keeps the target_features section wasm-bindgen reads; it drops the names itself.
+strip = "debuginfo"
 
 [patch.crates-io]
 accesskit_atspi_common = { git = "https://github.com/anomalyco/rune", rev = "917f3684b07cb217b3f57375947f9da57e38e6b0" }
