@@ -86,6 +86,8 @@ pub struct Rec {
     /// The MIDI played so far, drawn while recording.
     pub notes: Vec<LiveNote>,
     pub reader: NoteReader,
+    /// The one random colour this pass's takes get, when Preferences ask for it.
+    pub colour: Option<daw_core::Rgb>,
 }
 
 impl State {
@@ -160,7 +162,8 @@ impl State {
         engine.record_midi(!midi.is_empty());
         engine.play_lead(lead);
         self.playing = true;
-        self.recording = Some(Rec { from, looping, tracks, midi, audio, cursor, ..Default::default() });
+        let colour = self.settings.colour_recording_pass.then(|| self.random_colour());
+        self.recording = Some(Rec { from, looping, tracks, midi, audio, cursor, colour, ..Default::default() });
     }
 
     /// Stop recording; audio items appear once the files are closed.
@@ -242,7 +245,7 @@ impl State {
             return Vec::new();
         }
         let mut item = Item::midi(position, length, Vec::new());
-        item.takes = takes.into_iter().map(|p| Take { name: "MIDI".into(), source: Source::Midi { notes: p.notes, cc: p.cc, pool: None, expression: p.expression, text: Vec::new(), tempo: None, length: 0.0 }, ..Take::midi(Vec::new()) }).collect();
+        item.takes = takes.into_iter().map(|p| Take { name: "MIDI".into(), source: Source::Midi { notes: p.notes, cc: p.cc, pool: None, expression: p.expression, text: Vec::new(), tempo: None, length: 0.0 }, color: rec.colour, ..Take::midi(Vec::new()) }).collect();
         item.active_take = item.takes.len() - 1;
         let beats = item.midi_extent(tempo);
         for k in 0..item.takes.len() {
@@ -293,7 +296,7 @@ impl State {
                 item.preserve_pitch = self.project.preserve_pitch;
                 item.stretch = r.warp.iter().map(|&(at, frame)| daw_core::StretchMarker::new(at as f64 / rate, frame as f64 / rate)).collect();
             }
-            item.takes = r.files.iter().map(Take::audio).collect();
+            item.takes = r.files.iter().map(|f| Take { color: rec.colour, ..Take::audio(f) }).collect();
             item.active_take = item.takes.len() - 1;
             item.looped = self.settings.loop_defaults.recorded;
             let punched = self.punched(item, rec).map(|mut i| {

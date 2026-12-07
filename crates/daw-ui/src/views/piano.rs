@@ -2302,7 +2302,7 @@ pub fn view(s: &State) -> El {
     };
     let [w, h] = s.lives.piano_size.get();
     let (w, h) = (w.max(10.0), h.max(ROW));
-    let color = rgb(item.color.or(s.project.track(r.track).map(|t| t.color)).unwrap_or(daw_core::PALETTE[0]));
+    let color = track_rgb(item.shown_color(s.project.track(r.track).and_then(|t| t.color)));
     let shown = notes(s, r, item);
     let selected = marks(&s.piano.selected, shown.len());
     let selected = &selected[..];

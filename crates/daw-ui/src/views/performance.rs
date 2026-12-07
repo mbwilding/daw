@@ -139,7 +139,7 @@ fn cells(name: El, meter: El, cpu: String, latency: String, held: String) -> El 
 
 fn track_row(s: &State, t: &TrackCost, top: f32, rate: f64) -> El {
     let (name, color) = match t.track.and_then(|id| s.project.track(id)) {
-        Some(track) => (track.name.as_str(), rgb(track.color)),
+        Some(track) => (track.name.as_str(), track_rgb(track.color)),
         None => ("Master", TEXT_2()),
     };
     let chain = s.chain(t.track);

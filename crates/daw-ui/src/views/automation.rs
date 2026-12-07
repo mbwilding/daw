@@ -108,7 +108,7 @@ impl State {
         let t = owner.and_then(|id| self.project.track(id));
         let color = match owner {
             None => master_color(),
-            Some(_) => t.map_or(VIOLET(), |t| rgb(t.color)),
+            Some(_) => t.map_or(VIOLET(), |t| track_rgb(t.color)),
         };
         let spec = |min, max, rest| Spec { min, max, axis: Axis::Secs, fixed_first: false, color, toggle: matches!(target, Target::Mute | Target::SendMute { .. }), rest: Some(rest) };
         if owner.is_none() {
@@ -336,10 +336,10 @@ pub fn rows(s: &State, t: &Track, panel: f32, width: f32) -> Vec<El> {
         return Vec::new();
     }
     let id = t.id;
-    let mut out = lanes(s, Some(id), &t.automation, rgb(t.color), panel, width);
+    let mut out = lanes(s, Some(id), &t.automation, track_rgb(t.color), panel, width);
     for (item, kind) in enveloped(t) {
         let (iid, name, k) = (item.id, item.take().map_or(String::new(), |k| k.name.clone()), kind.key());
-        let head = lane_head(panel, rgb(item.color.unwrap_or(t.color)).alpha(0.9), format!("Take {k} · {name}"), TEXT())
+        let head = lane_head(panel, track_rgb(item.shown_color(t.color)).alpha(0.9), format!("Take {k} · {name}"), TEXT())
             .child(ghost_button(&format!("take-env-remove-{}-{}-{k}", id.0, iid.0), icon::CLOSE, 24.0, "Remove this take envelope").on_press(move |s: &mut State| s.remove_take_envelope(id, iid, kind)));
         out.push(lane_row(s, format!("take-env-{}-{}-{k}", id.0, iid.0), head, LaneId::Take(id, iid, kind), &format!("take-lane-{}-{}-{k}", id.0, iid.0), width));
     }

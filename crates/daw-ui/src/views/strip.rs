@@ -83,7 +83,7 @@ pub fn polarity_chip(key: &str, t: &Track, w: f32) -> El {
 /// pan for each side. A right click picks the mode and law, and the wheel turns them as
 /// `place`'s mouse wheel modifiers say.
 pub fn pan_knobs(t: &Track, key: &str, size: f32, place: &'static str) -> Vec<El> {
-    let (id, color) = (t.id, rgb(t.color));
+    let (id, color) = (t.id, track_rgb(t.color));
     let one = |c: Control, part: &str, what: &str, reset: f32, shown: String| {
         let value = c.get(t);
         kit::knob(&format!("{key}-{part}"), Bipolar { value, reset, size }, color, &format!("{} {what}", t.name), &shown, move |s: &mut State, v, g: Gesture| s.control_gesture(id, c, v, g))

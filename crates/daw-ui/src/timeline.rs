@@ -44,8 +44,7 @@ impl State {
     pub fn add_region_at(&mut self, start: f64, end: f64) {
         let mut regions = self.project.regions.clone();
         let n = regions.len() + 1;
-        let color = daw_core::PALETTE[(n - 1) % daw_core::PALETTE.len()];
-        regions.push(daw_core::project::Region { name: format!("Region {n}"), start, end, color, matrix: Default::default() });
+        regions.push(daw_core::project::Region { name: format!("Region {n}"), start, end, color: None, matrix: Default::default() });
         self.edit("Add region", Edit::SetRegions { regions });
         self.notice = Some(format!("Added region {n}"));
     }

@@ -240,7 +240,7 @@ pub fn big(s: &mut State) {
         let from = &originals[k % originals.len()];
         let mut t = s.project.new_track();
         t.name = format!("{} {}", from.name, k / originals.len() + 2);
-        t.color = daw_core::PALETTE[k % daw_core::PALETTE.len()];
+        t.color = Some(daw_core::PALETTE[k % daw_core::PALETTE.len()]);
         t.items = from.items.iter().map(|i| daw_core::Item { id: daw_core::ItemId(0), position: i.position + bar * (k % 4) as f64, ..i.clone() }).collect();
         t.fx = ["EQ", "Compressor"].map(|n| daw_core::FxSlot::builtin(daw_core::Builtin::new(n).expect("built in"))).to_vec();
         s.edit("Add track", daw_core::Edit::InsertTrack { index: s.project.tracks.len(), track: Box::new(t) });
@@ -253,8 +253,8 @@ pub fn render(s: &mut State) {
     items(s);
     let c = |k: usize| daw_core::PALETTE[k % daw_core::PALETTE.len()];
     let regions = vec![
-        daw_core::project::Region { name: "Verse".into(), start: 0.0, end: 8.0, color: c(2), matrix: Default::default() },
-        daw_core::project::Region { name: "Chorus".into(), start: 8.0, end: 16.0, color: c(5), matrix: Default::default() },
+        daw_core::project::Region { name: "Verse".into(), start: 0.0, end: 8.0, color: Some(c(2)), matrix: Default::default() },
+        daw_core::project::Region { name: "Chorus".into(), start: 8.0, end: 16.0, color: Some(c(5)), matrix: Default::default() },
     ];
     s.edit("Regions", daw_core::Edit::SetRegions { regions });
     s.selection = Some((4.0, 12.0));

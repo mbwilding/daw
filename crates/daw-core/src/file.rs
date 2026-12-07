@@ -110,6 +110,7 @@ mod tests {
         let mut p = Project::default();
         let mut a = p.new_track();
         let b = p.new_track();
+        a.color = Some(crate::Rgb(0xFF8A4C));
         a.fx.push(FxSlot::plugin("EQ", PluginFormat::Clap, crate::plugin::PluginRef::new("com.example.eq", "", None)));
         a.sends.push(TrackSend { level_db: -6.0, ..TrackSend::new(b.id) });
         p.tracks.push(a);

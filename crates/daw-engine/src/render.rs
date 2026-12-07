@@ -182,7 +182,7 @@ mod tests {
         let path = daw_core::scratch::path("section.wav");
         daw_media::write_wav(&path, 48_000, &[0.25; 9600], daw_media::WavFormat::Float32).unwrap();
         let mut p = Project::default();
-        let mut t = daw_core::Track::new(TrackId(1), "t", daw_core::Rgb(0));
+        let mut t = daw_core::Track::new(TrackId(1), "t", None);
         let mut i = daw_core::Item::audio(path.clone(), 0.0, 0.05);
         i.offset = 0.02;
         assert!(i.loop_section(0.1));

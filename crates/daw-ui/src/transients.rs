@@ -568,7 +568,7 @@ impl State {
                 *n = notes;
             }
         }
-        let mut track = self.project.new_track();
+        let mut track = self.fresh_track(0);
         track.name = "Slices".into();
         track.parent = self.project.track(below).and_then(|t| t.parent);
         let with_sampler = match (file, secs) {

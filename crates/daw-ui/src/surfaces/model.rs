@@ -33,13 +33,13 @@ pub struct Strip {
     pub auto: daw_core::Mode,
     /// Its sends' levels, in order.
     pub sends: Vec<f32>,
-    /// Its colour, as 0xRRGGBB.
-    pub color: u32,
+    /// Its colour, as 0xRRGGBB, or none for the theme's.
+    pub color: Option<u32>,
 }
 
 impl Default for Strip {
     fn default() -> Self {
-        Self { id: TrackId(0), name: String::new(), db: 0.0, pan: 0.0, mute: false, solo: false, armed: false, selected: false, kind: StripKind::Audio, meter: [0.0; 2], auto: daw_core::Mode::Read, sends: Vec::new(), color: 0 }
+        Self { id: TrackId(0), name: String::new(), db: 0.0, pan: 0.0, mute: false, solo: false, armed: false, selected: false, kind: StripKind::Audio, meter: [0.0; 2], auto: daw_core::Mode::Read, sends: Vec::new(), color: None }
     }
 }
 
@@ -100,8 +100,8 @@ pub struct Mark {
     pub start: f64,
     /// Where a region ends; a marker's is its start.
     pub end: f64,
-    /// As 0xRRGGBB, or 0 for none.
-    pub color: u32,
+    /// As 0xRRGGBB, or none for the theme's.
+    pub color: Option<u32>,
 }
 
 /// Everything surfaces show, built once a frame.
@@ -173,7 +173,7 @@ impl Model {
             strip.auto = t.auto_mode;
             strip.sends.clear();
             strip.sends.extend(t.sends.iter().map(|x| x.level_db));
-            strip.color = t.color.0 & 0xFF_FFFF;
+            strip.color = t.color.map(|c| c.0 & 0xFF_FFFF);
             strip.selected = s.selected == Some(t.id) || s.picked.contains(&t.id);
             strip.kind = if p.tracks.get(i + 1).is_some_and(|n| n.parent == Some(t.id)) {
                 StripKind::Folder
@@ -200,12 +200,12 @@ impl Model {
             self.markers.resize_with(p.markers.len(), Mark::default);
             for (k, m) in self.markers.iter_mut().zip(&p.markers) {
                 k.name.clone_from(&m.name);
-                (k.start, k.end, k.color) = (m.position, m.position, 0);
+                (k.start, k.end, k.color) = (m.position, m.position, m.color.map(|c| c.0 & 0xFF_FFFF));
             }
             self.regions.resize_with(p.regions.len(), Mark::default);
             for (k, r) in self.regions.iter_mut().zip(&p.regions) {
                 k.name.clone_from(&r.name);
-                (k.start, k.end, k.color) = (r.start, r.end, r.color.0 & 0xFF_FFFF);
+                (k.start, k.end, k.color) = (r.start, r.end, r.color.map(|c| c.0 & 0xFF_FFFF));
             }
         }
         if self.wants_actions && self.actions.is_empty() {

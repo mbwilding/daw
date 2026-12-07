@@ -235,6 +235,8 @@ fn appearance(s: &State) -> Vec<Row> {
         daw_core::settings::Effects::Full => "effects-full",
         daw_core::settings::Effects::Low => "effects-low",
     });
+    use daw_core::colour::NewTrackColour;
+    let new_track = PopupMenu::picker(NewTrackColour::ALL.map(|c| (format!("new-track-colour-{}", c.key()), c.label().to_string())), &format!("new-track-colour-{}", s.settings.new_track_colour.key()));
     vec![
         Row::Group("Theme"),
         choice("Theme", theme),
@@ -248,6 +250,10 @@ fn appearance(s: &State) -> Vec<Row> {
         Row::Group("Drawing"),
         choice("Blur and glow", effects),
         toggle("ambient", "Ambient background", s.settings.ambient),
+        Row::Group("Track and item colours"),
+        choice("New tracks get", new_track),
+        toggle("colour-recording-pass", "Automatically colour any recording pass that adds takes or lanes", s.settings.colour_recording_pass),
+        Row::Note("Set custom track colours from the Track menu, custom item and take colours from the Item menu."),
     ]
 }
 

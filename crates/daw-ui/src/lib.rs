@@ -7,6 +7,7 @@ mod auto_record;
 mod autosave;
 mod capture;
 mod clicks;
+mod colour;
 mod code;
 mod reamp;
 mod collab;

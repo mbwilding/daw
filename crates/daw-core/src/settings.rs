@@ -181,7 +181,25 @@ pub struct Settings {
     /// The control surfaces this machine drives, as REAPER's Control/OSC/web preferences.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub surfaces: Vec<crate::control_surface::ControlSurface>,
+    /// What colour new tracks get: none, as REAPER, a random one or the palette's in turn.
+    #[serde(default, skip_serializing_if = "crate::serde_util::is_default")]
+    pub new_track_colour: crate::colour::NewTrackColour,
+    /// Give the items each recording pass adds one random colour, as REAPER's "Automatically
+    /// color any recording pass that adds takes or lanes".
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub colour_recording_pass: bool,
+    /// Colours picked lately, newest first.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub recent_colours: Vec<crate::Rgb>,
+    /// The colour picker's own palette, as REAPER's custom colours.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub custom_colours: Vec<crate::Rgb>,
 }
+
+/// How many colours the picker keeps as recent.
+pub const RECENT_COLOURS: usize = 10;
+/// How many colours the picker's own palette holds, as REAPER's 16 custom colours.
+pub const CUSTOM_COLOURS: usize = 16;
 
 /// REAPER's Preferences > Project > Item loop defaults: which new items get "Loop source", so
 /// dragging their right edge repeats them. REAPER's defaults loop all four kinds.
@@ -573,6 +591,26 @@ impl Settings {
         self.recent.retain(|p| !same_file(p, &path));
         self.recent.insert(0, path);
         self.recent.truncate(self.recent_max());
+    }
+
+    /// Put `c` first among the recent colours, once.
+    pub fn add_recent_colour(&mut self, c: crate::Rgb) {
+        self.recent_colours.retain(|&x| x != c);
+        self.recent_colours.insert(0, c);
+        self.recent_colours.truncate(RECENT_COLOURS);
+    }
+
+    /// Keep `c` in the picker's own palette, the oldest going when it's full. Returns whether
+    /// it wasn't there already.
+    pub fn add_custom_colour(&mut self, c: crate::Rgb) -> bool {
+        if self.custom_colours.contains(&c) {
+            return false;
+        }
+        if self.custom_colours.len() >= CUSTOM_COLOURS {
+            self.custom_colours.remove(0);
+        }
+        self.custom_colours.push(c);
+        true
     }
 
     pub fn remove_recent(&mut self, path: &Path) -> bool {

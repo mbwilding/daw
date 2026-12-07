@@ -38,9 +38,9 @@ pub fn body(s: &State, owner: Option<TrackId>, base: &str) -> El {
     let parent = kit::chip(&format!("{base}-parent"), "On", t.parent_send, CYAN(), format!("Send {} to {up}", t.name), 40.0).on_press(move |s: &mut State| s.toggle_output(id, None));
     let sends = t.sends.iter().map(|snd| {
         let to = s.project.track(snd.to);
-        send_row(t, snd, (to.map_or("?", |x| x.name.as_str()), to.map_or(FAINT(), |x| rgb(x.color))), &format!("{base}-send-{}", snd.id.0))
+        send_row(t, snd, (to.map_or("?", |x| x.name.as_str()), to.map_or(FAINT(), |x| track_rgb(x.color))), &format!("{base}-send-{}", snd.id.0))
     });
-    let receives: Vec<El> = s.project.receives(id).map(|(from, snd)| send_row(from, snd, (from.name.as_str(), rgb(from.color)), &format!("{base}-recv-{}", snd.id.0))).collect();
+    let receives: Vec<El> = s.project.receives(id).map(|(from, snd)| send_row(from, snd, (from.name.as_str(), track_rgb(from.color)), &format!("{base}-recv-{}", snd.id.0))).collect();
     let add_send = format!("{base}-add-send");
     let add_recv = format!("{base}-add-receive");
     col()
@@ -50,7 +50,7 @@ pub fn body(s: &State, owner: Option<TrackId>, base: &str) -> El {
             row()
                 .gap(10.0)
                 .center_y()
-                .child(kit::dot(rgb(t.color), 7.0))
+                .child(kit::dot(track_rgb(t.color), 7.0))
                 .child(text(t.name.clone()).font(BODY).color(TEXT_2()))
                 .child(text("→").font(BODY).color(GHOST()))
                 .child(output_picker(s, t, base))
@@ -119,7 +119,7 @@ fn send_row(from: &Track, snd: &TrackSend, (name, color): (&str, Color), key: &s
     )
     .on_wheel(move |s: &mut State, e: rune_ui::WheelEvent, _| send_level_wheel(s, id, k, &e));
     let pan_at = snd.pan;
-    let pan = kit::pan_knob(&format!("{key}-pan"), snd.pan, rgb(from.color), &format!("Send to {name} pan"), move |s: &mut State, v, g| {
+    let pan = kit::pan_knob(&format!("{key}-pan"), snd.pan, track_rgb(from.color), &format!("Send to {name} pan"), move |s: &mut State, v, g| {
         if let Some(e) = s.send_edit(id, k, |x| x.pan = v) {
             s.gesture("Send pan", e, g)
         }
@@ -370,7 +370,7 @@ fn plugin_out(s: &State, t: &Track, base: &str) -> Option<El> {
     let name = format!("{fx} on {}, outputs {} and {}", from.map_or("?", |f| f.name.as_str()), o.pair * 2 + 1, o.pair * 2 + 2);
     let id = t.id;
     let stop = kit::text_button(&format!("{base}-plugin-out-stop"), "✕", None).label("Stop playing this plugin output").on_press(move |s: &mut State| s.edit("Plugin output", Edit::PluginOut { id, out: None }));
-    Some(col().gap(8.0).child(kit::caption("Plugin output")).child(row().gap(10.0).center_y().children(from.map(|f| kit::dot(rgb(f.color), 7.0))).child(text(name).font(BODY).color(TEXT_2())).child(stop)))
+    Some(col().gap(8.0).child(kit::caption("Plugin output")).child(row().gap(10.0).center_y().children(from.map(|f| kit::dot(track_rgb(f.color), 7.0))).child(text(name).font(BODY).color(TEXT_2())).child(stop)))
 }
 
 #[cfg(test)]

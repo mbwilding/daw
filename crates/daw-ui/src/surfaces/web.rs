@@ -179,8 +179,8 @@ fn clean(out: &mut String, name: &str) {
 }
 
 /// REAPER's colour: Windows' byte order with a flag saying it's set, or 0 for none.
-fn color(rgb: u32) -> u32 {
-    if rgb == 0 { 0 } else { 0x0100_0000 | (rgb >> 16 & 0xFF) | (rgb & 0xFF00) | (rgb & 0xFF) << 16 }
+fn color(rgb: Option<u32>) -> u32 {
+    rgb.map_or(0, |rgb| 0x0100_0000 | (rgb >> 16 & 0xFF) | (rgb & 0xFF00) | (rgb & 0xFF) << 16)
 }
 
 fn track_line(out: &mut String, n: usize, s: &Strip) {

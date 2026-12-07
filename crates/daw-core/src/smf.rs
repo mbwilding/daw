@@ -480,7 +480,7 @@ mod tests {
         t.items.push(item);
         p.tracks.push(t);
         p.markers.push(crate::Marker::new(0.5, "Verse"));
-        p.regions.push(crate::project::Region { start: 1.0, end: 2.0, name: "Chorus".into(), color: crate::PALETTE[0], matrix: Default::default() });
+        p.regions.push(crate::project::Region { start: 1.0, end: 2.0, name: "Chorus".into(), color: None, matrix: Default::default() });
         p
     }
 

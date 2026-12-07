@@ -687,7 +687,7 @@ fn matrix(s: &State) -> El {
     let p = &s.project;
     const NAME_W: f32 = 140.0;
     const COL: f32 = 64.0;
-    let columns: Vec<(RenderTarget, String, rune_ui::Color)> = std::iter::once((RenderTarget::Master, "Master".to_string(), CYAN())).chain(p.tracks.iter().map(|t| (RenderTarget::Track(t.id), t.name.clone(), rgb(t.color)))).collect();
+    let columns: Vec<(RenderTarget, String, rune_ui::Color)> = std::iter::once((RenderTarget::Master, "Master".to_string(), CYAN())).chain(p.tracks.iter().map(|t| (RenderTarget::Track(t.id), t.name.clone(), track_rgb(t.color)))).collect();
     let head = row().gap(2.0).child(el().w(NAME_W)).children(columns.iter().map(|(_, name, color)| col().w(COL).gap(3.0).items_center().child(text(name.clone()).font(SMALL).color(DIM()).w(COL - 4.0).truncate().align(rune_ui::Align::Center)).child(el().size(COL - 24.0, 3.0).radius(1.5).fill(*color))));
     let line = |which: MatrixRow, r: &RenderRow, name: String, of: &str| {
         let slug = match which {
@@ -979,7 +979,7 @@ mod tests {
         let mut s = State::new();
         s.add_track();
         let id = s.project.tracks[0].id;
-        s.project.regions.push(daw_core::project::Region { name: "Verse".into(), start: 0.0, end: 4.0, color: daw_core::PALETTE[0], matrix: Default::default() });
+        s.project.regions.push(daw_core::project::Region { name: "Verse".into(), start: 0.0, end: 4.0, color: None, matrix: Default::default() });
         let verse = super::MatrixRow::Region(0);
         s.toggle_matrix(verse, RenderTarget::Master);
         s.toggle_matrix(verse, RenderTarget::Track(id));
