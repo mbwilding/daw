@@ -3620,7 +3620,7 @@ fn snap_button(s: &State) -> El {
         .fill(if on { AMBER().alpha(0.16) } else { fg(0.0) })
         .hover_fill(fg(0.08))
         .role("switch")
-        .label(if on { "Snapping to the grid is on (G)" } else { "Snapping to the grid is off (G)" })
+        .label(if on { "Snapping to the grid is on (Alt+S)" } else { "Snapping to the grid is off (Alt+S)" })
         .on_press(|s: &mut State| s.snap = !s.snap)
         .child(text("Snap").font(SMALL).color(if on { AMBER_TEXT() } else { FAINT() }));
     let pick = row()

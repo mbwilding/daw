@@ -230,7 +230,7 @@ pub fn view(s: &State, mixer_geo: mixer::Geo) -> El {
             kit::ghost_button("dock-float", icon::POP_OUT, 28.0, "Open this panel in a window of its own").on_press_tx(move |s: &mut State, tx: &mut Tx| s.float_panel(p, Some(tx)))
         }))
         .child(
-            kit::ghost_button("dock-toggle", icon::PANEL_BOTTOM, 28.0, if s.settings.hide_dock { "Show the bottom panel (Ctrl+J)" } else { "Hide the bottom panel (Ctrl+J)" })
+            kit::ghost_button("dock-toggle", icon::PANEL_BOTTOM, 28.0, if s.settings.hide_dock { "Show the bottom panel (Alt+D)" } else { "Hide the bottom panel (Alt+D)" })
                 .on_press(|s: &mut State| s.toggle_dock()),
         );
     if !shown {

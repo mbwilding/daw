@@ -1115,7 +1115,7 @@ impl Cmd {
             "stop" => Cmd::Stop,
             "go-start" => Cmd::GoStart,
             "go-end" => Cmd::GoEnd,
-            g if g.starts_with("goto-marker-") => Cmd::GotoMarker(g[12..].parse::<usize>().ok().filter(|k| (1..=9).contains(k))? - 1),
+            g if g.starts_with("goto-marker-") => Cmd::GotoMarker(g[12..].parse::<usize>().ok().filter(|k| (1..=10).contains(k))? - 1),
             "delete-selected" => Cmd::DeleteSelected,
             "item-duplicate" => Cmd::DuplicateItem(false),
             "item-duplicate-pooled" => Cmd::DuplicateItem(true),

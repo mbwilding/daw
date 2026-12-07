@@ -1068,8 +1068,9 @@ impl State {
     }
 }
 
-/// Keys the piano roll takes while it is open: Delete, arrows to transpose (Shift for
-/// octaves) and nudge, Q to quantise, the select all shortcut and Escape.
+/// Keys the piano roll takes while it is open, as REAPER's MIDI editor: Delete, Ctrl with the
+/// arrows to transpose and nudge (Shift with up and down for octaves), Q to quantise, the
+/// select all shortcut and Escape.
 pub fn on_key(s: &mut State, e: &KeyEvent) -> bool {
     let Some(open) = target(s).map(|(_, i)| i.id) else { return false };
     let inline = s.piano.inline == Some(open);
@@ -1084,12 +1085,14 @@ pub fn on_key(s: &mut State, e: &KeyEvent) -> bool {
         Key::Escape if points => s.piano.cc_selected.clear(),
         Key::Escape if inline && !any => s.piano.inline = None,
         Key::Delete | Key::Backspace if any => s.delete_notes(),
-        Key::Up if !m.cmd => s.transpose_notes(if m.shift { 12 } else { 1 }),
-        Key::Down if !m.cmd => s.transpose_notes(if m.shift { -12 } else { -1 }),
-        Key::Left if any && !m.cmd => s.nudge_notes(-1.0),
-        Key::Right if any && !m.cmd => s.nudge_notes(1.0),
-        Key::Left if points && !m.cmd => s.nudge_cc(-step(s)),
-        Key::Right if points && !m.cmd => s.nudge_cc(step(s)),
+        Key::Up if m.cmd && !m.shift && !m.alt => s.transpose_notes(1),
+        Key::Down if m.cmd && !m.shift && !m.alt => s.transpose_notes(-1),
+        Key::Up if m.shift && !m.cmd && !m.alt => s.transpose_notes(12),
+        Key::Down if m.shift && !m.cmd && !m.alt => s.transpose_notes(-12),
+        Key::Left if any && m.cmd && !m.shift => s.nudge_notes(-1.0),
+        Key::Right if any && m.cmd && !m.shift => s.nudge_notes(1.0),
+        Key::Left if points && m.cmd && !m.shift => s.nudge_cc(-step(s)),
+        Key::Right if points && m.cmd && !m.shift => s.nudge_cc(step(s)),
         Key::Escape if any => s.piano.selected.clear(),
         Key::Text(t) if t.eq_ignore_ascii_case("q") && !m.cmd && !m.ctrl => s.quantise_notes(),
         _ if e.is_command('a') => s.select_all_notes(),
