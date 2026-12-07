@@ -196,11 +196,48 @@ fn draws_its_editor(format: Format) {
     assert!(bright > 200, "{format:?}: there's text, {bright} bright pixels");
 }
 
+/// An editor shown in a visible window, then closed, and the library unloaded: nothing rune left
+/// running in it may crash.
+#[cfg(windows)]
+fn unloads_after_showing_its_editor(format: Format) {
+    use windows_sys::Win32::UI::WindowsAndMessaging::*;
+    let app = unsafe {
+        let class: Vec<u16> = "STATIC\0".encode_utf16().collect();
+        let app = CreateWindowExW(WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW, class.as_ptr(), class.as_ptr(), WS_POPUP, -32000, -32000, 800, 600, std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null());
+        ShowWindow(app, SW_SHOWNOACTIVATE);
+        app
+    };
+    let mut plugin = load(format, kind_by_id("rs.daw.limiter").unwrap());
+    plugin.embed_editor().unwrap_or_else(|e| panic!("{format:?}: {e}"));
+    let start = std::time::Instant::now();
+    while start.elapsed() < std::time::Duration::from_millis(500) {
+        unsafe {
+            let mut m: MSG = std::mem::zeroed();
+            while PeekMessageW(&mut m, std::ptr::null_mut(), 0, 0, PM_REMOVE) != 0 {
+                TranslateMessage(&m);
+                DispatchMessageW(&m);
+            }
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    plugin.unembed_editor();
+    drop(plugin);
+    std::thread::sleep(std::time::Duration::from_millis(1000));
+    unsafe { DestroyWindow(app) };
+}
+
 #[cfg(windows)]
 #[test]
 fn plugins_draw_their_editors_in_the_hosts_window() {
     draws_its_editor(Format::Clap);
     draws_its_editor(Format::Vst3);
+}
+
+#[cfg(windows)]
+#[test]
+fn plugins_unload_safely_after_showing_their_editors() {
+    unloads_after_showing_its_editor(Format::Clap);
+    unloads_after_showing_its_editor(Format::Vst3);
 }
 
 #[test]
@@ -230,3 +267,4 @@ fn a_sidechain_keys_the_compressor_once_asked() {
     keyed(Format::Clap);
     keyed(Format::Vst3);
 }
+

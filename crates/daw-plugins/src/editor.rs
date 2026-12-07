@@ -1,6 +1,7 @@
 //! The plugins' editors: a window of their own inside the host's, drawn by rune. For now each
 //! shows its effect's parameters as they stand; the app's own editors come later.
 
+mod pace;
 mod win32;
 
 use crate::effect::{Kind, Shared};
@@ -8,6 +9,7 @@ use rune_plugin::{AppSpec, Cx, El, ScrollSpec, TextStyle, col, oklch, row, text}
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::Arc;
+use std::sync::atomic::AtomicU32;
 
 pub(crate) use win32::Window;
 
@@ -16,17 +18,24 @@ const SIZE: (f32, f32) = (480.0, 360.0);
 const SMALLEST: (f32, f32) = (240.0, 160.0);
 
 /// Where an editor reads the parameters from: the plugin's own values (CLAP), or a VST3
-/// controller's, from 0 to 1.
+/// controller's, from 0 to 1, with a count it moves on each change.
 pub(crate) enum Source {
     Shared(Arc<Shared>),
-    Normalised(&'static Kind, Rc<RefCell<Vec<f64>>>),
+    Normalised(&'static Kind, Rc<RefCell<Vec<f64>>>, Arc<AtomicU32>),
 }
 
 impl Source {
     fn kind(&self) -> &'static Kind {
         match self {
             Source::Shared(s) => s.kind,
-            Source::Normalised(k, _) => k,
+            Source::Normalised(k, ..) => k,
+        }
+    }
+
+    fn changes(&self) -> pace::Changes {
+        match self {
+            Source::Shared(s) => pace::Changes::Shared(s.clone()),
+            Source::Normalised(.., c) => pace::Changes::Count(c.clone()),
         }
     }
 
@@ -41,7 +50,7 @@ impl Source {
         };
         match self {
             Source::Shared(s) => values.iter_mut().enumerate().for_each(|(i, slot)| put(slot, s.get(i))),
-            Source::Normalised(k, n) => values.iter_mut().zip(k.params.iter().zip(n.borrow().iter())).for_each(|(slot, (p, &n))| put(slot, p.denormalise(n))),
+            Source::Normalised(k, n, _) => values.iter_mut().zip(k.params.iter().zip(n.borrow().iter())).for_each(|(slot, (p, &n))| put(slot, p.denormalise(n))),
         }
         changed
     }

@@ -424,6 +424,11 @@ impl Shared {
         self.values.get(pos).map_or(0.0, |v| f64::from_bits(v.load(Ordering::Relaxed)))
     }
 
+    /// A count that moves with every change to the values.
+    pub fn changes(&self) -> u32 {
+        self.numbers.load(Ordering::Acquire).wrapping_add(self.choices.load(Ordering::Acquire))
+    }
+
     /// Set parameter `pos`, from any thread.
     pub fn set(&self, pos: usize, v: f64) {
         let Some(p) = self.kind.params.get(pos) else { return };
