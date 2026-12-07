@@ -101,7 +101,7 @@ pub const FUNCTIONS: &[Builtin] = &[
     f("convolve_c", "dest, src, size", 3, n(3), "vvv", "Multiply size complex values at dest by those at src, for convolution after an fft."),
     f("mdct", "buf, size", 2, n(2), "vv", "A modified discrete cosine transform in place over size values at buf."),
     f("imdct", "buf, size", 2, n(2), "vv", "The inverse of mdct, in place."),
-    f("file_open", "slider_or_name", 1, n(1), "p", "Open the file a file slider picks, or a named file in REAPER's Data folder. Gives a handle, or a negative number when it can't."),
+    f("file_open", "slider_or_name", 1, n(1), "p", "Open the file a file slider picks, or a named file in the Data folder. Gives a handle, or a negative number when it can't."),
     f("file_close", "handle", 1, n(1), "v", "Close a file."),
     f("file_rewind", "handle", 1, n(1), "v", "Go back to the start of a file."),
     f("file_var", "handle, var", 2, n(2), "vp", "Read the next value into var, or write var in @serialize when saving. Handle 0 is the saved state."),

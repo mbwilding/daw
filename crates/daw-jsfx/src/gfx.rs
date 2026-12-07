@@ -638,7 +638,7 @@ pub struct Gfx {
     pub images: Vec<Image>,
     fonts: Vec<Option<Font>>,
     font: usize,
-    /// Where `gfx_loadimg` looks: the effect's folder, then REAPER's Data folder.
+    /// Where `gfx_loadimg` looks: the effect's folder, then the Data folder beside the Effects folder.
     pub dirs: Vec<PathBuf>,
     pub filenames: Vec<(u32, String)>,
     /// The menu the code asked for this frame, and the answer to give when it runs again.

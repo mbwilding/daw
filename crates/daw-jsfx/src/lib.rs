@@ -48,8 +48,10 @@ pub fn header(text: &str) -> Option<Header> {
     (!h.desc.is_empty()).then_some(h)
 }
 
-/// REAPER's Effects folder, when it's installed.
-pub fn reaper_effects() -> Option<std::path::PathBuf> {
+/// REAPER's Effects folder, when it's installed: only tests look there, to check its effects
+/// run here.
+#[cfg(test)]
+pub(crate) fn reaper_effects() -> Option<std::path::PathBuf> {
     let env = |n: &str| std::env::var_os(n).filter(|v| !v.is_empty()).map(std::path::PathBuf::from);
     let dir = if cfg!(windows) {
         env("APPDATA").map(|a| a.join("REAPER"))

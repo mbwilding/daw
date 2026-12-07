@@ -49,7 +49,7 @@ pub struct Program {
     pub path: Option<PathBuf>,
     /// Each file slider's choices, by slider from 0.
     pub files: Vec<Vec<String>>,
-    /// REAPER's Data folder, where file sliders and `file_open` look.
+    /// the Data folder beside the Effects folder, where file sliders and `file_open` look.
     pub data_dir: Option<PathBuf>,
     init: Option<Node>,
     slider: Option<Node>,

@@ -17,7 +17,7 @@ pub fn catalog_path() -> Option<PathBuf> {
     crate::dirs::data().map(|d| d.join("plugins.yaml"))
 }
 
-/// The app's own folder of JS effects, looked through beside REAPER's Effects folder.
+/// The app's own folder of JS effects, the only place they're found.
 pub fn js_folder() -> Option<PathBuf> {
     crate::dirs::data().map(|d| d.join("Effects"))
 }

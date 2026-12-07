@@ -11,15 +11,14 @@ use std::time::{Duration, Instant};
 
 static OWN: OnceLock<PathBuf> = OnceLock::new();
 
-/// Name the app's own folder of JS effects, looked through beside REAPER's. Call once, early.
+/// Name the app's own folder of JS effects. Call once, early.
 pub fn set_folder(dir: PathBuf) {
     let _ = OWN.set(dir);
 }
 
-/// Every folder JS effects are found in: REAPER's Effects folder when it's installed, then the
-/// app's own.
+/// Every folder JS effects are found in: only the app's own, never REAPER's.
 pub fn roots() -> Vec<PathBuf> {
-    daw_jsfx::reaper_effects().into_iter().chain(OWN.get().filter(|d| d.is_dir()).cloned()).collect()
+    OWN.get().filter(|d| d.is_dir()).cloned().into_iter().collect()
 }
 
 /// How often the running effect is asked for its `@serialize` state.

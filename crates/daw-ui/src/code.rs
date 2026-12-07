@@ -198,12 +198,10 @@ fn is_word(b: u8) -> bool {
     b.is_ascii_alphanumeric() || b == b'_'
 }
 
-/// Where a file of REAPER's own lands when copied into the app's folder: the same place under
-/// it, with " copy" added until the name is free.
+/// Where a read-only file lands when copied into the app's folder, with " copy" added until
+/// the name is free.
 fn copy_target(path: &Path) -> Option<PathBuf> {
-    let own = crate::plugins::js_folder()?;
-    let rel = daw_jsfx::reaper_effects().and_then(|r| path.strip_prefix(r).ok().map(Path::to_path_buf)).or_else(|| path.file_name().map(PathBuf::from))?;
-    let first = own.join(&rel);
+    let first = crate::plugins::js_folder()?.join(path.file_name()?);
     if !first.exists() {
         return Some(first);
     }
@@ -221,8 +219,7 @@ impl State {
         } else {
             let bytes = std::fs::read(path).map_err(|e| format!("Couldn't read {}: {e}", path.display()))?;
             let text = String::from_utf8_lossy(&bytes).into_owned();
-            let own = crate::plugins::js_folder();
-            let read_only = daw_jsfx::reaper_effects().is_some_and(|r| path.starts_with(r)) && !own.is_some_and(|o| path.starts_with(o));
+            let read_only = std::fs::metadata(path).is_ok_and(|m| m.permissions().readonly());
             self.code.next += 1;
             let mut edit = TextEdit::new(text.as_str());
             edit.set_caret(0);

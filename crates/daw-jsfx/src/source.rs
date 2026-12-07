@@ -21,7 +21,7 @@ pub struct Slider {
     pub name: String,
     /// Named with a leading `-`: it works but isn't shown.
     pub hidden: bool,
-    /// The folder under REAPER's Data folder a file slider picks from.
+    /// The folder under the Data folder beside the Effects folder a file slider picks from.
     pub folder: Option<String>,
 }
 
