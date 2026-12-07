@@ -2768,8 +2768,9 @@ pub fn run(options: Options) {
             }),
             ("analyser", |s| {
                 s.dock = Dock::Analyser;
-                for (i, l) in s.lives.spectrum.iter().enumerate() {
-                    l.set((0.85 - i as f32 * 0.009 - ((i as f32 * 0.7).sin() * 0.06)).clamp(0.0, 1.0));
+                let demo: [f32; daw_engine::BANDS] = std::array::from_fn(|i| (0.85 - i as f32 * 0.009 - ((i as f32 * 0.7).sin() * 0.06)).clamp(0.0, 1.0));
+                for _ in 0..8 {
+                    s.lives.show_spectrum(&demo);
                 }
             }),
             ("items", crate::demo::items),

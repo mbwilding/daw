@@ -956,6 +956,12 @@ pub fn display(s: &State, key: &str, size: [f32; 2], db: f32, step: f32, layers:
     display_in(s, key, size, FreqView::FULL, db, step, layers)
 }
 
+/// An output spectrum filling a display `size`.
+pub fn spectrum_curve(lives: &[rune_ui::Live<[f32; 4]>], [w, h]: [f32; 2]) -> El {
+    let uniforms = lives.iter().fold(ShaderUniforms::new(), |u, l| u.live_vec4(l));
+    el().absolute(0.0, 0.0).size(w, h).fill(fg(0.0).alpha(0.001)).shader(ElementShader::new(SPECTRUM.with(|s| s.clone())).uniforms(uniforms))
+}
+
 /// [`display`] showing the part `v` of the frequency axis.
 pub fn display_in(s: &State, key: &str, size: [f32; 2], v: FreqView, db: f32, step: f32, layers: Vec<El>) -> El {
     let [w, h] = size;

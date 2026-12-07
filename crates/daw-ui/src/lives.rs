@@ -3,7 +3,7 @@
 use crate::kit::{Level, Meter};
 use daw_core::fx::{DisplayMode, MeterScale};
 use daw_core::{Project, TrackId, clock};
-use daw_engine::{Analysis, BANDS, Feed};
+use daw_engine::{Analysis, Feed};
 use rune_ui::{Color, Live, LiveText};
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, VecDeque};
@@ -26,7 +26,9 @@ pub struct Lives {
     pub master: Meter,
     /// The master's pairs past 1/2, when it carries more.
     pub master_pairs: [Meter; daw_engine::MASTER_CHANNELS / 2 - 1],
-    pub spectrum: Vec<Level>,
+    /// The master's spectrum, drawn as the effect editors draw theirs.
+    pub master_curve: [Live<[f32; 4]>; CURVE / 4],
+    master_held: RefCell<[f32; CURVE]>,
     pub momentary: LiveText,
     pub short_term: LiveText,
     pub integrated: LiveText,
@@ -329,7 +331,8 @@ impl Lives {
             cpu_bar: Level::default(),
             master: Meter::default(),
             master_pairs: std::array::from_fn(|_| Meter::default()),
-            spectrum: (0..BANDS).map(|_| Level::default()).collect(),
+            master_curve: std::array::from_fn(|_| Live::new([0.0; 4])),
+            master_held: RefCell::new([0.0; CURVE]),
             momentary: LiveText::new("−∞".to_string()),
             short_term: LiveText::new("−∞".to_string()),
             integrated: LiveText::new("−∞".to_string()),
@@ -479,9 +482,7 @@ impl Lives {
             self.cpu_bar.set(f.load);
         }
         if let Some(a) = analysis {
-            for (level, v) in self.spectrum.iter().zip(a.spectrum) {
-                level.set(v);
-            }
+            self.show_spectrum(&a.spectrum);
             self.show(&self.momentary, &s.momentary, |o| write_lufs(o, a.momentary));
             self.show(&self.short_term, &s.short_term, |o| write_lufs(o, a.short_term));
             self.show(&self.integrated, &s.integrated, |o| {
@@ -596,6 +597,10 @@ impl Lives {
         self.fx_out.apply(peaks, dt);
         let mut h = self.history.borrow_mut();
         h.loudest_out = h.loudest_out.max(daw_core::mix::gain_to_db(peaks[0].max(peaks[1])).max(-200.0));
+    }
+
+    pub fn show_spectrum(&self, spectrum: &[f32]) {
+        follow_curve(&mut self.master_held.borrow_mut(), spectrum, &self.master_curve, [0.0, 1.0]);
     }
 
     /// Show the watched effect's input and key spectra, empty when not shown.

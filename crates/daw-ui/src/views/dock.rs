@@ -2,7 +2,6 @@ use super::mixer;
 use crate::app::{Dock, State};
 use crate::kit::{self, empty_state, icon, meter, stat, well};
 use crate::theme::*;
-use daw_engine::BANDS;
 use rune_ui::{Color, El, PopupItem, PopupMenu, Tx, col, el, row, text};
 
 const MASTER_H: f32 = 170.0;
@@ -34,11 +33,9 @@ fn analyser(s: &State) -> El {
     let floor = daw_engine::SPECTRUM_FLOOR_DB;
     let y_of = |db: f32| (db / floor).clamp(0.0, 1.0) * h;
     let grid = SPECTRUM_DB.iter().map(|&db| el().absolute(0.0, y_of(db).min(h - 1.0)).w_full().h(1.0).fill(fg(if db == 0.0 { 0.08 } else { 0.04 })));
-    let bars = row().absolute(0.0, 0.0).w_full().h(h).gap(3.0).items_end().children((0..BANDS).map(|i| {
-        let f = i as f32 / (BANDS - 1) as f32;
-        meter::column(&lives.spectrum[i], h, hsl((20.0 - f * 190.0 + 360.0) % 360.0, 0.92, 0.62))
-    }));
-    let area = el().key("spectrum-area").grow(1.0).min_w(0.0).min_h(0.0).clip_rounded(3.0).children(grid).child(bars);
+    let lines = [10.0f32, 100.0, 1000.0, 10_000.0].into_iter().flat_map(|decade| (1..10).map(move |m| (decade * m as f32, m))).filter(|(hz, _)| (20.0..=20_000.0).contains(hz)).map(|(hz, m)| el().absolute((hz / 20.0).log10() / 3.0 * w, 0.0).w(1.0).h(h).fill(fg(if m == 1 { 0.07 } else { 0.03 })));
+    let curve = super::fx_kit::spectrum_curve(&lives.master_curve, [w, h]);
+    let area = el().key("spectrum-area").grow(1.0).min_w(0.0).min_h(0.0).clip_rounded(3.0).children(lines).children(grid).child(curve);
     let db_axis = el().w(AXIS_W).h_full().children(SPECTRUM_DB.iter().map(|&db| {
         let label = if db == 0.0 { "0".to_string() } else { format!("{db:.0}") };
         text(label).font(MONO).color(GHOST()).absolute(0.0, (y_of(db) - 7.0).clamp(-2.0, h - 12.0)).w(AXIS_W - 6.0).align(rune_ui::Align::End)

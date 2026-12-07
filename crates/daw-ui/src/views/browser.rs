@@ -680,19 +680,23 @@ pub fn view(s: &State) -> El {
     }));
     let up = current.as_ref().and_then(|d| d.parent()).map(Path::to_path_buf);
     let name = current.as_ref().map(|d| d.file_name().map_or_else(|| d.display().to_string(), |n| n.to_string_lossy().into_owned())).unwrap_or_else(|| "Files".into());
-    let heading = row().h(32.0).px(6.0).gap(8.0).center_y().radius(8.0);
-    let heading = match up {
-        Some(p) => heading
+    let heading = caption(&name).truncate();
+    let parent = up.map(|p| {
+        row()
             .key("browser-up")
-            .hover_fill(fg(0.06))
+            .h(32.0)
+            .px(10.0)
+            .gap(10.0)
+            .center_y()
+            .radius(9.0)
+            .hover_fill(fg(0.04))
             .role("button")
             .label("Up one folder")
             .help("Up one folder")
-            .child(icon::UP.el(16.0, TEXT_2()))
-            .on_press(move |s: &mut State| s.browser.go(p.clone())),
-        None => heading,
-    };
-    let heading = heading.child(caption(&name).grow(1.0).min_w(0.0).truncate());
+            .child(icon::FOLDER.el(16.0, hex(0x5B8CFF)))
+            .child(text("..").font(BODY).color(TEXT()))
+            .on_press(move |s: &mut State| s.browser.go(p.clone()))
+    });
     let body = if let Some(err) = &b.error {
         kit::empty_state(icon::FOLDER, "Can't read this folder", err)
     } else if b.entries.is_empty() {
@@ -707,7 +711,7 @@ pub fn view(s: &State) -> El {
         .child(places)
         .child(drives)
         .child(heading)
-        .child(col().key("browser-list").grow(1.0).min_h(0.0).scroll(rune_ui::ScrollSpec::default()).child(body));
+        .child(col().key("browser-list").grow(1.0).min_h(0.0).gap(2.0).scroll(rune_ui::ScrollSpec::default()).children(parent).child(body));
     if let Some(sel) = b.selected.as_ref().and_then(|p| b.entries.iter().find(|e| &e.path == p)) {
         let ext = sel.path.extension().map(|e| e.to_string_lossy().to_uppercase()).unwrap_or_default();
         panel = panel.child(
