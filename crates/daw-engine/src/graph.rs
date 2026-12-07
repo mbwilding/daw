@@ -216,6 +216,13 @@ pub struct Node {
     pub sent: Vec<daw_host::Event>,
     pub sent_sysex: Vec<u8>,
     pub passes_midi: bool,
+    /// Its fader's work this block when its own thread did it, as nothing needed its sound
+    /// before the fader in between, for the audio thread to read the meters from.
+    pub(crate) faded: Option<crate::processor::Measured>,
+    /// Nanoseconds its threads spent on its sources and its chain this block, for the audio
+    /// thread to add to its cost cell: neighbouring cells share a cache line, which threads
+    /// would fight over.
+    pub(crate) took: (u64, u64),
     /// Holds back the track's own items and input to line up with folder children
     /// or sends that reach it later through plugins with latency.
     pub source_delay: Option<Delay>,
@@ -972,6 +979,13 @@ pub fn adopt_chain((new, new_over): (&mut [(usize, Stage)], &mut Overs), (old, o
 /// Blocks between sorting each level's tracks by what they cost.
 const REORDER: u32 = 64;
 
+/// Nanoseconds of a block's work worth handing another thread.
+const SHARE: u64 = 25_000;
+
+fn helpers_for(ns: u64) -> usize {
+    (ns / REORDER as u64 / SHARE) as usize
+}
+
 impl Graph {
     /// Every [`REORDER`] blocks, sort each level's tracks by what they cost since last time,
     /// costliest first.
@@ -984,9 +998,11 @@ impl Graph {
             let total = self.costs[n.cost].load(std::sync::atomic::Ordering::Relaxed);
             *s = (total, total.saturating_sub(s.0));
         }
+        self.source_helpers = helpers_for(std::mem::take(&mut self.source_ns));
         let mut from = 0;
-        for &to in &self.levels {
+        for (l, &to) in self.levels.iter().enumerate() {
             self.order[from..to].sort_unstable_by_key(|&i| std::cmp::Reverse(self.spent[i].1));
+            self.helpers[l] = helpers_for(std::mem::take(&mut self.level_ns[l]));
             from = to;
         }
     }
@@ -1333,6 +1349,14 @@ pub struct Graph {
     /// Each track's cost so far and since the order was last sorted, by node.
     pub spent: Box<[(u64, u64)]>,
     pub blocks: u32,
+    /// How many helper threads each level's chains are worth, and the sources, from what
+    /// they cost lately: light work runs quicker on fewer threads than on all of them.
+    pub helpers: Box<[usize]>,
+    pub source_helpers: usize,
+    /// Nanoseconds spent on each level's chains and on the sources since the helpers were
+    /// last worked out.
+    pub level_ns: Box<[u64]>,
+    pub source_ns: u64,
     /// Some track sends its MIDI to another.
     pub midi_sends: bool,
     /// Each track's channel pairs past 1/2, by slot: none for a stereo track.
@@ -1566,7 +1590,7 @@ pub fn compile(project: &Project, sample_rate: f64, generation: u64, clips: &dyn
                 VcaLead { volume_db: l.volume_db, pan: l.pan, auto: autos(l, &[]), pre_fx: daw_core::group::vca_pre_fx(&project.tracks, &project.groups, slot, j) }
             }).collect();
             let stage = t.stage(project.pan_law);
-            (rank[slot], Node { track: t.id, slot, gain: vca_stage(stage, &leads[slot], &project.tracks, &project.groups, slot).gains(), feeding: feeding[slot], vca, parent, to_master, audible: audible[slot], items, clicks, input, mono: t.mono, midi, controllers, prev: None, live, out: None, fx, wet, quiet, compensates, over, flow, stage, auto, sends, events: Vec::with_capacity(if has_plugins || instruments || sends_midi || hears || t.fx.iter().any(|s| s.modulation.hears_notes()) { EVENTS } else { 0 }), sent: Vec::new(), sent_sysex: Vec::new(), passes_midi: false, source_delay: None, out_delay: None, cost: 0, compensation: 0, latency: 0, keys, hw, outs, parent_chans, voices: Vec::new() })
+            (rank[slot], Node { track: t.id, slot, gain: vca_stage(stage, &leads[slot], &project.tracks, &project.groups, slot).gains(), feeding: feeding[slot], vca, parent, to_master, audible: audible[slot], items, clicks, input, mono: t.mono, midi, controllers, prev: None, live, out: None, fx, wet, quiet, compensates, over, flow, stage, auto, sends, events: Vec::with_capacity(if has_plugins || instruments || sends_midi || hears || t.fx.iter().any(|s| s.modulation.hears_notes()) { EVENTS } else { 0 }), sent: Vec::new(), sent_sysex: Vec::new(), passes_midi: false, faded: None, took: (0, 0), source_delay: None, out_delay: None, cost: 0, compensation: 0, latency: 0, keys, hw, outs, parent_chans, voices: Vec::new() })
         })
         .collect();
     nodes.sort_by_key(|n| n.0);
@@ -1604,6 +1628,10 @@ pub fn compile(project: &Project, sample_rate: f64, generation: u64, clips: &dyn
         order: (0..nodes.len()).collect(),
         spent: vec![(0, 0); nodes.len()].into_boxed_slice(),
         blocks: 0,
+        helpers: vec![usize::MAX; levels.len()].into_boxed_slice(),
+        source_helpers: usize::MAX,
+        level_ns: vec![0; levels.len()].into_boxed_slice(),
+        source_ns: 0,
         nodes,
         levels,
         buffers: vec![[0.0; MAX_BLOCK * 2]; count],

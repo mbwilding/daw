@@ -17,6 +17,7 @@ pub struct Options {
     pub rate: u32,
     pub block: usize,
     pub json: Option<PathBuf>,
+    pub dry: bool,
 }
 
 pub fn run(o: &Options) -> Result<(), String> {
@@ -32,6 +33,7 @@ pub fn run(o: &Options) -> Result<(), String> {
             (p, clips, format!("synthetic: {} audio tracks, {} synths", o.tracks, o.synths))
         }
     };
+    let (project, what) = if o.dry { (dry(project), format!("{what}, dry")) } else { (project, what) };
     let seconds = if o.project.is_some() { project.end().max(1.0) } else { o.seconds };
     let engine = engine(&project, &clips, o.rate, o.block, seconds);
     let budget = o.block as f64 / o.rate as f64 * 1000.0;
@@ -118,6 +120,18 @@ fn session(tracks: usize, synths: usize, secs: f64, rate: u32) -> (Project, Hash
     }
     p.master.fx = fx(&["EQ", "Multiband", "Limiter"]);
     (p, clips)
+}
+
+/// The session with nothing but its items: no effects, instruments, sends or envelopes.
+fn dry(mut p: Project) -> Project {
+    for t in &mut p.tracks {
+        t.fx.clear();
+        t.sends.clear();
+        t.automation.clear();
+    }
+    p.master.fx.clear();
+    p.master.automation.clear();
+    p
 }
 
 /// Seconds of noise with a tone in it, different for every `seed`.

@@ -1609,14 +1609,16 @@ impl Processor {
             let misses = AtomicU64::new(0);
             let nodes = Shards::new(&mut g.nodes);
             let buffers = Shards::new(&mut g.buffers);
-            let costs = &*g.costs;
-            self.pool.run(nodes.len, &|i| {
+            self.pool.run(nodes.len, g.source_helpers, &|i| {
                 let began = Instant::now();
                 // SAFETY: each index is one node, and each node has a buffer of its own.
                 let node = unsafe { nodes.get(i) };
                 let buf = unsafe { &mut buffers.get(node.slot)[..n * 2] };
-                misses.fetch_add(sources(node, buf, heard, span, fade, input), Ordering::Relaxed);
-                costs[node.cost].fetch_add(began.elapsed().as_nanos() as u64, Ordering::Relaxed);
+                let missed = sources(node, buf, heard, span, fade, input);
+                if missed > 0 {
+                    misses.fetch_add(missed, Ordering::Relaxed);
+                }
+                node.took.0 = began.elapsed().as_nanos() as u64;
             });
             self.misses += misses.into_inner();
         }
@@ -1633,7 +1635,7 @@ impl Processor {
         let transport = &transport;
         g.reorder();
         let mut from = 0;
-        for &to in &g.levels {
+        for (level, &to) in g.levels.iter().enumerate() {
             for node in &mut g.nodes[from..to] {
                 send_audio((&mut g.buffers, &mut g.extra), node, SendMode::PreFx, n, (t0, t1));
             }
@@ -1644,7 +1646,7 @@ impl Processor {
                 let watched = Shard(&mut self.watch_taps as *mut rtrb::Producer<f32>);
                 let compare = Shard(&mut self.other_taps as *mut rtrb::Producer<f32>);
                 let (taps, shared, costs, order) = (&g.taps, &*self.shared, &*g.costs, &g.order[from..to]);
-                self.pool.run(nodes.len, &|k| {
+                self.pool.run(nodes.len, g.helpers[level], &|k| {
                     let began = Instant::now();
                     // SAFETY: as above, `order` naming each node once; only the watched node's
                     // chain reaches the watch taps.
@@ -1672,17 +1674,19 @@ impl Processor {
                     let sent = node.out.is_some().then_some((&mut node.sent, &mut node.sent_sysex));
                     node.passes_midi = run_chain((&mut node.fx, &node.wet, &mut node.over, &mut node.quiet), node.flow.as_deref_mut(), buf, (&node.keys, taps, (slot, own)), (&node.events, ctx, transport, span.at), watch, code, (out, other), shared, &cells[1..], sent);
                     node.events.clear();
-                    cells[0].fetch_add(began.elapsed().as_nanos() as u64, Ordering::Relaxed);
+                    let alone = taps[slot].is_none() && !node.sends.iter().any(|s| s.audio && s.mode == SendMode::PreFader) && !(printing.is_some() && node.track.input_track().is_some());
+                    if alone {
+                        node.faded = Some(fader(node, buf, own, n, (t0, t1)));
+                    }
+                    node.took.1 = began.elapsed().as_nanos() as u64;
                 });
             }
             for k in from..to {
                 let node = &mut g.nodes[k];
-                let (g0, g1) = if !node.automated() {
-                    let gain = if node.audible { node.gain } else { daw_core::strip::SILENT };
-                    (gain, gain)
-                } else {
-                    (node.gain_at(t0), node.gain_at(t1))
-                };
+                let (source, chain) = std::mem::take(&mut node.took);
+                g.costs[node.cost].fetch_add(source + chain, Ordering::Relaxed);
+                g.source_ns += source;
+                g.level_ns[level] += chain;
                 let (slot, parent) = (node.slot, node.parent);
                 if let Some(tap) = g.taps[slot].as_mut() {
                     for (t, b) in tap.iter_mut().zip(std::iter::once(&g.buffers[slot]).chain(g.extra[slot].iter())) {
@@ -1706,11 +1710,13 @@ impl Processor {
                     };
                     add_into(&mut g.buffers[o.to][..n * 2], src);
                 }
-                send_audio((&mut g.buffers, &mut g.extra), node, SendMode::PreFader, n, (t0, t1));
-                let m = through(&mut g.buffers[slot][..n * 2], &g0, &g1);
-                for e in g.extra[slot].iter_mut() {
-                    through(&mut e[..n * 2], &g0, &g1);
-                }
+                let m = match node.faded.take() {
+                    Some(m) => m,
+                    None => {
+                        send_audio((&mut g.buffers, &mut g.extra), node, SendMode::PreFader, n, (t0, t1));
+                        fader(node, &mut g.buffers[slot], &mut g.extra[slot], n, (t0, t1))
+                    }
+                };
                 let held = &mut g.meters.tracks[slot];
                 *held = [held[0].max(m.post[0]), held[1].max(m.post[1])];
                 let pre = &mut g.meters.pre[slot];
@@ -1915,7 +1921,7 @@ impl Processor {
 const POWER_SPAN: u32 = 1 << 20;
 
 /// What a block measured on its way through a gain stage.
-struct Measured {
+pub(crate) struct Measured {
     pre: [f32; 2],
     post: [f32; 2],
     /// Sums of squares: after, then before.
@@ -1924,6 +1930,20 @@ struct Measured {
 
 /// Put interleaved stereo `buf` through gains moving from `g0` to `g1` across it, measuring it
 /// before and after.
+/// Run a track's channels through its fader over the block, measuring its main pair.
+fn fader(node: &crate::graph::Node, buf: &mut [f32], extra: &mut [crate::graph::Buffer], n: usize, (t0, t1): (f64, f64)) -> Measured {
+    let (g0, g1) = if !node.automated() {
+        let gain = if node.audible { node.gain } else { daw_core::strip::SILENT };
+        (gain, gain)
+    } else {
+        (node.gain_at(t0), node.gain_at(t1))
+    };
+    for e in extra.iter_mut() {
+        through(&mut e[..n * 2], &g0, &g1);
+    }
+    through(&mut buf[..n * 2], &g0, &g1)
+}
+
 fn through(buf: &mut [f32], g0: &daw_core::strip::Gains, g1: &daw_core::strip::Gains) -> Measured {
     let mut m = Measured { pre: [0.0; 2], post: [0.0; 2], power: [0.0; 4] };
     let frames = buf.len() / 2;

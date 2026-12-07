@@ -90,6 +90,9 @@ enum Command {
         /// Also write the numbers to this JSON file.
         #[arg(long)]
         json: Option<PathBuf>,
+        /// Strip every effect, instrument, send and envelope, leaving items summed to the master.
+        #[arg(long)]
+        dry: bool,
     },
     /// List the plugins in one file, for a scan that keeps each plugin in its own process.
     #[command(hide = true)]
@@ -203,7 +206,7 @@ fn main() -> ExitCode {
                 ExitCode::FAILURE
             }
         },
-        Some(Command::Bench { project, tracks, synths, seconds, rate, block, json }) => match bench::run(&bench::Options { project, tracks, synths, seconds, rate, block: block.clamp(16, daw_engine::MAX_BLOCK * 16), json }) {
+        Some(Command::Bench { project, tracks, synths, seconds, rate, block, json, dry }) => match bench::run(&bench::Options { project, tracks, synths, seconds, rate, block: block.clamp(16, daw_engine::MAX_BLOCK * 16), json, dry }) {
             Ok(()) => ExitCode::SUCCESS,
             Err(e) => {
                 log::error!("{e}");

@@ -20,6 +20,8 @@ struct Shared {
     next: AtomicUsize,
     done: AtomicUsize,
     inside: AtomicUsize,
+    /// How many workers the job wants: the rest keep heading for sleep.
+    helpers: AtomicUsize,
     quit: AtomicBool,
 }
 
@@ -55,7 +57,7 @@ impl Pool {
         let handles: Vec<JoinHandle<()>> = (0..workers)
             .filter_map(|k| {
                 let s = shared.clone();
-                thread::Builder::new().name(format!("daw-audio-{k}")).spawn(move || work(&s)).ok()
+                thread::Builder::new().name(format!("daw-audio-{k}")).spawn(move || work(&s, k)).ok()
             })
             .collect();
         let threads = handles.iter().map(|h| h.thread().clone()).collect();
@@ -66,10 +68,11 @@ impl Pool {
         self.threads.len()
     }
 
-    /// Run `f` for every index below `count` across the workers and this thread, returning
-    /// once every one has run.
-    pub fn run(&self, count: usize, f: &(dyn Fn(usize) + Sync)) {
-        if self.threads.is_empty() || count < 2 {
+    /// Run `f` for every index below `count` across up to `helpers` workers and this thread,
+    /// returning once every one has run.
+    pub fn run(&self, count: usize, helpers: usize, f: &(dyn Fn(usize) + Sync)) {
+        let helpers = helpers.min(self.threads.len()).min(count.saturating_sub(1));
+        if helpers == 0 {
             (0..count).for_each(f);
             return;
         }
@@ -78,8 +81,9 @@ impl Pool {
         s.next.store(0, SeqCst);
         s.done.store(0, SeqCst);
         s.job.store((&job as *const Job).cast_mut().cast(), SeqCst);
+        s.helpers.store(helpers, SeqCst);
         s.epoch.fetch_add(1, SeqCst);
-        for t in self.threads.iter().take(count - 1) {
+        for t in self.threads.iter().take(helpers) {
             t.unpark();
         }
         take(s, &job);
@@ -106,17 +110,21 @@ impl Drop for Pool {
 }
 
 fn take(s: &Shared, job: &Job) {
+    let mut done = 0;
     loop {
         let i = s.next.fetch_add(1, SeqCst);
         if i >= job.count {
             break;
         }
         let _ = catch_unwind(AssertUnwindSafe(|| (job.f)(i)));
-        s.done.fetch_add(1, SeqCst);
+        done += 1;
+    }
+    if done > 0 {
+        s.done.fetch_add(done, SeqCst);
     }
 }
 
-fn work(s: &Shared) {
+fn work(s: &Shared, k: usize) {
     let mut seen = s.epoch.load(SeqCst);
     loop {
         let mut idle = 0u32;
@@ -127,7 +135,9 @@ fn work(s: &Shared) {
             let e = s.epoch.load(SeqCst);
             if e != seen {
                 seen = e;
-                break;
+                if k < s.helpers.load(SeqCst) {
+                    break;
+                }
             }
             idle += 1;
             if idle < 4_000 {
@@ -158,7 +168,7 @@ mod tests {
         let hits: Vec<AtomicUsize> = (0..64).map(|_| AtomicUsize::new(0)).collect();
         for round in 0..2_000 {
             let count = 1 + round % 64;
-            pool.run(count, &|i| {
+            pool.run(count, round % 5, &|i| {
                 hits[i].fetch_add(1, SeqCst);
             });
         }
