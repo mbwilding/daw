@@ -969,7 +969,28 @@ pub fn adopt_chain((new, new_over): (&mut [(usize, Stage)], &mut Overs), (old, o
     }
 }
 
+/// Blocks between sorting each level's tracks by what they cost.
+const REORDER: u32 = 64;
+
 impl Graph {
+    /// Every [`REORDER`] blocks, sort each level's tracks by what they cost since last time,
+    /// costliest first.
+    pub fn reorder(&mut self) {
+        self.blocks = self.blocks.wrapping_add(1);
+        if !self.blocks.is_multiple_of(REORDER) {
+            return;
+        }
+        for (s, n) in self.spent.iter_mut().zip(&self.nodes) {
+            let total = self.costs[n.cost].load(std::sync::atomic::Ordering::Relaxed);
+            *s = (total, total.saturating_sub(s.0));
+        }
+        let mut from = 0;
+        for &to in &self.levels {
+            self.order[from..to].sort_unstable_by_key(|&i| std::cmp::Reverse(self.spent[i].1));
+            from = to;
+        }
+    }
+
     fn stages(&mut self) -> impl Iterator<Item = &mut Stage> {
         self.nodes.iter_mut().flat_map(|n| n.fx.iter_mut()).chain(self.master_fx.iter_mut()).map(|(_, s)| s)
     }
@@ -1095,11 +1116,6 @@ pub struct Region {
 impl Region {
     pub fn edges(&self) -> Edges<'_> {
         Edges { start: self.start, end: self.end, gain: self.gain, balance: self.balance, fade_in: self.fade_in, fade_out: self.fade_out, shapes: self.shapes, declick: self.declick, channels: self.channels, volume: self.volume.as_deref(), pan: self.pan.as_deref(), mute: self.mute.as_deref() }
-    }
-
-    /// The source frames it reads to play timeline frames `a` to `b`.
-    pub fn source_span(&self, a: i64, b: i64) -> (usize, usize) {
-        crate::stretch::source_range(Some(&self.live.map), (self.start, self.offset), (a, b), self.clip.frames())
     }
 
     /// Frames before its start that it begins working out its sound.
@@ -1311,6 +1327,12 @@ pub struct Graph {
     /// Where each level of `nodes` ends. A level's tracks hear only tracks in levels before it,
     /// so they can be worked out at once.
     pub levels: Vec<usize>,
+    /// The order each level's tracks go to the threads: the costliest first, so a heavy one
+    /// isn't left to start last while the other threads wait for it.
+    pub order: Box<[usize]>,
+    /// Each track's cost so far and since the order was last sorted, by node.
+    pub spent: Box<[(u64, u64)]>,
+    pub blocks: u32,
     /// Some track sends its MIDI to another.
     pub midi_sends: bool,
     /// Each track's channel pairs past 1/2, by slot: none for a stereo track.
@@ -1579,6 +1601,9 @@ pub fn compile(project: &Project, sample_rate: f64, generation: u64, clips: &dyn
         monitoring,
         armed: project.tracks.iter().any(|t| t.armed),
         generation,
+        order: (0..nodes.len()).collect(),
+        spent: vec![(0, 0); nodes.len()].into_boxed_slice(),
+        blocks: 0,
         nodes,
         levels,
         buffers: vec![[0.0; MAX_BLOCK * 2]; count],
@@ -1615,6 +1640,30 @@ pub fn compile(project: &Project, sample_rate: f64, generation: u64, clips: &dyn
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn each_level_hands_out_its_costliest_tracks_first() {
+        let mut p = Project::default();
+        for _ in 0..4 {
+            let t = p.new_track();
+            p.tracks.push(t);
+        }
+        let mut g = compile(&p, 48_000.0, 1, &|_| None, &mut |_, _, _| None);
+        assert_eq!(g.levels, [4]);
+        let spend = |g: &Graph, ns: [u64; 4]| {
+            for (n, ns) in g.nodes.iter().zip(ns) {
+                g.costs[n.cost].fetch_add(ns, std::sync::atomic::Ordering::Relaxed);
+            }
+        };
+        spend(&g, [10, 40, 20, 30]);
+        (0..REORDER).for_each(|_| g.reorder());
+        assert_eq!(*g.order, [1, 3, 2, 0]);
+        spend(&g, [50, 0, 0, 0]);
+        (0..REORDER - 1).for_each(|_| g.reorder());
+        assert_eq!(*g.order, [1, 3, 2, 0], "only every so often");
+        g.reorder();
+        assert_eq!(g.order[0], 0, "by what they cost lately");
+    }
 
     #[test]
     fn every_click_wave_sounds_as_loud_as_a_sine() {

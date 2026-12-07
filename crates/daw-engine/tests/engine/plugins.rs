@@ -624,3 +624,22 @@ fn parameter_modulation_runs_a_block_at_a_time_on_track_and_take_chains() {
         assert!((db(left[rate * 3 / 4]) - 12.0).abs() < 0.1, "take {on_take}: the square's top: {}", db(left[rate * 3 / 4]));
     }
 }
+
+/// A render tells plugins it's offline, as REAPER does, so a sampler streaming from disk
+/// waits for its samples rather than rendering the silence it plays live while they load.
+#[test]
+fn a_render_waits_for_a_plugin_streaming_from_disk() {
+    let path = installed();
+    let info = daw_host::describe(Format::Clap, &path).unwrap().into_iter().find(|p| p.name == "Test Streamer").unwrap();
+    let catalog = Catalog { plugins: vec![info.clone()], ..Default::default() };
+    let mut project = Project { metronome: false, ..Default::default() };
+    let mut t = project.new_track();
+    t.items.push(Item::audio("dc.wav", 0.0, 1.0));
+    t.fx.push(FxSlot::plugin(&info.name, PluginFormat::Clap, PluginRef::new(&info.id, &info.vendor, Some(path.clone()))));
+    project.tracks.push(t);
+    let source = Arc::new(Clip::from_planes("dc.wav", 48_000, [vec![0.5; 48_000], vec![0.5; 48_000]]));
+    let first = |project: &Project| daw_engine::render(project, 48_000, &catalog, |_| Some(source.clone()), |_| {}).chunks(2).position(|f| f[0] != 0.0);
+    let streamed = first(&project);
+    project.tracks[0].fx.clear();
+    assert_eq!(streamed, first(&project), "the render has sound as soon as it would dry");
+}

@@ -114,21 +114,19 @@ fn run(project: &Project, rate: u32, catalog: &daw_host::Catalog, clips: impl Fn
     let frames = frames.ceil() as usize;
     let fastest = project.rate_lane().filter(|_| enveloped).map_or(1.0, |l| l.curve.points.iter().map(|p| p.value).fold(1.0, f64::max).min(daw_core::automation::RATE_MAX));
     let first = (start.max(0.0) * rate as f64).round() as i64;
-    let plan = crate::graph::compile(&project, rate as f64, 0, &clips, &mut |_, _, _| None);
-    let regions: Vec<_> = plan.nodes.iter().flat_map(|n| &n.items).collect();
-    let _pins: Vec<_> = regions.iter().map(|r| r.clip.pin()).collect();
-    let samples: Vec<_> = plan.nodes.iter().flat_map(|n| &n.clicks).flat_map(|c| &c.sounds).filter_map(|s| s.sample.as_ref()).collect();
-    let _sample_pins: Vec<_> = samples.iter().map(|c| c.pin()).collect();
-    for c in &samples {
-        let _ = c.ensure(0..c.frames());
-    }
-    let (mut engine, mut processor) = Engine::offline(&project, rate);
+    let (mut engine, mut processor) = Engine::offline_to_sync(rate);
+    processor.set_workers(crate::pool::render_workers(project.tracks.len()));
     engine.set_catalog(catalog.clone());
     // Before the graph is built, so it comes with every stretcher a play rate keeping the pitch needs.
     engine.set_rate(1.0, project.preserve_pitch);
     engine.sync(&project, clips);
     engine.seek(start.max(0.0));
     engine.play();
+    let (spans, samples) = processor.sources();
+    let _pins: Vec<_> = spans.iter().map(|s| s.clip.pin()).chain(samples.iter().map(|c| c.pin())).collect();
+    for c in &samples {
+        let _ = c.ensure(0..c.frames());
+    }
     let latencies: Vec<usize> = tracks.iter().map(|&t| engine.track_latency(t)).collect();
     let lead = engine.latency();
     let skip = latencies.iter().copied().fold(lead, usize::max);
@@ -143,11 +141,9 @@ fn run(project: &Project, rate: u32, catalog: &daw_host::Catalog, clips: impl Fn
             at = processor.position();
         }
         let (a, b) = (at, at + ((chunk.len() / channels) as f64 * fastest).ceil() as i64);
-        for r in &regions {
-            let (x, y) = (a.max(r.start - r.lead()), b.min(r.end));
-            if x < y {
-                let (from, to) = r.source_span(x, y);
-                let _ = r.clip.ensure(from..to);
+        for s in &spans {
+            if let Some((from, to)) = s.source(a, b) {
+                let _ = s.clip.ensure(from..to);
             }
         }
         engine.automate_plugins(&project, a as f64 / rate as f64);

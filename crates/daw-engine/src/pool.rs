@@ -30,12 +30,23 @@ pub struct Pool {
 }
 
 /// How many threads help the audio thread: `DAW_THREADS` when set, else one fewer than the
-/// cores, up to 15.
+/// cores, up to 15, leaving the rest of the machine room while it plays.
 pub fn workers() -> usize {
-    if let Some(n) = std::env::var("DAW_THREADS").ok().and_then(|v| v.parse::<usize>().ok()) {
-        return n.saturating_sub(1);
-    }
-    thread::available_parallelism().map_or(1, |n| n.get()).saturating_sub(1).min(15)
+    chosen().unwrap_or_else(|| cores().min(15))
+}
+
+/// How many threads help a render of `tracks` tracks: one fewer than every core, as no more
+/// than the tracks can use.
+pub fn render_workers(tracks: usize) -> usize {
+    chosen().unwrap_or_else(cores).min(tracks.saturating_sub(1))
+}
+
+fn chosen() -> Option<usize> {
+    std::env::var("DAW_THREADS").ok().and_then(|v| v.parse::<usize>().ok()).map(|n| n.saturating_sub(1))
+}
+
+fn cores() -> usize {
+    thread::available_parallelism().map_or(1, |n| n.get()).saturating_sub(1)
 }
 
 impl Pool {

@@ -9,6 +9,7 @@ use clap_sys::audio_buffer::clap_audio_buffer;
 use clap_sys::entry::clap_plugin_entry;
 use clap_sys::events::*;
 use clap_sys::ext::audio_ports::*;
+use clap_sys::ext::render::{CLAP_EXT_RENDER, CLAP_RENDER_OFFLINE, CLAP_RENDER_REALTIME, clap_plugin_render};
 use clap_sys::ext::audio_ports_config::*;
 use clap_sys::ext::configurable_audio_ports::*;
 use clap_sys::ext::gui::*;
@@ -611,6 +612,13 @@ impl crate::Driver for Driver {
         }
         self.inst.active.store(true, Ordering::Release);
         Ok(Box::new(ClapAudio::new(self.inst.clone(), queue, &ins, &outs, max_frames as usize, channels)))
+    }
+
+    fn set_offline(&mut self, on: bool) {
+        let ext: *const clap_plugin_render = unsafe { Instance::ext(self.inst.plugin, CLAP_EXT_RENDER) };
+        if let Some(set) = unsafe { ext.as_ref() }.and_then(|r| r.set) {
+            unsafe { set(self.inst.plugin, if on { CLAP_RENDER_OFFLINE } else { CLAP_RENDER_REALTIME }) };
+        }
     }
 
     fn deactivate(&mut self) {

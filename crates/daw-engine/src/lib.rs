@@ -173,6 +173,7 @@ fn start_plugin(catalog: &daw_host::Catalog, slot: &daw_core::FxSlot, (rate, cha
 /// Start a loaded plugin for a track of `channels`, at `factor` times `rate` with blocks as
 /// many times longer.
 fn restart(p: &mut daw_host::Plugin, (rate, channels, factor): (f64, usize, usize), offline: bool) -> Result<daw_host::Processor, String> {
+    p.set_offline(offline);
     let mut run = p.activate(rate * factor as f64, (graph::MAX_BLOCK * factor) as u32, channels).map_err(|e| e.0)?;
     if offline {
         run.set_patience(std::time::Duration::from_secs(30));
@@ -344,6 +345,12 @@ impl Engine {
         let info = DeviceInfo { host: "Offline".into(), name: "Offline".into(), sample_rate, channels: 2, error: None, note: None, input: None, input_error: None };
         let Parts { engine, processor, .. } = parts(project, info);
         (engine, processor)
+    }
+
+    /// As [`Engine::offline`] for a render, which syncs its project straight after: building
+    /// its effects for a first graph too would be thrown away.
+    pub(crate) fn offline_to_sync(sample_rate: u32) -> (Engine, Processor) {
+        Engine::offline(&Project::default(), sample_rate)
     }
 
     /// As [`Engine::offline`], keeping what the compared sound is tapped into.
@@ -1992,7 +1999,7 @@ mod tests {
             proc.set_workers(workers);
             engine.sync(&p, |_| Some(tone.clone()));
             engine.play();
-            run(&mut proc, 24_000)
+            run(&mut proc, 48_000)
         };
         let one = sound(0);
         assert!(peak(&one) > 0.1);

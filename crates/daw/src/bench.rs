@@ -44,6 +44,8 @@ pub fn run(o: &Options) -> Result<(), String> {
     println!("block    mean {:.3} ms  p50 {:.3}  p99 {:.3}  max {:.3}", f("mean"), f("p50"), f("p99"), f("max"));
     println!("load     {:.1}% of the budget at p50, {:.1}% at p99", f("p50") / budget * 100.0, f("p99") / budget * 100.0);
     println!("speed    {:.1}× real time", engine["realtime"].as_f64().unwrap_or(0.0));
+    let render = render(&project, &clips, o.rate, seconds);
+    println!("render   {:.1}× real time, the whole mix at once; output {}", render["realtime"].as_f64().unwrap_or(0.0), render["hash"].as_str().unwrap_or(""));
     let effects = effects(o.rate, o.block);
     println!("effects  build and one block each:");
     for (k, v) in effects.as_object().into_iter().flatten() {
@@ -54,7 +56,7 @@ pub fn run(o: &Options) -> Result<(), String> {
         println!("{k:<8} {}", v["text"].as_str().unwrap_or(""));
     }
     if let Some(out) = &o.json {
-        let all = json!({ "subject": what, "rate": o.rate, "block": o.block, "seconds": seconds, "engine": engine, "effects": effects, "media": media, "version": daw_core::VERSION, "debug": cfg!(debug_assertions) });
+        let all = json!({ "subject": what, "rate": o.rate, "block": o.block, "seconds": seconds, "engine": engine, "render": render, "effects": effects, "media": media, "version": daw_core::VERSION, "debug": cfg!(debug_assertions) });
         std::fs::write(out, serde_json::to_string_pretty(&all).unwrap_or_default()).map_err(|e| format!("{}: {e}", out.display()))?;
     }
     if cfg!(debug_assertions) {
@@ -224,6 +226,16 @@ const STRETCHED: usize = 8;
 /// What stretching an item live costs: the share of a core each of [`STRETCHED`] items playing
 /// `clip` stretched and pitch shifted on one track takes, beyond playing them as they are, and
 /// how much faster than real time they all play.
+/// Render the whole session as the Render dialog does, and a hash of what came out, so a change
+/// meant only to make it faster can be seen to give the same samples.
+fn render(p: &Project, clips: &HashMap<PathBuf, Arc<Clip>>, rate: u32, secs: f64) -> Value {
+    let t = Instant::now();
+    let out = daw_engine::render_range(p, rate, &Default::default(), |path| clips.get(path).cloned(), (0.0, secs), 0.0, |_| {});
+    let took = t.elapsed().as_secs_f64();
+    let hash = out.iter().fold(0xcbf2_9ce4_8422_2325u64, |h, s| (h ^ s.to_bits() as u64).wrapping_mul(0x100_0000_01b3));
+    json!({ "seconds": took, "realtime": secs / took.max(1e-9), "hash": format!("{hash:016x}") })
+}
+
 fn live_stretch(clip: &Arc<Clip>, rate: u32) -> (f64, f64) {
     let secs = clip.secs().min(10.0);
     let make = |stretched: bool| {

@@ -142,6 +142,8 @@ const PARAMETER_INFO: u32 = 4;
 const STREAM_FORMAT: u32 = 8;
 const LATENCY: u32 = 12;
 const MAX_FRAMES: u32 = 14;
+/// kAudioUnitProperty_OfflineRender: the unit renders offline, not in real time.
+const OFFLINE_RENDER: u32 = 37;
 const RENDER_CALLBACK: u32 = 23;
 const HAS_CF_NAME: u32 = 1 << 27;
 const UNIT_INDEXED: u32 = 1;
@@ -233,6 +235,7 @@ pub struct Driver {
     inst: Arc<Instance>,
     /// The view the unit's editor shows in its window, while it's open.
     view: Option<objc2::rc::Retained<objc2::runtime::AnyObject>>,
+    offline: bool,
 }
 
 #[link(name = "CoreAudioKit", kind = "framework")]
@@ -315,7 +318,7 @@ impl Driver {
         if unsafe { AudioComponentInstanceNew(c, &mut unit) } != 0 || unit.is_null() {
             return err("the Audio Unit failed to start");
         }
-        Ok(Driver { inst: Arc::new(Instance { unit, active: AtomicBool::new(false) }), view: None })
+        Ok(Driver { inst: Arc::new(Instance { unit, active: AtomicBool::new(false) }), view: None, offline: false })
     }
 
     fn u(&self) -> AudioUnit {
@@ -399,6 +402,10 @@ impl crate::Driver for Driver {
         if status == 0 { Ok(()) } else { err("the Audio Unit couldn't load its saved state") }
     }
 
+    fn set_offline(&mut self, on: bool) {
+        self.offline = on;
+    }
+
     fn activate(&mut self, rate: f64, max_frames: u32, _channels: usize, queue: AudioEnd) -> Result<Box<dyn Audio>> {
         let format = StreamFormat { rate, format: u32::from_be_bytes(*b"lpcm"), flags: 1 | 8 | (1 << 5), bytes_per_packet: 4, frames_per_packet: 1, bytes_per_frame: 4, channels: 2, bits: 32, reserved: 0 };
         let size = size_of::<StreamFormat>() as u32;
@@ -417,6 +424,8 @@ impl crate::Driver for Driver {
         if let Some(key) = audio.key.as_mut() {
             feed_from(1, key);
         }
+        let offline = self.offline as u32;
+        unsafe { AudioUnitSetProperty(self.u(), OFFLINE_RENDER, GLOBAL, 0, &offline as *const _ as *const c_void, 4) };
         if unsafe { AudioUnitInitialize(self.u()) } != 0 {
             return err("the Audio Unit couldn't start processing");
         }

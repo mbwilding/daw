@@ -185,6 +185,8 @@ mod op {
     pub const AUDIO_VALUE: u8 = 18;
     /// Show a value the audio half was given, with no reply.
     pub const SHOW: u8 = 19;
+    /// Rendering offline or playing live.
+    pub const OFFLINE: u8 = 20;
 }
 
 // Shared memory and the wake signal.
@@ -652,6 +654,10 @@ impl Driver for Remote {
         let _ = self.call(W::new(op::DEACTIVATE));
     }
 
+    fn set_offline(&mut self, on: bool) {
+        let _ = self.call(W::new(op::OFFLINE).bool(on));
+    }
+
     fn settle(&mut self) {
         if std::mem::take(&mut self.nudged) {
             let _ = self.call(W::new(op::SETTLE));
@@ -971,6 +977,11 @@ impl Host {
             op::ACTIVATE => {
                 let (rate, max, name, channels) = (r.f64()?, r.u32()? as usize, r.str()?, r.u32()? as usize);
                 self.activate(rate, max, &name, channels)?
+            }
+            op::OFFLINE => {
+                let on = r.bool()?;
+                self.driver()?.set_offline(on);
+                w
             }
             op::DEACTIVATE => {
                 self.stop_worker();

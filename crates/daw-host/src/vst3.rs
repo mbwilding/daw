@@ -575,6 +575,7 @@ pub struct Driver {
     frame: ComWrapper<Frame>,
     has_view: Option<bool>,
     inst: Arc<Instance>,
+    offline: bool,
 }
 
 impl Driver {
@@ -609,7 +610,7 @@ impl Driver {
             unsafe { c.setComponentHandler(h.as_ptr()) };
         }
         let inst = Instance { component, processor, controller, separate, points, handler, _host: host, active: AtomicBool::new(false), _module: m };
-        let d = Driver { inst: Arc::new(inst), view: None, frame: ComWrapper::new(Frame::default()), has_view: None };
+        let d = Driver { inst: Arc::new(inst), view: None, frame: ComWrapper::new(Frame::default()), has_view: None, offline: false };
         d.sync_controller();
         Ok(d)
     }
@@ -808,7 +809,8 @@ impl crate::Driver for Driver {
         if unsafe { comp.getBusCount(MediaTypes_::kEvent as MediaType, input) } > 0 {
             unsafe { comp.activateBus(MediaTypes_::kEvent as MediaType, input, 0, 1) };
         }
-        let mut setup = ProcessSetup { processMode: ProcessModes_::kRealtime as int32, symbolicSampleSize: SymbolicSampleSizes_::kSample32 as int32, maxSamplesPerBlock: max_frames as int32, sampleRate: rate };
+        let mode = if self.offline { ProcessModes_::kOffline } else { ProcessModes_::kRealtime } as int32;
+        let mut setup = ProcessSetup { processMode: mode, symbolicSampleSize: SymbolicSampleSizes_::kSample32 as int32, maxSamplesPerBlock: max_frames as int32, sampleRate: rate };
         if !ok(unsafe { self.inst.processor.setupProcessing(&mut setup) }) {
             return err("the plugin can't run at this sample rate and block size");
         }
@@ -822,6 +824,7 @@ impl crate::Driver for Driver {
             a.map_midi(&mapping);
         }
         a.key_bus = aux.map(|i| i as usize).filter(|&i| ins.get(i).is_some_and(|b| b.1.count_ones() > 0));
+        a.mode = mode;
         Ok(Box::new(a))
     }
 
@@ -829,6 +832,10 @@ impl crate::Driver for Driver {
         if self.inst.active.swap(false, Ordering::AcqRel) {
             unsafe { self.inst.component.setActive(0) };
         }
+    }
+
+    fn set_offline(&mut self, on: bool) {
+        self.offline = on;
     }
 
     fn latency(&mut self) -> u32 {
@@ -1089,6 +1096,8 @@ struct Vst3Audio {
     /// The note an MPE member channel plays, so its bend and pressure go to that note.
     voice: [int32; 16],
     next_note: int32,
+    /// Realtime or offline, as processing was set up.
+    mode: int32,
 }
 
 unsafe impl Send for Vst3Audio {}
@@ -1139,6 +1148,7 @@ impl Vst3Audio {
             held: [[-1; 128]; 16],
             voice: [-1; 16],
             next_note: 0,
+            mode: ProcessModes_::kRealtime as int32,
         }
     }
 
@@ -1268,7 +1278,7 @@ impl Audio for Vst3Audio {
         let out_changes = self.out_changes.as_com_ref::<IParameterChanges>().map_or(std::ptr::null_mut(), |r| r.as_ptr());
         let events_ptr = self.events.as_com_ref::<IEventList>().map_or(std::ptr::null_mut(), |r| r.as_ptr());
         let mut data = ProcessData {
-            processMode: ProcessModes_::kRealtime as int32,
+            processMode: self.mode,
             symbolicSampleSize: SymbolicSampleSizes_::kSample32 as int32,
             numSamples: frames as int32,
             numInputs: self.in_buses.len() as int32,

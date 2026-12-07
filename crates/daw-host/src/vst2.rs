@@ -56,6 +56,7 @@ struct Shared {
     rate: AtomicU64,
     block: AtomicU32,
     redraw: AtomicBool,
+    offline: AtomicBool,
 }
 
 fn shared<'a>(effect: *mut AEffect) -> Option<&'a Shared> {
@@ -100,7 +101,12 @@ unsafe extern "C" fn callback(effect: *mut AEffect, opcode: i32, index: i32, val
                 _ => -1,
             }
         }
-        h::GET_CURRENT_PROCESS_LEVEL => if threads::is_audio() { 2 } else { 1 },
+        // kVstProcessLevelOffline while rendering, so it may take its time; else realtime or user.
+        h::GET_CURRENT_PROCESS_LEVEL => match s {
+            Some(s) if s.offline.load(Ordering::Relaxed) => 4,
+            _ if threads::is_audio() => 2,
+            _ => 1,
+        },
         h::GET_LANGUAGE => 1,
         h::UPDATE_DISPLAY => {
             if let Some(s) = s {
@@ -135,7 +141,7 @@ impl Instance {
             return err("the plugin failed to start");
         }
         let params = unsafe { (*effect).num_params }.max(0) as usize;
-        let shared = Box::new(Shared { automated: Automated::new(params), resize: AtomicU64::new(0), rate: AtomicU64::new(0), block: AtomicU32::new(0), redraw: AtomicBool::new(false) });
+        let shared = Box::new(Shared { automated: Automated::new(params), resize: AtomicU64::new(0), rate: AtomicU64::new(0), block: AtomicU32::new(0), redraw: AtomicBool::new(false), offline: AtomicBool::new(false) });
         unsafe { (*effect).host_data = &*shared as *const Shared as isize };
         let inst = Instance { effect, active: AtomicBool::new(false), editor: AtomicBool::new(false), shared, _lib: lib };
         inst.call(op::OPEN, 0, 0, std::ptr::null_mut(), 0.0);
@@ -300,6 +306,10 @@ impl crate::Driver for Driver {
             self.inst.call(op::SET_CHUNK, 0, bytes.len() as isize, bytes.as_mut_ptr() as *mut c_void, 0.0);
         }
         Ok(())
+    }
+
+    fn set_offline(&mut self, on: bool) {
+        self.inst.shared.offline.store(on, Ordering::Relaxed);
     }
 
     fn activate(&mut self, rate: f64, max_frames: u32, channels: usize, queue: AudioEnd) -> Result<Box<dyn Audio>> {

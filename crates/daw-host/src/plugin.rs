@@ -34,6 +34,8 @@ pub struct Plugin {
     width: usize,
     /// The sample rate it was last started at.
     rate: f64,
+    /// It was told it's rendering offline.
+    offline: bool,
     /// Alive while its processor is, which must be gone before it stops.
     running: std::sync::Weak<()>,
     /// The names it gives its notes, as it last said, and whether they changed since asked.
@@ -82,7 +84,7 @@ fn tidy(v: f64) -> f64 {
 
 impl Plugin {
     fn new(info: &PluginInfo, driver: Box<dyn Driver>) -> Plugin {
-        let mut p = Plugin { info: info.clone(), window: None, embed: None, queue: None, pending: Vec::new(), params: Vec::new(), names: Vec::new(), by_id: HashMap::new(), by_name: HashMap::new(), values: Vec::new(), dirty: false, known: Params::default(), driver, opened: None, pictured: false, keyed: false, extra_pairs: 0, channels: 2, width: 2, rate: 0.0, running: std::sync::Weak::new(), note_names: Vec::new(), names_changed: false };
+        let mut p = Plugin { info: info.clone(), window: None, embed: None, queue: None, pending: Vec::new(), params: Vec::new(), names: Vec::new(), by_id: HashMap::new(), by_name: HashMap::new(), values: Vec::new(), dirty: false, known: Params::default(), driver, opened: None, pictured: false, keyed: false, extra_pairs: 0, channels: 2, width: 2, rate: 0.0, offline: false, running: std::sync::Weak::new(), note_names: Vec::new(), names_changed: false };
         p.refresh();
         p.refresh_names();
         p
@@ -298,6 +300,15 @@ impl Plugin {
     /// Start processing at a sample rate, for blocks of up to `max_frames`, with a main bus
     /// as wide as a track of `channels` where the plugin takes it, and narrower, down to
     /// stereo, where it doesn't. The channels it leaves pass through.
+    /// Tell the plugin it's rendering offline rather than playing live, as REAPER does, so it
+    /// waits for what it reads from disk. Takes effect when it next starts processing.
+    pub fn set_offline(&mut self, on: bool) {
+        if self.offline != on {
+            self.offline = on;
+            self.driver.set_offline(on);
+        }
+    }
+
     pub fn activate(&mut self, rate: f64, max_frames: u32, channels: usize) -> Result<Processor> {
         if self.queue.is_some() {
             return err("the plugin is already running");

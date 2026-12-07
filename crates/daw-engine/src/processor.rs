@@ -1221,10 +1221,21 @@ impl Processor {
         None
     }
 
-    /// Fill an interleaved output buffer with `channels` channels.
-    #[cfg(test)]
+    /// What the graph plays from disk, once the commands sent so far are in: where each item
+    /// reads its clip, and the samples its clicks play.
+    pub(crate) fn sources(&mut self) -> (Vec<crate::stream::Span>, Vec<Arc<daw_media::Clip>>) {
+        self.commands();
+        let nodes = &self.graph.nodes;
+        let spans = nodes.iter().flat_map(|n| &n.items).map(crate::stream::Span::of).collect();
+        let samples = nodes.iter().flat_map(|n| &n.clicks).flat_map(|c| &c.sounds).filter_map(|s| s.sample.clone()).collect();
+        (spans, samples)
+    }
+
+    /// Have `n` threads help this one.
     pub(crate) fn set_workers(&mut self, n: usize) {
-        self.pool = crate::pool::Pool::new(n);
+        if n != self.pool.workers() {
+            self.pool = crate::pool::Pool::new(n);
+        }
     }
 
     /// How many threads work out a block: the audio thread and its helpers.
@@ -1232,6 +1243,7 @@ impl Processor {
         self.pool.workers() + 1
     }
 
+    /// Fill an interleaved output buffer with `channels` channels.
     pub fn process(&mut self, out: &mut [f32], channels: usize) {
         let started = Instant::now();
         let channels = channels.max(1);
@@ -1619,6 +1631,7 @@ impl Processor {
         let (num, den) = g.tempo.signature(g.tempo.bar_at_qn(ctx.beats));
         let transport = daw_host::Transport { tempo: bpm, playing, seconds: t0, beats: ctx.beats, ts_num: num as f64, ts_denom: den as f64 };
         let transport = &transport;
+        g.reorder();
         let mut from = 0;
         for &to in &g.levels {
             for node in &mut g.nodes[from..to] {
@@ -1630,11 +1643,12 @@ impl Processor {
                 let extra = Shards::new(&mut g.extra);
                 let watched = Shard(&mut self.watch_taps as *mut rtrb::Producer<f32>);
                 let compare = Shard(&mut self.other_taps as *mut rtrb::Producer<f32>);
-                let (taps, shared, costs) = (&g.taps, &*self.shared, &*g.costs);
-                self.pool.run(nodes.len, &|i| {
+                let (taps, shared, costs, order) = (&g.taps, &*self.shared, &*g.costs, &g.order[from..to]);
+                self.pool.run(nodes.len, &|k| {
                     let began = Instant::now();
-                    // SAFETY: as above; only the watched node's chain reaches the watch taps.
-                    let node = unsafe { nodes.get(i) };
+                    // SAFETY: as above, `order` naming each node once; only the watched node's
+                    // chain reaches the watch taps.
+                    let node = unsafe { nodes.get(order[k] - from) };
                     let slot = node.slot;
                     let buf = unsafe { &mut buffers.get(slot)[..n * 2] };
                     // SAFETY: as the buffers; each node has its own slot.

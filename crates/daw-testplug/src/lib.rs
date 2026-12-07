@@ -7,13 +7,18 @@
 //! pair that plays its input untouched. Its main bus can be as wide as [`WIDEST`]; as CLAP and
 //! VST3 a second plugin, Test Gain Stereo, offers only stereo, and as CLAP a third, Test Gain
 //! Late, holds its stereo output back a millisecond at the rate it runs at and reports that as
-//! its latency.
+//! its latency. Test Streamer, as CLAP and VST3, acts as a sampler streaming from disk: playing
+//! live it's silent for its first [`STREAM_BLOCKS`] blocks while its samples load, and told it's
+//! rendering offline it waits for them and plays from the start.
 
 mod clap;
 mod vst2;
 mod vst3;
 
 use std::sync::atomic::{AtomicU64, Ordering};
+
+/// The blocks Test Streamer plays silence for after it starts, playing live.
+pub const STREAM_BLOCKS: u32 = 4;
 
 /// The widest main bus the plugin takes, as CLAP, VST3 and VST2.
 pub const WIDEST: usize = 8;

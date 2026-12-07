@@ -162,6 +162,9 @@ pub(crate) trait Driver {
     fn activate(&mut self, rate: f64, max_frames: u32, channels: usize, queue: queue::AudioEnd) -> Result<Box<dyn audio::Audio>>;
     /// Stop processing so it can start again differently, once its audio half has gone.
     fn deactivate(&mut self);
+    /// Tell it the sound is rendered, not played, so it may take as long as it needs, as a
+    /// sampler streaming from disk does to load every note. Set before it starts processing.
+    fn set_offline(&mut self, _on: bool) {}
     fn latency(&mut self) -> u32 {
         0
     }

@@ -55,6 +55,9 @@ struct Processor {
     /// Whether its main buses can be made wider than stereo, and their speakers.
     wide: bool,
     main: Cell<SpeakerArrangement>,
+    /// It streams from disk, as Test Streamer, and the blocks since it started.
+    streams: bool,
+    blocks: Cell<u32>,
 }
 
 impl Class for Processor {
@@ -64,9 +67,10 @@ impl Class for Processor {
 impl Processor {
     const CID: TUID = uid(0x5A1D0001, 0x44415754, 0x47414E31, 0x00000001);
     const STEREO_CID: TUID = uid(0x5A1D0001, 0x44415754, 0x47414E31, 0x00000003);
+    const STREAMER_CID: TUID = uid(0x5A1D0001, 0x44415754, 0x47414E31, 0x00000004);
 
-    fn new(wide: bool) -> Processor {
-        Processor { settings: Arc::default(), wide, main: Cell::new(SpeakerArr::kStereo) }
+    fn new(wide: bool, streams: bool) -> Processor {
+        Processor { settings: Arc::default(), wide, main: Cell::new(SpeakerArr::kStereo), streams, blocks: Cell::new(0) }
     }
 }
 
@@ -169,10 +173,14 @@ impl IAudioProcessorTrait for Processor {
         kResultOk
     }
     unsafe fn setProcessing(&self, _: TBool) -> tresult {
+        self.blocks.set(0);
         kResultOk
     }
     unsafe fn process(&self, data: *mut ProcessData) -> tresult {
         let d = unsafe { &*data };
+        let blocks = self.blocks.get();
+        self.blocks.set(blocks + 1);
+        let silent = self.streams && d.processMode != ProcessModes_::kOffline as i32 && blocks < crate::STREAM_BLOCKS;
         let mut gains = [(0i32, 0f64); 64];
         let mut moves = 0;
         let start_gain = self.settings.get(GAIN);
@@ -237,7 +245,7 @@ impl IAudioProcessorTrait for Processor {
                         g = self.settings.factor();
                         moved += 1;
                     }
-                    *d = s * g + lift;
+                    *d = if silent { 0.0 } else { s * g + lift };
                 }
                 if moves > 0 {
                     self.settings.set(GAIN, gains[moves - 1].1);
@@ -456,7 +464,7 @@ impl IPluginFactoryTrait for Factory {
         kResultOk
     }
     unsafe fn countClasses(&self) -> i32 {
-        3
+        4
     }
     unsafe fn getClassInfo(&self, index: i32, info: *mut PClassInfo) -> tresult {
         let info = unsafe { &mut *info };
@@ -464,6 +472,7 @@ impl IPluginFactoryTrait for Factory {
             0 => (Processor::CID, "Audio Module Class", "Test Gain"),
             1 => (Controller::CID, "Component Controller Class", "Test Gain"),
             2 => (Processor::STEREO_CID, "Audio Module Class", "Test Gain Stereo"),
+            3 => (Processor::STREAMER_CID, "Audio Module Class", "Test Streamer"),
             _ => return kInvalidArgument,
         };
         info.cid = cid;
@@ -474,8 +483,9 @@ impl IPluginFactoryTrait for Factory {
     }
     unsafe fn createInstance(&self, cid: FIDString, iid: FIDString, obj: *mut *mut c_void) -> tresult {
         let made: Option<ComPtr<FUnknown>> = match unsafe { *(cid as *const TUID) } {
-            Processor::CID => ComWrapper::new(Processor::new(true)).to_com_ptr(),
-            Processor::STEREO_CID => ComWrapper::new(Processor::new(false)).to_com_ptr(),
+            Processor::CID => ComWrapper::new(Processor::new(true, false)).to_com_ptr(),
+            Processor::STEREO_CID => ComWrapper::new(Processor::new(false, false)).to_com_ptr(),
+            Processor::STREAMER_CID => ComWrapper::new(Processor::new(false, true)).to_com_ptr(),
             Controller::CID => ComWrapper::new(Controller { values: [Cell::new(normal(GAIN, 0.0)), Cell::new(0.0)], handler: Default::default() }).to_com_ptr(),
             _ => None,
         };

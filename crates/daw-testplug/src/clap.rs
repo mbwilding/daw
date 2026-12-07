@@ -41,6 +41,9 @@ static STEREO: clap_plugin_descriptor = clap_plugin_descriptor { id: c"rs.daw.te
 /// says so as its latency, for tests of the rate a plugin runs at and delay compensation.
 static LATE: clap_plugin_descriptor = clap_plugin_descriptor { id: c"rs.daw.test-gain-late".as_ptr(), name: c"Test Gain Late".as_ptr(), ..DESCRIPTOR };
 
+/// A stereo sibling that streams from disk, as the crate's docs say.
+static STREAMER: clap_plugin_descriptor = clap_plugin_descriptor { id: c"rs.daw.test-streamer".as_ptr(), name: c"Test Streamer".as_ptr(), ..DESCRIPTOR };
+
 #[repr(C)]
 struct Plugin {
     raw: clap_plugin,
@@ -51,6 +54,10 @@ struct Plugin {
     /// Holds its output back by `lag` frames, a millisecond at its rate, when it's the late one.
     late: bool,
     lag: AtomicU32,
+    /// It streams, the host told it it's rendering offline, and the blocks since it started.
+    streams: bool,
+    offline: std::sync::atomic::AtomicBool,
+    blocks: AtomicU32,
     line: std::cell::UnsafeCell<(Vec<f32>, usize)>,
     host: *const clap_host,
     /// Its editor's window, when one is open.
@@ -72,6 +79,7 @@ unsafe extern "C" fn destroy(p: *const clap_plugin) {
 }
 unsafe extern "C" fn activate(p: *const clap_plugin, rate: f64, _: u32, _: u32) -> bool {
     let p = this(p);
+    p.blocks.store(0, Ordering::Relaxed);
     if p.late {
         let lag = (rate / 1000.0).round().max(1.0) as u32;
         p.lag.store(lag, Ordering::Relaxed);
@@ -140,6 +148,20 @@ fn held_change(held: i32, m: [u8; 3]) -> i32 {
     }
 }
 
+/// Test Streamer's samples haven't loaded yet: it's playing live and only just started.
+fn loading(p: &Plugin) -> bool {
+    p.streams && !p.offline.load(Ordering::Relaxed) && p.blocks.fetch_add(1, Ordering::Relaxed) < crate::STREAM_BLOCKS
+}
+
+unsafe extern "C" fn render_set(p: *const clap_plugin, mode: clap_sys::ext::render::clap_plugin_render_mode) -> bool {
+    this(p).offline.store(mode == clap_sys::ext::render::CLAP_RENDER_OFFLINE, Ordering::Relaxed);
+    true
+}
+unsafe extern "C" fn render_hard(_: *const clap_plugin) -> bool {
+    false
+}
+static RENDER: clap_sys::ext::render::clap_plugin_render = clap_sys::ext::render::clap_plugin_render { has_hard_realtime_requirement: Some(render_hard), set: Some(render_set) };
+
 unsafe extern "C" fn process(p: *const clap_plugin, pr: *const clap_process) -> clap_process_status {
     let s = &this(p).settings;
     let pr = unsafe { &*pr };
@@ -172,6 +194,7 @@ unsafe extern "C" fn process(p: *const clap_plugin, pr: *const clap_process) -> 
     let n = pr.frames_count as usize;
     let me = this(p);
     let lag = if me.late { me.lag.load(Ordering::Relaxed) as usize } else { 0 };
+    let silent = loading(me);
     let line = unsafe { &mut *me.line.get() };
     let mut held = [0i32; 2];
     unsafe {
@@ -194,7 +217,7 @@ unsafe extern "C" fn process(p: *const clap_plugin, pr: *const clap_process) -> 
                     g = s.factor();
                     moved += 1;
                 }
-                *d = x * g + h as f32 * 0.25 + lift;
+                *d = if silent { 0.0 } else { x * g + h as f32 * 0.25 + lift };
             }
             if moves > 0 {
                 s.set(GAIN, gains[moves - 1].1);
@@ -417,6 +440,8 @@ unsafe extern "C" fn extension(p: *const clap_plugin, id: *const c_char) -> *con
         &NOTE_NAME as *const _ as _
     } else if id == CLAP_EXT_LATENCY && this(p).late {
         &LATENCY as *const _ as _
+    } else if id == clap_sys::ext::render::CLAP_EXT_RENDER && this(p).streams {
+        &RENDER as *const _ as _
     } else if cfg!(windows) && id == clap_sys::ext::gui::CLAP_EXT_GUI {
         gui::extension()
     } else {
@@ -429,24 +454,28 @@ unsafe extern "C" fn on_main_thread(p: *const clap_plugin) {
 }
 
 unsafe extern "C" fn count(_: *const clap_plugin_factory) -> u32 {
-    3
+    4
 }
 unsafe extern "C" fn descriptor(_: *const clap_plugin_factory, i: u32) -> *const clap_plugin_descriptor {
     match i {
         0 => &DESCRIPTOR,
         1 => &STEREO,
         2 => &LATE,
+        3 => &STREAMER,
         _ => std::ptr::null(),
     }
 }
 unsafe extern "C" fn create(_: *const clap_plugin_factory, host: *const clap_host, id: *const c_char) -> *const clap_plugin {
     let id = unsafe { CStr::from_ptr(id) };
-    let Some(desc) = [&DESCRIPTOR, &STEREO, &LATE].into_iter().find(|d| unsafe { CStr::from_ptr(d.id) } == id) else { return std::ptr::null() };
+    let Some(desc) = [&DESCRIPTOR, &STEREO, &LATE, &STREAMER].into_iter().find(|d| unsafe { CStr::from_ptr(d.id) } == id) else { return std::ptr::null() };
     let p = Box::into_raw(Box::new(Plugin {
         wide: std::ptr::eq(desc, &DESCRIPTOR),
         width: AtomicU32::new(2),
         late: std::ptr::eq(desc, &LATE),
         lag: AtomicU32::new(0),
+        streams: std::ptr::eq(desc, &STREAMER),
+        offline: std::sync::atomic::AtomicBool::new(false),
+        blocks: AtomicU32::new(0),
         line: std::cell::UnsafeCell::new((Vec::new(), 0)),
         host,
         window: AtomicIsize::new(0),

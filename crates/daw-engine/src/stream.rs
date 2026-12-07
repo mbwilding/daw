@@ -11,14 +11,27 @@ use std::time::Duration;
 const AHEAD: f64 = 4.0;
 const BEHIND: f64 = 0.5;
 
-struct Span {
-    clip: Arc<Clip>,
+/// Where an item reads its clip.
+pub(crate) struct Span {
+    pub clip: Arc<Clip>,
     start: i64,
     end: i64,
     offset: i64,
     /// Frames before `start` it begins reading, for a stretcher to start on time.
     lead: i64,
     map: Option<crate::stretch::Map>,
+}
+
+impl Span {
+    pub fn of(r: &crate::graph::Region) -> Span {
+        Span { clip: r.clip.clone(), start: r.start, end: r.end, offset: r.offset, lead: r.lead(), map: Some(r.live.map.clone()) }
+    }
+
+    /// The clip's frames it reads to play timeline frames `a` to `b`, if any.
+    pub fn source(&self, a: i64, b: i64) -> Option<(usize, usize)> {
+        let (a, b) = (a.max(self.start - self.lead), b.min(self.end));
+        (a < b).then(|| crate::stretch::source_range(self.map.as_ref(), (self.start, self.offset), (a, b), self.clip.frames()))
+    }
 }
 
 #[derive(Default)]
@@ -50,7 +63,7 @@ impl Streamer {
     }
 
     pub fn graph(&self, g: &Graph) {
-        let spans: Arc<[Span]> = g.nodes.iter().flat_map(|n| &n.items).filter(|r| r.clip.is_streamed()).map(|r| Span { clip: r.clip.clone(), start: r.start, end: r.end, offset: r.offset, lead: r.lead(), map: Some(r.live.map.clone()) }).collect();
+        let spans: Arc<[Span]> = g.nodes.iter().flat_map(|n| &n.items).filter(|r| r.clip.is_streamed()).map(Span::of).collect();
         let looping = g.looping.then_some(g.loop_range);
         self.update(|w| {
             w.spans = spans;
@@ -105,11 +118,7 @@ fn run(want: &(Mutex<Want>, Condvar), shared: &Shared, rate: f64) {
         needed.clear();
         for (w0, w1) in windows.into_iter().flatten() {
             for s in spans.iter() {
-                let (a, b) = (w0.max(s.start - s.lead), w1.min(s.end));
-                if a >= b {
-                    continue;
-                }
-                let (src0, src1) = crate::stretch::source_range(s.map.as_ref(), (s.start, s.offset), (a, b), s.clip.frames());
+                let Some((src0, src1)) = s.source(w0, w1) else { continue };
                 let last = src1.min(s.clip.frames()).saturating_sub(1) / PAGE;
                 for page in src0 / PAGE..=last.min(s.clip.page_count().saturating_sub(1)) {
                     if needed.insert((key(&s.clip), page)) {

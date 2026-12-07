@@ -141,12 +141,11 @@ impl TransientFx {
             let g = (self.shaper.ease(t.attack * attack) + t.sustain * tail).clamp(-24.0, 18.0);
             let mojo = (t.mojo * (attack * 0.8 - tail * 0.5)).clamp(-12.0, 12.0);
             let (gain, band_gain) = (crate::db(g), crate::db(mojo));
-            for c in 0..2 {
-                let dry = f[c];
-                let parts = self.svf.tick(c, dry);
-                let b = parts[self.part];
+            for (c, s) in f.iter_mut().enumerate() {
+                let dry = *s;
+                let b = self.svf.tick(c, dry)[self.part];
                 let wet = (dry - b + b * band_gain) * gain;
-                f[c] = dry + (wet - dry) * t.mix;
+                *s = dry + (wet - dry) * t.mix;
             }
             self.gain_db = g;
         }

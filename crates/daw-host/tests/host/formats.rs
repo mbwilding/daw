@@ -156,6 +156,9 @@ fn wide(format: Format, apart: bool) {
 /// The widest main bus the test plugin takes.
 const WIDEST: usize = 8;
 
+/// The blocks Test Streamer is silent for, playing live.
+const STREAM_BLOCKS: u32 = 4;
+
 #[test]
 fn clap_buses_as_wide_as_the_track() {
     wide(Format::Clap, false);
@@ -176,6 +179,40 @@ fn wide_buses_reach_a_plugin_in_its_own_process() {
     wide(Format::Clap, true);
 }
 
+/// Test Streamer plays silence while its samples load when playing live, and waits for them,
+/// so a render starts with sound, once told it's rendering offline; and back again after.
+fn streams(format: Format, apart: bool) {
+    let path = installed(format, if apart { "-streams-apart" } else { "-streams" });
+    let found = daw_host::describe(format, &path).unwrap();
+    let info = found.iter().find(|p| p.name == "Test Streamer").expect("the streamer is found");
+    let mut plugin = open(info, apart);
+    for offline in [false, true, false] {
+        plugin.set_offline(offline);
+        let mut audio = start(&mut plugin, 48_000.0, 256);
+        let first = run(&mut audio, 1.0);
+        let heard = (0..STREAM_BLOCKS).map(|_| run(&mut audio, 1.0)).last().unwrap();
+        assert_eq!((first != 0.0, heard != 0.0), (offline, true), "{format:?} offline {offline}: its first block gives {first}, a later one {heard}");
+        audio.stop();
+        drop(audio);
+        plugin.deactivate().unwrap();
+    }
+}
+
+#[test]
+fn clap_streams_offline() {
+    streams(Format::Clap, false);
+}
+
+#[test]
+fn vst3_streams_offline() {
+    streams(Format::Vst3, false);
+}
+
+#[test]
+fn offline_reaches_a_plugin_in_its_own_process() {
+    streams(Format::Vst3, true);
+}
+
 /// This test program, run as a plugin's own process.
 fn child() -> std::process::Command {
     let mut c = std::process::Command::new(std::env::current_exe().unwrap());
@@ -194,7 +231,7 @@ fn exercise(format: Format, apart: bool) {
     let (db, mode, range) = scale(format);
     let path = installed(format, if apart { "-apart" } else { "" });
     let found = daw_host::describe(format, &path).unwrap();
-    assert_eq!(found.len(), match format { Format::Vst2 => 1, Format::Clap => 3, _ => 2 }, "{found:?}");
+    assert_eq!(found.len(), match format { Format::Vst2 => 1, Format::Clap => 4, _ => 3 }, "{found:?}");
     let info = &found[0];
     assert_eq!(info.name, "Test Gain");
     assert_eq!(info.format, format);
