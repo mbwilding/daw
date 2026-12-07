@@ -803,6 +803,32 @@ impl State {
             .collect()
     }
 
+    /// The other picked items' fades on the same side as item `r`'s, each changed by as much as
+    /// `item` changes `r`'s, as REAPER's relative edge edit of a fade.
+    pub fn fade_companions(&self, r: ItemRef, out: bool, item: &Item) -> Vec<(ItemRef, Item)> {
+        let Some(old) = self.item(r) else { return Vec::new() };
+        let fade = |i: &Item| if out { i.fade_out } else { i.fade_in };
+        let by = fade(item) - fade(old);
+        let picked = self.selected_items();
+        if !picked.contains(&r) {
+            return Vec::new();
+        }
+        picked
+            .iter()
+            .filter(|&&o| o != r)
+            .filter_map(|&o| {
+                let i = self.item(o).filter(|i| !i.locked)?;
+                let mut next = i.clone();
+                if out {
+                    next.fade_out = (i.fade_out + by).clamp(0.0, (i.length - i.fade_in).max(0.0));
+                } else {
+                    next.fade_in = (i.fade_in + by).clamp(0.0, (i.length - i.fade_out).max(0.0));
+                }
+                Some((o, next))
+            })
+            .collect()
+    }
+
     /// Put a copy of the item on `to` at `position`, unlinked from any pool.
     pub fn copy_item_to(&mut self, r: ItemRef, to: TrackId, position: f64) {
         let Some(mut copy) = self.item(r).cloned() else { return };

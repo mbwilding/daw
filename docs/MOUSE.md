@@ -117,7 +117,7 @@ A time signature change without a tempo point beside it drags by bars. A combine
 | | Ctrl drag | Move fade ignoring snap and selection | Same | same (new) |
 | | Shift+Alt drag / Ctrl+Alt+Shift drag | Move crossfade and stretch items / ignoring selection | Same | same (new) |
 | | Alt drag | Move fade and stretch crossfaded items | Same: the fade's length changes where it is and the item it crossfades with stretches by its rate to meet it; a fade with no crossfade just moves | same (new) |
-| | Ctrl+Alt drag | Relative edge edit | Move fade | differs: not yet |
+| | Ctrl+Alt drag | Move fade ignoring snap (relative edge edit) | Same: every picked item's fade on that side changes by as much as the one dragged, each kept within its item, one undo step | same (new) |
 | Fade intersection (`xfade`) | drag | Move both fades | Same, at the diamond where the two curves cross | same (new) |
 | | Shift drag | Ignoring snap | Same | same (new) |
 | | Ctrl drag | Adjust length of both fades preserving intersection, ignoring snap | Same: the items overlap more or less around the same middle | same (new) |

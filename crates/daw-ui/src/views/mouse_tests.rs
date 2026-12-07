@@ -113,6 +113,30 @@ fn fade_handles_drag_unsnapped_ctrl_click_the_shape_and_alt_click_remove() {
     assert!(rt.state.xfade_editor.is_some(), "a double click opens the crossfade editor");
 }
 
+#[test]
+fn ctrl_alt_dragging_a_fade_changes_every_picked_items_fade_by_as_much() {
+    let (mut rt, id, _) = setup();
+    let mut clock = 1.0;
+    let (a, b) = (ItemRef { track: id, index: 0 }, ItemRef { track: id, index: 1 });
+    rt.update(|s, _| {
+        let mut i = s.item(b).unwrap().clone();
+        i.fade_in = 0.1;
+        s.set_item("Fade", b, i);
+        let ids: Vec<_> = [a, b].iter().map(|&r| s.item(r).unwrap().id).collect();
+        s.pick_items(&ids);
+    });
+    settle(&mut rt, &mut clock);
+    let by = second(&rt, id) * 0.2;
+    drag_with(&mut rt, "fade-in", (by, 0.0), mods(true, true, false), &mut clock);
+    let (fa, fb) = (rt.state.item(a).unwrap().fade_in, rt.state.item(b).unwrap().fade_in);
+    assert!((fa - 0.45).abs() < 0.02, "the dragged fade follows the mouse: {fa}");
+    assert!(((fb - 0.1) - (fa - 0.25)).abs() < 1e-6, "the other picked item's fade grows by as much: {fb}");
+    rt.update(|s, _| s.undo());
+    assert_eq!((rt.state.item(a).unwrap().fade_in, rt.state.item(b).unwrap().fade_in), (0.25, 0.1), "one undo step");
+    drag_with(&mut rt, "fade-in", (by, 0.0), none(), &mut clock);
+    assert_eq!(rt.state.item(b).unwrap().fade_in, 0.1, "a plain drag leaves the others alone");
+}
+
 /// The first track's items from 2 to 4 and 3.5 to 6 seconds, crossfading over half a second.
 fn crossfaded() -> (Runtime<State>, TrackId, String) {
     let (mut rt, id, _) = setup();

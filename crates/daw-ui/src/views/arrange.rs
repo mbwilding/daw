@@ -2392,6 +2392,11 @@ fn drag_handler(r: ItemRef, mode: DragMode, rows: Rc<[TrackId]>) -> impl Fn(&mut
                 match mode {
                     DragMode::Move if drag.act.copies() => s.copy_item_to(r, to, next.position),
                     DragMode::Move => s.move_item(r, to, next.position),
+                    DragMode::FadeIn | DragMode::FadeOut if drag.act == Act::FadeRelativeFree => {
+                        let mut all = s.fade_companions(r, mode == DragMode::FadeOut, &next);
+                        all.insert(0, (r, next));
+                        s.set_items("Fade items", all);
+                    }
                     DragMode::FadeIn | DragMode::FadeOut => s.set_item("Fade item", r, next),
                     DragMode::Marker(_) => s.set_item("Move stretch marker", r, next),
                     DragMode::Rate(_) => s.set_item("Stretch marker rate", r, next),
@@ -2475,6 +2480,8 @@ fn dragging(s: &State, d: ItemDrag, rows: &[TrackId], heights: &[f32]) -> Option
             .collect()
     } else if matches!(d.mode, DragMode::TrimStart | DragMode::TrimEnd) {
         s.edge_companions(d.item, d.act, d.mode == DragMode::TrimStart, &next).into_iter().map(|(r, i)| (r, r.track, i)).collect()
+    } else if matches!(d.mode, DragMode::FadeIn | DragMode::FadeOut) && d.act == Act::FadeRelativeFree {
+        s.fade_companions(d.item, d.mode == DragMode::FadeOut, &next).into_iter().map(|(r, i)| (r, r.track, i)).collect()
     } else {
         Vec::new()
     };
