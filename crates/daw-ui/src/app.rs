@@ -89,6 +89,8 @@ pub struct State {
     pub note_clipboard: Vec<daw_core::project::Note>,
     /// The MIDI editor was clicked last, so its keys act on notes, as a REAPER window's do.
     pub midi_focus: bool,
+    pub quantise: Option<crate::views::quantise::Quantise>,
+    pub quantise_options: Option<crate::views::quantise::Options>,
     /// The EQ shows a piano along the bottom of its display.
     pub eq_piano: bool,
     /// The effect editors' presets, A/B states and instance list: this person's own.
@@ -649,6 +651,8 @@ impl State {
             track_clipboard: Vec::new(),
             note_clipboard: Vec::new(),
             midi_focus: true,
+            quantise: None,
+            quantise_options: None,
             analyser: Default::default(),
             fx_view: Default::default(),
             eq_match_bands: crate::eq_match::MOST,
@@ -2220,7 +2224,7 @@ pub(crate) fn on_key_capture(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
         s.save_code();
         return true;
     }
-    if s.capture_key(e) || s.actions_key(e, tx) || s.fx_picker_key(e) || s.custom_key(e) {
+    if s.capture_key(e) || s.actions_key(e, tx) || s.fx_picker_key(e) || s.quantise_key(e) || s.custom_key(e) {
         return true;
     }
     if e.key == Key::Tab && !e.mods.alt && !e.mods.cmd && !s.dialog_open() {
@@ -2231,7 +2235,7 @@ pub(crate) fn on_key_capture(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
         }
         return true;
     }
-    if tx.text_focused() || s.actions.is_some() || s.fx_picker.is_some() || s.custom.is_some() {
+    if tx.text_focused() || s.actions.is_some() || s.fx_picker.is_some() || s.quantise.is_some() || s.custom.is_some() {
         return false;
     }
     if e.key == Key::Enter && e.mods == rune_ui::Mods::default() && s.dialog_open() {
@@ -2250,6 +2254,14 @@ pub(crate) fn on_key_capture(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
 }
 
 pub(crate) fn on_key(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
+    if s.quantise.is_some() {
+        return false;
+    }
+    let notes = s.midi_focused();
+    if let Some(id) = tx.physical_key().and_then(|code| crate::keys::numpad(code, e.mods, notes)) {
+        views::menus::pick(s, id, tx);
+        return true;
+    }
     if views::piano::on_key(s, e) || views::curve::on_key(s, e) {
         return true;
     }
@@ -3076,6 +3088,16 @@ pub fn run(options: Options) {
                     i.fade_out_shape = daw_core::FadeShape::SCurve;
                     s.set_item("Fades", pad, i);
                 }
+            }),
+            ("midi-zoom", |s| {
+                crate::demo::items(s);
+                s.new_midi_item();
+                s.show_dock(Dock::Midi);
+                for _ in 0..24 {
+                    s.insert_note();
+                    s.move_pitch_cursor(1);
+                }
+                s.zoom_notes(4.0);
             }),
             ("midi-draw", |s| {
                 crate::demo::items(s);

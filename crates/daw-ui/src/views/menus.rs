@@ -327,6 +327,7 @@ fn item_menu(s: &State) -> PopupMenu {
         .separator()
         .item(item("edit-inline", "Edit MIDI notes in place").checked(s.piano.inline.is_some()).enabled(s.piano.inline.is_some() || crate::views::piano::target(s).is_some()))
         .separator()
+        .submenu("Move and trim (number pad)", crate::nudge::Nudge::ALL.into_iter().fold(PopupMenu::new(), |m, (_, id, label)| m.item(item(id, label).enabled(s.item.is_some()))))
         .item(item("item-duplicate", "Duplicate items").enabled(any))
         .item(item("item-duplicate-pooled", "Duplicate items, pooled").enabled(any))
         .item(item("item-glue", if s.gluing.is_some() { "Gluing items…" } else { "Glue items" }).enabled(s.gluing.is_none() && !daw_core::glue::groups(&s.project, &s.picked_items).is_empty()))
@@ -745,6 +746,19 @@ pub enum Cmd {
     NotesSplit,
     NotesJoin,
     NotesInsert,
+    MidiZoomIn,
+    MidiZoomOut,
+    MidiScrollLeft,
+    MidiScrollRight,
+    NotesLeft,
+    NotesRight,
+    NotesLeftPixel,
+    NotesRightPixel,
+    MidiCursorLeft,
+    MidiCursorRight,
+    MidiCursorLeftPixel,
+    MidiCursorRightPixel,
+    Nudge(crate::nudge::Nudge),
     NotesCopy,
     NotesCut,
     NotesPaste,
@@ -1176,6 +1190,19 @@ impl Cmd {
             "notes-split" => Cmd::NotesSplit,
             "notes-join" => Cmd::NotesJoin,
             "notes-insert" => Cmd::NotesInsert,
+            "midi-zoom-in" => Cmd::MidiZoomIn,
+            "midi-zoom-out" => Cmd::MidiZoomOut,
+            "midi-scroll-left" => Cmd::MidiScrollLeft,
+            "midi-scroll-right" => Cmd::MidiScrollRight,
+            "notes-left" => Cmd::NotesLeft,
+            "notes-right" => Cmd::NotesRight,
+            "notes-left-pixel" => Cmd::NotesLeftPixel,
+            "notes-right-pixel" => Cmd::NotesRightPixel,
+            "midi-cursor-left" => Cmd::MidiCursorLeft,
+            "midi-cursor-right" => Cmd::MidiCursorRight,
+            "midi-cursor-left-pixel" => Cmd::MidiCursorLeftPixel,
+            "midi-cursor-right-pixel" => Cmd::MidiCursorRightPixel,
+            n if crate::nudge::Nudge::parse(n).is_some() => Cmd::Nudge(crate::nudge::Nudge::parse(n)?),
             "notes-copy" => Cmd::NotesCopy,
             "notes-cut" => Cmd::NotesCut,
             "notes-paste" => Cmd::NotesPaste,
@@ -1744,7 +1771,7 @@ pub fn run(s: &mut State, cmd: Cmd) -> Ran {
             }
         }
         Cmd::NotesDelete => s.delete_notes(),
-        Cmd::NotesQuantise => s.quantise_notes(),
+        Cmd::NotesQuantise => s.open_quantise(),
         Cmd::NotesLegato => s.legato_notes(),
         Cmd::NotesSplit => {
             s.split_notes();
@@ -1753,6 +1780,19 @@ pub fn run(s: &mut State, cmd: Cmd) -> Ran {
             s.join_notes();
         }
         Cmd::NotesInsert => s.insert_note(),
+        Cmd::MidiZoomIn => s.zoom_notes(1.25),
+        Cmd::MidiZoomOut => s.zoom_notes(0.8),
+        Cmd::MidiScrollLeft => s.scroll_notes(-0.25),
+        Cmd::MidiScrollRight => s.scroll_notes(0.25),
+        Cmd::NotesLeft => s.nudge_notes(-1.0),
+        Cmd::NotesRight => s.nudge_notes(1.0),
+        Cmd::NotesLeftPixel => s.nudge_notes_pixel(-1.0),
+        Cmd::NotesRightPixel => s.nudge_notes_pixel(1.0),
+        Cmd::MidiCursorLeft => s.cursor_by_grid(-1.0),
+        Cmd::MidiCursorRight => s.cursor_by_grid(1.0),
+        Cmd::MidiCursorLeftPixel => s.cursor_by_pixel(-1.0),
+        Cmd::MidiCursorRightPixel => s.cursor_by_pixel(1.0),
+        Cmd::Nudge(how) => s.nudge_items(how),
         Cmd::NotesCopy => s.copy_notes(),
         Cmd::NotesCut => s.cut_notes(),
         Cmd::NotesPaste => s.paste_notes(),
@@ -2400,6 +2440,18 @@ pub fn notes_menu(s: &State) -> PopupMenu {
         .item(item("notes-insert", "Insert note at edit cursor (I)"))
         .item(item("notes-split", "Split notes at edit cursor (S)"))
         .item(item("notes-join", "Join notes (J)"))
+        .item(item("midi-zoom-in", "Zoom in horizontally (Up)"))
+        .item(item("midi-zoom-out", "Zoom out horizontally (Down)"))
+        .item(item("midi-scroll-left", "Scroll left (Alt+Left)"))
+        .item(item("midi-scroll-right", "Scroll right (Alt+Right)"))
+        .item(item("notes-left", "Move left a grid step (Ctrl+Left)"))
+        .item(item("notes-right", "Move right a grid step (Ctrl+Right)"))
+        .item(item("notes-left-pixel", "Move left a pixel (Ctrl+Shift+Left)"))
+        .item(item("notes-right-pixel", "Move right a pixel (Ctrl+Shift+Right)"))
+        .item(item("midi-cursor-left", "Edit cursor left a grid step (Left)"))
+        .item(item("midi-cursor-right", "Edit cursor right a grid step (Right)"))
+        .item(item("midi-cursor-left-pixel", "Edit cursor left a pixel (Shift+Left)"))
+        .item(item("midi-cursor-right-pixel", "Edit cursor right a pixel (Shift+Right)"))
         .item(item("notes-copy", "Copy (Ctrl+C)"))
         .item(item("notes-cut", "Cut (Ctrl+X)"))
         .item(item("notes-paste", "Paste at edit cursor (Ctrl+V)"))

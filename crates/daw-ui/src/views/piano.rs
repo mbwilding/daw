@@ -194,6 +194,10 @@ impl RowView {
 
 #[derive(Clone, Debug)]
 pub struct Piano {
+    /// How far the roll is zoomed in along time, 1 showing the whole item, and the beat at its
+    /// left past the item's start.
+    pub zoom: f64,
+    pub scroll: f64,
     /// Where notes inserted by key go, as REAPER's pitch cursor.
     pub pitch_cursor: u8,
     /// The lowest pitch in view.
@@ -250,7 +254,7 @@ pub struct Piano {
 
 impl Default for Piano {
     fn default() -> Self {
-        Piano { pitch_cursor: 60, low: 48, drag: None, cc_drag: None, expr_drag: None, marquee: None, marquee_roll: Roll::Dock, marquee_pick: Pick::Add, marquee_time: None, touching: None, paint: None, right: None, inline: None, inline_low: 48, selected: Vec::new(), velocity: 100, length: None, key: None, fitted: None, added: None, erasing: false, chord: Chord::Single, ghosts: true, lane: Lane::Velocity, cc_shape: (daw_core::Shape::Square, 0.0), rows: RowView::All, first: 0, channel: 0, cc_selected: Vec::new(), cc_marquee: None, row_drag: None, loop_drag: None }
+        Piano { zoom: 1.0, scroll: 0.0, pitch_cursor: 60, low: 48, drag: None, cc_drag: None, expr_drag: None, marquee: None, marquee_roll: Roll::Dock, marquee_pick: Pick::Add, marquee_time: None, touching: None, paint: None, right: None, inline: None, inline_low: 48, selected: Vec::new(), velocity: 100, length: None, key: None, fitted: None, added: None, erasing: false, chord: Chord::Single, ghosts: true, lane: Lane::Velocity, cc_shape: (daw_core::Shape::Square, 0.0), rows: RowView::All, first: 0, channel: 0, cc_selected: Vec::new(), cc_marquee: None, row_drag: None, loop_drag: None }
     }
 }
 
@@ -286,8 +290,13 @@ fn frame(s: &State, item: &Item, size: [f32; 2]) -> Frame {
 fn frame_in(s: &State, item: &Item, [w, h]: [f32; 2], roll: Roll) -> Frame {
     let t = &s.project.tempo;
     let clock = item.note_clock(t);
-    let origin = clock.qn(item.position);
-    let beats = (clock.qn(item.end()) - origin).max(1e-6);
+    let mut origin = clock.qn(item.position);
+    let mut beats = (clock.qn(item.end()) - origin).max(1e-6);
+    if roll == Roll::Dock {
+        let shown = beats / s.piano.zoom.max(1.0);
+        origin += s.piano.scroll.clamp(0.0, beats - shown);
+        beats = shown;
+    }
     let (row, low) = match roll {
         Roll::Dock => (ROW, s.piano.low),
         Roll::Inline => (INLINE_ROW, s.piano.inline_low),
@@ -1000,14 +1009,6 @@ impl State {
         store(self, r, label, notes, selected);
     }
 
-    pub fn quantise_notes(&mut self) {
-        let step = step(self);
-        self.edit_notes("Quantise", |n, w, f| {
-            daw_midi::quantise(n, w, step, f.anchor, 1.0);
-            true
-        });
-    }
-
     pub fn legato_notes(&mut self) {
         self.edit_notes("Legato", |n, w, _| {
             daw_midi::legato(n, w);
@@ -1097,6 +1098,11 @@ impl State {
         self.seek(end);
     }
 
+    /// Whether the MIDI editor, docked or inside its item, is where keys go.
+    pub fn midi_focused(&self) -> bool {
+        self.midi_focus && target(self).is_some_and(|(_, i)| self.dock == Dock::Midi || self.piano.inline == Some(i.id))
+    }
+
     pub fn move_pitch_cursor(&mut self, by: i32) {
         self.piano.pitch_cursor = (self.piano.pitch_cursor as i32 + by).clamp(0, 127) as u8;
     }
@@ -1175,8 +1181,11 @@ impl State {
         self.edit_notes("Transpose", |n, w, _| daw_midi::transpose(n, w, semitones, key));
     }
 
-    fn nudge_notes(&mut self, steps: f64) {
-        let by = step(self) * steps;
+    pub fn nudge_notes(&mut self, steps: f64) {
+        self.shift_notes(step(self) * steps);
+    }
+
+    fn shift_notes(&mut self, by: f64) {
         self.edit_notes("Nudge", |n, w, _| {
             if w.iter().any(|&i| n[i].start + by < 0.0) {
                 return false;
@@ -1188,10 +1197,66 @@ impl State {
         });
     }
 
-    /// Move the edit cursor `steps` grid steps, as REAPER's MIDI editor arrows.
-    fn cursor_by_grid(&mut self, steps: f64) {
-        let qn = self.project.tempo.qn_at(self.cursor) + step(self) * steps;
+    /// The open item's length in quarter notes.
+    fn item_beats(&self) -> Option<(f64, f64)> {
+        let (_, item) = target(self)?;
+        let clock = item.note_clock(&self.project.tempo);
+        let from = clock.qn(item.position);
+        Some((from, (clock.qn(item.end()) - from).max(1e-6)))
+    }
+
+    /// Zoom the roll along time by `by`, keeping the edit cursor in place when it's in view.
+    pub fn zoom_notes(&mut self, by: f64) {
+        let Some((from, beats)) = self.item_beats() else { return };
+        let was = beats / self.piano.zoom.max(1.0);
+        let left = self.piano.scroll.clamp(0.0, beats - was);
+        let cursor = self.project.tempo.qn_at(self.cursor) - from;
+        let keep = if (left..=left + was).contains(&cursor) { cursor } else { left + was / 2.0 };
+        self.piano.zoom = (self.piano.zoom * by).clamp(1.0, 256.0);
+        let now = beats / self.piano.zoom;
+        self.piano.scroll = (keep - (keep - left) * now / was).clamp(0.0, beats - now);
+    }
+
+    /// Slide the zoomed roll by `by` of what it shows.
+    pub fn scroll_notes(&mut self, by: f64) {
+        let Some((_, beats)) = self.item_beats() else { return };
+        let shown = beats / self.piano.zoom.max(1.0);
+        self.piano.scroll = (self.piano.scroll + by * shown).clamp(0.0, beats - shown);
+    }
+
+    /// Slide the roll so the edit cursor stays in view.
+    fn follow_cursor(&mut self) {
+        let Some((from, beats)) = self.item_beats() else { return };
+        let shown = beats / self.piano.zoom.max(1.0);
+        let at = self.project.tempo.qn_at(self.cursor) - from;
+        self.piano.scroll = self.piano.scroll.clamp((at - shown).max(0.0), at.max(0.0)).clamp(0.0, beats - shown);
+    }
+
+    /// How many beats a pixel of the roll spans.
+    fn pixel_beats(&self) -> Option<f64> {
+        let (_, item) = target(self)?;
+        Some(1.0 / frame(self, item, self.lives.piano_size.get()).per_beat.max(1e-3) as f64)
+    }
+
+    pub fn cursor_by_pixel(&mut self, pixels: f64) {
+        let Some(beats) = self.pixel_beats() else { return };
+        self.cursor_to_qn(self.project.tempo.qn_at(self.cursor) + beats * pixels);
+    }
+
+    pub fn nudge_notes_pixel(&mut self, pixels: f64) {
+        if let Some(beats) = self.pixel_beats() {
+            self.shift_notes(beats * pixels);
+        }
+    }
+
+    fn cursor_to_qn(&mut self, qn: f64) {
         self.seek(self.project.tempo.secs_at(qn.max(0.0)));
+        self.follow_cursor();
+    }
+
+    /// Move the edit cursor `steps` grid steps, as REAPER's MIDI editor arrows.
+    pub fn cursor_by_grid(&mut self, steps: f64) {
+        self.cursor_to_qn(self.project.tempo.qn_at(self.cursor) + step(self) * steps);
     }
 
     pub fn select_all_notes(&mut self) {
@@ -1213,7 +1278,7 @@ impl State {
 pub fn on_key(s: &mut State, e: &KeyEvent) -> bool {
     let Some(open) = target(s).map(|(_, i)| i.id) else { return false };
     let inline = s.piano.inline == Some(open);
-    if s.dock != Dock::Midi && !inline || !s.midi_focus {
+    if !s.midi_focused() {
         return false;
     }
     let m = e.mods;
@@ -1236,8 +1301,18 @@ pub fn on_key(s: &mut State, e: &KeyEvent) -> bool {
         Key::Right if points && command => s.nudge_cc(step(s)),
         Key::Left if command => s.nudge_notes(-1.0),
         Key::Right if command => s.nudge_notes(1.0),
+        Key::Left if m.cmd && m.shift => s.nudge_notes_pixel(-1.0),
+        Key::Right if m.cmd && m.shift => s.nudge_notes_pixel(1.0),
         Key::Left if plain => s.cursor_by_grid(-1.0),
         Key::Right if plain => s.cursor_by_grid(1.0),
+        Key::Left if m.shift && !m.cmd && !m.alt => s.cursor_by_pixel(-1.0),
+        Key::Right if m.shift && !m.cmd && !m.alt => s.cursor_by_pixel(1.0),
+        Key::Left if m.alt && !m.cmd => s.scroll_notes(-0.25),
+        Key::Right if m.alt && !m.cmd => s.scroll_notes(0.25),
+        Key::Up if plain => s.zoom_notes(1.25),
+        Key::Down if plain => s.zoom_notes(0.8),
+        Key::Text(t) if (t == "=" || t == "+") && !m.cmd && !m.alt => s.zoom_notes(1.25),
+        Key::Text(t) if t == "-" && !m.cmd && !m.alt => s.zoom_notes(0.8),
         Key::Escape if any => s.piano.selected.clear(),
         _ if e.is_command('a') => s.select_all_notes(),
         _ if e.is_command('c') => s.copy_notes(),
@@ -1246,7 +1321,7 @@ pub fn on_key(s: &mut State, e: &KeyEvent) -> bool {
         _ if e.is_command('d') => s.duplicate_notes(),
         _ if e.is_command('i') => s.invert_note_selection(),
         _ if letter("m") && m.alt && !m.cmd => s.mute_notes(),
-        _ if letter("q") && plain => s.quantise_notes(),
+        _ if letter("q") && plain => s.open_quantise(),
         _ if letter("s") && plain => {
             s.split_notes();
         }
@@ -2454,7 +2529,7 @@ fn toolbar(s: &State, item: &Item, count: usize) -> El {
         .child(chords)
         .child(text_button("piano-rows", rows, (s.piano.rows != RowView::All).then(CYAN)).help("Which note rows show, as REAPER's note row views").on_press_tx(|s: &mut State, tx: &mut Tx| popup(tx, super::menus::rows_menu(s), "piano-rows")))
         .child(text_button("piano-channel", &format!("Ch {}", s.piano.channel + 1), None).help("The channel new notes take and names show for").on_press_tx(|s: &mut State, tx: &mut Tx| popup(tx, super::menus::channel_menu(s), "piano-channel")))
-        .child(text_button("quantise", "Quantise", None).on_press(|s: &mut State| s.quantise_notes()))
+        .child(text_button("quantise", "Quantise", None).on_press(|s: &mut State| s.open_quantise()))
         .child(text_button("legato", "Legato", None).on_press(|s: &mut State| s.legato_notes()))
         .child(chip("ghosts", "Ghosts", s.piano.ghosts, CYAN(), "Show the track's other MIDI items", 58.0).on_press(|s: &mut State| s.piano.ghosts = !s.piano.ghosts))
 }
@@ -2481,6 +2556,7 @@ pub fn view(s: &State) -> El {
         .grow(1.0)
         .h_full()
         .min_w(0.0)
+        .clip_rounded(0.0)
         .cursor(drag_cursor(s, r).or(s.hovered("piano-grid")).unwrap_or(Cursor::Crosshair))
         .child(roll_canvas(s, "piano-roll".into(), r, item, shown, selected, color, [w, h], Roll::Dock))
         .children(bend_labels(s, r, item, shown, [w, h], Roll::Dock))
@@ -2533,7 +2609,7 @@ pub fn view(s: &State) -> El {
         .hover_fill(fg(0.05))
         .child(text(lane_label(s, r.track)).font(TINY).color(TEXT_2()).wrap().align(rune_ui::Align::Center).max_w(KEYS_W - 8.0))
         .on_press_tx(|s: &mut State, tx: &mut Tx| lane_menu(s, tx));
-    let vel = row().h(LANE_H).child(picker).child(strip);
+    let vel = row().h(LANE_H).child(picker).child(row().grow(1.0).min_w(0.0).h_full().clip_rounded(0.0).child(strip));
     col()
         .grow(1.0)
         .min_h(0.0)
@@ -2754,6 +2830,26 @@ mod tests {
     }
 
     #[test]
+    fn the_roll_zooms_along_time_and_follows_the_cursor() {
+        let mut s = State::new();
+        crate::demo::items(&mut s);
+        s.new_midi_item();
+        let shown = |s: &State| {
+            let f = frame(s, target(s).unwrap().1, [1000.0, 200.0]);
+            (f.origin, f.beats)
+        };
+        let all = shown(&s);
+        s.zoom_notes(2.0);
+        assert!((shown(&s).1 - all.1 / 2.0).abs() < 1e-9);
+        for _ in 0..64 {
+            s.cursor_by_grid(1.0);
+        }
+        assert!(shown(&s).0 > all.0, "slid along with the cursor");
+        s.zoom_notes(0.01);
+        assert_eq!(shown(&s), all, "no further out than the item");
+    }
+
+    #[test]
     fn notes_split_at_the_cursor_join_again_and_insert() {
         let mut s = State::new();
         crate::demo::items(&mut s);
@@ -2891,7 +2987,9 @@ mod tests {
         s.set_key(Some(MusicKey { root: 0, scale: Scale::Major }), true);
         s.transpose_notes(1);
         assert_eq!(pitches(&s), vec![(0.1, 62), (1.0, 64), (2.0, 69)]);
-        s.quantise_notes();
+        s.open_quantise();
+        s.close_quantise(true);
+        s.select_all_notes();
         assert_eq!(pitches(&s)[0], (0.0, 62));
         s.nudge_notes(-1.0);
         assert_eq!(pitches(&s)[0], (0.0, 62), "nothing moves before the item start");

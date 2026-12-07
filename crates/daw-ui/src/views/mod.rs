@@ -29,6 +29,7 @@ pub mod fx_chain;
 pub mod fx_chrome;
 pub mod fx_kit;
 pub mod fx_picker;
+pub mod quantise;
 pub mod fx_view;
 pub mod filter;
 pub mod groups;
@@ -237,6 +238,7 @@ impl State {
             || self.layout_name.is_some()
             || self.actions.is_some()
             || self.fx_picker.is_some()
+            || self.quantise.is_some()
             || self.custom.is_some()
             || self.collab_dialog.is_some()
             || !self.midi_imports.is_empty()
@@ -480,6 +482,9 @@ pub fn root(s: &State, z: Sizes) -> El {
     }
     if let Some(p) = s.fx_picker.as_ref().filter(|f| !s.windows.iter().any(|(q, _)| f.window.as_deref() == Some(crate::windows::key(*q).as_str()))) {
         root = root.child(fx_picker::view(s, p));
+    }
+    if let Some(q) = &s.quantise {
+        root = root.child(quantise::view(q));
     }
     if let Some(a) = &s.actions {
         root = root.child(actions::view(s, a));

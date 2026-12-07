@@ -3,7 +3,7 @@
 //! elsewhere).
 
 use daw_core::Settings;
-use rune_ui::{Chord, Key, KeyEvent, PopupEntry, PopupMenu, Tx};
+use rune_ui::{Chord, Key, KeyEvent, PhysicalKeyCode, PopupEntry, PopupMenu, Tx};
 
 pub const DEFAULTS: &[(&str, &[&str])] = &[
     ("new", &["mod+n"]),
@@ -178,6 +178,50 @@ pub fn find(settings: &Settings, e: &KeyEvent, tx: &Tx) -> Option<String> {
     })
 }
 
+/// REAPER's number pad defaults, read from the physical key so Num Lock doesn't matter and
+/// the digits don't go to markers: the MIDI editor's while `midi`, else the arrange's.
+pub fn numpad(code: PhysicalKeyCode, m: rune_ui::Mods, midi: bool) -> Option<&'static str> {
+    use PhysicalKeyCode as K;
+    if m.shift {
+        return None;
+    }
+    let (ctrl, alt) = (m.cmd || m.ctrl, m.alt);
+    Some(match (midi, code, ctrl, alt) {
+        (false, K::NumpadAdd, false, false) => "zoom-in",
+        (false, K::NumpadSubtract, false, false) => "zoom-out",
+        (false, K::Numpad8, false, false) => "item-nudge-up",
+        (false, K::Numpad2, false, false) => "item-nudge-down",
+        (false, K::Numpad4, false, false) => "item-nudge-left",
+        (false, K::Numpad6, false, false) => "item-nudge-right",
+        (false, K::Numpad7, false, false) => "item-edges-left",
+        (false, K::Numpad9, false, false) => "item-edges-right",
+        (false, K::Numpad1, false, false) => "item-contents-left",
+        (false, K::Numpad3, false, false) => "item-contents-right",
+        (false, K::Numpad4, true, false) => "item-left-grow",
+        (false, K::Numpad6, true, false) => "item-left-shrink",
+        (false, K::Numpad4, false, true) => "item-right-shrink",
+        (false, K::Numpad6, false, true) => "item-right-grow",
+        (true, K::NumpadAdd, false, false) => "midi-zoom-in",
+        (true, K::NumpadSubtract, false, false) => "midi-zoom-out",
+        (true, K::Numpad8, false, false) => "notes-up",
+        (true, K::Numpad2, false, false) => "notes-down",
+        (true, K::Numpad8, false, true) => "notes-octave-up",
+        (true, K::Numpad2, false, true) => "notes-octave-down",
+        (true, K::Numpad4, false, false) => "notes-left",
+        (true, K::Numpad6, false, false) => "notes-right",
+        (true, K::Numpad4, false, true) => "notes-left-pixel",
+        (true, K::Numpad6, false, true) => "notes-right-pixel",
+        (true, K::Numpad4, true, false) => "midi-cursor-left",
+        (true, K::Numpad6, true, false) => "midi-cursor-right",
+        (true, K::Numpad4, true, true) => "midi-cursor-left-pixel",
+        (true, K::Numpad6, true, true) => "midi-cursor-right-pixel",
+        (true, K::Numpad8, true, false) => "pitch-cursor-up",
+        (true, K::Numpad2, true, false) => "pitch-cursor-down",
+        (true, K::Numpad5, true, false) => "notes-insert",
+        _ => return None,
+    })
+}
+
 /// The chord a key press makes, to bind it. Modifiers alone make none.
 pub fn chord(e: &KeyEvent) -> Option<Chord> {
     let key = match &e.key {
@@ -324,6 +368,23 @@ mod tests {
         assert!(bound(&s, "split").is_empty());
         reset(&mut s);
         assert_eq!(bound(&s, "split"), vec!["s"]);
+    }
+
+    #[test]
+    fn the_number_pad_edits_items_or_notes_and_names_commands() {
+        use PhysicalKeyCode as K;
+        let none = Mods::default();
+        assert_eq!(numpad(K::Numpad8, none, false), Some("item-nudge-up"));
+        assert_eq!(numpad(K::Numpad8, none, true), Some("notes-up"));
+        assert_eq!(numpad(K::Digit8, none, false), None);
+        let held = [Mods::default(), Mods { cmd: true, ..none }, Mods { alt: true, ..none }, Mods { cmd: true, alt: true, ..none }];
+        for code in [K::Numpad1, K::Numpad2, K::Numpad3, K::Numpad4, K::Numpad5, K::Numpad6, K::Numpad7, K::Numpad8, K::Numpad9, K::NumpadAdd, K::NumpadSubtract] {
+            for (m, midi) in held.iter().flat_map(|&m| [(m, false), (m, true)]) {
+                if let Some(id) = numpad(code, m, midi) {
+                    assert!(crate::views::menus::Cmd::parse(id).is_some(), "{id} isn't a command");
+                }
+            }
+        }
     }
 
     #[test]
