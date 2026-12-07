@@ -71,14 +71,17 @@ pub enum Place {
     After(Box<Node>, Box<Place>),
     /// Nowhere: writes are dropped and reads give zero.
     Temp,
+    /// A number: reads give it and writes are dropped, as `file_var(0, 7)` writes 7.
+    Const(f64),
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 enum Addr {
     Var(usize),
     Ram(usize),
     GMem(usize),
     Global(usize),
+    Const(f64),
     None,
 }
 
@@ -376,6 +379,7 @@ impl Machine {
                 self.addr(p)
             }
             Place::Temp => Addr::None,
+            &Place::Const(v) => Addr::Const(v),
         }
     }
 
@@ -385,6 +389,7 @@ impl Machine {
             Addr::Ram(i) => self.ram[i],
             Addr::GMem(i) => self.gmem.as_ref().map_or(0.0, |g| f64::from_bits(g.0[i].load(Ordering::Relaxed))),
             Addr::Global(i) => f64::from_bits(self.globals[i].load(Ordering::Relaxed)),
+            Addr::Const(v) => v,
             Addr::None => 0.0,
         }
     }
@@ -399,7 +404,7 @@ impl Machine {
                 }
             }
             Addr::Global(i) => self.globals[i].store(v.to_bits(), Ordering::Relaxed),
-            Addr::None => {}
+            Addr::Const(_) | Addr::None => {}
         }
     }
 

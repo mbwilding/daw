@@ -12,6 +12,8 @@ const KEY: &str = "js-gfx";
 pub struct JsGfx {
     shown: Option<Surface>,
     sliders: HashSet<u64>,
+    /// The FX page's height on screen, in points, which the drawing fills.
+    page: f32,
 }
 
 struct Surface {
@@ -82,6 +84,21 @@ impl JsGfx {
     /// Where the page laid the drawing out, in points.
     pub fn area(&self) -> Option<(f32, f32)> {
         self.shown.as_ref()?.area
+    }
+
+    /// The FX page's height on screen, for the page holding a drawing to fill.
+    pub fn page(&self) -> f32 {
+        self.page
+    }
+
+    /// The FX page was laid out `h` points tall. Returns whether a drawing shows and must
+    /// follow it.
+    pub fn set_page(&mut self, h: f32) -> bool {
+        let changed = (self.page - h).abs() >= 0.5;
+        if changed {
+            self.page = h;
+        }
+        changed && self.shown.is_some()
     }
 }
 
@@ -230,13 +247,14 @@ fn at(s: &mut GfxInput, size: (u32, u32), x: f32, y: f32, w: f32, h: f32) {
     s.y = (y / h.max(1.0) * size.1 as f32) as f64;
 }
 
-/// The drawing of the JS effect `key`, as wide as the page and at least as tall as the `size`
-/// it asks for, with the mouse and keys going to it and its pointer shown over it.
+/// The drawing of the JS effect `key`, filling the rest of the page and at least the `size` it
+/// asks for, with the mouse and keys going to it and its pointer shown over it.
 pub fn surface(s: &State, key: u64, size: (u32, u32)) -> El {
-    let Some(shown) = s.js_gfx.shown.as_ref().filter(|g| g.key == key) else { return el().w_full().h(size.1 as f32) };
+    let Some(shown) = s.js_gfx.shown.as_ref().filter(|g| g.key == key) else { return el().w_full().grow(1.0).min_h(size.1 as f32) };
     el().key(KEY)
         .w_full()
-        .h(size.1 as f32)
+        .grow(1.0)
+        .min_h(size.1 as f32)
         .min_w(0.0)
         .radius(4.0)
         .pixels(&shown.pixels)
@@ -334,5 +352,19 @@ mod tests {
         assert_eq!((pointer(32649), pointer(32644), pointer(32513), pointer(32512), pointer(0)), (Cursor::Pointer, Cursor::ResizeEw, Cursor::Text, Cursor::Default, Cursor::Default));
         s.js_gfx.shown.as_mut().unwrap().cursor = 32515;
         assert_eq!(s.js_gfx_cursor(), Cursor::Crosshair);
+    }
+
+    /// The drawing fills the FX page's height as it does its width: a new page height builds
+    /// the page again while a drawing shows, and the drawing's own area follows.
+    #[test]
+    fn the_drawing_follows_the_page_height() {
+        let mut s = State::new();
+        assert!(!s.js_gfx.set_page(500.0), "nothing to follow without a drawing");
+        s.js_gfx.show_still(7, (480, 300), vec![0; 480 * 300 * 4]);
+        assert!(s.js_gfx.set_page(640.0));
+        assert!(!s.js_gfx.set_page(640.2), "the same height builds nothing");
+        assert_eq!(s.js_gfx.page(), 640.0);
+        assert!(s.js_gfx_area(700.0, 560.0, 1.0));
+        assert_eq!(s.js_gfx.shown.as_ref().unwrap().pixels_for(false), (700, 560));
     }
 }

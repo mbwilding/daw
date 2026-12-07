@@ -31,18 +31,26 @@ impl Serial {
         Some(f32::from_le_bytes([b[0], b[1], b[2], b[3]]) as f64)
     }
 
+    /// A string as REAPER writes one: its length in 32 bits, its bytes, then zeros to the next
+    /// 4 bytes.
     fn put_str(&mut self, bytes: &[u8]) {
-        if self.data.len() + bytes.len() < self.data.capacity() {
+        let pad = bytes.len().wrapping_neg() % 4;
+        if self.data.len() + 4 + bytes.len() + pad <= self.data.capacity() {
+            self.data.extend_from_slice(&(bytes.len() as u32).to_le_bytes());
             self.data.extend_from_slice(bytes);
-            self.data.push(0);
+            self.data.extend_from_slice(&[0; 3][..pad]);
         }
     }
 
     fn take_str(&mut self) -> &[u8] {
         let rest = &self.data[self.pos.min(self.data.len())..];
-        let end = rest.iter().position(|&b| b == 0).unwrap_or(rest.len());
-        self.pos += (end + 1).min(rest.len());
-        &rest[..end]
+        let Some(len) = rest.get(..4).map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]) as usize) else {
+            self.pos += rest.len();
+            return &[];
+        };
+        let body = &rest[4..4 + len.min(rest.len() - 4)];
+        self.pos += (4 + body.len() + body.len().wrapping_neg() % 4).min(rest.len());
+        body
     }
 }
 

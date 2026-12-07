@@ -85,7 +85,8 @@ pub fn read(text: &str, dir: &Path) -> Result<Project, String> {
         }
     });
     let track_notes = proj.chunk("EXTENSIONS").into_iter().flat_map(|e| e.chunks("S&M_TRACKNOTES")).filter_map(|c| Some((c.arg(0)?, notes(c)))).collect();
-    let auto_pools = proj.chunks("POOLEDENV").filter_map(|c| Some((c.lines().find_map(|l| l.strip_prefix("ID ")).and_then(|v| v.trim().parse().ok())?, c))).collect();
+    let chunks = proj.chunks("POOLEDENV").filter_map(|c| Some((c.lines().find_map(|l| l.strip_prefix("ID ")).and_then(|v| v.trim().parse().ok())?, c))).collect();
+    let auto_pools = AutoPools { chunks, tempo: TempoMap::new(p.tempo.clone()) };
     let cx = Cx { dir, finder: crate::paths::Finder::new(dir), tempo: TempoMap::new(p.tempo.clone()), bgr, pools, rate, track_notes, auto_pools, pitch_mode };
     let (mut selection, mut loop_points) = (None, None);
     let mut master_fx = true;
@@ -334,8 +335,18 @@ struct Cx<'d> {
     pitch_mode: crate::StretchMode,
 }
 
-/// Pooled automation patterns, `POOLEDENV` chunks by their ids.
-type AutoPools<'d> = HashMap<i64, &'d Chunk<'d>>;
+/// Pooled automation patterns, `POOLEDENV` chunks by their ids, and the tempo their quarter
+/// notes run at.
+struct AutoPools<'d> {
+    chunks: HashMap<i64, &'d Chunk<'d>>,
+    tempo: TempoMap,
+}
+
+impl AutoPools<'_> {
+    fn new() -> Self {
+        AutoPools { chunks: HashMap::new(), tempo: TempoMap::new(crate::tempo::Tempo::default()) }
+    }
+}
 
 /// A chunk: `<NAME args`, the lines and chunks inside it in order, then `>`.
 #[derive(Debug, Default)]
@@ -872,7 +883,7 @@ fn track(c: &Chunk, t: &mut Track, cx: &Cx, index: usize, recvs: &mut Vec<Recv>,
         }
         _ => {}
     });
-    t.automation = lanes(c, &cx.auto_pools, &[("VOLENV2", Target::Volume, Scale::Gain), ("PANENV2", Target::Pan, Scale::Flip), ("WIDTHENV2", Target::Width, Scale::Plain), ("MUTEENV", Target::Mute, Scale::Unmute)]);
+    t.automation = lanes(c, &cx.auto_pools, &[("VOLENV2", Target::Volume, Scale::Gain), ("PANENV2", Target::Pan, Scale::Flip), ("WIDTHENV2", Target::Width, Scale::Width), ("MUTEENV", Target::Mute, Scale::Unmute)]);
     let freeze = c.chunk("FREEZE");
     if let Some(fx) = freeze.and_then(|f| f.chunk("FXCHAIN")).or(c.chunk("FXCHAIN")) {
         let chain = fx_chain(fx, fx_on, t.channels as usize, &cx.auto_pools);
@@ -1021,17 +1032,30 @@ fn lane(e: &Chunk, scale: Scale, pools: &AutoPools, lane: Lane) -> Option<Lane> 
 
 /// An envelope's automation items: each `POOLEDENVINST` line places a pooled pattern with its
 /// id, position, length, start offset, rate, selection, baseline, amplitude and whether it
-/// loops. Patterns run in seconds over their `SRCLEN`.
+/// loops. A pattern's `PPT` points and its `SRCLEN` are in quarter notes, taken here at the
+/// tempo where the item starts, and its values run from 0 to 1 over the envelope's range:
+/// along the fader up to +6 dB for a volume envelope with `VOLTYPE 1`, from -1 to 1 for pan
+/// and width (checked against REAPER 7.86).
 fn auto_items(e: &Chunk, scale: Scale, pools: &AutoPools) -> Vec<AutoItem> {
+    let fader = e.lines().any(|l| l.trim() == "VOLTYPE 1");
     let mut out = Vec::new();
     each_line(e, |v| {
         if v[0] != "POOLEDENVINST" {
             return;
         }
-        let Some((id, pool)) = int(v, 1).and_then(|id| Some((id, *pools.get(&id)?))) else { return };
+        let Some((id, pool)) = int(v, 1).and_then(|id| Some((id, *pools.chunks.get(&id)?))) else { return };
         let (Some(position), Some(length)) = (num(v, 2), num(v, 3).filter(|l| *l > 0.0)) else { return };
-        let span = pool.lines().find_map(|l| l.strip_prefix("SRCLEN ")).and_then(|s| s.trim().parse::<f64>().ok()).filter(|s| *s > 0.0).unwrap_or(length);
-        let pattern = envelope(pool, scale).map(|(c, _)| c).unwrap_or_default();
+        let qn = 60.0 / pools.tempo.bpm_at(position.max(0.0)).max(1.0);
+        let span = pool.lines().find_map(|l| l.strip_prefix("SRCLEN ")).and_then(|s| s.trim().parse::<f64>().ok()).filter(|s| *s > 0.0).map_or(length, |s| s * qn);
+        let mut raw = Vec::new();
+        each_line(pool, |v| {
+            if matches!(v[0], "PPT" | "PT")
+                && let (Some(at), Some(n)) = (num(v, 1), num(v, 2))
+            {
+                raw.push(Point { at: at * qn, value: scale.from_unit(n, fader), shape: shape(num(v, 3)), tension: num(v, 7).unwrap_or(0.0).clamp(-1.0, 1.0) });
+            }
+        });
+        let pattern = scaled(raw, scale, fader).unwrap_or_default();
         let mut item = AutoItem::new(position.max(0.0), length, span, pattern);
         item.offset = num(v, 4).unwrap_or(0.0).max(0.0);
         item.rate = num(v, 5).filter(|r| *r > 1e-6).unwrap_or(1.0);
@@ -1076,8 +1100,10 @@ struct RenderLines {
     normalise: Option<(i64, f64, f64, f64, f64)>,
     /// `RENDER_1X`: the render speed and its limit.
     speed: Option<(i64, i64)>,
-    /// `RENDER_RESAMPLE`: the resample mode (then the playback mode and whether FX run at
-    /// the project's rate, not used).
+    /// `RENDER_RESAMPLE`: the render resample mode, then Project settings' playback resample
+    /// mode and the render dialog's "Mix/process FX at project or hardware sample rate" (as
+    /// REAPER 7.86 lays them out, `3 0 1` by default). We always mix at the project's rate
+    /// and resample media for playback our own way, so only the first is used.
     resample: Option<i64>,
     /// `RENDER_TRIM`: the start and end trim thresholds as gains and the start and end pads in
     /// seconds, each on when `RENDER_NORMALIZE`'s flags say.
@@ -1308,7 +1334,22 @@ enum Scale {
     Unmute,
     /// A play rate, kept to the rates a lane plays.
     Rate,
+    /// From -1 to 1, as a track's width.
+    Width,
     Plain,
+}
+
+impl Scale {
+    /// An automation item's value, from 0 to 1 over the envelope's range, as the envelope
+    /// keeps it.
+    fn from_unit(self, n: f64, fader: bool) -> f64 {
+        match self {
+            Scale::Gain if fader => fader_gain(n.max(0.0) * fader_pos(2.0)),
+            Scale::Gain => n.max(0.0) * 2.0,
+            Scale::Flip | Scale::Width => n * 2.0 - 1.0,
+            Scale::Unmute | Scale::Rate | Scale::Plain => n,
+        }
+    }
 }
 
 /// The points put between two of a volume envelope's, so a lane moving in dB follows REAPER's
@@ -1345,6 +1386,11 @@ fn envelope(c: &Chunk, scale: Scale) -> Option<(Curve, bool)> {
         }
         _ => {}
     });
+    Some((scaled(raw, scale, fader)?, off))
+}
+
+/// An envelope's points as a lane's line, as `scale` says.
+fn scaled(mut raw: Vec<Point>, scale: Scale, fader: bool) -> Option<Curve> {
     if raw.is_empty() {
         return None;
     }
@@ -1354,9 +1400,9 @@ fn envelope(c: &Chunk, scale: Scale) -> Option<(Curve, bool)> {
         Scale::Flip => raw.iter().map(|p| Point { value: (-p.value).clamp(-1.0, 1.0), ..*p }).collect(),
         Scale::Unmute => raw.iter().map(|p| Point { value: if p.value >= 0.5 { 0.0 } else { 1.0 }, ..*p }).collect(),
         Scale::Rate => raw.iter().map(|p| Point { value: p.value.clamp(crate::automation::RATE_MIN, crate::automation::RATE_MAX), ..*p }).collect(),
-        Scale::Plain => raw,
+        Scale::Plain | Scale::Width => raw,
     };
-    Some((Curve::new(points), off))
+    Some(Curve::new(points))
 }
 
 /// A volume envelope's gains as dB, with points between any two that change, following how
@@ -1434,8 +1480,9 @@ fn learned(p: &mut Project, owner: Option<TrackId>, learned: Vec<(u32, u16, crat
     }
 }
 
-/// A `PARMLEARN` line: the parameter, then the MIDI message as its status byte with its first
-/// data byte above it. Only continuous controls are kept.
+/// A `PARMLEARN` line: the parameter (then `:` and its name), then the MIDI message as its
+/// status byte with its first data byte above it and the learn mode above that, then flags
+/// (checked against REAPER 7.86). Only continuous controls are kept.
 fn parm_learn(v: &[&str]) -> Option<(u16, crate::midi_map::Control)> {
     let param: u16 = v.get(1)?.split(':').next()?.parse().ok()?;
     let msg = int(v, 2)?;
@@ -1445,8 +1492,9 @@ fn parm_learn(v: &[&str]) -> Option<(u16, crate::midi_map::Control)> {
 }
 
 /// A `PROGRAMENV` chunk: a parameter's modulation, from its base value, LFO, audio control
-/// signal and link to another parameter. Links name effects by their place in the chain, which
-/// is one less than the id the slot is given.
+/// signal and link to another parameter. A `PLINK` line holds the scale, the effect by its place
+/// in the chain (one less than the id the slot is given, then `:` and -1), the parameter (then
+/// `:` and its name) and the offset, as REAPER 7.86 saves it.
 fn program_env(c: &Chunk) -> Option<crate::param_mod::ParamMod> {
     use crate::param_mod::{Direction, LfoShape, ModAudio, ModLfo, ModLink, ParamMod};
     let param: u32 = c.arg(0)?.split(':').next()?.parse().ok()?;
@@ -1476,7 +1524,7 @@ fn program_env(c: &Chunk) -> Option<crate::param_mod::ParamMod> {
             link_on = true;
             link.scale = num(v, 1).unwrap_or(1.0);
             link.fx = v.get(2).and_then(|f| f.split(':').next()?.parse::<u32>().ok()).map_or(0, |k| k.saturating_add(1));
-            link.param = int(v, 3).unwrap_or(0).max(0) as u32;
+            link.param = v.get(3).and_then(|p| p.split(':').next()?.parse::<u32>().ok()).unwrap_or(0);
             link.offset = num(v, 4).unwrap_or(0.0);
         }
         _ => {}
@@ -1592,6 +1640,13 @@ fn chain_into(c: &Chunk, on: bool, chain: &mut Chain, out: &mut Vec<FxSlot>, at:
             Node::Chunk(x) if x.name() == "JS_PINMAP" => {
                 if let Some(k) = last {
                     out[k].pins = decode(x).and_then(|d| js_pins(&d));
+                }
+            }
+            Node::Chunk(x) if x.name() == "JS_SER" => {
+                if let Some(r) = last.and_then(|k| out[k].plugin.as_mut())
+                    && let Some(d) = decode(x)
+                {
+                    r.state.insert("serialize".into(), Blob::from_bytes(&d));
                 }
             }
             Node::Chunk(x) if matches!(x.name(), "IN_PINS" | "OUT_PINS") => {}
@@ -1865,7 +1920,8 @@ fn clap_pins(c: &Chunk) -> Option<Pins> {
 
 /// A JS effect, by its path under REAPER's Effects folder. The first line holds each slider's
 /// value, `-` for numbers it has no slider for; base64 lines after it hold what `@serialize`
-/// wrote. The slot is named after the file.
+/// wrote, which REAPER 7.86 saves in a `JS_SER` chunk after this one instead. The slot is named
+/// after the file.
 fn js(c: &Chunk) -> Option<FxSlot> {
     let path = c.arg(0)?.replace('\\', "/");
     let sliders: String = c
@@ -2585,6 +2641,46 @@ mod tests {
 
     fn project(body: &str) -> Project {
         read(&format!("<REAPER_PROJECT 0.1 \"7.0/win64\" 0\n{body}\n>\n"), Path::new("proj")).unwrap()
+    }
+
+    /// A JS effect's chain as REAPER 7.86 saved it, its `@serialize` writing numbers and
+    /// strings into a `JS_SER` chunk after the effect's own (its `WAK` set to show the TCP
+    /// embed here, to check what follows the state still reaches the effect).
+    #[test]
+    fn js_state_comes_from_reapers_js_ser_chunk() {
+        let p = project(
+            "<TRACK
+              FX 1
+              <FXCHAIN
+                SHOW 0
+                LASTSEL 0
+                DOCKED 0
+                BYPASS 0 0 0
+                <JS t/serstr \"\"
+                  0.5 - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
+                >
+                <JS_SER
+                  AACgPwUAAABIZWxsbwAAAAAAYEAAAAAABwAAAGEgYixjImQAAADgQA==
+                >
+                MULTIFXLINK 0
+                FLOATPOS 0 0 0 0
+                FXID {943C81EF-641A-4E3A-BD52-2A1E19EBC029}
+                WAK 0 1
+                BYPASS 0 0 0
+                <JS utility/volume \"\"
+                  -6 - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
+                >
+              >
+            >",
+        );
+        let fx = &p.tracks[0].fx;
+        assert_eq!(fx.len(), 2, "the state is no effect of its own");
+        let r = fx[0].plugin.as_ref().unwrap();
+        let want: &[u8] = b"\x00\x00\xa0?\x05\x00\x00\x00Hello\x00\x00\x00\x00\x00`@\x00\x00\x00\x00\x07\x00\x00\x00a b,c\x22d\x00\x00\x00\xe0@";
+        assert_eq!(r.state["serialize"].to_bytes().unwrap(), want);
+        assert!(fx[0].embed_tcp);
+        assert_eq!((fx[0].id, fx[1].id), (1, 2));
+        assert!(fx.iter().all(|s| s.inputs.is_empty()), "the two still play one after the other");
     }
 
     fn b64(bytes: &[u8]) -> String {
@@ -4652,58 +4748,233 @@ GROUP_FLAGS {}
         assert_eq!((pt.shape, pt.tension), (crate::curve::Shape::Bezier, 0.6));
     }
 
+    /// Automation items as REAPER 7.86 saved them at 60 bpm: on a volume envelope with fader
+    /// scaling, -6 dB then +6 dB a second apart; on pan and width, 0.5 then -0.5. Then the
+    /// second item of a pool placed with an offset, rate, baseline and amplitude and not
+    /// looping.
     #[test]
     fn automation_items_place_their_pooled_patterns() {
         let p = project(
-            "<POOLEDENV
-              ID 7
-              SRCLEN 2
-              PT 0 0 0
-              PT 1 1 0
+            "TEMPO 60 4 4 0
+            <POOLEDENV
+              ID 1
+              SRCLEN 4
+              PPT 0 0.6947307965 0 0 0
+              PPT 1 1 0 0 0
+            >
+            <POOLEDENV
+              ID 2
+              SRCLEN 4
+              PPT 0 0.75 0 0 0
+              PPT 1 0.25 0 0 0
+            >
+            <POOLEDENV
+              ID 3
+              SRCLEN 4
+              PPT 0 0.75 0 0 0
+              PPT 1 0.25 0 0 0
             >
             <TRACK
+              <VOLENV2
+                EGUID {2D65D381-F6E5-4DA7-8938-CBF65645B03E}
+                ACT 1 -1
+                VIS 1 1 1
+                LANEHEIGHT 0 0
+                ARM 1
+                DEFSHAPE 0 -1 -1
+                VOLTYPE 1
+                POOLEDENVINST 1 2 4 0 1 0 0.5 1 1 0 0 1 0 0 0.012 0 1
+                POOLEDENVINST 1 5 3 0.5 2 1 0.25 -0.5 0 0 0 2 0 0 0.012 0 1
+                POOLEDENVINST 9 20 1 0 1 0 0.5 1 1 0 0 3 0 0 0.012 0 1
+                PT 0 1 0
+              >
               <PANENV2
                 ACT 1 -1
-                POOLEDENVINST 7 4 6 0.5 2 0 0.25 0.5 1
-                POOLEDENVINST 7 12 1 0 1 0 0.5 1 0
-                POOLEDENVINST 9 20 1 0 1 0 0.5 1 1
+                POOLEDENVINST 2 2 4 0 1 0 0.5 1 1 0 0 2 0 0 0.012 0 1
+              >
+              <WIDTHENV2
+                ACT 1 -1
+                POOLEDENVINST 3 2 4 0 1 1 0.5 1 1 0 0 3 0 0 0.012 0 1
               >
             >",
         );
-        let l = &p.tracks[0].automation[0];
-        assert_eq!((l.target, l.curve.points.len(), l.items.len()), (Target::Pan, 0, 2), "an item whose pool is missing is left out");
-        let (a, b) = (&l.items[0], &l.items[1]);
-        assert_eq!((a.position, a.length, a.span, a.offset, a.rate, a.baseline, a.amplitude, a.once, a.pool), (4.0, 6.0, 2.0, 0.5, 2.0, 0.25, 0.5, false, Some(7)));
-        assert_eq!(a.pattern.points[1].value, -1.0, "pan patterns are flipped as the lane's points are");
-        assert!(b.once);
+        let lanes = &p.tracks[0].automation;
+        let lane = |t: Target| lanes.iter().find(|l| l.target == t).unwrap();
+        let vol = lane(Target::Volume);
+        assert_eq!(vol.items.len(), 2, "an item whose pool is missing is left out");
+        let (a, b) = (&vol.items[0], &vol.items[1]);
+        assert_eq!((a.position, a.length, a.span, a.once, a.pool), (2.0, 4.0, 4.0, false, Some(1)), "quarter notes at 60 bpm are seconds");
+        let ends = |c: &Curve| (c.points[0].at, c.points[0].value, c.points.last().unwrap().at, c.points.last().unwrap().value);
+        let (t0, v0, t1, v1) = ends(&a.pattern);
+        assert!(close(t0, 0.0) && close(t1, 1.0));
+        assert!((v0 + 6.02).abs() < 0.01 && (v1 - 6.02).abs() < 0.01, "{v0} {v1}: along the fader to +6 dB");
+        assert_eq!((b.position, b.length, b.offset, b.rate, b.baseline, b.amplitude, b.once), (5.0, 3.0, 0.5, 2.0, 0.25, -0.5, true));
+        let (_, pan0, _, pan1) = ends(&lane(Target::Pan).items[0].pattern);
+        assert_eq!((pan0, pan1), (-0.5, 0.5), "REAPER's 0.5 is half left, flipped as the lane's points are");
+        let (_, w0, _, w1) = ends(&lane(Target::Width).items[0].pattern);
+        assert_eq!((w0, w1), (0.5, -0.5));
+        let p = project(
+            "TEMPO 120 4 4 0
+            <POOLEDENV
+              ID 1
+              SRCLEN 4
+              PPT 2 0.001172643 0 0 0
+            >
+            <TRACK
+              <VOLENV2
+                VOLTYPE 1
+                POOLEDENVINST 1 1 2 0 1 0 0.5 1 1 0 0 1 0 0 0.012 0 1
+              >
+            >",
+        );
+        let a = &p.tracks[0].automation[0].items[0];
+        assert_eq!((a.span, a.pattern.points[0].at), (2.0, 1.0), "at 120 bpm a quarter note is half a second");
     }
 
+    /// A parameter link and two MIDI learns as REAPER 7.86 saved them: ReaComp's ratio
+    /// following half of ReaEQ's third parameter plus 0.1, and ReaEQ's first two parameters on
+    /// CC 7 of channel 2 and note 60 of channel 1.
+    #[test]
+    fn reapers_parameter_links_and_learned_controls_come_in() {
+        let p = project(
+            "<TRACK
+              <FXCHAIN
+                SHOW 0
+                LASTSEL 0
+                DOCKED 0
+                BYPASS 0 0 0
+                <VST \"VST: ReaEQ (Cockos)\" reaeq.dll 0 \"\" 1919247729<56535472656571726561657100000000> \"\"
+                  cWVlcu5e7f4CAAAAAQAAAAAAAAACAAAAAAAAAAIAAAABAAAAAAAAAAIAAAAAAAAAzQAAAAEAAAAAABAA
+                  IQAAAAUAAAAAAAAAAQAAAAAAAAAAAFlAAAAAAAAA8D+amZmZmZnpPwEIAAAAAQAAAAAAAAAAwHJAAAAAAAAA8D8AAAAAAAAAQAEIAAAAAQAAAAAAAAAAQI9AAAAAAAAA
+                  8D8AAAAAAAAAQAEBAAAAAQAAAAAAAAAAiLNAAAAAAAAA8D+amZmZmZnpPwEEAAAAAAAAAAAAAAAAAFlAAAAAAAAA8D8AAAAAAAAAQAEBAAAAAQAAAAAAAAAAAPA/AAAA
+                  AAAAAAAAAAAAAgABAA==
+                  AAAQAAAA
+                >
+                MULTIFXLINK 0
+                FLOATPOS 0 0 0 0
+                FXID {816AC5C9-B937-470C-B2E5-9A1E4C27EFB1}
+                PARMLEARN 0:_Freq_Low_Shelf 1969 0
+                PARMLEARN 1:_Gain_Low_Shelf 81040 0
+                WAK 0 0
+                BYPASS 0 0 0
+                <VST \"VST: ReaComp (Cockos)\" reacomp.dll 0 \"\" 1919247213<5653547265636D726561636F6D700000> \"\"
+                  bWNlcu9e7f4EAAAAAQAAAAAAAAACAAAAAAAAAAQAAAAAAAAACAAAAAAAAAACAAAAAQAAAAAAAAACAAAAAAAAAFwAAAAAAAAAAAAQAA==
+                  776t3g3wrd4AAIA/zczMPqabxDsK16M8AAAAAAAAAAAAAIA/AAAAAAAAAAAAAAAAnNEHMwAAgD8AAAAAzcxMPQAAAAAAAAAAAAAAAAAAgD4AAAAAAAAAAAAAAAA=
+                  AAAQAAAA
+                >
+                MULTIFXLINK 0
+                FLOATPOS 0 0 0 0
+                FXID {52CCB10B-1D69-4219-BECC-9B0233F3D30A}
+                <PROGRAMENV 1:_Ratio 0 \"Ratio / ReaComp\"
+                  PARAMBASE 0.25
+                  LFO 0
+                  LFOWT 1 1
+                  AUDIOCTL 0
+                  AUDIOCTLWT 1 1
+                  PLINK 0.5 0:-1 2:_BW_Low_Shelf 0.1 \"\"
+                >
+                WAK 0 0
+              >
+            >",
+        );
+        let t = &p.tracks[0];
+        let m = &t.fx[1].mods[0];
+        assert_eq!((m.param, m.on, m.base, m.lfo.is_some(), m.audio.is_some()), (1, true, 0.25, false, false));
+        let l = m.link.as_ref().unwrap();
+        assert_eq!((l.fx, l.param, l.scale, l.offset), (t.fx[0].id, 2, 0.5, 0.1));
+        let maps: Vec<_> = p.midi_maps.iter().map(|m| (m.target.owner, m.target.fx, m.target.param, m.control)).collect();
+        assert_eq!(maps, [(Some(t.id), t.fx[0].id, 0, crate::midi_map::Control::Cc { channel: 1, number: 7 })], "a learned note isn't a continuous control");
+    }
+
+    /// Take markers on a MIDI take as REAPER 7.86 saved them: one coloured, one with a name of
+    /// two words.
+    #[test]
+    fn reapers_take_markers_come_in() {
+        let p = project(
+            "<TRACK
+              <ITEM
+                POSITION 0
+                LENGTH 4
+                NAME \"\"
+                GUID {1D483AF9-CF02-4165-AFE3-0269A33109FA}
+                TKM 0.5 Verse 16777471 0
+                TKM 1.25 \"two words\" 0 0
+                <SOURCE MIDI
+                  HASDATA 1 960 QN
+                  E 0 90 3c 64
+                  E 960 80 3c 00
+                  E 6720 b0 7b 00
+                >
+              >
+            >",
+        );
+        let m = &p.tracks[0].items[0].take().unwrap().markers;
+        assert_eq!(m.iter().map(|m| (m.at, m.name.as_str())).collect::<Vec<_>>(), [(0.5, "Verse"), (1.25, "two words")]);
+        assert_eq!((m[0].color, m[1].color), (Some(crate::project::Rgb(0xFF0000)), None), "red, as ColorToNative(255, 0, 0) gave it");
+    }
+
+    /// A track frozen to stereo as REAPER 7.86 saved it: the empty chain and the render in the
+    /// track, the chain and the original item kept in `FREEZE`.
     #[test]
     fn a_frozen_track_keeps_its_render_and_plays_it() {
         let p = project(
             "<TRACK
-              <FREEZE 1
-                <ITEM
-                  POSITION 1
-                  LENGTH 2
-                  <SOURCE WAVE
-                    FILE \"orig.wav\"
+              NCHAN 2
+              FX 1
+              <FXCHAIN
+                SHOW 0
+                LASTSEL 0
+                DOCKED 0
+              >
+              <FREEZE 0
+                <FXCHAIN
+                  SHOW 0
+                  LASTSEL 0
+                  DOCKED 0
+                  BYPASS 0 0 0
+                  <VST \"VSTi: ReaSynth (Cockos)\" reasynth.dll 0 \"\" 1919251321<5653547265737972656173796E746800> \"\"
+                    eXNlcu9e7f4AAAAAAgAAAAEAAAAAAAAAAgAAAAAAAABEAAAAAAAAAAAAEAA=
+                    776t3g3wrd6mm8Q7F7fROgAAAAAAAAAAAAAAAM5NAD/pZ4g9AAAAAAAAAD8AAIA/AACAPwAAAD8AAAAAAAAAAAAAAAA=
+                    AAAQAAAA
+                  >
+                  MULTIFXLINK 0
+                  FLOATPOS 0 0 0 0
+                  FXID {9CFC1B67-81A8-4A96-9505-F6E69911C252}
+                  WAK 0 0
+                >
+                <ITEM {5D149B4A-B2A2-4C26-9F20-A34B1AA3D516}
+                  POSITION 0
+                  SNAPOFFS 0
+                  LENGTH 4
+                  LOOP 1
+                  NAME \"\"
+                  <SOURCE MIDI
+                    HASDATA 1 960 QN
+                    E 0 90 3c 64
+                    E 960 80 3c 00
+                    E 6720 b0 7b 00
                   >
                 >
               >
               <ITEM
-                POSITION 1
-                LENGTH 2
+                POSITION 0
+                SNAPOFFS 0
+                LENGTH 5
+                LOOP 0
+                FREEZE 0 5 0
+                LOCK 1
+                NAME \"Freeze 1\"
                 <SOURCE WAVE
-                  FILE \"frozen.wav\"
+                  FILE \"C:\\Media\\reaper_freeze.wav\"
                 >
               >
             >",
         );
         let t = &p.tracks[0];
         let f = t.frozen.as_ref().unwrap();
-        assert_eq!((f.path.file_name().unwrap().to_str(), f.start, f.length), (Some("frozen.wav"), 1.0, 2.0));
-        assert_eq!(t.items[0].audio_path().unwrap().file_name().unwrap().to_str(), Some("orig.wav"));
+        assert_eq!((f.path.file_name().unwrap().to_str(), f.start, f.length), (Some("reaper_freeze.wav"), 0.0, 5.0));
+        assert_eq!((t.items.len(), t.items[0].notes().map(<[Note]>::len), t.items[0].length), (1, Some(1), 4.0));
+        assert_eq!((t.fx.len(), t.fx[0].name.as_str()), (1, "ReaSynth"));
     }
 
     /// Opens the REAPER projects in `DAW_RPP` (paths separated as in PATH) and prints what came
