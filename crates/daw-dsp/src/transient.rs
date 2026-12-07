@@ -35,7 +35,7 @@ impl Shaper {
         let (fast_ms, smooth_ms, squared, scale) = match algo {
             TransientAlgo::Classic => (0.2, 0.05, false, 1.0),
             TransientAlgo::Natural => (0.5, 1.0, true, 1.6),
-            TransientAlgo::Smooth => (2.0, 8.0, true, 2.0),
+            TransientAlgo::Smooth => (1.0, 3.0, true, 2.0),
         };
         let k = [coeff(fast_ms, rate), coeff(60.0 * scale, rate), coeff(15.0 * scale, rate), coeff(300.0 * scale, rate), coeff(30.0 * scale, rate), coeff(smooth_ms, rate), coeff(0.2, rate)];
         Shaper { fast: 0.0, slow: 0.0, long: 0.0, short: 0.0, gain_db: 0.0, k, squared }
@@ -49,7 +49,8 @@ impl Shaper {
         follow(&mut self.slow, x, slow, release);
         follow(&mut self.long, x, instant, long);
         follow(&mut self.short, x, instant, short);
-        let db = |v: f32| if self.squared { 10.0 * v.max(1e-12).log10() } else { 20.0 * v.max(1e-9).log10() };
+        // A power envelope falls half as many dB as a level one with the same time constant.
+        let db = |v: f32| if self.squared { 20.0 * v.max(1e-12).log10() } else { 20.0 * v.max(1e-9).log10() };
         if db(self.fast) < FLOOR_DB {
             return (0.0, 0.0);
         }
@@ -135,7 +136,9 @@ impl TransientFx {
         }
         for f in buf.as_chunks_mut::<2>().0 {
             let (attack, tail) = self.shaper.tick(f[0].abs().max(f[1].abs()));
-            let g = self.shaper.ease((t.attack * attack + t.sustain * tail).clamp(-24.0, 18.0));
+            // Only the attack's part is eased: the tail's comes from slow envelopes already, and
+            // easing it would carry a lifted tail into the next hit.
+            let g = (self.shaper.ease(t.attack * attack) + t.sustain * tail).clamp(-24.0, 18.0);
             let mojo = (t.mojo * (attack * 0.8 - tail * 0.5)).clamp(-12.0, 12.0);
             let (gain, band_gain) = (crate::db(g), crate::db(mojo));
             for c in 0..2 {

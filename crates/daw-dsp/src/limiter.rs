@@ -393,8 +393,9 @@ impl Limiter {
                 }
             }
             if self.emphasis > 0.0 {
-                let (attack, _) = self.shaper.tick(x[0].abs().max(x[1].abs()));
-                let lift = db(self.shaper.ease((attack * 0.5).min(6.0) * self.emphasis));
+                // After a brickwall the attacks can only stand out if what follows them is lower.
+                let (_, tail) = self.shaper.tick(x[0].abs().max(x[1].abs()));
+                let lift = db(self.shaper.ease((-tail * 0.5).max(-6.0) * self.emphasis));
                 x = x.map(|v| v * lift);
             }
             if self.soft_clip > 0.0 {

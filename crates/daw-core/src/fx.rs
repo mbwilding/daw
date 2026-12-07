@@ -2133,8 +2133,8 @@ pub struct Limiter {
     /// Ozone's Maximizer's soft clip.
     #[serde(default, skip_serializing_if = "crate::serde_util::is_default")]
     pub soft_clip: f32,
-    /// How far attacks are lifted before limiting, up to 6 dB, to keep them through it, as
-    /// the Maximizer's transient emphasis.
+    /// How far what follows each attack is lowered before limiting, up to 6 dB, so attacks
+    /// stand out of the limited sound, as the Maximizer's transient emphasis.
     #[serde(default, skip_serializing_if = "crate::serde_util::is_default")]
     pub emphasis: f32,
 }
