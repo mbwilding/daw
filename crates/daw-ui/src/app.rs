@@ -1815,7 +1815,7 @@ impl State {
 /// How long a notice stays up, unless the pointer is on it.
 pub(crate) const NOTICE_SECS: f64 = 3.0;
 
-fn project_name(path: &Path) -> String {
+pub(crate) fn project_name(path: &Path) -> String {
     path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "Untitled".into())
 }
 

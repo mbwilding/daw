@@ -9,6 +9,7 @@ mod tools;
 use crate::app::State;
 pub use link::Inbox;
 pub use tools::Ctx;
+pub(crate) use tools::run_command;
 use std::io::{BufRead, Write};
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -219,6 +220,30 @@ mod tests {
         assert!(!err, "{text}");
         assert_eq!(s.project.video, daw_core::video::ProjectVideo { size: Some((1280, 720)), resize_output: true, ..Default::default() });
         assert!(call(&mut s, "edit", json!({ "edit": { "ProjectVideo": { "video": { "size": [0, 720] } } } })).0, "a side of 0 is refused");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_script_tool_runs_source_or_a_file_as_one_undo_step() {
+        let mut s = State::new();
+        let (err, text) = call(&mut s, "script", json!({ "source": "add_track(\"Lead\"); add_track(args().second); run(\"add-track\"); notice(\"three\"); tracks().len()", "args": { "second": "Pad" } }));
+        assert!(!err, "{text}");
+        let v: Value = serde_json::from_str(&text).unwrap();
+        assert_eq!((v["value"].clone(), v["edits"].clone(), v["notices"].clone(), v["commands"].clone()), (json!(2), json!(2), json!(["three"]), json!(["add-track"])));
+        assert_eq!(s.project.tracks.len(), 3, "the command runs once the script ends");
+        assert!(!call(&mut s, "undo", json!({})).0);
+        assert!(!call(&mut s, "undo", json!({})).0);
+        assert!(s.project.tracks.is_empty(), "the script's edits undo as one step");
+        let dir = daw_core::scratch::path("daw-mcp-script");
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("count.rhai");
+        std::fs::write(&file, "fn count(a) { a.n * 2 }").unwrap();
+        let (err, text) = call(&mut s, "script", json!({ "file": file, "call": "count", "args": { "n": 21 } }));
+        assert!(!err, "{text}");
+        assert_eq!(serde_json::from_str::<Value>(&text).unwrap()["value"], 42);
+        let (err, text) = call(&mut s, "script", json!({ "source": "run(\"actions\");" }));
+        assert!(err && text.contains("needs the window"), "{text}");
+        assert!(call(&mut s, "script", json!({})).0, "a file or source is needed");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
