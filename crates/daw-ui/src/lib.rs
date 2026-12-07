@@ -51,6 +51,7 @@ mod timeline;
 mod track_selection;
 mod transients;
 mod item_selection;
+mod item_clipboard;
 pub mod kit;
 pub mod theme;
 mod views;

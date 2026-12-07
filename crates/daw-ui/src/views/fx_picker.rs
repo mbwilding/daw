@@ -14,6 +14,8 @@ pub struct FxPicker {
     pub owner: Option<TrackId>,
     pub query: TextEdit,
     pub at: usize,
+    /// The window that asked, by its key, so the list opens over it.
+    pub window: Option<String>,
 }
 
 fn matching(s: &State, p: &FxPicker) -> Vec<Device> {
@@ -27,7 +29,7 @@ fn matching(s: &State, p: &FxPicker) -> Vec<Device> {
 
 impl State {
     pub fn open_fx_picker(&mut self, owner: Option<TrackId>, tx: &mut Tx) {
-        self.fx_picker = Some(FxPicker { owner, ..FxPicker::default() });
+        self.fx_picker = Some(FxPicker { owner, window: tx.window_key().map(str::to_string), ..FxPicker::default() });
         tx.focus("fx-picker-search", false);
     }
 
@@ -123,7 +125,7 @@ mod tests {
         let mut s = State::new();
         crate::demo::items(&mut s);
         let id = s.project.tracks[0].id;
-        s.fx_picker = Some(FxPicker { owner: Some(id), query: TextEdit::new("delay"), at: 0 });
+        s.fx_picker = Some(FxPicker { owner: Some(id), query: TextEdit::new("delay"), at: 0, window: None });
         let before = s.chain(Some(id)).len();
         assert!(s.fx_picker_key(&KeyEvent { key: Key::Enter, mods: Default::default() }));
         assert!(s.fx_picker.is_none());

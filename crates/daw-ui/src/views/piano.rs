@@ -1096,6 +1096,8 @@ pub fn on_key(s: &mut State, e: &KeyEvent) -> bool {
         Key::Escape if any => s.piano.selected.clear(),
         Key::Text(t) if t.eq_ignore_ascii_case("q") && !m.cmd && !m.ctrl => s.quantise_notes(),
         _ if e.is_command('a') => s.select_all_notes(),
+        // Notes are picked, so these aren't for the arrange's items.
+        _ if any && (e.is_command('c') || e.is_command('x') || e.is_command('v')) => {}
         _ => return false,
     }
     true

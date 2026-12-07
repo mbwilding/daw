@@ -478,7 +478,7 @@ pub fn root(s: &State, z: Sizes) -> El {
     if let Some(name) = &s.layout_name {
         root = root.child(crate::windows::name_dialog(s, name));
     }
-    if let Some(p) = &s.fx_picker {
+    if let Some(p) = s.fx_picker.as_ref().filter(|f| !s.windows.iter().any(|(q, _)| f.window.as_deref() == Some(crate::windows::key(*q).as_str()))) {
         root = root.child(fx_picker::view(s, p));
     }
     if let Some(a) = &s.actions {

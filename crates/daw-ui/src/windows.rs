@@ -22,7 +22,7 @@ fn main_handle() -> Option<WindowHandle> {
     MAIN.with(|m| m.borrow().clone())
 }
 
-fn key(p: Panel) -> String {
+pub(crate) fn key(p: Panel) -> String {
     format!("panel-{}", p.id())
 }
 
@@ -380,7 +380,8 @@ pub fn window_view(s: &State, cx: &mut Cx<State>, p: Panel) -> El {
         .child(text(p.name()).font(SMALL).color(TEXT_2()))
         .child(el().grow(1.0))
         .child(kit::ghost_button("window-dock", icon::DOCK, 28.0, "Dock it back under the arrange view").on_press(move |s: &mut State| s.dock_panel(p)));
-    el().key("root").w_full().h_full().fill(BG()).child(col().w_full().h_full().child(bar).child(kit::hairline()).child(col().grow(1.0).min_h(0.0).child(body)))
+    let picker = s.fx_picker.as_ref().filter(|f| f.window.as_deref() == Some(key(p).as_str())).map(|f| crate::views::fx_picker::view(s, f));
+    el().key("root").w_full().h_full().fill(BG()).child(col().w_full().h_full().child(bar).child(kit::hairline()).child(col().grow(1.0).min_h(0.0).child(body))).children(picker)
 }
 
 /// One item per panel, checked while it has a window of its own; picking one floats or docks it.

@@ -94,8 +94,6 @@ fn list(s: &State) -> Vec<Device> {
             instrument: p.instrument,
             blocked: if !daw_host::supports(p.format) {
                 Some("This plugin format can't be loaded on this system")
-            } else if p.instrument {
-                Some("Instrument plugins can't be hosted yet")
             } else {
                 None
             },
@@ -220,7 +218,7 @@ impl State {
     pub fn drop_device(&mut self, target: Target, kind: &Kind) {
         let owner = match target {
             Target::Track(id) => Some(id),
-            Target::Master if matches!(kind, Kind::Instrument(_)) => {
+            Target::Master if matches!(kind, Kind::Instrument(_)) || matches!(kind, Kind::Plugin { format, id } if self.catalog.plugins.iter().any(|p| p.instrument && p.format == *format && p.id == *id)) => {
                 self.notice = Some("Instruments go on tracks, not the master".into());
                 return;
             }

@@ -166,6 +166,14 @@ fn edit_menu(s: &State) -> PopupMenu {
         .item(item("undo", &s.history.undo_label().map(|l| format!("Undo {l}")).unwrap_or("Undo".into())).enabled(s.history.undo_label().is_some()))
         .item(item("redo", &s.history.redo_label().map(|l| format!("Redo {l}")).unwrap_or("Redo".into())).enabled(s.history.redo_label().is_some()))
         .separator()
+        .item(item("item-cut", "Cut items").enabled(s.item.is_some()))
+        .item(item("item-copy", "Copy items").enabled(s.item.is_some()))
+        .item(item("item-paste", "Paste items").enabled(!s.item_clipboard.is_empty()))
+        .item(item("items-select-all", "Select all items"))
+        .item(item("split-selection", "Split items at time selection").enabled(s.selection.is_some()))
+        .item(item("loop-set-start", "Set loop start point"))
+        .item(item("loop-set-end", "Set loop end point"))
+        .separator()
         .item(item("split", if !s.razor.is_empty() { "Split items at razor edit areas" } else if s.selection.is_some() { "Split items at time selection" } else { "Split items at edit cursor" }))
         .item(item("delete-selected", "Remove selected items or tracks").enabled(s.item.is_some() || has || !s.razor.is_empty()))
         .item(item("clear-selection", "Remove time selection").enabled(s.selection.is_some()))
@@ -578,6 +586,13 @@ pub enum Cmd {
     RescanPlugins,
     PluginPictures,
     Split,
+    ItemCopy,
+    ItemCut,
+    ItemPaste,
+    SelectAllItems,
+    SplitSelection,
+    LoopSetStart,
+    LoopSetEnd,
     ClearSelection,
     AddMarker,
     AddRegion,
@@ -996,6 +1011,13 @@ impl Cmd {
             "js-close" => Cmd::JsClose,
             "plugin-pictures" => Cmd::PluginPictures,
             "split" => Cmd::Split,
+            "item-copy" => Cmd::ItemCopy,
+            "item-cut" => Cmd::ItemCut,
+            "item-paste" => Cmd::ItemPaste,
+            "items-select-all" => Cmd::SelectAllItems,
+            "split-selection" => Cmd::SplitSelection,
+            "loop-set-start" => Cmd::LoopSetStart,
+            "loop-set-end" => Cmd::LoopSetEnd,
             "clear-selection" => Cmd::ClearSelection,
             "add-marker" => Cmd::AddMarker,
             "add-region" => Cmd::AddRegion,
@@ -1498,6 +1520,15 @@ pub fn run(s: &mut State, cmd: Cmd) -> Ran {
         Cmd::PluginPictures => s.take_plugin_pictures(),
         Cmd::Split if !s.razor.is_empty() => s.razor_split(),
         Cmd::Split => s.split_at_cursor(),
+        Cmd::ItemCopy => {
+            s.copy_items();
+        }
+        Cmd::ItemCut => s.cut_items(),
+        Cmd::ItemPaste => s.paste_items(),
+        Cmd::SelectAllItems => s.select_all_items(),
+        Cmd::SplitSelection => s.split_at_selection(),
+        Cmd::LoopSetStart => s.set_loop_end(false),
+        Cmd::LoopSetEnd => s.set_loop_end(true),
         Cmd::ClearSelection => s.selection = None,
         Cmd::AddMarker => s.add_marker(),
         Cmd::AddRegion => s.add_region(),
@@ -1818,11 +1849,7 @@ pub fn run(s: &mut State, cmd: Cmd) -> Ran {
         }
         Cmd::TakeMarkerAdd => s.add_take_marker(),
         Cmd::TakeMarkersDelete => s.delete_take_markers(),
-        Cmd::ItemMute => {
-            if let Some(r) = s.item {
-                s.toggle_item_mute(r);
-            }
-        }
+        Cmd::ItemMute => s.mute_focused(),
         Cmd::ItemTakeFx => {
             if let Some(id) = s.item.and_then(|r| s.item(r)).map(|i| i.id.chain()) {
                 s.show_fx(Some(id), 0);

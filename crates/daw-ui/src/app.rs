@@ -83,6 +83,7 @@ pub struct State {
     pub eq_sketch: Option<Vec<[f32; 2]>>,
     /// An EQ band copied to paste into another band or another EQ.
     pub eq_clipboard: Option<daw_core::fx::EqBand>,
+    pub item_clipboard: Vec<crate::item_clipboard::Copied>,
     /// The EQ shows a piano along the bottom of its display.
     pub eq_piano: bool,
     /// The effect editors' presets, A/B states and instance list: this person's own.
@@ -639,6 +640,7 @@ impl State {
             eq_ghost: None,
             eq_sketch: None,
             eq_clipboard: None,
+            item_clipboard: Vec::new(),
             analyser: Default::default(),
             fx_view: Default::default(),
             eq_match_bands: crate::eq_match::MOST,
