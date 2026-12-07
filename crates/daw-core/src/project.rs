@@ -1506,6 +1506,34 @@ impl Item {
         }
     }
 
+    /// Move an edge of a MIDI item to `at`, keeping the other, with its events stretched to
+    /// fill it as REAPER's Alt edge drag does: notes, controllers, text and a looped source's
+    /// length all scale by as much, so every pass stays as it was against the item.
+    pub fn stretch_midi_to<T: crate::Timing>(&mut self, start: bool, at: f64, tempo: &T) {
+        let clock = self.note_clock(tempo);
+        let (qa, qb) = (clock.qn(self.position), clock.qn(self.end()));
+        let (from, to) = if start { (at, self.end()) } else { (self.position, at) };
+        let span = clock.qn(to) - clock.qn(from);
+        if span <= 1e-9 || qb - qa <= 1e-9 || self.notes().is_none() {
+            return;
+        }
+        let k = span / (qb - qa);
+        let origin = clock.secs(if start { qb } else { qa } * (1.0 - k));
+        if let Some((notes, cc)) = self.midi_mut() {
+            notes.iter_mut().for_each(|n| (n.start, n.length) = (n.start * k, n.length * k));
+            cc.iter_mut().for_each(|c| c.beat *= k);
+        }
+        if let Some(text) = self.text_mut() {
+            text.iter_mut().for_each(|e| e.beat *= k);
+        }
+        if let Some(len) = self.midi_length() {
+            self.set_midi_length(len * k);
+        }
+        self.position = from;
+        self.length = to - from;
+        self.offset = from - origin;
+    }
+
     /// Move its playing take's MIDI events `beats` later in their source.
     fn shift_midi(&mut self, beats: f64) {
         if let Some(Source::Midi { notes, cc, text, .. }) = self.takes.get_mut(self.active_take).map(|t| &mut t.source) {
@@ -1551,12 +1579,23 @@ impl Item {
 
     /// REAPER's "Loop section of audio item source": what it plays of its audio, `source_secs`
     /// long, becomes a section with REAPER's 10 ms crossfade, which its offset then starts at
-    /// the beginning of. A stretched or reversed item is left as it is.
+    /// the beginning of; a reversed item reads its section back from the end, as REAPER's
+    /// section reverse. A stretched item is left as it is.
     pub fn loop_section(&mut self, source_secs: f64) -> bool {
-        if self.audio_path().is_none() || self.warp().is_some() || self.reversed.is_some() {
+        if self.audio_path().is_none() || self.warp().is_some() {
             return false;
         }
         let base = self.section().map_or(0.0, |s| s.start);
+        if let Some(end) = self.reversed {
+            let top = end.min(source_secs) - self.offset * self.rate;
+            let length = (self.length * self.rate).min(top);
+            if length <= 1e-6 {
+                return false;
+            }
+            self.set_section(Some(Section { start: base + top - length, length, fade: Section::FADE.min(length) }));
+            (self.reversed, self.offset) = (Some(length), 0.0);
+            return true;
+        }
         let start = self.offset.clamp(0.0, source_secs);
         let length = self.length.min(source_secs - start);
         if length <= 1e-6 {
@@ -1565,6 +1604,26 @@ impl Item {
         self.set_section(Some(Section { start: base + start, length, fade: Section::FADE.min(length) }));
         self.offset = 0.0;
         true
+    }
+
+    /// Play its whole audio file again in place of a section, what it plays staying where it is.
+    pub fn clear_section(&mut self) {
+        let Some(c) = self.section() else { return };
+        self.set_section(None);
+        match self.reversed.as_mut() {
+            Some(end) => *end += c.start,
+            None => self.offset += c.start,
+        }
+    }
+
+    /// Play section `to` of its audio file in place of the one it plays. A reversed item that
+    /// read its section back from the end goes on doing so.
+    pub fn change_section(&mut self, to: Section) {
+        let old = self.section();
+        self.set_section(Some(to));
+        if let (Some(end), Some(new)) = (self.reversed, self.section()) {
+            self.reversed = Some(if old.is_some_and(|o| end >= o.length - 1e-9) { new.length } else { end.min(new.length) });
+        }
     }
 
     pub fn audio_path(&self) -> Option<&std::path::Path> {
@@ -3085,6 +3144,24 @@ mod loop_tests {
     }
 
     #[test]
+    fn stretching_a_midi_items_edge_scales_its_events_and_passes() {
+        let t = Tempo::default();
+        let mut i = clip(true);
+        i.trim_end(6.0, &t);
+        i.stretch_midi_to(false, 11.0, &t);
+        let notes: Vec<(f64, f64)> = i.notes().unwrap().iter().map(|n| (n.start, n.length)).collect();
+        assert_eq!(notes, vec![(0.0, 2.0), (7.0, 4.0)]);
+        assert!(close(i.position, 1.0) && close(i.length, 10.0) && close(i.offset, 0.0) && i.midi_length() == Some(8.0), "{i:?}");
+        assert_eq!(i.loop_points(&t, None), vec![5.0, 9.0], "each pass twice as long");
+        let mut i = clip(true);
+        i.trim_end(6.0, &t);
+        i.stretch_midi_to(true, 3.5, &t);
+        assert!(close(i.position, 3.5) && close(i.end(), 6.0) && close(i.offset, 0.0) && i.midi_length() == Some(2.0), "{i:?}");
+        let points = i.loop_points(&t, None);
+        assert!(points.len() == 2 && close(points[0], 4.5) && close(points[1], 5.5), "{points:?}");
+    }
+
+    #[test]
     fn unlooped_midi_grows_its_source_to_either_edge_and_never_shrinks_it() {
         let t = Tempo::default();
         let mut i = clip(false);
@@ -3133,6 +3210,21 @@ mod loop_tests {
         i.looped = true;
         i.trim_end(4.0, &t);
         assert_eq!(i.loop_points(&t, Some(1.0)), vec![2.0, 3.0]);
+    }
+
+    #[test]
+    fn a_reversed_items_section_plays_back_from_its_end_as_reapers_section_reverse() {
+        let mut i = Item { offset: 0.5, length: 1.0, ..wav(false) };
+        i.reverse(4.0);
+        assert!(close(i.offset, 2.5));
+        assert!(i.loop_section(4.0));
+        assert_eq!(i.section(), Some(Section { start: 0.5, length: 1.0, fade: Section::FADE }));
+        assert_eq!((i.reversed, i.offset), (Some(1.0), 0.0), "read back from the section's end");
+        i.change_section(Section { start: 0.5, length: 1.5, fade: Section::FADE });
+        assert_eq!(i.reversed, Some(1.5), "and from its new end when it's longer");
+        i.change_section(Section { start: 0.5, length: 1.0, fade: Section::FADE });
+        i.clear_section();
+        assert_eq!((i.section(), i.reversed, i.offset), (None, Some(1.5), 0.0), "the whole file again, from the same place");
     }
 
     #[test]

@@ -14,6 +14,10 @@ impl State {
 
     pub fn add_marker(&mut self) {
         let at = self.now();
+        self.add_marker_at(at);
+    }
+
+    pub fn add_marker_at(&mut self, at: f64) {
         if self.project.markers.iter().any(|m| (m.position - at).abs() < 1e-6) {
             return;
         }
@@ -29,6 +33,10 @@ impl State {
             self.notice = Some("Select some time or set loop points to make a region".into());
             return;
         };
+        self.add_region_at(start, end);
+    }
+
+    pub fn add_region_at(&mut self, start: f64, end: f64) {
         let mut regions = self.project.regions.clone();
         let n = regions.len() + 1;
         let color = daw_core::PALETTE[(n - 1) % daw_core::PALETTE.len()];

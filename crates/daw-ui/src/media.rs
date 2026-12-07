@@ -394,7 +394,7 @@ impl State {
             self.edit("Loop section of item source", Edit::Batch(edits));
         }
         if failed > 0 {
-            self.notice = Some(format!("Loop section failed for {failed} of {} items: it works on audio that isn't stretched or reversed, once it's loaded", refs.len()));
+            self.notice = Some(format!("Loop section failed for {failed} of {} items: it works on audio that isn't stretched, once it's loaded", refs.len()));
         }
     }
 
@@ -775,23 +775,32 @@ impl State {
     /// selected items with an edge where the dragged one was move it as far, unless `act` ignores
     /// selection and grouping, when only `r` changes.
     pub fn trim_items(&mut self, r: ItemRef, act: crate::mouse::Act, start: bool, item: Item) {
-        let Some(old) = self.item(r) else { return };
         let label = if act.stretches() { "Stretch item" } else { "Trim item" };
-        let edge = |i: &Item| if start { i.position } else { i.end() };
-        let (from, to) = (edge(old), edge(&item));
         if act.alone() {
             return self.set_items(label, vec![(r, item)]);
         }
-        let picked = self.selected_items();
-        let others: Vec<(ItemRef, Item)> = picked
-            .iter()
-            .filter(|&&o| o != r && picked.contains(&r))
-            .filter_map(|&o| self.item(o).filter(|i| !i.locked && (edge(i) - from).abs() < 1e-6).map(|i| (o, crate::views::arrange::edge_moved(self, act, start, i, to))))
-            .collect();
+        let others = self.edge_companions(r, act, start, &item);
         if others.is_empty() {
             return self.trim_item(r, item);
         }
         self.set_items(label, std::iter::once((r, item)).chain(others).collect());
+    }
+
+    /// The other selected items an edge drag of item `r` to become `item` moves, as moved: those
+    /// with an edge where the dragged one's was, unless `act` ignores selection and grouping.
+    pub fn edge_companions(&self, r: ItemRef, act: crate::mouse::Act, start: bool, item: &Item) -> Vec<(ItemRef, Item)> {
+        let Some(old) = self.item(r) else { return Vec::new() };
+        if act.alone() {
+            return Vec::new();
+        }
+        let edge = |i: &Item| if start { i.position } else { i.end() };
+        let (from, to) = (edge(old), edge(item));
+        let picked = self.selected_items();
+        picked
+            .iter()
+            .filter(|&&o| o != r && picked.contains(&r))
+            .filter_map(|&o| self.item(o).filter(|i| !i.locked && (edge(i) - from).abs() < 1e-6).map(|i| (o, crate::views::arrange::edge_moved(self, act, start, i, to))))
+            .collect()
     }
 
     /// Put a copy of the item on `to` at `position`, unlinked from any pool.

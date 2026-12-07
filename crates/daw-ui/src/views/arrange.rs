@@ -16,7 +16,13 @@ use std::rc::Rc;
 use rune_ui::{Color, Cursor, Drag, Spring, Transition, WheelEvent, MagnifyEvent, El, LineCap, Path, PayloadHover, PayloadHoverPhase, Phase, PointerEvent, PopupItem, PopupMenu, Shape, Tx, canvas, col, el, row, text};
 
 pub const PANEL_W: f32 = 272.0;
-const HEADER_H: f32 = 48.0;
+const HEADER_H: f32 = 72.0;
+/// The ruler's lanes, as REAPER 7's: regions, markers, then tempo and time signature markers
+/// above the timeline, each this tall.
+const RULER_LANE: f32 = 16.0;
+const MARKER_Y: f32 = RULER_LANE;
+const TEMPO_Y: f32 = 2.0 * RULER_LANE;
+const TIMELINE_Y: f32 = 3.0 * RULER_LANE;
 pub const ROW_H: f32 = 76.0;
 const ACROSS_H: f32 = 12.0;
 /// How tall a track header's volume fader is.
@@ -183,8 +189,8 @@ fn marker_flag(s: &State, index: usize) -> El {
     row()
         .key(format!("marker-{index}"))
         .motion(if held { Spring::snappy(0.14, 0.0) } else { Spring::snappy(0.32, 0.0) })
-        .absolute(pos_x(s, s.project.markers[index].position), 4.0)
-        .h(16.0)
+        .absolute(pos_x(s, s.project.markers[index].position), MARKER_Y + 1.0)
+        .h(RULER_LANE - 2.0)
         .px(5.0)
         .center_y()
         .radius(4.0)
@@ -239,8 +245,8 @@ fn tempo_flag(s: &State, mark: super::marks::Mark, qn: f64, label: String) -> El
     };
     row()
         .key(key)
-        .absolute(x - w, 31.0)
-        .size(w + 2.0, 14.0)
+        .absolute(x - w, TEMPO_Y + 1.0)
+        .size(w + 2.0, RULER_LANE - 2.0)
         .pl(4.0)
         .center_y()
         .radius(3.0)
@@ -301,7 +307,14 @@ fn selection_x(s: &State) -> Option<(f32, f32)> {
 fn ruler(s: &State, lane: f32) -> El {
     let p = &s.project;
     let bars = s.bars;
-    let mut r = el().key("ruler").grow(1.0).h(HEADER_H).clip_rounded(0.0).fill(SIDE().alpha(0.6)).role("slider").label("Timeline: click to move the cursor, drag to set loop points, drag the loop's edges or bar to change it, pinch or Ctrl and scroll to zoom");
+    let mut r = el().key("ruler").grow(1.0).h(HEADER_H).clip_rounded(0.0).fill(SIDE().alpha(0.6)).role("slider").label("Timeline: click to move the cursor, drag to set loop points, drag the loop's edges or bar to change it, pinch or Ctrl and scroll to zoom. Above it, the region and marker lanes: drag to scroll, Shift adds a marker, Alt draws a region");
+    for k in 1..4 {
+        r = r.child(el().absolute(0.0, k as f32 * RULER_LANE - 0.5).w_full().h(1.0).fill(fg(0.05)));
+    }
+    if let Some(ButtonDrag::Region { from, to, .. }) = s.button_drag {
+        let (x0, x1) = (pos_x(s, from.min(to)), pos_x(s, from.max(to)));
+        r = r.child(exact(el().key("region-drawn").absolute(x0, 1.0).size((x1 - x0).max(2.0), RULER_LANE - 2.0).radius(5.0).fill(CYAN().alpha(0.2)).border(1.5, CYAN().alpha(0.8))));
+    }
     if let Some((x0, x1)) = selection_x(s) {
         r = r.child(exact(el().key("ruler-selection").absolute(x0, 0.0).size(x1 - x0, HEADER_H).fill(CYAN().alpha(0.08))));
     }
@@ -314,7 +327,7 @@ fn ruler(s: &State, lane: f32) -> El {
         let edge = |end: bool| {
             el().key(format!("region-{k}-{}", if end { "end" } else { "start" }))
                 .absolute(if end { w - EDGE / 2.0 } else { -EDGE / 2.0 }, 0.0)
-                .size(EDGE, 18.0)
+                .size(EDGE, RULER_LANE - 2.0)
                 .cursor(Cursor::ResizeEw)
                 .role("slider")
                 .label(if end { "Region end: drag to move" } else { "Region start: drag to move" })
@@ -327,8 +340,8 @@ fn ruler(s: &State, lane: f32) -> El {
                 .label(format!("Region {}: click to select, double click to loop it, drag to move it and its contents (Alt the region alone, Ctrl copies), Alt click removes, right click for more", g.name))
                 .on_drag(move |s: &mut State, d: &mut Drag, tx: &mut Tx| super::marks::drag(s, Mark::Region(k), None, d, tx))
                 .on_secondary_press(move |s: &mut State, at, tx| region_menu(s, k, at, tx))
-                .absolute(x, 4.0)
-                .size(w, 18.0)
+                .absolute(x, 1.0)
+                .size(w, RULER_LANE - 2.0)
                 .px(8.0)
                 .center_y()
                 .radius(5.0)
@@ -365,13 +378,13 @@ fn ruler(s: &State, lane: f32) -> El {
         for (k, x) in [a, b].into_iter().enumerate() {
             r = r.child(
                 el().key(format!("loop-edge-{k}"))
-                    .absolute(x - EDGE, 0.0)
-                    .size(2.0 * EDGE, HEADER_H)
+                    .absolute(x - EDGE, TIMELINE_Y)
+                    .size(2.0 * EDGE, HEADER_H - TIMELINE_Y)
                     .cursor(Cursor::ResizeEw)
                     .role("slider")
                     .label(if k == 0 { "Loop start: drag to move" } else { "Loop end: drag to move" })
-                    .child(el().absolute(EDGE - 1.0, LOOP_Y - 5.0).size(2.0, LOOP_H + 10.0).radius(1.0).fill(tone))
-                    .on_drag(held(x - EDGE, 0.0)),
+                    .child(el().absolute(EDGE - 1.0, LOOP_Y - TIMELINE_Y - 5.0).size(2.0, LOOP_H + 10.0).radius(1.0).fill(tone))
+                    .on_drag(held(x - EDGE, TIMELINE_Y)),
             );
         }
     }
@@ -383,7 +396,7 @@ fn ruler(s: &State, lane: f32) -> El {
         let major = bar % (step * 4) == 0;
         r = r.child(
             row()
-                .absolute(bar_x(s, bar as f64), 30.0)
+                .absolute(bar_x(s, bar as f64), TIMELINE_Y + 8.0)
                 .h(14.0)
                 .gap(4.0)
                 .child(el().w(1.0).h_full().fill(fg(if major { 0.25 } else { 0.08 })))
@@ -400,7 +413,7 @@ fn ruler(s: &State, lane: f32) -> El {
                 if qn >= end - 1e-9 {
                     break;
                 }
-                r = r.child(el().absolute(bar_x(s, t.bar_at_qn(qn)), 38.0).size(1.0, 6.0).fill(fg(0.08)));
+                r = r.child(el().absolute(bar_x(s, t.bar_at_qn(qn)), TIMELINE_Y + 16.0).size(1.0, 6.0).fill(fg(0.08)));
             }
         }
     }
@@ -430,7 +443,7 @@ fn ruler(s: &State, lane: f32) -> El {
         .on_smart_magnify(|s: &mut State, _, _, tx: &mut Tx| fit(s, tx))
 }
 
-const LOOP_Y: f32 = 24.0;
+const LOOP_Y: f32 = TIMELINE_Y + 2.0;
 const LOOP_H: f32 = 5.0;
 
 /// What a drag in the ruler does, as REAPER's ruler left drag: edit a loop point (making new
@@ -484,9 +497,13 @@ fn run_id(s: &mut State, id: &str) {
 fn ruler_drag(s: &mut State, d: &mut Drag, tx: &mut Tx) {
     let x = d.x.clamp(0.0, d.w);
     let at = |s: &State, free: bool| if free { secs_free(s, x) } else { secs_at(s, x) };
+    if d.phase != Phase::Down && s.button_drag.is_some() {
+        return ruler_lanes_drag(s, d, tx);
+    }
     match d.phase {
         Phase::Down => {
             s.loop_drag = None;
+            s.button_drag = None;
             if crate::kit::double(d.clicks) {
                 if mouse::act_for(&s.settings, "ruler-double", tx.mods()) == Act::LoopRegion
                     && let Some(span) = s.region_at(secs_free(s, x))
@@ -494,6 +511,9 @@ fn ruler_drag(s: &mut State, d: &mut Drag, tx: &mut Tx) {
                     s.set_loop(Some(span));
                 }
                 return;
+            }
+            if d.y < TEMPO_Y {
+                return ruler_lanes_drag(s, d, tx);
             }
             let act = mouse::act_for(&s.settings, "ruler", tx.mods());
             let free = act.free();
@@ -548,6 +568,87 @@ fn ruler_drag(s: &mut State, d: &mut Drag, tx: &mut Tx) {
                 s.seek(range.0);
             }
         }
+    }
+}
+
+/// A drag in the ruler's region and marker lanes, as REAPER's marker/region lanes left drag:
+/// scroll the view, zoom it, add a marker or draw a region. A click there is a ruler click.
+fn ruler_lanes_drag(s: &mut State, d: &mut Drag, tx: &mut Tx) {
+    let x = d.x.clamp(0.0, d.w);
+    let moved = d.dx.abs() > 3.0 || d.dy.abs() > 3.0;
+    match (d.phase, s.button_drag) {
+        (Phase::Down, _) => {
+            let act = mouse::act_for(&s.settings, "ruler-lanes", tx.mods());
+            s.button_drag = Some(ButtonDrag::Pressed { act, view: s.view, bars: s.bars, rows_y: s.lives.rows_y.get(), middle: false });
+        }
+        (Phase::Move, Some(ButtonDrag::Pressed { act, view, bars, rows_y, .. })) if moved => {
+            s.button_drag = Some(match act {
+                Act::DrawRegion | Act::DrawRegionFree => {
+                    let free = act.free();
+                    let from = if free { secs_free(s, x - d.dx) } else { secs_at(s, x - d.dx) };
+                    ButtonDrag::Region { from, to: from, free }
+                }
+                Act::HandScroll | Act::HandScrollZoom => ButtonDrag::Hand { view, bars, rows_y, zoom: act == Act::HandScrollZoom, vertical: false },
+                _ => ButtonDrag::Pressed { act, view, bars, rows_y, middle: false },
+            });
+            ruler_lanes_drag(s, d, tx);
+        }
+        (Phase::Move, Some(ButtonDrag::Region { from, free, .. })) => {
+            let to = if free { secs_free(s, x) } else { secs_at(s, x) };
+            s.button_drag = Some(ButtonDrag::Region { from, to, free });
+        }
+        (Phase::Move, Some(ButtonDrag::Hand { .. })) => hand_scroll(s, d, tx),
+        (Phase::Up, drag) => {
+            s.button_drag = None;
+            if d.cancelled() {
+                return;
+            }
+            match drag {
+                Some(ButtonDrag::Region { from, to, .. }) if (to - from).abs() > 1e-6 => s.add_region_at(from.min(to), from.max(to)),
+                Some(ButtonDrag::Pressed { act: Act::AddMarker, .. }) => {
+                    let at = secs_at(s, x);
+                    s.add_marker_at(at);
+                }
+                Some(ButtonDrag::Pressed { .. }) if !moved => ruler_click(s, x, mouse::act_for(&s.settings, "ruler-click", tx.mods())),
+                _ => {}
+            }
+        }
+        _ => {}
+    }
+}
+
+/// A right or middle button drag in the arrange, or a drag in the ruler's marker and region
+/// lanes, as REAPER's mouse modifiers for them.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum ButtonDrag {
+    /// Not yet past the click slop: what it will do, the view when it began, and whether the
+    /// middle button pressed it.
+    Pressed { act: Act, view: f64, bars: f32, rows_y: f32, middle: bool },
+    /// Scrolling the view with the pointer from where it was, zooming across as it moves up
+    /// and down with `zoom`, scrolling the tracks with `vertical`.
+    Hand { view: f64, bars: f32, rows_y: f32, zoom: bool, vertical: bool },
+    /// A box from one track and time to another, picking the items in it or zooming to it.
+    Marquee { act: Act, from: (TrackId, f64), to: (TrackId, f64) },
+    /// A region being drawn over this time.
+    Region { from: f64, to: f64, free: bool },
+    /// Selecting time, drawing a razor area, or jogging or scrubbing, each as its left drag does.
+    Time,
+    Razor,
+    Heard,
+}
+
+/// Scroll the view as the pointer moves from where a hand scroll began, or zoom across
+/// around where it began as it moves up and down.
+fn hand_scroll(s: &mut State, d: &Drag, tx: &mut Tx) {
+    let Some(ButtonDrag::Hand { view, bars, rows_y, zoom, vertical }) = s.button_drag else { return };
+    let lane = s.lives.lane_width.get().max(1.0);
+    let x0 = d.x - d.dx;
+    let shown = if zoom { (bars * 2f32.powf(d.dy / 120.0)).clamp(0.5, 1024.0) } else { bars };
+    let anchor = view + (x0 / lane * bars) as f64;
+    s.show_bars(anchor - (d.x / lane * shown) as f64, shown as f64);
+    let y = (rows_y - d.dy).max(0.0);
+    if vertical && !zoom && (y - s.lives.rows_y.get()).abs() > 0.5 {
+        tx.scroll_to_y("rows", y);
     }
 }
 
@@ -1143,7 +1244,7 @@ fn thumbnails(strip: &crate::video::Strip, item: &Item, w: f32, (a, b): (f32, f3
     let tile = (h * strip.info.aspect()).max(8.0);
     let first = (a / tile).floor() as i32;
     let last = ((b / tile).ceil() as i32).min(first + 400);
-    el().absolute(0.0, 0.0).w_full().h(h).opacity(alpha).children((first..last).filter_map(|k| {
+    el().key("thumbs").absolute(0.0, 0.0).w_full().h(h).opacity(alpha).children((first..last).filter_map(|k| {
         let x = k as f32 * tile;
         let secs = item.offset + ((x + tile * 0.5) / w) as f64 * item.length;
         Some(el().absolute(x, 0.0).size(tile, h).pixels(strip.at(secs)?))
@@ -1390,14 +1491,22 @@ pub fn tempo_key(t: &daw_core::Tempo) -> u64 {
 
 /// A MIDI item's lyrics along its bottom, each where it's sung, those in view.
 fn lyrics(item: &Item, tempo: &daw_core::Tempo, w: f32, h: f32, (a, b): (f32, f32)) -> Vec<El> {
-    let words = item.text().iter().filter(|e| e.kind == daw_core::midi_text::TextKind::Lyric);
-    if h < 24.0 || words.clone().next().is_none() {
+    let lyric = |e: &daw_core::midi_text::TextEvent| e.kind == daw_core::midi_text::TextKind::Lyric;
+    if h < 24.0 || !item.text().iter().any(lyric) {
         return Vec::new();
     }
     let (b0, b1) = (tempo.to_bars(item.position), tempo.to_bars(item.end()));
     let clock = item.note_clock(tempo);
     let x = |qn: f64| ((tempo.to_bars(clock.secs(qn)) - b0) / (b1 - b0).max(1e-9) * w as f64) as f32;
-    words.map(|e| (x(e.beat), e)).filter(|(x, _)| *x >= a - 60.0 && *x < b).map(|(x, e)| text(e.text.trim_start_matches('/').to_string()).font(TINY).color(TEXT()).absolute(x.max(0.0), h - 13.0)).collect()
+    let played = item.played_text(tempo);
+    played
+        .iter()
+        .enumerate()
+        .filter(|(_, e)| lyric(e))
+        .map(|(k, e)| (k, x(e.beat), e))
+        .filter(|(_, x, _)| *x >= a - 60.0 && *x < b)
+        .map(|(k, x, e)| text(e.text.trim_start_matches('/').to_string()).key(format!("lyric-{k}")).font(TINY).color(TEXT()).absolute(x.max(0.0), h - 13.0))
+        .collect()
 }
 
 fn mini_roll(item: &Item, tempo: &daw_core::Tempo, w: f32, h: f32, color: Color) -> Shape {
@@ -1449,7 +1558,7 @@ fn loop_notches(s: &State, item: &Item, w: f32, h: f32) -> Option<El> {
         sh = sh.fill_path(&rune_ui::Path::new().polygon(vec![[x - 4.0, h], [x + 4.0, h], [x, h - 5.0]]).close(), fg(0.75));
         sh = sh.rect([x - 0.5, BAR_H, 1.0, h - BAR_H], fg(0.12));
     }
-    Some(canvas(sh.view_box(w, h)).absolute(0.0, 0.0).size(w, h))
+    Some(canvas(sh.view_box(w, h)).key("loop-notches").absolute(0.0, 0.0).size(w, h))
 }
 
 const EDGE: f32 = 6.0;
@@ -1484,7 +1593,7 @@ fn fades(item: &Item, (fade_in, fade_out): (f64, f64), w: f32, h: f32, color: Co
         area.push([from, 0.0]);
         shape = shape.fill_path(&Path::new().polygon(area).close(), shade).stroke(edge, 1.5, line);
     }
-    canvas(shape.view_box(w.max(1.0), h)).absolute(0.0, 0.0).size(w.max(1.0), h)
+    canvas(shape.view_box(w.max(1.0), h)).key("fades").absolute(0.0, 0.0).size(w.max(1.0), h)
 }
 
 /// Where a fade takes the mouse, as REAPER's hit zones do: the handle at the item's top where
@@ -1532,37 +1641,192 @@ fn fade_handle(r: ItemRef, mode: DragMode, shape: daw_core::Fade, at: f32, w: f3
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Jog {
     pub started: bool,
+    /// How the stopped transport follows the mouse, for a scrub or a looped jog.
+    pub scrub: Option<daw_engine::ScrubMode>,
+}
+
+/// Start, follow or end what a drag moving the edit cursor to `at` does with `act`, as
+/// REAPER's jog and scrub: a jog plays from where it's dragged, starting playback for the drag
+/// if it wasn't playing and stopping it after; a scrub plays at the mouse's speed, either way,
+/// and a looped jog or scrub repeats a short segment where the mouse is. Anything else just
+/// moves the cursor.
+fn heard_drag(s: &mut State, act: Act, phase: Phase, at: f64) {
+    use daw_engine::ScrubMode;
+    match phase {
+        Phase::Down => {
+            let scrub = match act {
+                _ if s.playing => None,
+                Act::Scrub => Some(ScrubMode::Scrub),
+                Act::JogLooped => Some(ScrubMode::JogLooped),
+                Act::ScrubLooped => Some(ScrubMode::ScrubLooped),
+                _ => None,
+            };
+            let started = act == Act::Jog && !s.playing;
+            if started {
+                s.set_playing(true);
+            }
+            s.jog = matches!(act, Act::Jog | Act::Scrub | Act::JogLooped | Act::ScrubLooped).then_some(Jog { started, scrub });
+            heard_drag(s, act, Phase::Move, at);
+        }
+        Phase::Move => match s.jog.and_then(|j| j.scrub) {
+            Some(mode) => s.scrub_to(Some((at, mode))),
+            None => s.seek(at),
+        },
+        Phase::Up => {
+            let Some(j) = s.jog.take() else { return };
+            if j.scrub.is_some() {
+                s.scrub_to(None);
+            } else if j.started && s.playing {
+                let at = s.cursor;
+                s.set_playing(false);
+                s.seek(at);
+            }
+        }
+    }
 }
 
 /// Dragging the edit cursor handle, as REAPER's edit cursor handle modifiers: jog and scrub
 /// play from where it's dragged to, starting playback for the drag if it wasn't playing and
 /// stopping it after. Anything else just moves the cursor.
 fn cursor_handle_drag(s: &mut State, d: &mut Drag, tx: &mut Tx) {
+    let act = mouse::act_for(&s.settings, "cursor-handle", tx.mods());
     match d.phase {
         Phase::Down => {
             s.scrub = Some(s.lives.playhead.get()[0]);
-            let heard = matches!(mouse::act_for(&s.settings, "cursor-handle", tx.mods()), Act::Jog | Act::Scrub | Act::JogLooped | Act::ScrubLooped);
-            let started = heard && !s.playing;
-            if started {
-                s.set_playing(true);
-            }
-            s.jog = heard.then_some(Jog { started });
+            let at = s.cursor;
+            heard_drag(s, act, Phase::Down, at);
         }
         Phase::Move => {
             if let Some(x0) = s.scrub {
                 let lane = s.lives.lane_width.get();
-                let at = secs_at(s, (x0 + d.dx).clamp(0.0, lane));
-                s.seek(at);
+                let x = (x0 + d.dx).clamp(0.0, lane);
+                let at = if s.jog.is_some_and(|j| j.scrub.is_some()) { secs_free(s, x) } else { secs_at(s, x) };
+                heard_drag(s, act, Phase::Move, at);
             }
         }
         Phase::Up => {
             s.scrub = None;
-            if s.jog.take().is_some_and(|j| j.started) && s.playing {
-                let at = s.cursor;
-                s.set_playing(false);
-                s.seek(at);
+            heard_drag(s, act, Phase::Up, s.cursor);
+        }
+    }
+}
+
+/// A right or middle button drag in track `id`'s lane, as REAPER's arrange view right and
+/// middle drag modifiers: a marquee picking items or zooming, a time selection, a razor area, a
+/// hand scroll, or a jog or scrub. A middle click moves the edit cursor; a right click still
+/// opens the lane's menu.
+fn button_drag(s: &mut State, id: TrackId, rows: &[TrackId], d: &Drag, tx: &mut Tx) {
+    let middle = tx.button() == rune_ui::PointerButton::Middle;
+    let moved = d.dx.abs() > 3.0 || d.dy.abs() > 3.0;
+    let x0 = d.x - d.dx;
+    match (d.phase, s.button_drag) {
+        (Phase::Down, _) => {
+            let act = mouse::act_for(&s.settings, if middle { "arrange-middle" } else { "arrange-right" }, tx.mods());
+            s.button_drag = Some(ButtonDrag::Pressed { act, view: s.view, bars: s.bars, rows_y: s.lives.rows_y.get(), middle });
+        }
+        (Phase::Move, Some(ButtonDrag::Pressed { act, view, bars, rows_y, .. })) if moved => {
+            s.button_drag = Some(match act {
+                Act::MarqueeItems | Act::MarqueeItemsAdd | Act::MarqueeToggle | Act::MarqueeTime | Act::MarqueeTimeFree | Act::MarqueeZoom => {
+                    let from = (id, secs_free(s, x0));
+                    ButtonDrag::Marquee { act, from, to: from }
+                }
+                Act::SelectTime => {
+                    let anchor = secs_at(s, x0);
+                    s.time_drag = Some(crate::app::TimeDrag { anchor, x: x0, moved: true, last: None, shift: None });
+                    ButtonDrag::Time
+                }
+                Act::Razor | Act::RazorAdd => {
+                    razor_start(s, id, x0, d.start_y, act == Act::RazorAdd);
+                    ButtonDrag::Razor
+                }
+                Act::HandScroll => ButtonDrag::Hand { view, bars, rows_y, zoom: false, vertical: true },
+                Act::Jog | Act::Scrub | Act::JogLooped | Act::ScrubLooped | Act::CursorOnly => {
+                    let at = if act == Act::Jog { secs_at(s, x0) } else { secs_free(s, x0) };
+                    heard_drag(s, act, Phase::Down, at);
+                    ButtonDrag::Heard
+                }
+                _ => return,
+            });
+            button_drag(s, id, rows, d, tx);
+        }
+        (Phase::Move, Some(ButtonDrag::Marquee { act, from, .. })) => {
+            let (track, _) = track_at(s, rows, id, d.start_y + d.dy);
+            s.button_drag = Some(ButtonDrag::Marquee { act, from, to: (track, secs_free(s, d.x)) });
+        }
+        (Phase::Move, Some(ButtonDrag::Time)) => {
+            if let Some(t) = &mut s.time_drag {
+                t.x = d.x;
+            }
+            stretch_selection(s);
+        }
+        (Phase::Move, Some(ButtonDrag::Razor)) => {
+            let (to, y) = track_at(s, rows, id, d.start_y + d.dy);
+            razor_to(s, to, d.x, y);
+        }
+        (Phase::Move, Some(ButtonDrag::Hand { .. })) => hand_scroll(s, d, tx),
+        (Phase::Move, Some(ButtonDrag::Heard)) => {
+            let at = if s.jog.is_some_and(|j| j.scrub.is_some()) { secs_free(s, d.x) } else { secs_at(s, d.x) };
+            heard_drag(s, Act::None, Phase::Move, at);
+        }
+        (Phase::Up, drag) => {
+            s.button_drag = None;
+            match drag {
+                Some(ButtonDrag::Marquee { act, from, to }) if !d.cancelled() => marquee(s, act, from, to),
+                Some(ButtonDrag::Time) => {
+                    s.time_drag = None;
+                    let range = s.selection;
+                    s.set_selection(range);
+                }
+                Some(ButtonDrag::Razor) => s.razor_drag = None,
+                Some(ButtonDrag::Heard) => heard_drag(s, Act::None, Phase::Up, s.cursor),
+                Some(ButtonDrag::Pressed { middle: true, .. }) if !moved && !d.cancelled() => match mouse::act_for(&s.settings, "arrange-middle-click", tx.mods()) {
+                    Act::CursorFree => s.seek(secs_free(s, d.x)),
+                    Act::Cursor => s.seek(secs_at(s, d.x)),
+                    _ => {}
+                },
+                _ => {}
             }
         }
+        _ => {}
+    }
+}
+
+/// The items a marquee from `from` to `to` covers: on the shown tracks between, overlapping
+/// its time.
+fn marquee_items(s: &State, from: (TrackId, f64), to: (TrackId, f64)) -> Vec<daw_core::ItemId> {
+    let rows = crate::views::shown(&s.project);
+    let (Some(i), Some(j)) = (rows.iter().position(|&t| t == from.0), rows.iter().position(|&t| t == to.0)) else { return Vec::new() };
+    let (a, b) = (from.1.min(to.1), from.1.max(to.1));
+    rows[i.min(j)..=i.max(j)].iter().filter_map(|&t| s.project.track(t)).flat_map(|t| t.items.iter().filter(|it| it.position < b && it.end() > a).map(|it| it.id)).collect()
+}
+
+/// Finish a marquee as `act` says: pick the items in it, add them, toggle them, pick them and
+/// select its time, or zoom to its time.
+fn marquee(s: &mut State, act: Act, from: (TrackId, f64), to: (TrackId, f64)) {
+    let (a, b) = (from.1.min(to.1), from.1.max(to.1));
+    if act == Act::MarqueeZoom {
+        if b - a > 1e-6 {
+            let t = &s.project.tempo;
+            let (x, y) = (t.to_bars(a), t.to_bars(b));
+            s.show_bars(x, y - x);
+        }
+        return;
+    }
+    let hit = marquee_items(s, from, to);
+    let had: Vec<daw_core::ItemId> = s.selected_items().into_iter().filter_map(|r| s.item(r).map(|i| i.id)).collect();
+    let ids: Vec<daw_core::ItemId> = match act {
+        Act::MarqueeItemsAdd => had.iter().copied().chain(hit.iter().copied().filter(|id| !had.contains(id))).collect(),
+        Act::MarqueeToggle => had.iter().copied().filter(|id| !hit.contains(id)).chain(hit.iter().copied().filter(|id| !had.contains(id))).collect(),
+        _ => hit,
+    };
+    if ids.is_empty() {
+        s.deselect_items();
+    } else {
+        s.pick_items(&ids);
+    }
+    if matches!(act, Act::MarqueeTime | Act::MarqueeTimeFree) && b - a > 1e-6 {
+        let range = if act.free() { (a, b) } else { (snap(s, a), snap(s, b)) };
+        s.set_selection(Some(range));
     }
 }
 
@@ -1696,8 +1960,8 @@ fn xfade_handle(s: &State, t: &Track, index: usize, right: &Item, dragged: Optio
 fn crossfade_drag(s: &State, d: ItemDrag) -> Option<[(ItemRef, Item); 2]> {
     let out = match d.mode {
         DragMode::Xfade => false,
-        DragMode::FadeIn if d.act.crossfades() => false,
-        DragMode::FadeOut if d.act.crossfades() => true,
+        DragMode::FadeIn if d.act.crossfades() || d.act == Act::FadeStretchFree => false,
+        DragMode::FadeOut if d.act.crossfades() || d.act == Act::FadeStretchFree => true,
         _ => return None,
     };
     let x = s.crossfade_of(d.item, out)?;
@@ -1724,6 +1988,18 @@ fn crossfade_drag(s: &State, d: ItemDrag) -> Option<[(ItemRef, Item); 2]> {
             let len = (nl.end() - nr.position).max(0.0);
             nl.fade_out = len.min(nl.length - nl.fade_in).max(0.0);
             nr.fade_in = len.min(nr.length - nr.fade_out).max(0.0);
+        }
+        Act::FadeStretchFree if out => {
+            let f = (l.end() - snapped(shift(l.end() - l.fade_out))).clamp(0.0005, (l.length - l.fade_in).min(r.end() - l.end() + l.fade_out - min).max(0.0005));
+            nr = edge_moved(s, Act::StretchFree, true, r, l.end() - f);
+            nl.fade_out = f;
+            nr.fade_in = f.min(nr.length - nr.fade_out).max(0.0);
+        }
+        Act::FadeStretchFree => {
+            let f = (snapped(shift(r.position + r.fade_in)) - r.position).clamp(0.0005, (r.length - r.fade_out).min(r.position + r.fade_in - l.position - min).max(0.0005));
+            nl = edge_moved(s, Act::StretchFree, false, l, r.position + f);
+            nr.fade_in = f;
+            nl.fade_out = f.min(nl.length - nl.fade_in).max(0.0);
         }
         _ => {
             let (lo, hi) = (l.position + min - r.position, r.end() - min - l.end());
@@ -1931,11 +2207,11 @@ fn transient_marks(s: &State, item: &Item, w: f32, h: f32) -> Option<El> {
 /// The item's snap offset, the point that lands on the grid when it moves, as a faint line.
 fn snap_offset_mark(s: &State, item: &Item, w: f32, h: f32) -> Option<El> {
     let x = len_w(s, item.snap_offset);
-    (item.snap_offset > 0.0 && x < w).then(|| el().absolute(x, 18.0).size(1.0, h - 18.0).fill(fg(0.35)).label("Snap offset"))
+    (item.snap_offset > 0.0 && x < w).then(|| el().key("snap-offset").absolute(x, 18.0).size(1.0, h - 18.0).fill(fg(0.35)).label("Snap offset"))
 }
 
 fn edge(r: ItemRef, mode: DragMode, x: f32, h: f32, rows: &Rc<[TrackId]>) -> El {
-    el().absolute(x, 0.0).size(EDGE, h).cursor(Cursor::ResizeEw).role("slider").label(if mode == DragMode::TrimStart { "Trim start" } else { "Trim end" }).on_drag(drag_handler(r, mode, rows.clone()))
+    el().key(if mode == DragMode::TrimStart { "edge-start" } else { "edge-end" }).absolute(x, 0.0).size(EDGE, h).cursor(Cursor::ResizeEw).role("slider").label(if mode == DragMode::TrimStart { "Trim start" } else { "Trim end" }).on_drag(drag_handler(r, mode, rows.clone()))
 }
 
 /// The lane item `r` sits in when its track comps from it: it has a comp lane and `r` isn't on it.
@@ -2168,6 +2444,8 @@ fn dragging(s: &State, d: ItemDrag, rows: &[TrackId], heights: &[f32]) -> Option
                 Some((r, to, Item { position: at, lane: (i.lane as i32 + step).clamp(0, lanes(to) - 1) as u16, ..i.clone() }))
             })
             .collect()
+    } else if matches!(d.mode, DragMode::TrimStart | DragMode::TrimEnd) {
+        s.edge_companions(d.item, d.act, d.mode == DragMode::TrimStart, &next).into_iter().map(|(r, i)| (r, r.track, i)).collect()
     } else {
         Vec::new()
     };
@@ -2259,14 +2537,18 @@ pub fn edge_moved(s: &State, act: Act, start: bool, item: &Item, to: f64) -> Ite
     let mut next = item.clone();
     if start {
         let to = limit.map_or(to, |(a, _)| to.max(a)).clamp(0.0, (item.end() - min).max(0.0));
-        if act.stretches() {
+        if act.stretches() && item.notes().is_some() {
+            next.stretch_midi_to(true, to, t);
+        } else if act.stretches() {
             next.stretch_to(true, to);
         } else {
             next.trim_start(to, t, secs);
         }
     } else {
         let to = limit.map_or(to, |(_, b)| to.min(b)).max(item.position + min);
-        if act.stretches() {
+        if act.stretches() && item.notes().is_some() {
+            next.stretch_midi_to(false, to, t);
+        } else if act.stretches() {
             next.stretch_to(false, to);
         } else {
             next.trim_end(to, t);
@@ -2644,11 +2926,21 @@ fn lane(s: &State, t: &Track, info: &RowInfo, rows: &Rc<[TrackId]>, dragged: Opt
             ));
         }
     }
+    if let Some(ButtonDrag::Marquee { act, from, to }) = s.button_drag
+        && let (Some(i), Some(j), Some(k)) = (rows.iter().position(|&r| r == from.0), rows.iter().position(|&r| r == to.0), rows.iter().position(|&r| r == id))
+        && (i.min(j)..=i.max(j)).contains(&k)
+    {
+        let (x0, x1) = (x_of(s, from.1.min(to.1)), x_of(s, from.1.max(to.1)));
+        let tone = if act == Act::MarqueeZoom { AMBER() } else { CYAN() };
+        l = l.child(exact(el().key("marquee").motion(Spring::NONE).absolute(x0, 1.0).size((x1 - x0).max(1.0), base_h(t) - 2.0).fill(tone.alpha(0.12)).border(1.0, tone.alpha(0.8))));
+    }
     let rows_for_razor = rows.clone();
     l.on_wheel(|s: &mut State, e: WheelEvent, tx: &mut Tx| wheel(s, e, tx, false))
     .on_magnify(magnify)
     .on_smart_magnify(|s: &mut State, _, _, tx: &mut Tx| fit(s, tx))
+    .pointer_buttons([rune_ui::PointerButton::Primary, rune_ui::PointerButton::Secondary, rune_ui::PointerButton::Middle])
     .on_drag(move |s: &mut State, d: &mut Drag, tx: &mut Tx| match d.phase {
+        _ if tx.button() != rune_ui::PointerButton::Primary => button_drag(s, id, &rows_for_razor, d, tx),
         Phase::Down if crate::kit::double(d.clicks) => {
             let t = &s.project.tempo;
             let bar = t.to_bars(secs_free(s, d.x)).floor();
@@ -2657,7 +2949,7 @@ fn lane(s: &State, t: &Track, info: &RowInfo, rows: &Rc<[TrackId]>, dragged: Opt
         }
         Phase::Down if matches!(mouse::act(&s.settings, "empty", mouse::combo(tx.mods())), Act::Razor | Act::RazorAdd) => {
             let add = mouse::act(&s.settings, "empty", mouse::combo(tx.mods())) == Act::RazorAdd;
-            razor_start(s, id, d.x, d.y, add, false);
+            razor_start(s, id, d.x, d.y, add);
         }
         Phase::Move if matches!(s.razor_drag, Some(RazorDrag::Draw { .. })) => {
             let (to, y) = track_at(s, &rows_for_razor, id, d.start_y + d.dy);
@@ -2706,21 +2998,8 @@ fn lane(s: &State, t: &Track, info: &RowInfo, rows: &Rc<[TrackId]>, dragged: Opt
         }
     })
     .on_secondary_press_local(move |s: &mut State, p: PointerEvent, tx: &mut Tx| {
-        if tx.mods().alt {
-            razor_start(s, id, p.x, p.y, tx.mods().shift, true);
-            return;
-        }
         let at = secs_free(s, p.x);
         menus::lane_context(s, id, Some(at), p.window(), tx);
-    })
-    .on_pointer_move_local(move |s: &mut State, p: PointerEvent, _| {
-        if let Some(RazorDrag::Draw { secondary: true, .. }) = s.razor_drag {
-            if p.pressing {
-                razor_to(s, id, p.x, p.y);
-            } else {
-                s.razor_drag = None;
-            }
-        }
     })
     .on_payload_drop_as(move |s: &mut State, m: &MediaDrag, pt: PointerEvent, _| {
         s.drop_hover = None;
@@ -2759,12 +3038,12 @@ fn track_at(s: &State, rows: &[TrackId], from: TrackId, y: f32) -> (TrackId, f32
 
 /// Start drawing a razor area at `x`, `y` points into track `id`'s lane, over the areas there
 /// are with `add`, or in place of them.
-fn razor_start(s: &mut State, id: TrackId, x: f32, y: f32, add: bool, secondary: bool) {
+fn razor_start(s: &mut State, id: TrackId, x: f32, y: f32, add: bool) {
     let base = if add { std::mem::take(&mut s.razor) } else { Vec::new() };
     let start = secs_at(s, x);
     let lane = lane_under(s, id, y);
     s.razor.clone_from(&base);
-    s.razor_drag = Some(RazorDrag::Draw { base, track: id, start, lane, secondary });
+    s.razor_drag = Some(RazorDrag::Draw { base, track: id, start, lane });
     s.selected = Some(id);
     s.item = None;
     s.picked_items.clear();
@@ -2772,12 +3051,12 @@ fn razor_start(s: &mut State, id: TrackId, x: f32, y: f32, add: bool, secondary:
 
 /// Stretch the razor area being drawn to `x` on track `to`, `y` points into its row.
 fn razor_to(s: &mut State, to: TrackId, x: f32, y: f32) {
-    let Some(RazorDrag::Draw { base, track, start, lane, secondary }) = s.razor_drag.take() else { return };
+    let Some(RazorDrag::Draw { base, track, start, lane }) = s.razor_drag.take() else { return };
     let end = secs_at(s, x);
     let lanes = lane.zip(lane_under(s, to, y)).filter(|_| to == track);
     let new = s.razor_span(track, to, start, end, lanes);
     s.set_razor(&base, new);
-    s.razor_drag = Some(RazorDrag::Draw { base, track, start, lane, secondary });
+    s.razor_drag = Some(RazorDrag::Draw { base, track, start, lane });
 }
 
 /// Track `t`'s razor areas, and those its media lead carries to it, over its lane: dragging
@@ -3029,10 +3308,10 @@ fn track_row(s: &State, t: &Track, rows: &Rc<[TrackId]>, info: &RowInfo, dragged
             super::reorder(s, d, tx, id, index, ROW_H, super::DragFrom::Arrange)
         }))
         .child(if t.frozen.is_some() { lane(s, t, info, rows, dragged).opacity(0.55) } else { lane(s, t, info, rows, dragged) })
-        .child(el().absolute(0.0, row_h - 1.0).w_full().h(1.0).fill(fg(0.05)))
+        .child(el().key("row-line").absolute(0.0, row_h - 1.0).w_full().h(1.0).fill(fg(0.05)))
         .child(resize_handle(s, t, row_h))
         .children(s.spacer_move.is_some_and(|(from, to)| to == Some(id) && from != id).then(|| el().key(format!("spacer-drop-{}", id.0)).absolute(0.0, 0.0).w_full().h(3.0).fill(CYAN())))
-        .children((s.device_hover == Some(Target::Track(id))).then(|| exact(el().absolute(0.0, 0.0).w_full().h(row_h).fill(CYAN().alpha(0.06)).border(1.5, CYAN().alpha(0.6)))));
+        .children((s.device_hover == Some(Target::Track(id))).then(|| exact(el().key("device-hover").absolute(0.0, 0.0).w_full().h(row_h).fill(CYAN().alpha(0.06)).border(1.5, CYAN().alpha(0.6)))));
     let row = super::devices::target(row, Target::Track(id));
     let autos = super::automation::rows(s, t, PANEL_W, s.lives.lane_width.get());
     let row = if autos.is_empty() && t.spacer.is_none() { row } else { col().key(format!("track-box-{}", id.0)).w_full().children(t.spacer.map(|h| spacer(s, t, h, rows))).child(row).children(autos) };

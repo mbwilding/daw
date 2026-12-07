@@ -383,6 +383,9 @@ pub struct State {
     /// The edit cursor handle being dragged: where it was grabbed in the lane, what the drag
     /// does and whether it started playback.
     pub jog: Option<crate::views::arrange::Jog>,
+    /// A right or middle button drag in the arrange or a drag in the ruler's lanes: a marquee,
+    /// a hand scroll or a region being drawn.
+    pub button_drag: Option<crate::views::arrange::ButtonDrag>,
     /// The routing window, open for a track or the master with `None`.
     pub io_window: Option<Option<daw_core::TrackId>>,
     /// Help > About, open at this part.
@@ -781,6 +784,7 @@ impl State {
             point_editor: None,
             peaks_zoom: 1.0,
             jog: None,
+            button_drag: None,
             io_window: None,
             about: None,
             recovery: None,
@@ -1241,6 +1245,20 @@ impl State {
             e.seek(secs);
         }
         self.lives.place_playhead(&self.project, self.clock_shown(), secs, self.bars);
+    }
+
+    /// Follow the mouse to `secs` with the stopped transport as `mode` says, as REAPER's scrub
+    /// and looped jog; `None` lets go, leaving the edit cursor where it got to.
+    pub fn scrub_to(&mut self, to: Option<(f64, daw_engine::ScrubMode)>) {
+        let at = to.map_or(self.cursor, |(secs, _)| secs.max(0.0));
+        if let Some(e) = self.engine.as_mut() {
+            e.scrub(to.map(|(_, mode)| (at, mode)));
+            if to.is_none() {
+                e.seek(at);
+            }
+        }
+        self.cursor = at;
+        self.lives.place_playhead(&self.project, self.clock_shown(), at, self.bars);
     }
 
     /// How the transport's second clock reads now.

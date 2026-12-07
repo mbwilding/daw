@@ -23,6 +23,19 @@ pub fn wheel_notches(s: &State, place: &str, e: &WheelEvent) -> Option<f32> {
     Some(e.ticks.unwrap_or(along / 40.0) * k)
 }
 
+/// Where the wheel turns effect knobs, plugin sliders and send controls.
+pub const KNOB_WHEEL: &str = "knob-wheel";
+
+/// How far a notch turns a knob from 0 to 1 in [`KNOB_WHEEL`], and a level control, in dB.
+pub const KNOB_NOTCH: f64 = 0.04;
+pub const LEVEL_NOTCH: f64 = 0.5;
+
+/// `value` after the wheel turns over a control in `place`, `notch` a notch, kept within
+/// `min..=max`, or `None` when the keys held do nothing there.
+pub fn wheel_value(s: &State, place: &str, e: &WheelEvent, value: f64, notch: f64, (min, max): (f64, f64)) -> Option<f64> {
+    wheel_notches(s, place, e).map(|n| (value + n as f64 * notch).clamp(min, max))
+}
+
 /// How far a wheel notch moves a fader, in dB, and a knob, of its whole travel.
 const WHEEL_DB: f32 = 0.5;
 const WHEEL_KNOB: f32 = 0.05;

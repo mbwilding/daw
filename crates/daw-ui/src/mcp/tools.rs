@@ -61,7 +61,7 @@ fn make() -> Vec<Tool> {
         tool("edit", "Change the project with one undoable edit. Batch several edits to undo them as one step. Track ids come from get_state; a new track's id must be unused (get_state gives next_id). A built-in effect's settings change with SetFx, giving its whole chain; to load one of its presets use fx_preset, and to compare two states use fx_compare.", edit),
         tool("undo", "Undo the last change.", undo),
         tool("redo", "Redo the last undone change.", redo),
-        tool("transport", "Play, pause, stop, record or seek, and set the loop range and play rate.", transport),
+        tool("transport", "Play, pause, stop, record or seek, scrub, and set the loop range and play rate.", transport),
         tool("command", "Run a menu command by id, or list every menu command with no id. Track commands act on the selected track, or on `track`; mute, solo, arm and monitor act on every selected track when it is one of several.", command),
         tool("actions", "The action list, as REAPER's: every action with its keys and mouse or MIDI triggers, filtered by `query`. Bind keys (a chord such as \"mod+shift+k\", or none to clear) or a trigger (\"mouse:middle\", \"shift+mouse:back\", \"mod+alt+mouse:forward\", \"midi:note:9:36\" or \"midi:cc:0:64\", channel from 0) to an action id. Make, change or remove custom actions, which run several actions in order under one name (their id is macro:NAME) and with one_undo set undo as one step. Run any action with the command tool.", actions),
         tool("collaborate", "Share the session with others over the network, with no server: host (answers the invite code and password to give them), join by invite code or host name and password (replacing the open project with the host's, so save first), leave, list the people in it with where each is playing, follow the host's playback, or start everyone playing from a place. Volume, pan, mute, effects and the song are shared; solo, the listen mute (command listen-mute), arming and inputs are each person's own. A guest without one of the host's plugins hears the host's render of that track.", collaborate),
@@ -339,6 +339,20 @@ pub struct Transport {
     /// the pitch. Shared with collaborators: renders follow it.
     #[serde(default)]
     keep_pitch: Option<bool>,
+    /// Follow `seconds` with the stopped transport, as dragging the edit cursor does: scrub plays
+    /// at the speed it moves, either way, and the looped modes repeat a short segment there.
+    /// Call again with new seconds to move it, and with off to let go.
+    #[serde(default)]
+    scrub: Option<ScrubArg>,
+}
+
+#[derive(Deserialize, JsonSchema, Clone, Copy, PartialEq)]
+#[serde(rename_all = "kebab-case")]
+pub enum ScrubArg {
+    Scrub,
+    JogLooped,
+    ScrubLooped,
+    Off,
 }
 
 fn transport(s: &mut State, a: Transport, _: &mut Ctx) -> Result<Value, String> {
@@ -369,6 +383,17 @@ fn transport(s: &mut State, a: Transport, _: &mut Ctx) -> Result<Value, String> 
             s.seek(secs.max(0.0));
         }
         None => {}
+    }
+    if let Some(m) = a.scrub {
+        use daw_engine::ScrubMode;
+        let mode = match m {
+            ScrubArg::Scrub => Some(ScrubMode::Scrub),
+            ScrubArg::JogLooped => Some(ScrubMode::JogLooped),
+            ScrubArg::ScrubLooped => Some(ScrubMode::ScrubLooped),
+            ScrubArg::Off => None,
+        };
+        let at = a.seconds.unwrap_or(s.cursor);
+        s.scrub_to(mode.map(|m| (at, m)));
     }
     Ok(json!({ "playing": s.playing, "recording": s.is_recording(), "cursor": s.cursor, "loop": s.project.loop_range, "rate": s.play_rate, "rate_now": s.rate_at(s.cursor), "keep_pitch": s.project.preserve_pitch }))
 }

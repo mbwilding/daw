@@ -31,7 +31,7 @@ pub use graph::{MAX_BLOCK, OUT_PAIRS};
 pub use processor::{FLOW_SLOTS, MASTER_CHANNELS, MAX_RATE, MIN_RATE};
 pub use instrument::source_audio;
 pub use perf::{FxCost, Performance, TrackCost};
-pub use processor::{Captured, Feed, Lead, LiveMidi, Processor};
+pub use processor::{Captured, Feed, Lead, LiveMidi, Processor, SCRUB_SEGMENT, ScrubMode};
 pub use record::{LIVE_FRAMES, Live, LiveTake, MAX_INPUTS, RecordPlan, RecordTarget, Recording, Speed};
 pub use render::{TAIL_SECS, clips, interleaved_clip, needs_render, render, render_master, render_range, render_stems, subproject};
 pub use daw_host;
@@ -513,6 +513,22 @@ impl Engine {
             s.seek(pos);
         }
         self.send(Command::Seek(pos));
+    }
+
+    /// Follow the mouse to `secs` with the stopped transport as `mode` says: at the mouse's
+    /// speed and either way, as REAPER's scrub, or round a short segment there, as its looped
+    /// jog and scrub. `None` stops following it, leaving the transport where it got to.
+    pub fn scrub(&mut self, to: Option<(f64, ScrubMode)>) {
+        let Some((secs, mode)) = to else {
+            self.shared.scrub_to.store(f64::NAN.to_bits(), Ordering::Relaxed);
+            return;
+        };
+        let pos = secs.max(0.0) * self.sample_rate();
+        if let Some(s) = &self.streamer {
+            s.seek(pos as i64);
+        }
+        self.shared.scrub_mode.store(mode.code(), Ordering::Relaxed);
+        self.shared.scrub_to.store(pos.to_bits(), Ordering::Relaxed);
     }
 
     fn send(&mut self, command: Command) {
@@ -1153,6 +1169,51 @@ mod tests {
         engine.set_rate(1.0, true);
         run(&mut proc, 4_800);
         assert!((engine.secs() - 2.5).abs() < 0.01, "{}", engine.secs());
+    }
+
+    #[test]
+    fn a_scrub_follows_the_mouse_either_way_and_a_looped_jog_repeats_where_it_is() {
+        let mut p = Project { metronome: false, ..Default::default() };
+        let mut t = p.new_track();
+        t.items.push(daw_core::Item::audio("tone.wav", 0.0, 10.0));
+        p.tracks.push(t);
+        let wave: Vec<f32> = (0..480_000).map(|i| (i as f32 * std::f32::consts::TAU * 220.0 / 48_000.0).sin() * 0.5).collect();
+        let clip = Arc::new(Clip::from_planes("tone.wav", 48_000, [wave.clone(), wave]));
+        let (mut engine, mut proc) = Engine::offline(&p, 48_000);
+        engine.sync(&p, |_| Some(clip.clone()));
+        engine.seek(5.0);
+        engine.scrub(Some((5.0, ScrubMode::Scrub)));
+        let out = run(&mut proc, 4_800);
+        assert!(peak(&out) < 1e-3 && (engine.secs() - 5.0).abs() < 1e-3, "a still mouse is silent: {} at {}", peak(&out), engine.secs());
+        engine.scrub(Some((4.0, ScrubMode::Scrub)));
+        let out = run(&mut proc, 4_800);
+        assert!(engine.secs() < 4.95 && peak(&out) > 0.2, "dragged back, it plays backwards: {} s, peak {}", engine.secs(), peak(&out));
+        let out = run(&mut proc, 48_000);
+        assert!((engine.secs() - 4.0).abs() < 0.01, "and comes to rest where the mouse stops: {}", engine.secs());
+        assert!(peak(&out[40_000 * 2..]) < 1e-3, "silent again once it has");
+        engine.scrub(Some((4.5, ScrubMode::Scrub)));
+        run(&mut proc, 2_400);
+        assert!(engine.secs() > 4.05, "dragged on, it plays forwards: {}", engine.secs());
+        engine.scrub(Some((3.0, ScrubMode::JogLooped)));
+        let mut seen = (f64::MAX, f64::MIN);
+        for _ in 0..40 {
+            let out = run(&mut proc, 1_200);
+            assert!(peak(&out) < 0.6);
+            seen = (seen.0.min(engine.secs()), seen.1.max(engine.secs()));
+        }
+        assert!(seen.0 >= 3.0 - 1e-6 && seen.1 <= 3.0 + SCRUB_SEGMENT + 0.03, "a looped jog keeps to a short segment at the mouse: {seen:?}");
+        engine.scrub(Some((3.0, ScrubMode::ScrubLooped)));
+        engine.scrub(Some((2.0, ScrubMode::ScrubLooped)));
+        let mut low = f64::MAX;
+        for _ in 0..20 {
+            run(&mut proc, 1_200);
+            low = low.min(engine.secs());
+        }
+        assert!(low < 2.0 && low >= 2.0 - SCRUB_SEGMENT - 0.03, "a looped scrub plays its segment the way the mouse moved: {low}");
+        engine.scrub(None);
+        let at = engine.secs();
+        run(&mut proc, 4_800);
+        assert!((engine.secs() - at).abs() < 1e-6, "let go, the transport stays put");
     }
 
     pub(super) fn rate_lane(points: &[(f64, f64)]) -> daw_core::Lane {
