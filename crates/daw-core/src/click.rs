@@ -456,15 +456,19 @@ impl ClickSource {
     /// the project, its clicks land on the project metronome's clicks wherever the item is, in
     /// its pattern and speed; following its tempo, in its own; with its own tempo they count
     /// from where its source starts, at the item's rate, a measure long unless the item loops.
+    /// Following the project at a take play rate, it plays the project's clicks that many times
+    /// as fast, as a recording of them laid from where its source starts would, so a split or
+    /// trim leaves them where they were; REAPER 7.86's own render of it is garbled.
     pub fn each(&self, item: &Item, tempo: &TempoMap, from: f64, to: f64, mut f: impl FnMut(Click)) {
         let (a, b) = (from.max(item.position), to.min(item.end()));
         if a >= b {
             return;
         }
         const EPS: f64 = 1e-9;
+        let rate = item.rate.max(1e-6);
+        let origin = item.position - item.offset;
         if self.follow == ClickFollow::Own {
-            let rate = item.rate.max(1e-6);
-            let src = |t: f64| item.offset + (t - item.position) * rate;
+            let src = |t: f64| (t - origin) * rate;
             let bar = self.source_secs().unwrap_or(1.0);
             let (n, step) = self.measure(self.num, 60.0 / self.bpm.max(Self::BPM.0));
             let (sa, mut sb) = (src(a).max(0.0), src(b));
@@ -481,15 +485,16 @@ impl ClickSource {
                     if s >= sa - EPS
                         && let Some(sound) = self.sound(i, n)
                     {
-                        f(Click { at: item.position + (s - item.offset) / rate, sound });
+                        f(Click { at: origin + s / rate, sound });
                     }
                 }
                 m += 1.0;
             }
             return;
         }
-        let (qa, qb) = (tempo.qn_at(a), tempo.qn_at(b));
-        let mut at = |q: f64, sound: u8| f(Click { at: tempo.secs_at(q), sound });
+        let heard = |t: f64| origin + (t - origin) * rate;
+        let (qa, qb) = (tempo.qn_at(heard(a)), tempo.qn_at(heard(b)));
+        let mut at = |q: f64, sound: u8| f(Click { at: origin + (tempo.secs_at(q) - origin) / rate, sound });
         match self.follow {
             ClickFollow::Project => metronome(tempo, qa, qb, at),
             _ => beats(tempo, qa, qb, self.speed, |_| Some(self.pattern.as_bytes()), &mut at),
@@ -606,6 +611,32 @@ mod tests {
         if let Source::Click(c) = &Take::click(src.clone()).source {
             assert_eq!(*c, src);
         }
+    }
+
+    #[test]
+    fn following_the_project_at_a_play_rate_plays_its_clicks_that_much_faster() {
+        let map = TempoMap::new(crate::Tempo::new(120.0, 4, 4));
+        for follow in [ClickFollow::Project, ClickFollow::Tempo] {
+            let src = ClickSource { follow, pattern: "ABBB".into(), ..Default::default() };
+            let mut i = item(src.clone(), 1.0, 4.0);
+            i.rate = 2.0;
+            let c = src.clicks(&i, &map, 0.0, 100.0);
+            let at: Vec<f64> = c.iter().map(|c| c.at).collect();
+            assert!(at.iter().enumerate().all(|(k, a)| near(*a, 1.0 + k as f64 * 0.25)), "{follow:?}: a beat every quarter second: {at:?}");
+            assert_eq!(c.len(), 16);
+            let (l, r) = i.split(2.1).unwrap();
+            let mut parts = src.clicks(&l, &map, 0.0, 100.0);
+            parts.extend(src.clicks(&r, &map, 0.0, 100.0));
+            assert_eq!(parts.len(), c.len(), "{follow:?}");
+            assert!(parts.iter().zip(&c).all(|(p, q)| near(p.at, q.at) && p.sound == q.sound), "{follow:?}: a split leaves them where they were");
+            i.rate = 1.0;
+            assert!(near(src.clicks(&i, &map, 0.0, 100.0)[1].at, 1.5), "at 1 on the project's beats");
+        }
+        let src = ClickSource { follow: ClickFollow::Own, bpm: 60.0, ..Default::default() };
+        let mut i = item(src.clone(), 1.0, 2.0);
+        (i.rate, i.offset) = (2.0, 0.5);
+        let at: Vec<f64> = src.clicks(&i, &map, 0.0, 100.0).iter().map(|c| c.at).collect();
+        assert!(at.len() == 4 && at.iter().enumerate().all(|(k, a)| near(*a, 1.0 + k as f64 * 0.5)), "its own tempo counts its source from where the take starts, half a second back: {at:?}");
     }
 
     #[test]

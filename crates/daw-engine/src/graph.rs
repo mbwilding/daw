@@ -1205,7 +1205,7 @@ impl ClickRegion {
 fn click_region(i: &daw_core::Item, h: (f64, f64), tempo: &daw_core::TempoMap, sample_rate: f64, clips: &dyn Fn(&Path) -> Option<Arc<Clip>>) -> Option<ClickRegion> {
     let c = i.click_source()?;
     let frames = |secs: f64| (secs * sample_rate).round() as i64;
-    let pitch = if c.preserve_pitch { 1.0 } else { 2f64.powf(i.pitch / 12.0) * if c.follow == daw_core::click::ClickFollow::Own { i.rate } else { 1.0 } };
+    let pitch = if c.preserve_pitch { 1.0 } else { 2f64.powf(i.pitch / 12.0) * i.rate };
     let sounds: [ClickTone; 4] = std::array::from_fn(|k| {
         let sample = c.sounds[k].sample.as_deref().and_then(clips).filter(|s| s.rate as f64 == sample_rate);
         let gain = c.gain(k);
