@@ -4,6 +4,7 @@
 //! and drag from a block's output to another block to send it there too.
 
 use super::fx::add_menu;
+use super::fx_chain::FxCmd;
 use crate::app::State;
 use crate::kit::Gesture;
 use crate::theme::*;
@@ -54,6 +55,12 @@ pub fn put(fx: &mut Vec<FxSlot>, slot: FxSlot, place: Option<Place>) -> usize {
 impl State {
     /// Add `slot` to the chain where [`State::fx_place`] says, or at the end, and show it.
     pub fn add_slot(&mut self, owner: Option<TrackId>, label: &str, slot: FxSlot) {
+        if let Some(k) = self.fx_replace.take().filter(|&k| k < self.chain(owner).len()) {
+            self.fx_place = None;
+            self.change_chain(owner, &label.replacen("Add", "Replace with", 1), Gesture::Step, |fx| replace(&mut fx[k], slot));
+            self.fx_focus = Some(k);
+            return;
+        }
         let place = self.fx_place.take();
         let at = std::cell::Cell::new(0);
         self.change_chain(owner, label, Gesture::Step, |fx| at.set(put(fx, slot, place)));
@@ -67,6 +74,13 @@ impl State {
             self.fx_focus = Some(k);
         }
     }
+}
+
+/// Put `new` in `old`'s place, as REAPER's "Replace FX": it keeps the slot's id, where it sits
+/// in the chain, its bypass, pins and wet.
+pub fn replace(old: &mut FxSlot, new: FxSlot) {
+    let keep = std::mem::replace(old, new);
+    (old.id, old.inputs, old.out, old.out_chans, old.bypass, old.pins, old.wet) = (keep.id, keep.inputs, keep.out, keep.out_chans, keep.bypass, keep.pins, keep.wet);
 }
 
 /// Each slot's column and row, how many of each there are, and how tall a block is: full
@@ -209,6 +223,15 @@ fn tint(f: &FxSlot) -> Color {
 }
 
 fn subtitle(s: &State, f: &FxSlot) -> Option<String> {
+    if f.offline {
+        return Some("Offline".into());
+    }
+    if let Some(c) = f.container.as_deref() {
+        return Some(match c.fx.len() {
+            1 => "Container · 1 FX".into(),
+            n => format!("Container · {n} FX"),
+        });
+    }
     if s.plugin_problem(f).is_some() {
         return Some(if s.plugin_crashed(f) { "Crashed" } else { "Not loaded" }.into());
     }
@@ -268,13 +291,29 @@ fn block(s: &State, g: &Grid, owner: Option<TrackId>, k: usize, f: &FxSlot, focu
         .on_press(move |s: &mut State| s.fx_focus = Some(k))
         .focusable(true)
         // Delete on a picked block removes it, as in REAPER's FX chain, not the arrange's items.
-        .on_key(move |s: &mut State, e: &rune_ui::KeyEvent, _: &mut Tx| {
+        .on_key(move |s: &mut State, e: &rune_ui::KeyEvent, tx: &mut Tx| {
             let plain = !e.mods.cmd && !e.mods.alt && !e.mods.ctrl && !e.mods.shift;
             if plain && matches!(e.key, rune_ui::Key::Delete | rune_ui::Key::Backspace) {
                 remove(s, owner, k);
                 return true;
             }
-            false
+            if plain && e.key == rune_ui::Key::Enter && s.chain(owner).get(k).is_some_and(FxSlot::is_container) {
+                s.fx_focus = Some(k);
+                s.fx_command(FxCmd::Open);
+                return true;
+            }
+            let Some(c) = FxCmd::keyed(e, tx) else { return false };
+            s.fx_focus = Some(k);
+            if let Some(ui) = s.fx_command(c) {
+                super::fx_chain::finish(s, ui, tx);
+            }
+            true
+        })
+        .on_double_press(move |s: &mut State| {
+            if s.chain(owner).get(k).is_some_and(FxSlot::is_container) {
+                s.fx_focus = Some(k);
+                s.fx_command(FxCmd::Open);
+            }
         })
         .on_secondary_press(move |s: &mut State, _, tx: &mut Tx| block_menu(s, owner, k, tx))
         .drag_payload(BlockDrag(k))
@@ -323,28 +362,21 @@ fn port(key: &str, color: Color, from: From, owner: Option<TrackId>) -> El {
 /// A block's right click menu, in the order of REAPER 7.86's FX chain menu, with what only a
 /// graph of blocks has beside it.
 fn block_menu(s: &mut State, owner: Option<TrackId>, k: usize, tx: &mut Tx) {
-    let Some(f) = s.chain(owner).get(k) else { return };
+    if k >= s.chain(owner).len() {
+        return;
+    }
+    s.fx_focus = Some(k);
+    let f = &s.chain(owner)[k];
     let merges = flow::sources(s.chain(owner), k).count() > 1;
     let chain_os = s.project.chain_oversample(owner).unwrap_or_default();
-    let menu = PopupMenu::new()
-        .item(PopupItem::new("add", "Add FX…"))
-        .separator()
-        .item(PopupItem::new("duplicate", "Duplicate beside"))
-        .children_if(merges, |m| m.item(PopupItem::new("unmerge", "Hear only the first cable")))
-        .separator()
-        .item(PopupItem::new("remove", "Remove FX"))
-        .item(PopupItem::new("remove-all", "Remove all FX"))
-        .separator()
-        .item(PopupItem::new("bypass", "FX bypass").checked(f.bypass))
-        .separator()
-        .item(PopupItem::new("rename", "Rename FX instance…"))
-        .item(PopupItem::new("float", "Open in a window").enabled(f.plugin.is_some()))
-        .separator()
+    let (oversample, pins, notes) = (f.oversample, f.pins.is_some(), f.plays_notes());
+    let menu = super::fx_chain::menu(s, owner, Some(k), true, |m| m.item(PopupItem::new("duplicate", "Duplicate beside")).children_if(merges, |m| m.item(PopupItem::new("unmerge", "Hear only the first cable"))))
         .submenu(format!("Chain oversampling ({})", chain_os.short()), oversample_menu("os-all", Some(chain_os)))
-        .submenu(format!("FX instance oversampling ({})", f.oversample.short()), oversample_menu("os", Some(f.oversample)))
+        .submenu(format!("FX instance oversampling ({})", oversample.short()), oversample_menu("os", Some(oversample)));
+    let menu = super::fx_chain::menu_tail(s, owner, Some(k), menu)
         .separator()
-        .item(PopupItem::new("pins", if f.pins.is_some() { "Pin connector… (routed)" } else { "Pin connector…" }))
-        .item(PopupItem::new("capture", "Capture as a model…").enabled(!f.plays_notes()));
+        .item(PopupItem::new("pins", if pins { "Pin connector… (routed)" } else { "Pin connector…" }))
+        .item(PopupItem::new("capture", "Capture as a model…").enabled(!notes));
     let anchor = format!("block-{k}");
     tx.popup_menu(crate::keys::hint(&s.settings, menu), anchor.clone(), move |s: &mut State, picked, tx| match picked {
         Some("add") => {
@@ -353,22 +385,8 @@ fn block_menu(s: &mut State, owner: Option<TrackId>, k: usize, tx: &mut Tx) {
             s.fx_place = Some(Place::Wire(From::Slot(k), to));
             add_menu(s, owner, &anchor, tx);
         }
-        Some("remove-all") => {
-            s.change_chain(owner, "Remove all FX", Gesture::Step, Vec::clear);
-            s.fx_focus = None;
-        }
-        Some("rename") => {
-            let name = s.chain(owner).get(k).map(|f| f.name.clone()).unwrap_or_default();
-            s.ask("Rename FX instance", &name, super::midi_extras::AskFor::FxName { owner, slot: k }, Some(tx));
-        }
-        Some("float") => s.open_plugin_editor(owner, k),
-        Some("bypass") => s.change_chain(owner, "Bypass", Gesture::Step, |fx| {
-            if let Some(x) = fx.get_mut(k) {
-                x.bypass = !x.bypass;
-            }
-        }),
         Some("duplicate") => s.rewire(owner, "Duplicate block", |fx| {
-            let copy = FxSlot { plugin: fx.get(k)?.plugin.as_ref().map(|p| p.duplicate()), ..fx.get(k)?.clone() };
+            let copy = fx.get(k)?.duplicate();
             let from = flow::sources(fx, k).next().map_or(From::Input, |(f, _)| f);
             Some(flow::branch(fx, from, copy))
         }),
@@ -392,8 +410,15 @@ fn block_menu(s: &mut State, owner: Option<TrackId>, k: usize, tx: &mut Tx) {
             }
             None
         }),
-        Some("remove") => remove(s, owner, k),
-        _ => {}
+        Some(id) => {
+            if let Some(c) = FxCmd::parse(id) {
+                s.fx_focus = Some(k);
+                if let Some(ui) = s.fx_command(c) {
+                    super::fx_chain::finish(s, ui, tx);
+                }
+            }
+        }
+        None => {}
     });
 }
 
@@ -511,9 +536,19 @@ fn plug(owner: Option<TrackId>, n: usize, from: From, to: Option<usize>, (gain, 
             });
         })
         .accepts_payload(|_: &State, p: &DragPayload| p.downcast_ref::<BlockDrag>().is_some())
-        .on_payload_drop(move |s: &mut State, p: &DragPayload, _, _| {
+        .on_payload_drop(move |s: &mut State, p: &DragPayload, _, tx: &mut Tx| {
             if let Some(&BlockDrag(k)) = p.downcast_ref::<BlockDrag>() {
-                s.rewire(owner, "Move block", |fx| flow::shift(fx, k, from, to));
+                if tx.mods().ctrl || tx.mods().cmd {
+                    s.capture_plugins();
+                    s.rewire(owner, "Copy block", |fx| {
+                        let mut copy = fx.get(k)?.duplicate();
+                        daw_core::container::visit_mut(std::slice::from_mut(&mut copy), &mut |x| x.id = 0);
+                        (copy.inputs, copy.out, copy.out_chans) = (Vec::new(), false, None);
+                        Some(flow::insert(fx, from, to, copy))
+                    });
+                } else {
+                    s.rewire(owner, "Move block", |fx| flow::shift(fx, k, from, to));
+                }
             }
         })
 }
@@ -658,8 +693,10 @@ mod tests {
             rt.frame(k as f64 / 60.0);
         }
         let items: Vec<String> = rt.elements().iter().filter_map(|e| e.key.as_deref()?.strip_prefix("popup-item-").map(str::to_owned)).collect();
-        assert_eq!(items[..5], ["add", "duplicate", "remove", "remove-all", "bypass"], "REAPER's order: {items:?}");
-        let (x, y) = crate::cursor::middle(&rt, "popup-item-rename");
+        assert_eq!(items[..5], ["add", "fx-replace", "fx-add-container", "fx-move-to-container", "duplicate"], "REAPER's order: {items:?}");
+        let at = |id: &str| items.iter().position(|i| i == id).unwrap();
+        assert!(at("fx-copy") < at("fx-paste") && at("fx-paste") < at("fx-remove") && at("fx-bypass") < at("fx-offline") && at("fx-offline") < at("fx-rename"));
+        let (x, y) = crate::cursor::middle(&rt, "popup-item-fx-rename");
         rt.pointer_move(x, y);
         rt.pointer_down(x, y);
         rt.pointer_up(x, y);

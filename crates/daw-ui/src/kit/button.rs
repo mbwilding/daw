@@ -29,6 +29,7 @@ pub fn text_button(key: &str, label: &str, accent: Option<Color>) -> El {
         .radius(8.0)
         .role("button")
         .focusable(true)
+        .press_on_return()
         .fill(accent.map(|c| c.alpha(0.16)).unwrap_or(fg(0.04)))
         .border(1.0, accent.map(|c| c.alpha(0.5)).unwrap_or(fg(0.08)))
         .hover_fill(accent.map(|c| c.alpha(0.24)).unwrap_or(fg(0.09)))
@@ -45,6 +46,7 @@ pub fn ghost_button(key: &str, icon: Icon, size: f32, aria: impl Into<Cow<'stati
         .radius(8.0)
         .role("button")
         .focusable(true)
+        .press_on_return()
         .fill(fg(0.04))
         .border(1.0, fg(0.08))
         .hover_fill(fg(0.09))
@@ -70,7 +72,7 @@ pub fn chip(key: &str, label: &str, on: bool, color: Color, aria: impl Into<Cow<
 }
 
 fn base(key: &str, [w, h]: [f32; 2], accent: Option<Color>) -> El {
-    let b = row().key(key).size(w, h).center().radius(9.0).role("button").focusable(true);
+    let b = row().key(key).size(w, h).center().radius(9.0).role("button").focusable(true).press_on_return();
     match accent {
         Some(c) => b.fill(c.alpha(0.16)).border(1.0, c.alpha(0.65)).box_shadow(glow(c, 22.0, 0.35)).hover_fill(c.alpha(0.22)),
         None => b.fill(fg(0.04)).border(1.0, fg(0.08)).hover_fill(fg(0.09)),

@@ -55,6 +55,9 @@ pub struct Settings {
     /// Your name and port for shared sessions.
     #[serde(default)]
     pub collab: CollabSettings,
+    /// The chain new tracks start with, as REAPER's default track FX chain.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub default_track_fx: Vec<crate::FxSlot>,
     #[serde(default)]
     pub record: RecordSettings,
     #[serde(default)]

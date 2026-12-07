@@ -109,13 +109,18 @@ impl State {
         }
     }
 
+    /// The chain the FX tab shows of `owner`'s: its own, or a container's in it.
     pub fn chain(&self, owner: Option<TrackId>) -> &[FxSlot] {
-        self.project.chain_of(owner).unwrap_or(&[])
+        let top = self.project.chain_of(owner).unwrap_or(&[]);
+        daw_core::container::inner(top, self.fx_path(owner)).unwrap_or(top)
     }
 
     pub fn change_chain(&mut self, owner: Option<TrackId>, label: &str, g: Gesture, f: impl FnOnce(&mut Vec<FxSlot>)) {
-        let mut fx = self.chain(owner).to_vec();
-        f(&mut fx);
+        let mut fx = self.project.chain_of(owner).unwrap_or(&[]).to_vec();
+        match daw_core::container::inner_mut(&mut fx, self.fx_path(owner)) {
+            Some(inner) => f(inner),
+            None => f(&mut fx),
+        }
         self.gesture(label, Edit::SetFx { owner, fx }, g);
     }
 
@@ -207,6 +212,7 @@ impl State {
             None => self.fx_master = true,
         }
         self.fx_focus = Some(slot);
+        self.fx_inside = None;
         self.show_dock(crate::app::Dock::Fx);
     }
 
@@ -251,6 +257,13 @@ impl State {
             Some(id) => Some(self.project.index_of(id)?),
             None => None,
         };
+        let top = self.project.chain_of(owner)?;
+        if !daw_core::container::needs_play(top) {
+            return Some((track, slot));
+        }
+        let id = self.chain(owner).get(slot)?.id;
+        let width = owner.and_then(|id| self.project.track(id)).map_or(self.project.master.pairs(), |t| t.pairs()) as usize * 2;
+        let slot = daw_core::container::playable(top, width).iter().position(|s| s.id == id)?;
         Some((track, slot))
     }
 }
@@ -510,6 +523,7 @@ pub fn panel(s: &State) -> El {
         .child(el().size(10.0, 10.0).radius(5.0).fill(colour))
         .child(text(name).font(NAME).color(TEXT()).truncate().min_w(0.0).max_w(360.0))
         .child(crate::kit::caption(what))
+        .children(super::fx_chain::breadcrumb(s, owner))
         .children(super::rigs::naming(s))
         .child(el().grow(1.0).min_w(8.0))
         .child(chip("fx-master", "Master", s.fx_master, AMBER(), "Edit the master's FX", 58.0).on_press(|s: &mut State| s.fx_master = !s.fx_master))

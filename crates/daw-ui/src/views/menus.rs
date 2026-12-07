@@ -353,7 +353,9 @@ pub fn track_menu(s: &State) -> PopupMenu {
         .separator()
         .item(item("fx-bypass-all", "Bypass all FX").enabled(track.is_some_and(|t| !t.fx.is_empty())).checked(track.is_some_and(|t| !t.fx.is_empty() && t.fx.iter().all(|f| f.bypass))))
         .item(item("fx-clear", "Remove all FX").enabled(track.is_some_and(|t| !t.fx.is_empty())))
-        .submenu_enabled("Chain oversampling", super::blocks::chain_oversample_menu(track.map_or(Default::default(), |t| t.fx_oversample)), has);
+        .submenu_enabled("Chain oversampling", super::blocks::chain_oversample_menu(track.map_or(Default::default(), |t| t.fx_oversample)), has)
+        .separator()
+        .submenu_enabled("FX chain", super::fx_chain::full_menu(s), s.fx_owner().is_some());
     let solo = PopupMenu::new()
         .item(item("mute", "Mute").enabled(has).checked(track.is_some_and(|t| t.mute)))
         .item(item("listen-mute", "Mute for me only").enabled(has).checked(track.is_some_and(|t| t.listen_mute)))
@@ -678,6 +680,8 @@ pub enum Cmd {
     FxClear,
     /// Oversample the selected tracks' whole FX chains, as REAPER 7's chain oversampling.
     ChainOversample(daw_core::fx::Oversampling),
+    /// One of REAPER's FX chain menu commands, on the focused effect of the chain shown.
+    Fx(super::fx_chain::FxCmd),
     /// Delete the selected MIDI notes.
     NotesDelete,
     /// Quantise the selected MIDI notes, or every note when none are.
@@ -1046,6 +1050,7 @@ impl Cmd {
             "fx-bypass-all" => Cmd::FxBypassAll,
             "fx-clear" => Cmd::FxClear,
             o if o.starts_with("fx-oversample-") => Cmd::ChainOversample(super::blocks::parse_chain_oversample(o)?),
+            o if super::fx_chain::FxCmd::parse(o).is_some() => Cmd::Fx(super::fx_chain::FxCmd::parse(o)?),
             "notes-delete" => Cmd::NotesDelete,
             "notes-quantise" => Cmd::NotesQuantise,
             "notes-legato" => Cmd::NotesLegato,
@@ -1242,6 +1247,7 @@ pub enum Ui {
     Collaborate(bool),
     CopyText(String),
     Midi(MidiUi),
+    FxChain(super::fx_chain::FxChainUi),
     RenderMatrix,
     /// Scroll the track list just enough to show this track.
     Reveal(daw_core::TrackId),
@@ -1543,6 +1549,11 @@ pub fn run(s: &mut State, cmd: Cmd) -> Ran {
         Cmd::FxClear => {
             if let Some(id) = s.selected {
                 s.clear_chain(id);
+            }
+        }
+        Cmd::Fx(c) => {
+            if let Some(ui) = s.fx_command(c) {
+                return Ran::Ui(Ui::FxChain(ui));
             }
         }
         Cmd::ChainOversample(os) => {
@@ -1939,6 +1950,7 @@ pub fn finish(s: &mut State, ui: Ui, tx: &mut Tx) {
         Ui::Collaborate(join) => s.open_collab(join, tx),
         Ui::CopyText(text) => tx.copy(text),
         Ui::Midi(m) => super::midi_extras::finish(s, m, tx),
+        Ui::FxChain(f) => super::fx_chain::finish(s, f, tx),
         Ui::RenderMatrix => s.open_render_matrix(tx),
         Ui::Reveal(id) => tx.scroll_into_view(format!("lane-{}", id.0)),
         Ui::OpenExternal(r) => s.open_external(r, tx),

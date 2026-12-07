@@ -399,6 +399,35 @@ mod tests {
         assert_eq!(s.history.depth(), depth + 1);
     }
 
+    #[test]
+    fn enter_presses_the_focused_button() {
+        let (s, r) = setup();
+        let mut rt = crate::cursor::window(s);
+        let mut t = 0.0;
+        rt.update(|s, _| {
+            s.open_item_props(r);
+            s.toggle_item_mute(r);
+        });
+        t += 0.1;
+        rt.frame(t);
+        rt.update(|_, tx| tx.focus("props-cancel", true));
+        t += 0.1;
+        rt.frame(t);
+        key(&mut rt, Key::Enter, &mut t);
+        assert!(read(&mut rt, |s| s.item_props.is_none() && !s.item(r).unwrap().muted), "Enter on Cancel cancels");
+        rt.update(|s, _| {
+            s.open_item_props(r);
+            s.toggle_item_mute(r);
+        });
+        t += 0.1;
+        rt.frame(t);
+        rt.update(|_, tx| tx.focus("props-ok", true));
+        t += 0.1;
+        rt.frame(t);
+        key(&mut rt, Key::Enter, &mut t);
+        assert!(read(&mut rt, |s| s.item_props.is_none() && s.item(r).unwrap().muted), "and on OK, OK");
+    }
+
     fn setup() -> (State, ItemRef) {
         let mut s = State::new();
         crate::demo::items(&mut s);
