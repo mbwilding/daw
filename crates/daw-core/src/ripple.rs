@@ -350,7 +350,7 @@ mod tests {
             t.automation.push(lane);
             p.tracks.push(t);
         }
-        p.markers = vec![Marker { position: 5.0, name: "A".into() }, Marker { position: 9.0, name: "B".into() }];
+        p.markers = vec![Marker::new(5.0, "A"), Marker::new(9.0, "B")];
         p.regions = vec![Region { name: "R".into(), start: 4.0, end: 10.0, color: Rgb(0), matrix: Default::default() }];
         p.tempo.changes = vec![Point::new(20.0, 140.0)];
         p.next_id = 1000;
@@ -403,7 +403,7 @@ mod tests {
         let q = delete(&p, &r, &[ItemId(101)]);
         assert_eq!(positions(&q, 0), [0.0, 6.0]);
         assert_eq!(positions(&q, 1), [0.0, 4.0, 6.0], "the item at the cut's start stays; later ones close up");
-        assert_eq!(q.markers, [Marker { position: 7.0, name: "B".into() }], "a marker inside the cut goes with it, later ones close up");
+        assert_eq!(q.markers, [Marker::new(7.0, "B")], "a marker inside the cut goes with it, later ones close up");
         assert_eq!((q.regions[0].start, q.regions[0].end), (4.0, 8.0));
         let secs = q.tempo.secs_at(q.tempo.changes[0].at);
         assert!((secs - (p.tempo.secs_at(20.0) - 2.0)).abs() < 1e-6, "the tempo change keeps its place in the music: {secs}");

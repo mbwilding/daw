@@ -141,7 +141,7 @@ mod tests {
         assert_eq!(starts(s, a), [0.0, 4.0, 8.0], "one undo step");
 
         run(s, Cmd::parse("ripple-all").unwrap());
-        s.project.markers.push(daw_core::Marker { position: 9.0, name: String::new() });
+        s.project.markers.push(daw_core::Marker::new(9.0, String::new()));
         s.delete_item(ItemRef { track: a, index: 1 });
         assert_eq!((starts(s, a), starts(s, b)), (vec![0.0, 6.0], vec![6.0]), "all tracks close up together");
         assert_eq!(s.project.markers[0].position, 7.0, "markers follow");

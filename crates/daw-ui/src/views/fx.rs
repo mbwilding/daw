@@ -257,14 +257,49 @@ impl State {
             Some(id) => Some(self.project.index_of(id)?),
             None => None,
         };
+        let Some(played) = self.played_chain(owner) else { return Some((track, slot)) };
+        let id = self.chain(owner).get(slot)?.id;
+        let slot = played.iter().position(|s| s.id == id)?;
+        Some((track, slot))
+    }
+
+    /// `owner`'s chain as the engine plays it, containers opened up, when that differs from the
+    /// chain itself.
+    fn played_chain(&self, owner: Option<TrackId>) -> Option<Vec<FxSlot>> {
         let top = self.project.chain_of(owner)?;
         if !daw_core::container::needs_play(top) {
-            return Some((track, slot));
+            return None;
         }
-        let id = self.chain(owner).get(slot)?.id;
         let width = owner.and_then(|id| self.project.track(id)).map_or(self.project.master.pairs(), |t| t.pairs()) as usize * 2;
-        let slot = daw_core::container::playable(top, width).iter().position(|s| s.id == id)?;
-        Some((track, slot))
+        Some(daw_core::container::playable(top, width).into_owned())
+    }
+
+    /// The engine's levels for the watched chain, which it counts by the slots it plays, put
+    /// in the order of the chain the FX tab shows: inside an open container, or past one, the
+    /// two differ. A container reads as what comes out of its last effect, and the input of
+    /// the chain inside one as what the container hears.
+    pub fn shown_flow(&self, (input, outs): (f32, [f32; daw_engine::FLOW_SLOTS])) -> (f32, [f32; daw_engine::FLOW_SLOTS]) {
+        let Some(owner) = self.fx_owner() else { return (input, outs) };
+        let Some(played) = self.played_chain(owner) else { return (input, outs) };
+        let at = |id: u32| played.iter().position(|s| s.id == id);
+        let level = |f: daw_core::flow::From| match f {
+            daw_core::flow::From::Input => input,
+            daw_core::flow::From::Slot(j) => outs.get(j).copied().unwrap_or(0.0),
+        };
+        let of = |f: &FxSlot| match f.container.as_deref() {
+            None => at(f.id),
+            Some(c) => daw_core::container::walk(&c.fx).filter_map(|x| at(x.id)).max().or_else(|| at(f.id)),
+        };
+        let shown = self.chain(owner);
+        let mut levels = [0.0; daw_engine::FLOW_SLOTS];
+        for (l, f) in levels.iter_mut().zip(shown) {
+            *l = of(f).and_then(|j| outs.get(j)).copied().unwrap_or(0.0);
+        }
+        let heard = match shown.first().and_then(|f| daw_core::container::walk(std::slice::from_ref(f)).find_map(|x| at(x.id))) {
+            Some(j) if !self.fx_path(owner).is_empty() => daw_core::flow::sources(&played, j).map(|(f, _)| level(f)).fold(0.0, f32::max),
+            _ => input,
+        };
+        (heard, levels)
     }
 }
 

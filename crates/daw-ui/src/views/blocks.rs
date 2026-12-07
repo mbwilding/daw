@@ -708,4 +708,28 @@ mod tests {
         rt.state.confirm_ask();
         assert_eq!(rt.state.chain(Some(id))[1].name, "Room");
     }
+
+    #[test]
+    fn levels_inside_and_past_a_container_follow_the_effects_the_engine_plays() {
+        let mut s = State::new();
+        s.add_track();
+        let id = s.project.tracks[0].id;
+        s.selected = Some(id);
+        s.add_fx(Some(id), "Gate");
+        s.add_fx(Some(id), "Amp");
+        s.add_fx(Some(id), "Cab");
+        s.add_fx(Some(id), "Delay");
+        s.change_chain(Some(id), "Wrap", crate::kit::Gesture::Step, |fx| {
+            daw_core::container::wrap(fx, &[1, 2]);
+        });
+        assert_eq!(s.chain(Some(id)).len(), 3, "gate, the container, delay");
+        let mut outs = [0.0; daw_engine::FLOW_SLOTS];
+        outs[..4].copy_from_slice(&[0.1, 0.2, 0.3, 0.4]);
+        let (input, levels) = s.shown_flow((0.05, outs));
+        assert_eq!((input, &levels[..3]), (0.05, &[0.1, 0.3, 0.4][..]), "the container reads as its last effect, the delay as itself");
+        s.fx_focus = Some(1);
+        s.fx_command(super::super::fx_chain::FxCmd::Open);
+        let (input, levels) = s.shown_flow((0.05, outs));
+        assert_eq!((input, &levels[..2]), (0.1, &[0.2, 0.3][..]), "inside, the amp and cab, hearing the gate");
+    }
 }

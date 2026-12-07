@@ -261,7 +261,7 @@ impl State {
         let length = tempo.secs_at(at + smf.length) - p.position;
         if options.markers && !smf.markers.is_empty() {
             let mut markers = self.project.markers.clone();
-            markers.extend(smf.markers.iter().map(|(qn, name)| daw_core::Marker { position: tempo.secs_at(at + qn), name: name.clone() }));
+            markers.extend(smf.markers.iter().map(|(qn, name)| daw_core::Marker::new(tempo.secs_at(at + qn), name.clone())));
             markers.sort_by(|a, b| a.position.total_cmp(&b.position));
             steps.push(Edit::SetMarkers { markers });
         }
@@ -321,6 +321,7 @@ impl State {
                     let mut t = self.project.new_track();
                     t.name = name;
                     t.note_names = names;
+                    t.fx = self.default_track_fx();
                     t.color = daw_core::PALETTE[(self.project.tracks.len() + added) % daw_core::PALETTE.len()];
                     let id = t.id;
                     steps.push(Edit::InsertTrack { index: at, track: Box::new(t) });
@@ -800,6 +801,32 @@ impl State {
             .iter()
             .filter(|&&o| o != r && picked.contains(&r))
             .filter_map(|&o| self.item(o).filter(|i| !i.locked && (edge(i) - from).abs() < 1e-6).map(|i| (o, crate::views::arrange::edge_moved(self, act, start, i, to))))
+            .collect()
+    }
+
+    /// The other picked items' fades on the same side as item `r`'s, each changed by as much as
+    /// `item` changes `r`'s, as REAPER's relative edge edit of a fade.
+    pub fn fade_companions(&self, r: ItemRef, out: bool, item: &Item) -> Vec<(ItemRef, Item)> {
+        let Some(old) = self.item(r) else { return Vec::new() };
+        let fade = |i: &Item| if out { i.fade_out } else { i.fade_in };
+        let by = fade(item) - fade(old);
+        let picked = self.selected_items();
+        if !picked.contains(&r) {
+            return Vec::new();
+        }
+        picked
+            .iter()
+            .filter(|&&o| o != r)
+            .filter_map(|&o| {
+                let i = self.item(o).filter(|i| !i.locked)?;
+                let mut next = i.clone();
+                if out {
+                    next.fade_out = (i.fade_out + by).clamp(0.0, (i.length - i.fade_in).max(0.0));
+                } else {
+                    next.fade_in = (i.fade_in + by).clamp(0.0, (i.length - i.fade_out).max(0.0));
+                }
+                Some((o, next))
+            })
             .collect()
     }
 

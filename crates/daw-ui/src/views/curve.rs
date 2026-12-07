@@ -59,8 +59,8 @@ pub struct Picked {
     points: Vec<usize>,
     item: Option<crate::media::ItemRef>,
     track: Option<TrackId>,
-    /// A box being dragged out to pick points, in the lane's points, and whether it adds to
-    /// those picked.
+    /// A box being dragged out to pick points, in the lane's points, and whether it toggles
+    /// the points in it rather than adding them.
     marquee: Option<([f32; 4], bool)>,
 }
 
@@ -489,7 +489,7 @@ fn drag(s: &mut State, lane: LaneId, d: &mut Drag, tx: &mut Tx) {
                     let kept = if act == Act::MarqueeAdd { s.picked_points(lane).to_vec() } else { Vec::new() };
                     s.pick_points(lane, kept);
                     if let Some(p) = s.points.as_mut() {
-                        p.marquee = Some(([d.x, d.y, d.x, d.y], true));
+                        p.marquee = Some(([d.x, d.y, d.x, d.y], false));
                     }
                 }
                 Act::MoveSegmentKeepEdges if lane != LaneId::Tempo => {
@@ -620,15 +620,19 @@ fn drag(s: &mut State, lane: LaneId, d: &mut Drag, tx: &mut Tx) {
             s.lane_set(lane, pts, Gesture::Update);
         }
         Phase::Up => {
-            if let Some(([x0, y0, x1, y1], _)) = s.points.as_mut().filter(|p| p.lane == lane).and_then(|p| p.marquee.take()) {
+            if let Some(([x0, y0, x1, y1], toggle)) = s.points.as_mut().filter(|p| p.lane == lane).and_then(|p| p.marquee.take()) {
                 let pts = s.lane_points(lane);
                 let t = &s.project.tempo;
                 let (xa, xb, ya, yb) = (x0.min(x1), x0.max(x1), y0.min(y1), y0.max(y1));
                 let boxed: Vec<usize> = pts.iter().enumerate().filter(|(_, p)| (xa..=xb).contains(&f.x(t, p.at)) && (ya..=yb).contains(&f.y(p.value))).map(|(i, _)| i).collect();
                 if let Some(p) = s.points.as_mut() {
                     for i in boxed {
-                        if !p.points.contains(&i) {
-                            p.points.push(i);
+                        match p.points.iter().position(|&j| j == i) {
+                            Some(k) if toggle => {
+                                p.points.remove(k);
+                            }
+                            Some(_) => {}
+                            None => p.points.push(i),
                         }
                     }
                 }
@@ -638,6 +642,54 @@ fn drag(s: &mut State, lane: LaneId, d: &mut Drag, tx: &mut Tx) {
             let pts = s.lane_points(lane).into_owned();
             let keep = cd.moved || (cd.added && cd.act != Act::Freehand && cd.act != Act::CopyFree);
             s.lane_set(lane, pts, if keep { Gesture::Commit } else { Gesture::Cancel });
+        }
+    }
+}
+
+/// A right or middle drag on an envelope lane, as REAPER's arrange view right drag there: the
+/// marquees pick the lane's points in a box (Shift adds, a toggle flips them), a razor area is
+/// drawn on the lane alone, and the rest (time selection, marquee zoom, hand scroll, jog and
+/// scrub) does what it does over the track. A right click without moving still opens the menu.
+fn button_drag(s: &mut State, lane: LaneId, d: &mut Drag, tx: &mut Tx) {
+    use super::arrange::ButtonDrag;
+    use crate::mouse::Act;
+    let track = match lane {
+        LaneId::Auto(Some(id), _) => Some(id),
+        _ => s.selected,
+    };
+    let rows = crate::views::shown(&s.project);
+    let x0 = d.x - d.dx;
+    let marquee = |act: Act| matches!(act, Act::MarqueeItems | Act::MarqueeItemsAdd | Act::MarqueeToggle | Act::MarqueeTime | Act::MarqueeTimeFree);
+    match (d.phase, s.button_drag) {
+        (Phase::Down, _) => {
+            let middle = tx.button() == rune_ui::PointerButton::Middle;
+            let act = crate::mouse::act_for(&s.settings, if middle { "arrange-middle" } else { "arrange-right" }, tx.mods());
+            s.button_drag = Some(ButtonDrag::Pressed { act, view: s.view, bars: s.bars, rows_y: s.lives.rows_y.get(), middle });
+        }
+        (Phase::Move, Some(ButtonDrag::Pressed { act, middle: false, .. })) if (d.dx.abs() > 3.0 || d.dy.abs() > 3.0) && (marquee(act) || matches!(act, Act::Razor | Act::RazorAdd)) => {
+            s.button_drag = None;
+            if marquee(act) {
+                let kept = if matches!(act, Act::MarqueeItemsAdd | Act::MarqueeToggle) { s.picked_points(lane).to_vec() } else { Vec::new() };
+                s.pick_points(lane, kept);
+                if let Some(p) = s.points.as_mut() {
+                    p.marquee = Some(([x0, d.y - d.dy, d.x, d.y], act == Act::MarqueeToggle));
+                }
+            } else if let LaneId::Auto(Some(id), i) = lane
+                && let Some(target) = s.project.track(id).and_then(|t| t.automation.get(i)).map(|l| l.target)
+            {
+                let at = super::arrange::secs_at(s, x0);
+                s.razor_envelope_start(id, target, at, act == Act::RazorAdd);
+                s.razor_envelope_to(super::arrange::secs_at(s, d.x));
+            }
+        }
+        _ if s.points.as_ref().is_some_and(|p| p.lane == lane && p.marquee.is_some()) => drag(s, lane, d, tx),
+        _ if matches!(s.razor_drag, Some(crate::razor::RazorDrag::Envelope { .. })) => {
+            super::arrange::razor_on_lane(s, lane, d, tx);
+        }
+        _ => {
+            if let Some(id) = track.or_else(|| rows.first().copied()) {
+                super::arrange::button_drag(s, id, &rows, d, tx);
+            }
         }
     }
 }
@@ -776,8 +828,11 @@ pub fn lane(s: &State, lane: LaneId, key: &str, w: f32, h: f32) -> El {
         .role("slider")
         .label("Click to add a point, drag to move the picked ones, Ctrl or Shift to pick more, double click to remove one, right click for its shape")
         .child(memo(format!("{key}-line"), line_key, || canvas(draw(s, &f, &drawn, pts.len(), picked)).absolute(0.0, 0.0).size(w, h)))
+        .pointer_buttons([rune_ui::PointerButton::Primary, rune_ui::PointerButton::Secondary, rune_ui::PointerButton::Middle])
         .on_drag(move |s: &mut State, d: &mut Drag, tx: &mut Tx| {
-            if !super::arrange::razor_on_lane(s, lane, d, tx) {
+            if tx.button() != rune_ui::PointerButton::Primary {
+                button_drag(s, lane, d, tx)
+            } else if !super::arrange::razor_on_lane(s, lane, d, tx) {
                 drag(s, lane, d, tx)
             }
         })
@@ -1131,6 +1186,50 @@ mod tests {
         double_with(&mut rt, p, rune_ui::Mods::default(), &mut clock);
         let rest = rt.state.lane_spec(lane).rest.unwrap();
         assert_eq!(pts(&rt)[2].value, rest, "a double click resets it");
+    }
+
+    #[test]
+    fn a_right_drag_on_an_envelope_lane_marquees_its_points_and_shift_adds() {
+        use rune_ui::PointerButton::Secondary;
+        let mut s = State::new();
+        s.add_track();
+        s.settings.show_master = true;
+        s.add_lane(None, daw_core::Target::Volume);
+        let lane = LaneId::Auto(None, 0);
+        s.lane_set(lane, vec![Point::new(1.0, -12.0), Point::new(3.0, -12.0), Point::new(5.0, -6.0)], Gesture::Step);
+        s.snap = false;
+        let mut rt = crate::cursor::window(s);
+        let mut clock = 1.0;
+        let r = crate::cursor::rect(&rt, "auto-lane-master-0");
+        let x = |rt: &rune_ui::Runtime<State>, secs: f64| r[0] + frame(&rt.state, lane, rt.state.lane_spec(lane), r[2], r[3]).x(&rt.state.project.tempo, secs);
+        let mut right = |rt: &mut rune_ui::Runtime<State>, from: f32, to: f32, m: rune_ui::Mods| {
+            rt.physical_input(rune_ui::PhysicalInput::Modifiers(m));
+            let (y0, y1) = (r[1] + 2.0, r[1] + r[3] - 2.0);
+            rt.pointer_move(from, y0);
+            rt.frame(clock);
+            rt.button_down(from, y0, Secondary);
+            for k in 1..=6 {
+                rt.pointer_move(from + (to - from) * k as f32 / 6.0, y0 + (y1 - y0) * k as f32 / 6.0);
+                rt.frame(clock + k as f64 * 0.016);
+            }
+            rt.button_up(to, y1, Secondary);
+            clock += 0.5;
+            rt.frame(clock);
+            rt.physical_input(rune_ui::PhysicalInput::Modifiers(rune_ui::Mods::default()));
+        };
+        let (a, b, c) = (x(&rt, 0.5), x(&rt, 3.5), x(&rt, 4.5));
+        right(&mut rt, a, b, rune_ui::Mods::default());
+        assert_eq!(rt.state.picked_points(lane), [0, 1], "a right drag picks the points in its box");
+        assert!(rt.state.button_drag.is_none() && rt.state.selection.is_none(), "and nothing else");
+        let end = x(&rt, 5.5);
+        right(&mut rt, c, end, crate::cursor::mods(false, false, true));
+        assert_eq!(rt.state.picked_points(lane), [0, 1, 2], "Shift adds to them");
+        right(&mut rt, a, b, rune_ui::Mods::default());
+        assert_eq!(rt.state.picked_points(lane), [0, 1], "a new box starts again");
+        let (p, q) = (x(&rt, 2.0), x(&rt, 4.0));
+        right(&mut rt, p, q, crate::cursor::mods(true, false, false));
+        let sel = rt.state.selection.expect("Ctrl right drag selects time, as over a track");
+        assert!((sel.0 - 2.0).abs() < 0.05 && (sel.1 - 4.0).abs() < 0.05, "{sel:?}");
     }
 
     #[test]

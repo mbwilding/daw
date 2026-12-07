@@ -51,6 +51,8 @@ pub struct State {
     pub fx_place: Option<crate::views::blocks::Place>,
     /// The containers the FX tab shows the inside of, by id, and whose chain they're in.
     pub fx_inside: Option<(Option<TrackId>, Vec<u32>)>,
+    /// The views zoomed away from and back from, as REAPER's zoom history.
+    pub zooms: crate::zoom_history::Zooms,
     /// Effects copied from a chain, to paste into any other.
     pub fx_clipboard: Vec<daw_core::FxSlot>,
     /// The slot the next effect added takes the place of, as REAPER's "Replace FX".
@@ -595,6 +597,7 @@ impl State {
             fx_focus: Some(0),
             fx_place: None,
             fx_inside: None,
+            zooms: Default::default(),
             fx_clipboard: Vec::new(),
             fx_replace: None,
             routing: None,
@@ -1432,6 +1435,7 @@ impl State {
 
     /// Zoom by `factor` keeping the bar at `anchor` points into the lane still.
     pub fn zoom(&mut self, factor: f32, anchor: f32) {
+        self.note_zoom();
         let lane = self.lives.lane_width.get().max(1.0);
         let at = self.view + (anchor / lane * self.bars) as f64;
         self.bars = (self.bars * factor).clamp(0.5, 1024.0);
@@ -1441,6 +1445,9 @@ impl State {
 
     /// Show `count` bars from bar `from`, both counted from 0.
     pub fn show_bars(&mut self, from: f64, count: f64) {
+        if (count as f32).clamp(0.5, 1024.0) != self.bars {
+            self.note_zoom();
+        }
         self.bars = (count as f32).clamp(0.5, 1024.0);
         self.view = from.max(0.0);
         self.after_view();
@@ -1454,13 +1461,14 @@ impl State {
 
     /// Fit the whole project, or 32 bars when it is shorter.
     pub fn zoom_to_fit(&mut self) {
+        self.note_zoom();
         let end = self.project.tempo.to_bars(self.project.end()) as f32;
         self.bars = ((end * 1.05 + 1.0).ceil()).max(32.0);
         self.view = 0.0;
         self.after_view();
     }
 
-    fn after_view(&mut self) {
+    pub(crate) fn after_view(&mut self) {
         self.lives.view.set(self.view);
         let secs = if self.playing { self.engine.as_mut().map_or(self.cursor, |e| e.secs()) } else { self.cursor };
         self.lives.place_playhead(&self.project, self.clock_shown(), secs, self.bars);
@@ -1481,6 +1489,7 @@ impl State {
 
     /// Make every track taller by `by`, as REAPER's vertical zoom: a view, so not undone.
     pub fn zoom_tracks(&mut self, by: f32) {
+        self.note_zoom();
         let steps = self
             .project
             .tracks
@@ -1605,6 +1614,7 @@ impl State {
         self.lives.place_playhead(&self.project, self.clock_shown(), 0.0, self.bars);
         (self.render_folder, self.render_pattern) = (None, None);
         self.take_opened();
+        self.zooms.clear();
     }
 
     /// Put names to MIDI outputs a REAPER project named by their number, the `n`th output
@@ -2081,7 +2091,7 @@ pub(crate) fn tick(s: &mut State, t: f64) -> bool {
         m.apply(peaks, dt);
         rms.apply_rms(power, peaks, dt);
     }
-    s.lives.apply_flow(flow, dt);
+    s.lives.apply_flow(s.shown_flow(flow), dt);
     s.lives.apply_watch(watch.map(|_| (&analysis.watch[..], &changes[..n_changes], watched_input)));
     match watch {
         Some(_) => s.lives.apply_watch_more(&analysis.watch_pre, &analysis.watch_key),

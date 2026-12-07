@@ -22,8 +22,8 @@ Status: **same** matches REAPER; **differs** is deliberate, with the reason; **m
 | Edit cursor handle (`cursor-handle`) | drag | Jog audio | Plays from wherever the handle is dragged, starting playback for the drag and stopping where it's let go | same (new) |
 | | Ctrl drag | Scrub | Same: the stopped transport plays at the mouse's speed, backwards when it goes left, and falls silent where it stops (the engine follows the mouse with no allocation) | same (new) |
 | | Alt drag / Ctrl+Alt drag | Jog / scrub (looped-segment mode) | Same: a tenth of a second from the mouse plays over and over, forwards for the jog and the way the mouse last moved for the scrub | same (new) |
-| Ruler lanes (`ruler-lanes`) | drag | Hand scroll | Same: the ruler has REAPER 7's lanes above the timeline, regions, then markers, then tempo and time signature markers; a drag in the region or marker lane scrolls the view, a click there moves the edit cursor | same (new) |
-| | Shift drag | Add marker | Same, where it's let go | same (new) |
+| Ruler lanes (`ruler-lanes`) | drag | Hand scroll | Same: the ruler has REAPER 7's lanes above the timeline, regions, then as many marker lanes as the markers use, then tempo and time signature markers; a drag in the region or marker lanes scrolls the view, a click there moves the edit cursor | same (new); differs: there's no ruler lane manager, so marker lanes come and go with the markers in them (a spare one shows under the others while a marker drag can move into it), have no names, and regions keep a lane of their own (REAPER lets any lane hold both). A `.rpp`'s marker lanes come in closed up, in order |
+| | Shift drag | Add marker | Same, where it's let go and in the marker lane it's let go in | same (new) |
 | | Ctrl drag | Hand scroll and horizontal zoom | Same: up and down zooms around where the drag began | same (new) |
 | | Alt drag | Draw region | Same, snapped to the grid | same (new) |
 
@@ -31,10 +31,11 @@ Status: **same** matches REAPER; **differs** is deliberate, with the reason; **m
 
 | Context | Input | REAPER default | Ours | Status |
 | --- | --- | --- | --- | --- |
-| Marker (`marker`) | drag | Move marker | Same; picked markers move together | same (was: moved, no modifiers) |
+| Marker (`marker`) | drag | Move marker | Same: in time and between lanes together; picked markers move together | same (was: moved, no modifiers) |
 | | Shift drag | Move ignoring snap | Same | same (new) |
 | | Ctrl drag / Ctrl+Shift drag | Copy marker / ignoring snap | Same | same (new) |
-| | Alt drag | Move marker between lanes | Nothing | missing: there's one marker lane, REAPER 7's extra lanes aren't kept |
+| | Alt drag | Move marker between lanes only | Same, keeping its time; dragging under the last lane makes a new one | same (was: missing) |
+| | unassigned | Move or copy marker, no lane change (and ignoring snap); copy marker between lanes only | Same, to pick in Preferences > Mouse modifiers | same (new) |
 | Region (`region`) | drag | Move region and its contents | Same: items, razor shift of every shown track, one undo step | same (new) |
 | | Shift drag | The same ignoring snap | Same | same (new) |
 | | Ctrl drag / Ctrl+Shift drag | Copy region and contents / ignoring snap | Same | same (new) |
@@ -77,16 +78,16 @@ A time signature change without a tempo point beside it drags by bars. A combine
 | | Shift right drag | Marquee add to item selection | Same | same (new) |
 | | Ctrl right drag | Select time | Same | same (new) |
 | | Alt / Shift+Alt right drag | Razor area / add a razor area | Same | same |
-| | Ctrl+Alt right drag | Marquee zoom | Same, across; the track heights stay | same (new) |
+| | Ctrl+Alt right drag | Marquee zoom | Same: across to its time, and the tracks it covers share the view's height, scrolled to the first | same (was: across only) |
 | | Ctrl+Alt+Shift right drag | Hand scroll | Same | same (new) |
-| | Ctrl+Shift right drag | Create fixed lane comp area | Nothing | missing: comp areas are made from the lanes' menus |
+| | Ctrl+Shift right drag | Create fixed lane comp area | Same: on a track with fixed lanes, the lane it starts on is comped onto the comp lane over the time dragged, shown as it's drawn; snapped, and an "ignoring snap" choice too | same (new) |
 | Arrange middle drag (`arrange-middle`) | middle drag | Jog audio | Same as the cursor handle's jog | same (new) |
 | | Shift middle drag | Hand scroll | Same, across and down | same (new) |
 | | Ctrl middle drag | Scrub audio | Same as the cursor handle's scrub | same (new) |
 | | Alt / Ctrl+Alt middle drag | Jog / scrub (looped-segment mode) | Same | same (new) |
 | | Shift+Alt middle drag | Move edit cursor without scrub/jog | Same | same (new) |
 | Arrange middle click (`arrange-middle-click`) | middle click | Move edit cursor ignoring snap | Same | same (new) |
-| | Ctrl middle click | Restore previous zoom level | Nothing | missing: no zoom history yet |
+| | Ctrl middle click | Restore previous zoom level | Same: every zoom keeps the view it left (wheel notches and pinches close together are one step), and View > Zoom has REAPER's Restore previous/next zoom level and zoom/scroll position (`zoom-prev`, `zoom-next`, `zoom-scroll-prev`, `zoom-scroll-next`) | same (new) |
 
 ## Items, edges, fades and stretch markers
 
@@ -117,7 +118,7 @@ A time signature change without a tempo point beside it drags by bars. A combine
 | | Ctrl drag | Move fade ignoring snap and selection | Same | same (new) |
 | | Shift+Alt drag / Ctrl+Alt+Shift drag | Move crossfade and stretch items / ignoring selection | Same | same (new) |
 | | Alt drag | Move fade and stretch crossfaded items | Same: the fade's length changes where it is and the item it crossfades with stretches by its rate to meet it; a fade with no crossfade just moves | same (new) |
-| | Ctrl+Alt drag | Relative edge edit | Move fade | differs: not yet |
+| | Ctrl+Alt drag | Move fade ignoring snap (relative edge edit) | Same: every picked item's fade on that side changes by as much as the one dragged, each kept within its item, one undo step | same (new) |
 | Fade intersection (`xfade`) | drag | Move both fades | Same, at the diamond where the two curves cross | same (new) |
 | | Shift drag | Ignoring snap | Same | same (new) |
 | | Ctrl drag | Adjust length of both fades preserving intersection, ignoring snap | Same: the items overlap more or less around the same middle | same (new) |
@@ -156,7 +157,8 @@ A time signature change without a tempo point beside it drags by bars. A combine
 | | Shift+Alt drag | Move segment preserving edge points | Same: points at the segment's ends stay and copies of them move | same (new) |
 | | Ctrl+Alt drag | Move segment finely | Same | same (new) |
 | Envelope segment (`env-segment-double`) | Alt double click | Reset curvature | Same | same (new) |
-| Envelope lane (`env-lane`) | drag | Marquee (REAPER: right drag) | Marquee | differs: kept on the left drag; the right drag there isn't wired yet |
+| Envelope lane (`env-lane`) | drag | Marquee (REAPER: right drag) | Marquee | differs: kept on the left drag too, as a left button way to the box |
+| Envelope lane (`arrange-right`) | right drag | The arrange view's right drag: marquee select points | Same: the box picks the lane's points, Shift adds, a toggle flips them; Ctrl selects time, Alt draws a razor area on the lane alone, Ctrl+Alt zooms, Ctrl+Alt+Shift hand scrolls, as over a track; a right click without moving still opens the lane's menu | same (new) |
 | | click | Deselect points | Same | same (was: added a point) |
 | | Shift click or drag | Insert point | Same | same (new) |
 | | Ctrl drag | Freehand draw | Same | same (new) |

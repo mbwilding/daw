@@ -25,6 +25,8 @@ pub enum Nav {
     Peaks(bool),
     /// The selected track as tall as the view, scrolled to.
     ZoomTrack,
+    /// Back (or forward) through the zoom history, with the scroll too.
+    Zoom { back: bool, scroll: bool },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -68,6 +70,10 @@ pub const ALL: &[(&str, &str)] = &[
     ("zoom-peaks-in", "Increase peaks display zoom"),
     ("zoom-peaks-out", "Decrease peaks display zoom"),
     ("zoom-track", "Zoom view to selected track"),
+    ("zoom-prev", "Restore previous zoom level"),
+    ("zoom-next", "Restore next zoom level"),
+    ("zoom-scroll-prev", "Restore previous zoom/scroll position"),
+    ("zoom-scroll-next", "Restore next zoom/scroll position"),
 ];
 
 impl Nav {
@@ -97,6 +103,10 @@ impl Nav {
             "zoom-peaks-in" => Some(Nav::Peaks(true)),
             "zoom-peaks-out" => Some(Nav::Peaks(false)),
             "zoom-track" => Some(Nav::ZoomTrack),
+            "zoom-prev" => Some(Nav::Zoom { back: true, scroll: false }),
+            "zoom-next" => Some(Nav::Zoom { back: false, scroll: false }),
+            "zoom-scroll-prev" => Some(Nav::Zoom { back: true, scroll: true }),
+            "zoom-scroll-next" => Some(Nav::Zoom { back: false, scroll: true }),
             _ => None,
         }
     }
@@ -132,6 +142,7 @@ impl State {
             Nav::Scroll(Side::Down) => return Ran::Ui(Ui::ScrollDown(SCROLL_STEP)),
             Nav::Taller(up) => self.zoom_tracks(if up { 1.25 } else { 0.8 }),
             Nav::Peaks(up) => self.peaks_zoom = (self.peaks_zoom * if up { PEAKS_STEP } else { 1.0 / PEAKS_STEP }).clamp(1.0, MAX_PEAKS_ZOOM),
+            Nav::Zoom { back, scroll } => return self.restore_zoom(back, scroll),
             Nav::ZoomTrack => {
                 return match self.selected {
                     Some(id) => self.zoom_to_track(id),
@@ -154,6 +165,7 @@ impl State {
     /// Make track `id` as tall as the arrange view shows and scroll to it, as REAPER's "Zoom
     /// view to track" from a double click on its mixer strip.
     pub fn zoom_to_track(&mut self, id: TrackId) -> Ran {
+        self.note_zoom();
         let height = (self.lives.rows_h.get() - 8.0).max(crate::views::arrange::ROW_H);
         if (Edit::Height { id, height: Some(height) }).apply(&mut self.project).is_ok() {
             self.sync();

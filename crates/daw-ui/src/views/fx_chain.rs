@@ -531,6 +531,15 @@ mod tests {
         s.add_track();
         let t = s.project.tracks.iter().find(|t| Some(t.id) == s.selected).unwrap();
         assert_eq!(t.fx.iter().map(|f| f.name.as_str()).collect::<Vec<_>>(), ["Compressor", "Delay"]);
+        let dir = daw_core::scratch::path("chain-drop");
+        std::fs::create_dir_all(&dir).unwrap();
+        let image = dir.join("still.bmp");
+        crate::demo::bmp(&image, 8, 8, |_, _| [0, 0, 0]).unwrap();
+        let before = s.project.tracks.len();
+        s.add_media(std::slice::from_ref(&image), None, 0.0);
+        assert_eq!(s.project.tracks.len(), before + 1, "a drop on empty space makes a track");
+        let t = s.project.tracks.iter().find(|t| t.items.iter().any(|i| i.image_path().is_some())).unwrap();
+        assert_eq!(t.fx.iter().map(|f| f.name.as_str()).collect::<Vec<_>>(), ["Compressor", "Delay"], "with the default chain too");
     }
 
     #[test]

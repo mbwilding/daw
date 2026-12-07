@@ -53,6 +53,7 @@ pub mod kit;
 pub mod theme;
 mod views;
 pub mod video;
+mod zoom_history;
 
 pub use app::{Options, run};
 pub use scripts::{Cli as ScriptCli, cli as run_script};

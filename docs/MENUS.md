@@ -158,6 +158,10 @@ The menu bar, left to right. In a narrow window they fold into one menu, so ever
 | Zoom > Zoom to project | `zoom-fit` |
 | Zoom > Zoom in vertically | `zoom-taller` |
 | Zoom > Zoom out vertically | `zoom-shorter` |
+| Zoom > Restore previous zoom level | `zoom-prev` |
+| Zoom > Restore next zoom level | `zoom-next` |
+| Zoom > Restore previous zoom/scroll position | `zoom-scroll-prev` |
+| Zoom > Restore next zoom/scroll position | `zoom-scroll-next` |
 | Navigate > Go to next track | `track-next` |
 | Navigate > Go to previous track | `track-prev` |
 | Navigate > Go to next track, leaving other tracks selected | `track-next-add` |
