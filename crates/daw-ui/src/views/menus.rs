@@ -742,6 +742,9 @@ pub enum Cmd {
     /// Quantise the selected MIDI notes, or every note when none are.
     NotesQuantise,
     NotesLegato,
+    NotesSplit,
+    NotesJoin,
+    NotesInsert,
     /// Mute the selected notes, or every note when none are, or unmute them when all are muted.
     NotesMute,
     NotesClearPitch,
@@ -1161,6 +1164,9 @@ impl Cmd {
             "notes-delete" => Cmd::NotesDelete,
             "notes-quantise" => Cmd::NotesQuantise,
             "notes-legato" => Cmd::NotesLegato,
+            "notes-split" => Cmd::NotesSplit,
+            "notes-join" => Cmd::NotesJoin,
+            "notes-insert" => Cmd::NotesInsert,
             "notes-mute" => Cmd::NotesMute,
             "notes-clear-pitch" => Cmd::NotesClearPitch,
             "notes-up" => Cmd::NotesTranspose(1),
@@ -1724,6 +1730,13 @@ pub fn run(s: &mut State, cmd: Cmd) -> Ran {
         Cmd::NotesDelete => s.delete_notes(),
         Cmd::NotesQuantise => s.quantise_notes(),
         Cmd::NotesLegato => s.legato_notes(),
+        Cmd::NotesSplit => {
+            s.split_notes();
+        }
+        Cmd::NotesJoin => {
+            s.join_notes();
+        }
+        Cmd::NotesInsert => s.insert_note(),
         Cmd::NotesMute => s.mute_notes(),
         Cmd::NotesClearPitch => s.clear_note_pitch(),
         Cmd::NotesTranspose(by) => s.transpose_notes(by),
@@ -2359,6 +2372,9 @@ pub fn notes_menu(s: &State) -> PopupMenu {
     PopupMenu::new()
         .item(item("notes-select-all", "Select all"))
         .item(item("notes-delete", "Delete").enabled(any))
+        .item(item("notes-insert", "Insert note at edit cursor (I)"))
+        .item(item("notes-split", "Split notes at edit cursor (S)"))
+        .item(item("notes-join", "Join notes (J)"))
         .item(item("notes-mute", "Mute or unmute"))
         .separator()
         .item(item("notes-legato", "Set note ends to start of next note (legato)"))

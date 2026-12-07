@@ -1021,6 +1021,77 @@ impl State {
         });
     }
 
+    /// The edit cursor in the open item's beats.
+    fn cursor_beat(&self, f: &Frame) -> f64 {
+        let beat = self.project.tempo.qn_at(self.cursor) - f.anchor;
+        f.period.map_or(beat, |len| beat.rem_euclid(len))
+    }
+
+    /// REAPER's "Split notes": the chosen notes under the edit cursor, in two. False when
+    /// there are none.
+    pub fn split_notes(&mut self) -> bool {
+        let Some((r, item)) = target(self) else { return false };
+        let at = self.cursor_beat(&frame(self, item, self.lives.piano_size.get()));
+        let mut notes = item.notes().unwrap_or(&[]).to_vec();
+        let crossing: Vec<usize> = chosen(self, notes.len()).into_iter().filter(|&i| notes[i].start + 1e-9 < at && at < notes[i].start + notes[i].length - 1e-9).collect();
+        if crossing.is_empty() {
+            return false;
+        }
+        let mut selected = self.piano.selected.clone();
+        for i in crossing {
+            let n = notes[i];
+            notes[i].length = at - n.start;
+            selected.push(notes.len());
+            notes.push(Note { start: at, length: n.start + n.length - at, id: 0, ..n });
+        }
+        store(self, r, "Split notes", notes, selected);
+        true
+    }
+
+    /// REAPER's "Join notes": the chosen notes of each pitch and channel become one, from the
+    /// first one's start to the last one's end. False when none of them share a pitch.
+    pub fn join_notes(&mut self) -> bool {
+        let Some((r, item)) = target(self) else { return false };
+        let mut notes = item.notes().unwrap_or(&[]).to_vec();
+        let mut which = chosen(self, notes.len());
+        which.sort_by(|&a, &b| (notes[a].pitch, notes[a].channel).cmp(&(notes[b].pitch, notes[b].channel)).then(notes[a].start.total_cmp(&notes[b].start)));
+        let mut gone = vec![false; notes.len()];
+        let mut into: Option<usize> = None;
+        for i in which {
+            match into.filter(|&k| (notes[k].pitch, notes[k].channel) == (notes[i].pitch, notes[i].channel)) {
+                Some(k) => {
+                    notes[k].length = notes[k].length.max(notes[i].start + notes[i].length - notes[k].start);
+                    gone[i] = true;
+                }
+                None => into = Some(i),
+            }
+        }
+        if !gone.contains(&true) {
+            return false;
+        }
+        let was = marks(&self.piano.selected, notes.len());
+        let kept: Vec<(Note, bool)> = notes.into_iter().zip(gone).zip(was).filter(|((_, gone), _)| !gone).map(|((n, _), on)| (n, on)).collect();
+        let selected = kept.iter().enumerate().filter(|(_, (_, on))| *on).map(|(i, _)| i).collect();
+        store(self, r, "Join notes", kept.into_iter().map(|(n, _)| n).collect(), selected);
+        true
+    }
+
+    /// REAPER's "Insert note at edit cursor": one grid step or the last length long, at the
+    /// pitch last picked, and the cursor moves to its end.
+    pub fn insert_note(&mut self) {
+        let Some((r, item)) = target(self) else { return };
+        let f = frame(self, item, self.lives.piano_size.get());
+        let start = self.cursor_beat(&f).max(0.0);
+        let mut notes = item.notes().unwrap_or(&[]).to_vec();
+        let pitch = self.piano.selected.last().and_then(|&i| notes.get(i)).map_or(60, |n| n.pitch);
+        let length = self.piano.length.unwrap_or_else(|| step(self));
+        let end = self.project.tempo.secs_at(self.project.tempo.qn_at(self.cursor) + length);
+        notes.push(Note { start, length, pitch, velocity: self.piano.velocity, id: 0, muted: false, channel: self.piano.channel });
+        let new = notes.len() - 1;
+        store(self, r, "Add note", notes, vec![new]);
+        self.seek(end);
+    }
+
     /// Take the bends off the selected notes, or every note when none are, as one step.
     pub fn clear_note_pitch(&mut self) {
         let Some((r, item)) = target(self) else { return };
@@ -1069,8 +1140,8 @@ impl State {
 }
 
 /// Keys the piano roll takes while it is open, as REAPER's MIDI editor: Delete, Ctrl with the
-/// arrows to transpose and nudge (Shift with up and down for octaves), Q to quantise, the
-/// select all shortcut and Escape.
+/// arrows to transpose and nudge (Shift with up and down for octaves), Q to quantise, S to
+/// split, J to join, I to insert, the select all shortcut and Escape.
 pub fn on_key(s: &mut State, e: &KeyEvent) -> bool {
     let Some(open) = target(s).map(|(_, i)| i.id) else { return false };
     let inline = s.piano.inline == Some(open);
@@ -1096,6 +1167,10 @@ pub fn on_key(s: &mut State, e: &KeyEvent) -> bool {
         Key::Escape if any => s.piano.selected.clear(),
         Key::Text(t) if t.eq_ignore_ascii_case("q") && !m.cmd && !m.ctrl => s.quantise_notes(),
         _ if e.is_command('a') => s.select_all_notes(),
+        // With nothing here to act on, S still splits items.
+        Key::Text(t) if t == "s" && !m.cmd && !m.ctrl && !m.alt => return any && s.split_notes(),
+        Key::Text(t) if t == "j" && !m.cmd && !m.ctrl && !m.alt => return any && s.join_notes(),
+        Key::Text(t) if t == "i" && !m.cmd && !m.ctrl && !m.alt => s.insert_note(),
         // Notes are picked, so these aren't for the arrange's items.
         _ if any && (e.is_command('c') || e.is_command('x') || e.is_command('v')) => {}
         _ => return false,
@@ -2565,6 +2640,25 @@ impl State {
 mod tests {
     use super::*;
     use crate::cursor::{at, rect, window};
+
+    #[test]
+    fn notes_split_at_the_cursor_join_again_and_insert() {
+        let mut s = State::new();
+        crate::demo::items(&mut s);
+        s.new_midi_item();
+        let len = |s: &State| target(s).and_then(|(_, i)| i.notes()).map_or(0, <[Note]>::len);
+        s.seek(target(&s).unwrap().1.position);
+        s.insert_note();
+        assert_eq!(len(&s), 1);
+        let start = target(&s).unwrap().1.position;
+        let end = s.cursor;
+        s.seek((start + end) / 2.0);
+        assert!(s.split_notes());
+        assert_eq!(len(&s), 2);
+        assert!(s.join_notes());
+        assert_eq!(len(&s), 1);
+        assert!(!s.join_notes(), "one note has nothing to join");
+    }
 
     #[test]
     fn the_pointer_shows_what_dragging_a_note_or_an_item_would_do() {
