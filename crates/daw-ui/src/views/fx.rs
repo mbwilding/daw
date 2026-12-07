@@ -450,7 +450,11 @@ fn plugin_body(s: &State, owner: Option<TrackId>, slot: usize, f: &FxSlot) -> El
         text_button("fx-plugin-outs", &label, (played < n).then(TEAL)).on_press(move |s: &mut State| s.plugin_out_tracks(id, slot, n))
     });
     let rows = panel.params.chunks(PARAMS_PER_ROW).map(|c| row().gap(6.0).children(c.iter().map(|p| plugin_knob(key, p))));
-    let params = if panel.params.is_empty() { text("No parameters to show.").font(SMALL).color(FAINT()) } else { col().key("plugin-params").grow(1.0).min_h(0.0).gap(6.0).scroll(rune_ui::ScrollSpec::default()).children(rows) };
+    let params = match (panel.params.is_empty(), panel.gfx.is_some()) {
+        (true, _) => text("No parameters to show.").font(SMALL).color(FAINT()),
+        (false, true) => col().key("plugin-params").gap(6.0).children(rows),
+        (false, false) => col().key("plugin-params").grow(1.0).min_h(0.0).gap(6.0).scroll(rune_ui::ScrollSpec::default()).children(rows),
+    };
     let sliders = panel.gfx.is_none() || s.js_gfx.sliders(key);
     let toggle = panel.gfx.map(|_| text_button("fx-js-sliders", "Sliders", sliders.then(TEAL)).help("Show its sliders beside its drawing").on_press(move |s: &mut State| s.toggle_js_sliders(key)));
     let drawing = panel.gfx.map(|size| super::js_gfx::surface(s, key, size));
@@ -483,7 +487,9 @@ fn editor(s: &State, owner: Option<TrackId>, focus: Option<usize>) -> El {
                 .children(super::blocks::oversample_badge(f))
                 .child(el().grow(1.0))
                 .child(super::fx_kit::full_screen_button(s.fx_full));
-            col().gap(8.0).child(title).child(plugin_body(s, owner, k, f))
+            let draws = s.plugin_panel.as_ref().is_some_and(|p| p.gfx.is_some() && f.plugin.as_ref().is_some_and(|r| r.instance == p.key));
+            let page = col().gap(8.0).child(title).child(plugin_body(s, owner, k, f));
+            if draws { page.min_h(s.js_gfx.page()) } else { page }
         }
         Some(Builtin::Eq(e)) => super::eq::view(s, owner, k, e),
         Some(Builtin::Multiband(m)) => super::multiband::view(s, owner, k, m),
@@ -502,7 +508,9 @@ fn editor(s: &State, owner: Option<TrackId>, focus: Option<usize>) -> El {
     col().key("fx-editor").grow(1.0).min_w(0.0).min_h(0.0).scroll(rune_ui::ScrollSpec::default()).child(body).on_layout_tx(|s: &mut State, r, tx| {
         s.embedded.viewport = Some(r);
         s.place_embedded();
-        tx.live_only();
+        if !s.js_gfx.set_page(r[3]) {
+            tx.live_only();
+        }
     })
 }
 

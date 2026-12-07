@@ -458,7 +458,10 @@ impl ClickSource {
     /// from where its source starts, at the item's rate, a measure long unless the item loops.
     /// Following the project at a take play rate, it plays the project's clicks that many times
     /// as fast, as a recording of them laid from where its source starts would, so a split or
-    /// trim leaves them where they were; REAPER 7.86's own render of it is garbled.
+    /// trim leaves them where they were; REAPER 7.86's own render of it is garbled. At half
+    /// speed with its own tempo they run every two beats across its measures, a measure of half
+    /// the beats counting the pattern, as following the tempo does; REAPER 7.86's are garbled
+    /// there too, starting again each measure (0, 2, 3, 5, 8, 11 and 14 in 3/4).
     pub fn each(&self, item: &Item, tempo: &TempoMap, from: f64, to: f64, mut f: impl FnMut(Click)) {
         let (a, b) = (from.max(item.position), to.min(item.end()));
         if a >= b {
@@ -474,6 +477,17 @@ impl ClickSource {
             let (sa, mut sb) = (src(a).max(0.0), src(b));
             if !item.looped {
                 sb = sb.min(bar);
+            }
+            if self.speed == ClickSpeed::Half {
+                let m = measure_clicks(self.num, self.speed);
+                let mut k = (sa / step - EPS).ceil().max(0.0) as usize;
+                while m > 0 && (k as f64) * step < sb - EPS {
+                    if let Some(sound) = self.sound(k % m, m) {
+                        f(Click { at: origin + k as f64 * step / rate, sound });
+                    }
+                    k += 1;
+                }
+                return;
             }
             let mut m = (sa / bar - EPS).floor().max(0.0);
             while m * bar < sb {
@@ -676,6 +690,28 @@ mod tests {
         let map = TempoMap::new(crate::Tempo::new(120.0, 4, 4));
         let src = own("CADB", ClickSpeed::Half);
         assert_eq!(at_qn(&src.clicks(&item(src.clone(), 0.25, 2.0), &map, 0.0, 100.0)), [(2.0, 'A'), (4.0, 'C')], "an item's place doesn't move the count");
+    }
+
+    /// Where REAPER 7.86 starts again each measure (and garbles it), half speed at its own tempo
+    /// carries on every two beats across measures, counting the pattern as following the tempo
+    /// does.
+    #[test]
+    fn half_speed_at_its_own_tempo_runs_across_its_measures() {
+        let map = TempoMap::new(crate::Tempo::new(60.0, 4, 4));
+        let at = |num: u32, pattern: &str, len: f64, looped: bool| {
+            let src = ClickSource { follow: ClickFollow::Own, num, pattern: pattern.into(), speed: ClickSpeed::Half, ..Default::default() };
+            let mut i = item(src.clone(), 0.0, len);
+            i.looped = looped;
+            at_qn(&src.clicks(&i, &map, 0.0, 100.0))
+        };
+        assert_eq!(at(3, "CAD", 3.5, true), [(0.0, 'C'), (2.0, 'C'), (4.0, 'C'), (6.0, 'C')], "every two beats at 120 bpm, a measure of 3/4 being one click");
+        assert_eq!(at(4, "CADB", 4.0, true), [(0.0, 'C'), (2.0, 'A'), (4.0, 'C'), (6.0, 'A')]);
+        assert_eq!(at(3, "CAD", 6.0, false), [(0.0, 'C'), (2.0, 'C')], "unlooped, its source is one measure");
+        assert!(at(1, "C", 4.0, true).is_empty(), "one beat has none, as following the tempo");
+        let src = ClickSource { follow: ClickFollow::Own, num: 3, pattern: "CAD".into(), speed: ClickSpeed::Half, ..Default::default() };
+        let mut i = item(src.clone(), 1.0, 3.0);
+        i.offset = 0.5;
+        assert_eq!(at_qn(&src.clicks(&i, &map, 0.0, 100.0)), [(3.0, 'C'), (5.0, 'C'), (7.0, 'C')], "counted from where its source starts");
     }
 
     #[test]

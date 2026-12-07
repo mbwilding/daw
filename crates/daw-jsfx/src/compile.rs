@@ -556,7 +556,8 @@ impl Section<'_> {
                 Place::After(Box::new(run), Box::new(self.place(target)?))
             }
             Ast::At(_, a) => self.place(a)?,
-            Ast::Num(_) | Ast::Str(_) => Place::Temp,
+            Ast::Num(n) => Place::Const(*n),
+            Ast::Str(_) => Place::Temp,
             other => return Err(self.err(format!("can't assign to {}", describe(other)))),
         })
     }
