@@ -1042,6 +1042,7 @@ impl State {
         };
         track.parent = parent;
         track.fx = self.default_track_fx();
+        track.height = self.zoom_height();
         let id = track.id;
         self.edit("Add track", Edit::InsertTrack { index, track: Box::new(track) });
         self.selected = Some(id);
@@ -1490,15 +1491,26 @@ impl State {
         true
     }
 
-    /// Make every track taller by `by`, as REAPER's vertical zoom: a view, so not undone.
+    /// The height most tracks share: the vertical zoom, which new tracks take too.
+    pub fn zoom_height(&self) -> Option<f32> {
+        let mut counts: Vec<(Option<f32>, usize)> = Vec::new();
+        for t in &self.project.tracks {
+            match counts.iter_mut().find(|(h, _)| *h == t.height) {
+                Some((_, n)) => *n += 1,
+                None => counts.push((t.height, 1)),
+            }
+        }
+        counts.iter().rev().max_by_key(|(_, n)| *n).and_then(|&(h, _)| h)
+    }
+
+    /// Zoom every track to one height, `by` times the one most of them share, as REAPER's
+    /// vertical zoom does to tracks sized on their own: a view, so not undone.
     pub fn zoom_tracks(&mut self, by: f32) {
+        use daw_core::project::{MAX_TRACK_H, MIN_TRACK_H};
         self.note_zoom();
-        let steps = self
-            .project
-            .tracks
-            .iter()
-            .map(|t| Edit::Height { id: t.id, height: Some(t.height.unwrap_or(views::arrange::ROW_H) * by) })
-            .collect();
+        let h = (self.zoom_height().unwrap_or(views::arrange::ROW_H) * by).clamp(MIN_TRACK_H, MAX_TRACK_H);
+        let height = ((h - views::arrange::ROW_H).abs() > 0.5).then_some(h);
+        let steps = self.project.tracks.iter().map(|t| Edit::Height { id: t.id, height }).collect();
         if Edit::Batch(steps).apply(&mut self.project).is_ok() {
             self.sync();
         }

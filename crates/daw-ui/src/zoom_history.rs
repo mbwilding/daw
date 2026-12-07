@@ -142,4 +142,21 @@ mod tests {
         s.restore_zoom(true, false);
         assert_eq!(s.bars, 16.0);
     }
+
+    #[test]
+    fn zooming_tracks_brings_every_track_to_one_height_and_new_tracks_take_it() {
+        let mut s = State::new();
+        for _ in 0..3 {
+            s.add_track();
+        }
+        let ids: Vec<_> = s.project.tracks.iter().map(|t| t.id).collect();
+        Edit::Height { id: ids[2], height: Some(300.0) }.apply(&mut s.project).unwrap();
+        s.zoom_tracks(1.25);
+        let heights: Vec<_> = s.project.tracks.iter().map(|t| t.height).collect();
+        assert!(heights.iter().all(|&h| h == heights[0]), "one height for all: {heights:?}");
+        let h = heights[0].expect("taller than the default");
+        assert!((h - crate::views::arrange::ROW_H * 1.25).abs() < 0.5, "from the height most shared, not the tall one: {h}");
+        s.add_track();
+        assert_eq!(s.project.tracks.last().unwrap().height, Some(h), "a new track comes in at the zoom");
+    }
 }
