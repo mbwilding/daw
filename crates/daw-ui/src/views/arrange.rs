@@ -3588,11 +3588,8 @@ fn resize_handle(s: &State, t: &Track, bottom: f32) -> El {
         .on_double_press(move |s: &mut State| s.edit("Track height", Edit::Height { id, height: None }))
 }
 
-/// The tempo track under the ruler: its name and the tempo at the cursor, then its line.
+/// The tempo track under the ruler: its name and the tempo at the playhead, then its line.
 fn tempo_track(s: &State, width: f32) -> El {
-    let t = &s.project.tempo;
-    let at = s.cursor;
-    let (num, den) = t.signature(t.to_bars(at).floor());
     let head = row()
         .w(PANEL_W)
         .h_full()
@@ -3600,7 +3597,7 @@ fn tempo_track(s: &State, width: f32) -> El {
         .center_y()
         .justify_between()
         .fill(SIDE().alpha(0.4))
-        .child(col().gap(3.0).child(text("Tempo").font(NAME).color(TEXT())).child(text(format!("{:.2} BPM · {num}/{den}", t.bpm_at(at))).font(MONO).color(FAINT())))
+        .child(col().gap(3.0).child(text("Tempo").font(NAME).color(TEXT())).child(text("120.00 BPM · 4/4").key("tempo-now").font(MONO).color(FAINT()).live_text(&s.lives.tempo_line)))
         .child(ghost_button("tempo-hide", icon::CLOSE, 24.0, "Hide the tempo track").on_press(|s: &mut State| s.toggle_tempo()));
     col()
         .key("tempo-track")

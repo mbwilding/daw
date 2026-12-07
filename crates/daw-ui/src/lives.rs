@@ -17,6 +17,10 @@ pub struct Lives {
     pub playhead: Live<[f32; 2]>,
     pub bbt: LiveText,
     pub clock: LiveText,
+    /// The tempo and time signature where the playhead is, playing or not.
+    pub bpm: LiveText,
+    pub bpm_unit: LiveText,
+    pub tempo_line: LiveText,
     pub cpu: LiveText,
     pub cpu_bar: Level,
     pub master: Meter,
@@ -318,6 +322,9 @@ impl Lives {
             playhead: Live::new([0.0, 0.0]),
             bbt: LiveText::new("1.1.000".to_string()),
             clock: LiveText::new(clock(0.0)),
+            bpm: LiveText::new("120.00".to_string()),
+            bpm_unit: LiveText::new("BPM · 4/4".to_string()),
+            tempo_line: LiveText::new("120.00 BPM · 4/4".to_string()),
             cpu: LiveText::new("0%".to_string()),
             cpu_bar: Level::default(),
             master: Meter::default(),
@@ -429,6 +436,11 @@ impl Lives {
             None => *placed = Some((secs.to_bits(), project.tempo.clone(), shown)),
         }
         self.bbt.set(project.tempo.bbt(secs));
+        let t = &project.tempo;
+        let (bpm, (num, den)) = (t.bpm_at(secs), t.signature(t.to_bars(secs).floor()));
+        self.bpm.set(format!("{bpm:.2}"));
+        self.bpm_unit.set(format!("BPM · {num}/{den}"));
+        self.tempo_line.set(format!("{bpm:.2} BPM · {num}/{den}"));
         let (unit, rate, sample_rate) = shown;
         self.clock.set(unit.format(secs, rate, sample_rate));
     }
@@ -705,5 +717,19 @@ mod tests {
             lives.apply_watch(Some((&[], &[0.0], 1.0)));
         }
         assert!(lives.fx_output[HISTORY / 4 - 1].get()[3] > want + 0.09, "unity gain lifts the output back up");
+    }
+
+    #[test]
+    fn the_tempo_shown_follows_the_playhead_along_a_ramp() {
+        use daw_core::{Point, Shape};
+        let mut s = crate::app::State::new();
+        let mut t = s.project.tempo.clone();
+        t.set_points(vec![Point::new(0.0, 120.0).shaped(Shape::Linear), Point::new(16.0, 180.0)]);
+        s.project.tempo = t;
+        s.cursor = 0.0;
+        s.lives.place_playhead(&s.project, s.clock_shown(), 3.0, s.bars);
+        let bpm: f64 = s.lives.bpm.get().parse().unwrap();
+        assert!(bpm > 125.0 && bpm < 175.0, "partway up the ramp, not at the cursor: {bpm}");
+        assert!(s.lives.tempo_line.get().starts_with(&*s.lives.bpm.get()), "the tempo track's head says the same");
     }
 }

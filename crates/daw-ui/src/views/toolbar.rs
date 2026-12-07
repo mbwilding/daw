@@ -109,8 +109,7 @@ fn time(s: &State) -> El {
         .help("Tap in time to set the tempo")
         .on_press(|s: &mut State| s.tap_tempo())
         .child(text("TAP").font(TINY).color(FAINT()));
-    let (num, den) = t.signature(t.to_bars(s.cursor).floor());
-    let tempo_face = col().gap(4.0).child(text(format!("{:.2}", t.bpm_at(s.cursor))).font(MONO_MID).color(TEXT())).child(text(format!("BPM · {num}/{den}")).font(TINY).color(FAINT()));
+    let tempo_face = col().gap(4.0).child(text("120.00").key("bpm").font(MONO_MID).color(TEXT()).live_text(&s.lives.bpm)).child(text("BPM · 4/4").font(TINY).color(FAINT()).live_text(&s.lives.bpm_unit));
     let bpm = t.points().nth(index).map_or(t.bpm, |p| p.value);
     row()
         .gap(16.0)
