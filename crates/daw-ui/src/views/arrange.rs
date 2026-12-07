@@ -1085,7 +1085,7 @@ pub fn follow_selection(s: &mut State, now: f64) -> bool {
 }
 
 /// The grid-snapped time under `x` points into the lane.
-fn secs_at(s: &State, x: f32) -> f64 {
+pub(crate) fn secs_at(s: &State, x: f32) -> f64 {
     snap(s, secs_free(s, x))
 }
 
@@ -1715,7 +1715,7 @@ fn cursor_handle_drag(s: &mut State, d: &mut Drag, tx: &mut Tx) {
 /// middle drag modifiers: a marquee picking items or zooming, a time selection, a razor area, a
 /// hand scroll, or a jog or scrub. A middle click moves the edit cursor; a right click still
 /// opens the lane's menu.
-fn button_drag(s: &mut State, id: TrackId, rows: &[TrackId], d: &Drag, tx: &mut Tx) {
+pub(crate) fn button_drag(s: &mut State, id: TrackId, rows: &[TrackId], d: &Drag, tx: &mut Tx) {
     let middle = tx.button() == rune_ui::PointerButton::Middle;
     let moved = d.dx.abs() > 3.0 || d.dy.abs() > 3.0;
     let x0 = d.x - d.dx;

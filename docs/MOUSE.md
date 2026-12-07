@@ -156,7 +156,8 @@ A time signature change without a tempo point beside it drags by bars. A combine
 | | Shift+Alt drag | Move segment preserving edge points | Same: points at the segment's ends stay and copies of them move | same (new) |
 | | Ctrl+Alt drag | Move segment finely | Same | same (new) |
 | Envelope segment (`env-segment-double`) | Alt double click | Reset curvature | Same | same (new) |
-| Envelope lane (`env-lane`) | drag | Marquee (REAPER: right drag) | Marquee | differs: kept on the left drag; the right drag there isn't wired yet |
+| Envelope lane (`env-lane`) | drag | Marquee (REAPER: right drag) | Marquee | differs: kept on the left drag too, as a left button way to the box |
+| Envelope lane (`arrange-right`) | right drag | The arrange view's right drag: marquee select points | Same: the box picks the lane's points, Shift adds, a toggle flips them; Ctrl selects time, Alt draws a razor area on the lane alone, Ctrl+Alt zooms, Ctrl+Alt+Shift hand scrolls, as over a track; a right click without moving still opens the lane's menu | same (new) |
 | | click | Deselect points | Same | same (was: added a point) |
 | | Shift click or drag | Insert point | Same | same (new) |
 | | Ctrl drag | Freehand draw | Same | same (new) |
