@@ -816,6 +816,7 @@ pub struct Cli {
 pub fn cli(c: Cli) -> std::process::ExitCode {
     let mut s = State::new();
     crate::app::boot(&mut s, std::sync::Arc::new(|| {}));
+    s.settings_loaded = false;
     match headless(&mut s, c) {
         Ok((printed, report)) => {
             for f in report.rendered.iter().chain(&report.saved) {
