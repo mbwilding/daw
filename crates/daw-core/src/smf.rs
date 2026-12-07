@@ -157,7 +157,7 @@ fn tempo_map(mut tempos: Vec<(u64, f64)>, mut sigs: Vec<(u64, u32, u32)>, per_qn
     tempos.sort_by_key(|t| t.0);
     sigs.sort_by_key(|s| s.0);
     let clamp = |bpm: f64| bpm.clamp(crate::tempo::MIN_BPM, crate::tempo::MAX_BPM);
-    let first = |list: &mut Vec<(u64, f64)>| list.iter().rposition(|t| t.0 == 0).map(|k| list.drain(..=k).last().map(|t| t.1)).flatten();
+    let first = |list: &mut Vec<(u64, f64)>| list.iter().rposition(|t| t.0 == 0).and_then(|k| list.drain(..=k).next_back().map(|t| t.1));
     let mut tempo = Tempo::new(first(&mut tempos).map_or(120.0, clamp), 4, 4);
     for (tick, bpm) in tempos {
         let at = tick as f64 / per_qn;
@@ -294,7 +294,7 @@ fn tempo_events(tempo: &Tempo, from: f64, to: f64, out: &mut Vec<Ev>) {
         }
     }
     let sig = |num: u32, den: u32| meta(0x58, &[num.clamp(1, 255) as u8, den.max(1).trailing_zeros() as u8, 24, 8]);
-    let first = tempo.signatures.iter().filter(|s| s.at <= from + 1e-9).last().map_or((tempo.num, tempo.den), |s| (s.num, s.den));
+    let first = tempo.signatures.iter().rfind(|s| s.at <= from + 1e-9).map_or((tempo.num, tempo.den), |s| (s.num, s.den));
     out.push((0, 2, sig(first.0, first.1)));
     for s in tempo.signatures.iter().filter(|s| s.at > from + 1e-9 && s.at < to) {
         out.push((tick(s.at), 2, sig(s.num, s.den)));
@@ -466,8 +466,7 @@ mod tests {
     }
 
     fn song() -> crate::Project {
-        let mut p = crate::Project::default();
-        p.tempo = Tempo::new(120.0, 3, 4);
+        let mut p = crate::Project { tempo: Tempo::new(120.0, 3, 4), ..Default::default() };
         let mut t = p.new_track();
         t.name = "Lead".into();
         t.note_names = vec![crate::note_names::NoteName::note(None, 60, "Middle"), crate::note_names::NoteName::cc(Some(1), 74, "Cutoff")];

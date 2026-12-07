@@ -233,7 +233,18 @@ impl Store {
         self.root.join(file_name(bank))
     }
 
+    /// The preset of that name, whatever its case on any filesystem, else where to make it.
     fn path(&self, bank: &str, name: &str) -> Result<PathBuf, String> {
+        let path = self.new_path(bank, name)?;
+        if path.exists() {
+            return Ok(path);
+        }
+        let wanted = path.file_name().map(|n| n.to_string_lossy().to_lowercase());
+        let found = std::fs::read_dir(self.dir(bank)).into_iter().flatten().flatten().find(|e| Some(e.file_name().to_string_lossy().to_lowercase()) == wanted);
+        Ok(found.map_or(path, |e| e.path()))
+    }
+
+    fn new_path(&self, bank: &str, name: &str) -> Result<PathBuf, String> {
         let file = file_name(name);
         if file.is_empty() {
             return Err("a preset needs a name".into());
@@ -264,11 +275,11 @@ impl Store {
     }
 
     pub fn rename(&self, bank: &str, from: &str, to: &str) -> Result<(), String> {
-        let (a, b) = (self.path(bank, from)?, self.path(bank, to)?);
+        let (a, taken, b) = (self.path(bank, from)?, self.path(bank, to)?, self.new_path(bank, to)?);
         if !a.is_file() {
             return Err(format!("no preset called {from:?}"));
         }
-        if a != b && b.exists() {
+        if a != taken && taken.exists() {
             return Err(format!("there's already a preset called {to:?}"));
         }
         std::fs::rename(&a, &b).map_err(|e| e.to_string())

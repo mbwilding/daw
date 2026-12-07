@@ -20,6 +20,7 @@ pub struct Typing {
     pub key: String,
     pub edit: TextEdit,
     param: Param,
+    #[allow(clippy::type_complexity)]
     set: Rc<dyn Fn(&mut State, f32, Gesture)>,
 }
 
@@ -48,6 +49,7 @@ pub fn value(key: &str, shown: String) -> El {
 /// value selected, and a digit, point or minus opens it with that typed.
 pub fn typable(dial: El, key: &str, p: Param, value: f32, set: impl Fn(&mut State, f32, Gesture) + 'static) -> El {
     let key = key.to_string();
+    #[allow(clippy::type_complexity)]
     let set: Rc<dyn Fn(&mut State, f32, Gesture)> = Rc::new(set);
     dial.on_key(move |s: &mut State, k: &KeyEvent, tx: &mut Tx| {
         let start = match &k.key {
@@ -123,14 +125,15 @@ mod tests {
         use rune_ui::{Key, KeyEvent, Mods};
         let mut s = crate::app::State::new();
         crate::demo::items(&mut s);
-        let id = Some(s.project.tracks[1].id);
+        let track = s.project.tracks[1].id;
+        let id = Some(track);
         s.add_fx(id, "Phaser");
         let freq = Builtin::Phaser(Default::default()).params().iter().position(|p| p.name == "Freq").unwrap();
         s.selected = id;
         s.dock = crate::app::Dock::Fx;
         s.fx_focus = Some(0);
         let mut rt = crate::cursor::window(s);
-        let r = crate::cursor::rect(&rt, &format!("fx-{}-0-{freq}", id.unwrap().0));
+        let r = crate::cursor::rect(&rt, &format!("fx-{}-0-{freq}", track.0));
         let (x, y) = (r[0] + r[2] / 2.0, r[1] + r[3] / 2.0);
         rt.pointer_down(x, y);
         rt.pointer_up(x, y);

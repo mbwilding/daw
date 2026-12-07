@@ -1252,7 +1252,7 @@ mod tests {
             run(&mut proc, 1_200);
             low = low.min(engine.secs());
         }
-        assert!(low < 2.0 && low >= 2.0 - SCRUB_SEGMENT - 0.03, "a looped scrub plays its segment the way the mouse moved: {low}");
+        assert!((2.0 - SCRUB_SEGMENT - 0.03..2.0).contains(&low), "a looped scrub plays its segment the way the mouse moved: {low}");
         engine.scrub(None);
         let at = engine.secs();
         run(&mut proc, 4_800);

@@ -476,6 +476,8 @@ impl Plugin {
             if let Some(e) = self.driver.editor() {
                 e.detach();
             }
+            // Only some platforms' embeds have a destructor.
+            #[allow(clippy::drop_non_drop)]
             drop(embed);
         }
     }

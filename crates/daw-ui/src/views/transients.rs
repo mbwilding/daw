@@ -58,6 +58,7 @@ impl State {
 }
 
 /// A value dragged up or down on a tile.
+#[allow(clippy::too_many_arguments)]
 fn number(key: &str, name: &str, shown: String, value: f32, range: (f32, f32), reset: f32, per_point: f64, on: impl Fn(&mut State, f32, Gesture) + 'static) -> El {
     let r = NumberRange { per_point, min: range.0 as f64, max: range.1 as f64, reset: reset as f64 };
     kit::drag_number(key, value as f64, r, kit::value_tile(name, shown, 108.0), name, move |s: &mut State, v, g| on(s, v as f32, g))

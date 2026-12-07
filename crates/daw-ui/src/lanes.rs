@@ -262,7 +262,7 @@ mod tests {
         std::fs::write(&path, "<REAPER_PROJECT 0.1 \"7.0/win64\" 0\n<TRACK\nNAME Dropped\n>\n>\n").unwrap();
         let mut s = State::new();
         assert!(crate::media::droppable(&path) && crate::media::droppable(std::path::Path::new("a.daw")) && crate::media::droppable(std::path::Path::new("a.wav")));
-        s.drop_files(&[path.clone()], None, 0.0);
+        s.drop_files(std::slice::from_ref(&path), None, 0.0);
         let _ = std::fs::remove_dir_all(&dir);
         assert_eq!(s.project.tracks.iter().map(|t| t.name.as_str()).collect::<Vec<_>>(), ["Dropped"]);
         assert!(s.path.is_none(), "it opens as a new project");

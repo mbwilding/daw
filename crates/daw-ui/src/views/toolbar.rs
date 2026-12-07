@@ -143,7 +143,7 @@ fn clock(s: &State) -> El {
         .help("Right click to show minutes and seconds, seconds, samples, timecode or frames")
         .on_secondary_press(|s: &mut State, at, tx: &mut Tx| {
             tx.popup_menu(crate::keys::hint(&s.settings, menus::clock_menu(s)), at, |s: &mut State, picked, _| {
-                if let Some(cmd) = picked.as_deref().and_then(menus::Cmd::parse) {
+                if let Some(cmd) = picked.and_then(menus::Cmd::parse) {
                     menus::run(s, cmd);
                 }
             });

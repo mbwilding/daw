@@ -165,8 +165,8 @@ pub fn read(text: &str, dir: &Path) -> Result<Project, String> {
     if opened.render_pattern.is_none()
         && let Some(file) = opened.render_folder.take()
     {
-        match file.extension() {
-            Some(_) => (opened.render_folder, opened.render_pattern) = (file.parent().map(Path::to_path_buf), file.file_stem().map(|s| s.to_string_lossy().into_owned())),
+        match split_render_file(&file.to_string_lossy()) {
+            Some((folder, name)) => (opened.render_folder, opened.render_pattern) = (Some(folder.into()), Some(name.into())),
             None => opened.render_folder = Some(file),
         }
     }
@@ -1057,7 +1057,7 @@ fn auto_items(e: &Chunk, scale: Scale, pools: &AutoPools) -> Vec<AutoItem> {
             if matches!(v[0], "PPT" | "PT")
                 && let (Some(at), Some(n)) = (num(v, 1), num(v, 2))
             {
-                raw.push(Point { at: at * qn, value: scale.from_unit(n, fader), shape: shape(num(v, 3)), tension: num(v, 7).unwrap_or(0.0).clamp(-1.0, 1.0) });
+                raw.push(Point { at: at * qn, value: scale.of_unit(n, fader), shape: shape(num(v, 3)), tension: num(v, 7).unwrap_or(0.0).clamp(-1.0, 1.0) });
             }
         });
         let pattern = scaled(raw, scale, fader).unwrap_or_default();
@@ -1357,7 +1357,7 @@ enum Scale {
 impl Scale {
     /// An automation item's value, from 0 to 1 over the envelope's range, as the envelope
     /// keeps it.
-    fn from_unit(self, n: f64, fader: bool) -> f64 {
+    fn of_unit(self, n: f64, fader: bool) -> f64 {
         match self {
             Scale::Gain if fader => fader_gain(n.max(0.0) * fader_pos(2.0)),
             Scale::Gain => n.max(0.0) * 2.0,
@@ -1972,7 +1972,7 @@ pub(crate) const PARAM_MARKER: [u8; 8] = [0xEF, 0xBE, 0xAD, 0xDE, 0x0D, 0xF0, 0x
 /// 1 per parameter in order. They're named by index, which the host matches to the plugin's ids.
 fn vst2_params(body: &[u8]) -> Params {
     let Some(values) = body.strip_prefix(&PARAM_MARKER[..]) else { return Params::default() };
-    Params(values.chunks_exact(4).map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]])).enumerate().filter(|(_, v)| v.is_finite()).map(|(k, v)| (format!("#{k}"), v as f64)).collect())
+    Params(values.as_chunks::<4>().0.iter().map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]])).enumerate().filter(|(_, v)| v.is_finite()).map(|(k, v)| (format!("#{k}"), v as f64)).collect())
 }
 
 /// A plugin's name and vendor from REAPER's "Name (Vendor)", leaving off a channel count after.
@@ -2369,8 +2369,8 @@ fn click(c: &Chunk, cx: &Cx) -> crate::click::ClickSource {
         "VOL" => (vol, others) = (num(v, 1).unwrap_or(vol), num(v, 2).unwrap_or(others)),
         "BEATLEN" => s.length_ms = num(v, 1).unwrap_or(4.0) as f32,
         "FREQ" => {
-            for k in 0..2 {
-                s.sounds[k].pitch_hz = num(v, k + 1).unwrap_or(s.sounds[k].pitch_hz as f64) as f32;
+            for (k, sound) in s.sounds.iter_mut().take(2).enumerate() {
+                sound.pitch_hz = num(v, k + 1).unwrap_or(sound.pitch_hz as f64) as f32;
             }
             s.shape = match int(v, 3) {
                 Some(3) => ClickShape::Triangle,
@@ -2474,6 +2474,16 @@ fn file_of(c: &Chunk, cx: &Cx) -> Option<PathBuf> {
     file
 }
 
+/// The folder and name of a render file with an extension, with either separator, as the
+/// project may come from another system.
+fn split_render_file(file: &str) -> Option<(&str, &str)> {
+    let at = file.rfind(['/', '\\'])?;
+    let (stem, _) = file[at + 1..].rsplit_once('.').filter(|(stem, _)| !stem.is_empty())?;
+    let folder = &file[..at];
+    let root = folder.is_empty() || folder.ends_with(':');
+    Some((if root { &file[..=at] } else { folder }, stem))
+}
+
 /// A media path: absolute, or from the project's folder. One that's gone is looked for by
 /// name in the project's folder and those inside it, as REAPER looks in the folder.
 fn media_path(file: &str, cx: &Cx) -> PathBuf {
@@ -2482,6 +2492,9 @@ fn media_path(file: &str, cx: &Cx) -> PathBuf {
 }
 
 /// The notes, controllers and text events of a MIDI source, in its own beats: those in the
+/// Notes sounding, by channel and pitch: each one's start tick, velocity and mute.
+type Held = HashMap<(u8, u8), VecDeque<(u64, u8, bool)>>;
+
 /// project, or the MIDI file it reads, every track of it together.
 fn midi(c: &Chunk, cx: &Cx) -> Option<Midi> {
     let pool = pool_id(c);
@@ -2502,7 +2515,7 @@ fn midi(c: &Chunk, cx: &Cx) -> Option<Midi> {
     let mut per_qn = 960.0;
     let mut fixed = None;
     let mut tick = 0u64;
-    let mut held: HashMap<(u8, u8), VecDeque<(u64, u8, bool)>> = HashMap::new();
+    let mut held: Held = HashMap::new();
     let mut file = None;
     let mut notes = Vec::new();
     let mut cc: Vec<Cc> = Vec::new();
@@ -4525,8 +4538,7 @@ GROUP_FLAGS {}
         assert!(path.ends_with("verse.rpp-PROX"), "{}", path.display());
         assert_eq!(proxy_of(path).unwrap().file_name().unwrap(), "verse.rpp");
         assert!(proxy_of(Path::new("a.wav")).is_none());
-        let mut sub = Project::default();
-        sub.markers = vec![Marker::new(1.0, "=START"), Marker::new(3.0, "=END")];
+        let sub = Project { markers: vec![Marker::new(1.0, "=START"), Marker::new(3.0, "=END")], ..Default::default() };
         assert_eq!(proxy_span(&sub), (1.0, 3.0));
     }
 
@@ -5085,7 +5097,7 @@ GROUP_FLAGS {}
         );
         let t = &p.tracks[0];
         let f = t.frozen.as_ref().unwrap();
-        assert_eq!((f.path.file_name().unwrap().to_str(), f.start, f.length), (Some("reaper_freeze.wav"), 0.0, 5.0));
+        assert_eq!((f.path.as_path(), f.start, f.length), (Path::new("C:\\Media\\reaper_freeze.wav"), 0.0, 5.0));
         assert_eq!((t.items.len(), t.items[0].notes().map(<[Note]>::len), t.items[0].length), (1, Some(1), 4.0));
         assert_eq!((t.fx.len(), t.fx[0].name.as_str()), (1, "ReaSynth"));
     }

@@ -732,9 +732,7 @@ mod tests {
         t.set_signature(8.0, Some((3, 4)));
         assert_eq!(follow(t.clone(), 6.0).iter().map(|c| c.1).collect::<String>(), "ABBBDCBDCBD", "a change sets the pattern on, through the next signature");
         assert_eq!(t.click_pattern_at(9.0).map(ClickPattern::as_str), Some("DCB."));
-        let mut src = ClickSource::default();
-        src.follow = ClickFollow::Tempo;
-        src.pattern = "AB".into();
+        let src = ClickSource { follow: ClickFollow::Tempo, pattern: "AB".into(), ..Default::default() };
         let map = TempoMap::new(with(4, "CADB", ClickSpeed::Two));
         assert_eq!(letters(at_qn(&src.clicks(&item(src.clone(), 0.0, 2.0), &map, 0.0, 100.0))), "ABAB", "its own pattern and speed when it follows only the tempo");
     }

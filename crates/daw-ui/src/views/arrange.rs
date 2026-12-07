@@ -1677,6 +1677,7 @@ fn fades(item: &Item, (fade_in, fade_out): (f64, f64), w: f32, h: f32, color: Co
 /// the fade meets full level (its top corner when there's no fade), shown while the item is
 /// hovered or the fade is dragged, and the fade's curve itself. Drag either to change the fade,
 /// right click for its shape.
+#[allow(clippy::too_many_arguments)]
 fn fade_handle(r: ItemRef, mode: DragMode, shape: daw_core::Fade, at: f32, w: f32, h: f32, shown: bool, rows: &Rc<[TrackId]>) -> Vec<El> {
     const HIT: f32 = 12.0;
     const DOT: f32 = 7.0;

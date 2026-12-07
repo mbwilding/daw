@@ -105,7 +105,7 @@ pub fn parse_hex(text: &str) -> Option<Rgb> {
     }
     match hex.len() {
         6 => u32::from_str_radix(hex, 16).ok().map(Rgb),
-        3 => u32::from_str_radix(hex, 16).ok().map(|v| Rgb((v >> 8 & 15) * 0x11_0000 | (v >> 4 & 15) * 0x1100 | (v & 15) * 0x11)),
+        3 => u32::from_str_radix(hex, 16).ok().map(|v| Rgb(((v >> 8 & 15) * 0x11_0000) | ((v >> 4 & 15) * 0x1100) | ((v & 15) * 0x11))),
         _ => None,
     }
 }

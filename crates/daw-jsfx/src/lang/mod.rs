@@ -997,9 +997,9 @@ impl Build<'_> {
             self.token(ts, end, Kind::Comment);
             return;
         }
-        if line.starts_with("/*") {
+        if let Some(body) = line.strip_prefix("/*") {
             self.token(ts, end, Kind::Comment);
-            *in_comment = !line[2..].contains("*/");
+            *in_comment = !body.contains("*/");
             return;
         }
         let key = |k: &str| line.strip_prefix(k).map(|_| k.len());

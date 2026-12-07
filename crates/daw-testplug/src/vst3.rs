@@ -1,3 +1,6 @@
+// The SDK constants are signed on Windows and unsigned elsewhere.
+#![allow(clippy::unnecessary_cast)]
+
 use crate::{GAIN, GAIN_RANGE, MODE, Settings};
 use std::cell::Cell;
 use std::ffi::{c_char, c_void};
@@ -142,7 +145,7 @@ impl IAudioProcessorTrait for Processor {
         let (main, out) = unsafe { (*inputs, *outputs) };
         let n = main.count_ones() as usize;
         let side = n_in < 2 || unsafe { *inputs.add(1) } == SpeakerArr::kStereo;
-        let fits = if self.wide { (2..=crate::WIDEST).contains(&n) && n % 2 == 0 } else { main == SpeakerArr::kStereo };
+        let fits = if self.wide { (2..=crate::WIDEST).contains(&n) && n.is_multiple_of(2) } else { main == SpeakerArr::kStereo };
         if main != out || !side || !fits {
             return kResultFalse;
         }

@@ -30,6 +30,7 @@ pub struct Outcome {
 
 /// A save or render a script asked for, of the project as it was then: `None` when that's the
 /// project as the script left it.
+#[allow(clippy::large_enum_variant)]
 pub enum FileStep {
     Save { project: Option<Rc<Project>>, path: PathBuf },
     Render { project: Option<Rc<Project>>, path: PathBuf, spec: daw_core::render::RenderSpec },

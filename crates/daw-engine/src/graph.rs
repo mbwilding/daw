@@ -242,6 +242,8 @@ pub struct Node {
     /// The pair it plays into its folder or the master from, and the folder's pair it lands on.
     pub parent_chans: (usize, usize),
     /// Stretchers for its items to borrow as they play, made by the engine.
+    // Boxed so one moves between items on the audio thread as a pointer.
+    #[allow(clippy::vec_box)]
     pub voices: Vec<Box<crate::stretch::Voice>>,
 }
 

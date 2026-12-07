@@ -194,7 +194,7 @@ impl Server {
                 self.docs.remove(&uri);
                 return vec![publish(&uri, Vec::new())];
             }
-            "textDocument/completion" => self.with_doc(p, |d, at| completion(d, at)),
+            "textDocument/completion" => self.with_doc(p, completion),
             "textDocument/hover" => self.with_doc(p, |d, at| d.analysis.hover(&d.text, at).map_or(Value::Null, |h| json!({ "contents": { "kind": "markdown", "value": hover_markdown(&h.text) }, "range": range(&d.text, &d.lines, h.start, h.end) }))),
             "textDocument/definition" => self.with_doc(p, |d, at| d.analysis.definition(at).map_or(Value::Null, |t| target(d, &t))),
             "textDocument/signatureHelp" => self.with_doc(p, |d, at| {

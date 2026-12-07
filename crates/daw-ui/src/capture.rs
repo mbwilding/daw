@@ -127,6 +127,7 @@ pub fn reading(text: &str) -> Option<(f32, String)> {
 
 /// The readings at `points`, each 0 to 1 along a knob with the text shown there, and their unit, when
 /// every one reads as a number in the same unit.
+#[allow(clippy::type_complexity)]
 pub fn readings(points: impl Iterator<Item = (f32, Option<String>)>) -> Option<(Option<String>, Vec<(f32, f32)>)> {
     let mut unit: Option<String> = None;
     let mut out = Vec::new();

@@ -423,6 +423,7 @@ fn silent(buf: &[f32], own: &[crate::graph::Buffer], frames: usize) -> bool {
     quiet(buf) && own.iter().all(|b| quiet(&b[..(frames * 2).min(b.len())]))
 }
 
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
 fn run_chain((chain, wet, overs, quiet): (&mut [(usize, crate::graph::Stage)], &[f32], &mut crate::over::Overs, &mut [crate::graph::Quiet]), mut flow: Option<&mut crate::flow::Flow>, buf: &mut [f32], (keys, keyed, (slot, own)): Keys, (events, ctx, transport, reads): (&[daw_host::Event], daw_dsp::modulate::Ctx, &daw_host::Transport, &[f64]), watch: u64, node: u64, (mut taps, mut other): (Option<&mut rtrb::Producer<f32>>, Option<&mut rtrb::Producer<f32>>), shared: &Shared, spent: &[AtomicU64], sent: Sent) -> bool {
     let compared = if other.is_some() { shared.other.load(Ordering::Relaxed) } else { 0 };
     let flowing = watch >> 32 == node >> 32;
@@ -1759,7 +1760,7 @@ impl Processor {
         let clock = self.clock + offset as i64;
         for node in &g.nodes {
             let Some((port, channel)) = node.out else { continue };
-            let status = |s: u8| if s >= 0xF0 { s } else if s & 0x0F != 0 { s } else { (s & 0xF0) | (channel & 0x0F) };
+            let status = |s: u8| if s >= 0xF0 || s & 0x0F != 0 { s } else { (s & 0xF0) | (channel & 0x0F) };
             if node.passes_midi {
                 for e in &node.sent {
                     match e.sysex_start() {

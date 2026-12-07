@@ -501,7 +501,7 @@ impl State {
         let mut edits = Vec::new();
         let mut ids = Vec::new();
         for n in 0..channels {
-            let mut track = self.fresh_track(n as usize);
+            let mut track = self.fresh_track(n);
             track.name = format!("{name} ch {}", n + 1);
             track.color = color;
             track.parent = Some(r.track);

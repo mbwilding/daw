@@ -449,9 +449,12 @@ struct Font {
     flags: u32,
 }
 
+/// The installed families, and those looked up by name, bold and italic.
+type Fonts = (fontique::Collection, HashMap<(String, bool, bool), Option<ab_glyph::FontArc>>);
+
 /// What the fonts on this machine are, found once.
-fn fonts() -> &'static Mutex<(fontique::Collection, HashMap<(String, bool, bool), Option<ab_glyph::FontArc>>)> {
-    static FONTS: OnceLock<Mutex<(fontique::Collection, HashMap<(String, bool, bool), Option<ab_glyph::FontArc>>)>> = OnceLock::new();
+fn fonts() -> &'static Mutex<Fonts> {
+    static FONTS: OnceLock<Mutex<Fonts>> = OnceLock::new();
     FONTS.get_or_init(|| Mutex::new((fontique::Collection::new(fontique::CollectionOptions { shared: false, system_fonts: true }), HashMap::new())))
 }
 
@@ -731,8 +734,8 @@ impl Gfx {
         let info = reader.next_frame(&mut buf).ok()?;
         let (w, h) = (info.width as usize, info.height as usize);
         let px = match info.color_type {
-            png::ColorType::Rgba => buf.chunks_exact(4).take(w * h).map(|c| [c[0], c[1], c[2], c[3]]).collect(),
-            png::ColorType::GrayscaleAlpha => buf.chunks_exact(2).take(w * h).map(|c| [c[0], c[0], c[0], c[1]]).collect(),
+            png::ColorType::Rgba => buf.as_chunks::<4>().0.iter().take(w * h).map(|c| [c[0], c[1], c[2], c[3]]).collect(),
+            png::ColorType::GrayscaleAlpha => buf.as_chunks::<2>().0.iter().take(w * h).map(|c| [c[0], c[0], c[0], c[1]]).collect(),
             _ => return None,
         };
         Some(Image { w, h, px })
@@ -764,7 +767,7 @@ fn jpeg(bytes: &[u8]) -> Option<Image> {
     if w == 0 || h == 0 || w > MAX_SIDE || h > MAX_SIDE || buf.len() < w * h * 4 {
         return None;
     }
-    Some(Image { w, h, px: buf.chunks_exact(4).take(w * h).map(|c| [c[0], c[1], c[2], 255]).collect() })
+    Some(Image { w, h, px: buf.as_chunks::<4>().0.iter().take(w * h).map(|c| [c[0], c[1], c[2], 255]).collect() })
 }
 
 /// Run a drawing function. Without a [`Gfx`] it only reads its arguments.
@@ -859,7 +862,7 @@ pub fn call(m: &mut Machine, op: Op, v: &[Node], p: &[Place]) -> f64 {
             0.0
         }
         Op::Triangle => {
-            let pts: Vec<(f64, f64)> = a.chunks_exact(2).map(|c| (c[0], c[1])).collect();
+            let pts: Vec<(f64, f64)> = a.as_chunks::<2>().0.iter().map(|c| (c[0], c[1])).collect();
             if let Some(mut c) = canvas!(m) {
                 c.polygon(&pts);
             }
@@ -1144,7 +1147,7 @@ pub(crate) fn canvas_for_test(img: &mut Image, rgb: [f64; 3], a: f64) -> impl Fn
             "circle" => c.circle(k[0], k[1], k[2], k[3] != 0.0, k[4] != 0.0),
             "arc" => c.arc(k[0], k[1], k[2], k[3], k[4], true),
             "roundrect" => c.roundrect(k[0], k[1], k[2], k[3], k[4], true),
-            "triangle" => c.polygon(&k.chunks_exact(2).map(|p| (p[0], p[1])).collect::<Vec<_>>()),
+            "triangle" => c.polygon(&k.as_chunks::<2>().0.iter().map(|p| (p[0], p[1])).collect::<Vec<_>>()),
             _ => unreachable!(),
         }
     }

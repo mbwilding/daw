@@ -153,7 +153,7 @@ impl State {
         tracks.extend(&midi);
         let audio = !targets.is_empty();
         let lane = self.project.rate_lane().cloned();
-        let speed = (lane.is_some() || (self.play_rate - 1.0).abs() > 1e-4).then(|| daw_engine::Speed { rate: self.play_rate as f64, lane });
+        let speed = (lane.is_some() || (self.play_rate - 1.0).abs() > 1e-4).then_some(daw_engine::Speed { rate: self.play_rate as f64, lane });
         let engine = self.engine.as_mut().expect("checked above");
         if audio && let Err(e) = engine.record(RecordPlan { targets, from: frames(from), looping: looping.map(|(a, b)| (frames(a), frames(b))), speed }) {
             self.notice = Some(format!("Could not record: {e}"));

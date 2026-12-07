@@ -335,7 +335,7 @@ fn value(call: &Call, n: &Names, w: &Whole) -> Option<String> {
     };
     let lane_ok = call.lane.is_none_or(|l| matches!(l.trim(), "1" | ""));
     let rate = w.format.rate_for(w.spec.rate.unwrap_or(w.rate));
-    let hour12 = if s.hour % 12 == 0 { 12 } else { s.hour % 12 };
+    let hour12 = if s.hour.is_multiple_of(12) { 12 } else { s.hour % 12 };
     let len = (n.end - n.start).max(0.0);
     let track = n.track.map(|(t, _)| t);
     Some(match wildcard {

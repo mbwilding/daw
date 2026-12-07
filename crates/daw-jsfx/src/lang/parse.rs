@@ -466,7 +466,7 @@ impl Parser<'_> {
                 self.expect(")", Some(l));
                 inner
             }
-            T::Op(o) if matches!(o, ")" | "]" | "," | ";") => {
+            T::Op(")" | "]" | "," | ";") => {
                 let msg = format!("expected a value but found {}", self.describe());
                 self.error(l.start, l.end, msg);
                 Lhs::No

@@ -97,6 +97,8 @@ pub(crate) struct Driver {
     /// Where `@gfx` runs, made when something first draws it.
     view: Option<View>,
     /// Copies of the running effect's state not out with the audio thread.
+    // Boxed so one moves to the audio thread as a pointer.
+    #[allow(clippy::vec_box)]
     snaps: Vec<Box<Snapshot>>,
     made: u8,
     /// Sliders the drawing moved, for the next idle.
@@ -355,11 +357,10 @@ impl crate::Gfx for Driver {
                     self.snaps.push(Box::new(Snapshot::new(&self.program, view.window())));
                     self.made += 1;
                 }
-                if let Some(s) = self.snaps.pop() {
-                    if let Err(rtrb::PushError::Full(s)) = link.views.push(s) {
+                if let Some(s) = self.snaps.pop()
+                    && let Err(rtrb::PushError::Full(s)) = link.views.push(s) {
                         self.snaps.push(s);
                     }
-                }
             }
             None => {
                 for (p, &v) in self.params.iter().zip(&self.values) {

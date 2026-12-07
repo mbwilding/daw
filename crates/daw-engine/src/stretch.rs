@@ -545,6 +545,7 @@ pub fn needed(items: &[crate::graph::Region], all: bool) -> usize {
 /// Stretchers handed back from retired graphs, kept for the next ones.
 #[derive(Default)]
 pub struct Spares {
+    #[allow(clippy::vec_box)]
     list: Vec<Box<Voice>>,
 }
 
@@ -590,11 +591,6 @@ impl Spares {
             self.list.append(&mut node.voices);
             self.list.extend(node.items.iter_mut().filter_map(|r| r.live.reclaim()));
         }
-    }
-
-    #[cfg(test)]
-    pub fn len(&self) -> usize {
-        self.list.len()
     }
 }
 

@@ -1093,6 +1093,9 @@ struct Vst3Audio {
 
 unsafe impl Send for Vst3Audio {}
 
+/// Each bus's channel count and whether it's the main one.
+type Buses<'a> = &'a [(u32, bool)];
+
 const CONTROLLERS: usize = ControllerNumbers_::kCountCtrlNumber as usize;
 /// Semitones a member channel's full bend reaches, as the engine sends MPE.
 const MPE_BEND: f64 = 48.0;
@@ -1100,7 +1103,7 @@ const MPE_BEND: f64 = 48.0;
 const TUNING_RANGE: f64 = 120.0;
 
 impl Vst3Audio {
-    fn new(inst: Arc<Instance>, queue: AudioEnd, (ins, outs): (&[(u32, bool)], &[(u32, bool)]), frames: usize, rate: f64, channels: usize) -> Self {
+    fn new(inst: Arc<Instance>, queue: AudioEnd, (ins, outs): (Buses, Buses), frames: usize, rate: f64, channels: usize) -> Self {
         let bus = |&(c, _): &(u32, bool)| {
             let mut bufs: Vec<Box<[f32]>> = (0..c).map(|_| vec![0.0; frames].into_boxed_slice()).collect();
             let ptrs = bufs.iter_mut().map(|b| b.as_mut_ptr()).collect();

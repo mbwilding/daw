@@ -652,7 +652,7 @@ impl Edit {
 
     fn removals(p: &Project, ids: impl Iterator<Item = ItemId>) -> Vec<Edit> {
         let mut at: Vec<(TrackId, usize)> = ids.filter_map(|id| p.find_item(id)).collect();
-        at.sort_by(|a, b| b.1.cmp(&a.1));
+        at.sort_by_key(|a| std::cmp::Reverse(a.1));
         at.into_iter().map(|(track, index)| Edit::RemoveItem { track, index }).collect()
     }
 

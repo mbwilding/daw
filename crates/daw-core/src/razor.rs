@@ -299,8 +299,8 @@ pub fn shift(p: &Project, areas: &[Area], secs: f64, rows: isize, list: &[TrackI
             w.lanes[k].curve = paste_curve(&w.lanes[k].curve, &shifted, a, b);
             w.changed_lanes = true;
         }
-        if !copy && x.to != x.from {
-            if let Some(w) = tracks.get(x.from) {
+        if !copy && x.to != x.from
+            && let Some(w) = tracks.get(x.from) {
                 for l in w.lanes.iter_mut().filter(|l| x.area.takes(l)) {
                     if l.curve.points.iter().any(|q| q.at > x.area.start && q.at < x.area.end) {
                         l.curve = cut_curve(&l.curve, x.area.start, x.area.end).0;
@@ -308,7 +308,6 @@ pub fn shift(p: &Project, areas: &[Area], secs: f64, rows: isize, list: &[TrackI
                     }
                 }
             }
-        }
         moved.push(Area { track: x.to, start: a, end: b, lanes: x.area.lanes.map(|(l0, l1)| (l0.min(lanes - 1), l1.min(lanes - 1))), envelope: x.area.envelope });
     }
     Some((tracks.edit()?, moved))

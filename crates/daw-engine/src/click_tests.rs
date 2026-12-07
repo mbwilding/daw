@@ -169,6 +169,7 @@ fn saved(text: &str) -> (Vec<Saved>, Vec<usize>) {
     let mut found = Vec::new();
     let mut stack: Vec<String> = Vec::new();
     let mut track = 0;
+    #[allow(clippy::type_complexity)]
     let mut item: Option<(Vec<(String, Vec<f64>)>, bool)> = None;
     for line in text.lines().map(str::trim) {
         if let Some(tag) = line.strip_prefix('<') {

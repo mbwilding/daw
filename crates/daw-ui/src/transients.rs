@@ -90,6 +90,7 @@ pub struct SplitDone {
 type PreviewKey = (DynamicSplit, Detection, u64, u64, Vec<ItemRef>);
 
 /// The cuts dynamic split would make while its dialog is open, and what they were worked out for.
+#[allow(clippy::type_complexity)]
 pub struct SplitPreview {
     key: PreviewKey,
     items: Vec<(ItemId, Vec<f64>, Vec<(f64, f64)>)>,
@@ -431,6 +432,7 @@ impl State {
         let fade = ds.fade_ms as f64 / 1000.0;
         let mut edits = Vec::new();
         let mut slices = Vec::new();
+        #[allow(clippy::type_complexity)]
         let mut by_track: Vec<(TrackId, Vec<(ItemId, Vec<Item>)>)> = Vec::new();
         let mut count = 0;
         for Planned { r, at, spans } in &plan {
@@ -604,6 +606,7 @@ impl State {
 
     /// The cuts dynamic split would make in item `id` and where its gate is open, while the
     /// dialog is open.
+    #[allow(clippy::type_complexity)]
     pub fn split_preview(&self, id: ItemId) -> Option<(&[f64], &[(f64, f64)])> {
         self.split_preview.as_ref()?.items.iter().find(|(i, _, _)| *i == id).map(|(_, at, spans)| (at.as_slice(), spans.as_slice()))
     }
