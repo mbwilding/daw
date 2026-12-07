@@ -907,6 +907,7 @@ fn header(s: &State, t: &Track, info: RowInfo) -> El {
             .child(title.children(super::strip::pan_knobs(t, &format!("hpan-{}", id.0), 18.0, "fader-wheel-tcp")))
             .child(row().pl(24.0).gap(8.0).center_y().child(toggles))
             .child(row().pl(24.0).gap(6.0).center_y().child(level).child(readout))
+            .children(embedded(t, base_h(t) - ROW_H - 5.0, PANEL_W - 4.0 - 6.0 - 10.0 - 24.0 - indent))
     } else {
         col().child(row().gap(8.0).center_y().child(title.grow(1.0).min_w(0.0)).child(toggles))
     };
@@ -931,6 +932,29 @@ fn header(s: &State, t: &Track, info: RowInfo) -> El {
 
 fn toggle(s: &mut State, id: daw_core::TrackId, what: &str) {
     s.toggle_track(id, what);
+}
+
+/// The effects on track `t` set to show their embedded UI in the track panel, side by side in
+/// the `h` by `w` points the panel has left under its controls, as REAPER draws them when the
+/// track is tall enough: the built-in EQ's curve, which edits it as the mixer's does. None
+/// when there's no room.
+fn embedded(t: &Track, h: f32, w: f32) -> Option<El> {
+    let shown: Vec<(usize, &daw_core::fx::Eq, Color)> = t
+        .fx
+        .iter()
+        .enumerate()
+        .filter_map(|(k, f)| match (&f.builtin, f.embed_tcp) {
+            (Some(daw_core::fx::Builtin::Eq(e)), true) => Some((k, e, super::mixer::format_color(f.format))),
+            _ => None,
+        })
+        .collect();
+    if shown.is_empty() || h < 24.0 {
+        return None;
+    }
+    let gap = 4.0;
+    let each = ((w - gap * (shown.len() - 1) as f32) / shown.len() as f32).max(24.0);
+    let id = t.id;
+    Some(row().key(format!("tcp-embedded-{}", id.0)).pl(24.0).gap(gap).children(shown.into_iter().map(|(k, e, c)| super::eq_thumb::thumb(Some(id), k, e, [each, h.min(120.0)], c).key(format!("tcp-eq-{}-{k}", id.0)))))
 }
 
 /// Choose which input channels a track records, and whether to hear them.
@@ -4189,6 +4213,36 @@ mod tests {
         drag(&mut rt, (r[0] + r[2] - 2.0, r[1] + r[3] / 2.0), (one, 0.0), &mut clock);
         let got = comp(&rt.state);
         assert!((got[0].0 - 3.0).abs() < 1e-3 && (got[0].1 - 5.0).abs() < 1e-3, "its end drags out: {got:?}");
+    }
+
+    #[test]
+    fn an_eq_shown_embedded_in_the_track_panel_draws_there_when_the_track_has_room_and_edits_it() {
+        use daw_core::fx::{Eq, EqBand};
+        let mut s = State::new();
+        s.add_track();
+        let id = s.project.tracks[0].id;
+        s.add_fx(Some(id), "EQ");
+        crate::views::fx_kit::change::<Eq>(&mut s, Some(id), 0, "Bands", Gesture::Step, |e| {
+            let _ = e.add(EqBand::at(1000.0, 0.0));
+        });
+        s.selected = Some(id);
+        s.fx_focus = Some(0);
+        s.fx_command(crate::views::fx_chain::FxCmd::EmbedTcp);
+        assert!(s.project.tracks[0].fx[0].embed_tcp);
+        let mut rt = crate::cursor::window(s);
+        let key = format!("tcp-eq-{}-0", id.0);
+        assert!(!rt.elements().iter().any(|e| e.key.as_deref() == Some(key.as_str())), "a track of the usual height has no room for it");
+        rt.update(|s, _| s.edit("Height", Edit::Height { id, height: Some(180.0) }));
+        rt.frame(0.5);
+        let r = crate::cursor::rect(&rt, &key);
+        assert!(r[3] >= 60.0 && r[2] > 150.0, "a tall track shows it under its controls: {r:?}");
+        let gain = |rt: &rune_ui::Runtime<State>| crate::views::fx_kit::read::<Eq>(&rt.state, Some(id), 0).unwrap().bands[0].gain_db;
+        let y = r[1] + r[3] * 0.5;
+        let was = gain(&rt);
+        let mut clock = 1.0;
+        let band = r[0] + crate::views::fx_kit::FreqView::FULL.x(1000.0, r[2]);
+        drag(&mut rt, (band, y), (0.0, -r[3] / 4.0), &mut clock);
+        assert!(gain(&rt) > was + 1.0, "dragging its band's dot raises it: {} from {was}", gain(&rt));
     }
 
     #[test]

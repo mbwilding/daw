@@ -321,6 +321,7 @@ impl State {
                     let mut t = self.project.new_track();
                     t.name = name;
                     t.note_names = names;
+                    t.fx = self.default_track_fx();
                     t.color = daw_core::PALETTE[(self.project.tracks.len() + added) % daw_core::PALETTE.len()];
                     let id = t.id;
                     steps.push(Edit::InsertTrack { index: at, track: Box::new(t) });
