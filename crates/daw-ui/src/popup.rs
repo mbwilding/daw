@@ -273,4 +273,24 @@ mod tests {
         settle(&mut rt, &mut t);
         assert!(rt.state.popup.is_none(), "hovering a title with no menu open opens nothing");
     }
+
+    #[test]
+    fn a_dropdown_in_preferences_takes_hover_and_the_pick() {
+        let mut rt = runtime(2400.0);
+        let mut t = 0.0;
+        rt.update(|s, _| s.open_prefs(crate::views::prefs::Window::Preferences, Some("Appearance")));
+        settle(&mut rt, &mut t);
+        let theme = rt.elements().iter().find(|e| e.label.as_deref().is_some_and(|l| l.starts_with("Theme: "))).and_then(|e| e.key.clone()).expect("the theme dropdown");
+        press(&mut rt, &theme, &mut t);
+        assert!(rt.state.popup.is_some(), "the dropdown opened");
+        let (x, y) = crate::cursor::middle(&rt, "popup-item-theme-light");
+        rt.pointer_move(x, y);
+        settle(&mut rt, &mut t);
+        assert!(rt.state.popup.is_some(), "hovering keeps it open");
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        settle(&mut rt, &mut t);
+        assert!(rt.state.popup.is_none(), "picking closes it");
+        assert_eq!(rt.state.settings.theme, daw_core::settings::Theme::Light, "and the pick lands");
+    }
 }

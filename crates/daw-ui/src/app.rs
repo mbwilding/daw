@@ -2241,7 +2241,7 @@ pub(crate) fn view(s: &State, cx: &mut Cx<State>) -> El {
         dock: cx.layout_size("dock-mixer"),
         dock_fader_h: cx.layout_size("dock-fader-well").map(|[_, h]| h - 16.0),
     };
-    views::root(s, sizes).children(crate::popup::layers(s))
+    rune_ui::el().key("window").w_full().h_full().child(views::root(s, sizes)).children(crate::popup::layers(s))
 }
 
 const HEADLESS_FLAGS: [&str; 8] = ["--snap", "--trace", "--tree", "--frames", "--strip", "--first-pixels", "--list-scenes", "--video"];

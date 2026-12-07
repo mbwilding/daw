@@ -24,11 +24,12 @@ pub fn scrim<S: 'static>(key: &str, card: El, close: impl Fn(&mut S) + 'static) 
     clear_scrim(key, card, close).fill(hex(0x000000).alpha(0.45)).center()
 }
 
-/// A backdrop that leaves what's behind as it is, for a dialog placed by its own anchor.
+/// A backdrop that leaves what's behind as it is, for a dialog placed by its own anchor. Only
+/// the window's root goes inert, so a menu opened from the dialog, drawn beside the root, stays live.
 pub fn clear_scrim<S: 'static>(key: &str, card: El, close: impl Fn(&mut S) + 'static) -> El {
     let close = std::rc::Rc::new(close);
     let dismiss = close.clone();
-    el().key(key).pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0)).on_press(move |s: &mut S| close(s)).modal(false, move |s: &mut S| dismiss(s)).child(card)
+    el().key(key).pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0)).on_press(move |s: &mut S| close(s)).modal(false, move |s: &mut S| dismiss(s)).modal_scope("root").child(card)
 }
 
 /// A dialog's buttons, along its bottom on the right.
