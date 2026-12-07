@@ -3809,7 +3809,7 @@ pub fn view(s: &State, height: f32) -> El {
                 .child(el().absolute(0.0, 0.0).size(1.0, grid_h).fill(CYAN().alpha(0.5)))
                 .child(el().absolute(x1 - x0 - 1.0, 0.0).size(1.0, grid_h).fill(CYAN().alpha(0.5)))
         }))
-        .child(col().w_full().h_full().child(header_row).child(el().w_full().h(1.0).fill(fg(0.07))).children(master_row).children(tempo_lane).child(rows).child(across_bar(s, width)))
+        .child(col().w_full().h_full().child(header_row).child(el().w_full().h(1.0).fill(fg(0.07))).children(tempo_lane).children(master_row).child(rows).child(across_bar(s, width)))
         .children((0..p.markers.len()).filter_map(|i| {
             let x = pos_x(s, p.markers[i].position);
             (0.0..=width).contains(&x).then(|| exact(el().key(format!("marker-line-{i}")).absolute(PANEL_W + x, header_h(s)).size(1.0, grid_h).fill(REC().alpha(0.4))))
