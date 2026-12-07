@@ -131,9 +131,23 @@ struct Built {
 fn found(project: &Project, metronome: &daw_core::settings::Metronome, clips: &dyn Fn(&Path) -> Option<Arc<Clip>>) -> Vec<usize> {
     let at = |p: &Path| clips(p).map_or(0, |c| Arc::as_ptr(&c) as usize);
     let items = project.tracks.iter().flat_map(|t| &t.items).filter_map(|i| i.source_key()).map(|k| at(&k));
-    let zones = project.tracks.iter().flat_map(|t| &t.fx).filter_map(|f| f.instrument.as_ref()).flat_map(|i| i.files()).map(at);
+    let zones = project.tracks.iter().flat_map(|t| daw_core::container::walk(&t.fx)).filter_map(|f| f.instrument.as_ref()).flat_map(|i| i.files()).map(at);
     let clicks = project.tracks.iter().flat_map(|t| &t.items).filter_map(daw_core::Item::click_source).flat_map(daw_core::click::ClickSource::samples).map(at);
     items.chain(zones).chain(clicks).chain(metronome.samples().map(at)).collect()
+}
+
+/// Call `f` on every effect chain of the project: each track's, its input effects' and its
+/// takes', then the master's.
+fn each_chain(project: &mut Project, f: &mut dyn FnMut(&mut [daw_core::FxSlot])) {
+    for t in &mut project.tracks {
+        let daw_core::Track { fx, input_fx, items, .. } = t;
+        f(fx);
+        f(input_fx);
+        for k in items.iter_mut().flat_map(|i| i.takes.iter_mut()) {
+            f(&mut k.fx);
+        }
+    }
+    f(&mut project.master.fx);
 }
 
 const CRASHED: &str = "It stopped in its own process; its sound is passed by until it starts again.";
@@ -603,7 +617,7 @@ impl Engine {
                 if l.normalised {
                     continue;
                 }
-                let Some(key) = t.fx.iter().find(|s| s.id == fx).and_then(|s| s.plugin.as_ref()).map(|r| r.instance) else { continue };
+                let Some(key) = daw_core::container::find(&t.fx, fx).and_then(|s| s.plugin.as_ref()).map(|r| r.instance) else { continue };
                 let (Some(v), Some(p)) = (l.value_at(secs), self.plugins.get_mut(&key)) else { continue };
                 p.show_id(param, v);
             }
@@ -619,7 +633,7 @@ impl Engine {
     /// control signal follows the level of the track's sound after its effects, as last fed.
     fn modulate_plugins(&mut self, project: &daw_core::Project, secs: f64) {
         let chains = project.tracks.iter().enumerate().map(|(k, t)| (Some(k), &t.fx)).chain(std::iter::once((None, &project.master.fx)));
-        if !project.tracks.iter().flat_map(|t| &t.fx).chain(&project.master.fx).any(|s| !s.mods.is_empty()) {
+        if !project.tracks.iter().flat_map(|t| daw_core::container::walk(&t.fx)).chain(daw_core::container::walk(&project.master.fx)).any(|s| !s.mods.is_empty()) {
             return;
         }
         let qn = daw_core::tempo::Timing::qn_at(&project.tempo, secs);
@@ -629,10 +643,10 @@ impl Engine {
         for (track, chain) in chains {
             let level = track.map_or(Some(master), |k| levels.get(k).copied()).unwrap_or(0.0);
             let db = daw_core::mix::gain_to_db(level) as f64;
-            for slot in chain.iter().filter(|s| !s.mods.is_empty()) {
+            for slot in daw_core::container::walk(chain).filter(|s| !s.mods.is_empty()) {
                 let Some(key) = slot.plugin.as_ref().map(|r| r.instance) else { continue };
                 for m in slot.mods.iter().filter(|m| m.on) {
-                    let linked = m.link.and_then(|l| chain.iter().find(|s| s.id == l.fx)?.plugin.as_ref()).and_then(|r| self.plugins.get(&r.instance)?.normalised(m.link?.param as usize));
+                    let linked = m.link.and_then(|l| daw_core::container::find(chain, l.fx)?.plugin.as_ref()).and_then(|r| self.plugins.get(&r.instance)?.normalised(m.link?.param as usize));
                     let signal = m.audio.map_or(0.0, |a| {
                         let f = self.followers.entry((key, m.param)).or_insert((0.0, secs));
                         let dt = (secs - f.1).clamp(0.0, 1.0);
@@ -700,20 +714,15 @@ impl Engine {
     /// Returns whether any did.
     pub fn capture(&mut self, project: &mut Project) -> bool {
         let mut any = false;
-        let slots = project
-            .tracks
-            .iter_mut()
-            .flat_map(|t| {
-                let daw_core::Track { fx, input_fx, items, .. } = t;
-                fx.iter_mut().chain(input_fx.iter_mut()).chain(items.iter_mut().flat_map(|i| i.takes.iter_mut()).flat_map(|k| k.fx.iter_mut()))
+        each_chain(project, &mut |chain| {
+            daw_core::container::visit_mut(chain, &mut |s| {
+                let Some(r) = s.plugin.as_mut() else { return };
+                let Some(p) = self.plugins.get_mut(&r.instance) else { return };
+                if (self.stale.remove(&r.instance) | p.take_dirty()) && p.capture(r).is_ok() {
+                    any = true;
+                }
             })
-            .chain(project.master.fx.iter_mut());
-        for r in slots.filter_map(|s| s.plugin.as_mut()) {
-            let Some(p) = self.plugins.get_mut(&r.instance) else { continue };
-            if (self.stale.remove(&r.instance) | p.take_dirty()) && p.capture(r).is_ok() {
-                any = true;
-            }
-        }
+        });
         any
     }
 
@@ -721,15 +730,17 @@ impl Engine {
     /// keeping their settings: what each one has is written into the project first. The
     /// running ones play on until their replacements reach the audio thread.
     pub fn reload_plugins(&mut self, project: &mut Project, keys: &[u64]) {
-        let slots = project.tracks.iter_mut().flat_map(|t| t.fx.iter_mut()).chain(project.master.fx.iter_mut());
-        for r in slots.filter_map(|s| s.plugin.as_mut()).filter(|r| keys.contains(&r.instance)) {
-            if let Some(mut p) = self.plugins.remove(&r.instance) {
-                let _ = p.capture(r);
-            }
-            self.stale.remove(&r.instance);
-            self.failed.remove(&r.instance);
-            self.renegotiate.remove(&r.instance);
-        }
+        each_chain(project, &mut |chain| {
+            daw_core::container::visit_mut(chain, &mut |s| {
+                let Some(r) = s.plugin.as_mut().filter(|r| keys.contains(&r.instance)) else { return };
+                if let Some(mut p) = self.plugins.remove(&r.instance) {
+                    let _ = p.capture(r);
+                }
+                self.stale.remove(&r.instance);
+                self.failed.remove(&r.instance);
+                self.renegotiate.remove(&r.instance);
+            })
+        });
         self.built = None;
     }
 
@@ -1993,6 +2004,87 @@ mod tests {
         engine.sync(&project, |_| None);
         engine.seek(0.49);
         assert_eq!(peak(&run(&mut p, 2048)), 0.0, "off during playback");
+    }
+
+    #[test]
+    fn containers_play_their_effects_through_their_wet_and_bypass_and_offline_passes_by() {
+        let utility = |db: f32| {
+            let mut b = daw_core::Builtin::new("Utility").unwrap();
+            b.set(0, db);
+            daw_core::FxSlot::builtin(b)
+        };
+        let flat = Arc::new(Clip::from_planes("a.wav", 48_000, [vec![0.5; 480_000], vec![0.5; 480_000]]));
+        let at = |p: &Project| {
+            let (mut engine, mut proc) = Engine::offline(p, 48_000);
+            engine.sync(p, |_| Some(flat.clone()));
+            engine.play();
+            run(&mut proc, 12_000)[9_000 * 2]
+        };
+        let mut p = Project { metronome: false, ..Default::default() };
+        let mut t = p.new_track();
+        t.items.push(daw_core::Item::audio("a.wav", 0.0, 10.0));
+        t.fx = vec![daw_core::FxSlot::container(vec![utility(-6.0206), utility(-6.0206)]), utility(0.0)];
+        daw_core::FxSlot::number(&mut t.fx);
+        p.tracks.push(t);
+        assert!((at(&p) - 0.125).abs() < 1e-3, "both inside halve it: {}", at(&p));
+        p.tracks[0].fx[0].wet = 0.5;
+        assert!((at(&p) - (0.5 * 0.125 + 0.5 * 0.5)).abs() < 1e-3, "half wet hears half of what it heard: {}", at(&p));
+        p.tracks[0].fx[0].wet = 1.0;
+        p.tracks[0].fx[0].bypass = true;
+        assert!((at(&p) - 0.5).abs() < 1e-3, "a bypassed container passes it by");
+        p.tracks[0].fx[0].bypass = false;
+        p.tracks[0].fx[0].container.as_mut().unwrap().fx[1].offline = true;
+        assert!((at(&p) - 0.25).abs() < 1e-3, "an offline effect passes it by");
+        p.tracks[0].fx.remove(1);
+        assert!((at(&p) - 0.25).abs() < 1e-3, "a container at the end plays at the output");
+        p.tracks[0].fx[0].container.as_mut().unwrap().fx.push(daw_core::FxSlot::container(vec![utility(-6.0206)]));
+        daw_core::FxSlot::number(&mut p.tracks[0].fx);
+        assert!((at(&p) - 0.125).abs() < 1e-3, "containers nest");
+    }
+
+    #[test]
+    fn auto_bypass_rests_an_effect_through_silence_and_wakes_it_for_sound() {
+        let mut p = Project { metronome: false, ..Default::default() };
+        let mut t = p.new_track();
+        t.items.push(daw_core::Item::audio("dc.wav", 0.0, 0.25));
+        t.items.push(daw_core::Item::audio("dc.wav", 2.5, 0.25));
+        t.fx.push(daw_core::FxSlot { auto_bypass: true, ..daw_core::FxSlot::builtin(daw_core::Builtin::new("Compressor").unwrap()) });
+        p.tracks.push(t);
+        let source = clip(48_000, 0.5);
+        let (mut engine, mut proc) = Engine::offline(&p, 48_000);
+        engine.sync(&p, |_| Some(source.clone()));
+        engine.play();
+        run(&mut proc, 12_000);
+        assert!(engine.performance().tracks[0].fx[0].cpu > 0.0, "it runs while it hears sound");
+        run(&mut proc, 48_000 * 2);
+        let tail = engine.performance();
+        run(&mut proc, 12_000);
+        assert_eq!(engine.performance().tracks[0].fx[0].cpu, 0.0, "after a second of silence in and out it rests: {:?}", tail.tracks[0].fx[0]);
+        let back = run(&mut proc, 24_000);
+        assert!(peak(&back) > 0.1, "the next sound wakes it");
+        assert!(engine.performance().tracks[0].fx[0].cpu > 0.0);
+    }
+
+    #[test]
+    fn a_chain_set_to_ignore_plugin_delay_isnt_made_up_for() {
+        let mut p = Project { metronome: false, ..Default::default() };
+        let mut t = p.new_track();
+        t.fx.push(daw_core::FxSlot::builtin(daw_core::Builtin::new("Limiter").unwrap()));
+        let id = t.id;
+        p.tracks.push(t);
+        let (mut engine, _proc) = Engine::offline(&p, 48_000);
+        engine.sync(&p, |_| None);
+        let delay = engine.track_latency(id);
+        assert!(delay > 0, "the limiter looks ahead");
+        p.tracks[0].fx_pdc = daw_core::container::PdcMode::Ignore;
+        engine.sync(&p, |_| None);
+        assert_eq!(engine.track_latency(id), 0);
+        p.master.fx.push(daw_core::FxSlot::builtin(daw_core::Builtin::new("Limiter").unwrap()));
+        engine.sync(&p, |_| None);
+        assert!(engine.latency() > 0);
+        p.master.fx_pdc = daw_core::container::PdcMode::HardwareOutputs;
+        engine.sync(&p, |_| None);
+        assert_eq!(engine.latency(), 0, "the master's is left to its hardware outputs");
     }
 
     #[test]

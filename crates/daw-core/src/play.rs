@@ -11,7 +11,8 @@ pub fn playable(p: &Project) -> Cow<'_, Project> {
     let frozen = crate::freeze::playable(p);
     let takes = |t: &Track| t.items.iter().any(|i| t.plays(i) && i.take().is_some_and(|k| !k.fx.is_empty()));
     let input = |t: &Track| !t.input_fx.is_empty() && t.armed && t.monitor;
-    if !frozen.tracks.iter().any(|t| t.play_offset != 0.0 || takes(t) || input(t)) {
+    let opened = |t: &Track| crate::container::needs_play(&t.fx);
+    if !frozen.tracks.iter().any(|t| t.play_offset != 0.0 || takes(t) || input(t) || opened(t)) && !crate::container::needs_play(&frozen.master.fx) {
         return frozen;
     }
     let mut q = frozen.into_owned();
@@ -42,13 +43,13 @@ pub fn playable(p: &Project) -> Cow<'_, Project> {
                     kept.push(i);
                     continue;
                 };
-                let (fx, over) = (std::mem::take(&mut k.fx), k.fx_oversample);
+                let (fx, over, pdc) = (std::mem::take(&mut k.fx), k.fx_oversample, k.fx_pdc);
                 let id = i.id.chain();
                 match extra[start..].iter_mut().find(|c: &&mut Track| c.id == id) {
                     Some(c) => c.items.push(i),
                     None => {
                         let mut c = inside(t, id, "take FX");
-                        (c.fx, c.fx_oversample) = (fx, over);
+                        (c.fx, c.fx_oversample, c.fx_pdc) = (fx, over, pdc);
                         c.items = vec![i];
                         extra.push(c);
                     }
@@ -58,12 +59,20 @@ pub fn playable(p: &Project) -> Cow<'_, Project> {
         }
         if input(t) {
             let mut c = inside(t, t.id.input_chain(), "input FX");
-            (c.armed, c.monitor, c.input, c.fx, c.fx_oversample) = (true, true, t.input, std::mem::take(&mut t.input_fx), t.input_fx_oversample);
+            (c.armed, c.monitor, c.input, c.fx, c.fx_oversample, c.fx_pdc) = (true, true, t.input, std::mem::take(&mut t.input_fx), t.input_fx_oversample, t.input_fx_pdc);
             t.monitor = false;
             extra.push(c);
         }
     }
     q.tracks.extend(extra);
+    for t in &mut q.tracks {
+        if opened(t) {
+            t.fx = crate::container::playable(&t.fx, t.pairs() as usize * 2).into_owned();
+        }
+    }
+    if crate::container::needs_play(&q.master.fx) {
+        q.master.fx = crate::container::playable(&q.master.fx, q.master.pairs() as usize * 2).into_owned();
+    }
     Cow::Owned(q)
 }
 
