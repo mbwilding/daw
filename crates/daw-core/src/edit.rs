@@ -852,6 +852,9 @@ impl Edit {
                     p.note_id(i.id.0);
                 }
                 let mut track = *track;
+                for i in track.items.iter_mut().filter(|i| i.id.0 == 0) {
+                    i.id = p.alloc_item();
+                }
                 for s in &mut track.sends {
                     if s.id.0 == 0 {
                         s.id = p.alloc_send();
