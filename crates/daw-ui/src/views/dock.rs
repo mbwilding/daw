@@ -51,7 +51,7 @@ fn analyser(s: &State) -> El {
         .gap(8.0)
         .py(12.0)
         .px(14.0)
-        .child(row().justify_between().child(text("Master · Spectrum").font(SMALL).color(TEXT_2())).child(text("dB · 4096 pt · Hann").font(MONO).color(FAINT())))
+        .child(row().justify_between().child(text("Master · Spectrum").font(SMALL).color(TEXT_2())).child(text("dB · 8192 pt · Hann").font(MONO).color(FAINT())))
         .child(row().grow(1.0).min_h(0.0).gap(8.0).child(db_axis).child(area))
         .child(hz_axis);
     let loudness = row()

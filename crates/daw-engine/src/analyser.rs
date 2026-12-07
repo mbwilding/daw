@@ -12,7 +12,7 @@ pub const BANDS: usize = 64;
 pub const WATCH_BANDS: usize = 160;
 pub const WATCH_LOW: f32 = 10.0;
 pub const WATCH_HIGH: f32 = 24_000.0;
-const FFT: usize = 4096;
+const FFT: usize = 8192;
 /// The quietest level the spectrum shows; its bands run from here to 0 dB.
 pub const FLOOR_DB: f32 = -72.0;
 
@@ -364,6 +364,8 @@ pub(crate) struct Meter {
     scratch: Vec<Complex<f32>>,
     window: Vec<f32>,
     edges: [usize; BANDS + 1],
+    /// Each band's centre, in bins.
+    centres: [f32; BANDS],
     pub out: Analysis,
 }
 
@@ -375,6 +377,7 @@ impl Meter {
             let f = 20.0 * 1000f64.powf(i as f64 / BANDS as f64);
             *e = ((f / sample_rate * FFT as f64).round() as usize).clamp(1, FFT / 2);
         }
+        let centres = std::array::from_fn(|b| (20.0 * 1000f64.powf((b as f64 + 0.5) / BANDS as f64) / sample_rate * FFT as f64).min((FFT / 2 - 1) as f64) as f32);
         Self {
             loudness: Loudness::new(sample_rate),
             sub_lr: [0.0; 3],
@@ -384,6 +387,7 @@ impl Meter {
             scratch: vec![Complex::default(); FFT],
             window,
             edges,
+            centres,
             out: Analysis::default(),
         }
     }
@@ -417,7 +421,13 @@ impl Meter {
         let full_scale = FFT as f32 / 4.0;
         for b in 0..BANDS {
             let (lo, hi) = (self.edges[b], self.edges[b + 1].max(self.edges[b] + 1).min(FFT / 2));
-            let mag = self.scratch[lo..hi].iter().map(|c| c.norm()).fold(0.0f32, f32::max) / full_scale;
+            // A band narrower than a bin reads between its neighbours, rather than a step.
+            let mag = if hi.saturating_sub(lo) > 1 {
+                self.scratch[lo..hi].iter().map(|c| c.norm()).fold(0.0f32, f32::max)
+            } else {
+                let (i, t) = (self.centres[b] as usize, self.centres[b].fract());
+                self.scratch[i].norm() * (1.0 - t) + self.scratch[i + 1].norm() * t
+            } / full_scale;
             let db = if mag > 1e-9 { 20.0 * mag.log10() } else { FLOOR_DB };
             let level = ((db - FLOOR_DB) / -FLOOR_DB).clamp(0.0, 1.0);
             let old = self.out.spectrum[b];
