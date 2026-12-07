@@ -1107,7 +1107,10 @@ fn scale(view: FreqView, w: f32, h: f32, db: f32, step: f32) -> Vec<El> {
     let mut v = step;
     while v < db {
         labels.push(text(format!("{v:.0}")).font(SCALE).color(GHOST()).absolute(w - 16.0, y(v) - 10.0));
-        labels.push(text(format!("−{v:.0}")).font(SCALE).color(GHOST()).absolute(w - 18.0, y(-v) + 2.0));
+        // The bottom corner is the frequency labels'.
+        if y(-v) < h - 24.0 {
+            labels.push(text(format!("−{v:.0}")).font(SCALE).color(GHOST()).absolute(w - 18.0, y(-v) + 2.0));
+        }
         v += step;
     }
     labels

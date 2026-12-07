@@ -847,17 +847,21 @@ fn header(s: &State, t: &Track, info: RowInfo) -> El {
             .on_hover_change(move |s: &mut State, inside, _| s.name_hover = if inside { Some(id) } else { s.name_hover.filter(|&h| h != id) })
     };
 
+    let indent = (depth as f32 * 12.0).min(36.0);
+    // Indented rows leave out the rarer switches while they're off, so the rest fit.
+    let monitor = indent <= 12.0 || t.monitor;
+    let polarity = indent <= 0.0 || t.polarity;
     let toggles = row()
-        .gap(4.0)
+        .gap(2.0)
         .child(
             chip(&format!("arm-{}", id.0), "R", t.armed, REC(), format!("Arm {} for recording ({}); right click for inputs", t.name, s.input_label(t.input)), 24.0)
                 .on_press(move |s: &mut State| toggle(s, id, "Arm"))
                 .on_secondary_press(move |s: &mut State, at, tx: &mut Tx| input_menu(s, id, at, tx)),
         )
-        .child(chip(&format!("mon-{}", id.0), "I", t.monitor, AMBER(), format!("Hear the input through {} while armed", t.name), 24.0).on_press(move |s: &mut State| toggle(s, id, "Monitor")))
+        .children(monitor.then(|| chip(&format!("mon-{}", id.0), "I", t.monitor, AMBER(), format!("Hear the input through {} while armed", t.name), 24.0).on_press(move |s: &mut State| toggle(s, id, "Monitor"))))
         .child(super::mute_chip(&format!("mute-{}", id.0), t, 24.0))
         .child(super::solo_chip(&format!("solo-{}", id.0), t, 24.0))
-        .child(super::strip::polarity_chip(&format!("polarity-{}", id.0), t, 24.0))
+        .children(polarity.then(|| super::strip::polarity_chip(&format!("polarity-{}", id.0), t, 24.0)))
         .child(auto_chip(t))
         .child(
             chip(&format!("fx-{}", id.0), "FX", !t.fx.is_empty(), CYAN(), format!("{} FX chain: Ctrl click to bypass it, Alt click to clear it, drag onto another track to copy it (Shift to move)", t.name), 30.0)
@@ -902,7 +906,6 @@ fn header(s: &State, t: &Track, info: RowInfo) -> El {
     } else {
         el().w(18.0)
     };
-    let indent = (depth as f32 * 12.0).min(36.0);
     let frozen = t.frozen.is_some().then(|| {
         row()
             .key(format!("frozen-{}", id.0))

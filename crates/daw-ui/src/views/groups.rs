@@ -103,14 +103,14 @@ pub fn marks(s: &State, t: &Track) -> Option<El> {
 }
 
 const NAME_W: f32 = 170.0;
-const CELL_W: f32 = 54.0;
+const CELL_W: f32 = 56.0;
 
 fn role_text(r: Option<Role>) -> &'static str {
     match r {
         None => "",
-        Some(Role::Both) => "L/F",
-        Some(Role::Lead) => "L",
-        Some(Role::Follow) => "F",
+        Some(Role::Both) => "Both",
+        Some(Role::Lead) => "Lead",
+        Some(Role::Follow) => "Follow",
     }
 }
 
@@ -169,8 +169,8 @@ fn member_row(t: &Track, g: &Group) -> El {
     let vca = cell(
         format!("grp-{}-{}-vca", gid.0, id.0),
         match m.vca {
-            Some(Vca::Lead) => "L",
-            Some(Vca::Follow) => "F",
+            Some(Vca::Lead) => "Lead",
+            Some(Vca::Follow) => "Follow",
             None => "",
         },
         m.vca.is_some(),
@@ -205,7 +205,7 @@ pub fn view(s: &State) -> El {
     let shown = s.shown_group().map(|g| g.id);
     let list = col()
         .key("groups-list")
-        .w(300.0)
+        .w(240.0)
         .gap(6.0)
         .child(row().justify_between().center_y().child(kit::caption("Groups")).child(kit::text_button("group-new", "New group", Some(CYAN())).label("New group from the selected tracks").on_press(|s: &mut State| s.new_group())))
         .children(s.project.groups.iter().map(|g| group_row(s, g, Some(g.id) == shown)))
@@ -221,9 +221,8 @@ pub fn view(s: &State) -> El {
                 .min_w(0.0)
                 .min_h(0.0)
                 .gap(6.0)
-                .child(head)
-                .child(col().key("groups-rows").grow(1.0).min_h(0.0).scroll_xy().child(rows))
-                .child(text("L/F leads and follows, L only leads, F only follows. A VCA lead's fader scales its followers without moving theirs; VCA pre scales a follower before its effects. No lead keeps a member that follows from leading. Hold Shift as you take a control to move it alone.").font(SMALL).color(FAINT()))
+                .child(col().key("groups-rows").grow(1.0).min_h(0.0).gap(6.0).scroll_xy().child(head).child(rows))
+                .child(text("Click a cell to step through Both (leads and follows), Lead and Follow. A VCA lead's fader scales its followers without moving theirs; VCA pre scales a follower before its effects. No lead keeps a member that follows from leading. Hold Shift as you take a control to move it alone.").font(SMALL).color(FAINT()).wrap())
         }
     };
     row().key("groups-panel").grow(1.0).min_h(0.0).gap(18.0).padding(16.0).items_stretch().child(list).child(grid)
