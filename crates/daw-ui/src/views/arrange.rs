@@ -631,6 +631,8 @@ pub enum ButtonDrag {
     Marquee { act: Act, from: (TrackId, f64), to: (TrackId, f64) },
     /// A region being drawn over this time.
     Region { from: f64, to: f64, free: bool },
+    /// A comp area being drawn on a fixed lane, as `lane_swipe` holds it.
+    Comp { free: bool },
     /// Selecting time, drawing a razor area, or jogging or scrubbing, each as its left drag does.
     Time,
     Razor,
@@ -1740,6 +1742,16 @@ pub(crate) fn button_drag(s: &mut State, id: TrackId, rows: &[TrackId], d: &Drag
                     ButtonDrag::Razor
                 }
                 Act::HandScroll => ButtonDrag::Hand { view, bars, rows_y, zoom: false, vertical: true },
+                Act::CompArea | Act::CompAreaFree => {
+                    let Some(lane) = lane_under(s, id, d.start_y) else {
+                        s.notice = Some("Comp areas are made on a track's fixed lanes: Track > Lanes".into());
+                        s.button_drag = None;
+                        return;
+                    };
+                    let at = if act.free() { secs_free(s, x0) } else { secs_at(s, x0) };
+                    s.lane_swipe = Some((id, lane, (at, at)));
+                    ButtonDrag::Comp { free: act.free() }
+                }
                 Act::Jog | Act::Scrub | Act::JogLooped | Act::ScrubLooped | Act::CursorOnly => {
                     let at = if act == Act::Jog { secs_at(s, x0) } else { secs_free(s, x0) };
                     heard_drag(s, act, Phase::Down, at);
@@ -1758,6 +1770,12 @@ pub(crate) fn button_drag(s: &mut State, id: TrackId, rows: &[TrackId], d: &Drag
                 t.x = d.x;
             }
             stretch_selection(s);
+        }
+        (Phase::Move, Some(ButtonDrag::Comp { free })) => {
+            let (a, b) = (if free { secs_free(s, x0) } else { secs_at(s, x0) }, if free { secs_free(s, d.x) } else { secs_at(s, d.x) });
+            if let Some(w) = s.lane_swipe.as_mut() {
+                w.2 = (a.min(b), a.max(b));
+            }
         }
         (Phase::Move, Some(ButtonDrag::Razor)) => {
             let (to, y) = track_at(s, rows, id, d.start_y + d.dy);
@@ -1778,6 +1796,14 @@ pub(crate) fn button_drag(s: &mut State, id: TrackId, rows: &[TrackId], d: &Drag
                     s.set_selection(range);
                 }
                 Some(ButtonDrag::Razor) => s.razor_drag = None,
+                Some(ButtonDrag::Comp { .. }) => {
+                    if let Some((track, lane, span)) = s.lane_swipe.take().filter(|_| !d.cancelled()) {
+                        if s.project.track(track).and_then(|t| t.comp_area(lane, span)).is_none() {
+                            s.notice = Some("Drag across a source lane, not the comp lane, to make a comp area".into());
+                        }
+                        s.comp_swipe(track, lane, span);
+                    }
+                }
                 Some(ButtonDrag::Heard) => heard_drag(s, Act::None, Phase::Up, s.cursor),
                 Some(ButtonDrag::Pressed { middle: true, .. }) if !moved && !d.cancelled() => match mouse::act_for(&s.settings, "arrange-middle-click", tx.mods()) {
                     Act::CursorFree => s.seek(secs_free(s, d.x)),
@@ -4163,6 +4189,46 @@ mod tests {
         drag(&mut rt, (r[0] + r[2] - 2.0, r[1] + r[3] / 2.0), (one, 0.0), &mut clock);
         let got = comp(&rt.state);
         assert!((got[0].0 - 3.0).abs() < 1e-3 && (got[0].1 - 5.0).abs() < 1e-3, "its end drags out: {got:?}");
+    }
+
+    #[test]
+    fn ctrl_shift_right_drag_draws_a_comp_area_on_the_lane_under_it() {
+        let (mut rt, id, _, _) = lane_window();
+        let mut clock = 0.1;
+        (rt.state.snap, rt.state.view, rt.state.bars) = (false, 0.0, 3.0);
+        let mut lanes = daw_core::project::FixedLanes::new(3);
+        lanes.comp_lane = Some(0);
+        rt.update(|s, _| {
+            s.edit("Lanes", Edit::FixedLanes { id, lanes: Some(lanes) });
+            s.edit("Items", Edit::SetItems { track: id, items: vec![Item { lane: 1, ..Item::audio("one.wav", 0.0, 6.0) }, Item { lane: 2, ..Item::audio("two.wav", 0.0, 6.0) }] });
+        });
+        clock += 0.2;
+        rt.frame(clock);
+        let two = rt.state.project.tracks[0].items[1].id;
+        let item = crate::cursor::rect(&rt, &format!("item-{}", two.0));
+        let lane = crate::cursor::rect(&rt, &format!("lane-{}", id.0));
+        let x = |s: &State, secs: f64| lane[0] + x_of(s, secs);
+        let (x0, x1) = (x(&rt.state, 2.0), x(&rt.state, 3.5));
+        let y = item[1] + item[3] / 2.0;
+        rt.physical_input(rune_ui::PhysicalInput::Modifiers(crate::cursor::mods(true, false, true)));
+        rt.pointer_move(x0, y);
+        rt.frame(clock);
+        rt.button_down(x0, y, rune_ui::PointerButton::Secondary);
+        for k in 1..=6 {
+            rt.pointer_move(x0 + (x1 - x0) * k as f32 / 6.0, y);
+            rt.frame(clock + k as f64 * 0.016);
+        }
+        assert!(rt.state.lane_swipe.is_some_and(|w| w.1 == 2), "the area shows on the lane as it's drawn");
+        rt.button_up(x1, y, rune_ui::PointerButton::Secondary);
+        clock += 0.5;
+        rt.frame(clock);
+        rt.physical_input(rune_ui::PhysicalInput::Modifiers(rune_ui::Mods::default()));
+        let f = rt.state.project.tracks[0].fixed_lanes.as_ref().unwrap();
+        assert_eq!(f.comp.len(), 1, "one comp area");
+        let c = f.comp[0];
+        assert!(c.lane == 2 && (c.start - 2.0).abs() < 1e-3 && (c.end - 3.5).abs() < 1e-3, "from lane 2 over the drag: {c:?}");
+        let comped: Vec<_> = rt.state.project.tracks[0].items.iter().filter(|i| i.lane == 0).map(|i| i.take().unwrap().name.clone()).collect();
+        assert_eq!(comped, ["two"], "comped onto the comp lane");
     }
 
     #[test]

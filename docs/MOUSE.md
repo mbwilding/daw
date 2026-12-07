@@ -79,7 +79,7 @@ A time signature change without a tempo point beside it drags by bars. A combine
 | | Alt / Shift+Alt right drag | Razor area / add a razor area | Same | same |
 | | Ctrl+Alt right drag | Marquee zoom | Same: across to its time, and the tracks it covers share the view's height, scrolled to the first | same (was: across only) |
 | | Ctrl+Alt+Shift right drag | Hand scroll | Same | same (new) |
-| | Ctrl+Shift right drag | Create fixed lane comp area | Nothing | missing: comp areas are made from the lanes' menus |
+| | Ctrl+Shift right drag | Create fixed lane comp area | Same: on a track with fixed lanes, the lane it starts on is comped onto the comp lane over the time dragged, shown as it's drawn; snapped, and an "ignoring snap" choice too | same (new) |
 | Arrange middle drag (`arrange-middle`) | middle drag | Jog audio | Same as the cursor handle's jog | same (new) |
 | | Shift middle drag | Hand scroll | Same, across and down | same (new) |
 | | Ctrl middle drag | Scrub audio | Same as the cursor handle's scrub | same (new) |

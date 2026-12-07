@@ -201,6 +201,8 @@ acts! {
     DrawRegion "draw-region" "Draw region",
     DrawRegionFree "draw-region-free" "Draw region ignoring snap",
     ZoomPrev "zoom-prev" "Restore previous zoom level",
+    CompArea "comp-area" "Create fixed lane comp area",
+    CompAreaFree "comp-area-free" "Create fixed lane comp area ignoring snap",
 }
 
 impl Act {
@@ -232,6 +234,7 @@ impl Act {
                 | Act::FadeAloneFree
                 | Act::FadeStretchFree
                 | Act::FadeRelativeFree
+                | Act::CompAreaFree
                 | Act::LoopEditFree
                 | Act::LoopMoveFree
                 | Act::CursorFree
@@ -341,7 +344,7 @@ mod table {
         place("ruler-double", "Ruler double click", &[LoopRegion], [LoopRegion, None, LoopRegion, LoopRegion, None, None, None, None]),
         place("cursor-handle", "Edit cursor handle left drag", &[Jog, Scrub, JogLooped, ScrubLooped, CursorOnly], [Jog, None, Scrub, JogLooped, None, None, ScrubLooped, None]),
         place("ruler-lanes", "Ruler marker/region lanes left drag", &[HandScroll, HandScrollZoom, AddMarker, DrawRegion, DrawRegionFree], [HandScroll, AddMarker, HandScrollZoom, DrawRegion, None, None, None, None]),
-        place("arrange-right", "Arrange view right drag", &[MarqueeItems, MarqueeItemsAdd, MarqueeToggle, MarqueeTime, MarqueeTimeFree, SelectTime, Razor, RazorAdd, MarqueeZoom, HandScroll], [MarqueeItems, MarqueeItemsAdd, SelectTime, Razor, None, RazorAdd, MarqueeZoom, HandScroll]),
+        place("arrange-right", "Arrange view right drag", &[MarqueeItems, MarqueeItemsAdd, MarqueeToggle, MarqueeTime, MarqueeTimeFree, SelectTime, Razor, RazorAdd, MarqueeZoom, HandScroll, CompArea, CompAreaFree], [MarqueeItems, MarqueeItemsAdd, SelectTime, Razor, CompArea, RazorAdd, MarqueeZoom, HandScroll]),
         place("arrange-middle", "Arrange view middle drag", &[Jog, Scrub, JogLooped, ScrubLooped, CursorOnly, HandScroll, MarqueeZoom], [Jog, HandScroll, Scrub, JogLooped, None, CursorOnly, ScrubLooped, None]),
         place("arrange-middle-click", "Arrange view middle click", &[Cursor, CursorFree, ZoomPrev], [CursorFree, None, ZoomPrev, None, None, None, None, None]),
         place("marker", "Marker left drag", &[Move, MoveFree, Copy, CopyFree], [Move, MoveFree, Copy, None, CopyFree, None, None, None]),
@@ -516,7 +519,7 @@ mod tests {
         assert_eq!((row("xfade-double")[0], row("xfade-double")[3]), (XfadeEditor, ResetXfade));
         assert_eq!(row("env-point-double")[..3], [Reset, None, PointEditor]);
         assert_eq!(row("cursor-handle"), [Jog, None, Scrub, JogLooped, None, None, ScrubLooped, None]);
-        assert_eq!(row("arrange-right"), [MarqueeItems, MarqueeItemsAdd, SelectTime, Razor, None, RazorAdd, MarqueeZoom, HandScroll]);
+        assert_eq!(row("arrange-right"), [MarqueeItems, MarqueeItemsAdd, SelectTime, Razor, CompArea, RazorAdd, MarqueeZoom, HandScroll]);
         assert_eq!(row("arrange-middle"), [Jog, HandScroll, Scrub, JogLooped, None, CursorOnly, ScrubLooped, None]);
         assert_eq!(row("arrange-middle-click")[..3], [CursorFree, None, ZoomPrev]);
         assert_eq!(row("ruler-lanes")[..4], [HandScroll, AddMarker, HandScrollZoom, DrawRegion]);
