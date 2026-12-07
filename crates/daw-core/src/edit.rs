@@ -745,6 +745,13 @@ impl Edit {
     pub fn duplicate_tracks(p: &Project, ids: &[TrackId]) -> Option<(Edit, Vec<TrackId>)> {
         let picked: Vec<&Track> = p.tracks.iter().filter(|t| ids.contains(&t.id)).collect();
         let last = p.index_of(picked.last()?.id)?;
+        Some(Edit::insert_copies(p, &picked, last + 1))
+    }
+
+    /// Insert copies of `picked` at `index`, each with ids of its own, and say what they are.
+    /// A copy whose folder is among them goes in that folder's copy, and sends to tracks that
+    /// are gone are left behind.
+    pub fn insert_copies(p: &Project, picked: &[&Track], index: usize) -> (Edit, Vec<TrackId>) {
         let mut next = p.next_id;
         let mut fresh = || {
             next += 1;
@@ -755,7 +762,7 @@ impl Edit {
         for (k, t) in picked.iter().enumerate() {
             let mut copy = (*t).clone();
             copy.id = new_ids[k];
-            copy.parent = t.parent.map(|up| picked.iter().position(|u| u.id == up).map_or(up, |j| new_ids[j]));
+            copy.parent = t.parent.and_then(|up| picked.iter().position(|u| u.id == up).map(|j| new_ids[j]).or_else(|| p.track(up).map(|_| up)));
             for i in &mut copy.items {
                 i.id = ItemId(fresh());
                 for take in &mut i.takes {
@@ -764,12 +771,13 @@ impl Edit {
                     }
                 }
             }
+            copy.sends.retain(|s| p.track(s.to).is_some());
             for s in &mut copy.sends {
                 s.id = SendId(0);
             }
-            edits.push(Edit::InsertTrack { index: last + 1 + k, track: Box::new(copy) });
+            edits.push(Edit::InsertTrack { index: index + k, track: Box::new(copy) });
         }
-        Some((Edit::Batch(edits), new_ids))
+        (Edit::Batch(edits), new_ids)
     }
 
     /// Make `take` play for the part of item `index` between `a` and `b`, splitting it there;

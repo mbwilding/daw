@@ -1,10 +1,9 @@
-//! REAPER's item clipboard and the item actions beside it: copy, cut and paste at the edit
-//! cursor, select all, split at the time selection, set the loop's ends and mute by focus.
+//! REAPER's clipboard and the item actions beside it: copy, cut and paste items or tracks, select all, split at the time selection, set the loop's ends and mute by focus.
 
 use crate::app::State;
 use crate::media::ItemRef;
 use daw_core::ripple::Gap;
-use daw_core::{Edit, Item, ItemId, Source, TrackId};
+use daw_core::{Edit, Item, ItemId, Source, Track, TrackId};
 
 /// A copied item: how many tracks below the first it was, how long after the earliest it
 /// started, and the item.
@@ -15,12 +14,50 @@ pub struct Copied {
 }
 
 impl State {
+    /// REAPER's copy, cut and paste: items while any are selected, the selected tracks while
+    /// none are.
+    pub fn copy_focused(&mut self) {
+        if self.item.is_some() {
+            self.copy_items();
+            return;
+        }
+        let ids = self.selected_tracks();
+        let tracks: Vec<Track> = self.project.tracks.iter().filter(|t| ids.contains(&t.id)).cloned().collect();
+        if !tracks.is_empty() {
+            self.track_clipboard = tracks;
+            self.item_clipboard.clear();
+        }
+    }
+
+    pub fn cut_focused(&mut self) {
+        if self.item.is_some() {
+            return self.cut_items();
+        }
+        let ids = self.selected_tracks();
+        self.copy_focused();
+        for id in ids {
+            self.delete_track(id);
+        }
+    }
+
+    pub fn paste_focused(&mut self) {
+        if self.track_clipboard.is_empty() {
+            return self.paste_items();
+        }
+        let index = self.selected.and_then(|id| self.project.index_of(id)).map_or(self.project.tracks.len(), |i| i + 1);
+        let picked: Vec<&Track> = self.track_clipboard.iter().collect();
+        let (edit, copies) = Edit::insert_copies(&self.project, &picked, index);
+        self.edit(if copies.len() > 1 { "Paste tracks" } else { "Paste track" }, edit);
+        self.select_tracks(&copies);
+    }
+
     pub fn copy_items(&mut self) -> bool {
         let ids: Vec<ItemId> = self.selected_items().iter().filter_map(|&r| self.item(r).map(|i| i.id)).collect();
         let ids = self.grouped_items(&ids);
         let found: Vec<(usize, &Item)> = self.project.tracks.iter().enumerate().flat_map(|(k, t)| t.items.iter().filter(|i| ids.contains(&i.id)).map(move |i| (k, i))).collect();
         let (Some(top), Some(start)) = (found.iter().map(|f| f.0).min(), found.iter().map(|f| f.1.position).reduce(f64::min)) else { return false };
         self.item_clipboard = found.into_iter().map(|(k, i)| Copied { row: k - top, after: i.position - start, item: i.clone() }).collect();
+        self.track_clipboard.clear();
         true
     }
 
@@ -30,10 +67,9 @@ impl State {
         }
     }
 
-    /// Paste at the edit cursor from the selected track down, and leave the cursor after them.
-    /// Items that would fall below the last track go on it.
+    /// Paste at the edit cursor from the selected track down, adding tracks where they run
+    /// out, and leave the cursor after them.
     pub fn paste_items(&mut self) {
-        let Some(last) = self.project.tracks.len().checked_sub(1) else { return };
         if self.item_clipboard.is_empty() {
             return;
         }
@@ -42,11 +78,21 @@ impl State {
         let span = self.item_clipboard.iter().map(|c| c.after + c.item.length).fold(0.0, f64::max);
         let newest = self.project.tracks.iter().flat_map(|t| t.items.iter().map(|i| i.group)).max().unwrap_or(0);
         let mut groups = Vec::new();
+        let rows = first + self.item_clipboard.iter().map(|c| c.row).max().unwrap_or(0) + 1;
         let mut edits = Vec::new();
+        let mut ids: Vec<TrackId> = self.project.tracks.iter().map(|t| t.id).collect();
+        for (k, index) in (ids.len()..rows).enumerate() {
+            let mut track = self.fresh_track(k);
+            track.id = TrackId(self.project.next_id + k as u64);
+            ids.push(track.id);
+            edits.push(Edit::InsertTrack { index, track: Box::new(track) });
+        }
+        let added = edits.len();
         let mut gaps: Vec<(TrackId, Option<u16>, Gap)> = Vec::new();
-        let mut placed: Vec<(TrackId, usize)> = Vec::new();
+        let mut placed: Vec<TrackId> = Vec::new();
         for c in &self.item_clipboard {
-            let track = &self.project.tracks[(first + c.row).min(last)];
+            let id = ids[first + c.row];
+            let there: &[Item] = self.project.track(id).map_or(&[], |t| &t.items);
             let mut item = c.item.clone();
             item.id = ItemId(0);
             item.position = at + c.after;
@@ -60,16 +106,16 @@ impl State {
                 });
                 item.group = newest + 1 + k as u64;
             }
-            let before = placed.iter().filter(|p| p.0 == track.id).count();
-            let index = track.items.partition_point(|i| i.position <= item.position) + before;
-            placed.push((track.id, index));
-            if !gaps.iter().any(|g| g.0 == track.id) {
-                gaps.push((track.id, None, Gap::Shift { at, by: span }));
+            let before = placed.iter().filter(|&&p| p == id).count();
+            let index = there.partition_point(|i| i.position <= item.position) + before;
+            placed.push(id);
+            if self.project.track(id).is_some() && !gaps.iter().any(|g| g.0 == id) {
+                gaps.push((id, None, Gap::Shift { at, by: span }));
             }
-            edits.push(Edit::InsertItem { track: track.id, index, item: Box::new(item) });
+            edits.push(Edit::InsertItem { track: id, index, item: Box::new(item) });
         }
         let before = self.project.next_id;
-        self.ripple_edit(if edits.len() > 1 { "Paste items" } else { "Paste item" }, Edit::Batch(edits), &gaps, &[]);
+        self.ripple_edit(if edits.len() - added > 1 { "Paste items" } else { "Paste item" }, Edit::Batch(edits), &gaps, &[]);
         let copies: Vec<ItemId> = self.project.tracks.iter().flat_map(|t| t.items.iter().map(|i| i.id)).filter(|id| id.0 >= before).collect();
         self.pick_only(copies);
         self.seek_edit_cursor(at + span);
@@ -185,6 +231,29 @@ mod tests {
         assert_eq!(count(&s), n, "cut takes the pasted ones back out");
         s.paste_items();
         assert_eq!(count(&s), 2 * n, "and keeps them to paste");
+    }
+
+    #[test]
+    fn pasting_below_the_last_track_adds_tracks_and_tracks_copy_too() {
+        let mut s = State::new();
+        crate::demo::items(&mut s);
+        let tracks = s.project.tracks.len();
+        s.select_all_items();
+        s.copy_focused();
+        s.selected = Some(s.project.tracks[tracks - 1].id);
+        let n = count(&s);
+        s.paste_focused();
+        assert!(s.project.tracks.len() > tracks);
+        assert_eq!(count(&s), 2 * n);
+        s.undo();
+        assert_eq!((s.project.tracks.len(), count(&s)), (tracks, n), "one step");
+        s.click_track(s.project.tracks[0].id, Default::default());
+        s.copy_focused();
+        s.paste_focused();
+        assert_eq!(s.project.tracks.len(), tracks + 1);
+        assert_eq!(s.project.tracks[1].name, s.project.tracks[0].name);
+        s.cut_focused();
+        assert_eq!(s.project.tracks.len(), tracks);
     }
 
     #[test]

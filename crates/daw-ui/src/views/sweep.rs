@@ -13,7 +13,6 @@ use daw_core::TrackId;
 use daw_core::fx::{Builtin, CHORUS_FAST, Chorus, ChorusMode, Flanger, LfoShape, PHASER_ENV_OCTAVES, Phaser};
 use rune_ui::{Color, Cursor, Drag, El, Shape, Tx, WheelEvent, canvas, col, el, text};
 
-const RATE: f32 = super::eq::RATE;
 const DB: f32 = 24.0;
 /// How tall the LFO strip under the display is.
 const STRIP: f32 = 36.0;
@@ -161,12 +160,12 @@ fn flanger_shape(f: &Flanger, n: &Now, piano: bool, [w, h]: [f32; 2]) -> Shape {
     let mut sh = Shape::new();
     let (lo, hi) = (f.sweep(-1.0, 0.0), f.sweep(1.0, 0.0));
     for pos in [lo, hi] {
-        sh = sh.stroke(line(&daw_dsp::flanger_response(f, pos, RATE, &fs), &fs, [w, h]), 1.0, fg(0.18));
+        sh = sh.stroke(line(&daw_dsp::flanger_response(f, pos, super::eq::rate(), &fs), &fs, [w, h]), 1.0, fg(0.18));
     }
-    let left = line(&daw_dsp::flanger_response(f, n.at[0], RATE, &fs), &fs, [w, h]);
+    let left = line(&daw_dsp::flanger_response(f, n.at[0], super::eq::rate(), &fs), &fs, [w, h]);
     sh = under(sh, &left, h / 2.0, CYAN().alpha(0.1));
     if (n.at[0] - n.at[1]).abs() > 1e-3 {
-        sh = sh.stroke(line(&daw_dsp::flanger_response(f, n.at[1], RATE, &fs), &fs, [w, h]), 1.5, VIOLET().alpha(0.85));
+        sh = sh.stroke(line(&daw_dsp::flanger_response(f, n.at[1], super::eq::rate(), &fs), &fs, [w, h]), 1.5, VIOLET().alpha(0.85));
     }
     sh = sh.stroke(left, 2.0, CYAN());
     if piano {
@@ -188,13 +187,13 @@ fn phaser_shape(p: &Phaser, n: &Now, piano: bool, [w, h]: [f32; 2]) -> Shape {
     let mut sh = Shape::new();
     let (a, b) = (fx_kit::freq_x(lo, w), fx_kit::freq_x(hi, w));
     sh = sh.rect([a, 0.0, (b - a).max(1.0), h], VIOLET().alpha(0.05)).rect([a - 1.0, 0.0, 2.0, h], VIOLET().alpha(0.5)).rect([b - 1.0, 0.0, 2.0, h], VIOLET().alpha(0.5));
-    let left = line(&daw_dsp::phaser_response(p, n.at[0], RATE, &fs), &fs, [w, h]);
+    let left = line(&daw_dsp::phaser_response(p, n.at[0], super::eq::rate(), &fs), &fs, [w, h]);
     sh = under(sh, &left, h / 2.0, VIOLET().alpha(0.1));
     if (n.at[0] - n.at[1]).abs() > 1e-3 {
-        sh = sh.stroke(line(&daw_dsp::phaser_response(p, n.at[1], RATE, &fs), &fs, [w, h]), 1.5, CYAN().alpha(0.8));
+        sh = sh.stroke(line(&daw_dsp::phaser_response(p, n.at[1], super::eq::rate(), &fs), &fs, [w, h]), 1.5, CYAN().alpha(0.8));
     }
     sh = sh.stroke(left, 2.0, VIOLET());
-    for hz in daw_dsp::phaser_notches(p, n.at[0], RATE) {
+    for hz in daw_dsp::phaser_notches(p, n.at[0], super::eq::rate()) {
         let x = fx_kit::freq_x(hz, w);
         sh = sh.fill(vec![[x - 4.0, h - 8.0], [x + 4.0, h - 8.0], [x, h - 2.0]], VIOLET().alpha(0.9));
     }
@@ -562,8 +561,8 @@ mod tests {
         let mut n = now(&State::new(), &b);
         assert!(n.at[0] == 0.0 && n.at[1] > 0.5, "at rest the right side runs ahead by the stereo offset");
         n.at = [1.0, 1.0];
-        let up = daw_dsp::phaser_notches(&p, n.at[0], RATE);
-        let rest = daw_dsp::phaser_notches(&p, 0.0, RATE);
+        let up = daw_dsp::phaser_notches(&p, n.at[0], crate::views::eq::RATE);
+        let rest = daw_dsp::phaser_notches(&p, 0.0, crate::views::eq::RATE);
         assert_eq!(up.len(), 4);
         assert!(up[0] > rest[0] * 1.9, "an octave up moves the notches up an octave");
         let curves = lfo_curves(&Builtin::Chorus(Chorus { voices: 6.0, ..Chorus::default() }), &now(&State::new(), &Builtin::new("Chorus").unwrap()));

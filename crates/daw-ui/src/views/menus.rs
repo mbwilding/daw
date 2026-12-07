@@ -166,9 +166,9 @@ fn edit_menu(s: &State) -> PopupMenu {
         .item(item("undo", &s.history.undo_label().map(|l| format!("Undo {l}")).unwrap_or("Undo".into())).enabled(s.history.undo_label().is_some()))
         .item(item("redo", &s.history.redo_label().map(|l| format!("Redo {l}")).unwrap_or("Redo".into())).enabled(s.history.redo_label().is_some()))
         .separator()
-        .item(item("item-cut", "Cut items").enabled(s.item.is_some()))
-        .item(item("item-copy", "Copy items").enabled(s.item.is_some()))
-        .item(item("item-paste", "Paste items").enabled(!s.item_clipboard.is_empty()))
+        .item(item("item-cut", "Cut items or tracks").enabled(s.item.is_some() || has))
+        .item(item("item-copy", "Copy items or tracks").enabled(s.item.is_some() || has))
+        .item(item("item-paste", "Paste items or tracks").enabled(!s.item_clipboard.is_empty() || !s.track_clipboard.is_empty()))
         .item(item("items-select-all", "Select all items"))
         .item(item("split-selection", "Split items at time selection").enabled(s.selection.is_some()))
         .item(item("loop-set-start", "Set loop start point"))
@@ -745,6 +745,15 @@ pub enum Cmd {
     NotesSplit,
     NotesJoin,
     NotesInsert,
+    NotesCopy,
+    NotesCut,
+    NotesPaste,
+    NotesDuplicate,
+    NotesInvert,
+    PitchCursorUp,
+    PitchCursorDown,
+    PitchCursorOctaveUp,
+    PitchCursorOctaveDown,
     /// Mute the selected notes, or every note when none are, or unmute them when all are muted.
     NotesMute,
     NotesClearPitch,
@@ -1167,6 +1176,15 @@ impl Cmd {
             "notes-split" => Cmd::NotesSplit,
             "notes-join" => Cmd::NotesJoin,
             "notes-insert" => Cmd::NotesInsert,
+            "notes-copy" => Cmd::NotesCopy,
+            "notes-cut" => Cmd::NotesCut,
+            "notes-paste" => Cmd::NotesPaste,
+            "notes-duplicate" => Cmd::NotesDuplicate,
+            "notes-invert" => Cmd::NotesInvert,
+            "pitch-cursor-up" => Cmd::PitchCursorUp,
+            "pitch-cursor-down" => Cmd::PitchCursorDown,
+            "pitch-cursor-octave-up" => Cmd::PitchCursorOctaveUp,
+            "pitch-cursor-octave-down" => Cmd::PitchCursorOctaveDown,
             "notes-mute" => Cmd::NotesMute,
             "notes-clear-pitch" => Cmd::NotesClearPitch,
             "notes-up" => Cmd::NotesTranspose(1),
@@ -1526,11 +1544,9 @@ pub fn run(s: &mut State, cmd: Cmd) -> Ran {
         Cmd::PluginPictures => s.take_plugin_pictures(),
         Cmd::Split if !s.razor.is_empty() => s.razor_split(),
         Cmd::Split => s.split_at_cursor(),
-        Cmd::ItemCopy => {
-            s.copy_items();
-        }
-        Cmd::ItemCut => s.cut_items(),
-        Cmd::ItemPaste => s.paste_items(),
+        Cmd::ItemCopy => s.copy_focused(),
+        Cmd::ItemCut => s.cut_focused(),
+        Cmd::ItemPaste => s.paste_focused(),
         Cmd::SelectAllItems => s.select_all_items(),
         Cmd::SplitSelection => s.split_at_selection(),
         Cmd::LoopSetStart => s.set_loop_end(false),
@@ -1737,6 +1753,15 @@ pub fn run(s: &mut State, cmd: Cmd) -> Ran {
             s.join_notes();
         }
         Cmd::NotesInsert => s.insert_note(),
+        Cmd::NotesCopy => s.copy_notes(),
+        Cmd::NotesCut => s.cut_notes(),
+        Cmd::NotesPaste => s.paste_notes(),
+        Cmd::NotesDuplicate => s.duplicate_notes(),
+        Cmd::NotesInvert => s.invert_note_selection(),
+        Cmd::PitchCursorUp => s.move_pitch_cursor(1),
+        Cmd::PitchCursorDown => s.move_pitch_cursor(-1),
+        Cmd::PitchCursorOctaveUp => s.move_pitch_cursor(12),
+        Cmd::PitchCursorOctaveDown => s.move_pitch_cursor(-12),
         Cmd::NotesMute => s.mute_notes(),
         Cmd::NotesClearPitch => s.clear_note_pitch(),
         Cmd::NotesTranspose(by) => s.transpose_notes(by),
@@ -2375,6 +2400,15 @@ pub fn notes_menu(s: &State) -> PopupMenu {
         .item(item("notes-insert", "Insert note at edit cursor (I)"))
         .item(item("notes-split", "Split notes at edit cursor (S)"))
         .item(item("notes-join", "Join notes (J)"))
+        .item(item("notes-copy", "Copy (Ctrl+C)"))
+        .item(item("notes-cut", "Cut (Ctrl+X)"))
+        .item(item("notes-paste", "Paste at edit cursor (Ctrl+V)"))
+        .item(item("notes-duplicate", "Duplicate (Ctrl+D)"))
+        .item(item("notes-invert", "Invert selection (Ctrl+I)"))
+        .item(item("pitch-cursor-up", "Pitch cursor up (Shift+Up)"))
+        .item(item("pitch-cursor-down", "Pitch cursor down (Shift+Down)"))
+        .item(item("pitch-cursor-octave-up", "Pitch cursor up an octave (Alt+Shift+Up)"))
+        .item(item("pitch-cursor-octave-down", "Pitch cursor down an octave (Alt+Shift+Down)"))
         .item(item("notes-mute", "Mute or unmute"))
         .separator()
         .item(item("notes-legato", "Set note ends to start of next note (legato)"))

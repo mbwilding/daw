@@ -84,6 +84,11 @@ pub struct State {
     /// An EQ band copied to paste into another band or another EQ.
     pub eq_clipboard: Option<daw_core::fx::EqBand>,
     pub item_clipboard: Vec<crate::item_clipboard::Copied>,
+    pub track_clipboard: Vec<daw_core::Track>,
+    /// Notes copied in the MIDI editor, starting from beat 0.
+    pub note_clipboard: Vec<daw_core::project::Note>,
+    /// The MIDI editor was clicked last, so its keys act on notes, as a REAPER window's do.
+    pub midi_focus: bool,
     /// The EQ shows a piano along the bottom of its display.
     pub eq_piano: bool,
     /// The effect editors' presets, A/B states and instance list: this person's own.
@@ -641,6 +646,9 @@ impl State {
             eq_sketch: None,
             eq_clipboard: None,
             item_clipboard: Vec::new(),
+            track_clipboard: Vec::new(),
+            note_clipboard: Vec::new(),
+            midi_focus: true,
             analyser: Default::default(),
             fx_view: Default::default(),
             eq_match_bands: crate::eq_match::MOST,
@@ -1443,6 +1451,7 @@ impl State {
     /// Show a panel under the arrange view, unfolding it if it was folded away.
     pub fn show_dock(&mut self, dock: Dock) {
         self.dock = dock;
+        self.midi_focus = true;
         if !dock.core() && !self.settings.dock_tabs.contains(&dock) {
             self.settings.dock_tabs.push(dock);
             self.save_settings();

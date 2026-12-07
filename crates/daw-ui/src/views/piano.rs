@@ -194,6 +194,8 @@ impl RowView {
 
 #[derive(Clone, Debug)]
 pub struct Piano {
+    /// Where notes inserted by key go, as REAPER's pitch cursor.
+    pub pitch_cursor: u8,
     /// The lowest pitch in view.
     pub low: u8,
     pub drag: Option<NoteDrag>,
@@ -248,7 +250,7 @@ pub struct Piano {
 
 impl Default for Piano {
     fn default() -> Self {
-        Piano { low: 48, drag: None, cc_drag: None, expr_drag: None, marquee: None, marquee_roll: Roll::Dock, marquee_pick: Pick::Add, marquee_time: None, touching: None, paint: None, right: None, inline: None, inline_low: 48, selected: Vec::new(), velocity: 100, length: None, key: None, fitted: None, added: None, erasing: false, chord: Chord::Single, ghosts: true, lane: Lane::Velocity, cc_shape: (daw_core::Shape::Square, 0.0), rows: RowView::All, first: 0, channel: 0, cc_selected: Vec::new(), cc_marquee: None, row_drag: None, loop_drag: None }
+        Piano { pitch_cursor: 60, low: 48, drag: None, cc_drag: None, expr_drag: None, marquee: None, marquee_roll: Roll::Dock, marquee_pick: Pick::Add, marquee_time: None, touching: None, paint: None, right: None, inline: None, inline_low: 48, selected: Vec::new(), velocity: 100, length: None, key: None, fitted: None, added: None, erasing: false, chord: Chord::Single, ghosts: true, lane: Lane::Velocity, cc_shape: (daw_core::Shape::Square, 0.0), rows: RowView::All, first: 0, channel: 0, cc_selected: Vec::new(), cc_marquee: None, row_drag: None, loop_drag: None }
     }
 }
 
@@ -601,6 +603,9 @@ fn grid_drag_in(s: &mut State, d: &mut Drag, tx: &mut Tx, roll: Roll) {
                     }
                 },
             };
+            if let Some(n) = drag.notes.get(drag.lead) {
+                s.piano.pitch_cursor = n.pitch;
+            }
             let created = drag.label.starts_with("Add");
             let sounding: Vec<u8> = if created || drag.mode == NoteMode::Move { drag.group.iter().filter_map(|&i| drag.notes.get(i).map(|n| n.pitch)).collect() } else { Vec::new() };
             sound_all(s, r, &sounding, s.piano.velocity);
@@ -1077,19 +1082,77 @@ impl State {
     }
 
     /// REAPER's "Insert note at edit cursor": one grid step or the last length long, at the
-    /// pitch last picked, and the cursor moves to its end.
+    /// pitch cursor, and the cursor moves to its end.
     pub fn insert_note(&mut self) {
         let Some((r, item)) = target(self) else { return };
         let f = frame(self, item, self.lives.piano_size.get());
         let start = self.cursor_beat(&f).max(0.0);
         let mut notes = item.notes().unwrap_or(&[]).to_vec();
-        let pitch = self.piano.selected.last().and_then(|&i| notes.get(i)).map_or(60, |n| n.pitch);
+        let pitch = self.piano.pitch_cursor;
         let length = self.piano.length.unwrap_or_else(|| step(self));
         let end = self.project.tempo.secs_at(self.project.tempo.qn_at(self.cursor) + length);
         notes.push(Note { start, length, pitch, velocity: self.piano.velocity, id: 0, muted: false, channel: self.piano.channel });
         let new = notes.len() - 1;
         store(self, r, "Add note", notes, vec![new]);
         self.seek(end);
+    }
+
+    pub fn move_pitch_cursor(&mut self, by: i32) {
+        self.piano.pitch_cursor = (self.piano.pitch_cursor as i32 + by).clamp(0, 127) as u8;
+    }
+
+    pub fn copy_notes(&mut self) {
+        let Some((_, item)) = target(self) else { return };
+        let notes = item.notes().unwrap_or(&[]);
+        let mut picked: Vec<Note> = self.piano.selected.iter().filter_map(|&i| notes.get(i).copied()).collect();
+        let Some(first) = picked.iter().map(|n| n.start).reduce(f64::min) else { return };
+        picked.iter_mut().for_each(|n| n.start -= first);
+        self.note_clipboard = picked;
+    }
+
+    pub fn cut_notes(&mut self) {
+        if !self.piano.selected.is_empty() {
+            self.copy_notes();
+            self.delete_notes();
+        }
+    }
+
+    /// Paste at the edit cursor, pick what was pasted and move the cursor after it.
+    pub fn paste_notes(&mut self) {
+        let Some((r, item)) = target(self) else { return };
+        let span = self.note_clipboard.iter().map(|n| n.start + n.length).fold(0.0, f64::max);
+        if self.note_clipboard.is_empty() {
+            return;
+        }
+        let at = self.cursor_beat(&frame(self, item, self.lives.piano_size.get())).max(0.0);
+        let mut notes = item.notes().unwrap_or(&[]).to_vec();
+        let from = notes.len();
+        notes.extend(self.note_clipboard.iter().map(|n| Note { start: at + n.start, id: 0, ..*n }));
+        let end = self.project.tempo.secs_at(self.project.tempo.qn_at(self.cursor) + span);
+        let selected = (from..notes.len()).collect();
+        store(self, r, "Paste notes", notes, selected);
+        self.seek(end);
+    }
+
+    /// REAPER's "Duplicate events": the chosen notes again, straight after themselves.
+    pub fn duplicate_notes(&mut self) {
+        let Some((r, item)) = target(self) else { return };
+        let mut notes = item.notes().unwrap_or(&[]).to_vec();
+        let which = chosen(self, notes.len());
+        let Some(first) = which.iter().map(|&i| notes[i].start).reduce(f64::min) else { return };
+        let end = which.iter().map(|&i| notes[i].start + notes[i].length).fold(first, f64::max);
+        let from = notes.len();
+        for i in which {
+            notes.push(Note { start: notes[i].start + end - first, id: 0, ..notes[i] });
+        }
+        let selected = (from..notes.len()).collect();
+        store(self, r, "Duplicate notes", notes, selected);
+    }
+
+    pub fn invert_note_selection(&mut self) {
+        let count = target(self).and_then(|(_, i)| i.notes()).map_or(0, <[Note]>::len);
+        let on = marks(&self.piano.selected, count);
+        self.piano.selected = (0..count).filter(|&i| !on[i]).collect();
     }
 
     /// Take the bends off the selected notes, or every note when none are, as one step.
@@ -1125,6 +1188,12 @@ impl State {
         });
     }
 
+    /// Move the edit cursor `steps` grid steps, as REAPER's MIDI editor arrows.
+    fn cursor_by_grid(&mut self, steps: f64) {
+        let qn = self.project.tempo.qn_at(self.cursor) + step(self) * steps;
+        self.seek(self.project.tempo.secs_at(qn.max(0.0)));
+    }
+
     pub fn select_all_notes(&mut self) {
         self.piano.selected = (0..target(self).and_then(|(_, i)| i.notes()).map_or(0, |n| n.len())).collect();
     }
@@ -1139,40 +1208,54 @@ impl State {
     }
 }
 
-/// Keys the piano roll takes while it is open, as REAPER's MIDI editor: Delete, Ctrl with the
-/// arrows to transpose and nudge (Shift with up and down for octaves), Q to quantise, S to
-/// split, J to join, I to insert, the select all shortcut and Escape.
+/// Keys the MIDI editor takes while it has focus, as REAPER's: they act on notes even when
+/// there's nothing for them to do, so the arrange's items are left alone.
 pub fn on_key(s: &mut State, e: &KeyEvent) -> bool {
     let Some(open) = target(s).map(|(_, i)| i.id) else { return false };
     let inline = s.piano.inline == Some(open);
-    if s.dock != Dock::Midi && !inline {
+    if s.dock != Dock::Midi && !inline || !s.midi_focus {
         return false;
     }
     let m = e.mods;
     let any = !s.piano.selected.is_empty();
     let points = !s.piano.cc_selected.is_empty() && matches!(s.piano.lane, Lane::Cc(_));
+    let plain = !m.cmd && !m.ctrl && !m.alt && !m.shift;
+    let command = m.cmd && !m.shift && !m.alt;
+    let letter = |c: &str| matches!(&e.key, Key::Text(t) if t.eq_ignore_ascii_case(c));
     match &e.key {
         Key::Delete | Key::Backspace if points => s.delete_cc(),
         Key::Escape if points => s.piano.cc_selected.clear(),
         Key::Escape if inline && !any => s.piano.inline = None,
         Key::Delete | Key::Backspace if any => s.delete_notes(),
-        Key::Up if m.cmd && !m.shift && !m.alt => s.transpose_notes(1),
-        Key::Down if m.cmd && !m.shift && !m.alt => s.transpose_notes(-1),
-        Key::Up if m.shift && !m.cmd && !m.alt => s.transpose_notes(12),
-        Key::Down if m.shift && !m.cmd && !m.alt => s.transpose_notes(-12),
-        Key::Left if any && m.cmd && !m.shift => s.nudge_notes(-1.0),
-        Key::Right if any && m.cmd && !m.shift => s.nudge_notes(1.0),
-        Key::Left if points && m.cmd && !m.shift => s.nudge_cc(-step(s)),
-        Key::Right if points && m.cmd && !m.shift => s.nudge_cc(step(s)),
+        Key::Delete | Key::Backspace => {}
+        Key::Up if command => s.transpose_notes(1),
+        Key::Down if command => s.transpose_notes(-1),
+        Key::Up if m.shift && !m.cmd => s.move_pitch_cursor(if m.alt { 12 } else { 1 }),
+        Key::Down if m.shift && !m.cmd => s.move_pitch_cursor(if m.alt { -12 } else { -1 }),
+        Key::Left if points && command => s.nudge_cc(-step(s)),
+        Key::Right if points && command => s.nudge_cc(step(s)),
+        Key::Left if command => s.nudge_notes(-1.0),
+        Key::Right if command => s.nudge_notes(1.0),
+        Key::Left if plain => s.cursor_by_grid(-1.0),
+        Key::Right if plain => s.cursor_by_grid(1.0),
         Key::Escape if any => s.piano.selected.clear(),
-        Key::Text(t) if t.eq_ignore_ascii_case("q") && !m.cmd && !m.ctrl => s.quantise_notes(),
         _ if e.is_command('a') => s.select_all_notes(),
-        // With nothing here to act on, S still splits items.
-        Key::Text(t) if t == "s" && !m.cmd && !m.ctrl && !m.alt => return any && s.split_notes(),
-        Key::Text(t) if t == "j" && !m.cmd && !m.ctrl && !m.alt => return any && s.join_notes(),
-        Key::Text(t) if t == "i" && !m.cmd && !m.ctrl && !m.alt => s.insert_note(),
-        // Notes are picked, so these aren't for the arrange's items.
-        _ if any && (e.is_command('c') || e.is_command('x') || e.is_command('v')) => {}
+        _ if e.is_command('c') => s.copy_notes(),
+        _ if e.is_command('x') => s.cut_notes(),
+        _ if e.is_command('v') => s.paste_notes(),
+        _ if e.is_command('d') => s.duplicate_notes(),
+        _ if e.is_command('i') => s.invert_note_selection(),
+        _ if letter("m") && m.alt && !m.cmd => s.mute_notes(),
+        _ if letter("q") && plain => s.quantise_notes(),
+        _ if letter("s") && plain => {
+            s.split_notes();
+        }
+        _ if letter("j") && plain => {
+            if any {
+                s.join_notes();
+            }
+        }
+        _ if letter("i") && !m.cmd && !m.ctrl && !m.alt => s.insert_note(),
         _ => return false,
     }
     true
@@ -2002,6 +2085,7 @@ fn keys_drag(s: &mut State, d: &mut Drag) {
                 }
                 sound_all(s, r, &pitches, s.piano.velocity);
                 s.piano.key = Some(pitch);
+                s.piano.pitch_cursor = pitch;
             }
         }
         Phase::Up => {
@@ -2409,7 +2493,7 @@ pub fn view(s: &State) -> El {
     let lane = row()
         .grow(1.0)
         .min_h(0.0)
-        .child(keyboard(&f, h, s.piano.key, s.project.key, &super::midi_extras::row_names(s, r.track, f.shown())).cursor(Cursor::Pointer).on_drag(|s: &mut State, d: &mut Drag, _| keys_drag(s, d)).on_wheel(|s: &mut State, e: WheelEvent, _| scroll(s, e)))
+        .child(keyboard(&f, h, s.piano.key, s.project.key, &super::midi_extras::row_names(s, r.track, f.shown())).children(f.shown().find(|&(_, p)| p == s.piano.pitch_cursor).map(|(k, _)| el().key("pitch-cursor").absolute(0.0, k as f32 * ROW).size(4.0, ROW).fill(AMBER()))).cursor(Cursor::Pointer).on_drag(|s: &mut State, d: &mut Drag, _| keys_drag(s, d)).on_wheel(|s: &mut State, e: WheelEvent, _| scroll(s, e)))
         .child(grid);
     let strip = match s.piano.lane {
         Lane::Velocity => el().key("piano-vel").grow(1.0).h_full().min_w(0.0).cursor(Cursor::ResizeNs).child(canvas(velocities(s, item, shown, selected, w)).absolute(0.0, 0.0).size(w, LANE_H)).on_drag(|s: &mut State, d: &mut Drag, _| velocity_drag(s, d)),
@@ -2450,7 +2534,13 @@ pub fn view(s: &State) -> El {
         .child(text(lane_label(s, r.track)).font(TINY).color(TEXT_2()).wrap().align(rune_ui::Align::Center).max_w(KEYS_W - 8.0))
         .on_press_tx(|s: &mut State, tx: &mut Tx| lane_menu(s, tx));
     let vel = row().h(LANE_H).child(picker).child(strip);
-    col().grow(1.0).min_h(0.0).child(header).child(lane).child(vel)
+    col()
+        .grow(1.0)
+        .min_h(0.0)
+        .on_any_press(|s: &mut State, _, p: rune_ui::PointerEvent, _| s.midi_focus = (0.0..=p.w).contains(&p.x) && (0.0..=p.h).contains(&p.y))
+        .child(header)
+        .child(lane)
+        .child(vel)
 }
 
 /// REAPER's MIDI source loop end marker: a handle at the end of the first pass of a looped
@@ -2528,6 +2618,7 @@ pub fn inline_view(s: &State, r: ItemRef, item: &Item, w: f32, h: f32, color: ru
         .child(roll_canvas(s, format!("inline-roll-{}", item.id.0), r, item, shown, &selected, color, [w, h], Roll::Inline))
         .children(bend_labels(s, r, item, shown, [w, h], Roll::Inline))
         .children(labels)
+        .on_any_press(|s: &mut State, _, p: rune_ui::PointerEvent, _| s.midi_focus = (0.0..=p.w).contains(&p.x) && (0.0..=p.h).contains(&p.y))
         .pointer_buttons([rune_ui::PointerButton::Primary, rune_ui::PointerButton::Secondary])
         .on_drag(move |s: &mut State, d: &mut Drag, tx: &mut Tx| {
             if d.phase == Phase::Down && s.item != Some(r) {
@@ -2640,6 +2731,27 @@ impl State {
 mod tests {
     use super::*;
     use crate::cursor::{at, rect, window};
+
+    #[test]
+    fn the_midi_editors_keys_work_on_notes_only_while_it_has_focus() {
+        let mut s = State::new();
+        crate::demo::items(&mut s);
+        s.new_midi_item();
+        s.show_dock(Dock::Midi);
+        let len = |s: &State| target(s).and_then(|(_, i)| i.notes()).map_or(0, <[Note]>::len);
+        let press = |s: &mut State, key: Key, cmd: bool, shift: bool| on_key(s, &KeyEvent { key, mods: rune_ui::Mods { cmd, ctrl: cmd, shift, ..Default::default() } });
+        s.seek(target(&s).unwrap().1.position);
+        assert!(press(&mut s, Key::Up, false, true));
+        assert!(press(&mut s, Key::Text("i".into()), false, false));
+        assert_eq!((len(&s), target(&s).unwrap().1.notes().unwrap()[0].pitch), (1, 61), "inserted at the pitch cursor");
+        assert!(press(&mut s, Key::Command('c'), true, false));
+        assert!(press(&mut s, Key::Command('v'), true, false));
+        assert_eq!(len(&s), 2);
+        s.piano.selected.clear();
+        assert!(press(&mut s, Key::Text("s".into()), false, false), "S stays with the notes, with nothing to split");
+        s.midi_focus = false;
+        assert!(!press(&mut s, Key::Text("s".into()), false, false), "and goes to the arrange once it has focus");
+    }
 
     #[test]
     fn notes_split_at_the_cursor_join_again_and_insert() {

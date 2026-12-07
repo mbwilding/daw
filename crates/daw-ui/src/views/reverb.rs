@@ -85,8 +85,8 @@ fn shape(r: &Reverb, v: FreqView, post: bool, chosen: Option<usize>, [w, h]: [f3
     for s in [0.2, 0.5, 1.0, 2.0, 5.0, 10.0] {
         sh = sh.rect([0.0, secs_y(s, h), w, 1.0], fg(if post { 0.015 } else { 0.035 }));
     }
-    let decay: Vec<[f32; 2]> = daw_dsp::reverb_decay_curve(r, RATE, &freqs).iter().zip(&freqs).map(|(s, &f)| [v.x(f, w), secs_y(*s, h)]).collect();
-    let eq: Vec<[f32; 2]> = daw_dsp::reverb_post_response(r, RATE, &freqs).iter().zip(&freqs).map(|(g, &f)| [v.x(f, w), gain_y(g.clamp(-db * 1.4, db), h, db)]).collect();
+    let decay: Vec<[f32; 2]> = daw_dsp::reverb_decay_curve(r, super::eq::rate(), &freqs).iter().zip(&freqs).map(|(s, &f)| [v.x(f, w), secs_y(*s, h)]).collect();
+    let eq: Vec<[f32; 2]> = daw_dsp::reverb_post_response(r, super::eq::rate(), &freqs).iter().zip(&freqs).map(|(g, &f)| [v.x(f, w), gain_y(g.clamp(-db * 1.4, db), h, db)]).collect();
     let (front, back) = if post { (&eq, &decay) } else { (&decay, &eq) };
     sh = sh.stroke(back.clone(), 1.5, fg(0.25));
     let color = if post { TEAL() } else { VIOLET() };
