@@ -87,10 +87,11 @@ pub enum Action {
     TakeDefault,
     AllTakesDefault,
     SameSource,
+    ItemLaneRandom,
 }
 
 impl Action {
-    pub const ALL: [Action; 15] = [
+    pub const ALL: [Action; 16] = [
         Action::TrackCustom,
         Action::TrackRandom,
         Action::TrackOneRandom,
@@ -106,6 +107,7 @@ impl Action {
         Action::TakeDefault,
         Action::AllTakesDefault,
         Action::SameSource,
+        Action::ItemLaneRandom,
     ];
 
     /// Its menu item's id.
@@ -126,6 +128,7 @@ impl Action {
             Action::TakeDefault => "item-take-colour-default",
             Action::AllTakesDefault => "item-takes-colour-default",
             Action::SameSource => "item-colour-same-source",
+            Action::ItemLaneRandom => "item-colour-lane-random",
         }
     }
 
@@ -147,6 +150,7 @@ impl Action {
             Action::TakeDefault => "Set active takes to default colour",
             Action::AllTakesDefault => "Set all takes of selected items to default colour",
             Action::SameSource => "Set all items that share the same source media to the same random colour",
+            Action::ItemLaneRandom => "Set items to one random colour per lane",
         }
     }
 
@@ -277,6 +281,27 @@ impl State {
         self.set_colour(t, Some(c));
     }
 
+    /// The selected items, one random colour for each fixed lane of each track they're on.
+    pub fn colour_per_lane(&mut self) {
+        let ids = self.item_target();
+        let mut lanes: Vec<((TrackId, u16), Rgb)> = Vec::new();
+        let mut colours = Vec::with_capacity(ids.len());
+        for &id in &ids {
+            let Some((track, k)) = self.project.find_item(id) else { continue };
+            let lane = self.project.track(track).and_then(|t| t.items.get(k)).map_or(0, |i| i.lane);
+            let c = match lanes.iter().find(|(l, _)| *l == (track, lane)) {
+                Some((_, c)) => *c,
+                None => {
+                    let c = self.random_colour();
+                    lanes.push(((track, lane), c));
+                    c
+                }
+            };
+            colours.push(Some(c));
+        }
+        self.set_colours(&Target::Items(ids), |k| colours.get(k).copied().flatten());
+    }
+
     /// REAPER's "Set to random colors": each its own.
     pub fn random_colours(&mut self, t: &Target) {
         let picks: Vec<Rgb> = (0..t.len()).map(|_| self.random_colour()).collect();
@@ -332,6 +357,7 @@ impl State {
             Action::TakeDefault => self.set_colour(&Target::Takes(self.item_target()), None),
             Action::AllTakesDefault => self.all_takes_default(),
             Action::SameSource => self.colour_same_source(),
+            Action::ItemLaneRandom => self.colour_per_lane(),
         }
     }
 
@@ -525,6 +551,21 @@ mod tests {
 
     fn colours(s: &State) -> Vec<Option<Rgb>> {
         s.project.tracks.iter().map(|t| t.color).collect()
+    }
+
+    #[test]
+    fn items_on_one_lane_share_a_random_colour() {
+        let mut s = State::new();
+        crate::demo::items(&mut s);
+        s.select_all_items();
+        s.colour_action(Action::ItemLaneRandom);
+        for t in &s.project.tracks {
+            let mut seen = t.items.iter().map(|i| (i.lane, i.color));
+            if let Some(first) = seen.next() {
+                assert!(seen.filter(|x| x.0 == first.0).all(|x| x.1 == first.1), "one colour a lane on {}", t.name);
+            }
+        }
+        assert!(s.project.tracks.iter().flat_map(|t| &t.items).all(|i| i.color.is_some()));
     }
 
     #[test]
