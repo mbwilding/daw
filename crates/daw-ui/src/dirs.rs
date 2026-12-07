@@ -60,26 +60,6 @@ pub fn cache() -> Option<PathBuf> {
     base.map(|b| b.join("daw").join("media"))
 }
 
-/// REAPER's resource folder, where it keeps reaper.ini and its MIDI device list. Tests get an
-/// empty folder of their own, so they read REAPER's defaults.
-pub fn reaper() -> Option<PathBuf> {
-    if cfg!(test) {
-        return Some(tests().join("reaper"));
-    }
-    if cfg!(windows) {
-        env("APPDATA").map(|a| a.join("REAPER"))
-    } else if cfg!(target_os = "macos") {
-        env("HOME").map(|h| h.join("Library/Application Support/REAPER"))
-    } else {
-        env("XDG_CONFIG_HOME").or_else(|| env("HOME").map(|h| h.join(".config"))).map(|c| c.join("REAPER"))
-    }
-}
-
-/// A file in REAPER's resource folder, if it's there.
-pub fn reaper_file(name: &str) -> Option<String> {
-    std::fs::read(reaper()?.join(name)).ok().map(|b| String::from_utf8_lossy(&b).into_owned())
-}
-
 pub fn settings() -> Option<PathBuf> {
     data().map(|d| d.join("settings.yaml"))
 }

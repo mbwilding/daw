@@ -1419,14 +1419,10 @@ fn fx_chain(c: &Chunk, on: bool, channels: usize, pools: &AutoPools) -> Chain {
     chain
 }
 
-/// The effects of an `.RfxChain` file: our own chain when it holds one, else REAPER's chunks
+/// The effects of an `.RfxChain` file, from REAPER's chunks
 /// read as a project's chain is.
 pub fn fx_chain_file(text: &str) -> Result<Vec<FxSlot>, String> {
     let root = parse(text)?;
-    if let Some(c) = root.chunk("DAW_CHAIN") {
-        let bytes = decode(c).ok_or("its chain doesn't decode")?;
-        return serde_json::from_slice(&bytes).map_err(|e| e.to_string());
-    }
     Ok(fx_chain(&root, true, 2, &AutoPools::new()).slots)
 }
 

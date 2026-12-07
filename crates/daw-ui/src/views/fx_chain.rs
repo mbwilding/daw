@@ -349,7 +349,7 @@ impl State {
     }
 
     /// Write `owner`'s chain, or only its effect `k`, to a chain file.
-    pub fn save_fx_chain(&mut self, owner: Option<TrackId>, k: Option<usize>, path: &Path) -> Result<(), String> {
+    pub fn save_fx_chain(&mut self, owner: Option<TrackId>, k: Option<usize>, path: &Path) -> Result<std::path::PathBuf, String> {
         self.capture_plugins();
         let chain = self.chain(owner);
         let fx = match k {
@@ -384,13 +384,18 @@ pub fn breadcrumb(s: &State, owner: Option<TrackId>) -> Option<El> {
     Some(out)
 }
 
-/// Where chain files are kept, as REAPER's FXChains folder.
+/// Where chain files are kept.
 pub fn folder() -> Option<std::path::PathBuf> {
     crate::dirs::data().map(|d| d.join(fx_chain_file::FOLDER))
 }
 
 fn filter() -> Vec<(String, Vec<String>)> {
     vec![("FX chain".into(), vec![fx_chain_file::EXTENSION.into()])]
+}
+
+/// Ours or REAPER's, to load.
+fn load_filter() -> Vec<(String, Vec<String>)> {
+    vec![("FX chain".into(), vec![fx_chain_file::EXTENSION.into(), fx_chain_file::REAPER_EXTENSION.into()]), ("REAPER FX chain".into(), vec![fx_chain_file::REAPER_EXTENSION.into()])]
 }
 
 /// The chains folder, made if it isn't there, for a file dialog to start in.
@@ -408,7 +413,7 @@ pub fn finish(s: &mut State, ui: FxChainUi, tx: &mut Tx) {
             super::fx::add_menu(s, owner, &format!("block-{k}"), tx);
         }
         FxChainUi::Load(owner) => {
-            let options = rune_ui::FileDialogOptions { title: "Load FX chain".into(), directory: chains_dir(), filters: filter(), ..Default::default() };
+            let options = rune_ui::FileDialogOptions { title: "Load FX chain".into(), directory: chains_dir(), filters: load_filter(), ..Default::default() };
             tx.open_file(options, move |s: &mut State, r, _| {
                 if let Some(path) = s.chosen(r)
                     && let Err(e) = s.load_fx_chain(owner, &path)
@@ -425,7 +430,6 @@ pub fn finish(s: &mut State, ui: FxChainUi, tx: &mut Tx) {
             let options = rune_ui::FileDialogOptions { title: "Save FX chain".into(), directory: chains_dir(), filters: filter(), file_name: Some(format!("{name}.{}", fx_chain_file::EXTENSION)), ..Default::default() };
             tx.save_file(options, move |s: &mut State, r, _| {
                 let Some(path) = s.chosen(r) else { return };
-                let path = if path.extension().is_none() { path.with_extension(fx_chain_file::EXTENSION) } else { path };
                 if let Err(e) = s.save_fx_chain(owner, k, &path) {
                     s.notice = Some(e);
                 }
@@ -517,7 +521,7 @@ mod tests {
     #[test]
     fn a_chain_saves_and_loads_and_new_tracks_start_with_the_default() {
         let (mut s, a, b) = two_tracks();
-        let path = daw_core::scratch::path("chain").join("Lead.RfxChain");
+        let path = daw_core::scratch::path("chain").join("Lead.dawchain");
         s.save_fx_chain(Some(a), None, &path).unwrap();
         s.selected = Some(b);
         assert_eq!(s.load_fx_chain(Some(b), &path).unwrap(), 2);
