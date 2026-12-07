@@ -150,6 +150,9 @@ pub struct Settings {
     /// The mixer draws its routing cables above the strips.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub mixer_routing: bool,
+    /// What the MIDI editor draws, as REAPER's View menu there.
+    #[serde(default, skip_serializing_if = "crate::serde_util::is_default")]
+    pub midi_view: MidiView,
     /// The browser's sections folded away, by name.
     #[serde(default, skip_serializing_if = "std::collections::BTreeSet::is_empty")]
     pub folded: std::collections::BTreeSet<String>,
@@ -212,6 +215,24 @@ pub struct Settings {
 pub const RECENT_COLOURS: usize = 10;
 /// How many colours the picker's own palette holds, as REAPER's 16 custom colours.
 pub const CUSTOM_COLOURS: usize = 16;
+
+/// REAPER's MIDI editor View options, with its defaults.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(default)]
+pub struct MidiView {
+    /// A bar inside each note as long as its velocity is loud.
+    pub velocity_handles: bool,
+    pub note_names: bool,
+    pub velocity_numbers: bool,
+    /// Note names on the piano roll's keys.
+    pub key_names: bool,
+}
+
+impl Default for MidiView {
+    fn default() -> Self {
+        MidiView { velocity_handles: true, note_names: false, velocity_numbers: false, key_names: true }
+    }
+}
 
 /// REAPER's "Seek playback when clicked" options, with its defaults: everywhere but items.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]

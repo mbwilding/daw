@@ -1,8 +1,11 @@
-//! REAPER's number pad item editing: move items, their edges or their contents a step at a
-//! time, the grid's while snapping is on and a pixel otherwise.
+//! REAPER's number pad item editing: move items, their edges or their contents by its nudge
+//! amount, 10 ms, whether snapping is on or not.
 
 use crate::app::State;
 use daw_core::Item;
+
+/// REAPER's default nudge, in seconds.
+pub const NUDGE: f64 = 0.010;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Nudge {
@@ -46,14 +49,7 @@ impl State {
         let refs = self.selected_items();
         let Some(at) = refs.first().and_then(|&r| self.item(r)).map(|i| i.position) else { return };
         let right = !matches!(how, Nudge::Left | Nudge::EdgesLeft | Nudge::ContentsLeft | Nudge::LeftGrow | Nudge::RightShrink);
-        let by = if self.snap {
-            crate::views::arrange::grid_next(self, at, right) - at
-        } else {
-            let t = &self.project.tempo;
-            let secs = t.bar_start(self.view + self.bars as f64) - t.bar_start(self.view);
-            let pixel = secs / (self.lives.lane_width.get() as f64).max(1.0);
-            if right { pixel } else { -pixel }
-        };
+        let by = if right { NUDGE } else { -NUDGE };
         let tempo = self.project.tempo.clone();
         let edit = |s: &mut State, label: &str, f: &dyn Fn(&mut Item)| s.change_items(label, &refs, |i| f(i));
         match how {
@@ -90,7 +86,7 @@ mod tests {
     use crate::media::ItemRef;
 
     #[test]
-    fn items_move_and_trim_a_grid_step_at_a_time() {
+    fn items_move_and_trim_by_reapers_nudge() {
         let mut s = State::new();
         crate::demo::items(&mut s);
         s.snap = true;
@@ -99,7 +95,7 @@ mod tests {
         let was = get(&s);
         s.nudge_items(Nudge::Right);
         let step = get(&s).position - was.position;
-        assert!(step > 0.0);
+        assert!((step - NUDGE).abs() < 1e-9, "10 ms, snapping or not");
         s.nudge_items(Nudge::RightShrink);
         assert!(get(&s).length < was.length);
         s.nudge_items(Nudge::LeftShrink);

@@ -192,6 +192,19 @@ fn edit_menu(s: &State) -> PopupMenu {
         .submenu("MIDI names, text and lyrics", super::midi_extras::menu(s))
 }
 
+/// REAPER's MIDI editor View options.
+pub fn midi_view_menu(s: &State) -> PopupMenu {
+    let v = s.settings.midi_view;
+    PopupMenu::new()
+        .item(item("midi-velocity-handles", "Show velocity handles on notes").checked(v.velocity_handles))
+        .item(item("midi-note-names", "Show note names on notes").checked(v.note_names))
+        .item(item("midi-velocity-numbers", "Show velocity numbers on notes").checked(v.velocity_numbers))
+        .item(item("midi-key-names", "Show note names on piano roll keys").checked(v.key_names))
+        .separator()
+        .item(item("midi-rows-taller", "Zoom in vertically (PageUp)"))
+        .item(item("midi-rows-shorter", "Zoom out vertically (PageDown)"))
+}
+
 fn view_menu(s: &State) -> PopupMenu {
     let panels = PopupMenu::new()
         .item(item("dock-mixer", "Mixer").checked(s.dock == Dock::Mixer))
@@ -205,6 +218,7 @@ fn view_menu(s: &State) -> PopupMenu {
     PopupMenu::new()
         .item(item("toggle-master-track", "Master track").checked(!s.project.master.hide_in_arrange))
         .item(item("toggle-tempo", "Tempo track").checked(s.settings.show_tempo))
+        .submenu("MIDI editor", midi_view_menu(s))
         .separator()
         .item(item("toggle-browser", "Browser").checked(!s.settings.hide_browser))
         .item(item("toggle-dock", "Bottom panel").checked(!s.settings.hide_dock))
@@ -746,6 +760,8 @@ pub enum Cmd {
     NotesSplit,
     NotesJoin,
     NotesInsert,
+    MidiView(&'static str),
+    MidiRows(bool),
     MidiZoomIn,
     MidiZoomOut,
     MidiScrollLeft,
@@ -1190,6 +1206,12 @@ impl Cmd {
             "notes-split" => Cmd::NotesSplit,
             "notes-join" => Cmd::NotesJoin,
             "notes-insert" => Cmd::NotesInsert,
+            "midi-velocity-handles" => Cmd::MidiView("velocity-handles"),
+            "midi-note-names" => Cmd::MidiView("note-names"),
+            "midi-velocity-numbers" => Cmd::MidiView("velocity-numbers"),
+            "midi-key-names" => Cmd::MidiView("key-names"),
+            "midi-rows-taller" => Cmd::MidiRows(true),
+            "midi-rows-shorter" => Cmd::MidiRows(false),
             "midi-zoom-in" => Cmd::MidiZoomIn,
             "midi-zoom-out" => Cmd::MidiZoomOut,
             "midi-scroll-left" => Cmd::MidiScrollLeft,
@@ -1780,6 +1802,8 @@ pub fn run(s: &mut State, cmd: Cmd) -> Ran {
             s.join_notes();
         }
         Cmd::NotesInsert => s.insert_note(),
+        Cmd::MidiView(what) => s.toggle_midi_view(what),
+        Cmd::MidiRows(taller) => s.zoom_rows(if taller { 1.25 } else { 0.8 }),
         Cmd::MidiZoomIn => s.zoom_notes(1.25),
         Cmd::MidiZoomOut => s.zoom_notes(0.8),
         Cmd::MidiScrollLeft => s.scroll_notes(-0.25),

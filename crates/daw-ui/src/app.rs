@@ -3098,6 +3098,9 @@ pub fn run(options: Options) {
                     s.move_pitch_cursor(1);
                 }
                 s.zoom_notes(4.0);
+                s.zoom_rows(1.6);
+                (s.settings.midi_view.note_names, s.settings.midi_view.velocity_numbers) = (true, true);
+                s.piano.lane_at = Some([300.0, 20.0]);
             }),
             ("midi-draw", |s| {
                 crate::demo::items(s);
