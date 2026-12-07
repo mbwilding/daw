@@ -35,9 +35,11 @@ impl State {
         }
         let ids = self.selected_tracks();
         self.copy_focused();
-        for id in ids {
+        let depth = self.history.depth();
+        for &id in &ids {
             self.delete_track(id);
         }
+        self.history.squash(depth, if ids.len() > 1 { "Cut tracks" } else { "Cut track" });
     }
 
     pub fn paste_focused(&mut self) {
@@ -254,6 +256,11 @@ mod tests {
         assert_eq!(s.project.tracks[1].name, s.project.tracks[0].name);
         s.cut_focused();
         assert_eq!(s.project.tracks.len(), tracks);
+        let two = [s.project.tracks[0].id, s.project.tracks[1].id];
+        s.select_tracks(&two);
+        s.cut_focused();
+        s.undo();
+        assert_eq!(s.project.tracks.len(), tracks, "cutting several is one step");
     }
 
     #[test]
