@@ -11,7 +11,7 @@
 //! pings with `90 00 00` each second. What each switch does follows REAPER's csurf_babyhui,
 //! from its SDK (LGPL); the code is our own (docs/LICENSING.md says more).
 
-use super::model::Transport;
+use super::model::Position;
 use super::{Act, Link, Out, Surface, View};
 
 const CC: u8 = 0xB0;
@@ -113,9 +113,9 @@ fn chars<const N: usize>(text: &str) -> [u8; N] {
 
 /// The time display's eight digits, right to left as HUI takes them, each 0 to 9 with 0x10
 /// for the point after it: bars, beats and thousandths of a beat.
-fn digits(t: &Transport) -> [u8; 8] {
+fn digits(at: &Position) -> [u8; 8] {
     let mut d = [0u8; 8];
-    let [bar, beat, ticks] = t.bbt;
+    let [bar, beat, ticks] = at.bbt();
     let all = [bar / 100, bar / 10, bar, beat / 10, beat, ticks / 100, ticks / 10, ticks];
     for (k, n) in all.into_iter().enumerate() {
         d[7 - k] = (n % 10) as u8 | if k == 2 || k == 4 { 0x10 } else { 0 };
@@ -150,7 +150,7 @@ impl Hui {
             (0..=7, SELECT) => acts.push(Act::SelectToggle(zone as usize)),
             (0..=7, MUTE) => acts.push(Act::Mute(Some(zone as usize))),
             (0..=7, SOLO) => acts.push(Act::Solo(Some(zone as usize))),
-            (0..=7, AUTO | VSEL) if self.flip => acts.push(Act::SetVolume(Some(zone as usize), crate::kit::scale::fill(0.0))),
+            (0..=7, AUTO | VSEL) if self.flip => acts.push(Act::SetVolume(Some(zone as usize), 0.0)),
             (0..=7, AUTO | VSEL) => acts.push(Act::SetPan(Some(zone as usize), 0.0)),
             (0..=7, REC) => acts.push(Act::Arm(Some(zone as usize))),
             (BANKS, 0..=3) => {
@@ -199,7 +199,7 @@ impl Surface for Hui {
                 let value = (self.high[k] as u16) << 7 | (v & 0x7F) as u16;
                 self.faders[k] = Some(value);
                 let at = value as f32 / 16383.0;
-                acts.push(if self.flip { Act::SetPan(Some(k), at * 2.0 - 1.0) } else { Act::SetVolume(Some(k), at) });
+                acts.push(if self.flip { Act::SetPan(Some(k), at * 2.0 - 1.0) } else { Act::SetVolume(Some(k), super::fader_db(at)) });
             }
             n if (VPOT..VPOT + 8).contains(&n) => {
                 let k = (n - VPOT) as usize;
@@ -283,7 +283,7 @@ impl Surface for Hui {
             }
         }
         let t = *view.transport();
-        let time = digits(&t);
+        let time = digits(&view.model.position);
         if self.time != Some(time) {
             self.time = Some(time);
             sysex(out, TIME, &time);

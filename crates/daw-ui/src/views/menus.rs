@@ -1320,6 +1320,10 @@ pub enum Ui {
     OpenExternal(crate::media::ItemRef),
     /// Ask for the program to open audio items in.
     PickExternalEditor,
+    /// Ask for a REAPER OSC pattern to read in for this control surface.
+    ImportOscPattern(u32),
+    /// Open the folder of OSC patterns.
+    OscFolder,
 }
 
 /// The MIDI extras' commands that need the window: file dialogs, the clipboard and focus.
@@ -1580,6 +1584,8 @@ pub fn run(s: &mut State, cmd: Cmd) -> Ran {
         Cmd::MacroRecord => s.toggle_macro_recording(),
         Cmd::CustomEdit(name) => s.edit_custom(name.as_deref()),
         Cmd::Stop => s.stop(),
+        Cmd::Surface(crate::surfaces::SurfaceCmd::Import(n)) => return Ran::Ui(Ui::ImportOscPattern(n)),
+        Cmd::Surface(crate::surfaces::SurfaceCmd::PatternFolder) => return Ran::Ui(Ui::OscFolder),
         Cmd::Surface(c) => c.run(s),
         Cmd::MarkerStep(next) => s.step_marker(next),
         Cmd::LoopShift(right) => s.shift_loop(right),
@@ -2045,6 +2051,12 @@ pub fn finish(s: &mut State, ui: Ui, tx: &mut Tx) {
         Ui::Reveal(id) => tx.scroll_into_view(format!("lane-{}", id.0)),
         Ui::OpenExternal(r) => s.open_external(r, tx),
         Ui::PickExternalEditor => s.pick_external_editor(tx),
+        Ui::ImportOscPattern(n) => s.pick_osc_pattern(n, tx),
+        Ui::OscFolder => {
+            if let Some(dir) = crate::surfaces::pattern_folder() {
+                let _ = tx.open_path(dir);
+            }
+        }
         Ui::ScrollDown(by) => {
             if s.macro_steps.is_none() {
                 tx.live_only();

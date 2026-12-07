@@ -1,0 +1,330 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>daw remote</title>
+<style>
+:root {
+  --bg: #090B10; --panel: rgba(22, 27, 37, 0.72); --well: #05070B; --line: rgba(255, 255, 255, 0.08);
+  --text: #E8EAF0; --text2: #C9D0DC; --dim: #9AA3B5; --ghost: #6B7385;
+  --cyan: #3DD8FF; --amber: #FFC23D; --mute: #FFB547; --rec: #FF4D5E; --teal: #2FD6B4;
+  --mono: "JetBrains Mono", "Cascadia Mono", Consolas, monospace;
+  --head: "Space Grotesk", "Segoe UI", system-ui, sans-serif;
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; height: 100%; }
+body {
+  background: radial-gradient(1200px 600px at 20% -10%, rgba(61, 216, 255, 0.08), transparent 60%), var(--bg);
+  color: var(--text); font: 14px Inter, "Segoe UI", system-ui, sans-serif; display: flex; flex-direction: column;
+  -webkit-user-select: none; user-select: none; -webkit-tap-highlight-color: transparent;
+}
+.glass { background: var(--panel); border: 1px solid var(--line); border-radius: 14px; backdrop-filter: blur(18px); -webkit-backdrop-filter: blur(18px); }
+header { display: flex; flex-wrap: wrap; gap: 12px; align-items: center; padding: 12px; margin: 10px 10px 0; }
+.btn {
+  min-width: 42px; height: 40px; padding: 0 12px; border-radius: 10px; border: 1px solid var(--line);
+  background: rgba(255, 255, 255, 0.04); color: var(--text2); font: 600 15px var(--head); cursor: pointer;
+}
+.btn:active { transform: translateY(1px); }
+.btn.on { color: var(--bg); background: var(--cyan); border-color: var(--cyan); box-shadow: 0 0 14px rgba(61, 216, 255, 0.45); }
+.btn.rec.on { background: var(--rec); border-color: var(--rec); box-shadow: 0 0 14px rgba(255, 77, 94, 0.5); }
+.clock { font: 600 26px var(--mono); color: var(--cyan); text-shadow: 0 0 12px rgba(61, 216, 255, 0.35); min-width: 150px; }
+.sub { font: 13px var(--mono); color: var(--dim); }
+.group { display: flex; gap: 6px; align-items: center; }
+.spacer { flex: 1; }
+nav { display: flex; gap: 6px; padding: 10px 10px 0; }
+nav .btn { height: 34px; font-size: 13px; }
+main { flex: 1; min-height: 0; padding: 10px; display: flex; }
+section { display: none; flex: 1; min-height: 0; }
+section.show { display: flex; }
+#mixer { overflow-x: auto; gap: 8px; padding-bottom: 4px; }
+.strip { width: 92px; flex: none; display: flex; flex-direction: column; align-items: center; gap: 8px; padding: 10px 8px; position: relative; }
+.strip.sel { border-color: rgba(61, 216, 255, 0.6); box-shadow: inset 0 0 0 1px rgba(61, 216, 255, 0.25); }
+.strip .tint { position: absolute; left: 10px; right: 10px; top: 0; height: 3px; border-radius: 0 0 3px 3px; }
+.strip .name { font: 600 13px var(--head); width: 100%; text-align: center; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; cursor: pointer; }
+.strip .num { font: 11px var(--mono); color: var(--ghost); }
+.strip .db { font: 12px var(--mono); color: var(--text2); }
+.body { flex: 1; min-height: 160px; display: flex; gap: 8px; width: 100%; justify-content: center; }
+.meter { width: 8px; border-radius: 4px; background: var(--well); position: relative; overflow: hidden; }
+.meter i { position: absolute; left: 0; right: 0; bottom: 0; background: linear-gradient(to top, var(--teal), var(--cyan) 70%, var(--amber) 88%, var(--rec)); transition: height 60ms linear; }
+.fader { flex: 1; max-width: 40px; position: relative; border-radius: 8px; background: var(--well); touch-action: none; cursor: ns-resize; }
+.fader .fill { position: absolute; left: 0; right: 0; bottom: 0; border-radius: 8px; background: rgba(61, 216, 255, 0.14); }
+.fader .cap { position: absolute; left: -3px; right: -3px; height: 14px; margin-bottom: -7px; border-radius: 5px; background: linear-gradient(#3A4150, #1C2029); border: 1px solid rgba(255, 255, 255, 0.18); }
+.fader .unity { position: absolute; left: 0; right: 0; height: 1px; background: rgba(255, 255, 255, 0.18); }
+.pan { width: 100%; height: 18px; border-radius: 9px; background: var(--well); position: relative; touch-action: none; cursor: ew-resize; }
+.pan i { position: absolute; top: 3px; bottom: 3px; background: var(--cyan); border-radius: 6px; opacity: 0.8; }
+.row3 { display: flex; gap: 4px; width: 100%; }
+.row3 .btn { flex: 1; min-width: 0; height: 28px; padding: 0; font-size: 12px; }
+.btn.m.on { background: var(--mute); border-color: var(--mute); box-shadow: none; }
+.btn.s.on { background: var(--amber); border-color: var(--amber); box-shadow: none; }
+.list { flex: 1; overflow-y: auto; padding: 6px; display: flex; flex-direction: column; gap: 2px; }
+.item { display: flex; gap: 12px; align-items: center; padding: 10px 12px; border-radius: 10px; cursor: pointer; }
+.item:hover { background: rgba(255, 255, 255, 0.05); }
+.item .dot { width: 10px; height: 10px; border-radius: 3px; background: var(--ghost); flex: none; }
+.item .t { font: 12px var(--mono); color: var(--dim); margin-left: auto; }
+.item .path { font-size: 12px; color: var(--ghost); }
+.col { display: flex; flex-direction: column; flex: 1; min-height: 0; gap: 8px; }
+input.find { height: 38px; border-radius: 10px; border: 1px solid var(--line); background: var(--well); color: var(--text); padding: 0 12px; font: 14px inherit; }
+.empty { color: var(--ghost); padding: 16px; }
+#offline { display: none; color: var(--rec); font: 600 13px var(--head); }
+body.off #offline { display: block; }
+</style>
+</head>
+<body>
+<header class="glass">
+  <div class="group">
+    <button class="btn" data-cmd="40042" title="Go to start">&#x23EE;</button>
+    <button class="btn" id="play" data-cmd="1007" title="Play">&#x25B6;</button>
+    <button class="btn" data-cmd="1008" title="Pause">&#x23F8;</button>
+    <button class="btn" data-cmd="1016" title="Stop">&#x25A0;</button>
+    <button class="btn rec" id="rec" data-cmd="1013" title="Record">&#x25CF;</button>
+    <button class="btn" id="repeat" data-cmd="1068" title="Repeat">&#x27F3;</button>
+    <button class="btn" id="click" data-cmd="40364" title="Metronome">&#x2669;</button>
+  </div>
+  <div>
+    <div class="clock" id="clock">0:00.000</div>
+    <div class="sub" id="beats">1.1.000</div>
+  </div>
+  <div class="spacer"></div>
+  <div id="offline">Not connected</div>
+  <div class="group">
+    <button class="btn" data-cmd="40172" title="Previous marker">&#x2190; Marker</button>
+    <button class="btn" data-cmd="40173" title="Next marker">Marker &#x2192;</button>
+    <button class="btn" data-cmd="40029" title="Undo">Undo</button>
+    <button class="btn" data-cmd="40030" title="Redo">Redo</button>
+  </div>
+</header>
+<nav>
+  <button class="btn on" data-tab="mixer">Mixer</button>
+  <button class="btn" data-tab="marks">Markers and regions</button>
+  <button class="btn" data-tab="actions">Actions</button>
+</nav>
+<main>
+  <section id="mixer" class="show"></section>
+  <section id="marks"><div class="glass list" id="marklist"></div></section>
+  <section id="actions"><div class="col"><input class="find" id="find" placeholder="Find an action" autocomplete="off"><div class="glass list" id="actionlist"></div></div></section>
+</main>
+<script>
+"use strict";
+const MARKS = [[6, 0], [0, 0.15], [-6, 0.30], [-12, 0.45], [-24, 0.65], [-40, 0.82], [-60, 1]];
+function dbToTop(db) {
+  if (!isFinite(db) || db <= -60) return 1;
+  if (db >= 6) return 0;
+  for (let i = 0; i < MARKS.length - 1; i++) {
+    const [d0, t0] = MARKS[i], [d1, t1] = MARKS[i + 1];
+    if (db <= d0 && db >= d1) return t0 + (t1 - t0) * (d0 - db) / (d0 - d1);
+  }
+  return 1;
+}
+function topToDb(top) {
+  if (top >= 0.999) return -150;
+  top = Math.max(0, top);
+  for (let i = 0; i < MARKS.length - 1; i++) {
+    const [d0, t0] = MARKS[i], [d1, t1] = MARKS[i + 1];
+    if (top >= t0 && top <= t1) return Math.min(12, d0 + (d1 - d0) * (top - t0) / (t1 - t0));
+  }
+  return -150;
+}
+const fill = db => 1 - dbToTop(db);
+const gainDb = g => g > 0 ? 20 * Math.log10(g) : -150;
+const dbText = db => db <= -149 ? "-inf" : (Math.abs(db) < 0.05 ? "0.0" : (db > 0 ? "+" : "") + db.toFixed(1));
+const panText = p => Math.abs(p) < 0.005 ? "C" : (p < 0 ? "L" : "R") + Math.round(Math.abs(p) * 100);
+const colour = c => {
+  c = parseInt(c, 10) || 0;
+  if (!(c & 0x1000000)) return "";
+  return `rgb(${c & 255},${(c >> 8) & 255},${(c >> 16) & 255})`;
+};
+const clock = s => { s = Math.max(0, s); const m = Math.floor(s / 60); return m + ":" + (s - m * 60).toFixed(3).padStart(6, "0"); };
+
+function send(cmds) {
+  return fetch("/_/" + encodeURI(cmds), { cache: "no-store" }).then(r => {
+    if (!r.ok) throw new Error(r.status);
+    document.body.classList.remove("off");
+    return r.text();
+  }).catch(e => { document.body.classList.add("off"); return ""; });
+}
+
+const strips = new Map();
+let held = null;
+
+function strip(n) {
+  let s = strips.get(n);
+  if (s) return s;
+  const el = document.createElement("div");
+  el.className = "strip glass";
+  el.innerHTML = `<div class="tint"></div><div class="num"></div><div class="name"></div>
+    <div class="body"><div class="meter"><i></i></div><div class="fader"><div class="fill"></div><div class="unity"></div><div class="cap"></div></div><div class="meter"><i></i></div></div>
+    <div class="db"></div><div class="pan"><i></i></div>
+    <div class="row3"><button class="btn m">M</button><button class="btn s">S</button><button class="btn r rec">R</button></div>`;
+  s = { n, el, db: 0, pan: 0, flags: 0,
+    tint: el.querySelector(".tint"), num: el.querySelector(".num"), name: el.querySelector(".name"),
+    meters: el.querySelectorAll(".meter i"), fader: el.querySelector(".fader"), fill: el.querySelector(".fill"), cap: el.querySelector(".cap"),
+    dbText: el.querySelector(".db"), panEl: el.querySelector(".pan"), panBar: el.querySelector(".pan i"),
+    m: el.querySelector(".m"), s: el.querySelector(".s"), r: el.querySelector(".r") };
+  el.querySelector(".unity").style.bottom = (fill(0) * 100) + "%";
+  s.m.onclick = () => send(`SET/TRACK/${n}/MUTE/-1;TRACK/${n}`).then(parse);
+  s.s.onclick = () => send(`SET/TRACK/${n}/SOLO/-1;TRACK/${n}`).then(parse);
+  s.r.onclick = () => send(`SET/TRACK/${n}/RECARM/-1;TRACK/${n}`).then(parse);
+  s.name.onclick = () => send(`SET/TRACK/${n}/SEL/1;TRACK`).then(parse);
+  if (n === 0) { s.s.style.visibility = "hidden"; s.r.style.visibility = "hidden"; }
+  drag(s.fader, s, (e, r) => {
+    const db = topToDb((e.clientY - r.top) / r.height);
+    s.db = db; draw(s);
+    send(`SET/TRACK/${n}/VOL/${db <= -149 ? 0 : Math.pow(10, db / 20).toFixed(6)}`);
+  });
+  drag(s.panEl, s, (e, r) => {
+    let p = ((e.clientX - r.left) / r.width) * 2 - 1;
+    if (Math.abs(p) < 0.04) p = 0;
+    s.pan = Math.max(-1, Math.min(1, p)); draw(s);
+    send(`SET/TRACK/${n}/PAN/${s.pan.toFixed(4)}`);
+  });
+  s.panEl.ondblclick = () => send(`SET/TRACK/${n}/PAN/0;TRACK/${n}`).then(parse);
+  s.fader.ondblclick = () => send(`SET/TRACK/${n}/VOL/1;TRACK/${n}`).then(parse);
+  strips.set(n, s);
+  return s;
+}
+
+function drag(target, s, move) {
+  target.addEventListener("pointerdown", e => {
+    target.setPointerCapture(e.pointerId);
+    held = s;
+    move(e, target.getBoundingClientRect());
+    const onMove = ev => move(ev, target.getBoundingClientRect());
+    const up = () => { held = null; target.removeEventListener("pointermove", onMove); target.removeEventListener("pointerup", up); target.removeEventListener("pointercancel", up); };
+    target.addEventListener("pointermove", onMove);
+    target.addEventListener("pointerup", up);
+    target.addEventListener("pointercancel", up);
+  });
+}
+
+function draw(s) {
+  const f = fill(s.db);
+  s.fill.style.height = (f * 100) + "%";
+  s.cap.style.bottom = (f * 100) + "%";
+  s.dbText.textContent = dbText(s.db) + " dB";
+  const p = s.pan;
+  s.panBar.style.left = (50 + Math.min(0, p) * 50) + "%";
+  s.panBar.style.right = (50 - Math.max(0, p) * 50) + "%";
+  if (p === 0) { s.panBar.style.left = "calc(50% - 2px)"; s.panBar.style.right = "calc(50% - 2px)"; }
+  s.panEl.title = panText(p);
+}
+
+let tracks = 0;
+function parse(text) {
+  const seen = new Set();
+  let marks = null, regions = null, actions = null;
+  for (const line of text.split("\n")) {
+    const t = line.split("\t");
+    switch (t[0]) {
+      case "TRANSPORT": {
+        const ps = +t[1];
+        document.getElementById("play").classList.toggle("on", ps === 1 || ps === 5);
+        document.getElementById("rec").classList.toggle("on", ps === 5);
+        document.getElementById("repeat").classList.toggle("on", t[3] === "1");
+        document.getElementById("clock").textContent = clock(+t[2]);
+        document.getElementById("beats").textContent = t[5] || "";
+        break;
+      }
+      case "CMDSTATE":
+        if (t[1] === "40364") document.getElementById("click").classList.toggle("on", t[2] === "1");
+        break;
+      case "NTRACK": tracks = +t[1]; break;
+      case "TRACK": {
+        const n = +t[1], s = strip(n);
+        seen.add(n);
+        s.flags = +t[3];
+        if (held !== s) { s.db = gainDb(+t[4]); s.pan = +t[5]; draw(s); }
+        s.name.textContent = t[2];
+        s.num.textContent = n === 0 ? "" : n;
+        s.tint.style.background = colour(t[13]) || (n === 0 ? "var(--cyan)" : "var(--ghost)");
+        const peak = fill(+t[6] / 10);
+        s.meters.forEach(m => m.style.height = (Math.max(0, peak) * 100) + "%");
+        s.el.classList.toggle("sel", !!(s.flags & 2));
+        s.m.classList.toggle("on", !!(s.flags & 8));
+        s.s.classList.toggle("on", !!(s.flags & 16));
+        s.r.classList.toggle("on", !!(s.flags & 64));
+        break;
+      }
+      case "MARKER_LIST": marks = []; break;
+      case "MARKER": marks && marks.push({ name: t[1], id: t[2], start: +t[3], color: t[4] }); break;
+      case "REGION_LIST": regions = []; break;
+      case "REGION": regions && regions.push({ name: t[1], id: t[2], start: +t[3], end: +t[4], color: t[5] }); break;
+      case "ACTION": (actions = actions || []).push({ id: t[1], title: t[2] }); break;
+    }
+  }
+  if (seen.size) {
+    const mixer = document.getElementById("mixer");
+    for (const [n, s] of strips) if (!seen.has(n) && n > tracks) { s.el.remove(); strips.delete(n); }
+    [...strips.keys()].sort((a, b) => a - b).forEach(n => { const el = strips.get(n).el; if (mixer.lastChild !== el) mixer.appendChild(el); });
+  }
+  if (marks || regions) showMarks(marks || lastMarks, regions || lastRegions);
+  if (actions) { allActions = actions; showActions(); }
+}
+
+let lastMarks = [], lastRegions = [], allActions = [];
+function showMarks(marks, regions) {
+  const key = JSON.stringify([marks, regions]);
+  if (key === showMarks.key) return;
+  showMarks.key = key; lastMarks = marks; lastRegions = regions;
+  const list = document.getElementById("marklist");
+  list.textContent = "";
+  const all = marks.map(m => ({ ...m, kind: "Marker" })).concat(regions.map(r => ({ ...r, kind: "Region" }))).sort((a, b) => a.start - b.start);
+  if (!all.length) { list.innerHTML = `<div class="empty">The project has no markers or regions.</div>`; return; }
+  for (const m of all) {
+    const el = document.createElement("div");
+    el.className = "item";
+    const dot = document.createElement("div");
+    dot.className = "dot";
+    dot.style.background = colour(m.color) || (m.kind === "Marker" ? "var(--amber)" : "var(--teal)");
+    const name = document.createElement("div");
+    name.textContent = `${m.kind} ${m.id}${m.name ? ": " + m.name : ""}`;
+    const t = document.createElement("div");
+    t.className = "t";
+    t.textContent = clock(m.start) + (m.kind === "Region" ? " to " + clock(m.end) : "");
+    el.append(dot, name, t);
+    el.onclick = () => send(`SET/POS/${m.start}`);
+    list.appendChild(el);
+  }
+}
+
+function showActions() {
+  const q = document.getElementById("find").value.trim().toLowerCase();
+  const list = document.getElementById("actionlist");
+  list.textContent = "";
+  const hits = allActions.filter(a => !q || a.title.toLowerCase().includes(q) || a.id.includes(q)).slice(0, 300);
+  if (!hits.length) { list.innerHTML = `<div class="empty">No action matches.</div>`; return; }
+  for (const a of hits) {
+    const el = document.createElement("div");
+    el.className = "item";
+    const at = a.title.lastIndexOf(" > ");
+    const name = document.createElement("div");
+    name.textContent = at >= 0 ? a.title.slice(at + 3) : a.title;
+    const path = document.createElement("div");
+    path.className = "path";
+    path.textContent = at >= 0 ? a.title.slice(0, at) : "";
+    const col = document.createElement("div");
+    col.append(name, path);
+    el.append(col);
+    el.onclick = () => send("_" + a.id);
+    list.appendChild(el);
+  }
+}
+
+document.querySelectorAll("[data-cmd]").forEach(b => b.onclick = () => send(b.dataset.cmd + ";TRANSPORT;GET/40364").then(parse));
+document.querySelectorAll("[data-tab]").forEach(b => b.onclick = () => {
+  document.querySelectorAll("[data-tab]").forEach(x => x.classList.toggle("on", x === b));
+  document.querySelectorAll("section").forEach(s => s.classList.toggle("show", s.id === b.dataset.tab));
+});
+document.getElementById("find").oninput = showActions;
+
+let tick = 0;
+async function poll() {
+  const slow = tick++ % 10 === 0;
+  parse(await send("TRANSPORT;BEATPOS;NTRACK;TRACK" + (slow ? ";MARKER;REGION;GET/40364" : "")));
+  setTimeout(poll, document.hidden ? 1000 : 100);
+}
+send("ACTIONS").then(parse);
+poll();
+</script>
+</body>
+</html>

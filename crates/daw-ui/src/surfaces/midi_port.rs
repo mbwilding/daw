@@ -68,10 +68,15 @@ impl Port {
     /// Open the input and output named, each optional, on a new thread.
     #[cfg_attr(test, allow(dead_code))]
     pub fn open(input: Option<String>, output: Option<String>, wake: Option<Waker>) -> Port {
+        Port::spawn(move |from_ui, to_ui| run(input, output, from_ui, to_ui, wake))
+    }
+
+    /// A port whose device is talked to by `body` on a new thread, as each transport does.
+    pub(crate) fn spawn(body: impl FnOnce(Receiver<ToDevice>, Sender<Event>) + Send + 'static) -> Port {
         let (tx, from_ui) = mpsc::channel();
         let (to_ui, rx) = mpsc::channel();
         let failed = to_ui.clone();
-        let thread = std::thread::Builder::new().name("surface".into()).spawn(move || run(input, output, from_ui, to_ui, wake)).ok();
+        let thread = std::thread::Builder::new().name("surface".into()).spawn(move || body(from_ui, to_ui)).ok();
         if thread.is_none() {
             let _ = failed.send(Event::Failed("Couldn't start the surface's thread".into()));
         }

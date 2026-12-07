@@ -13,7 +13,7 @@
 //! track's focused effect, and EQ to its first EQ. Any button can be mapped to a command.
 
 use super::generic_midi::Mapped;
-use super::model::Transport;
+use super::model::{Position, Transport};
 use super::{Act, Link, Out, Surface, View};
 use daw_core::control_surface::{ControlSurface, SurfaceTracks};
 use daw_core::timecode::TimeUnit;
@@ -253,7 +253,7 @@ impl Mackie {
             SELECT..=0x1F if double => acts.push(Act::Select(slot)),
             SELECT..=0x1F => acts.push(Act::SelectToggle(slot)),
             VPOT_PUSH..=0x27 => match self.assign {
-                Assign::Pan if self.flip => acts.push(Act::SetVolume(Some(slot), crate::kit::scale::fill(0.0))),
+                Assign::Pan if self.flip => acts.push(Act::SetVolume(Some(slot), 0.0)),
                 Assign::Pan => acts.push(Act::SetPan(Some(slot), 0.0)),
                 _ => {}
             },
@@ -409,16 +409,16 @@ impl Mackie {
     fn show_meters(&mut self, view: &View, out: &mut Out) {
         let fall = if self.meters_at > 0.0 { VU_FALL * (self.now - self.meters_at) as f32 } else { 0.0 };
         self.meters_at = self.now;
-        for k in 0..8 {
+        for (k, shown) in self.meters.iter_mut().enumerate() {
             let Some(s) = view.strip(k) else { continue };
             let db = daw_core::mix::gain_to_db((s.meter[0] + s.meter[1]) * 0.5);
-            if self.meters[k] > -2.0 * VU_BOTTOM {
-                self.meters[k] -= fall;
+            if *shown > -2.0 * VU_BOTTOM {
+                *shown -= fall;
             }
-            if db.is_nan() || db < self.meters[k] {
+            if db.is_nan() || db < *shown {
                 continue;
             }
-            self.meters[k] = db;
+            *shown = db;
             let v = if db >= 0.0 { 0x0D } else if db < -VU_BOTTOM { 0 } else { ((db + VU_BOTTOM) * 13.0 / VU_BOTTOM) as u8 };
             out.push(&[0xD0, (k as u8) << 4 | v]);
         }
@@ -455,7 +455,7 @@ impl Mackie {
         self.lit(out, ASSIGN_EQ, self.assign == Assign::Eq);
         self.lit(out, SMPTE_LED, !self.beats && t.clock.0 == TimeUnit::Hmsf);
         self.lit(out, BEATS_LED, self.beats);
-        let clock = clock(&t, self.beats);
+        let clock = clock(&t, &view.model.position, self.beats);
         for (k, &c) in clock.iter().rev().enumerate() {
             self.digit(out, k, c);
         }
@@ -480,11 +480,11 @@ impl Mackie {
 /// The time display's ten characters, left to right, as REAPER fills a Mackie's: bars, beats
 /// and thousandths of a beat, or the transport's second clock (hours, minutes, seconds and
 /// milliseconds; seconds; samples; timecode; or frames). Blanks are spaces.
-pub(super) fn clock(t: &Transport, beats: bool) -> [u8; 10] {
+pub(super) fn clock(t: &Transport, at: &Position, beats: bool) -> [u8; 10] {
     let mut d = [b' '; 10];
     let digit = |n: u64| b'0' + (n % 10) as u8;
     if beats {
-        let [bar, beat, ticks] = t.bbt;
+        let [bar, beat, ticks] = at.bbt();
         if bar >= 100 {
             d[0] = digit(bar / 100);
         }
@@ -501,7 +501,7 @@ pub(super) fn clock(t: &Transport, beats: bool) -> [u8; 10] {
         d[9] = digit(ticks);
         return d;
     }
-    let secs = t.pos.max(0.0);
+    let secs = at.secs.max(0.0);
     let (unit, rate, sample_rate) = t.clock;
     let mut buf = [b' '; 24];
     let len = {
@@ -589,9 +589,9 @@ impl Surface for Mackie {
                 self.faders[k] = Some(v);
                 let at = v as f32 / 16383.0;
                 acts.push(match k {
-                    8 => Act::SetMasterVolume(at),
+                    8 => Act::MasterVolume(super::fader_db(at)),
                     _ if self.flip => Act::SetPan(Some(k), at * 2.0 - 1.0),
-                    _ => Act::SetVolume(Some(k), at),
+                    _ => Act::SetVolume(Some(k), super::fader_db(at)),
                 });
             }
             [CC, n, v] if (VPOT..VPOT + 8).contains(&n) => {

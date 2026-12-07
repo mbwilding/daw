@@ -66,6 +66,9 @@ pub enum Row {
     Note(&'static str),
     /// A line saying how something is, such as a control surface's connection.
     Text(String),
+    /// A line of text to type, such as a port or an address. Enter or leaving it runs the
+    /// command `{id}:{text}`.
+    Field { id: String, title: String, value: String },
 }
 
 fn toggle(id: &str, title: &str, on: bool) -> Row {
@@ -85,7 +88,7 @@ impl Row {
         match self {
             Row::Group(t) | Row::Note(t) => t,
             Row::Text(t) => t,
-            Row::Toggle { title, .. } | Row::Choice { title, .. } | Row::Button { title, .. } => title,
+            Row::Toggle { title, .. } | Row::Choice { title, .. } | Row::Button { title, .. } | Row::Field { title, .. } => title,
         }
     }
 
@@ -325,7 +328,7 @@ pub fn menu(s: &State, page: &Page) -> PopupMenu {
             Row::Toggle { id, title, on, enabled } => m.item(PopupItem::new(id, title).checked(on).enabled(enabled)),
             Row::Button { id, title, enabled } => m.item(PopupItem::new(id, title).enabled(enabled)),
             Row::Choice { title, menu, enabled } => m.submenu_enabled(title, menu, enabled),
-            Row::Note(_) | Row::Text(_) => m,
+            Row::Note(_) | Row::Text(_) | Row::Field { .. } => m,
         };
         first = false;
     }
@@ -337,6 +340,8 @@ pub struct Prefs {
     pub window: Window,
     pub page: usize,
     pub search: TextEdit,
+    /// What's being typed in a page's fields, by the field's command.
+    fields: Vec<(String, TextEdit)>,
     undo: Undo,
 }
 
@@ -356,7 +361,7 @@ impl State {
             Window::Preferences => Undo::Settings(Box::new(self.settings.clone())),
             Window::Project => Undo::History(self.history.depth()),
         };
-        self.prefs = Some(Prefs { window, page, search: TextEdit::default(), undo });
+        self.prefs = Some(Prefs { window, page, search: TextEdit::default(), fields: Vec::new(), undo });
     }
 
     /// OK: keep what changed, the project's settings as one undo step.
@@ -404,7 +409,30 @@ impl State {
 }
 
 fn search_edit(s: &mut State) -> &mut TextEdit {
-    &mut s.prefs.get_or_insert_with(|| Prefs { window: Window::Preferences, page: 0, search: TextEdit::default(), undo: Undo::History(0) }).search
+    &mut s.prefs.get_or_insert_with(|| Prefs { window: Window::Preferences, page: 0, search: TextEdit::default(), fields: Vec::new(), undo: Undo::History(0) }).search
+}
+
+/// What's typed in field `id`, starting from `value`.
+fn field_edit<'a>(s: &'a mut State, id: &str, value: &str) -> &'a mut TextEdit {
+    let p = s.prefs.get_or_insert_with(|| Prefs { window: Window::Preferences, page: 0, search: TextEdit::default(), fields: Vec::new(), undo: Undo::History(0) });
+    let k = match p.fields.iter().position(|(f, _)| f == id) {
+        Some(k) => k,
+        None => {
+            p.fields.push((id.to_string(), TextEdit::new(value)));
+            p.fields.len() - 1
+        }
+    };
+    &mut p.fields[k].1
+}
+
+/// Run field `id`'s command with what was typed in it, if it changed.
+fn field_done(s: &mut State, id: &str, value: &str, tx: &mut Tx) {
+    let Some(p) = s.prefs.as_mut() else { return };
+    let Some(k) = p.fields.iter().position(|(f, _)| f == id) else { return };
+    let typed = p.fields.remove(k).1.text.clone();
+    if typed.trim() != value {
+        pick(s, &format!("{id}:{}", typed.trim()), tx);
+    }
 }
 
 /// Whether `row` answers `query`, lower case: its title or its page's name holds it.
@@ -416,9 +444,41 @@ fn pick(s: &mut State, id: &str, tx: &mut Tx) {
     menus::pick(s, id, tx);
 }
 
-/// A row's controls: a tick, a dropdown or a button, each running its command.
-fn row_el(r: Row, n: usize) -> Option<El> {
+/// A row's controls: a tick, a dropdown, a button or a field, each running its command.
+fn row_el(p: &Prefs, r: Row, n: usize) -> Option<El> {
     Some(match r {
+        Row::Field { id, title, value } => {
+            let shown;
+            let edit = match p.fields.iter().find(|(f, _)| *f == id) {
+                Some((_, e)) => e,
+                None => {
+                    shown = TextEdit::new(value.as_str());
+                    &shown
+                }
+            };
+            let (edit_id, edit_value) = (id.clone(), value.clone());
+            let (done_id, done_value) = (id.clone(), value.clone());
+            let (blur_id, blur_value) = (id.clone(), value);
+            let input = rune_ui::text_input(edit, BODY)
+                .key(format!("pref-field-{id}"))
+                .single_line()
+                .w(260.0)
+                .px(10.0)
+                .py(6.0)
+                .radius(8.0)
+                .fill(WELL())
+                .border(1.0, fg(0.12))
+                .color(TEXT())
+                .label(title.as_str())
+                .on_edit(move |s: &mut State| field_edit(s, &edit_id, &edit_value))
+                .on_submit(move |s: &mut State, tx: &mut Tx| field_done(s, &done_id, &done_value, tx))
+                .on_focus_change(move |s: &mut State, focused, tx: &mut Tx| {
+                    if !focused {
+                        field_done(s, &blur_id, &blur_value, tx);
+                    }
+                });
+            kit::field::labelled(&title, 16.0, input)
+        }
         Row::Group(t) => kit::label(t).pt(if n == 0 { 0.0 } else { 10.0 }),
         Row::Note(t) => text(t).font(SMALL).color(GHOST()).wrap(),
         Row::Text(t) => text(t).font(BODY).color(TEXT_2()).wrap(),
@@ -503,7 +563,7 @@ pub fn view(s: &State, p: &Prefs) -> El {
             body = body.child(kit::label(page.name).pt(if n == 0 { 0.0 } else { 10.0 }));
             for r in rows {
                 n += 1;
-                body = body.children(row_el(r, n));
+                body = body.children(row_el(p, r, n));
             }
         }
         if !any {
@@ -513,7 +573,7 @@ pub fn view(s: &State, p: &Prefs) -> El {
         let page = &pages[p.page.min(pages.len() - 1)];
         body = body.child(text(page.name).font(TITLE).color(TEXT()));
         for r in (page.rows)(s) {
-            body = body.children(row_el(r, n));
+            body = body.children(row_el(p, r, n));
             n += 1;
         }
     }

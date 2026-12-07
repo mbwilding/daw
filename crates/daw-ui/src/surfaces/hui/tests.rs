@@ -96,7 +96,7 @@ fn switches_faders_and_v_pots_become_acts() {
     assert_eq!(acts(&mut h, &md, &switch(0x0F, 0)), [c("go-start")]);
     assert_eq!(acts(&mut h, &md, &switch(0x0F, 3)), [c("loop")]);
     assert_eq!(acts(&mut h, &md, &[[0xB0, 0x0F, 3], [0xB0, 0x2F, 0x40]]), [Act::Touch(Some(3), true)]);
-    assert_eq!(acts(&mut h, &md, &[[0xB0, 0x03, 0x7F], [0xB0, 0x23, 0x7F]]), [Act::SetVolume(Some(3), 1.0)], "a fader's high then low seven bits");
+    assert_eq!(acts(&mut h, &md, &[[0xB0, 0x03, 0x7F], [0xB0, 0x23, 0x7F]]), [Act::SetVolume(Some(3), crate::surfaces::fader_db(1.0))], "a fader's high then low seven bits");
     assert_eq!(acts(&mut h, &md, &[[0xB0, 0x41, 0x43]]), [Act::Pan(Some(1), 3.0 / 63.0)]);
     assert_eq!(acts(&mut h, &md, &[[0xB0, 0x41, 0x02]]), [Act::Pan(Some(1), -2.0 / 63.0)]);
     assert_eq!(acts(&mut h, &md, &[[0xB0, 0x0D, 0x01]]), [Act::Jog(1, false)]);

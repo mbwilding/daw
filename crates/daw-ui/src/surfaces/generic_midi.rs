@@ -75,12 +75,12 @@ fn act(map: &Mapping, v: u16) -> Option<Act> {
             return None;
         }
         return Some(match &map.target {
-            ControlTarget::Volume { slot: s } if absolute => Act::SetVolume(slot(s), at),
+            ControlTarget::Volume { slot: s } if absolute => Act::SetVolume(slot(s), super::fader_db(at)),
             ControlTarget::Volume { slot: s } => Act::Volume(slot(s), by),
             ControlTarget::Pan { slot: s } if absolute => Act::SetPan(slot(s), at * 2.0 - 1.0),
             ControlTarget::Pan { slot: s } => Act::Pan(slot(s), 2.0 * by),
-            ControlTarget::MasterVolume if absolute => Act::SetMasterVolume(at),
-            ControlTarget::MasterVolume => Act::MasterVolume(by),
+            ControlTarget::MasterVolume if absolute => Act::MasterVolume(super::fader_db(at)),
+            ControlTarget::MasterVolume => Act::MoveMaster(by),
             ControlTarget::Param { slot } if absolute => Act::SetParam(*slot as usize, at),
             ControlTarget::Param { slot } => Act::Param(*slot as usize, by),
             _ => return None,

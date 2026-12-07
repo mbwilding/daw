@@ -1,5 +1,6 @@
 use super::*;
 use crate::surfaces::komplete_kontrol::tests::tracks;
+use crate::surfaces::fader_db;
 use crate::surfaces::model::Model;
 use daw_core::Edit;
 use daw_core::control_surface::{SurfaceKind, SurfaceTracks};
@@ -47,14 +48,14 @@ fn controls_do_what_theyre_mapped_to() {
         Mapping::new(cc(22), ControlTarget::Param { slot: 2 }),
     ]);
     let md = Model::default();
-    assert_eq!(acts(&mut g, &md, &[0xB0, 7, 127]), [Act::SetVolume(Some(0), 1.0)]);
+    assert_eq!(acts(&mut g, &md, &[0xB0, 7, 127]), [Act::SetVolume(Some(0), fader_db(1.0))]);
     assert_eq!(acts(&mut g, &md, &[0xB0, 16, 127]), [Act::Pan(None, -2.0 * STEP)], "a relative encoder steps the pan");
     assert_eq!(acts(&mut g, &md, &[0x90, 36, 100]), [Act::Mute(Some(1))]);
     assert_eq!(acts(&mut g, &md, &[0x80, 36, 0]), [], "letting go does nothing");
     assert_eq!(acts(&mut g, &md, &[0xB0, 20, 127]), [Act::Run("play-pause".into())]);
     assert_eq!(acts(&mut g, &md, &[0xB0, 20, 0]), []);
     assert_eq!(acts(&mut g, &md, &[0xB0, 21, 0x7E]), [Act::Track(-1)], "an encoder on a step goes the way it's turned");
-    assert_eq!(acts(&mut g, &md, &[0xE8, 0x00, 0x40]), [Act::SetMasterVolume(8192.0 / 16383.0)]);
+    assert_eq!(acts(&mut g, &md, &[0xE8, 0x00, 0x40]), [Act::MasterVolume(fader_db(8192.0 / 16383.0))]);
     assert_eq!(acts(&mut g, &md, &[0xB0, 22, 0]), [Act::SetParam(2, 0.0)]);
     assert!(g.wants_fx());
     assert_eq!(acts(&mut g, &md, &[0xB0, 8, 64]), [], "an unmapped control does nothing");

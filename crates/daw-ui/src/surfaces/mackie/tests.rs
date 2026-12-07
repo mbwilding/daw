@@ -1,5 +1,6 @@
 use super::*;
 use crate::surfaces::komplete_kontrol::tests::tracks;
+use crate::surfaces::fader_db;
 use crate::surfaces::model::Model;
 use crate::surfaces::{FxView, Link};
 use daw_core::Edit;
@@ -180,14 +181,14 @@ fn faders_and_v_pots_move_what_the_mode_says() {
     let s = tracks(2);
     let md = model(&s);
     let (mut m, _) = opened(false);
-    assert_eq!(acts(&mut m, &md, &[0xE1, 0x7F, 0x7F]), [Act::SetVolume(Some(1), 1.0)]);
-    assert_eq!(acts(&mut m, &md, &[0xE8, 0x00, 0x40]), [Act::SetMasterVolume(8192.0 / 16383.0)]);
+    assert_eq!(acts(&mut m, &md, &[0xE1, 0x7F, 0x7F]), [Act::SetVolume(Some(1), fader_db(1.0))]);
+    assert_eq!(acts(&mut m, &md, &[0xE8, 0x00, 0x40]), [Act::MasterVolume(fader_db(8192.0 / 16383.0))]);
     assert_eq!(acts(&mut m, &md, &[0xB0, 0x10, 0x41]), [Act::Pan(Some(0), -1.0 / 31.0)], "a V-pot pans, a 31st of the way a step as REAPER's");
     assert_eq!(acts(&mut m, &md, &[0xB0, 0x13, 0x05]), [Act::Pan(Some(3), 5.0 / 31.0)]);
     m.link(&Link { flip: true, ..Link::default() });
     assert_eq!(acts(&mut m, &md, &[0xE0, 0x00, 0x00]), [Act::SetPan(Some(0), -1.0)], "flipped, faders pan");
     assert_eq!(acts(&mut m, &md, &[0xB0, 0x10, 0x02]), [Act::Volume(Some(0), 2.0 * FINE)], "and V-pots move the level");
-    assert_eq!(press(&mut m, &md, 0x20), [Act::SetVolume(Some(0), crate::kit::scale::fill(0.0))], "a V-pot's press puts it at 0 dB");
+    assert_eq!(press(&mut m, &md, 0x20), [Act::SetVolume(Some(0), 0.0)], "a V-pot's press puts it at 0 dB");
     m.link(&Link::default());
     press(&mut m, &md, 0x29);
     assert_eq!(acts(&mut m, &md, &[0xB0, 0x11, 0x01]), [Act::Send(Some(1), 0, FINE)], "Send turns the V-pots to the first send");
@@ -231,7 +232,7 @@ fn touch_only_faders_ignore_moves_until_touched_and_go_back() {
     let back = to14(crate::kit::scale::fill(0.0));
     assert!(show(&mut m, &md).contains(&vec![0xE0, (back & 0x7F) as u8, (back >> 7) as u8]), "then put back where the track is");
     acts(&mut m, &md, &[0x90, 0x68, 0x7F]);
-    assert_eq!(acts(&mut m, &md, &[0xE0, 0x00, 0x10]), [Act::SetVolume(Some(0), 2048.0 / 16383.0)]);
+    assert_eq!(acts(&mut m, &md, &[0xE0, 0x00, 0x10]), [Act::SetVolume(Some(0), fader_db(2048.0 / 16383.0))]);
 }
 
 #[test]
@@ -252,14 +253,16 @@ fn mapped_buttons_do_what_theyre_mapped_to_and_the_device_waking_resends_everyth
 #[test]
 fn the_time_display_reads_as_reapers() {
     use daw_core::FrameRate;
-    let mut t = Transport { bbt: [12, 3, 45], pos: 3725.5, ..Transport::default() };
-    assert_eq!(&clock(&t, true), b" 12 3  045", "bars, beats and thousandths");
-    t.bbt = [105, 10, 999];
-    assert_eq!(&clock(&t, true), b"10510  999");
+    use crate::surfaces::model::Position;
+    let mut t = Transport::default();
+    let mut at = Position { secs: 3725.5, bar: 11.0, beat: 2.045, num: 4, den: 4, ..Position::default() };
+    assert_eq!(&clock(&t, &at, true), b" 12 3  045", "bars, beats and thousandths");
+    (at.bar, at.beat) = (104.0, 9.9995);
+    assert_eq!(&clock(&t, &at, true), b"10510  999");
     t.clock = (TimeUnit::MinSec, FrameRate::default(), 48_000);
-    assert_eq!(&clock(&t, false), b"  10205500", "hours, minutes, seconds and milliseconds");
+    assert_eq!(&clock(&t, &at, false), b"  10205500", "hours, minutes, seconds and milliseconds");
     t.clock.0 = TimeUnit::Seconds;
-    assert_eq!(&clock(&t, false), b"   3725 50");
+    assert_eq!(&clock(&t, &at, false), b"   3725 50");
     t.clock.0 = TimeUnit::Samples;
-    assert_eq!(&clock(&t, false), b" 178824000");
+    assert_eq!(&clock(&t, &at, false), b" 178824000");
 }
