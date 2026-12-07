@@ -53,6 +53,7 @@ pub mod notes;
 pub mod instrument;
 pub mod js_gfx;
 pub mod limiter;
+mod clipper;
 pub mod matrix;
 pub mod multiband_level;
 pub mod mixer;

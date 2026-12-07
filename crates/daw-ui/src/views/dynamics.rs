@@ -23,6 +23,7 @@ fn lowest(b: &Builtin) -> f32 {
     match b {
         Builtin::Gate(_) => -80.0,
         Builtin::Limiter(_) => -48.0,
+        Builtin::Clipper(_) => -24.0,
         _ => -60.0,
     }
 }
@@ -44,6 +45,7 @@ fn transfer(b: &Builtin, x: f32) -> f32 {
         Builtin::Gate(g) if g.style == GateStyle::Upward => x + lift_curve(g).gain(x),
         Builtin::Gate(g) => x + gate_curve(g).gain(x),
         Builtin::Limiter(l) => (x + l.gain_db).min(l.ceiling_db),
+        Builtin::Clipper(c) => 20.0 * daw_dsp::clip_sample(c, 10f32.powf((x + c.input_db) / 20.0)).max(1e-9).log10(),
         _ => x,
     }
 }
@@ -56,6 +58,7 @@ fn corner(b: &Builtin) -> f32 {
         Builtin::Gate(g) => g.threshold_db,
         Builtin::DeEsser(d) => d.threshold_db,
         Builtin::Limiter(l) => l.ceiling_db - l.gain_db,
+        Builtin::Clipper(c) => c.ceiling_db - c.input_db,
         _ => 0.0,
     }
 }
@@ -64,6 +67,7 @@ fn corner(b: &Builtin) -> f32 {
 fn pre_gain(b: &Builtin) -> f32 {
     match b {
         Builtin::Limiter(l) => l.gain_db,
+        Builtin::Clipper(c) => c.input_db,
         _ => 0.0,
     }
 }
@@ -135,6 +139,10 @@ fn transfer_apply(b: &mut Builtin, _: u8, _: [f32; 2], [dx, dy]: [f32; 2], [side
             l.gain_db = (l.gain_db - dx * per).clamp(0.0, 24.0);
             l.ceiling_db = (l.ceiling_db - dy * per).clamp(-24.0, 0.0);
         }
+        Builtin::Clipper(c) => {
+            c.input_db = (c.input_db - dx * per).clamp(-12.0, 24.0);
+            c.ceiling_db = (c.ceiling_db - dy * per).clamp(-24.0, 0.0);
+        }
         _ => {}
     }
 }
@@ -156,6 +164,7 @@ fn history_apply(b: &mut Builtin, _: u8, _: [f32; 2], [_, dy]: [f32; 2], [_, h]:
         Builtin::Gate(g) => g.threshold_db = (g.threshold_db - by).clamp(-80.0, 0.0),
         Builtin::DeEsser(d) => d.threshold_db = (d.threshold_db - by).clamp(-60.0, 0.0),
         Builtin::Limiter(l) => l.gain_db = (l.gain_db + by).clamp(0.0, 24.0),
+        Builtin::Clipper(c) => c.input_db = (c.input_db + by).clamp(-12.0, 24.0),
         _ => {}
     }
 }
@@ -178,6 +187,7 @@ pub(super) fn history_in(s: &State, b: &Builtin, owner: Option<TrackId>, slot: u
     let h = super::fx_kit::display_h(s);
     s.lives.fx_scroll.set(match b {
         Builtin::Limiter(l) => Some(l.meter.display),
+        Builtin::Clipper(_) => Some(daw_core::fx::DisplayMode::default()),
         _ => None,
     });
     s.lives.set_history_size([w, h]);
@@ -191,7 +201,11 @@ pub(super) fn history_in(s: &State, b: &Builtin, owner: Option<TrackId>, slot: u
     }
     let line = history_y(corner(b), h);
     grid = grid.rect([0.0, line, w, 1.5], AMBER().alpha(0.8));
-    let name = if matches!(b, Builtin::Limiter(_)) { "Limits from" } else { "Threshold" };
+    let name = match b {
+        Builtin::Limiter(_) => "Limits from",
+        Builtin::Clipper(_) => "Clips from",
+        _ => "Threshold",
+    };
     let at = if line < 20.0 { line + 5.0 } else { line - 19.0 };
     labels.push(super::fx_kit::tag(format!("{name} {:.1} dB", corner(b)).replace('-', "−"), AMBER_TEXT(), 6.0, at));
     labels.push(super::fx_kit::tag(format!("Reduction from the top, to −{REDUCTION_DB:.0} dB"), GHOST(), 6.0, h - 19.0));
@@ -199,6 +213,10 @@ pub(super) fn history_in(s: &State, b: &Builtin, owner: Option<TrackId>, slot: u
     let output = match b {
         Builtin::Limiter(l) => {
             s.lives.fx_lift.set(if l.unity { l.gain_db } else { 0.0 });
+            Some(layer(&OUTPUT, s.lives.fx_output.iter().fold(ShaderUniforms::new(), |u, l| u.live_vec4(l))))
+        }
+        Builtin::Clipper(c) => {
+            s.lives.fx_lift.set(if c.unity { 0.0 } else { c.input_db });
             Some(layer(&OUTPUT, s.lives.fx_output.iter().fold(ShaderUniforms::new(), |u, l| u.live_vec4(l))))
         }
         _ => None,
@@ -224,7 +242,7 @@ pub(super) fn history_in(s: &State, b: &Builtin, owner: Option<TrackId>, slot: u
 /// What a modulation source dropped on the graphs moves: the threshold, or the limiter's gain.
 fn level_target(b: &Builtin, _: [f32; 2], _: [f32; 2]) -> Option<usize> {
     let threshold = if matches!(b, Builtin::Gate(g) if g.style == GateStyle::Upward) { "Up threshold" } else { "Threshold" };
-    super::fx_kit::param_named(b, threshold).or_else(|| super::fx_kit::param_named(b, "Gain"))
+    super::fx_kit::param_named(b, threshold).or_else(|| super::fx_kit::param_named(b, "Gain")).or_else(|| super::fx_kit::param_named(b, "Input"))
 }
 
 fn transfer_view(s: &State, b: &Builtin, owner: Option<TrackId>, slot: usize, h: f32) -> El {
@@ -479,6 +497,7 @@ pub fn view(s: &State, owner: Option<TrackId>, slot: usize, b: &Builtin) -> El {
     let tip = match b {
         Builtin::Compressor(_) => "Drag the curve across for the threshold, up and down for the ratio · scroll for the threshold, Ctrl for the ratio",
         Builtin::Gate(_) => "Drag the curve across for the threshold, up and down for the range · scroll for the threshold, Ctrl for the range",
+        Builtin::Clipper(_) => "Drag the curve across for the input, up and down for the ceiling · scroll for the input, Ctrl for the ceiling",
         _ => "Drag the curve across for gain, up and down for the ceiling · scroll for gain, Ctrl for the ceiling",
     };
     let compact = matches!(b, Builtin::Limiter(_)) && s.limiter_compact;
@@ -492,6 +511,7 @@ pub fn view(s: &State, owner: Option<TrackId>, slot: usize, b: &Builtin) -> El {
         Builtin::Compressor(c) => compressor_controls(s, b, c, owner, slot),
         Builtin::Gate(g) => gate_controls(s, b, g, owner, slot),
         Builtin::Limiter(l) => super::limiter::editor_controls(s, b, l, owner, slot),
+        Builtin::Clipper(c) => super::clipper::editor_controls(s, b, c, owner, slot),
         _ => (bar([], []), knob_row(s, b, owner, slot)),
     };
     editor(s, owner, slot, top, strip, cards)

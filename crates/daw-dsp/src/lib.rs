@@ -5,6 +5,7 @@ mod amp;
 mod analog;
 mod biquad;
 mod cab;
+mod clip;
 pub mod capture;
 mod convolve;
 mod de_esser;
@@ -43,6 +44,7 @@ pub use saturate::transfer;
 pub use convolve::LONGEST_SECS;
 pub use dynamics::{compression_db, compressor_db};
 pub use limiter::{Ditherer, Limiter, noise_shape};
+pub use clip::clip_sample;
 pub use detect::TruePeak;
 pub use echo::{echo_response, filter_response as echo_filter_response};
 pub use echo::{echo_side_response, filter_side_response as echo_filter_side_response};
@@ -127,6 +129,7 @@ enum Kind {
     Reverb(Box<reverb::ReverbFx>),
     Convolution(Box<convolve::ConvolutionFx>),
     Limiter(Box<limiter::Limiter>),
+    Clipper(Box<clip::ClipperFx>),
     Saturation(Box<saturate::SaturationFx>),
     DeEsser(Box<de_esser::DeEsserFx>),
     Motion(Box<motion::Motion>),
@@ -146,6 +149,7 @@ impl Fx {
             Builtin::Reverb(_) => Kind::Reverb(Box::new(reverb::ReverbFx::new(rate))),
             Builtin::Convolution(_) => Kind::Convolution(Box::new(convolve::ConvolutionFx::new(rate))),
             Builtin::Limiter(l) => Kind::Limiter(Box::new(limiter::Limiter::new(rate, l.oversampling))),
+            Builtin::Clipper(c) => Kind::Clipper(Box::new(clip::ClipperFx::new(c, rate))),
             Builtin::Saturation(s) => Kind::Saturation(Box::new(saturate::SaturationFx::new(s, rate))),
             Builtin::DeEsser(_) => Kind::DeEsser(Box::new(de_esser::DeEsserFx::new(rate))),
             Builtin::Filter(f) => Kind::Filter(Box::new(filter_fx::FilterDsp::new(f, rate))),
@@ -425,6 +429,7 @@ impl Fx {
         match &self.kind {
             Kind::Eq(k) => k.latency(),
             Kind::Limiter(k) => k.latency(),
+            Kind::Clipper(k) => k.latency(),
             Kind::Compressor(k) => k.latency(),
             Kind::Gate(k) => k.latency(),
             Kind::Multiband(k) => k.latency(),
@@ -460,6 +465,7 @@ impl Fx {
             Kind::Compressor(k) => one(&mut out, k.reduction_db()),
             Kind::Gate(k) => one(&mut out, k.reduction_db()),
             Kind::Limiter(k) => one(&mut out, k.reduction_db()),
+            Kind::Clipper(k) => one(&mut out, k.reduction_db()),
             Kind::Motion(k) => k.readings(&mut out),
             _ => 0,
         };
@@ -478,6 +484,7 @@ fn set(kind: &mut Kind, settings: &Builtin, rate: f32, bpm: f32) -> bool {
         (Kind::Reverb(k), Builtin::Reverb(s)) => k.configure(s, rate, bpm),
         (Kind::Convolution(k), Builtin::Convolution(s)) => k.configure(s, rate, bpm),
         (Kind::Limiter(k), Builtin::Limiter(s)) => k.configure(s, rate),
+        (Kind::Clipper(k), Builtin::Clipper(s)) => k.configure(s),
         (Kind::Saturation(k), Builtin::Saturation(s)) => k.configure(s, rate),
         (Kind::DeEsser(k), Builtin::DeEsser(s)) => k.configure(s, rate),
         (Kind::Filter(k), Builtin::Filter(s)) => k.configure(s),
@@ -554,6 +561,7 @@ fn process(kind: &mut Kind, (input, output): (&mut [f32; 2], &mut [f32; 2]), run
         (Kind::Reverb(k), _) => k.process(buf),
         (Kind::Convolution(k), _) => k.process(buf),
         (Kind::Limiter(k), _) => k.process(buf),
+        (Kind::Clipper(k), _) => k.process(buf),
         (Kind::Saturation(k), _) => k.process(buf),
         (Kind::DeEsser(k), _) => k.process(buf),
         (Kind::Motion(k), _) => k.process(buf),

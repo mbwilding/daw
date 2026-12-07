@@ -145,7 +145,7 @@ pub fn keep(old: &Builtin, new: &mut Builtin, locks: Locks) {
         };
     }
     if locks.mix {
-        mix!(Multiband, Delay, Reverb, Convolution, Saturation, Chorus, Flanger, Phaser, Shifter, Filter, Utility);
+        mix!(Multiband, Delay, Reverb, Convolution, Saturation, Clipper, Chorus, Flanger, Phaser, Shifter, Filter, Utility);
     }
     if locks.output
         && let (Builtin::Limiter(a), Builtin::Limiter(b)) = (old, &mut *new)

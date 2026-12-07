@@ -3289,6 +3289,11 @@ pub fn run(options: Options) {
                 f.set_compact(true);
                 hp
             })),
+            ("fx-clipper", |s| {
+                builtin_scene(s, "Clipper");
+                let id = s.selected;
+                crate::views::fx_kit::change::<daw_core::fx::Clipper>(s, id, 0, "Clipper", crate::kit::Gesture::Step, |c| (c.input_db, c.ceiling_db, c.knee) = (6.0, -3.0, 0.5));
+            }),
             ("fx-utility", |s| builtin_scene(s, "Utility")),
             ("fx-eq-dynamic", |s| {
                 fx_scene(s);

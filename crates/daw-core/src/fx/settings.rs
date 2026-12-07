@@ -198,6 +198,12 @@ fn walk(b: &mut Builtin, w: &mut Walk) {
             w.switch("Mid/side", &mut g.mid_side);
             side_pulse(w, &mut g.side);
         }
+        Builtin::Clipper(c) => {
+            pick!(w, "Shape", ClipShape, c.shape);
+            pick!(w, "Oversampling", Oversampling, c.oversampling);
+            w.switch("Delta", &mut c.delta);
+            w.switch("Unity gain", &mut c.unity);
+        }
         Builtin::Limiter(l) => {
             pick!(w, "Style", LimiterStyle, l.style);
             pick!(w, "Oversampling", Oversampling, l.oversampling);

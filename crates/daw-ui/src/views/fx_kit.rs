@@ -66,7 +66,7 @@ macro_rules! settings {
     )*};
 }
 
-settings!(Eq, Multiband, Compressor, Gate, Limiter, Saturation, Delay, Reverb, Convolution, DeEsser, Chorus, Flanger, Phaser, Shifter, Dimension, Utility, Amp, Cab);
+settings!(Eq, Multiband, Compressor, Gate, Limiter, Clipper, Saturation, Delay, Reverb, Convolution, DeEsser, Chorus, Flanger, Phaser, Shifter, Dimension, Utility, Amp, Cab);
 
 impl Settings for fx::FilterFx {
     fn of(b: &Builtin) -> Option<Self> {

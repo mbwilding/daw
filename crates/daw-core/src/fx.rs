@@ -2131,6 +2131,71 @@ pub struct Limiter {
     pub meter: LimiterMeter,
 }
 
+/// How a clipper bends a sample over its ceiling.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+pub enum ClipShape {
+    /// Straight up to the ceiling and flat over it.
+    Hard,
+    /// A tanh curve from the knee, never quite reaching the ceiling.
+    #[default]
+    Soft,
+    /// A rounded curve that meets the ceiling flat.
+    Smooth,
+    /// Soft, and lower on the negative side, adding even harmonics.
+    Tube,
+}
+
+impl ClipShape {
+    pub const ALL: [ClipShape; 4] = [ClipShape::Hard, ClipShape::Soft, ClipShape::Smooth, ClipShape::Tube];
+
+    pub const fn name(self) -> &'static str {
+        match self {
+            ClipShape::Hard => "Hard",
+            ClipShape::Soft => "Soft",
+            ClipShape::Smooth => "Smooth",
+            ClipShape::Tube => "Tube",
+        }
+    }
+}
+
+/// A clipper, as KClip, GClip or StandardCLIP: driven in, shaped under its ceiling sample by
+/// sample, and back out.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(default)]
+pub struct Clipper {
+    pub input_db: f32,
+    pub ceiling_db: f32,
+    /// How far below the ceiling the bend starts, from 0 to 1. The hard shape has none.
+    pub knee: f32,
+    /// How much the channels share the louder one's gain: 1 keeps the balance.
+    pub link: f32,
+    pub mix: f32,
+    pub output_db: f32,
+    pub shape: ClipShape,
+    pub oversampling: Oversampling,
+    /// Play only what it takes away.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub delta: bool,
+    /// Turn the output back down by the input gain, to hear the clipping at the same level.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub unity: bool,
+}
+
+impl Default for Clipper {
+    fn default() -> Self {
+        Clipper { input_db: 0.0, ceiling_db: -0.1, knee: 0.3, link: 0.0, mix: 1.0, output_db: 0.0, shape: ClipShape::Soft, oversampling: Oversampling::X4, delta: false, unity: false }
+    }
+}
+
+const CLIPPER: [Param; 6] = [
+    p("Input", -12.0, 24.0, 0.0, Unit::Db, false),
+    p("Ceiling", -24.0, 0.0, -0.1, Unit::Db, false),
+    p("Knee", 0.0, 1.0, 0.3, Unit::Percent, false),
+    p("Link", 0.0, 1.0, 0.0, Unit::Percent, false),
+    p("Mix", 0.0, 1.0, 1.0, Unit::Percent, false),
+    p("Output", -24.0, 12.0, 0.0, Unit::Db, false),
+];
+
 fn custom_lufs() -> f32 {
     -16.0
 }
@@ -2865,6 +2930,7 @@ pub enum Builtin {
     Reverb(Reverb),
     Convolution(Convolution),
     Limiter(Limiter),
+    Clipper(Clipper),
     Saturation(Saturation),
     DeEsser(DeEsser),
     Chorus(Chorus),
@@ -3092,7 +3158,7 @@ const SAT_FILTER: [Param; 4] = [
 ];
 
 impl Builtin {
-    pub const KINDS: [&'static str; 19] = ["EQ", "Multiband", "Compressor", "Gate", "Delay", "Reverb", "Convolution", "Limiter", "Saturation", "De-esser", "Chorus", "Flanger", "Phaser", "Frequency shifter", "Dimension", "Filter", "Utility", "Amp", "Cab"];
+    pub const KINDS: [&'static str; 20] = ["EQ", "Multiband", "Compressor", "Gate", "Delay", "Reverb", "Convolution", "Limiter", "Clipper", "Saturation", "De-esser", "Chorus", "Flanger", "Phaser", "Frequency shifter", "Dimension", "Filter", "Utility", "Amp", "Cab"];
 
     /// A built-in by name from [`Builtin::KINDS`], at its defaults.
     pub fn new(kind: &str) -> Option<Builtin> {
@@ -3105,6 +3171,7 @@ impl Builtin {
             "Reverb" => Builtin::Reverb(Reverb::default()),
             "Convolution" => Builtin::Convolution(Convolution::default()),
             "Limiter" => Builtin::Limiter(Limiter::default()),
+            "Clipper" => Builtin::Clipper(Clipper::default()),
             "Saturation" => Builtin::Saturation(Saturation::default()),
             "De-esser" => Builtin::DeEsser(DeEsser::default()),
             "Chorus" => Builtin::Chorus(Chorus::default()),
@@ -3130,6 +3197,7 @@ impl Builtin {
             Builtin::DeEsser(d) => (d.input_db, d.output_db),
             Builtin::Gate(g) => (g.input_db, g.output_db),
             Builtin::Saturation(s) => (s.input_db, 0.0),
+            Builtin::Clipper(c) => (c.input_db, c.output_db - if c.unity { c.input_db } else { 0.0 }),
             Builtin::Delay(_) => (0.0, 0.0),
             Builtin::Reverb(r) => (r.input_db, r.output_db),
             Builtin::Convolution(c) => (c.input_db, c.output_db),
@@ -3199,6 +3267,7 @@ impl Builtin {
             Builtin::Eq(e) => e.phase as u32 | (e.resolution as u32) << 2 | (e.spectral() as u32) << 5,
             Builtin::Multiband(m) => m.phase as u32 | (m.resolution as u32) << 2 | (m.oversampling as u32) << 6,
             Builtin::Limiter(l) => l.true_peak as u32 | (l.oversampling as u32) << 1,
+            Builtin::Clipper(c) => c.oversampling as u32,
             Builtin::Saturation(s) => s.oversampling as u32 | (s.linear as u32) << 3,
             Builtin::Gate(g) => g.oversampling as u32,
             Builtin::DeEsser(d) => d.oversampling as u32 | ((d.band == DeEssBand::Split) as u32) << 3,
@@ -3234,6 +3303,7 @@ impl Builtin {
             Builtin::Reverb(_) => "Reverb",
             Builtin::Convolution(_) => "Convolution",
             Builtin::Limiter(_) => "Limiter",
+            Builtin::Clipper(_) => "Clipper",
             Builtin::Saturation(_) => "Saturation",
             Builtin::DeEsser(_) => "De-esser",
             Builtin::Chorus(_) => "Chorus",
@@ -3259,6 +3329,7 @@ impl Builtin {
             Builtin::Convolution(_) => &CONVOLUTION,
             Builtin::Limiter(l) if l.true_peak => &LIMITER_TP,
             Builtin::Limiter(_) => &LIMITER,
+            Builtin::Clipper(_) => &CLIPPER,
             Builtin::Saturation(_) => &SATURATION,
             Builtin::DeEsser(_) => &DE_ESSER,
             Builtin::Chorus(_) => &motion::CHORUS,
@@ -3374,6 +3445,7 @@ impl Builtin {
                 Builtin::Reverb(r) => sub!(r, i),
                 Builtin::Convolution(c) => sub!(c, i),
                 Builtin::Limiter(l) => [r!(l.gain_db), r!(l.ceiling_db), r!(l.release_ms), r!(l.attack_ms), r!(l.lookahead_ms), r!(l.link), r!(l.release_link), r!(l.custom_lufs)].into_iter().nth(i),
+                Builtin::Clipper(c) => [r!(c.input_db), r!(c.ceiling_db), r!(c.knee), r!(c.link), r!(c.mix), r!(c.output_db)].into_iter().nth(i),
                 Builtin::Saturation(s) => match i.checked_sub(5) {
                     None => [r!(s.drive_db), r!(s.tone), r!(s.mix), r!(s.output_db), r!(s.input_db)].into_iter().nth(i),
                     Some(j) if j == SAT_BANDS * SAT_BAND_PARAMS => Some(r!(s.balance)),
