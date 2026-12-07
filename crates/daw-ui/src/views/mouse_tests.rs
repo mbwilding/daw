@@ -127,6 +127,65 @@ fn crossfaded() -> (Runtime<State>, TrackId, String) {
 }
 
 #[test]
+fn an_edge_drag_moves_its_selected_companions_edges_live() {
+    let (mut rt, id, below) = setup();
+    let mut clock = 1.0;
+    rt.update(|s, _| {
+        s.edit("Item", Edit::SetItems { track: below, items: vec![Item::audio("c.wav", 3.0, 1.0)] });
+        let ids = [s.project.track(id).unwrap().items[0].id, s.project.track(below).unwrap().items[0].id];
+        s.pick_items(&ids);
+    });
+    settle(&mut rt, &mut clock);
+    let c = ItemRef { track: below, index: 0 };
+    let ck = key(&rt, c);
+    let was = rect(&rt, &ck)[2];
+    let (x, y) = lane_at(&rt, id, 4.0);
+    let (x, y) = (x - 2.0, y - 10.0);
+    let by = second(&rt, id) * 0.5;
+    rt.pointer_move(x, y);
+    rt.pointer_down(x, y);
+    settle(&mut rt, &mut clock);
+    rt.pointer_move(x + by / 2.0, y);
+    settle(&mut rt, &mut clock);
+    rt.pointer_move(x + by, y);
+    settle(&mut rt, &mut clock);
+    let now = rect(&rt, &ck)[2];
+    assert!(now > was + by * 0.8, "the companion's edge follows while dragging: {was} to {now}");
+    rt.pointer_up(x + by, y);
+    settle(&mut rt, &mut clock);
+    assert!(near(rt.state.item(c).unwrap().end(), 4.5), "{}", rt.state.item(c).unwrap().end());
+}
+
+#[test]
+fn alt_dragging_a_crossfaded_fade_stretches_the_item_it_crossfades_with() {
+    let (mut rt, id, _) = crossfaded();
+    let mut clock = 1.0;
+    settle(&mut rt, &mut clock);
+    let (a, b) = (ItemRef { track: id, index: 0 }, ItemRef { track: id, index: 1 });
+    let handle = |rt: &Runtime<State>, key: &str, last: bool| {
+        let mut all: Vec<[f32; 4]> = rt.elements().into_iter().filter(|e| e.key.as_deref() == Some(key)).map(|e| e.rect).collect();
+        all.sort_by(|p, q| p[0].total_cmp(&q[0]));
+        let r = if last { all[all.len() - 1] } else { all[0] };
+        (r[0] + r[2] / 2.0, r[1] + r[3] / 2.0)
+    };
+    let by = second(&rt, id) * 0.25;
+    let at = handle(&rt, "fade-in", true);
+    drag_with(&mut rt, at, (by, 0.0), mods(false, true, false), &mut clock);
+    let (ia, ib) = (rt.state.item(a).unwrap().clone(), rt.state.item(b).unwrap().clone());
+    assert!(near(ib.fade_in, 0.75) && near(ib.position, 3.5), "the fade grows where it is: {} at {}", ib.fade_in, ib.position);
+    assert!(near(ia.end(), 4.25) && near(ia.fade_out, 0.75), "the item before stretches to meet it: {} {}", ia.end(), ia.fade_out);
+    assert!(ia.rate < 1.0 && near(ia.position, 2.0), "by its rate: {}", ia.rate);
+    rt.update(|s, _| s.undo());
+    settle(&mut rt, &mut clock);
+    let at = handle(&rt, "fade-out", false);
+    let at = (at.0 - 3.0, at.1);
+    drag_with(&mut rt, at, (-by, 0.0), mods(false, true, false), &mut clock);
+    let (ia, ib) = (rt.state.item(a).unwrap().clone(), rt.state.item(b).unwrap().clone());
+    assert!(near(ia.fade_out, 0.75) && near(ia.end(), 4.0), "{} {}", ia.fade_out, ia.end());
+    assert!(near(ib.position, 3.25) && near(ib.end(), 6.0) && near(ib.fade_in, 0.75) && ib.rate < 1.0, "the item after stretches back to meet it: {} {} {}", ib.position, ib.fade_in, ib.rate);
+}
+
+#[test]
 fn the_crossfade_handle_moves_both_fades_ctrl_sizes_them_and_alt_bends_them() {
     let (mut rt, id, key) = crossfaded();
     let mut clock = 1.0;
@@ -368,4 +427,121 @@ fn a_double_click_on_a_track_panel_selects_its_items_and_on_its_name_renames_it(
     settle(&mut rt, &mut clock);
     double_with(&mut rt, (x, y), none(), &mut clock);
     assert_eq!(rt.state.renaming, Some(id), "on its name it renames it");
+}
+
+/// A drag with another button from `at` by (`dx`, `dy`) with `m` held.
+fn button_drag(rt: &mut Runtime<State>, button: rune_ui::PointerButton, (x, y): (f32, f32), (dx, dy): (f32, f32), m: Mods, clock: &mut f64) {
+    rt.physical_input(rune_ui::PhysicalInput::Modifiers(m));
+    rt.pointer_move(x, y);
+    rt.frame(*clock);
+    rt.button_down(x, y, button);
+    for k in 1..=8 {
+        rt.pointer_move(x + dx * k as f32 / 8.0, y + dy * k as f32 / 8.0);
+        rt.frame(*clock + k as f64 * 0.016);
+    }
+    rt.button_up(x + dx, y + dy, button);
+    *clock += 0.6;
+    rt.frame(*clock);
+    rt.physical_input(rune_ui::PhysicalInput::Modifiers(Mods::default()));
+}
+
+fn picked_at(s: &State) -> Vec<f64> {
+    let mut at: Vec<f64> = s.selected_items().into_iter().filter_map(|r| s.item(r).map(|i| i.position)).collect();
+    at.sort_by(f64::total_cmp);
+    at
+}
+
+#[test]
+fn a_right_drag_marquees_items_across_tracks_and_ctrl_alt_zooms_to_its_box() {
+    use rune_ui::PointerButton::Secondary;
+    let (mut rt, id, below) = setup();
+    let mut clock = 1.0;
+    rt.update(|s, _| s.edit("Item", Edit::SetItems { track: below, items: vec![Item::audio("c.wav", 3.0, 1.0)] }));
+    settle(&mut rt, &mut clock);
+    let from = lane_at(&rt, id, 1.0);
+    let to = lane_at(&rt, below, 6.5);
+    button_drag(&mut rt, Secondary, from, (to.0 - from.0, to.1 - from.1), none(), &mut clock);
+    assert_eq!(picked_at(&rt.state), [2.0, 3.0, 6.0], "a right drag picks the items its box covers, on every track it crosses");
+    let (a, b) = (lane_at(&rt, id, 5.0), lane_at(&rt, id, 7.5));
+    button_drag(&mut rt, Secondary, a, (b.0 - a.0, 0.0), none(), &mut clock);
+    assert_eq!(picked_at(&rt.state), [6.0], "a new box picks only what's in it");
+    let (a, b) = (lane_at(&rt, below, 2.5), lane_at(&rt, below, 3.5));
+    button_drag(&mut rt, Secondary, a, (b.0 - a.0, 0.0), mods(false, false, true), &mut clock);
+    assert_eq!(picked_at(&rt.state), [3.0, 6.0], "Shift adds to the pick");
+    let (a, b) = (lane_at(&rt, id, 2.0), lane_at(&rt, id, 4.0));
+    button_drag(&mut rt, Secondary, a, (b.0 - a.0, 0.0), mods(true, false, false), &mut clock);
+    let sel = rt.state.selection.expect("Ctrl right drag selects time");
+    assert!(near(sel.0, 2.0) && near(sel.1, 4.0), "{sel:?}");
+    button_drag(&mut rt, Secondary, a, (b.0 - a.0, 0.0), mods(false, true, false), &mut clock);
+    assert_eq!(rt.state.razor.len(), 1, "Alt right drag draws a razor area");
+    let bars = rt.state.bars;
+    button_drag(&mut rt, Secondary, a, (b.0 - a.0, 0.0), mods(true, true, false), &mut clock);
+    assert!(rt.state.bars < bars / 2.0, "Ctrl+Alt right drag zooms to its box: {} bars from {bars}", rt.state.bars);
+}
+
+#[test]
+fn a_middle_drag_jogs_shift_hand_scrolls_and_a_middle_click_moves_the_cursor() {
+    use rune_ui::PointerButton::Middle;
+    let (mut rt, id, _) = setup();
+    let mut clock = 1.0;
+    rt.update(|s, _| s.show_bars(2.0, 8.0));
+    settle(&mut rt, &mut clock);
+    let at = lane_at(&rt, id, 5.0);
+    button_drag(&mut rt, Middle, at, (-100.0, 0.0), mods(false, false, true), &mut clock);
+    assert!(rt.state.view > 2.5, "Shift middle drag drags the view along with the hand: {}", rt.state.view);
+    let at = lane_at(&rt, id, 9.0);
+    rt.pointer_move(at.0, at.1);
+    settle(&mut rt, &mut clock);
+    rt.button_down(at.0, at.1, Middle);
+    rt.button_up(at.0, at.1, Middle);
+    settle(&mut rt, &mut clock);
+    assert!((rt.state.cursor - 9.0).abs() < 0.05, "a middle click moves the edit cursor there: {}", rt.state.cursor);
+    let (x, y) = lane_at(&rt, id, 10.0);
+    rt.pointer_move(x, y);
+    rt.button_down(x, y, Middle);
+    settle(&mut rt, &mut clock);
+    rt.pointer_move(x + 60.0, y);
+    settle(&mut rt, &mut clock);
+    assert!(rt.state.playing && rt.state.jog.is_some(), "a middle drag jogs: playback follows it");
+    rt.button_up(x + 60.0, y, Middle);
+    settle(&mut rt, &mut clock);
+    assert!(!rt.state.playing && rt.state.cursor > 10.0, "and stops where it's let go: {}", rt.state.cursor);
+    rt.physical_input(rune_ui::PhysicalInput::Modifiers(mods(true, false, false)));
+    rt.pointer_move(x, y);
+    rt.button_down(x, y, Middle);
+    settle(&mut rt, &mut clock);
+    rt.pointer_move(x - 60.0, y);
+    settle(&mut rt, &mut clock);
+    assert!(!rt.state.playing && rt.state.jog.is_some_and(|j| j.scrub == Some(daw_engine::ScrubMode::Scrub)), "Ctrl middle drag scrubs without playing");
+    assert!(rt.state.cursor < 10.0, "following the mouse back: {}", rt.state.cursor);
+    rt.button_up(x - 60.0, y, Middle);
+    settle(&mut rt, &mut clock);
+    assert!(rt.state.jog.is_none());
+    rt.physical_input(rune_ui::PhysicalInput::Modifiers(none()));
+}
+
+#[test]
+fn the_ruler_lanes_scroll_add_markers_and_draw_regions() {
+    let (mut rt, _, _) = setup();
+    let mut clock = 1.0;
+    rt.update(|s, _| s.show_bars(2.0, 8.0));
+    settle(&mut rt, &mut clock);
+    let r = rect(&rt, "ruler");
+    let x_of = |rt: &Runtime<State>, secs: f64| r[0] + ((rt.state.project.tempo.to_bars(secs) - rt.state.view) as f32 / rt.state.bars) * rt.state.lives.lane_width.get();
+    let markers = r[1] + 24.0;
+    let at = (x_of(&rt, 12.0), markers);
+    drag_with(&mut rt, at, (-80.0, 0.0), none(), &mut clock);
+    assert!(rt.state.view > 2.1 && rt.state.project.loop_range == (0.0, 0.0), "a drag in the marker lane scrolls, leaving the loop be: {}", rt.state.view);
+    let at = (x_of(&rt, 10.0), markers);
+    click_with(&mut rt, at, mods(false, false, true), &mut clock);
+    assert_eq!(rt.state.project.markers.len(), 1, "Shift click adds a marker");
+    assert!(near(rt.state.project.markers[0].position, 10.0), "{}", rt.state.project.markers[0].position);
+    let regions = r[1] + 8.0;
+    let (a, b) = (x_of(&rt, 12.0), x_of(&rt, 14.0));
+    drag_with(&mut rt, (a, regions), (b - a, 0.0), mods(false, true, false), &mut clock);
+    let g = rt.state.project.regions.first().expect("Alt drag draws a region");
+    assert!(near(g.start, 12.0) && near(g.end, 14.0), "{} {}", g.start, g.end);
+    let at = (x_of(&rt, 15.0), markers);
+    click_with(&mut rt, at, none(), &mut clock);
+    assert!(near(rt.state.cursor, 15.0), "a click there still moves the cursor: {}", rt.state.cursor);
 }

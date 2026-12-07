@@ -247,6 +247,10 @@ pub(crate) struct Shared {
     /// last read them, and those frames, for RMS readings.
     pub synth_power: [AtomicU32; 2 * daw_core::synthesiser::STRIPS],
     pub synth_frames: AtomicU32,
+    /// Where a scrub or jog of a short looped segment is heading, in timeline frames as f64
+    /// bits, or NaN when nothing scrubs; and which of [`ScrubMode`] it is.
+    pub scrub_to: AtomicU64,
+    pub scrub_mode: AtomicU32,
 }
 
 /// The slot of a [`watch_code`] meaning the end of the chain rather than one effect.
@@ -309,6 +313,8 @@ impl Shared {
             synth_meters: Default::default(),
             synth_power: Default::default(),
             synth_frames: AtomicU32::new(0),
+            scrub_to: AtomicU64::new(f64::NAN.to_bits()),
+            scrub_mode: AtomicU32::new(0),
         })
     }
 }
@@ -751,7 +757,8 @@ fn add_item(r: &crate::graph::Edges, buf: &mut [f32], span: &Span, fade: f32, (i
 fn sources(node: &mut crate::graph::Node, buf: &mut [f32], playing: bool, span: &Span, fade: f32, input: Option<(&[f32], usize)>) -> u64 {
     let mut misses = 0;
     let n = span.frames();
-    let (pos, end) = (span.pos, span.time(n).ceil() as i64);
+    let back = span.backward();
+    let (pos, end) = if back { (span.time(n).floor() as i64, span.pos + 1) } else { (span.pos, span.time(n).ceil() as i64) };
     if playing {
         let crate::graph::Node { items, voices, .. } = node;
         for r in items.iter_mut() {
@@ -793,7 +800,7 @@ fn sources(node: &mut crate::graph::Node, buf: &mut [f32], playing: bool, span: 
                 add_item(&r.edges(), buf, span, fade, (a, b - a), &got, a);
             }
         }
-        for c in &node.clicks {
+        for c in node.clicks.iter().filter(|_| !back) {
             if c.end <= pos || c.start >= end {
                 continue;
             }
@@ -804,7 +811,7 @@ fn sources(node: &mut crate::graph::Node, buf: &mut [f32], playing: bool, span: 
             }
         }
         let last = n.saturating_sub(1);
-        for e in crate::graph::window(&node.midi, pos, pos + span.moved()) {
+        for e in crate::graph::window(&node.midi, pos, pos + span.moved()).iter().filter(|_| !back) {
             if node.events.len() < node.events.capacity() {
                 node.events.push(daw_host::Event { frame: span.frame(e.frame as f64).min(last) as u32, data: e.message });
             }
@@ -917,6 +924,61 @@ pub struct Processor {
     /// one more for where the next block starts. The graph runs in real time at any rate; only
     /// media, MIDI, automation and the tempo follow this.
     reads: [f64; MAX_BLOCK + 1],
+    /// The stopped transport following the mouse, as REAPER's scrub and looped jog.
+    scrub: Scrub,
+}
+
+/// How the stopped transport follows a scrub: at the mouse's speed, either way, or round a
+/// short segment where the mouse is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum ScrubMode {
+    #[default]
+    Scrub,
+    /// Plays a short segment at the mouse forwards, over and over.
+    JogLooped,
+    /// As [`ScrubMode::JogLooped`], the way the mouse last moved.
+    ScrubLooped,
+}
+
+impl ScrubMode {
+    pub(crate) fn of(code: u32) -> ScrubMode {
+        match code {
+            1 => ScrubMode::JogLooped,
+            2 => ScrubMode::ScrubLooped,
+            _ => ScrubMode::Scrub,
+        }
+    }
+
+    pub(crate) fn code(self) -> u32 {
+        self as u32
+    }
+}
+
+/// How far behind the mouse a scrub runs, in seconds: the speed it plays at is the distance
+/// over this, so it keeps up with the mouse and comes to rest where it stops.
+const SCRUB_LAG: f64 = 0.06;
+/// How long the scrub's speed takes to follow a change, in seconds.
+const SCRUB_EASE: f64 = 0.02;
+/// The fastest a scrub plays, either way.
+const SCRUB_MAX: f64 = 4.0;
+/// Below this speed a scrub fades out, so a still mouse is silent.
+const SCRUB_QUIET: f64 = 0.04;
+/// A looped segment's length and the fade at each end, in seconds.
+pub const SCRUB_SEGMENT: f64 = 0.1;
+const SCRUB_FADE: f64 = 0.008;
+
+#[derive(Clone, Copy, Debug, Default)]
+struct Scrub {
+    on: bool,
+    /// Timeline frames per output frame now, negative going back.
+    speed: f64,
+    /// The gain at the start and end of the block being made.
+    gains: (f32, f32),
+    /// The looped segment playing, start then end, read backwards when `end` is earlier.
+    segment: Option<(f64, f64)>,
+    /// The target the last block followed, and which way it last moved.
+    last: f64,
+    back: bool,
 }
 
 impl Processor {
@@ -971,6 +1033,7 @@ impl Processor {
             rate_carry: 0.0,
             carried: 0,
             reads: [0.0; MAX_BLOCK + 1],
+            scrub: Scrub::default(),
         }
     }
 
@@ -1001,7 +1064,7 @@ impl Processor {
     /// Whether the sound can be worked out ahead of time: nothing is armed or listening to input,
     /// and no loop through gear is playing, which waits to be worked out as it's heard.
     pub fn can_anticipate(&self) -> bool {
-        !self.graph.armed && !self.graph.monitoring && self.reamp.is_none()
+        !self.graph.armed && !self.graph.monitoring && self.reamp.is_none() && f64::from_bits(self.shared.scrub_to.load(Ordering::Relaxed)).is_nan()
     }
 
     /// Counts the transport moves `process` has applied.
@@ -1160,12 +1223,13 @@ impl Processor {
         self.direct_used = out_used(&self.graph).max(pairs);
         let rate = f32::from_bits(self.shared.rate.load(Ordering::Relaxed)).clamp(MIN_RATE, MAX_RATE) as f64;
         let enveloped = self.graph.rate.is_some() && self.playing;
-        let varied = ((rate - 1.0).abs() > 1e-4 || enveloped) && (self.playing || self.count_in.is_some());
+        let scrubbing = self.scrub_follow();
+        let varied = scrubbing || (((rate - 1.0).abs() > 1e-4 || enveloped) && (self.playing || self.count_in.is_some()));
         if !varied || self.carried != self.jumps {
             self.rate_carry = 0.0;
             self.carried = self.jumps;
         }
-        let moving = if varied { self.rate_at(self.pos as f64, rate) } else { 1.0 };
+        let moving = if varied && !scrubbing { self.rate_at(self.pos as f64, rate) } else { 1.0 };
         self.shared.moving.store((moving as f32).to_bits(), Ordering::Relaxed);
         let mut done = 0;
         while done < frames {
@@ -1173,7 +1237,11 @@ impl Processor {
             for d in self.direct.iter_mut().take(self.direct_used) {
                 d[..n * 2].fill(0.0);
             }
-            self.plan(n, varied.then_some(rate));
+            if scrubbing {
+                self.plan_scrub(n);
+            } else {
+                self.plan(n, varied.then_some(rate));
+            }
             self.block(n, !varied);
             if varied {
                 let end = self.reads[n];
@@ -1248,6 +1316,67 @@ impl Processor {
             x += self.rate_at(start + x, rate);
         }
         self.reads[n] = x;
+    }
+
+    /// Whether the stopped transport follows a scrub now, starting or ending one as it's asked.
+    fn scrub_follow(&mut self) -> bool {
+        let target = f64::from_bits(self.shared.scrub_to.load(Ordering::Relaxed));
+        let on = !target.is_nan() && !self.playing && self.count_in.is_none();
+        if on != self.scrub.on {
+            self.jumps += 1;
+            self.release_all(0);
+            self.scrub = Scrub { on, last: target, ..Scrub::default() };
+        }
+        on
+    }
+
+    /// Where each of the next `n` output frames reads the timeline while scrubbing: at a speed
+    /// following the mouse, which fades out as it comes to rest, or round a short segment from
+    /// the mouse, faded in and out at its ends.
+    fn plan_scrub(&mut self, n: usize) {
+        let target = f64::from_bits(self.shared.scrub_to.load(Ordering::Relaxed)).max(0.0);
+        let mode = ScrubMode::of(self.shared.scrub_mode.load(Ordering::Relaxed));
+        let rate = self.sample_rate as f64;
+        let sc = &mut self.scrub;
+        if (target - sc.last).abs() > 0.5 {
+            sc.back = target < sc.last;
+            sc.last = target;
+        }
+        let x0 = self.rate_carry;
+        let at = self.pos as f64 + x0;
+        let step = if mode == ScrubMode::Scrub {
+            let want = ((target - at) / (SCRUB_LAG * rate)).clamp(-SCRUB_MAX, SCRUB_MAX);
+            let speed = sc.speed + (want - sc.speed) * (1.0 - (-(n as f64) / (SCRUB_EASE * rate)).exp());
+            sc.gains = (sc.gains.1, (speed.abs() / SCRUB_QUIET).min(1.0) as f32);
+            sc.segment = None;
+            speed
+        } else {
+            let step = if mode == ScrubMode::ScrubLooped && sc.back { -1.0 } else { 1.0 };
+            let over = match sc.segment {
+                Some((a, b)) if b >= a => at + n as f64 > b,
+                Some((_, b)) => at - (n as f64) < b,
+                None => true,
+            };
+            let (a, b) = if over {
+                let span = (target, (target + step * SCRUB_SEGMENT * rate).max(0.0));
+                sc.segment = Some(span);
+                self.pos = target.floor() as i64;
+                self.rate_carry = target - target.floor();
+                span
+            } else {
+                sc.segment.unwrap_or((at, at))
+            };
+            let fade = SCRUB_FADE * rate;
+            let edge = |t: f64| ((t - a).abs().min((b - t).abs()) / fade).min(1.0) as f32;
+            let t0 = self.pos as f64 + self.rate_carry;
+            sc.gains = (edge(t0), edge(t0 + step * n as f64));
+            step
+        };
+        sc.speed = step;
+        let x0 = self.rate_carry;
+        for (i, x) in self.reads[..=n].iter_mut().enumerate() {
+            *x = x0 + step * i as f64;
+        }
     }
 
     /// The first of the block's `n` output frames reading `j` timeline frames past its start
@@ -1410,7 +1539,9 @@ impl Processor {
         let span = Span { pos: self.pos, at: &reads[..=n], unit, keep: self.shared.keep_pitch.load(Ordering::Relaxed) };
         let moved = span.moved();
         if n == 0 {
-            if self.playing {
+            if self.scrub.on {
+                self.pos = (self.pos + moved).max(0);
+            } else if self.playing {
                 self.pos += moved;
             }
             if let Some(c) = self.count_in.as_mut() {
@@ -1429,6 +1560,7 @@ impl Processor {
         let mix = &mut self.mix[offset * 2..(offset + n) * 2];
         mix.fill(0.0);
         let (pos, end, fade, playing) = (self.pos, self.pos + moved, self.fade, self.playing);
+        let heard = playing || self.scrub.on;
         {
             let input = (g.monitoring && self.in_ch > 0).then_some((&self.in_buf[..n * self.in_ch], self.in_ch));
             let span = &span;
@@ -1441,7 +1573,7 @@ impl Processor {
                 // SAFETY: each index is one node, and each node has a buffer of its own.
                 let node = unsafe { nodes.get(i) };
                 let buf = unsafe { &mut buffers.get(node.slot)[..n * 2] };
-                misses.fetch_add(sources(node, buf, playing, span, fade, input), Ordering::Relaxed);
+                misses.fetch_add(sources(node, buf, heard, span, fade, input), Ordering::Relaxed);
                 costs[node.cost].fetch_add(began.elapsed().as_nanos() as u64, Ordering::Relaxed);
             });
             self.misses += misses.into_inner();
@@ -1452,7 +1584,7 @@ impl Processor {
         }
         let watch = self.shared.watch.load(Ordering::Relaxed);
         let compared = self.shared.other.load(Ordering::Relaxed);
-        let bpm = g.tempo.bpm_at(t0) * span.rate();
+        let bpm = g.tempo.bpm_at(t0) * span.rate().abs();
         let ctx = daw_dsp::modulate::Ctx { bpm: bpm as f32, beats: g.tempo.qn_at(t0), playing };
         let (num, den) = g.tempo.signature(g.tempo.bar_at_qn(ctx.beats));
         let transport = daw_host::Transport { tempo: bpm, playing, seconds: t0, beats: ctx.beats, ts_num: num as f64, ts_denom: den as f64 };
@@ -1629,6 +1761,15 @@ impl Processor {
         self.power_frames += n as u32;
         let (m0, m1) = if g.master_auto.is_empty() { (g.master, g.master) } else { (g.master_stage.gains_at(&g.master_auto, t0), g.master_stage.gains_at(&g.master_auto, t1)) };
         through(mix, &m0, &m1);
+        if self.scrub.on {
+            let (g0, g1) = self.scrub.gains;
+            let step = (g1 - g0) / n as f32;
+            for (k, f) in mix.as_chunks_mut::<2>().0.iter_mut().enumerate() {
+                let g = g0 + step * k as f32;
+                f[0] *= g;
+                f[1] *= g;
+            }
+        }
         for (p, e) in g.master_extra.iter_mut().enumerate() {
             let m = through(&mut e[..n * 2], &m0, &m1);
             let peaks = &mut self.master_wide[2 * p + 2..2 * p + 4];
@@ -1664,7 +1805,9 @@ impl Processor {
         self.master_wide[..2].copy_from_slice(&self.master_peak);
         crate::record::push(&mut self.taps, mix.len() & !1, mix.iter().copied());
         self.click.add(&g.click, &triggers, mix);
-        if self.playing {
+        if self.scrub.on {
+            self.pos = (self.pos + moved).max(0);
+        } else if self.playing {
             self.pos += moved;
         }
         if let Some(c) = self.count_in.as_mut() {

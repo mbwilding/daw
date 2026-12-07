@@ -294,13 +294,11 @@ pub fn view(s: &State, props: &ItemProps) -> El {
     });
     let source_secs = item.source_key().and_then(|k| s.media.get(&k)).map(|c| c.secs());
     let cut = item.section();
-    let section_row = (audio && item.reversed.is_none()).then(|| {
-        let on = tick("props-section", cut.is_some(), "Section", move |s| {
+    let section_row = audio.then(|| {
+        let label = if item.reversed.is_some() { "Section (reversed)" } else { "Section" };
+        let on = tick("props-section", cut.is_some(), label, move |s| {
             s.change_props("Loop section of item source", Gesture::Step, |i| match i.section() {
-                Some(c) => {
-                    i.set_section(None);
-                    i.offset += c.start;
-                }
+                Some(_) => i.clear_section(),
                 None => {
                     i.loop_section(source_secs.unwrap_or(f64::INFINITY));
                 }
@@ -308,9 +306,9 @@ pub fn view(s: &State, props: &ItemProps) -> El {
         });
         let values = cut.map(|c| {
             fields([
-                number("props-section-start", "Section start", c.start, secs("Section start"), (0.01, 0.0), move |s, v, g| s.change_props("Item section", g, |i| i.set_section(Some(daw_core::Section { start: v.max(0.0), ..c })))),
-                number("props-section-length", "Section length", c.length, param("Section length", 0.001, 1e6, Unit::Secs), (0.01, c.length), move |s, v, g| s.change_props("Item section", g, |i| i.set_section(Some(daw_core::Section { length: v.max(0.001), ..c })))),
-                number("props-section-fade", "Fade", c.fade * 1000.0, param("Fade", 0.0, 10_000.0, Unit::Ms), (0.5, daw_core::Section::FADE * 1000.0), move |s, v, g| s.change_props("Item section", g, |i| i.set_section(Some(daw_core::Section { fade: v.max(0.0) / 1000.0, ..c })))),
+                number("props-section-start", "Section start", c.start, secs("Section start"), (0.01, 0.0), move |s, v, g| s.change_props("Item section", g, |i| i.change_section(daw_core::Section { start: v.max(0.0), ..c }))),
+                number("props-section-length", "Section length", c.length, param("Section length", 0.001, 1e6, Unit::Secs), (0.01, c.length), move |s, v, g| s.change_props("Item section", g, |i| i.change_section(daw_core::Section { length: v.max(0.001), ..c }))),
+                number("props-section-fade", "Fade", c.fade * 1000.0, param("Fade", 0.0, 10_000.0, Unit::Ms), (0.5, daw_core::Section::FADE * 1000.0), move |s, v, g| s.change_props("Item section", g, |i| i.change_section(daw_core::Section { fade: v.max(0.0) / 1000.0, ..c }))),
             ])
         });
         col().gap(8.0).child(on).children(values)

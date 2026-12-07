@@ -11,8 +11,8 @@ use daw_core::razor::{self, Area};
 #[derive(Clone, Debug, PartialEq)]
 pub enum RazorDrag {
     /// Drawing from `start` on track `track` (on fixed lane `lane`, if it has them), with the
-    /// areas there were before kept when adding. `secondary` when the right button draws it.
-    Draw { base: Vec<Area>, track: TrackId, start: f64, lane: Option<u16>, secondary: bool },
+    /// areas there were before kept when adding.
+    Draw { base: Vec<Area>, track: TrackId, start: f64, lane: Option<u16> },
     /// Moving or copying the areas, by points across and down.
     Move { dx: f32, dy: f32, copy: bool },
     /// Drawing from `start` on one of track `track`'s automation lanes, the one moving `target`.

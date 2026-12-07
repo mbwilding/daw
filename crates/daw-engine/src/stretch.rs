@@ -74,6 +74,21 @@ impl Span<'_> {
     pub fn moved(&self) -> i64 {
         self.at[self.frames()].floor() as i64
     }
+
+    /// Reads the timeline backwards, as a scrub dragged to the left does.
+    pub fn backward(&self) -> bool {
+        self.at[self.frames()] < self.at[0]
+    }
+
+    /// The output frames reading timeline frames `a` to `b`, whichever way the block reads.
+    pub fn frames_within(&self, a: f64, b: f64) -> (usize, usize) {
+        if !self.backward() {
+            return (self.frame(a), self.frame(b));
+        }
+        let n = self.frames();
+        let past = |t: f64| self.at[..n].partition_point(|&x| self.pos as f64 + x >= t);
+        (past(b), past(a))
+    }
 }
 
 /// Fade `new` in over `old` across their length, equal power.
@@ -291,12 +306,12 @@ impl Live {
     /// and keeps the pitch; otherwise the source is resampled, the pitch following the rate.
     pub fn play(&mut self, clip: &Clip, (start, end, offset): (i64, i64, i64), span: &Span, pool: &mut Vec<Box<Voice>>, out: &mut [f32]) -> (usize, usize) {
         let n = span.frames();
-        let (first, last) = (span.frame(start as f64), span.frame(end as f64));
+        let (first, last) = span.frames_within(start as f64, end as f64);
         let at = (start, offset);
         let joined = self.heard.filter(|h| (h.0 - span.time(0)).abs() < JOIN).map(|h| h.1);
         let heard = (first < last).then(|| span.time(n));
         self.heard = heard.map(|t| (t, false));
-        let wants = self.mode == Mode::Stretch || (span.keep && !span.unit);
+        let wants = (self.mode == Mode::Stretch || (span.keep && !span.unit)) && !span.backward();
         if !wants || (self.voice.is_none() && pool.is_empty()) {
             let mut old = [0.0f32; MAX_BLOCK * 2];
             let mut leaving = false;
