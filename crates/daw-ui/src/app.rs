@@ -374,6 +374,10 @@ pub struct State {
     pub prefs_page: [usize; 2],
     /// The item properties window, while open.
     pub item_props: Option<views::item_props::ItemProps>,
+    /// The CC lane LFO window, while open.
+    pub cc_lfo: Option<views::cc_lfo::CcLfo>,
+    /// The wave the LFO window last drew, which it opens with next.
+    pub last_lfo: Option<daw_core::cc_lfo::Lfo>,
     /// The crossfade editor, while open.
     pub xfade_editor: Option<views::crossfade::XfadeEditor>,
     /// The envelope point editor, while open.
@@ -780,6 +784,8 @@ impl State {
             prefs: None,
             prefs_page: [0; 2],
             item_props: None,
+            cc_lfo: None,
+            last_lfo: None,
             xfade_editor: None,
             point_editor: None,
             peaks_zoom: 1.0,
@@ -1591,13 +1597,15 @@ impl State {
         self.take_opened();
     }
 
-    /// Put names to MIDI outputs a REAPER project named by their place in its machine's list,
-    /// from this machine's list, or send nowhere when it's shorter.
+    /// Put names to MIDI outputs a REAPER project named by their number, as REAPER on this
+    /// machine numbers them, or send nowhere when there's no such output here.
     fn ports_by_index(&mut self) {
         let mut ports = None;
+        let mut midihw = None;
         for t in &mut self.project.tracks {
             let Some(n) = t.midi_out.as_ref().and_then(|o| o.port.strip_prefix(daw_core::rpp::PORT_BY_INDEX)?.parse::<usize>().ok()) else { continue };
-            let name = ports.get_or_insert_with(Engine::midi_outputs).get(n).cloned();
+            let midihw = midihw.get_or_insert_with(|| crate::dirs::reaper_file("reaper-midihw.ini"));
+            let name = reaper_port(n, midihw.as_deref(), ports.get_or_insert_with(Engine::midi_outputs));
             match name {
                 Some(port) => t.midi_out.as_mut().unwrap().port = port,
                 None => t.midi_out = None,
@@ -1606,9 +1614,11 @@ impl State {
     }
 
     /// Take on the view and settings a project brought from another program: its zoom and
-    /// scroll, edit cursor, grid and render settings.
+    /// scroll, edit cursor, grid and render settings, and the ripple options REAPER keeps in
+    /// its own settings rather than the project.
     fn take_opened(&mut self) {
         let Some(o) = self.project.opened.take() else { return };
+        daw_core::reaper_config::ripple(crate::dirs::reaper_file("reaper.ini").as_deref(), &mut self.project.ripple);
         if let Some(z) = o.zoom {
             let lane = Some(self.lives.lane_width.get() as f64).filter(|w| *w > 1.0).unwrap_or(1200.0);
             let start = o.scroll.unwrap_or(0.0);
@@ -3419,6 +3429,28 @@ pub fn run(options: Options) {
         ..AppSpec::new("daw", WINDOW_SIZE, State::new, view)
     };
     rune_ui::App::new(spec).in_window_popup_menus(true).on_popup_menu(crate::popup::open).on_key_capture(on_key_capture).on_window(crate::windows::set_main).args(rune).run();
+}
+
+/// The output among `ports` that REAPER numbers `n`: the one its device list (`midihw`, its
+/// reaper-midihw.ini) names, or with no REAPER list to go by, the `n`th here.
+fn reaper_port(n: usize, midihw: Option<&str>, ports: &[String]) -> Option<String> {
+    match midihw.and_then(|m| daw_core::reaper_config::midi_output(m, n)) {
+        Some(name) => ports.iter().find(|p| p.as_str() == name).cloned(),
+        None => ports.get(n).cloned(),
+    }
+}
+
+#[cfg(test)]
+mod reaper_port_tests {
+    #[test]
+    fn a_midiout_number_finds_the_output_reaper_numbers_so() {
+        let ports = ["Microsoft GS Wavetable Synth".to_string(), "Babyface Midi Port 1".to_string()];
+        let midihw = "[mididevcache]\non0=Babyface Midi Port 1\non1=Microsoft GS Wavetable Synth\non2=Gone\n";
+        assert_eq!(super::reaper_port(0, Some(midihw), &ports).as_deref(), Some("Babyface Midi Port 1"), "REAPER's own numbering, not the order Windows lists them in");
+        assert_eq!(super::reaper_port(2, Some(midihw), &ports), None, "a device REAPER had that isn't here");
+        assert_eq!(super::reaper_port(1, None, &ports).as_deref(), Some("Babyface Midi Port 1"), "with no REAPER list, the order here");
+        assert_eq!(super::reaper_port(5, Some(midihw), &ports), None);
+    }
 }
 
 #[cfg(test)]

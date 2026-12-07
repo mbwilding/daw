@@ -9,7 +9,7 @@ use crate::media::ItemRef;
 use crate::theme::*;
 use crate::views::typing;
 use daw_core::fx::{Param, Unit};
-use daw_core::{ChannelMode, Edit, FadeShape, Item, ItemId, Source};
+use daw_core::{ChannelMode, Edit, FadeShape, Item, ItemId, Source, StretchMode};
 use rune_ui::{El, PopupMenu, TextEdit, Tx, col, row, text};
 use std::rc::Rc;
 
@@ -258,7 +258,25 @@ pub fn view(s: &State, props: &ItemProps) -> El {
                 p.rate_sets_length = !p.rate_sets_length;
             }
         }))
-        .child(text("Stretched and pitch shifted as it plays, with Signalsmith Stretch; without preserve pitch, a rate change resamples, as on tape.").font(SMALL).color(GHOST()).wrap().max_w(440.0));
+        .child(text("Stretched and pitch shifted as it plays, with the mode picked; without preserve pitch, a rate change resamples, as on tape.").font(SMALL).color(GHOST()).wrap().max_w(440.0));
+    let mode = item.stretch_mode;
+    let windowed = matches!(mode, StretchMode::Windowed { .. });
+    let mode_name = if windowed { "Simple windowed" } else { "Signalsmith Stretch" };
+    let mut modes = vec![kit::picker("props-stretch-mode", mode_name, 180.0, move |_: &State| PopupMenu::picker([("props-mode-signalsmith".to_string(), "Signalsmith Stretch".to_string()), ("props-mode-windowed".to_string(), "Simple windowed".to_string())], if windowed { "props-mode-windowed" } else { "props-mode-signalsmith" }), |s: &mut State, id| {
+        s.change_props("Item pitch shift mode", Gesture::Step, |i| {
+            i.stretch_mode = match (id, i.stretch_mode) {
+                ("props-mode-windowed", StretchMode::Signalsmith) => StretchMode::windowed(50.0, 25.0),
+                ("props-mode-signalsmith", _) => StretchMode::Signalsmith,
+                (_, m) => m,
+            }
+        })
+    })];
+    if let StretchMode::Windowed { window_ms, fade_ms } = mode {
+        let ms = |name| param(name, 1.0, StretchMode::MAX_WINDOW_MS as f64, Unit::Ms);
+        modes.push(number("props-window", "Window", window_ms as f64, ms("Window"), (0.5, 50.0), move |s, v, g| s.change_props("Item stretch window", g, |i| i.stretch_mode = StretchMode::windowed(v as f32, fade_ms))));
+        modes.push(number("props-window-fade", "Fade", fade_ms as f64, ms("Fade"), (0.25, 25.0), move |s, v, g| s.change_props("Item stretch window", g, |i| i.stretch_mode = StretchMode::windowed(window_ms, v as f32))));
+    }
+    let stretch_flags = stretch_flags.child(fields(modes));
     let channels = s.source_channels(r);
     let take = item.take();
     let name_field = kit::field::rename(kit::field::plain("props-take-name", &props.name, "Take name", State::props_name).w(220.0), |s: &mut State| s.finish_props_name(), |s: &mut State| s.reset_props_name());
@@ -315,10 +333,21 @@ pub fn view(s: &State, props: &ItemProps) -> El {
     });
     let midi = item.notes().is_some().then(|| {
         let chan = item.midi_channel;
-        let chan_picker = kit::picker("props-midi-channel", &chan.label(), 220.0, move |_: &State| PopupMenu::picker(daw_core::MidiChannel::choices().map(|c| (format!("{c:?}"), c.label())), &format!("{chan:?}")), |s: &mut State, id| {
-            if let Some(c) = daw_core::MidiChannel::choices().find(|c| format!("{c:?}") == id) {
-                s.change_props("Item MIDI channel", Gesture::Step, |i| i.midi_channel = c);
-            }
+        let only_all = tick("props-midi-only", chan.only != u16::MAX, "Only play channels", |s| {
+            s.change_props("Item MIDI channels", Gesture::Step, |i| i.midi_channel.only = if i.midi_channel.only == u16::MAX { 1 } else { u16::MAX })
+        });
+        let chips = (chan.only != u16::MAX).then(|| {
+            row().gap(2.0).children((0..16u8).map(|c| {
+                kit::chip(&format!("props-midi-only-{}", c + 1), &(c + 1).to_string(), chan.plays(c), VIOLET(), format!("Play channel {}", c + 1), 24.0).on_press(move |s: &mut State| s.change_props("Item MIDI channels", Gesture::Step, |i| i.midi_channel = i.midi_channel.toggled(c)))
+            }))
+        });
+        let send_label = chan.send.map_or_else(|| "Each on its own".to_string(), |c| format!("Channel {}", c + 1));
+        let send_ids = std::iter::once(("props-send-none".to_string(), "Each on its own".to_string())).chain((1..=16).map(|c| (format!("props-send-{c}"), format!("Channel {c}"))));
+        let send_ids: Vec<(String, String)> = send_ids.collect();
+        let picked = chan.send.map_or_else(|| "props-send-none".to_string(), |c| format!("props-send-{}", c + 1));
+        let send_picker = kit::picker("props-midi-send", &send_label, 140.0, move |_: &State| PopupMenu::picker(send_ids.clone(), &picked), |s: &mut State, id| {
+            let send = id.strip_prefix("props-send-").and_then(|c| c.parse::<u8>().ok()).filter(|c| (1..=16).contains(c)).map(|c| c - 1);
+            s.change_props("Item MIDI send channel", Gesture::Step, |i| i.midi_channel.send = send);
         });
         let own = item.source_tempo();
         let here = {
@@ -337,7 +366,14 @@ pub fn view(s: &State, props: &ItemProps) -> El {
         let source_length = item.midi_loop().map(|beats| {
             number("props-midi-length", "Loop length", beats, param("Loop length", 1.0 / 64.0, 1e5, Unit::Plain), (0.01, beats), |s, v, g| s.change_props("MIDI source loop length", g, |i| i.set_midi_length(v.max(1.0 / 64.0))))
         });
-        col().gap(8.0).child(row().gap(8.0).center_y().child(text("Channel").font(BODY).color(TEXT_2()).w(60.0)).child(chan_picker)).child(ignore).children(fixed).children(source_length)
+        col()
+            .gap(8.0)
+            .child(only_all)
+            .children(chips)
+            .child(row().gap(8.0).center_y().child(text("Send as").font(BODY).color(TEXT_2()).w(60.0)).child(send_picker))
+            .child(ignore)
+            .children(fixed)
+            .children(source_length)
     });
     let take_mix = take.map(|t| {
         let take_field = |i: &mut Item, f: &dyn Fn(&mut daw_core::Take)| {
@@ -475,6 +511,53 @@ mod tests {
         rt.pointer_up(b[0] + 4.0, b[1] + b[3] / 2.0);
         rt.frame(t + 1.0);
         assert!(read(&mut rt, |s| s.item(r).unwrap().take().unwrap().polarity), "and polarity a switch");
+    }
+
+    #[test]
+    fn the_simple_windowed_mode_shows_its_window_and_fade() {
+        use crate::kit::Gesture;
+        use daw_core::StretchMode;
+        let (mut s, r) = setup();
+        s.open_item_props(r);
+        let mut rt = crate::cursor::window(s);
+        let mut t = 1.0;
+        let has = |rt: &mut Runtime<State>, key: &str| rt.elements().into_iter().any(|e| e.key.as_deref() == Some(key));
+        assert!(has(&mut rt, "props-stretch-mode") && !has(&mut rt, "props-window"), "Signalsmith has nothing more to set");
+        rt.update(|s, _| s.change_props("Item pitch shift mode", Gesture::Step, |i| i.stretch_mode = StretchMode::windowed(50.0, 25.0)));
+        rt.frame(0.5);
+        type_into(&mut rt, "props-window", "100", &mut t);
+        type_into(&mut rt, "props-window-fade", "80", &mut t);
+        assert_eq!(read(&mut rt, |s| s.item(r).unwrap().stretch_mode), StretchMode::Windowed { window_ms: 100.0, fade_ms: 50.0 }, "a fade is at most half the window");
+        assert_eq!(read(&mut rt, |s| s.item(r).unwrap().warp().map(|w| w.mode)), None, "unstretched, it plays as it is");
+        type_into(&mut rt, "props-rate", "0.5", &mut t);
+        assert_eq!(read(&mut rt, |s| s.item(r).unwrap().warp().map(|w| w.mode)), Some(StretchMode::Windowed { window_ms: 100.0, fade_ms: 50.0 }), "the engine stretches it with that mode");
+    }
+
+    #[test]
+    fn a_midi_items_play_channels_and_send_channel_are_switches() {
+        let mut s = State::new();
+        s.add_track();
+        s.new_midi_item();
+        let r = s.item.unwrap();
+        s.open_item_props(r);
+        let mut rt = crate::cursor::window(s);
+        let press = |rt: &mut Runtime<State>, key: &str, t: f64| {
+            let b = crate::cursor::rect(rt, key);
+            rt.pointer_down(b[0] + 4.0, b[1] + b[3] / 2.0);
+            rt.pointer_up(b[0] + 4.0, b[1] + b[3] / 2.0);
+            rt.frame(t);
+        };
+        let chan = |rt: &mut Runtime<State>| read(rt, |s| s.item(r).unwrap().midi_channel);
+        press(&mut rt, "props-midi-only", 0.5);
+        assert_eq!(chan(&mut rt), daw_core::MidiChannel::only(0), "Only play channels starts with channel 1");
+        press(&mut rt, "props-midi-only-3", 1.0);
+        assert_eq!(chan(&mut rt).only, 0b101);
+        press(&mut rt, "props-midi-only-1", 1.5);
+        assert_eq!((chan(&mut rt).only, chan(&mut rt).label()), (0b100, "Channels 3".to_string()));
+        rt.update(|s, _| s.change_props("Item MIDI send channel", crate::kit::Gesture::Step, |i| i.midi_channel.send = Some(9)));
+        assert_eq!(chan(&mut rt).map(2), Some(9), "channel 3 plays, sent on channel 10");
+        press(&mut rt, "props-midi-only", 2.0);
+        assert_eq!(chan(&mut rt), daw_core::MidiChannel::force(9), "unticked, every channel plays again");
     }
 
     #[test]

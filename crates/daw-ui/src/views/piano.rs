@@ -58,6 +58,15 @@ impl Lane {
     }
 }
 
+/// The lane's name on `track`: a controller's own name there, as Rename lane gives it.
+fn lane_label(s: &State, track: daw_core::TrackId) -> String {
+    let own = match s.piano.lane {
+        Lane::Cc(n) if n < 128 => s.project.track(track).and_then(|t| daw_core::note_names::cc_name_of(&t.note_names, s.piano.channel, n)),
+        _ => None,
+    };
+    own.unwrap_or(s.piano.lane.name()).to_string()
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum NoteMode {
     Move,
@@ -1079,6 +1088,8 @@ pub fn on_key(s: &mut State, e: &KeyEvent) -> bool {
         Key::Down if !m.cmd => s.transpose_notes(if m.shift { -12 } else { -1 }),
         Key::Left if any && !m.cmd => s.nudge_notes(-1.0),
         Key::Right if any && !m.cmd => s.nudge_notes(1.0),
+        Key::Left if points && !m.cmd => s.nudge_cc(-step(s)),
+        Key::Right if points && !m.cmd => s.nudge_cc(step(s)),
         Key::Escape if any => s.piano.selected.clear(),
         Key::Text(t) if t.eq_ignore_ascii_case("q") && !m.cmd && !m.ctrl => s.quantise_notes(),
         _ if e.is_command('a') => s.select_all_notes(),
@@ -1562,6 +1573,62 @@ impl State {
         let kept = item.cc().iter().zip(gone).filter(|(_, g)| !g).map(|(c, _)| *c).collect();
         self.piano.cc_selected.clear();
         self.set_cc(r, "Delete CC points", kept);
+    }
+
+    /// Move the picked CC points `by` beats, as REAPER's CC nudges, keeping them picked. None
+    /// move when one would go before the item's source starts.
+    pub fn nudge_cc(&mut self, by: f64) {
+        let Some((r, item)) = target(self) else { return };
+        if self.piano.cc_selected.is_empty() || by == 0.0 {
+            return;
+        }
+        let mut cc = item.cc().to_vec();
+        if self.piano.cc_selected.iter().any(|&i| cc.get(i).is_some_and(|c| c.beat + by < 0.0)) {
+            return;
+        }
+        for &i in &self.piano.cc_selected {
+            if let Some(c) = cc.get_mut(i) {
+                c.beat += by;
+            }
+        }
+        let mut picked = std::mem::take(&mut self.piano.cc_selected);
+        let cc = sort_cc(cc, &mut picked);
+        self.piano.cc_selected = picked;
+        self.set_cc(r, "Nudge CC events", cc);
+    }
+
+    /// Raise or lower the picked CC points' values by `by`, as REAPER's Increase and Decrease
+    /// value a little bit for CC events.
+    pub fn nudge_cc_values(&mut self, by: i16) {
+        let Some((r, item)) = target(self) else { return };
+        if self.piano.cc_selected.is_empty() {
+            return;
+        }
+        let mut cc = item.cc().to_vec();
+        for &i in &self.piano.cc_selected {
+            if let Some(c) = cc.get_mut(i) {
+                c.value = (c.value as i16 + by).clamp(0, 127) as u8;
+            }
+        }
+        self.set_cc(r, "CC event values", cc);
+    }
+
+    /// How many beats a pixel of the MIDI editor spans at its zoom.
+    pub fn piano_pixel(&self) -> f64 {
+        let Some((_, item)) = target(self) else { return 0.0 };
+        let f = frame(self, item, self.lives.piano_size.get());
+        (f.beat_at(1.0) - f.beat_at(0.0)).abs()
+    }
+
+    /// Ask for a name for the controller of the CC lane shown, on the track's every channel,
+    /// as REAPER's Rename last clicked CC lane.
+    pub fn ask_cc_lane_name(&mut self, tx: Option<&mut Tx>) {
+        let (Some(track), Lane::Cc(number)) = (self.note_names_track(), self.piano.lane) else { return };
+        if number >= 128 {
+            return;
+        }
+        let current = self.project.track(track).and_then(|t| daw_core::note_names::cc_name_of(&t.note_names, self.piano.channel, number)).unwrap_or("").to_string();
+        self.ask(&format!("Name CC {number} (empty for its usual name)"), &current, super::midi_extras::AskFor::CcName { track, number }, tx);
     }
 
     /// Show this lane under the piano roll.
@@ -2300,7 +2367,7 @@ pub fn view(s: &State) -> El {
         .role("button")
         .label("Choose the lane")
         .hover_fill(fg(0.05))
-        .child(text(s.piano.lane.name()).font(TINY).color(TEXT_2()).wrap().align(rune_ui::Align::Center).max_w(KEYS_W - 8.0))
+        .child(text(lane_label(s, r.track)).font(TINY).color(TEXT_2()).wrap().align(rune_ui::Align::Center).max_w(KEYS_W - 8.0))
         .on_press_tx(|s: &mut State, tx: &mut Tx| lane_menu(s, tx));
     let vel = row().h(LANE_H).child(picker).child(strip);
     col().grow(1.0).min_h(0.0).child(header).child(lane).child(vel)
@@ -2478,6 +2545,10 @@ impl State {
         let beats = item.midi_extent(&self.project.tempo);
         item.set_midi_length(beats);
         item.looped = self.settings.loop_defaults.midi;
+        let name = self.midi_take_name(id);
+        if let Some(t) = item.takes.first_mut() {
+            t.name = name;
+        }
         self.ripple_edit("New MIDI item", daw_core::Edit::InsertItem { track: id, index, item: Box::new(item) }, &[gap], &[]);
         self.selected = Some(id);
         self.item = Some(ItemRef { track: id, index });
@@ -3064,5 +3135,76 @@ wide world"), "it reads back as it was written");
         }
         rt.frame(6.0);
         assert!(!all(&mut rt).iter().any(|n| n.pitch == 67), "a double click erases a note");
+    }
+
+    #[test]
+    fn the_cc_lane_menu_nudges_renames_and_draws_an_lfo() {
+        use crate::views::menus::{Cmd, run};
+        let point = |beat: f64, value: u8| Cc { beat, controller: 1, value, ..Cc::default() };
+        let mut s = with_item(Vec::new(), vec![point(1.0, 20), point(2.0, 126), point(3.0, 60)]);
+        s.piano.lane = Lane::Cc(1);
+        s.grid.div = 4;
+        let id = s.project.tracks[0].id;
+        let mut rt = window(s);
+        let points = |rt: &mut rune_ui::Runtime<State>| read(rt, |s| target(s).unwrap().1.cc().iter().map(|c| (c.beat, c.value)).collect::<Vec<_>>());
+        rt.update(|s, _| s.piano.cc_selected = vec![0, 1]);
+
+        rt.update(|s, _| {
+            run(s, Cmd::CcMoveGrid(1));
+        });
+        assert_eq!(points(&mut rt), [(2.0, 20), (3.0, 126), (3.0, 60)], "moved a grid step, still in order");
+        let picked = read(&mut rt, |s| s.piano.cc_selected.clone());
+        rt.update(|s, _| {
+            run(s, Cmd::CcValue(1));
+            run(s, Cmd::CcValue(1));
+        });
+        let after: Vec<u8> = read(&mut rt, |s| picked.iter().map(|&i| target(s).unwrap().1.cc()[i].value).collect());
+        assert_eq!(after, [22, 127], "a little bit is one step, stopping at the top");
+        let pixel = read(&mut rt, |s| s.piano_pixel());
+        assert!(pixel > 0.0 && pixel < 0.1, "{pixel}");
+        rt.update(|s, _| {
+            run(s, Cmd::CcNudge(-1));
+        });
+        assert!((points(&mut rt)[0].0 - (2.0 - pixel)).abs() < 1e-9, "a nudge is one pixel");
+        rt.update(|s, _| {
+            s.undo();
+            s.undo();
+            s.undo();
+            s.undo();
+        });
+        assert_eq!(points(&mut rt), [(1.0, 20), (2.0, 126), (3.0, 60)], "each is an undo step");
+
+        rt.update(|s, _| {
+            run(s, Cmd::CcRenameLane);
+            s.ask.as_mut().unwrap().edit = rune_ui::TextEdit::new("Vibrato");
+            s.confirm_ask();
+        });
+        assert_eq!(read(&mut rt, |s| lane_label(s, id)), "Vibrato", "the lane shows the controller's name on the track");
+        let names = read(&mut rt, |s| s.project.tracks[0].note_names.clone());
+        assert_eq!(daw_core::note_names::cc_name_of(&names, 5, 1), Some("Vibrato"), "on every channel");
+
+        rt.update(|s, _| {
+            let (a, b) = { let i = target(s).unwrap().1; (i.position, i.end()) };
+            s.selection = Some((a, a + (b - a) / 4.0));
+            run(s, Cmd::CcLfo);
+        });
+        assert!(read(&mut rt, |s| s.cc_lfo.is_some()), "LFO… opens its window");
+        rt.frame(1.0);
+        let (from, to) = read(&mut rt, |s| s.cc_lfo_span(s.cc_lfo.as_ref().unwrap().item, false).unwrap());
+        let drawn = points(&mut rt);
+        assert!(drawn.iter().filter(|p| p.0 >= from && p.0 <= to).count() > 4 && drawn.contains(&(3.0, 60)), "it draws across the time selection, leaving the rest: {drawn:?}");
+        rt.update(|s, _| s.change_cc_lfo(|l| l.shape = daw_core::cc_lfo::LfoShape::Square));
+        let square = points(&mut rt);
+        assert_ne!(square, drawn, "changing it draws again");
+        let depth = read(&mut rt, |s| s.history.depth());
+        rt.update(|s, _| s.cc_lfo_cancel());
+        assert_eq!(points(&mut rt), [(1.0, 20), (2.0, 126), (3.0, 60)], "Cancel takes it back");
+        rt.update(|s, _| {
+            run(s, Cmd::CcLfo);
+            s.cc_lfo_ok();
+        });
+        assert!(read(&mut rt, |s| s.history.depth()) < depth, "OK keeps it as one step");
+        assert_ne!(points(&mut rt), [(1.0, 20), (2.0, 126), (3.0, 60)]);
+        assert_eq!(read(&mut rt, |s| s.last_lfo.map(|l| l.shape)), Some(daw_core::cc_lfo::LfoShape::Square), "it opens with the wave last drawn");
     }
 }

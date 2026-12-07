@@ -75,15 +75,18 @@ pub fn read(text: &str, dir: &Path) -> Result<Project, String> {
     let mut pools = HashMap::new();
     pooled_events(proj, &mut pools, 0);
     let mut rate = 44100.0;
+    let mut pitch_mode = crate::StretchMode::Signalsmith;
     each_line(proj, |v| {
         if v[0] == "SAMPLERATE" {
             rate = num(v, 1).filter(|r| (8000.0..=384000.0).contains(r)).unwrap_or(rate);
             p.sample_rate = flag(v, 2).then_some(rate as u32);
+        } else if v[0] == "DEFPITCHMODE" {
+            pitch_mode = int(v, 1).and_then(crate::StretchMode::from_rpp).unwrap_or(pitch_mode);
         }
     });
     let track_notes = proj.chunk("EXTENSIONS").into_iter().flat_map(|e| e.chunks("S&M_TRACKNOTES")).filter_map(|c| Some((c.arg(0)?, notes(c)))).collect();
     let auto_pools = proj.chunks("POOLEDENV").filter_map(|c| Some((c.lines().find_map(|l| l.strip_prefix("ID ")).and_then(|v| v.trim().parse().ok())?, c))).collect();
-    let cx = Cx { dir, finder: crate::paths::Finder::new(dir), tempo: TempoMap::new(p.tempo.clone()), bgr, pools, rate, track_notes, auto_pools };
+    let cx = Cx { dir, finder: crate::paths::Finder::new(dir), tempo: TempoMap::new(p.tempo.clone()), bgr, pools, rate, track_notes, auto_pools, pitch_mode };
     let (mut selection, mut loop_points) = (None, None);
     let mut master_fx = true;
     let mut opened = crate::project::Opened::default();
@@ -327,6 +330,8 @@ struct Cx<'d> {
     /// Track notes the SWS extension kept, by track id.
     track_notes: HashMap<&'d str, String>,
     auto_pools: AutoPools<'d>,
+    /// The project's default pitch shift mode, for takes that leave theirs at -1.
+    pitch_mode: crate::StretchMode,
 }
 
 /// Pooled automation patterns, `POOLEDENV` chunks by their ids.
@@ -2049,6 +2054,8 @@ struct Midi {
     fixed: Option<crate::SourceTempo>,
     /// Its REAPER pool, as [`pool_key`] gives it.
     pool: Option<u64>,
+    /// The channels it plays and the one it sends on, which pooled copies keep each their own.
+    channel: crate::MidiChannel,
 }
 
 /// One take of an item, as REAPER keeps it.
@@ -2062,6 +2069,8 @@ struct TakeInfo {
     offset: f64,
     rate: f64,
     pitch: f64,
+    /// Its pitch shift mode, or `None` for the project's.
+    mode: Option<crate::StretchMode>,
     preserve: bool,
     gain: f64,
     pan: f64,
@@ -2078,7 +2087,7 @@ struct TakeInfo {
 
 impl TakeInfo {
     fn new(selected: bool) -> Self {
-        TakeInfo { name: None, source: None, reversed: None, section: None, offset: 0.0, rate: 1.0, pitch: 0.0, preserve: true, gain: 1.0, pan: 0.0, channels: ChannelMode::Normal, stretch: Vec::new(), selected, color: None, envelopes: Vec::new(), fx: Vec::new(), fx_oversample: Oversampling::Off, markers: Vec::new() }
+        TakeInfo { name: None, source: None, reversed: None, section: None, offset: 0.0, rate: 1.0, pitch: 0.0, preserve: true, mode: None, gain: 1.0, pan: 0.0, channels: ChannelMode::Normal, stretch: Vec::new(), selected, color: None, envelopes: Vec::new(), fx: Vec::new(), fx_oversample: Oversampling::Off, markers: Vec::new() }
     }
 }
 
@@ -2179,6 +2188,7 @@ fn item(c: &Chunk, cx: &Cx) -> Option<Item> {
                 t.rate = num(v, 1).filter(|r| *r > 0.0).unwrap_or(1.0).clamp(MIN_RATE, MAX_RATE);
                 t.preserve = num(v, 2).is_none_or(|p| p != 0.0);
                 t.pitch = num(v, 3).unwrap_or(0.0).clamp(-48.0, 48.0);
+                t.mode = int(v, 4).and_then(crate::StretchMode::from_rpp);
             }
             Some("CHANMODE") => {
                 t.channels = match int(v, 1) {
@@ -2222,6 +2232,9 @@ fn item(c: &Chunk, cx: &Cx) -> Option<Item> {
     item.timebase = timebase_of;
     item.channels = a.channels;
     item.lane = ypos.filter(|&(_, h)| h > 1e-6).map_or(0, |(top, h)| (top / h).round().clamp(0.0, crate::project::MAX_FIXED_LANES as f64 - 1.0) as u16);
+    if let Some((Src::Midi(m), _)) = &a.source {
+        item.midi_channel = m.channel;
+    }
     let midi_length = a.source.as_ref().and_then(|(s, _)| match s {
         Src::Midi(m) => Some(m.len),
         _ => None,
@@ -2229,6 +2242,7 @@ fn item(c: &Chunk, cx: &Cx) -> Option<Item> {
     if !midi {
         item.reversed = a.reversed;
         (item.rate, item.pitch, item.preserve_pitch) = (rate, a.pitch, a.preserve);
+        item.stretch_mode = a.mode.unwrap_or(cx.pitch_mode);
         item.stretch = a.stretch.iter().map(|m| StretchMarker { pos: (a.offset + start + m.pos) / rate, source: m.source + start, slope: m.slope }).collect();
     }
     item.looped = looped;
@@ -2444,6 +2458,16 @@ fn media_path(file: &str, cx: &Cx) -> PathBuf {
 /// project, or the MIDI file it reads, every track of it together.
 fn midi(c: &Chunk, cx: &Cx) -> Option<Midi> {
     let pool = pool_id(c);
+    let (mut filter, mut send) = (None, None);
+    for line in c.lines().filter(|l| l.trim_start().starts_with(['F', 'O'])) {
+        let v: Vec<&str> = tokens(line).collect();
+        match v.first().copied() {
+            Some("FILTER") => filter = int(&v, 1),
+            Some("OUTCH") => send = int(&v, 1),
+            _ => {}
+        }
+    }
+    let channel = crate::MidiChannel::from_rpp(filter, send);
     let c = match pool.and_then(|id| cx.pools.get(id)) {
         Some(data) if !has_events(c) => *data,
         _ => c,
@@ -2518,7 +2542,7 @@ fn midi(c: &Chunk, cx: &Cx) -> Option<Midi> {
         }
     }
     if let Some(path) = file {
-        return midi_file(&path, fixed);
+        return midi_file(&path, fixed).map(|m| Midi { channel, ..m });
     }
     for ((channel, pitch), queue) in held {
         for (on, velocity, muted) in queue {
@@ -2527,7 +2551,7 @@ fn midi(c: &Chunk, cx: &Cx) -> Option<Midi> {
     }
     notes.sort_by(|a, b| a.start.total_cmp(&b.start).then(a.pitch.cmp(&b.pitch)));
     crate::midi_text::sort(&mut text);
-    Some(Midi { notes, cc, text, len: tick as f64 / per_qn, fixed, pool: pool.map(pool_key) })
+    Some(Midi { notes, cc, text, len: tick as f64 / per_qn, fixed, pool: pool.map(pool_key), channel })
 }
 
 /// A controller with the shape REAPER saved on the `ENV` line after it: 0 square, 1 linear,
@@ -2575,7 +2599,7 @@ fn midi_file(path: &Path, fixed: Option<crate::SourceTempo>) -> Option<Midi> {
     notes.sort_by(|a, b| a.start.total_cmp(&b.start).then(a.pitch.cmp(&b.pitch)));
     cc.sort_by(|a, b| a.beat.total_cmp(&b.beat));
     crate::midi_text::sort(&mut text);
-    Some(Midi { notes, cc, text, len: smf.length, fixed, pool: None })
+    Some(Midi { notes, cc, text, len: smf.length, fixed, pool: None, channel: crate::MidiChannel::ALL })
 }
 
 /// A MIDI source placed in its item: its beats from `origin_secs`, where REAPER starts it,
@@ -2890,6 +2914,39 @@ mod tests {
         assert_eq!((cc[0].channel, cc[0].controller, cc[0].shape, cc[0].tension), (2, 74, crate::curve::Shape::Bezier, 0.5));
         assert_eq!(cc[1].shape, crate::curve::Shape::Square);
         assert_eq!(i.text(), [crate::midi_text::TextEvent::new(0.0, crate::midi_text::TextKind::Lyric, "Hel")]);
+    }
+
+    #[test]
+    fn reapers_simple_windowed_pitch_modes_come_in_and_others_play_with_signalsmith() {
+        use crate::StretchMode;
+        let mode = |head: &str, playrate: &str| {
+            let p = project(&format!("{head}\n<TRACK\n<ITEM\nPOSITION 0\nLENGTH 1\nPLAYRATE {playrate}\n<SOURCE WAVE\nFILE \"a.wav\"\n>\n>\n>"));
+            p.tracks[0].items[0].stretch_mode
+        };
+        assert_eq!(mode("", "1 1 0 -1 0 0.0025"), StretchMode::Signalsmith);
+        assert_eq!(mode("", "1 1 0 131072 0 0.0025"), StretchMode::Windowed { window_ms: 50.0, fade_ms: 25.0 }, "Simple windowed's first submode: 50 ms, 25 ms fades");
+        assert_eq!(mode("", "1 1 0 131083 0 0.0025"), StretchMode::Windowed { window_ms: 100.0, fade_ms: 14.0 }, "submode 11: 100 ms, fades a seventh of it");
+        assert_eq!(mode("", "1 1 0 131112 0 0.0025"), StretchMode::Windowed { window_ms: 5.0, fade_ms: 2.0 });
+        assert_eq!(mode("DEFPITCHMODE 131092 0", "1 1 0 -1 0 0.0025"), StretchMode::Windowed { window_ms: 300.0, fade_ms: 150.0 }, "-1 takes the project's default");
+        assert_eq!(mode("DEFPITCHMODE 131092 0", "1 1 0 589824 0 0.0025"), StretchMode::Signalsmith, "elastique and the rest play with Signalsmith");
+    }
+
+    #[test]
+    fn a_midi_items_play_channels_and_send_channel_come_in() {
+        let item = |lines: &str| {
+            let p = project(&format!("<TRACK\n<ITEM\nPOSITION 0\nLENGTH 1\n<SOURCE MIDI\nHASDATA 1 960 QN\nE 0 92 3c 64\nE 960 82 3c 00\n{lines}\n>\n>\n>"));
+            p.tracks[0].items[0].midi_channel
+        };
+        use crate::MidiChannel;
+        assert_eq!(item(""), MidiChannel::ALL);
+        assert_eq!(item("FILTER 32773"), MidiChannel { only: 0x8005, send: None }, "REAPER 7.86 saved channels 1, 3 and 16 as 32773");
+        assert_eq!(item("OUTCH 5"), MidiChannel::force(4), "OUTCH counts from 1");
+        let both = item("TRANSPOSE 3\nFILTER 2\nOUTCH 10");
+        assert_eq!(both, MidiChannel { only: 2, send: Some(9) });
+        assert_eq!((both.map(0), both.map(1)), (None, Some(9)), "channel 2 alone plays, on channel 10");
+        assert_eq!(crate::project::channel_list(0x8005 | 0x38), "1,3-6,16");
+        assert_eq!(crate::project::parse_channel_list("1, 3-6,16"), Some(0x803D));
+        assert_eq!(crate::project::parse_channel_list("0"), None);
     }
 
     #[test]

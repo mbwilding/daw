@@ -20,6 +20,7 @@ mod record;
 mod render;
 mod stream;
 pub mod stretch;
+mod windowed;
 #[cfg(test)]
 mod click_tests;
 #[cfg(test)]

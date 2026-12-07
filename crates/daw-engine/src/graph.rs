@@ -1667,7 +1667,7 @@ mod tests {
         let cc = &mut keys.midi_mut().unwrap().1;
         cc.push(Cc { shape: Shape::Bezier, tension: 0.6, channel: 3, ..Cc::new(0.0, Cc::MOD, 0) });
         cc.push(Cc { channel: 3, ..Cc::new(2.0, Cc::MOD, 127) });
-        keys.midi_channel = MidiChannel::Force(9);
+        keys.midi_channel = MidiChannel::force(9);
         p.tracks[0].items.push(keys);
         let g = compile(&p, 48_000.0, 1, &|_| None, &mut |_, _, _| None);
         let n = &g.nodes[0];
@@ -1678,7 +1678,7 @@ mod tests {
         let linear = 64;
         assert!(half + 10 < linear, "a positive tension bends towards a fast end, so it's under a straight line half way: {half}");
         let mut only = p.clone();
-        only.tracks[0].items[0].midi_channel = MidiChannel::Only(2);
+        only.tracks[0].items[0].midi_channel = MidiChannel::only(2);
         let g = compile(&only, 48_000.0, 1, &|_| None, &mut |_, _, _| None);
         assert!(g.nodes[0].midi.is_empty(), "a channel filter leaves out the other channels");
     }

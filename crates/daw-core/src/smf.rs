@@ -525,7 +525,7 @@ mod tests {
         let mut p = song();
         let item = &mut p.tracks[0].items[0];
         item.position = 1.0;
-        item.midi_channel = crate::MidiChannel::Force(4);
+        item.midi_channel = crate::MidiChannel::force(4);
         let smf = read(&export_item(&p.tracks[0].items[0], &p).unwrap(), "x").unwrap();
         assert_eq!(smf.parts.len(), 1);
         assert_eq!(smf.parts[0].channel, 4);

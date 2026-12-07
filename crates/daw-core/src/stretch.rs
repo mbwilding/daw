@@ -17,6 +17,57 @@ pub struct StretchMarker {
     pub slope: f64,
 }
 
+/// How an item's audio is stretched and pitch shifted, as REAPER's take pitch shift mode.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum StretchMode {
+    /// Signalsmith Stretch, a phase vocoder: clean on most material.
+    #[default]
+    Signalsmith,
+    /// REAPER's Simple windowed: the source cut into grains `window_ms` long that crossfade
+    /// over `fade_ms`. Cheap, and clear on speech and drums; sustained notes can flutter.
+    Windowed { window_ms: f32, fade_ms: f32 },
+}
+
+impl StretchMode {
+    /// REAPER's Simple windowed windows, in the order of its submodes.
+    pub const WINDOWS: [f32; 10] = [50.0, 75.0, 100.0, 150.0, 225.0, 300.0, 40.0, 30.0, 20.0, 10.0];
+    /// Each window's fades, as fractions of it.
+    pub const FADES: [f32; 4] = [2.0, 3.0, 5.0, 7.0];
+    pub const MAX_WINDOW_MS: f32 = 300.0;
+
+    /// A windowed mode, its window from 5 to 300 ms and its fade from 1 ms to half of that.
+    pub fn windowed(window_ms: f32, fade_ms: f32) -> Self {
+        let window_ms = if window_ms.is_finite() { window_ms.clamp(5.0, Self::MAX_WINDOW_MS) } else { 50.0 };
+        let fade_ms = if fade_ms.is_finite() { fade_ms.clamp(1.0, window_ms / 2.0) } else { window_ms / 2.0 };
+        StretchMode::Windowed { window_ms, fade_ms }
+    }
+
+    /// REAPER's pitch shift mode number (mode << 16 | submode): its Simple windowed modes come
+    /// in as ours; every other engine plays with Signalsmith. `None` for -1, the project's.
+    pub fn from_rpp(v: i64) -> Option<Self> {
+        if v < 0 {
+            return None;
+        }
+        let (mode, sub) = (v >> 16, (v & 0xFFFF) as usize);
+        Some(match (mode, sub) {
+            (2, 40) => Self::windowed(5.0, 2.0),
+            (2, s) if s < 40 => {
+                let w = Self::WINDOWS[s / 4];
+                Self::windowed(w, (w / Self::FADES[s % 4]).floor())
+            }
+            _ => StretchMode::Signalsmith,
+        })
+    }
+
+    pub fn label(&self) -> String {
+        match self {
+            StretchMode::Signalsmith => "Signalsmith Stretch".into(),
+            StretchMode::Windowed { window_ms, fade_ms } => format!("Simple windowed: {window_ms} ms, {fade_ms} ms fades"),
+        }
+    }
+}
+
 impl StretchMarker {
     pub fn new(pos: f64, source: f64) -> Self {
         StretchMarker { pos, source, slope: 0.0 }
@@ -55,6 +106,8 @@ pub struct Warp {
     pub rate: f64,
     pub semitones: f64,
     pub preserve_pitch: bool,
+    /// What stretches it.
+    pub mode: StretchMode,
     /// A take pitch envelope: semitones more at seconds along the stretched take.
     pub bend: crate::Curve,
 }
@@ -75,7 +128,7 @@ impl Warp {
             l.slope = 0.0;
         }
         let rate = if rate.is_finite() { rate.clamp(MIN_RATE, MAX_RATE) } else { 1.0 };
-        Warp { markers: kept, rate, semitones: if semitones.is_finite() { semitones.clamp(-48.0, 48.0) } else { 0.0 }, preserve_pitch, bend: crate::Curve::default() }
+        Warp { markers: kept, rate, semitones: if semitones.is_finite() { semitones.clamp(-48.0, 48.0) } else { 0.0 }, preserve_pitch, bend: crate::Curve::default(), mode: StretchMode::Signalsmith }
     }
 
     pub fn is_identity(&self) -> bool {
@@ -128,6 +181,9 @@ impl Warp {
         let mut h = Fnv::default();
         h.put(self.rate.to_bits());
         h.put(self.semitones.to_bits());
+        if let StretchMode::Windowed { window_ms, fade_ms } = self.mode {
+            h.put((window_ms.to_bits() as u64) << 32 | fade_ms.to_bits() as u64);
+        }
         h.put(self.preserve_pitch as u64);
         for m in &self.markers {
             h.put(m.pos.to_bits());
