@@ -5,17 +5,19 @@
 pub mod packet;
 pub mod pattern;
 
-use super::model::{Strip, write_volume};
-use super::{Act, Out, Surface, View};
+use super::model::{FX_COUNT, RouteView, Strip, write_volume};
+use super::{Act, Move, Out, Route, RouteChange, Surface, View, Whose};
 use daw_core::control_surface::ControlSurface;
 use packet::Arg;
-use pattern::{Binding, Control, Kind};
+use pattern::{Ats, Binding, Control, Kind, Role};
 use std::collections::HashMap;
 
 /// How far one step of a relative control moves a fader, pan or parameter.
 const STEP: f32 = 1.0 / 127.0;
 /// Meters are sent in steps this fine, so a still level sends nothing.
 const VU_STEP: f32 = 1.0 / 200.0;
+/// How many sends and receives of each track are sent, as REAPER's `DEVICE_SEND_COUNT`.
+const SENDS: usize = 4;
 
 /// What was last sent to each address, and the buffers to write the next into.
 #[derive(Default)]
@@ -48,6 +50,10 @@ pub struct Osc {
     bindings: Vec<Binding>,
     status: String,
     fx: bool,
+    /// Some address names an effect by number, so the view needs the tracks' chains.
+    chains: bool,
+    /// The value a rotary address sends for no change.
+    center: f32,
     sent: Sent,
     text: String,
 }
@@ -67,10 +73,11 @@ fn flag(on: bool) -> Arg<'static> {
 
 impl Osc {
     pub fn new(c: &ControlSurface) -> Osc {
-        let (bindings, error) = match pattern::load(c.net.pattern.as_deref()) {
-            Ok(p) => (p.bindings(), None),
-            Err(e) => (pattern::Pattern::parse(pattern::DEFAULT).map(|p| p.bindings()).unwrap_or_default(), Some(e)),
+        let (pattern, error) = match pattern::load(c.net.pattern.as_deref()) {
+            Ok(p) => (p, None),
+            Err(e) => (pattern::Pattern::parse(pattern::DEFAULT).unwrap_or_default(), Some(e)),
         };
+        let bindings = pattern.bindings();
         let to = match &c.net.host {
             Some(h) => format!("{h}:{}", c.send()),
             None => format!("the device that last sent, on port {}", c.send()),
@@ -80,7 +87,8 @@ impl Osc {
             status = format!("{status}. {e}: using the built-in pattern");
         }
         let fx = bindings.iter().any(|b| matches!(b.control, Control::FxName | Control::FxParamName | Control::FxParamValue | Control::FxNext | Control::FxPrev | Control::FxPageNext | Control::FxPagePrev));
-        Osc { bindings, status, fx, sent: Sent::default(), text: String::new() }
+        let chains = bindings.iter().any(|b| matches!(b.control, Control::FxName | Control::FxParamName | Control::FxParamValue) && b.has(Role::Fx));
+        Osc { bindings, status, fx, chains, center: pattern.rotary_center, sent: Sent::default(), text: String::new() }
     }
 }
 
@@ -100,19 +108,42 @@ fn number_at(view: &View, k: Option<usize>) -> Option<usize> {
     }
 }
 
-/// Answer one message to binding `b`, with `at` in its `@`.
-fn act(b: &Binding, at: Option<&str>, arg: Option<Arg>, view: &View, acts: &mut Vec<Act>) {
+/// A place in an address, counted from 1, from 0; an error when it isn't a number from 1.
+fn place(at: Option<&str>) -> Result<Option<usize>, ()> {
+    match at {
+        None => Ok(None),
+        Some(a) => a.parse::<usize>().ok().filter(|&n| n >= 1).map(|n| Some(n - 1)).ok_or(()),
+    }
+}
+
+/// How far a rotary message `v` turns, as REAPER reads one: up when above the pattern's centre
+/// and down when below, by how far from a centre of 0 (so a device can send several steps at
+/// once), or one step from a centre of 0.5. At the centre, or with no value, it doesn't turn.
+pub fn turn(v: Option<f32>, center: f32) -> Option<f32> {
+    let d = v? - center;
+    (d != 0.0 && d.is_finite()).then(|| if center == 0.0 { d } else { d.signum() })
+}
+
+/// Answer one message to binding `b`, with `at` in its `@`s.
+fn act(b: &Binding, at: Ats, arg: Option<Arg>, view: &View, center: f32, acts: &mut Vec<Act>) {
     let v = arg.and_then(|a| a.number());
     let text = match arg {
         Some(Arg::Str(s)) => Some(s),
         _ => None,
     };
     let pressed = v.is_none_or(|v| v > 0.0);
-    let index = at.and_then(|a| a.parse::<usize>().ok()).filter(|&n| n >= 1).map(|n| n - 1);
-    if at.is_some() && index.is_none() && b.control != Control::Action {
-        return;
-    }
-    let step = v.map_or(1.0, f32::signum);
+    let item = at.get(Role::Item).filter(|_| b.control != Control::Action);
+    let (Ok(track), Ok(fx), Ok(item)) = (place(at.get(Role::Track)), place(at.get(Role::Fx)), place(item)) else { return };
+    let index = item.or(track);
+    let whose = track.map_or(Whose::Selected, Whose::Slot);
+    let step = match b.kind {
+        Kind::Step => match turn(v, center) {
+            Some(s) => s,
+            None => return,
+        },
+        _ => 1.0,
+    };
+    let ticks = (step.abs().round().max(1.0) * step.signum()) as i32;
     let t = view.transport();
     let press = |id: &'static str| pressed.then_some(Act::Command(id));
     // A switch sets the state, so it turns over only when it differs; a press always does.
@@ -164,8 +195,13 @@ fn act(b: &Binding, at: Option<&str>, arg: Option<Arg>, view: &View, acts: &mut 
                 _ => {}
             }
         }
+        Scrub => {
+            if b.kind == Kind::Step {
+                acts.push(Act::Jog(ticks, true));
+            }
+        }
         Action => {
-            let id = at.or(text);
+            let id = at.get(Role::Item).or(text);
             match id {
                 Some(id) if pressed || text.is_some() => match id.parse::<u32>() {
                     Ok(n) => super::web::reaper_action(n, view, acts),
@@ -192,7 +228,7 @@ fn act(b: &Binding, at: Option<&str>, arg: Option<Arg>, view: &View, acts: &mut 
         }
         BankNext | BankPrev | TrackNext | TrackPrev => {
             let by = if b.kind == Kind::Step {
-                step as i32
+                ticks
             } else if pressed {
                 1
             } else {
@@ -214,6 +250,11 @@ fn act(b: &Binding, at: Option<&str>, arg: Option<Arg>, view: &View, acts: &mut 
             (Some(k), _) if pressed => acts.push(Act::Select(k)),
             _ => {}
         },
+        TrackName => {
+            if let (Kind::Text, Some(name)) = (b.kind, text) {
+                acts.push(Act::Rename(index, name.to_string()));
+            }
+        }
         TrackVolume => match (b.kind, v) {
             (Kind::Norm, Some(v)) => acts.push(Act::SetVolume(index, norm_db(v))),
             (Kind::Value, Some(v)) => acts.push(Act::SetVolume(index, v)),
@@ -241,6 +282,23 @@ fn act(b: &Binding, at: Option<&str>, arg: Option<Arg>, view: &View, acts: &mut 
                 });
             }
         }
+        TrackSendVolume | TrackSendPan | TrackRecvVolume | TrackRecvPan | MasterSendVolume | MasterSendPan => {
+            let Some(n) = item else { return };
+            let (whose, route) = match b.control {
+                MasterSendVolume | MasterSendPan => (Whose::Master, Route::Send(n)),
+                TrackRecvVolume | TrackRecvPan => (whose, Route::Receive(n)),
+                _ => (whose, Route::Send(n)),
+            };
+            let volume = matches!(b.control, TrackSendVolume | TrackRecvVolume | MasterSendVolume);
+            let to = match (b.kind, v) {
+                (Kind::Norm, Some(v)) if volume => Move::To(norm_db(v)),
+                (Kind::Norm, Some(v)) => Move::To(v.clamp(0.0, 1.0) * 2.0 - 1.0),
+                (Kind::Value, Some(v)) => Move::To(v),
+                (Kind::Step, _) => Move::By(if volume { step * STEP } else { 2.0 * step * STEP }),
+                _ => return,
+            };
+            acts.push(Act::Route(whose, route, if volume { RouteChange::Level(to) } else { RouteChange::Pan(to) }));
+        }
         MasterVolume => match (b.kind, v) {
             (Kind::Norm, Some(v)) => acts.push(Act::MasterVolume(norm_db(v))),
             (Kind::Value, Some(v)) => acts.push(Act::MasterVolume(v)),
@@ -260,7 +318,7 @@ fn act(b: &Binding, at: Option<&str>, arg: Option<Arg>, view: &View, acts: &mut 
         }
         FxNext | FxPrev | FxPageNext | FxPagePrev => {
             let by = if b.kind == Kind::Step {
-                step as i32
+                ticks
             } else if pressed {
                 1
             } else {
@@ -274,18 +332,49 @@ fn act(b: &Binding, at: Option<&str>, arg: Option<Arg>, view: &View, acts: &mut 
             });
         }
         FxParamValue => {
-            let Some(k) = index else { return };
-            match (b.kind, v) {
-                (Kind::Norm | Kind::Value, Some(v)) => {
-                    let now = view.fx.and_then(|f| f.params.get(k)).map_or(0.0, |p| p.norm);
-                    acts.push(Act::Param(k, v.clamp(0.0, 1.0) - now));
+            let Some(k) = item else { return };
+            match fx {
+                Some(fx) => {
+                    let to = match (b.kind, v) {
+                        (Kind::Norm | Kind::Value, Some(v)) => Move::To(v.clamp(0.0, 1.0)),
+                        (Kind::Step, _) => Move::By(step * STEP),
+                        _ => return,
+                    };
+                    acts.push(Act::FxParam(whose, fx, k, to));
                 }
-                (Kind::Step, _) => acts.push(Act::Param(k, step * STEP)),
-                _ => {}
+                None if track.is_some() => {}
+                None => match (b.kind, v) {
+                    (Kind::Norm | Kind::Value, Some(v)) => {
+                        let now = view.fx.and_then(|f| f.params.get(k)).map_or(0.0, |p| p.norm);
+                        acts.push(Act::Param(k, v.clamp(0.0, 1.0) - now));
+                    }
+                    (Kind::Step, _) => acts.push(Act::Param(k, step * STEP)),
+                    _ => {}
+                },
             }
         }
-        TrackName | TrackNumber | TrackVu | MasterVu | FxName | FxParamName => {}
+        TrackNumber | TrackVu | MasterVu | FxName | FxParamName | TrackSendName | TrackRecvName | MasterSendName => {}
     }
+}
+
+/// A level (`volume`) or a pan in the form of `kind`, from its dB and pan, or for nothing there.
+fn fader_arg(kind: Kind, volume: bool, at: Option<(f32, f32)>, text: &mut String) -> Option<Arg<'_>> {
+    text.clear();
+    Some(match (kind, volume) {
+        (Kind::Norm, true) => Arg::Float(at.map_or(0.0, |(db, _)| norm(db))),
+        (Kind::Value, true) => Arg::Float(at.map_or(daw_core::mix::MIN_DB, |(db, _)| db)),
+        (Kind::Norm, false) => Arg::Float(at.map_or(0.5, |(_, pan)| (pan + 1.0) / 2.0)),
+        (Kind::Value, false) => Arg::Float(at.map_or(0.0, |(_, pan)| pan)),
+        (Kind::Text, _) => {
+            match at {
+                Some((db, _)) if volume => write_volume(text, db),
+                Some((_, pan)) => crate::kit::control::write_pan(text, pan),
+                None => {}
+            }
+            Arg::Str(text)
+        }
+        _ => return None,
+    })
 }
 
 /// What binding `b` shows of track `s`, numbered `number`, in `text`.
@@ -306,22 +395,8 @@ fn track_arg<'a>(b: &Binding, s: Option<&Strip>, number: Option<usize>, text: &'
             }
             Some(Arg::Str(text))
         }
-        (Control::TrackVolume | Control::MasterVolume, Kind::Norm) => Some(Arg::Float(s.map_or(0.0, |s| norm(s.db)))),
-        (Control::TrackVolume | Control::MasterVolume, Kind::Value) => Some(Arg::Float(s.map_or(daw_core::mix::MIN_DB, |s| s.db))),
-        (Control::TrackVolume | Control::MasterVolume, Kind::Text) => {
-            if let Some(s) = s {
-                write_volume(text, s.db);
-            }
-            Some(Arg::Str(text))
-        }
-        (Control::TrackPan | Control::MasterPan, Kind::Norm) => Some(Arg::Float(s.map_or(0.5, |s| (s.pan + 1.0) / 2.0))),
-        (Control::TrackPan | Control::MasterPan, Kind::Value) => Some(Arg::Float(s.map_or(0.0, |s| s.pan))),
-        (Control::TrackPan | Control::MasterPan, Kind::Text) => {
-            if let Some(s) = s {
-                crate::kit::control::write_pan(text, s.pan);
-            }
-            Some(Arg::Str(text))
-        }
+        (Control::TrackVolume | Control::MasterVolume, k) => fader_arg(k, true, s.map(|s| (s.db, s.pan)), text),
+        (Control::TrackPan | Control::MasterPan, k) => fader_arg(k, false, s.map(|s| (s.db, s.pan)), text),
         (Control::TrackMute | Control::MasterMute, Kind::Switch | Kind::Press) => on(|s| s.mute),
         (Control::TrackSolo, Kind::Switch | Kind::Press) => on(|s| s.solo),
         (Control::TrackArm, Kind::Switch | Kind::Press) => on(|s| s.armed),
@@ -335,17 +410,49 @@ fn track_arg<'a>(b: &Binding, s: Option<&Strip>, number: Option<usize>, text: &'
     }
 }
 
+/// What binding `b` shows of a send or receive.
+fn route_arg<'a>(b: &Binding, r: Option<&RouteView>, text: &'a mut String) -> Option<Arg<'a>> {
+    use Control::*;
+    let at = r.map(|r| (r.db, r.pan));
+    match b.control {
+        TrackSendName | TrackRecvName | MasterSendName if b.kind == Kind::Text => {
+            text.clear();
+            text.push_str(r.map_or("", |r| &r.name));
+            Some(Arg::Str(text))
+        }
+        TrackSendVolume | TrackRecvVolume | MasterSendVolume => fader_arg(b.kind, true, at, text),
+        TrackSendPan | TrackRecvPan | MasterSendPan => fader_arg(b.kind, false, at, text),
+        _ => None,
+    }
+}
+
 impl Surface for Osc {
     fn open(&mut self, _out: &mut Out) {
         self.sent.last.clear();
     }
 
     fn receive(&mut self, message: &[u8], view: &View, acts: &mut Vec<Act>, _out: &mut Out) {
-        let bindings = &self.bindings;
+        let Osc { bindings, center, .. } = self;
         packet::each(message, &mut |m| {
-            for b in bindings {
-                if let Some(at) = b.matches(m.address) {
-                    act(b, at, m.first(), view, acts);
+            for b in bindings.iter() {
+                let Some(at) = b.matches(m.address) else { continue };
+                if !at.0.iter().flatten().any(|p| p.contains(',')) {
+                    act(b, at, m.first(), view, *center, acts);
+                    continue;
+                }
+                // REAPER's lists: `/fx/1,2/fxparam/6,7/value 0.25 0.5` sets two at once.
+                'args: for (k, arg) in m.args().enumerate() {
+                    let mut one = Ats::default();
+                    for (o, p) in one.0.iter_mut().zip(at.0) {
+                        *o = match p {
+                            Some(p) if p.contains(',') => match p.split(',').nth(k) {
+                                Some(x) => Some(x),
+                                None => break 'args,
+                            },
+                            p => p,
+                        };
+                    }
+                    act(b, one, Some(arg), view, *center, acts);
                 }
             }
         });
@@ -364,25 +471,91 @@ impl Surface for Osc {
                 Control::TrackName | Control::TrackNumber | Control::TrackVolume | Control::TrackPan | Control::TrackMute | Control::TrackSolo | Control::TrackArm | Control::TrackSelect | Control::TrackVu => {
                     if b.indexed() {
                         for k in 0..view.size {
-                            b.write(k + 1, &mut sent.address);
+                            b.write([k + 1; 3], &mut sent.address);
                             if let Some(arg) = track_arg(b, view.strip(k), number_at(view, Some(k)), text) {
                                 sent.send(out, arg);
                             }
                         }
                     } else {
-                        b.write(0, &mut sent.address);
+                        b.write([0; 3], &mut sent.address);
                         if let Some(arg) = track_arg(b, strip_at(view, None), number_at(view, None), text) {
                             sent.send(out, arg);
                         }
                     }
                     continue;
                 }
+                Control::TrackSendName | Control::TrackSendVolume | Control::TrackSendPan | Control::TrackRecvName | Control::TrackRecvVolume | Control::TrackRecvPan | Control::MasterSendName | Control::MasterSendVolume | Control::MasterSendPan => {
+                    if !b.has(Role::Item) {
+                        continue;
+                    }
+                    let recv = matches!(b.control, Control::TrackRecvName | Control::TrackRecvVolume | Control::TrackRecvPan);
+                    let master = matches!(b.control, Control::MasterSendName | Control::MasterSendVolume | Control::MasterSendPan);
+                    let slots = if b.has(Role::Track) && !master { view.size } else { 1 };
+                    for k in 0..slots {
+                        let s = if master {
+                            Some(&view.model.master)
+                        } else {
+                            strip_at(view, b.has(Role::Track).then_some(k))
+                        };
+                        let routes = s.map_or(&[][..], |s| if recv { &s.receives[..] } else { &s.sends[..] });
+                        for n in 0..SENDS {
+                            b.write([k + 1, 0, n + 1], &mut sent.address);
+                            if let Some(arg) = route_arg(b, routes.get(n), text) {
+                                sent.send(out, arg);
+                            }
+                        }
+                    }
+                    continue;
+                }
+                Control::FxName | Control::FxParamName | Control::FxParamValue if b.has(Role::Fx) => {
+                    let chains = view.fx.map_or(&[][..], |f| &f.chains[..]);
+                    let slots = if b.has(Role::Track) { view.size } else { 1 };
+                    for k in 0..slots {
+                        let chain = chains.get(if b.has(Role::Track) { k + 1 } else { 0 });
+                        let fx = chain.map_or(&[][..], |c| &c.fx[..]);
+                        if b.control == Control::FxName {
+                            if b.kind != Kind::Text {
+                                continue;
+                            }
+                            for n in 0..FX_COUNT {
+                                b.write([k + 1, n + 1, 0], &mut sent.address);
+                                text.clear();
+                                text.push_str(fx.get(n).map_or("", |e| &e.name));
+                                sent.send(out, Arg::Str(text));
+                            }
+                            continue;
+                        }
+                        if !b.has(Role::Item) {
+                            continue;
+                        }
+                        for (n, e) in fx.iter().enumerate() {
+                            for (p, v) in e.params.iter().enumerate() {
+                                b.write([k + 1, n + 1, p + 1], &mut sent.address);
+                                text.clear();
+                                let arg = match (b.control, b.kind) {
+                                    (Control::FxParamName, Kind::Text) => {
+                                        text.push_str(&v.name);
+                                        Arg::Str(text)
+                                    }
+                                    (Control::FxParamValue, Kind::Text) => {
+                                        text.push_str(&v.text);
+                                        Arg::Str(text)
+                                    }
+                                    (Control::FxParamValue, Kind::Norm | Kind::Value) => Arg::Float(v.norm),
+                                    _ => continue,
+                                };
+                                sent.send(out, arg);
+                            }
+                        }
+                    }
+                    continue;
+                }
                 Control::FxParamName | Control::FxParamValue => {
-                    if !b.indexed() {
+                    if !b.indexed() || b.has(Role::Track) {
                         continue;
                     }
                     for k in 0..view.size {
-                        b.write(k + 1, &mut sent.address);
+                        b.write([k + 1; 3], &mut sent.address);
                         let p = view.fx.and_then(|f| f.params.get(k));
                         text.clear();
                         let arg = match (b.control, b.kind) {
@@ -406,7 +579,7 @@ impl Surface for Osc {
             if b.indexed() {
                 continue;
             }
-            b.write(0, &mut sent.address);
+            b.write([0; 3], &mut sent.address);
             text.clear();
             let arg = match (b.control, b.kind) {
                 (Control::Play, Kind::Switch | Kind::Press) => flag(t.playing),
@@ -454,6 +627,10 @@ impl Surface for Osc {
 
     fn wants_fx(&self) -> bool {
         self.fx
+    }
+
+    fn wants_chains(&self) -> bool {
+        self.chains
     }
 
     fn status(&self) -> Option<String> {

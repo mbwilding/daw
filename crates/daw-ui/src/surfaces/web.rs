@@ -3,16 +3,23 @@
 //! scheme lets pages written for REAPER talk to us too; the page served at `/` is our own.
 //!
 //! What's understood: `TRANSPORT`, `BEATPOS`, `NTRACK`, `TRACK`, `TRACK/n`, `TRACK/a-b`,
-//! `MARKER`, `REGION`, `GET/n` (a command's state), `SET/TRACK/n/VOL|PAN|MUTE|SOLO|RECARM|SEL/v`,
-//! `SET/POS/secs`, `SET/POS_STR/m:ss`, `SET/REPEAT/v`, REAPER's numbers for common actions, and
-//! of our own `ACTIONS` (every command, by id) and `_id` or a bare id to run one.
+//! `MARKER`, `REGION`, `GET/n` (a command's state), `GET/REPEAT`,
+//! `SET/TRACK/n/VOL|PAN|MUTE|SOLO|RECARM|SEL|P_NAME/v`, sends as `GET/TRACK/n/SEND/m` and
+//! `SET/TRACK/n/SEND/m/VOL|PAN|MUTE/v` (hardware outputs from 0, then sends, receives from -1),
+//! `GET/EXTSTATE/section/key`, `SET/EXTSTATE/section/key/value` and `SET/EXTSTATEPERSIST/...`,
+//! undo points as `SET/UNDO/name`, `SET/UNDO_BEGIN` and `SET/UNDO_END/name`, `SET/POS/secs`,
+//! `SET/POS_STR/m:ss`, `SET/REPEAT/v`, REAPER's numbers for common actions, and of our own
+//! `ACTIONS` (every command, by id) and `_id` or a bare id to run one.
 //!
-//! Commands that change something act first; what's asked for is answered once they have, so
-//! `SET/TRACK/1/MUTE/-1;TRACK/1` sends back the track as it now is.
+//! Commands are split at `;` before their escapes are decoded, so an extended state's value
+//! can hold an escaped `;` or `/`. Commands that change something act first; what's asked for
+//! is answered once they have, so `SET/TRACK/1/MUTE/-1;TRACK/1` sends back the track as it now
+//! is.
 
-use super::model::Strip;
-use super::{Act, Out, Surface, View};
+use super::model::{RouteView, Strip};
+use super::{Act, Move, Out, Route, RouteChange, Surface, View, Whose};
 use daw_core::control_surface::ControlSurface;
+use std::borrow::Cow;
 use std::fmt::Write as _;
 
 /// The web interface's half of the conversation: requests waiting for their answer.
@@ -91,15 +98,59 @@ fn track<'a>(view: &'a View, n: usize) -> Option<&'a Strip> {
     if n == 0 { Some(&view.model.master) } else { view.strip(n - 1) }
 }
 
+/// A command with its `%XX` escapes decoded, borrowed when it has none.
+fn decoded(cmd: &str) -> Cow<'_, str> {
+    if cmd.contains('%') { Cow::Owned(super::http_port::percent_decode(cmd)) } else { Cow::Borrowed(cmd) }
+}
+
+/// REAPER's send number: from 0 the hardware outputs then the sends, from -1 the receives.
+fn route_of(y: &str) -> Option<Route> {
+    let y: i64 = y.parse().ok()?;
+    Some(if y >= 0 { Route::Send(y as usize) } else { Route::Receive((-y - 1) as usize) })
+}
+
+/// The send or receive REAPER's send number `y` means on track `s`.
+fn route_view(s: &Strip, y: i64) -> Option<&RouteView> {
+    if y >= 0 { s.sends.get(y as usize) } else { s.receives.get((-y - 1) as usize) }
+}
+
+/// A `section/key/value` of REAPER's extended state, each part decoded.
+fn ext_parts(rest: &str) -> (String, String, String) {
+    let mut parts = rest.splitn(3, '/');
+    let mut next = || decoded(parts.next().unwrap_or("")).into_owned();
+    (next(), next(), next())
+}
+
 /// Act on one command that changes something.
-fn set(cmd: &str, view: &View, acts: &mut Vec<Act>) {
-    let cmd = cmd.trim();
-    if let Some(rest) = cmd.strip_prefix("SET/TRACK/") {
+fn set(raw: &str, view: &View, acts: &mut Vec<Act>) {
+    let raw = raw.trim();
+    for (prefix, persist) in [("SET/EXTSTATE/", false), ("SET/EXTSTATEPERSIST/", true)] {
+        if let Some(rest) = raw.strip_prefix(prefix) {
+            let (section, key, value) = ext_parts(rest);
+            if !section.is_empty() && !key.is_empty() {
+                acts.push(Act::ExtState { section, key, value, persist });
+            }
+            return;
+        }
+    }
+    let cmd = decoded(raw);
+    let cmd = cmd.as_ref();
+    if cmd == "SET/UNDO_BEGIN" {
+        acts.push(Act::UndoBegin);
+    } else if let Some(label) = cmd.strip_prefix("SET/UNDO_END/").or(cmd.strip_prefix("SET/UNDO/")).or((cmd == "SET/UNDO_END").then_some("")) {
+        acts.push(Act::UndoEnd(label.to_string()));
+    } else if let Some(rest) = cmd.strip_prefix("SET/TRACK/") {
         let mut parts = rest.splitn(3, '/');
         let (Some(n), Some(what), Some(v)) = (parts.next().and_then(|n| n.parse::<usize>().ok()), parts.next(), parts.next()) else { return };
         let Some(s) = track(view, n) else { return };
-        let v = v.trim_end_matches(['g', 'e']);
         let slot = n.checked_sub(1);
+        if what == "P_NAME" {
+            if slot.is_some() {
+                acts.push(Act::Rename(slot, v.to_string()));
+            }
+            return;
+        }
+        let v = v.trim_end_matches(['g', 'e']);
         match what {
             "VOL" => {
                 let relative = v.starts_with(['+', '-']);
@@ -116,6 +167,19 @@ fn set(cmd: &str, view: &View, acts: &mut Vec<Act>) {
                 if let Some(pan) = pan {
                     acts.push(if n == 0 { Act::MasterPan(pan) } else { Act::SetPan(slot, pan) });
                 }
+            }
+            "SEND" => {
+                let mut parts = v.splitn(3, '/');
+                let (Some(route), Some(what), Some(v)) = (parts.next().and_then(route_of), parts.next(), parts.next()) else { return };
+                let v = v.trim_end_matches(['e', 'E']);
+                let change = match (what, v.parse::<f32>()) {
+                    ("VOL", Ok(gain)) => RouteChange::Level(Move::To(db_of(gain))),
+                    ("PAN", Ok(pan)) => RouteChange::Pan(Move::To(pan)),
+                    ("MUTE", Ok(m)) if m < 0.0 => RouteChange::Mute(None),
+                    ("MUTE", Ok(m)) => RouteChange::Mute(Some(m > 0.0)),
+                    _ => return,
+                };
+                acts.push(Act::Route(slot.map_or(Whose::Master, Whose::Slot), route, change));
             }
             "MUTE" | "SOLO" | "RECARM" | "SEL" => {
                 let Ok(v) = v.parse::<i32>() else { return };
@@ -195,12 +259,45 @@ fn track_line(out: &mut String, n: usize, s: &Strip) {
     } else {
         clean(out, &s.name);
     }
-    let _ = writeln!(out, "\t{flags}\t{:.6}\t{:.6}\t{peak}\t{peak}\t1.000000\t0\t0\t0\t0\t{}", gain(s.db), s.pan, color(s.color));
+    let (sends, receives, hw) = (s.track_sends().len(), s.receives.len(), s.hw);
+    let _ = writeln!(out, "\t{flags}\t{:.6}\t{:.6}\t{peak}\t{peak}\t1.000000\t0\t{sends}\t{receives}\t{hw}\t{}", gain(s.db), s.pan, color(s.color));
+}
+
+/// Write text with REAPER's escapes for tabs, line breaks and backslashes.
+fn escaped(out: &mut String, text: &str) {
+    for c in text.chars() {
+        match c {
+            '\\' => out.push_str("\\\\"),
+            '\t' => out.push_str("\\t"),
+            '\n' => out.push_str("\\n"),
+            c => out.push(c),
+        }
+    }
+}
+
+/// The number the web interface gives the track at `index` in the model's tracks, or -1 when
+/// it isn't one it lists.
+fn web_number(view: &View, index: usize) -> i64 {
+    view.order.iter().position(|&i| i == index).map_or(-1, |at| at as i64 - view.start as i64 + 1)
 }
 
 /// Answer one command that asks for something.
-fn query(cmd: &str, view: &View, out: &mut String) {
-    let cmd = cmd.trim();
+fn query(raw: &str, view: &View, out: &mut String) {
+    let raw = raw.trim();
+    if let Some(rest) = raw.strip_prefix("GET/EXTSTATE/") {
+        let mut parts = rest.splitn(2, '/');
+        let (section, key) = (decoded(parts.next().unwrap_or("")), decoded(parts.next().unwrap_or("")));
+        out.push_str("EXTSTATE\t");
+        escaped(out, &section);
+        out.push('\t');
+        escaped(out, &key);
+        out.push('\t');
+        escaped(out, view.model.ext.get(&section, &key).unwrap_or(""));
+        out.push('\n');
+        return;
+    }
+    let cmd = decoded(raw);
+    let cmd = cmd.as_ref();
     let t = view.transport();
     let pos = &view.model.position;
     let tracks = view.order.len().min(view.size);
@@ -248,7 +345,19 @@ fn query(cmd: &str, view: &View, out: &mut String) {
                 out.push('\n');
             }
         }
+        "GET/REPEAT" => {
+            let _ = writeln!(out, "GET/REPEAT\t{}", t.looping as u8);
+        }
         _ => {
+            if let Some(rest) = cmd.strip_prefix("GET/TRACK/")
+                && let Some((n, y)) = rest.split_once("/SEND/")
+            {
+                let (Ok(n), Ok(y)) = (n.parse::<usize>(), y.parse::<i64>()) else { return };
+                let Some(r) = track(view, n).and_then(|s| route_view(s, y)) else { return };
+                let other = r.other.map_or(-1, |i| web_number(view, i));
+                let _ = writeln!(out, "SEND\t{n}\t{y}\t{}\t{:.6}\t{:.6}\t{other}", (r.mute as u32) << 3, gain(r.db), r.pan);
+                return;
+            }
             if let Some(range) = cmd.strip_prefix("TRACK/") {
                 let (a, b) = match range.split_once('-') {
                     Some((a, b)) => (a.parse::<usize>().ok(), b.parse::<usize>().ok()),
@@ -285,6 +394,9 @@ impl Surface for Web {
     fn receive(&mut self, message: &[u8], view: &View, acts: &mut Vec<Act>, _out: &mut Out) {
         let Some((id, commands)) = message.split_first_chunk::<8>() else { return };
         let commands = String::from_utf8_lossy(commands).into_owned();
+        if commands.split(';').any(|c| c.trim().starts_with("SET/UNDO/")) {
+            acts.push(Act::UndoBegin);
+        }
         for cmd in commands.split(';') {
             set(cmd, view, acts);
         }

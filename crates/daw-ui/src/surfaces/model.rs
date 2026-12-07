@@ -31,15 +31,58 @@ pub struct Strip {
     pub meter: [f32; 2],
     /// How its automation plays.
     pub auto: daw_core::Mode,
-    /// Its sends' levels, in order.
-    pub sends: Vec<f32>,
+    /// Its hardware outputs, then its sends to tracks, as REAPER numbers them.
+    pub sends: Vec<RouteView>,
+    /// How many of `sends` are hardware outputs.
+    pub hw: usize,
+    /// The sends from other tracks to it, in the project's order.
+    pub receives: Vec<RouteView>,
     /// Its colour, as 0xRRGGBB, or none for the theme's.
     pub color: Option<u32>,
 }
 
 impl Default for Strip {
     fn default() -> Self {
-        Self { id: TrackId(0), name: String::new(), db: 0.0, pan: 0.0, mute: false, solo: false, armed: false, selected: false, kind: StripKind::Audio, meter: [0.0; 2], auto: daw_core::Mode::Read, sends: Vec::new(), color: None }
+        Self { id: TrackId(0), name: String::new(), db: 0.0, pan: 0.0, mute: false, solo: false, armed: false, selected: false, kind: StripKind::Audio, meter: [0.0; 2], auto: daw_core::Mode::Read, sends: Vec::new(), hw: 0, receives: Vec::new(), color: None }
+    }
+}
+
+impl Strip {
+    /// Its sends to tracks, without the hardware outputs.
+    pub fn track_sends(&self) -> &[RouteView] {
+        &self.sends[self.hw.min(self.sends.len())..]
+    }
+}
+
+/// A send, receive or hardware output as surfaces show it.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct RouteView {
+    /// The track at its other end, or the output pair's name.
+    pub name: String,
+    pub db: f32,
+    pub pan: f32,
+    pub mute: bool,
+    /// The track at its other end, as an index into the model's tracks; none for an output.
+    pub other: Option<usize>,
+    /// The output pair `name` was made for.
+    pair: Option<u16>,
+}
+
+impl RouteView {
+    fn set(&mut self, name: &str, db: f32, pan: f32, mute: bool, other: Option<usize>) {
+        if self.name != name || self.pair.is_some() {
+            self.name.clear();
+            self.name.push_str(name);
+        }
+        (self.db, self.pan, self.mute, self.other, self.pair) = (db, pan, mute, other, None);
+    }
+
+    fn set_hw(&mut self, s: &State, o: &daw_core::project::HwOut) {
+        if self.pair != Some(o.pair) {
+            self.name = s.pair_name(o.pair);
+            self.pair = Some(o.pair);
+        }
+        (self.db, self.pan, self.mute, self.other) = (o.level_db, o.pan, o.mute, None);
     }
 }
 
@@ -127,10 +170,14 @@ pub struct Model {
     /// filled the first time one asks.
     pub actions: Vec<(String, String)>,
     pub wants_actions: bool,
+    /// Values pages keep by section and key, as REAPER's extended state.
+    pub ext: super::ext_state::ExtState,
     marks_of: Option<u64>,
     orders: [Vec<usize>; 3],
     orders_of: Option<(u64, bool, usize)>,
     instance_of: (Option<TrackId>, Vec<(u64, bool)>),
+    /// How many receives each track has, kept to count into.
+    counts: Vec<usize>,
 }
 
 /// How far a held meter falls a second, as a gain factor: 20 dB.
@@ -171,8 +218,17 @@ impl Model {
             strip.solo = t.solo;
             strip.armed = t.armed;
             strip.auto = t.auto_mode;
-            strip.sends.clear();
-            strip.sends.extend(t.sends.iter().map(|x| x.level_db));
+            let hw = &t.output.pairs;
+            strip.hw = hw.len();
+            strip.sends.resize_with(hw.len() + t.sends.len(), RouteView::default);
+            let (outs, sends) = strip.sends.split_at_mut(hw.len());
+            for (r, o) in outs.iter_mut().zip(hw) {
+                r.set_hw(s, o);
+            }
+            for (r, x) in sends.iter_mut().zip(&t.sends) {
+                let other = p.index_of(x.to);
+                r.set(other.map_or("", |j| p.tracks[j].name.as_str()), x.level_db, x.pan, x.mute, other);
+            }
             strip.color = t.color.map(|c| c.0 & 0xFF_FFFF);
             strip.selected = s.selected == Some(t.id) || s.picked.contains(&t.id);
             strip.kind = if p.tracks.get(i + 1).is_some_and(|n| n.parent == Some(t.id)) {
@@ -183,7 +239,13 @@ impl Model {
                 StripKind::Audio
             };
         }
+        self.fill_receives(p);
         let m = &mut self.master;
+        m.hw = p.master.outputs.len();
+        m.sends.resize_with(m.hw, RouteView::default);
+        for (r, o) in m.sends.iter_mut().zip(&p.master.outputs) {
+            r.set_hw(s, o);
+        }
         let peak = s.feed.as_ref().map_or([0.0; 2], |f| f.master);
         m.meter = [peak[0].abs().max(m.meter[0] * fall), peak[1].abs().max(m.meter[1] * fall)];
         if m.name.is_empty() {
@@ -208,6 +270,9 @@ impl Model {
                 (k.start, k.end, k.color) = (r.start, r.end, r.color.map(|c| c.0 & 0xFF_FFFF));
             }
         }
+        if self.wants_actions {
+            self.ext.load();
+        }
         if self.wants_actions && self.actions.is_empty() {
             self.actions = crate::views::menus::all(s).into_iter().map(|(path, item)| (item.id().to_string(), format!("{path} > {}", item.title()))).collect();
         }
@@ -226,6 +291,32 @@ impl Model {
             }
         }
         self.find_instance(s);
+    }
+
+    /// Each track's receives: the sends to it from the others, in the project's order.
+    fn fill_receives(&mut self, p: &daw_core::Project) {
+        let count = &mut self.counts;
+        count.clear();
+        count.resize(p.tracks.len(), 0);
+        for x in p.tracks.iter().flat_map(|t| &t.sends) {
+            if let Some(j) = p.index_of(x.to) {
+                count[j] += 1;
+            }
+        }
+        for (strip, n) in self.tracks.iter_mut().zip(count.iter_mut()) {
+            strip.receives.resize_with(*n, RouteView::default);
+            *n = 0;
+        }
+        for (i, t) in p.tracks.iter().enumerate() {
+            for x in &t.sends {
+                let Some(j) = p.index_of(x.to) else { continue };
+                let k = count[j];
+                count[j] += 1;
+                if let Some(r) = self.tracks[j].receives.get_mut(k) {
+                    r.set(&t.name, x.level_db, x.pan, x.mute, Some(i));
+                }
+            }
+        }
     }
 
     /// The tracks a surface steps through, as indexes into `tracks`.
@@ -292,6 +383,10 @@ pub struct FxView {
     /// The focused effect's parameters a surface reaches, by index: a plugin's shown ones.
     reach: Vec<usize>,
     reach_of: Option<(u32, usize)>,
+    /// The selected track's effects, then each banked track's, for addresses that name an
+    /// effect, such as `/track/@/fx/@/fxparam/@/value`.
+    pub chains: Vec<ChainView>,
+    scratch: Vec<usize>,
 }
 
 impl FxView {
@@ -340,38 +435,112 @@ impl FxView {
         let shown = &self.reach[(self.page * size).min(self.reach.len())..((self.page + 1) * size).min(self.reach.len())];
         self.params.resize_with(shown.len(), ParamView::default);
         for (v, &index) in self.params.iter_mut().zip(shown) {
-            let fresh = v.index != index || v.text.is_empty();
-            v.index = index;
-            match plugin.as_mut() {
-                Some(p) => {
-                    let (Some(info), Some(&value)) = (p.params().get(index), p.values().get(index)) else { continue };
-                    let norm = info.normalise(value) as f32;
-                    if v.name != info.name {
-                        v.name.clone_from(&info.name);
-                    }
-                    v.switch = info.steps == 1;
-                    if fresh || norm != v.norm {
-                        v.norm = norm;
-                        v.text = p.text(index);
-                    }
+            v.fill(index, plugin.as_deref_mut(), slot);
+        }
+    }
+
+    /// Bring `chains` up to date for `tracks`, each with its first [`FX_COUNT`] effects and the
+    /// first `size` parameters a surface reaches of each.
+    pub fn update_chains(&mut self, s: &mut State, tracks: impl Iterator<Item = Option<TrackId>>, size: usize) {
+        let FxView { chains, scratch, .. } = self;
+        let mut n = 0;
+        for id in tracks {
+            if chains.len() == n {
+                chains.push(ChainView::default());
+            }
+            let c = &mut chains[n];
+            n += 1;
+            c.track = id.filter(|id| s.project.track(*id).is_some());
+            let top = c.track.and_then(|id| s.project.chain_of(Some(id))).unwrap_or(&[]);
+            let top = &top[..top.len().min(FX_COUNT)];
+            c.fx.resize_with(top.len(), FxEntry::default);
+            for (e, slot) in c.fx.iter_mut().zip(top) {
+                if e.name != slot.name {
+                    e.name.clone_from(&slot.name);
                 }
-                None => {
-                    let (Some(param), Some(value)) = (slot.params().get(index), slot.get_param(index)) else { continue };
-                    let norm = param.normalise(value);
-                    if v.name != param.name {
-                        v.name.clear();
-                        v.name.push_str(param.name);
-                    }
-                    v.switch = param.unit == daw_core::fx::Unit::Switch;
-                    if fresh || norm != v.norm {
-                        v.norm = norm;
-                        v.text = param.format(value);
-                    }
+                let mut plugin = slot.plugin.as_ref().and_then(|r| s.engine.as_mut()?.plugin(r.instance));
+                scratch.clear();
+                match plugin.as_deref() {
+                    Some(p) => scratch.extend(p.params().iter().enumerate().filter(|(_, i)| !i.hidden).map(|(k, _)| k).take(size)),
+                    None => scratch.extend(0..slot.params().len().min(size)),
+                }
+                e.params.resize_with(scratch.len(), ParamView::default);
+                for (v, &index) in e.params.iter_mut().zip(scratch.iter()) {
+                    v.fill(index, plugin.as_deref_mut(), slot);
+                }
+            }
+        }
+        chains.truncate(n);
+    }
+}
+
+/// How many effects of each track a surface reaches by number, as REAPER's `DEVICE_FX_COUNT`.
+pub const FX_COUNT: usize = 8;
+
+/// A track's effects as a surface reaches them by number.
+#[derive(Default)]
+pub struct ChainView {
+    pub track: Option<TrackId>,
+    pub fx: Vec<FxEntry>,
+}
+
+/// An effect in a [`ChainView`] and its first parameters.
+#[derive(Default)]
+pub struct FxEntry {
+    pub name: String,
+    pub params: Vec<ParamView>,
+}
+
+impl ParamView {
+    /// Show parameter `index` of `slot`, played by `plugin` when it's one, formatting its text
+    /// again only when it moved.
+    fn fill(&mut self, index: usize, plugin: Option<&mut daw_engine::daw_host::Plugin>, slot: &daw_core::FxSlot) {
+        let fresh = self.index != index || self.text.is_empty();
+        self.index = index;
+        match plugin {
+            Some(p) => {
+                let (Some(info), Some(&value)) = (p.params().get(index), p.values().get(index)) else { return };
+                let norm = info.normalise(value) as f32;
+                if self.name != info.name {
+                    self.name.clone_from(&info.name);
+                }
+                self.switch = info.steps == 1;
+                if fresh || norm != self.norm {
+                    self.norm = norm;
+                    self.text = p.text(index);
+                }
+            }
+            None => {
+                let (Some(param), Some(value)) = (slot.params().get(index), slot.get_param(index)) else { return };
+                let norm = param.normalise(value);
+                if self.name != param.name {
+                    self.name.clear();
+                    self.name.push_str(param.name);
+                }
+                self.switch = param.unit == daw_core::fx::Unit::Switch;
+                if fresh || norm != self.norm {
+                    self.norm = norm;
+                    self.text = param.format(value);
                 }
             }
         }
     }
+}
 
+/// Parameter `k` of `slot` a surface reaches, from 0, as its index and where it is, 0 to 1: a
+/// plugin's shown parameters, or every one of a built-in effect's.
+pub fn reached_param(s: &State, slot: &daw_core::FxSlot, k: usize) -> Option<(usize, f32)> {
+    match slot.plugin.as_ref() {
+        Some(r) => {
+            let p = s.engine.as_ref()?.plugin_ref(r.instance)?;
+            let (index, info) = p.params().iter().enumerate().filter(|(_, i)| !i.hidden).nth(k)?;
+            Some((index, info.normalise(*p.values().get(index)?) as f32))
+        }
+        None => {
+            let param = slot.params().get(k)?;
+            Some((k, param.normalise(slot.get_param(k)?)))
+        }
+    }
 }
 
 /// What one surface sees: the model through its bank of tracks, and its effect page.

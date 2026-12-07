@@ -188,3 +188,127 @@ fn a_pattern_that_doesnt_read_says_so_and_uses_the_default() {
     assert!(osc.status().unwrap().contains("using the built-in pattern"));
     assert!(!osc.bindings.is_empty());
 }
+
+/// Send from the first track to the third, at -6 dB a quarter right.
+fn with_send(s: &mut State) {
+    let (a, c) = (s.project.tracks[0].id, s.project.tracks[2].id);
+    let send = daw_core::TrackSend { level_db: -6.0, pan: 0.25, ..daw_core::TrackSend::new(c) };
+    s.edit("Send", daw_core::Edit::PutSend { id: a, index: None, send: Box::new(send) });
+}
+
+#[test]
+fn sends_receives_and_the_masters_outputs_go_both_ways() {
+    let (mut s, id, first) = connected(3);
+    with_send(&mut s);
+    s.surfaces_tick(0.5, 0.0);
+    let sent = [first, read(&device(&s, id).take())].concat();
+    assert_eq!(value(&sent, "/track/1/send/1/name").as_deref(), Some("T3"), "a send is named for the track it goes to: {sent:?}");
+    assert_eq!(value(&sent, "/track/1/send/1/volume/str").as_deref(), Some("-6.0 dB"));
+    let mut pan = String::new();
+    crate::kit::control::write_pan(&mut pan, 0.25);
+    assert_eq!(value(&sent, "/track/1/send/1/pan/str"), Some(pan));
+    assert_eq!(value(&sent, "/track/send/1/name").as_deref(), Some("T3"), "the selected track's");
+    assert_eq!(value(&sent, "/track/1/send/2/name").as_deref(), Some(""), "a send that isn't there is empty");
+    assert_eq!(value(&sent, "/track/3/recv/1/name").as_deref(), Some("T1"), "a receive is named for the track it's from");
+    assert_eq!(value(&sent, "/track/3/recv/1/volume/str").as_deref(), Some("-6.0 dB"));
+    assert_eq!(value(&sent, "/master/send/1/name").as_deref(), Some("Out 1/2"), "the master's sends are its outputs");
+
+    let a = s.project.tracks[0].id;
+    device(&s, id).say(&msg("/track/1/send/1/volume", Some(Arg::Float(norm(-12.0)))));
+    s.surfaces_tick(1.0, 0.0);
+    assert!((s.project.track(a).unwrap().sends[0].level_db + 12.0).abs() < 0.05, "a send's fader: {}", s.project.track(a).unwrap().sends[0].level_db);
+    assert_eq!(value(&read(&device(&s, id).take()), "/track/1/send/1/volume/str").as_deref(), Some("-12.0 dB"), "and it goes back");
+    s.surfaces_tick(2.0, 0.0);
+    assert_eq!(s.history.undo_label(), Some("Send volume"), "one undo step once it rests");
+
+    device(&s, id).say(&msg("/track/3/recv/1/pan", Some(Arg::Float(0.0))));
+    s.surfaces_tick(2.1, 0.0);
+    assert_eq!(s.project.track(a).unwrap().sends[0].pan, -1.0, "a receive moves the send it is");
+    device(&s, id).say(&msg("/master/send/1/volume", Some(Arg::Float(norm(-3.0)))));
+    s.surfaces_tick(2.2, 0.0);
+    assert!((s.project.master.outputs[0].level_db + 3.0).abs() < 0.05, "the master's output: {}", s.project.master.outputs[0].level_db);
+}
+
+#[test]
+fn any_tracks_effect_parameters_by_track_effect_and_parameter() {
+    let (mut s, id, first) = connected(3);
+    let b = s.project.tracks[1].id;
+    s.add_fx(Some(b), "Compressor");
+    s.add_fx(Some(b), "Compressor");
+    s.selected = Some(s.project.tracks[0].id);
+    s.surfaces_tick(0.5, 0.0);
+    let sent = [first, read(&device(&s, id).take())].concat();
+    assert_eq!(value(&sent, "/track/2/fx/1/name").as_deref(), Some("Compressor"), "{sent:?}");
+    assert_eq!(value(&sent, "/track/1/fx/1/name").as_deref(), Some(""));
+    let first = value(&sent, "/track/2/fx/2/fxparam/1/value").expect("the second effect's first parameter").parse::<f32>().unwrap();
+    let param = |s: &State, fx: usize, k: usize| s.project.track(b).unwrap().fx[fx].get_param(k).unwrap();
+    let before = param(&s, 1, 0);
+
+    device(&s, id).say(&msg("/track/2/fx/2/fxparam/1/value", Some(Arg::Float(1.0))));
+    s.surfaces_tick(1.0, 0.0);
+    assert!(param(&s, 1, 0) > before, "the second track's second effect's first parameter moves");
+    let now = value(&read(&device(&s, id).take()), "/track/2/fx/2/fxparam/1/value").unwrap().parse::<f32>().unwrap();
+    assert!(now > first, "and goes back");
+
+    let mut list = Vec::new();
+    packet::write(&mut list, "/track/2/fx/1,1/fxparam/1,2/value", Some(Arg::Float(1.0)));
+    list.truncate(list.len() - 8);
+    list.extend_from_slice(b",ff\0");
+    list.extend_from_slice(&1.0f32.to_be_bytes());
+    list.extend_from_slice(&1.0f32.to_be_bytes());
+    let (p0, p1) = (param(&s, 0, 0), param(&s, 0, 1));
+    device(&s, id).say(&list);
+    s.surfaces_tick(1.1, 0.0);
+    assert!(param(&s, 0, 0) > p0 && param(&s, 0, 1) > p1, "a list of places sets each to its own value");
+
+    s.selected = Some(b);
+    s.surfaces_tick(1.2, 0.0);
+    let sent = read(&device(&s, id).take());
+    assert_eq!(value(&sent, "/fx/2/name").as_deref(), Some("Compressor"), "the selected track's effects by number");
+    assert!(value(&sent, "/fx/1/fxparam/1/name").is_some_and(|n| !n.is_empty()));
+}
+
+#[test]
+fn rotary_values_turn_as_reapers_do() {
+    assert_eq!(turn(Some(1.0), 0.0), Some(1.0));
+    assert_eq!(turn(Some(-3.0), 0.0), Some(-3.0), "how far from a centre of 0 is how far it turns");
+    assert_eq!(turn(Some(0.0), 0.0), None, "at the centre it doesn't turn");
+    assert_eq!(turn(None, 0.0), None);
+    assert_eq!(turn(Some(0.7), 0.5), Some(1.0), "from a centre of 0.5, a step each way");
+    assert_eq!(turn(Some(0.2), 0.5), Some(-1.0));
+    assert_eq!(turn(Some(0.5), 0.5), None);
+
+    let (mut s, id, _) = connected(1);
+    let bpm = |s: &State| s.project.tempo.bpm_at(0.0);
+    let start = bpm(&s);
+    device(&s, id).say(&msg("/tempo/rotary", Some(Arg::Float(1.0))));
+    s.surfaces_tick(1.0, 0.0);
+    assert!((bpm(&s) - start - 1.0).abs() < 1e-6, "the built-in pattern's tempo rotary");
+    device(&s, id).say(&msg("/tempo/rotary", Some(Arg::Float(0.0))));
+    s.surfaces_tick(1.1, 0.0);
+    assert!((bpm(&s) - start - 1.0).abs() < 1e-6, "its centre leaves it");
+
+    let dir = daw_core::scratch::path("osc-rotary");
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("Half.ReaperOSC");
+    std::fs::write(&file, "DEVICE_ROTARY_CENTER 0.5\nTEMPO r/tempo/rotary\n").unwrap();
+    s.import_osc_pattern(id, &file).expect("it reads");
+    s.surfaces_tick(2.0, 0.0);
+    let _ = device(&s, id).events.send(Event::Opened);
+    s.surfaces_tick(2.1, 0.0);
+    let start = bpm(&s);
+    device(&s, id).say(&msg("/tempo/rotary", Some(Arg::Float(0.5))));
+    s.surfaces_tick(2.2, 0.0);
+    assert_eq!(bpm(&s), start, "0.5 is no change when it's the centre");
+    device(&s, id).say(&msg("/tempo/rotary", Some(Arg::Float(0.2))));
+    s.surfaces_tick(2.3, 0.0);
+    assert!((bpm(&s) - start + 1.0).abs() < 1e-6, "below it turns down: {}", bpm(&s));
+}
+
+#[test]
+fn a_device_renames_a_track() {
+    let (mut s, id, _) = connected(2);
+    device(&s, id).say(&msg("/track/2/name", Some(Arg::Str("Vox"))));
+    s.surfaces_tick(1.0, 0.0);
+    assert_eq!(s.project.tracks[1].name, "Vox");
+}

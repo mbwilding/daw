@@ -11,6 +11,7 @@
 //! turns a [`View`] (the model through its bank of tracks) into messages. To add one, add it
 //! to `daw_core::control_surface::SurfaceKind`, give it a file here and make it in [`make`].
 
+pub mod ext_state;
 pub mod generic_midi;
 pub mod http_port;
 pub mod hui;
@@ -58,6 +59,11 @@ pub trait Surface {
     fn link(&mut self, _link: &Link) {}
     /// It lists the menu commands, so the model needs them.
     fn wants_actions(&self) -> bool {
+        false
+    }
+    /// It reaches effects by number on the selected and banked tracks, so its view needs their
+    /// chains.
+    fn wants_chains(&self) -> bool {
         false
     }
 }
@@ -173,6 +179,43 @@ pub enum Act {
     Region(usize),
     /// Run any menu command by its id.
     Run(String),
+    /// Change a send or receive of a track, or of the master.
+    Route(Whose, Route, RouteChange),
+    /// Move parameter `param` (from 0, among those a surface reaches) of effect `fx` (from 0)
+    /// in a track's chain.
+    FxParam(Whose, usize, usize, Move),
+    Rename(Option<usize>, String),
+    /// Start an undo block: what's done until it ends is one undo step.
+    UndoBegin,
+    /// End an undo block, naming its step.
+    UndoEnd(String),
+    /// Keep a value for a page by section and key, as REAPER's `SetExtState`, across restarts
+    /// when `persist`.
+    ExtState { section: String, key: String, value: String, persist: bool },
+}
+
+/// Whose sends, receives or effects an act means.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Whose {
+    Slot(usize),
+    Selected,
+    Master,
+}
+
+/// A send or receive by its place, from 0. Sends count the hardware outputs first, then the
+/// sends to tracks, as REAPER does; the master's are its outputs.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Route {
+    Send(usize),
+    Receive(usize),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum RouteChange {
+    Level(Move),
+    Pan(Move),
+    /// Mute it, unmute it, or turn it over with none.
+    Mute(Option<bool>),
 }
 
 /// Whether a surface's ports are open.
@@ -199,6 +242,8 @@ struct Running {
     opened: f64,
     /// What it shares with itself when it banks on its own.
     own: Link,
+    /// How deep the undo history was when its undo block began.
+    undo_from: Option<usize>,
 }
 
 /// What a surface's fader or knob moves.
@@ -207,8 +252,19 @@ enum Knob {
     Volume(TrackId),
     Pan(TrackId),
     Send(TrackId, daw_core::project::SendId),
+    SendPan(TrackId, daw_core::project::SendId),
+    /// A hardware output pair's level, of a track or the master with none.
+    Out(Option<TrackId>, u16),
+    OutPan(Option<TrackId>, u16),
     MasterVolume,
     MasterPan,
+}
+
+/// Where a send or receive leads.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum RouteAt {
+    Send(TrackId, daw_core::project::SendId),
+    Out(Option<TrackId>, u16),
 }
 
 /// A fader or pan a surface is turning: how it was, for undo, and when it last moved.
@@ -320,7 +376,7 @@ impl Running {
         };
         let mut driver = make_for(&config);
         driver.configure(&config);
-        Running { start: config.offset as usize, driver, config, port, status: Status::Opening, page: 0, followed: None, fx: FxView::default(), opened: t, own: Link::default() }
+        Running { start: config.offset as usize, driver, config, port, status: Status::Opening, page: 0, followed: None, fx: FxView::default(), opened: t, own: Link::default(), undo_from: None }
     }
 
     /// The family of surfaces it banks with, if it banks with others.
@@ -455,6 +511,12 @@ impl State {
             if r.driver.wants_fx() {
                 r.fx.update(self, r.page, r.config.bank());
                 r.page = r.fx.page;
+            }
+            if r.driver.wants_chains() {
+                let (order, start) = (model.order(r.config.tracks), r.start);
+                let id = |i: Option<&usize>| i.and_then(|&i| model.tracks.get(i)).map(|s| s.id);
+                let ids = std::iter::once(id(model.selected.as_ref())).chain((0..r.config.bank()).map(|k| id(order.get(start + k))));
+                r.fx.update_chains(self, ids, r.config.bank());
             }
             let view = View { model, order: model.order(r.config.tracks), start: r.start, size: r.config.bank(), fx: r.driver.wants_fx().then_some(&r.fx) };
             let mut out = Out::default();
@@ -692,6 +754,64 @@ impl State {
                 self.edit("Mute", Edit::MasterMute { on });
             }
             Act::Seek(secs) => self.seek(secs),
+            Act::Route(whose, route, change) => {
+                let owner = match whose {
+                    Whose::Slot(k) => track(Some(k)).map(Some),
+                    Whose::Selected => track(None).map(Some),
+                    Whose::Master => Some(None),
+                };
+                let Some(at) = owner.and_then(|o| self.route_at(o, route)) else { return };
+                match (change, at) {
+                    (RouteChange::Level(to), RouteAt::Send(id, x)) => self.surface_move(turns, touched, Knob::Send(id, x), to, t),
+                    (RouteChange::Pan(to), RouteAt::Send(id, x)) => self.surface_move(turns, touched, Knob::SendPan(id, x), to, t),
+                    (RouteChange::Level(to), RouteAt::Out(o, pair)) => self.surface_move(turns, touched, Knob::Out(o, pair), to, t),
+                    (RouteChange::Pan(to), RouteAt::Out(o, pair)) => self.surface_move(turns, touched, Knob::OutPan(o, pair), to, t),
+                    (RouteChange::Mute(on), RouteAt::Send(id, x)) => {
+                        let Some(mut send) = self.project.track(id).and_then(|tr| tr.sends.iter().find(|s| s.id == x)).cloned() else { return };
+                        send.mute = on.unwrap_or(!send.mute);
+                        self.edit("Send mute", Edit::PutSend { id, index: None, send: Box::new(send) });
+                    }
+                    (RouteChange::Mute(on), RouteAt::Out(o, pair)) => {
+                        if let Some(e) = self.hw_edit(o, pair, |h| h.mute = on.unwrap_or(!h.mute)) {
+                            self.edit("Output mute", e);
+                        }
+                    }
+                }
+            }
+            Act::FxParam(whose, fx, k, to) => {
+                let owner = match whose {
+                    Whose::Slot(k) => track(Some(k)).map(Some),
+                    Whose::Selected => track(None).map(Some),
+                    Whose::Master => Some(None),
+                };
+                let Some(owner) = owner else { return };
+                let Some(slot) = self.project.chain_of(owner).and_then(|c| c.get(fx)) else { return };
+                let Some((index, now)) = model::reached_param(self, slot, k) else { return };
+                let norm = match to {
+                    Move::To(v) => v,
+                    Move::By(by) => now + by,
+                };
+                let target = daw_core::midi_map::MidiTarget { owner, fx: slot.id, param: index as u16 };
+                if self.move_param(target, norm.clamp(0.0, 1.0), t) {
+                    self.sync();
+                }
+            }
+            Act::Rename(slot, name) => {
+                if let Some(id) = track(slot) {
+                    self.edit("Rename", Edit::Rename { id, name });
+                }
+            }
+            Act::UndoBegin => {
+                self.rest_turns(turns, t);
+                r.undo_from.get_or_insert(self.history.depth());
+            }
+            Act::UndoEnd(label) => {
+                self.rest_turns(turns, t);
+                if let Some(depth) = r.undo_from.take() {
+                    self.history.squash(depth, if label.is_empty() { "Web interface".to_string() } else { label });
+                }
+            }
+            Act::ExtState { section, key, value, persist } => model.ext.set(section, key, value, persist),
             Act::Marker(k) => self.goto_marker(k),
             Act::Region(k) => {
                 if let Some(at) = self.project.regions.get(k).map(|g| g.start) {
@@ -722,6 +842,13 @@ impl State {
             Move::By(by) => top_to_db((db_to_top(db) - by).clamp(0.0, 1.0)),
             Move::To(db) => db.clamp(daw_core::mix::MIN_DB, daw_core::mix::MAX_DB),
         };
+        let pan = |now: f32| {
+            match to {
+                Move::By(by) => now + by,
+                Move::To(at) => at,
+            }
+            .clamp(-1.0, 1.0)
+        };
         let edit = match knob {
             Knob::Volume(id) => {
                 let Some(tr) = self.project.track(id) else { return };
@@ -729,24 +856,28 @@ impl State {
             }
             Knob::Pan(id) => {
                 let Some(tr) = self.project.track(id) else { return };
-                let pan = match to {
-                    Move::By(by) => tr.pan + by,
-                    Move::To(at) => at,
-                };
-                Edit::Pan { id, pan: pan.clamp(-1.0, 1.0) }
+                Edit::Pan { id, pan: pan(tr.pan) }
             }
-            Knob::Send(id, send) => {
+            Knob::Send(id, send) | Knob::SendPan(id, send) => {
                 let Some(x) = self.project.track(id).and_then(|tr| tr.sends.iter().find(|x| x.id == send)) else { return };
-                Edit::PutSend { id, index: None, send: Box::new(daw_core::project::TrackSend { level_db: level(x.level_db), ..x.clone() }) }
+                let mut x = x.clone();
+                if matches!(knob, Knob::Send(..)) {
+                    x.level_db = level(x.level_db);
+                } else {
+                    x.pan = pan(x.pan);
+                }
+                Edit::PutSend { id, index: None, send: Box::new(x) }
+            }
+            Knob::Out(owner, pair) => {
+                let Some(e) = self.hw_edit(owner, pair, |o| o.level_db = level(o.level_db)) else { return };
+                e
+            }
+            Knob::OutPan(owner, pair) => {
+                let Some(e) = self.hw_edit(owner, pair, |o| o.pan = pan(o.pan)) else { return };
+                e
             }
             Knob::MasterVolume => Edit::MasterVolume { db: level(self.project.master.volume_db) },
-            Knob::MasterPan => {
-                let pan = match to {
-                    Move::By(by) => self.project.master.pan + by,
-                    Move::To(at) => at,
-                };
-                Edit::MasterPan { pan: pan.clamp(-1.0, 1.0) }
-            }
+            Knob::MasterPan => Edit::MasterPan { pan: pan(self.project.master.pan) },
         };
         self.automate(&edit, true);
         let Ok(before) = edit.apply(&mut self.project) else { return };
@@ -773,7 +904,7 @@ impl State {
                 Knob::Pan(id) => self.project.track(id).map(|tr| Edit::Pan { id, pan: tr.pan }),
                 Knob::MasterVolume => Some(Edit::MasterVolume { db: self.project.master.volume_db }),
                 Knob::MasterPan => Some(Edit::MasterPan { pan: self.project.master.pan }),
-                Knob::Send(..) => None,
+                Knob::Send(..) | Knob::SendPan(..) | Knob::Out(..) | Knob::OutPan(..) => None,
             };
             if let Some(now) = now {
                 self.automate(&now, false);
@@ -782,6 +913,9 @@ impl State {
                 Knob::Volume(_) => "Volume",
                 Knob::Pan(_) => "Pan",
                 Knob::Send(..) => "Send volume",
+                Knob::SendPan(..) => "Send pan",
+                Knob::Out(..) => "Output volume",
+                Knob::OutPan(..) => "Output pan",
                 Knob::MasterVolume => "Master volume",
                 Knob::MasterPan => "Master pan",
             };
@@ -789,6 +923,33 @@ impl State {
             done = true;
         }
         done
+    }
+
+    /// Let every knob turning rest now, each one undo step, as an undo block's edge does.
+    fn rest_turns(&mut self, turns: &mut Vec<Turn>, t: f64) {
+        for x in turns.iter_mut() {
+            x.held = false;
+            x.last = f64::NEG_INFINITY;
+        }
+        self.settle_turns(turns, t);
+    }
+
+    /// Where send or receive `route` of track `owner`, or of the master with none, leads.
+    fn route_at(&self, owner: Option<TrackId>, route: Route) -> Option<RouteAt> {
+        let p = &self.project;
+        match (owner, route) {
+            (None, Route::Send(n)) => p.master.outputs.get(n).map(|o| RouteAt::Out(None, o.pair)),
+            (None, Route::Receive(_)) => None,
+            (Some(id), Route::Send(n)) => {
+                let tr = p.track(id)?;
+                let hw = &tr.output.pairs;
+                match hw.get(n) {
+                    Some(o) => Some(RouteAt::Out(owner, o.pair)),
+                    None => tr.sends.get(n - hw.len()).map(|x| RouteAt::Send(id, x.id)),
+                }
+            }
+            (Some(id), Route::Receive(n)) => p.tracks.iter().flat_map(|tr| tr.sends.iter().filter(move |x| x.to == id).map(|x| RouteAt::Send(tr.id, x.id))).nth(n),
+        }
     }
 
     /// Add a surface of `kind`, on the first ports that look like its device's.
@@ -827,9 +988,9 @@ impl State {
     }
 }
 
-/// How far a surface moves a fader or pan.
-#[derive(Clone, Copy, Debug)]
-enum Move {
+/// How far a surface moves a fader, pan or parameter.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Move {
     /// By this much: of a fader's travel, or of a pan's range from -1 to 1.
     By(f32),
     /// To here: a fader's level in dB, or a pan from -1 to 1.
@@ -845,7 +1006,8 @@ impl Knob {
     /// The fader it's on: its track's, or the master's for none.
     fn track(self) -> Option<TrackId> {
         match self {
-            Knob::Volume(id) | Knob::Pan(id) | Knob::Send(id, _) => Some(id),
+            Knob::Volume(id) | Knob::Pan(id) | Knob::Send(id, _) | Knob::SendPan(id, _) => Some(id),
+            Knob::Out(owner, _) | Knob::OutPan(owner, _) => owner,
             Knob::MasterVolume | Knob::MasterPan => None,
         }
     }
@@ -979,6 +1141,20 @@ pub enum SurfaceCmd {
     Lan(u32),
     /// The web interface's `user:password`, or none.
     Login(u32, Option<String>),
+    /// The web interface's login's username, keeping its password.
+    User(u32, String),
+    /// The web interface's login's password, keeping its username.
+    Password(u32, String),
+}
+
+/// A `user:password` login's two halves, empty for none.
+fn login_parts(login: Option<&str>) -> (&str, &str) {
+    login.map_or(("", ""), |l| l.split_once(':').unwrap_or((l, "")))
+}
+
+/// A login from its two halves, none when both are empty.
+fn login_of(user: &str, password: &str) -> Option<String> {
+    (!user.is_empty() || !password.is_empty()).then(|| format!("{user}:{password}"))
 }
 
 /// The offsets and bank sizes the page offers.
@@ -1032,6 +1208,8 @@ impl SurfaceCmd {
             w if w.starts_with("send:") => SurfaceCmd::Send(n, w[5..].trim().parse().ok().filter(|p| *p > 0)?),
             w if w.starts_with("host:") => SurfaceCmd::Host(n, Some(w[5..].trim()).filter(|h| !h.is_empty()).map(str::to_string)),
             w if w.starts_with("login:") => SurfaceCmd::Login(n, Some(&w[6..]).filter(|l| !l.is_empty()).map(str::to_string)),
+            w if w.starts_with("user:") => SurfaceCmd::User(n, w[5..].to_string()),
+            w if w.starts_with("password:") => SurfaceCmd::Password(n, w[9..].to_string()),
             _ => return None,
         })
     }
@@ -1106,6 +1284,12 @@ impl SurfaceCmd {
             }
             SurfaceCmd::Login(n, login) => {
                 s.change_surface(n, |c| c.net.login = login);
+            }
+            SurfaceCmd::User(n, user) => {
+                s.change_surface(n, |c| c.net.login = login_of(&user, login_parts(c.net.login.as_deref()).1));
+            }
+            SurfaceCmd::Password(n, password) => {
+                s.change_surface(n, |c| c.net.login = login_of(login_parts(c.net.login.as_deref()).0, &password));
             }
             SurfaceCmd::Import(_) | SurfaceCmd::PatternFolder => {}
         }
@@ -1226,14 +1410,18 @@ fn learn_menu(id: u32, bank: usize) -> PopupMenu {
 /// bank.
 fn net_rows(s: &State, c: &ControlSurface, rows: &mut Vec<Row>) {
     let id = c.id;
-    let field = |what: &str, title: &str, value: String| Row::Field { id: format!("surface-{id}-{what}"), title: title.into(), value };
+    let field = |what: &str, title: &str, value: String| Row::Field { id: format!("surface-{id}-{what}"), title: title.into(), value, secret: false };
     rows.extend([Row::Group(c.kind.label()), Row::Text(format!("Surface {id}: {}", s.surfaces.status(c)))]);
     match c.kind {
-        SurfaceKind::Web => rows.extend([
-            field("listen", "Port", c.listen().to_string()),
-            Row::Toggle { id: format!("surface-{id}-lan"), title: "Allow other machines on the network".into(), on: c.net.lan, enabled: true },
-            field("login", "Username:password (empty for none)", c.net.login.clone().unwrap_or_default()),
-        ]),
+        SurfaceKind::Web => {
+            let (user, password) = login_parts(c.net.login.as_deref());
+            rows.extend([
+                field("listen", "Port", c.listen().to_string()),
+                Row::Toggle { id: format!("surface-{id}-lan"), title: "Allow other machines on the network".into(), on: c.net.lan, enabled: true },
+                field("user", "Username (empty with no password for no login)", user.to_string()),
+                Row::Field { id: format!("surface-{id}-password"), title: "Password".into(), value: password.to_string(), secret: true },
+            ]);
+        }
         _ => {
             let pick = |what: &str, k: &str| format!("surface-{id}-{what}-{k}");
             let names = osc::pattern::names();

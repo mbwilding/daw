@@ -161,7 +161,7 @@ fn serve(mut stream: TcpStream, id: u64, c: &Conn) {
             return respond(&mut stream, "503 Service Unavailable", "text/plain", "", b"");
         }
         let mut m = id.to_le_bytes().to_vec();
-        m.extend_from_slice(percent_decode(commands).as_bytes());
+        m.extend_from_slice(commands.as_bytes());
         let _ = c.to_ui.send(Event::Message(m));
         if let Some(w) = &c.wake {
             w();
@@ -296,9 +296,9 @@ mod tests {
     #[test]
     fn commands_reach_the_ui_thread_and_answers_come_back_on_loopback() {
         let (at, ui, done) = serving(None, None);
-        let answer = get(at, "/_/TRACK%3BNTRACK", None);
+        let answer = get(at, "/_/TRACK;SET/UNDO/a%3Bb", None);
         assert!(answer.starts_with("HTTP/1.1 200 OK"), "{answer}");
-        assert!(answer.ends_with("KCARTN;KCART"), "commands are decoded and their answer sent back: {answer}");
+        assert!(answer.ends_with("bB3%a/ODNU/TES;KCART"), "commands go as sent, for the web interface to split and decode, and their answer comes back: {answer}");
         let page = get(at, "/", None);
         assert!(page.contains("text/html") && page.contains("<!DOCTYPE html>"), "the page is served");
         assert!(get(at, "/nothing.js", None).starts_with("HTTP/1.1 404"));

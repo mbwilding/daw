@@ -66,9 +66,9 @@ pub enum Row {
     Note(&'static str),
     /// A line saying how something is, such as a control surface's connection.
     Text(String),
-    /// A line of text to type, such as a port or an address. Enter or leaving it runs the
-    /// command `{id}:{text}`.
-    Field { id: String, title: String, value: String },
+    /// A line of text to type, such as a port or an address, its text hidden when it's
+    /// `secret`. Enter or leaving it runs the command `{id}:{text}`.
+    Field { id: String, title: String, value: String, secret: bool },
 }
 
 fn toggle(id: &str, title: &str, on: bool) -> Row {
@@ -434,13 +434,19 @@ fn search_edit(s: &mut State) -> &mut TextEdit {
     &mut s.prefs.get_or_insert_with(|| Prefs { window: Window::Preferences, page: 0, search: TextEdit::default(), fields: Vec::new(), undo: Undo::History(0) }).search
 }
 
+/// A field's text to edit, hidden as it's typed when it's `secret`.
+fn new_field(value: &str, secret: bool) -> TextEdit {
+    let edit = TextEdit::new(value);
+    if secret { edit.secure() } else { edit }
+}
+
 /// What's typed in field `id`, starting from `value`.
-fn field_edit<'a>(s: &'a mut State, id: &str, value: &str) -> &'a mut TextEdit {
+fn field_edit<'a>(s: &'a mut State, id: &str, value: &str, secret: bool) -> &'a mut TextEdit {
     let p = s.prefs.get_or_insert_with(|| Prefs { window: Window::Preferences, page: 0, search: TextEdit::default(), fields: Vec::new(), undo: Undo::History(0) });
     let k = match p.fields.iter().position(|(f, _)| f == id) {
         Some(k) => k,
         None => {
-            p.fields.push((id.to_string(), TextEdit::new(value)));
+            p.fields.push((id.to_string(), new_field(value, secret)));
             p.fields.len() - 1
         }
     };
@@ -469,12 +475,12 @@ fn pick(s: &mut State, id: &str, tx: &mut Tx) {
 /// A row's controls: a tick, a dropdown, a button or a field, each running its command.
 fn row_el(p: &Prefs, r: Row, n: usize) -> Option<El> {
     Some(match r {
-        Row::Field { id, title, value } => {
+        Row::Field { id, title, value, secret } => {
             let shown;
             let edit = match p.fields.iter().find(|(f, _)| *f == id) {
                 Some((_, e)) => e,
                 None => {
-                    shown = TextEdit::new(value.as_str());
+                    shown = new_field(&value, secret);
                     &shown
                 }
             };
@@ -492,14 +498,14 @@ fn row_el(p: &Prefs, r: Row, n: usize) -> Option<El> {
                 .border(1.0, fg(0.12))
                 .color(TEXT())
                 .label(title.as_str())
-                .on_edit(move |s: &mut State| field_edit(s, &edit_id, &edit_value))
+                .on_edit(move |s: &mut State| field_edit(s, &edit_id, &edit_value, secret))
                 .on_submit(move |s: &mut State, tx: &mut Tx| field_done(s, &done_id, &done_value, tx))
                 .on_focus_change(move |s: &mut State, focused, tx: &mut Tx| {
                     if !focused {
                         field_done(s, &blur_id, &blur_value, tx);
                     }
                 });
-            kit::field::labelled(&title, 16.0, input)
+            kit::field::labelled(&title, 16.0, if secret { input.secure() } else { input })
         }
         Row::Group(t) => kit::label(t).pt(if n == 0 { 0.0 } else { 10.0 }),
         Row::Note(t) => text(t).font(SMALL).color(GHOST()).wrap(),
