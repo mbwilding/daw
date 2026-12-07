@@ -77,7 +77,7 @@ A time signature change without a tempo point beside it drags by bars. A combine
 | | Shift right drag | Marquee add to item selection | Same | same (new) |
 | | Ctrl right drag | Select time | Same | same (new) |
 | | Alt / Shift+Alt right drag | Razor area / add a razor area | Same | same |
-| | Ctrl+Alt right drag | Marquee zoom | Same, across; the track heights stay | same (new) |
+| | Ctrl+Alt right drag | Marquee zoom | Same: across to its time, and the tracks it covers share the view's height, scrolled to the first | same (was: across only) |
 | | Ctrl+Alt+Shift right drag | Hand scroll | Same | same (new) |
 | | Ctrl+Shift right drag | Create fixed lane comp area | Nothing | missing: comp areas are made from the lanes' menus |
 | Arrange middle drag (`arrange-middle`) | middle drag | Jog audio | Same as the cursor handle's jog | same (new) |
@@ -86,7 +86,7 @@ A time signature change without a tempo point beside it drags by bars. A combine
 | | Alt / Ctrl+Alt middle drag | Jog / scrub (looped-segment mode) | Same | same (new) |
 | | Shift+Alt middle drag | Move edit cursor without scrub/jog | Same | same (new) |
 | Arrange middle click (`arrange-middle-click`) | middle click | Move edit cursor ignoring snap | Same | same (new) |
-| | Ctrl middle click | Restore previous zoom level | Nothing | missing: no zoom history yet |
+| | Ctrl middle click | Restore previous zoom level | Same: every zoom keeps the view it left (wheel notches and pinches close together are one step), and View > Zoom has REAPER's Restore previous/next zoom level and zoom/scroll position (`zoom-prev`, `zoom-next`, `zoom-scroll-prev`, `zoom-scroll-next`) | same (new) |
 
 ## Items, edges, fades and stretch markers
 

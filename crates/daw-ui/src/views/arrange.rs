@@ -1771,7 +1771,7 @@ fn button_drag(s: &mut State, id: TrackId, rows: &[TrackId], d: &Drag, tx: &mut 
         (Phase::Up, drag) => {
             s.button_drag = None;
             match drag {
-                Some(ButtonDrag::Marquee { act, from, to }) if !d.cancelled() => marquee(s, act, from, to),
+                Some(ButtonDrag::Marquee { act, from, to }) if !d.cancelled() => marquee(s, act, from, to, tx),
                 Some(ButtonDrag::Time) => {
                     s.time_drag = None;
                     let range = s.selection;
@@ -1782,6 +1782,9 @@ fn button_drag(s: &mut State, id: TrackId, rows: &[TrackId], d: &Drag, tx: &mut 
                 Some(ButtonDrag::Pressed { middle: true, .. }) if !moved && !d.cancelled() => match mouse::act_for(&s.settings, "arrange-middle-click", tx.mods()) {
                     Act::CursorFree => s.seek(secs_free(s, d.x)),
                     Act::Cursor => s.seek(secs_at(s, d.x)),
+                    Act::ZoomPrev => {
+                        s.restore_zoom(true, false);
+                    }
                     _ => {}
                 },
                 _ => {}
@@ -1789,6 +1792,26 @@ fn button_drag(s: &mut State, id: TrackId, rows: &[TrackId], d: &Drag, tx: &mut 
         }
         _ => {}
     }
+}
+
+/// Make the shown tracks from `a` to `b` share the arrange view's height between them, as
+/// REAPER's marquee zoom does, and return how far down the first of them then starts.
+fn fit_rows(s: &mut State, a: TrackId, b: TrackId) -> Option<f32> {
+    let rows = crate::views::shown(&s.project);
+    let (i, j) = (rows.iter().position(|&t| t == a)?, rows.iter().position(|&t| t == b)?);
+    let (i, j) = (i.min(j), i.max(j));
+    let n = (j - i + 1) as f32;
+    let room = s.lives.rows_h.get();
+    if room <= 1.0 {
+        return None;
+    }
+    let extra: f32 = rows[i..=j].iter().filter_map(|&t| s.project.track(t)).map(|t| RowLayout::of(s, t).track_h - base_h(t)).sum();
+    let each = ((room - extra) / n).clamp(daw_core::project::MIN_TRACK_H, daw_core::project::MAX_TRACK_H);
+    let steps: Vec<Edit> = rows[i..=j].iter().map(|&id| Edit::Height { id, height: Some(each) }).collect();
+    if Edit::Batch(steps).apply(&mut s.project).is_ok() {
+        s.sync();
+    }
+    Some(heights(s, &rows)[..i].iter().sum())
 }
 
 /// The items a marquee from `from` to `to` covers: on the shown tracks between, overlapping
@@ -1801,14 +1824,20 @@ fn marquee_items(s: &State, from: (TrackId, f64), to: (TrackId, f64)) -> Vec<daw
 }
 
 /// Finish a marquee as `act` says: pick the items in it, add them, toggle them, pick them and
-/// select its time, or zoom to its time.
-fn marquee(s: &mut State, act: Act, from: (TrackId, f64), to: (TrackId, f64)) {
+/// select its time, or zoom to its box.
+fn marquee(s: &mut State, act: Act, from: (TrackId, f64), to: (TrackId, f64), tx: &mut Tx) {
     let (a, b) = (from.1.min(to.1), from.1.max(to.1));
     if act == Act::MarqueeZoom {
         if b - a > 1e-6 {
+            s.note_zoom();
+            s.zooms.part();
             let t = &s.project.tempo;
             let (x, y) = (t.to_bars(a), t.to_bars(b));
             s.show_bars(x, y - x);
+            s.zooms.part();
+            if let Some(y) = fit_rows(s, from.0, to.0) {
+                tx.scroll_to_y("rows", y);
+            }
         }
         return;
     }

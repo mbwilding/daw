@@ -623,6 +623,11 @@ pub(crate) fn run_command(s: &mut State, id: &str, cx: &mut Ctx) -> Result<bool,
                 tx.scroll_to_y("rows", (s.lives.rows_y.get() + by).max(0.0));
             }
         }
+        Ran::Ui(Ui::ScrollTo(y)) => {
+            if let Some(tx) = cx.tx.as_deref_mut() {
+                tx.scroll_to_y("rows", y.max(0.0));
+            }
+        }
         Ran::Ui(Ui::RenderMatrix) => return Err("use the render tool with matrix set, and edit SetRegions to tick what each region renders".into()),
         Ran::Ui(Ui::OpenExternal(r)) => match cx.tx.as_deref_mut() {
             Some(tx) => s.open_external(r, tx),

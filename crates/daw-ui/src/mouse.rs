@@ -199,6 +199,7 @@ acts! {
     AddMarker "add-marker" "Add marker",
     DrawRegion "draw-region" "Draw region",
     DrawRegionFree "draw-region-free" "Draw region ignoring snap",
+    ZoomPrev "zoom-prev" "Restore previous zoom level",
 }
 
 impl Act {
@@ -340,7 +341,7 @@ mod table {
         place("ruler-lanes", "Ruler marker/region lanes left drag", &[HandScroll, HandScrollZoom, AddMarker, DrawRegion, DrawRegionFree], [HandScroll, AddMarker, HandScrollZoom, DrawRegion, None, None, None, None]),
         place("arrange-right", "Arrange view right drag", &[MarqueeItems, MarqueeItemsAdd, MarqueeToggle, MarqueeTime, MarqueeTimeFree, SelectTime, Razor, RazorAdd, MarqueeZoom, HandScroll], [MarqueeItems, MarqueeItemsAdd, SelectTime, Razor, None, RazorAdd, MarqueeZoom, HandScroll]),
         place("arrange-middle", "Arrange view middle drag", &[Jog, Scrub, JogLooped, ScrubLooped, CursorOnly, HandScroll, MarqueeZoom], [Jog, HandScroll, Scrub, JogLooped, None, CursorOnly, ScrubLooped, None]),
-        place("arrange-middle-click", "Arrange view middle click", &[Cursor, CursorFree], [CursorFree, None, None, None, None, None, None, None]),
+        place("arrange-middle-click", "Arrange view middle click", &[Cursor, CursorFree, ZoomPrev], [CursorFree, None, ZoomPrev, None, None, None, None, None]),
         place("marker", "Marker left drag", &[Move, MoveFree, Copy, CopyFree], [Move, MoveFree, Copy, None, CopyFree, None, None, None]),
         place("region", "Region left drag", &[MoveContents, MoveContentsFree, CopyContents, CopyContentsFree, Move, MoveFree, Copy, CopyFree], [MoveContents, MoveContentsFree, CopyContents, Move, CopyContentsFree, MoveFree, Copy, CopyFree]),
         place("region-edge", "Region edge left drag", &[Trim, TrimFree], [Trim, TrimFree, None, None, None, None, None, None]),

@@ -218,7 +218,12 @@ fn view_menu(s: &State) -> PopupMenu {
                 .item(item("zoom-peaks-in", "Increase peaks display zoom"))
                 .item(item("zoom-peaks-out", "Decrease peaks display zoom"))
                 .separator()
-                .item(item("zoom-track", "Zoom view to selected track").enabled(s.selected.is_some())),
+                .item(item("zoom-track", "Zoom view to selected track").enabled(s.selected.is_some()))
+                .separator()
+                .item(item("zoom-prev", "Restore previous zoom level").enabled(s.zooms.can_go(true)))
+                .item(item("zoom-next", "Restore next zoom level").enabled(s.zooms.can_go(false)))
+                .item(item("zoom-scroll-prev", "Restore previous zoom/scroll position").enabled(s.zooms.can_go(true)))
+                .item(item("zoom-scroll-next", "Restore next zoom/scroll position").enabled(s.zooms.can_go(false))),
         )
         .submenu("Navigate", crate::navigate::ALL.iter().filter(|(id, _)| !id.starts_with("zoom-")).fold(PopupMenu::new(), |m, (id, title)| m.item(item(id, title))))
 }
@@ -1294,6 +1299,8 @@ pub enum Ui {
     Reveal(daw_core::TrackId),
     /// Scroll the track list this many points down.
     ScrollDown(f32),
+    /// Scroll the track list to this many points down from its top.
+    ScrollTo(f32),
     /// Open this item's audio in the external editor.
     OpenExternal(crate::media::ItemRef),
     /// Ask for the program to open audio items in.
@@ -2026,6 +2033,7 @@ pub fn finish(s: &mut State, ui: Ui, tx: &mut Tx) {
             }
             tx.scroll_to_y("rows", (s.lives.rows_y.get() + by).max(0.0));
         }
+        Ui::ScrollTo(y) => tx.scroll_to_y("rows", y.max(0.0)),
         Ui::PaletteFile => {
             if let Some(f) = s.settings.palette.as_ref().and_then(|n| Some(crate::palette::folder()?.join(format!("{n}.yaml")))) {
                 let _ = tx.open_path(f);

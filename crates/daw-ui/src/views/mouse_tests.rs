@@ -477,6 +477,22 @@ fn a_right_drag_marquees_items_across_tracks_and_ctrl_alt_zooms_to_its_box() {
     let bars = rt.state.bars;
     button_drag(&mut rt, Secondary, a, (b.0 - a.0, 0.0), mods(true, true, false), &mut clock);
     assert!(rt.state.bars < bars / 2.0, "Ctrl+Alt right drag zooms to its box: {} bars from {bars}", rt.state.bars);
+    let zoomed = (rt.state.bars, rt.state.project.track(below).unwrap().height);
+    rt.update(|s, _| s.zooms.part());
+    let (a, b) = (lane_at(&rt, id, 2.5), lane_at(&rt, below, 3.0));
+    button_drag(&mut rt, Secondary, a, (b.0 - a.0, b.1 - a.1), mods(true, true, false), &mut clock);
+    let room = rt.state.lives.rows_h.get();
+    let h = |t: TrackId| rt.state.project.track(t).and_then(|t| t.height).unwrap_or(0.0);
+    assert!((h(id) - h(below)).abs() < 0.5 && (h(id) + h(below) - room).abs() < 2.0, "and its tracks share the view's height: {} and {} in {room}", h(id), h(below));
+    let at = lane_at(&rt, id, 3.0);
+    rt.physical_input(rune_ui::PhysicalInput::Modifiers(mods(true, false, false)));
+    rt.pointer_move(at.0, at.1);
+    settle(&mut rt, &mut clock);
+    rt.button_down(at.0, at.1, rune_ui::PointerButton::Middle);
+    rt.button_up(at.0, at.1, rune_ui::PointerButton::Middle);
+    settle(&mut rt, &mut clock);
+    rt.physical_input(rune_ui::PhysicalInput::Modifiers(none()));
+    assert_eq!((rt.state.bars, rt.state.project.track(below).unwrap().height), zoomed, "Ctrl middle click restores the zoom before");
 }
 
 #[test]
