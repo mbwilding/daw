@@ -101,6 +101,80 @@ fn the_web_settings_change_from_preferences() {
 }
 
 #[test]
+fn the_login_has_a_password_field_that_hides_it() {
+    let (mut s, id) = serving(1);
+    cmd(&mut s, &format!("surface-{id}-user:me"));
+    assert_eq!(s.settings.surfaces[0].net.login.as_deref(), Some("me:"));
+    cmd(&mut s, &format!("surface-{id}-password:pa:ss"));
+    assert_eq!(s.settings.surfaces[0].net.login.as_deref(), Some("me:pa:ss"), "the password keeps the username");
+    let rows = (crate::views::prefs::PREFERENCES.iter().find(|p| p.name == "Control/OSC/web").unwrap().rows)(&s);
+    let field = |what: &str| {
+        rows.iter()
+            .find_map(|r| match r {
+                crate::views::prefs::Row::Field { id: f, value, secret, .. } if *f == format!("surface-{id}-{what}") => Some((value.clone(), *secret)),
+                _ => None,
+            })
+            .unwrap()
+    };
+    assert_eq!(field("user"), ("me".to_string(), false));
+    assert_eq!(field("password"), ("pa:ss".to_string(), true), "the password's field hides what's typed");
+    cmd(&mut s, &format!("surface-{id}-user:"));
+    cmd(&mut s, &format!("surface-{id}-password:"));
+    assert_eq!(s.settings.surfaces[0].net.login, None, "no username or password is no login");
+}
+
+#[test]
+fn sends_and_receives_as_reapers_web_interface_has_them() {
+    let (mut s, id) = serving(3);
+    let (a, c) = (s.project.tracks[0].id, s.project.tracks[2].id);
+    s.edit("Send", daw_core::Edit::PutSend { id: a, index: None, send: Box::new(daw_core::TrackSend::new(c)) });
+    let reply = ask(&mut s, id, 1, "TRACK/1;TRACK/3;GET/TRACK/1/SEND/0;GET/TRACK/3/SEND/-1;GET/TRACK/0/SEND/0;GET/TRACK/1/SEND/1", 0.1);
+    let lines: Vec<&str> = reply.lines().collect();
+    let counts = |line: &str| line.split('\t').skip(10).take(3).collect::<Vec<_>>().join(",");
+    assert_eq!(counts(lines[0]), "1,0,0", "sends, receives and outputs counted: {reply}");
+    assert_eq!(counts(lines[1]), "0,1,0");
+    assert_eq!(lines[2], "SEND\t1\t0\t0\t1.000000\t0.000000\t3", "a send and the track it goes to");
+    assert_eq!(lines[3], "SEND\t3\t-1\t0\t1.000000\t0.000000\t1", "a receive and the track it's from");
+    assert_eq!(lines[4], "SEND\t0\t0\t0\t1.000000\t0.000000\t-1", "the master's output");
+    assert_eq!(lines.len(), 5, "a send that isn't there isn't answered");
+
+    let reply = ask(&mut s, id, 2, "SET/TRACK/1/SEND/0/VOL/0.5;SET/TRACK/1/SEND/0/MUTE/-1;SET/TRACK/3/SEND/-1/PAN/0.5e;GET/TRACK/1/SEND/0", 1.0);
+    let x = &s.project.track(a).unwrap().sends[0];
+    assert!((x.level_db + 6.0206).abs() < 0.01 && x.mute && (x.pan - 0.5).abs() < 1e-6, "{x:?}");
+    assert!(reply.starts_with("SEND\t1\t0\t8\t0.5"), "muted shows as 8: {reply}");
+    ask(&mut s, id, 3, "SET/TRACK/0/SEND/0/MUTE/1", 1.1);
+    assert!(s.project.master.outputs[0].mute, "the master's output mutes");
+}
+
+#[test]
+fn extended_state_is_kept_by_section_and_key() {
+    let (mut s, id) = serving(1);
+    let a = ask(&mut s, id, 1, "SET/EXTSTATE/web%20test/k/a%3Bb%2Fc%09d;GET/EXTSTATE/web%20test/k;GET/EXTSTATE/web%20test/none", 0.1);
+    assert_eq!(a, "EXTSTATE\tweb test\tk\ta;b/c\\td\nEXTSTATE\tweb test\tnone\t\n", "escaped parts decoded, and tabs escaped as REAPER's are");
+    ask(&mut s, id, 2, "SET/EXTSTATEPERSIST/web%20test/kept/yes;SET/EXTSTATE/web%20test/k/b", 0.2);
+    s.surfaces.model.ext.restart();
+    let a = ask(&mut s, id, 3, "GET/EXTSTATE/web%20test/kept;GET/EXTSTATE/web%20test/k", 0.3);
+    assert_eq!(a, "EXTSTATE\tweb test\tkept\tyes\nEXTSTATE\tweb test\tk\t\n", "only what was asked to persist comes back after a restart");
+}
+
+#[test]
+fn undo_points_and_blocks_make_one_step() {
+    let (mut s, id) = serving(2);
+    ask(&mut s, id, 1, "SET/UNDO_BEGIN;SET/TRACK/1/MUTE/1;SET/TRACK/2/MUTE/1;SET/TRACK/1/VOL/0.5;SET/UNDO_END/Mute%20both", 0.1);
+    assert_eq!(s.history.undo_label(), Some("Mute both"));
+    assert!(s.project.tracks.iter().all(|t| t.mute));
+    cmd(&mut s, "undo");
+    assert!(s.project.tracks.iter().all(|t| !t.mute) && s.project.tracks[0].volume_db == 0.0, "one undo takes it all back");
+
+    ask(&mut s, id, 2, "SET/TRACK/2/P_NAME/Lead%20vox;SET/TRACK/2/SOLO/1;GET/TRACK/2;SET/UNDO/Rename%20Track", 1.0);
+    assert_eq!((s.project.tracks[1].name.as_str(), s.history.undo_label()), ("Lead vox", Some("Rename Track")));
+    cmd(&mut s, "undo");
+    assert!(s.project.tracks[1].name == "T2" && !s.project.tracks[1].solo, "a request's changes undo as its undo point");
+    let a = ask(&mut s, id, 3, "SET/REPEAT/1;GET/REPEAT", 1.1);
+    assert_eq!(a, "GET/REPEAT\t1\n");
+}
+
+#[test]
 fn a_track_with_no_colour_sends_reapers_zero() {
     let (mut s, id) = serving(2);
     s.project.tracks[0].color = None;

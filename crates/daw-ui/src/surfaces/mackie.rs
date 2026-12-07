@@ -259,7 +259,7 @@ impl Mackie {
             },
             ASSIGN_PAN => self.assign = Assign::Pan,
             ASSIGN_SEND => {
-                let most = (0..8).filter_map(|k| view.strip(k)).map(|s| s.sends.len()).max().unwrap_or(0).max(1);
+                let most = (0..8).filter_map(|k| view.strip(k)).map(|s| s.track_sends().len()).max().unwrap_or(0).max(1);
                 self.assign = match self.assign {
                     Assign::Send(k) => Assign::Send((k + 1) % most),
                     _ => Assign::Send(0),
@@ -375,7 +375,7 @@ impl Mackie {
             let mut cell = std::io::Cursor::new(bottom);
             match self.assign {
                 Assign::Send(n) => {
-                    if let Some(&db) = s.sends.get(n) {
+                    if let Some(db) = s.track_sends().get(n).map(|r| r.db) {
                         volume(&mut cell, db);
                     }
                 }
@@ -634,7 +634,7 @@ impl Surface for Mackie {
             let ring = match (s, self.assign) {
                 _ if plugin => view.fx.and_then(|f| f.params.get(k)).map_or(0, |p| wrap(p.norm)),
                 (None, _) => 0,
-                (Some(s), Assign::Send(n)) => s.sends.get(n).map_or(0, |db| wrap(crate::kit::scale::fill(*db))),
+                (Some(s), Assign::Send(n)) => s.track_sends().get(n).map_or(0, |r| wrap(crate::kit::scale::fill(r.db))),
                 (Some(s), _) if self.flip => dot(crate::kit::scale::fill(s.db)),
                 (Some(s), _) => dot((s.pan + 1.0) / 2.0),
             };

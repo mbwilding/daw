@@ -612,7 +612,9 @@ Control surfaces, kept in this machine's settings. Each surface added gets its o
 | Open the OSC patterns folder (OSC) | `surfaces-osc-folder` |
 | Tracks and parameters at once (OSC) | `surface-{n}-size-{tracks}` |
 | Allow other machines on the network (web) | `surface-{n}-lan` |
-| Username:password (web), a field; empty for none | `surface-{n}-login:{user}:{password}` |
+| Username (web), a field; with no password either, no login | `surface-{n}-user:{user}` |
+| Password (web), a field that hides what's typed | `surface-{n}-password:{password}` |
+| The whole login at once (web); empty for none | `surface-{n}-login:{user}:{password}` |
 | Turned off | `surface-{n}-off` |
 | Faders move only while touched (Mackie) | `surface-{n}-touch-only` |
 | F1 to F8 go to markers (Mackie) | `surface-{n}-marker-keys` |

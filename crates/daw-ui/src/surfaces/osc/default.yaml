@@ -1,12 +1,18 @@
 # The built-in OSC pattern: which addresses do what, as `kind /address`.
 #
 # Kinds: norm (0 to 1), value (dB, pan from -1 to 1, BPM, seconds), switch (1 on, 0 off),
-# press (any value above 0 presses; its state goes back), text (sent only), step (relative:
-# above 0 up, below 0 down) and number (a whole number).
+# press (any value above 0 presses; its state goes back), text, step (REAPER's rotary: above
+# `rotary_center` turns up and below turns down, by how far from a centre of 0, a step at a
+# time from 0.5; nothing goes back) and number (a whole number).
 #
-# `@` in an address is a track's place in the bank from 1, a parameter's place on the page, a
-# marker's or region's number, or a command's id. Track addresses without `@` are the selected
-# track. The addresses follow REAPER's default pattern, so layouts made for it work here.
+# `@` in an address is a track's place in the bank from 1 after `track`, an effect's place in
+# the chain from 1 after `fx`, and otherwise a parameter's (on the page for `/fxparam/@`, in the
+# effect after `/fx/@`), a send's (hardware outputs first, then sends to tracks), a receive's,
+# a marker's or region's number, or a command's id. Track addresses without a track's place are
+# the selected track. A place can be a list, such as `/fx/1,2/fxparam/3,4/value 0.2 0.8`, to
+# set several at once. The addresses follow REAPER's default pattern, so layouts made for it
+# work here.
+rotary_center: 0
 play: [press /play]
 stop: [press /stop]
 pause: [press /pause]
@@ -21,7 +27,8 @@ go_start: [press /start]
 go_end: [press /end]
 time: [value /time, text /time/str]
 beat: [text /beat/str]
-tempo: [norm /tempo, value /tempo/raw, text /tempo/str]
+tempo: [norm /tempo, value /tempo/raw, step /tempo/rotary, text /tempo/str]
+scrub: [step /scrub]
 action: [number /action, text /action/str, press /action/@]
 marker: [number /marker, press /marker/@]
 marker_next: [press /marker/next]
@@ -41,14 +48,23 @@ track_mute: [switch /track/mute, switch /track/@/mute, press /track/mute/toggle,
 track_solo: [switch /track/solo, switch /track/@/solo, press /track/solo/toggle, press /track/@/solo/toggle]
 track_arm: [switch /track/recarm, switch /track/@/recarm, press /track/recarm/toggle, press /track/@/recarm/toggle]
 track_vu: [norm /track/vu, norm /track/@/vu]
+track_send_name: [text /track/send/@/name, text /track/@/send/@/name]
+track_send_volume: [norm /track/send/@/volume, norm /track/@/send/@/volume, text /track/send/@/volume/str, text /track/@/send/@/volume/str]
+track_send_pan: [norm /track/send/@/pan, norm /track/@/send/@/pan, text /track/send/@/pan/str, text /track/@/send/@/pan/str]
+track_recv_name: [text /track/recv/@/name, text /track/@/recv/@/name]
+track_recv_volume: [norm /track/recv/@/volume, norm /track/@/recv/@/volume, text /track/recv/@/volume/str, text /track/@/recv/@/volume/str]
+track_recv_pan: [norm /track/recv/@/pan, norm /track/@/recv/@/pan, text /track/recv/@/pan/str, text /track/@/recv/@/pan/str]
 master_volume: [norm /master/volume, value /master/volume/db, text /master/volume/str]
 master_pan: [norm /master/pan, text /master/pan/str]
 master_mute: [switch /master/mute, press /master/mute/toggle]
 master_vu: [norm /master/vu]
-fx_name: [text /fx/name]
+master_send_name: [text /master/send/@/name]
+master_send_volume: [norm /master/send/@/volume, text /master/send/@/volume/str]
+master_send_pan: [norm /master/send/@/pan, text /master/send/@/pan/str]
+fx_name: [text /fx/name, text /fx/@/name, text /track/@/fx/@/name]
 fx_next: [press /device/fx/+]
 fx_prev: [press /device/fx/-]
 fx_page_next: [press /device/fxparam/bank/+]
 fx_page_prev: [press /device/fxparam/bank/-]
-fx_param_name: [text /fxparam/@/name]
-fx_param_value: [norm /fxparam/@/value, text /fxparam/@/value/str]
+fx_param_name: [text /fxparam/@/name, text /fx/@/fxparam/@/name]
+fx_param_value: [norm /fxparam/@/value, norm /fx/@/fxparam/@/value, norm /track/@/fx/@/fxparam/@/value, text /fxparam/@/value/str, text /fx/@/fxparam/@/value/str]

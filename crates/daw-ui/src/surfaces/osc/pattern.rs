@@ -62,6 +62,21 @@ pub enum Control {
     FxPagePrev,
     FxParamName,
     FxParamValue,
+    /// A send's name, level or pan: the hardware outputs first, then the sends to tracks, as
+    /// REAPER numbers them.
+    TrackSendName,
+    TrackSendVolume,
+    TrackSendPan,
+    /// A receive's name (the track it's from), level or pan.
+    TrackRecvName,
+    TrackRecvVolume,
+    TrackRecvPan,
+    /// The master's hardware outputs.
+    MasterSendName,
+    MasterSendVolume,
+    MasterSendPan,
+    /// Scrub the edit cursor, a step each way.
+    Scrub,
 }
 
 /// How an address carries its value.
@@ -77,7 +92,8 @@ pub enum Kind {
     Press,
     /// Text, sent only.
     Text,
-    /// Relative: above 0 up, below 0 down.
+    /// REAPER's rotary: above the pattern's rotary centre goes up, below goes down, by how
+    /// far; nothing is sent back.
     Step,
     /// A whole number.
     Number,
@@ -109,15 +125,55 @@ impl Kind {
     }
 }
 
-/// A pattern file: each control and the addresses that reach it, as `kind /address`.
+/// A pattern file: each control and the addresses that reach it, as `kind /address`, and how
+/// its step addresses read.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-#[serde(transparent)]
-pub struct Pattern(pub BTreeMap<Control, Vec<String>>);
+pub struct Pattern {
+    /// REAPER's `DEVICE_ROTARY_CENTER`: the value a step address sends for no change, 0 or 0.5.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub rotary_center: f32,
+    #[serde(flatten)]
+    pub controls: BTreeMap<Control, Vec<String>>,
+}
+
+fn is_zero(v: &f32) -> bool {
+    *v == 0.0
+}
+
+/// What an `@` in an address stands for, from the word before it: a track's place in the bank
+/// after `track`, an effect's place in the chain after `fx`, and otherwise the control's own
+/// number (a parameter, send, marker or command).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Role {
+    Track,
+    Fx,
+    Item,
+}
+
+impl Role {
+    fn after(word: Option<&str>) -> Role {
+        match word {
+            Some("track") => Role::Track,
+            Some("fx") => Role::Fx,
+            _ => Role::Item,
+        }
+    }
+}
 
 #[derive(Clone, Debug, PartialEq)]
 enum Seg {
     Lit(String),
-    At,
+    At(Role),
+}
+
+/// What stood in an address's `@`s, by [`Role`].
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Ats<'a>(pub [Option<&'a str>; 3]);
+
+impl<'a> Ats<'a> {
+    pub fn get(&self, r: Role) -> Option<&'a str> {
+        self.0[r as usize]
+    }
 }
 
 /// One address of a pattern, ready to match against.
@@ -129,44 +185,65 @@ pub struct Binding {
 }
 
 impl Binding {
+    /// A line of a pattern. An address with two `@`s of the same role doesn't read.
     fn parse(control: Control, line: &str) -> Option<Binding> {
         let (word, address) = line.trim().split_once(char::is_whitespace)?;
         let kind = Kind::parse(word)?;
         let address = address.trim().strip_prefix('/')?;
-        let segs: Vec<Seg> = address.split('/').map(|s| if s == "@" { Seg::At } else { Seg::Lit(s.to_string()) }).collect();
-        (segs.iter().filter(|s| **s == Seg::At).count() <= 1).then_some(Binding { control, kind, segs })
+        let mut segs: Vec<Seg> = Vec::new();
+        let mut seen = [false; 3];
+        for part in address.split('/') {
+            if part != "@" {
+                segs.push(Seg::Lit(part.to_string()));
+                continue;
+            }
+            let role = Role::after(match segs.last() {
+                Some(Seg::Lit(l)) => Some(l.as_str()),
+                _ => None,
+            });
+            if std::mem::replace(&mut seen[role as usize], true) {
+                return None;
+            }
+            segs.push(Seg::At(role));
+        }
+        Some(Binding { control, kind, segs })
     }
 
-    /// It has a place for a track, parameter, marker or command.
+    /// It has a place for a track, effect, parameter, send, marker or command.
     pub fn indexed(&self) -> bool {
-        self.segs.contains(&Seg::At)
+        self.segs.iter().any(|s| matches!(s, Seg::At(_)))
     }
 
-    /// Whether `address` is this one, and what stands in its `@`.
-    pub fn matches<'a>(&self, address: &'a str) -> Option<Option<&'a str>> {
+    /// It has a place of role `r`.
+    pub fn has(&self, r: Role) -> bool {
+        self.segs.contains(&Seg::At(r))
+    }
+
+    /// Whether `address` is this one, and what stands in its `@`s.
+    pub fn matches<'a>(&self, address: &'a str) -> Option<Ats<'a>> {
         let mut parts = address.strip_prefix('/')?.split('/');
-        let mut at = None;
+        let mut at = Ats::default();
         for seg in &self.segs {
             let part = parts.next()?;
             match seg {
                 Seg::Lit(l) if l == part => {}
-                Seg::At if !part.is_empty() => at = Some(part),
+                Seg::At(r) if !part.is_empty() => at.0[*r as usize] = Some(part),
                 _ => return None,
             }
         }
         parts.next().is_none().then_some(at)
     }
 
-    /// Write its address into `out`, emptied first, with `at` in its `@`.
-    pub fn write(&self, at: usize, out: &mut String) {
+    /// Write its address into `out`, emptied first, with `at[role]` in each `@`.
+    pub fn write(&self, at: [usize; 3], out: &mut String) {
         use std::fmt::Write as _;
         out.clear();
         for seg in &self.segs {
             out.push('/');
             match seg {
                 Seg::Lit(l) => out.push_str(l),
-                Seg::At => {
-                    let _ = write!(out, "{at}");
+                Seg::At(r) => {
+                    let _ = write!(out, "{}", at[*r as usize]);
                 }
             }
         }
@@ -183,17 +260,22 @@ impl Pattern {
 
     /// Its addresses, ready to match, leaving out lines that don't read.
     pub fn bindings(&self) -> Vec<Binding> {
-        self.0.iter().flat_map(|(&c, lines)| lines.iter().filter_map(move |l| Binding::parse(c, l))).collect()
+        self.controls.iter().flat_map(|(&c, lines)| lines.iter().filter_map(move |l| Binding::parse(c, l))).collect()
     }
 
     /// A REAPER `.ReaperOSC` file as a pattern of ours: the actions we have, with their
-    /// addresses. Addresses with more than one wildcard, and actions we don't have, are left out.
+    /// addresses, and its rotary centre. Actions we don't have are left out.
     pub fn from_reaper(text: &str) -> Pattern {
         let mut map: BTreeMap<Control, Vec<String>> = BTreeMap::new();
+        let mut rotary_center = 0.0;
         for line in text.lines() {
             let line = line.split('#').next().unwrap_or("").trim();
             let mut words = line.split_whitespace();
             let Some(name) = words.next() else { continue };
+            if name == "DEVICE_ROTARY_CENTER" {
+                rotary_center = words.next().and_then(|v| v.parse::<f32>().ok()).filter(|v| *v == 0.5).unwrap_or(0.0);
+                continue;
+            }
             let Some(control) = reaper_control(name) else { continue };
             for w in words {
                 let mut chars = w.chars();
@@ -208,7 +290,7 @@ impl Pattern {
                 }
             }
         }
-        Pattern(map)
+        Pattern { rotary_center, controls: map }
     }
 }
 
@@ -255,6 +337,16 @@ fn reaper_control(name: &str) -> Option<Control> {
         "DEVICE_FX_PARAM_BANK-" => FxPagePrev,
         "FX_PARAM_NAME" => FxParamName,
         "FX_PARAM_VALUE" | "FX_PARAM_VALUE_STR" => FxParamValue,
+        "TRACK_SEND_NAME" => TrackSendName,
+        "TRACK_SEND_VOLUME" => TrackSendVolume,
+        "TRACK_SEND_PAN" => TrackSendPan,
+        "TRACK_RECV_NAME" => TrackRecvName,
+        "TRACK_RECV_VOLUME" => TrackRecvVolume,
+        "TRACK_RECV_PAN" => TrackRecvPan,
+        "MASTER_SEND_NAME" => MasterSendName,
+        "MASTER_SEND_VOLUME" => MasterSendVolume,
+        "MASTER_SEND_PAN" => MasterSendPan,
+        "SCRUB" => Scrub,
         _ => return None,
     })
 }
@@ -294,7 +386,7 @@ pub fn load(name: Option<&str>) -> Result<Pattern, String> {
 pub fn import_reaper(path: &std::path::Path) -> Result<String, String> {
     let text = std::fs::read_to_string(path).map_err(|e| format!("couldn't read {}: {e}", path.display()))?;
     let pattern = Pattern::from_reaper(&text);
-    if pattern.0.is_empty() {
+    if pattern.controls.is_empty() {
         return Err(format!("{} has no OSC addresses we know", path.display()));
     }
     let dir = folder().ok_or("there's no folder for OSC patterns")?;
@@ -315,29 +407,44 @@ mod tests {
     fn the_default_pattern_reads_whole() {
         let p = Pattern::parse(DEFAULT).unwrap();
         let bindings = p.bindings();
-        assert_eq!(bindings.len(), p.0.values().map(Vec::len).sum::<usize>(), "every line of the default reads");
+        assert_eq!(bindings.len(), p.controls.values().map(Vec::len).sum::<usize>(), "every line of the default reads");
         let vol = bindings.iter().find(|b| b.control == Control::TrackVolume && b.kind == Kind::Norm && b.indexed()).unwrap();
-        assert_eq!(vol.matches("/track/3/volume"), Some(Some("3")));
+        assert_eq!(vol.matches("/track/3/volume").and_then(|a| a.get(Role::Track)), Some("3"));
         assert_eq!(vol.matches("/track/volume"), None);
         assert_eq!(vol.matches("/track/3/volume/db"), None);
         let mut addr = String::new();
-        vol.write(7, &mut addr);
+        vol.write([7; 3], &mut addr);
         assert_eq!(addr, "/track/7/volume");
         let play = bindings.iter().find(|b| b.control == Control::Play).unwrap();
-        assert_eq!(play.matches("/play"), Some(None));
+        assert_eq!(play.matches("/play"), Some(Ats::default()));
+    }
+
+    #[test]
+    fn several_wildcards_each_have_a_role() {
+        let b = Binding::parse(Control::FxParamValue, "norm /track/@/fx/@/fxparam/@/value").unwrap();
+        let at = b.matches("/track/2/fx/3/fxparam/14/value").unwrap();
+        assert_eq!((at.get(Role::Track), at.get(Role::Fx), at.get(Role::Item)), (Some("2"), Some("3"), Some("14")));
+        let mut addr = String::new();
+        b.write([1, 2, 3], &mut addr);
+        assert_eq!(addr, "/track/1/fx/2/fxparam/3/value");
+        let send = Binding::parse(Control::TrackSendVolume, "norm /track/send/@/volume").unwrap();
+        assert!(send.has(Role::Item) && !send.has(Role::Track));
+        assert!(Binding::parse(Control::Action, "number /vkb_midi/@/note/@").is_none(), "two places of the same role don't read");
     }
 
     #[test]
     fn reaper_patterns_come_in_as_ours() {
-        let reaper = "# a comment\nDEVICE_TRACK_COUNT 8\nPLAY t/play\nTRACK_VOLUME n/track/volume n/track/@/volume f/track/@/volume/db\nTRACK_VOLUME_STR s/track/@/volume/str\nFX_PARAM_VALUE n/track/@/fx/@/fxparam/@/value n/fxparam/@/value\nSCROLL_X+ r/scroll/x\n";
+        let reaper = "# a comment\nDEVICE_TRACK_COUNT 8\nDEVICE_ROTARY_CENTER 0.5\nPLAY t/play\nTRACK_VOLUME n/track/volume n/track/@/volume f/track/@/volume/db\nTRACK_VOLUME_STR s/track/@/volume/str\nFX_PARAM_VALUE n/track/@/fx/@/fxparam/@/value n/fxparam/@/value\nSCROLL_X+ r/scroll/x\nTRACK_SEND_VOLUME n/track/@/send/@/volume\n";
         let p = Pattern::from_reaper(reaper);
-        assert_eq!(p.0[&Control::Play], ["press /play"]);
-        assert_eq!(p.0[&Control::TrackVolume], ["norm /track/volume", "norm /track/@/volume", "value /track/@/volume/db", "text /track/@/volume/str"]);
-        assert_eq!(p.0[&Control::FxParamValue], ["norm /fxparam/@/value"], "addresses with several wildcards are left out");
-        assert_eq!(p.0.len(), 3, "actions we don't have are left out");
+        assert_eq!(p.controls[&Control::Play], ["press /play"]);
+        assert_eq!(p.controls[&Control::TrackVolume], ["norm /track/volume", "norm /track/@/volume", "value /track/@/volume/db", "text /track/@/volume/str"]);
+        assert_eq!(p.controls[&Control::FxParamValue], ["norm /track/@/fx/@/fxparam/@/value", "norm /fxparam/@/value"], "addresses with several wildcards come in");
+        assert_eq!(p.controls[&Control::TrackSendVolume], ["norm /track/@/send/@/volume"]);
+        assert_eq!(p.controls.len(), 4, "actions we don't have are left out");
+        assert_eq!(p.rotary_center, 0.5, "the rotary centre comes too");
         let text = daw_core::yaml::to_string(&p).unwrap();
         assert_eq!(Pattern::parse(&text).unwrap(), p, "it's kept as our own YAML");
-        assert!(!text.contains("t/play"));
+        assert!(!text.contains("t/play") && text.contains("rotary_center: 0.5"), "{text}");
     }
 
     #[test]
@@ -348,7 +455,7 @@ mod tests {
         std::fs::write(&src, "STOP t/stop\n").unwrap();
         let name = import_reaper(&src).unwrap();
         assert!(name.starts_with("Phone"));
-        assert_eq!(load(Some(&name)).unwrap().0[&Control::Stop], ["press /stop"]);
+        assert_eq!(load(Some(&name)).unwrap().controls[&Control::Stop], ["press /stop"]);
         assert!(names().contains(&name));
         std::fs::write(&src, "NOTHING here\n").unwrap();
         assert!(import_reaper(&src).is_err());
