@@ -641,7 +641,7 @@ pub fn view(s: &State, owner: Option<TrackId>, slot: usize, d: &Delay) -> El {
         .on_key(move |s: &mut State, k: &KeyEvent, _: &mut Tx| key(s, k, owner, slot))
         .on_drag(move |s: &mut State, dr: &mut Drag, tx: &mut Tx| echo_drag(s, dr, tx, owner, slot))
         .mod_drops(owner, slot, |b, _, _| fx_kit::param_named(b, "Time"));
-    let rate = super::eq::RATE;
+    let rate = super::eq::rate();
     let filters = fx_kit::display(s, "delay-filters", [fw, h], DB, 12.0, vec![canvas(filter_shape(d, rate, chosen_filter, [fw, h]).view_box(fw, h)).absolute(0.0, 0.0).size(fw, h)])
         .w(fw)
         .help(FILTER_HINT)

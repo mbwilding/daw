@@ -2,6 +2,7 @@
 //! the curve to pull one out of it, drag a band to move it (Shift for fine), scroll to change its Q, right-click for its shape, slope and
 //! stereo placement.
 
+use std::sync::atomic::{AtomicU32, Ordering};
 use super::eq_pick::{self, bit};
 use super::fx_kit::{self, CHANGE_DB, FreqView, band_act, band_act_label, band_color, band_head, band_menu, bar, change, circle, controls, editor, group, knob_group, listen, listening, phase_pickers, picker, read, ring, second, switches, toggle, unlisten};
 use crate::app::State;
@@ -14,6 +15,16 @@ use rune_ui::{Cursor, Drag, El, Key, KeyEvent, Phase, PointerEvent, PopupItem, P
 pub const RANGES: [f32; 5] = [3.0, 6.0, 12.0, 18.0, 30.0];
 const POINTS: usize = 260;
 pub(crate) const RATE: f32 = 48_000.0;
+static SHOWN_RATE: AtomicU32 = AtomicU32::new(RATE as u32);
+
+/// The sample rate effect responses are drawn at: the one the project plays at.
+pub(crate) fn rate() -> f32 {
+    SHOWN_RATE.load(Ordering::Relaxed) as f32
+}
+
+pub(crate) fn show_rate(rate: u32) {
+    SHOWN_RATE.store(rate, Ordering::Relaxed);
+}
 const HIT: f32 = 12.0;
 
 /// A band being dragged, as it was when the drag began.
@@ -76,7 +87,7 @@ fn peak_at(peaks: &[[f32; 3]], v: FreqView, x: f32, y: f32, w: f32, h: f32) -> O
 /// Where the summed curve is at `x`, if it's within reach of `y` and there's a band free to add.
 fn on_curve(e: &Eq, v: FreqView, x: f32, y: f32, w: f32, h: f32, range: f32) -> Option<[f32; 2]> {
     e.bands.iter().any(|b| !b.used).then_some(())?;
-    let db = daw_dsp::eq_response(e, RATE, &[v.f(x, w)], |_| true)[0];
+    let db = daw_dsp::eq_response(e, rate(), &[v.f(x, w)], |_| true)[0];
     let at = h / 2.0 - db.clamp(-range * 1.2, range * 1.2) / range * (h / 2.0);
     ((at - y).abs() <= HIT).then_some([x, at])
 }
@@ -428,11 +439,11 @@ fn curves(e: &Eq, picked: u32, v: FreqView, w: f32, h: f32, range: f32) -> Shape
     let points = |gains: &[f32]| -> Vec<[f32; 2]> { xs.iter().zip(gains).map(|(&x, &g)| [x, y(g)]).collect() };
     let mut sh = Shape::new();
     for (i, b) in e.bands.iter().enumerate().filter(|(_, b)| b.active()) {
-        let gains = daw_dsp::band_response(b, e.phase, RATE, &freqs);
+        let gains = daw_dsp::band_response(b, e.phase, rate(), &freqs);
         let c = band_color(i);
         sh = fx_kit::fill_to(sh, &points(&gains), h / 2.0, c.alpha(if picked & bit(i) != 0 { 0.22 } else { 0.09 }));
     }
-    let total = daw_dsp::eq_response(e, RATE, &freqs, |_| true);
+    let total = daw_dsp::eq_response(e, rate(), &freqs, |_| true);
     sh = sh.stroke(points(&total), 2.0, TEXT().alpha(0.92));
     for (i, b) in e.bands.iter().enumerate().filter(|(_, b)| b.used && b.is_dynamic()) {
         let x = v.x(b.freq, w);
@@ -453,7 +464,7 @@ fn curves(e: &Eq, picked: u32, v: FreqView, w: f32, h: f32, range: f32) -> Shape
 
 /// What the curves were last drawn from: the EQ, the bands picked, the display's size and range
 /// and the frequencies it shows.
-type CurvesFrom = (Eq, u32, [u32; 5]);
+type CurvesFrom = (Eq, u32, [u32; 6]);
 
 thread_local! {
     static CURVES_SEEN: std::cell::RefCell<(Option<CurvesFrom>, u64)> = const { std::cell::RefCell::new((None, 0)) };
@@ -462,7 +473,7 @@ thread_local! {
 /// The curves, drawn again only when what they show changes. An EQ compares but doesn't hash,
 /// so its version counts the changes seen.
 fn curves_memo(e: &Eq, picked: u32, v: FreqView, w: f32, h: f32, range: f32) -> El {
-    let inputs = (*e, picked, [w.to_bits(), h.to_bits(), range.to_bits(), v.lo.to_bits(), v.hi.to_bits()]);
+    let inputs = (*e, picked, [w.to_bits(), h.to_bits(), range.to_bits(), v.lo.to_bits(), v.hi.to_bits(), rate().to_bits()]);
     let version = CURVES_SEEN.with_borrow_mut(|(seen, version)| {
         if seen.as_ref() != Some(&inputs) {
             *seen = Some(inputs);

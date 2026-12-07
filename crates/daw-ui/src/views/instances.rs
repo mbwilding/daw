@@ -37,7 +37,7 @@ fn curve(sh: Shape, b: &Builtin, v: FreqView, w: f32, h: f32, range: f32, color:
     match b {
         Builtin::Eq(e) => {
             let freqs: Vec<f32> = (0..=POINTS).map(|i| v.f(i as f32 / POINTS as f32 * w, w)).collect();
-            let gains = daw_dsp::eq_response(e, super::eq::RATE, &freqs, |_| true);
+            let gains = daw_dsp::eq_response(e, super::eq::rate(), &freqs, |_| true);
             let line: Vec<[f32; 2]> = freqs.iter().zip(gains).map(|(&f, g)| [v.x(f, w), h / 2.0 - g.clamp(-range * 1.2, range * 1.2) / range * (h / 2.0)]).collect();
             sh.stroke(line, 1.5, color)
         }

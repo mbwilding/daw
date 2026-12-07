@@ -213,7 +213,7 @@ pub const RECENT_COLOURS: usize = 10;
 /// How many colours the picker's own palette holds, as REAPER's 16 custom colours.
 pub const CUSTOM_COLOURS: usize = 16;
 
-/// REAPER's "Seek playback when clicked" options. Only the ruler does by default.
+/// REAPER's "Seek playback when clicked" options, with its defaults: everywhere but items.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(default)]
 pub struct SeekOnClick {
@@ -227,7 +227,7 @@ pub struct SeekOnClick {
 
 impl Default for SeekOnClick {
     fn default() -> Self {
-        SeekOnClick { ruler: true, items: false, tracks: false, below: false }
+        SeekOnClick { ruler: true, items: false, tracks: true, below: true }
     }
 }
 

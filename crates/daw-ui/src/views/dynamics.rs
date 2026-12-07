@@ -381,7 +381,7 @@ fn side_shape(side: &SideChain, [w, h]: [f32; 2]) -> Shape {
     let freqs: Vec<f32> = (0..=n).map(|i| super::fx_kit::x_freq(w * i as f32 / n as f32, w)).collect();
     let mut sum = vec![0.0f32; freqs.len()];
     for band in side.eq.iter().filter(|b| b.active()) {
-        for (s, g) in sum.iter_mut().zip(daw_dsp::band_response(&band.eq(), daw_core::fx::EqPhase::ZeroLatency, super::eq::RATE, &freqs)) {
+        for (s, g) in sum.iter_mut().zip(daw_dsp::band_response(&band.eq(), daw_core::fx::EqPhase::ZeroLatency, super::eq::rate(), &freqs)) {
             *s += g;
         }
     }

@@ -23,7 +23,7 @@ fn dot(b: &EqBand, size: [f32; 2]) -> [f32; 2] {
 pub fn shape(e: &Eq, [w, h]: [f32; 2], color: Color) -> Shape {
     let v = FreqView::FULL;
     let freqs: Vec<f32> = (0..=POINTS).map(|i| v.f(i as f32 / POINTS as f32 * w, w)).collect();
-    let gains = daw_dsp::eq_response(e, super::eq::RATE, &freqs, |_| true);
+    let gains = daw_dsp::eq_response(e, super::eq::rate(), &freqs, |_| true);
     let line: Vec<[f32; 2]> = freqs.iter().zip(gains).map(|(&f, g)| [v.x(f, w), h / 2.0 - g.clamp(-DB * 1.2, DB * 1.2) / DB * (h / 2.0)]).collect();
     let mut sh = Shape::new().stroke(vec![[0.0, h / 2.0], [w, h / 2.0]], 1.0, fg(0.08)).stroke(line, 1.5, color);
     for (i, b) in e.bands.iter().enumerate().filter(|(_, b)| b.used) {

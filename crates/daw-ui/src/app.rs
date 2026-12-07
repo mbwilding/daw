@@ -2264,6 +2264,7 @@ pub(crate) fn on_key(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
 
 /// Follow the theme the settings ask for, in whichever window draws first.
 pub(crate) fn theme_for(s: &State, cx: &mut Cx<State>) {
+    views::eq::show_rate(s.project.sample_rate.unwrap_or(s.media.rate()));
     let dark = match s.settings.theme {
         daw_core::Theme::System => cx.system_dark(),
         daw_core::Theme::Dark => true,
