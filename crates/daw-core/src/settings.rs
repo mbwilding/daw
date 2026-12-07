@@ -209,6 +209,10 @@ pub struct Settings {
     /// How far REAPER's number pad item moves go, in seconds: its 10 ms when unset.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub nudge: Option<f64>,
+    /// Close the render window once a render finishes, as REAPER's "Automatically close when
+    /// finished".
+    #[serde(default, skip_serializing_if = "crate::serde_util::is_default")]
+    pub close_render_window: bool,
     /// Colours picked lately, newest first.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub recent_colours: Vec<crate::Rgb>,

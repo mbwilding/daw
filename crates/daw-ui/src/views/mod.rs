@@ -63,6 +63,7 @@ pub mod performance;
 pub mod piano;
 pub mod pins;
 pub mod render;
+pub mod render_progress;
 pub mod modulation_flow;
 pub mod modulation;
 pub mod motion;
@@ -237,6 +238,7 @@ impl State {
             || self.about.is_some()
             || self.save_dialog.is_some()
             || self.render_dialog.is_some()
+            || self.render_watch.as_ref().is_some_and(|w| w.shown)
             || self.layout_name.is_some()
             || self.actions.is_some()
             || self.fx_picker.is_some()
@@ -462,6 +464,8 @@ pub fn root(s: &State, z: Sizes) -> El {
     }
     if let Some(d) = &s.render_dialog {
         root = root.child(render::view(s, d));
+    } else if let Some(w) = s.render_watch.as_ref().filter(|w| w.shown) {
+        root = root.child(render_progress::view(s, w));
     }
     if let Some(d) = &s.midi_export {
         root = root.child(midi_extras::export_view(s, d));

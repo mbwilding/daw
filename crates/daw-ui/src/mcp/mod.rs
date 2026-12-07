@@ -915,6 +915,56 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// The render window's Pause holds a render where it is, and Stop ends it and the queue
+    /// behind it without writing the file, all through commands and get_state.
+    #[test]
+    fn a_render_pauses_and_stops_from_its_window() {
+        let dir = daw_core::scratch::path("daw-mcp-render-stop");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let wav = dir.join("tone.wav");
+        let mut s = State::new();
+        let rate = s.media.rate();
+        let data: Vec<f32> = (0..rate as usize * 30).flat_map(|i| [(i as f32 * 0.05).sin() * 0.5; 2]).collect();
+        daw_media::write_wav(&wav, rate, &data, daw_media::WavFormat::Float32).unwrap();
+        assert!(!call(&mut s, "command", json!({ "id": "add-track" })).0);
+        let a = s.project.tracks[0].id;
+        let item = daw_core::Item::audio(&wav, 0.0, 30.0);
+        assert!(!call(&mut s, "edit", json!({ "edit": { "InsertItem": { "track": a.0, "index": 0, "item": item } } })).0);
+        let start = std::time::Instant::now();
+        while s.media.get(&wav).is_none() {
+            assert!(start.elapsed().as_secs() < 20, "timed out");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            s.media_poll();
+        }
+        for name in ["First", "Second"] {
+            assert!(!call(&mut s, "render", json!({ "path": dir.join(name), "format": "wav32", "tail": 0.0, "queue": true })).0);
+        }
+        assert!(!call(&mut s, "render_queue", json!({ "action": "run" })).0);
+        assert!(!call(&mut s, "command", json!({ "id": "render-pause" })).0);
+        let progress = |s: &mut State| serde_json::from_str::<Value>(&call(s, "get_state", json!({})).1).unwrap()["render_progress"].clone();
+        std::thread::sleep(std::time::Duration::from_millis(150));
+        s.render_poll();
+        let held = progress(&mut s);
+        assert_eq!(held["paused"], json!(true), "{held}");
+        std::thread::sleep(std::time::Duration::from_millis(150));
+        s.render_poll();
+        assert_eq!(progress(&mut s)["done"], held["done"], "nothing moves while paused");
+        assert!(s.rendering.is_some());
+        assert!(!call(&mut s, "command", json!({ "id": "render-stop" })).0);
+        while s.rendering.is_some() {
+            assert!(start.elapsed().as_secs() < 60, "timed out");
+            if !s.render_poll() {
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+        }
+        assert_eq!(s.notice.as_deref(), Some("Render stopped"));
+        assert_eq!(progress(&mut s)["stopped"], json!(true));
+        assert!(!dir.join("First.wav").exists() && !dir.join("Second.wav").exists(), "nothing was written");
+        assert!(!s.render_queue_running && s.render_queue.len() == 1, "the queue stopped behind it");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn queued_renders_keep_the_project_as_it_was_and_run_in_turn() {
         let dir = daw_core::scratch::path("daw-mcp-queue");

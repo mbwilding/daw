@@ -47,6 +47,7 @@ mod ripple;
 mod spacers;
 mod surfaces;
 mod recording;
+mod render_watch;
 mod timeline;
 mod track_selection;
 mod transients;

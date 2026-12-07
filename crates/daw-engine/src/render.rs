@@ -73,22 +73,51 @@ fn subproject_nested(proxy: &Path, rate: u32, catalog: &daw_host::Catalog, depth
     Ok(render_range(&p, rate, catalog, |x| clips.get(x).cloned(), daw_core::rpp::proxy_span(&p), 0.0, |_| {}))
 }
 
+/// A block of a render as it's made, lined up as the finished render will be.
+pub struct Chunk<'a> {
+    /// How far the render has got, 0 to 1.
+    pub done: f32,
+    /// Interleaved, `channels` to a frame; empty while plugin latency is taken off the front.
+    pub audio: &'a [f32],
+    pub channels: usize,
+    /// The frame of the render `audio` starts at, and the frames the render will have.
+    pub at: usize,
+    pub frames: usize,
+}
+
+/// What a render's watcher answers each chunk: `false` stops it, nothing carries on.
+pub trait Keep {
+    fn keep(self) -> bool;
+}
+
+impl Keep for () {
+    fn keep(self) -> bool {
+        true
+    }
+}
+
+impl Keep for bool {
+    fn keep(self) -> bool {
+        self
+    }
+}
+
 /// Render the whole project to interleaved stereo, faster than real time, with the
 /// metronome and loop off. Plugins load from `catalog` with the settings the project saved.
-/// Plugin latency is taken off the front, so sound lines up with the timeline. `progress` hears
-/// 0 to 1 as it goes.
-pub fn render(project: &Project, rate: u32, catalog: &daw_host::Catalog, clips: impl Fn(&Path) -> Option<Arc<Clip>>, progress: impl FnMut(f32)) -> Vec<f32> {
+/// Plugin latency is taken off the front, so sound lines up with the timeline. `progress` sees
+/// each chunk as it's made, and stops the render by answering `false`.
+pub fn render<K: Keep>(project: &Project, rate: u32, catalog: &daw_host::Catalog, clips: impl Fn(&Path) -> Option<Arc<Clip>>, progress: impl FnMut(&Chunk<'_>) -> K) -> Vec<f32> {
     render_range(project, rate, catalog, clips, (0.0, project.end()), TAIL_SECS, progress)
 }
 
 /// Render from `start` to `end` seconds, and `tail` seconds on for effects to ring out.
-pub fn render_range(project: &Project, rate: u32, catalog: &daw_host::Catalog, clips: impl Fn(&Path) -> Option<Arc<Clip>>, span: (f64, f64), tail: f64, progress: impl FnMut(f32)) -> Vec<f32> {
+pub fn render_range<K: Keep>(project: &Project, rate: u32, catalog: &daw_host::Catalog, clips: impl Fn(&Path) -> Option<Arc<Clip>>, span: (f64, f64), tail: f64, progress: impl FnMut(&Chunk<'_>) -> K) -> Vec<f32> {
     run(project, rate, catalog, clips, span, tail, (&[], false), progress).0
 }
 
 /// [`render_range`] with every channel the master carries, interleaved: as many as the
 /// project's master has.
-pub fn render_master(project: &Project, rate: u32, catalog: &daw_host::Catalog, clips: impl Fn(&Path) -> Option<Arc<Clip>>, span: (f64, f64), tail: f64, progress: impl FnMut(f32)) -> Vec<f32> {
+pub fn render_master<K: Keep>(project: &Project, rate: u32, catalog: &daw_host::Catalog, clips: impl Fn(&Path) -> Option<Arc<Clip>>, span: (f64, f64), tail: f64, progress: impl FnMut(&Chunk<'_>) -> K) -> Vec<f32> {
     run(project, rate, catalog, clips, span, tail, (&[], true), progress).0
 }
 
@@ -96,12 +125,12 @@ pub fn render_master(project: &Project, rate: u32, catalog: &daw_host::Catalog, 
 /// pass: a folder with its children, without its sends, its folder or the master. Each is
 /// interleaved stereo lined up with the timeline.
 #[allow(clippy::too_many_arguments)]
-pub fn render_stems(project: &Project, rate: u32, catalog: &daw_host::Catalog, clips: impl Fn(&Path) -> Option<Arc<Clip>>, span: (f64, f64), tail: f64, tracks: &[TrackId], progress: impl FnMut(f32)) -> Vec<Vec<f32>> {
+pub fn render_stems<K: Keep>(project: &Project, rate: u32, catalog: &daw_host::Catalog, clips: impl Fn(&Path) -> Option<Arc<Clip>>, span: (f64, f64), tail: f64, tracks: &[TrackId], progress: impl FnMut(&Chunk<'_>) -> K) -> Vec<Vec<f32>> {
     run(project, rate, catalog, clips, span, tail, (tracks, false), progress).1
 }
 
 #[allow(clippy::too_many_arguments)]
-fn run(project: &Project, rate: u32, catalog: &daw_host::Catalog, clips: impl Fn(&Path) -> Option<Arc<Clip>>, (start, end): (f64, f64), tail: f64, (tracks, wide): (&[TrackId], bool), mut progress: impl FnMut(f32)) -> (Vec<f32>, Vec<Vec<f32>>) {
+fn run<K: Keep>(project: &Project, rate: u32, catalog: &daw_host::Catalog, clips: impl Fn(&Path) -> Option<Arc<Clip>>, (start, end): (f64, f64), tail: f64, (tracks, wide): (&[TrackId], bool), mut progress: impl FnMut(&Chunk<'_>) -> K) -> (Vec<f32>, Vec<Vec<f32>>) {
     let mut project = Project { metronome: false, looping: false, ..daw_core::play::playable(project).into_owned() };
     let channels = if wide { project.master.pairs() as usize * 2 } else { 2 };
     project.master.outputs = (0..channels as u16 / 2).map(|k| daw_core::HwOut { from: k as u8, ..daw_core::HwOut::new(k) }).collect();
@@ -150,7 +179,12 @@ fn run(project: &Project, rate: u32, catalog: &daw_host::Catalog, clips: impl Fn
         engine.settle_plugins();
         processor.process(chunk, channels);
         engine.poll();
-        progress((k + 1) as f32 / chunks as f32);
+        let from = k * CHUNK;
+        let (a, b) = (from.max(lead).min(lead + frames), (from + chunk.len() / channels).min(lead + frames));
+        let audio = &chunk[(a.max(from) - from) * channels..(b.max(a) - from) * channels];
+        if !progress(&Chunk { done: (k + 1) as f32 / chunks as f32, audio, channels, at: a - lead, frames }).keep() {
+            break;
+        }
     }
     let stems = processor
         .captured()

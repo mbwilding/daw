@@ -1201,22 +1201,19 @@ impl State {
         let paths: Vec<PathBuf> = jobs.iter().map(|j| j.path.clone()).collect();
         let (done, rx) = std::sync::mpsc::channel();
         let wake = self.waker.clone();
+        let secs = jobs.iter().map(|j| (project.played_secs(j.start.max(0.0), j.end) + spec.tail.max(0.0)) * j.tracks.len().max(1) as f64).sum();
+        let watch = crate::render_watch::Watch::new(jobs.len(), secs);
+        let control = watch.control.clone();
+        self.render_watch = Some(watch);
         std::thread::Builder::new()
             .name("render".into())
             .spawn(move || {
                 if spec.speed.idle() {
                     lower_priority();
                 }
-                let count = jobs.len() as f32;
-                let mut shown = 0u32;
+                let mut w = crate::render_watch::Watcher::new(done, wake, control, jobs.len());
                 let mut done_files = Vec::new();
                 let mut together = None;
-                let tell = |m: RenderMsg| {
-                    let _ = done.send(m);
-                    if let Some(w) = &wake {
-                        w();
-                    }
-                };
                 use daw_core::render::StemSound;
                 let channels_of = |i: &Item| i.audio_path().and_then(|p| clips.get(p)).map_or(2, |c| c.source_channels);
                 let one_pass = |j: &daw_core::render::Job| j.item.is_none() && j.sound == StemSound::Track && j.solo.is_some() && j.tracks.is_empty();
@@ -1228,22 +1225,15 @@ impl State {
                     let p = job.project(&project);
                     let span = (job.start, job.end);
                     let passes = if job.sound == StemSound::Track { 1 } else { job.tracks.len().max(1) };
-                    let pace = Pace::new(spec.speed.limit(), (project.played_secs(job.start.max(0.0), job.end) + spec.tail.max(0.0)) * passes as f64);
-                    let mut step = |p: f32| {
-                        pace.wait(p / 0.85);
-                        let pct = (((k as f32 + p) / count) * 100.0) as u32;
-                        if pct > shown {
-                            shown = pct;
-                            tell(RenderMsg::Progress(pct as f32 / 100.0));
-                        }
-                    };
+                    w.pace = crate::render_watch::Pace::new(spec.speed.limit(), (project.played_secs(job.start.max(0.0), job.end) + spec.tail.max(0.0)) * passes as f64);
+                    w.file(k, job.path.file_name().map_or(String::new(), |n| n.to_string_lossy().into_owned()));
                     let fail = |e: String| RenderMsg::Done(Err(format!("{}: {e}", job.path.display())));
                     let want = spec.job_channels(job, &p);
                     let mut written: Vec<(usize, Vec<f32>, u16, daw_engine::finish::Shaped)> = Vec::new();
                     if one_pass(job) {
                         let group: Vec<usize> = (k..jobs.len()).filter(|&j| !finished[j] && one_pass(&jobs[j]) && (jobs[j].start, jobs[j].end) == span).collect();
                         let ids: Vec<_> = group.iter().filter_map(|&j| jobs[j].solo).collect();
-                        let outs = daw_engine::render_stems(&p, rate, &catalog, |p| clips.get(p).cloned(), span, spec.tail, &ids, |x| step(x * 0.85));
+                        let outs = daw_engine::render_stems(&p, rate, &catalog, |p| clips.get(p).cloned(), span, spec.tail, &ids, |c| w.chunk(c, c.done * 0.85));
                         for (&j, mut out) in group.iter().zip(outs) {
                             let want = spec.job_channels(&jobs[j], &p);
                             let mono = want == 1 || (jobs[j].channels.is_none() && jobs[j].mono_media(&project, &spec, channels_of));
@@ -1254,17 +1244,17 @@ impl State {
                                     let audio = if want > 2 { widen(&audio, 2, want) } else { audio };
                                     written.push((j, audio, if want > 2 { want as u16 } else { ch }, shaped));
                                 }
-                                Err(e) => return tell(fail(e)),
+                                Err(e) => return w.tell(fail(e)),
                             }
                         }
                     } else if !job.tracks.is_empty() {
                         let outs: Vec<Vec<f32>> = if job.sound == StemSound::Track {
-                            daw_engine::render_stems(&p, rate, &catalog, |p| clips.get(p).cloned(), span, spec.tail, &job.tracks, |x| step(x * 0.85))
+                            daw_engine::render_stems(&p, rate, &catalog, |p| clips.get(p).cloned(), span, spec.tail, &job.tracks, |c| w.chunk(c, c.done * 0.85))
                         } else {
                             let n = job.tracks.len() as f32;
                             job.tracks.iter().enumerate().map(|(i, &t)| {
                                 let one = daw_core::render::Job { solo: Some(t), tracks: Vec::new(), ..job.clone() };
-                                daw_engine::render_range(&one.project(&project), rate, &catalog, |p| clips.get(p).cloned(), span, spec.tail, |x| step((i as f32 + x) / n * 0.85))
+                                daw_engine::render_range(&one.project(&project), rate, &catalog, |p| clips.get(p).cloned(), span, spec.tail, |c| w.chunk(c, (i as f32 + c.done) / n * 0.85))
                             }).collect()
                         };
                         let mut lanes: Vec<Vec<f32>> = Vec::new();
@@ -1274,7 +1264,7 @@ impl State {
                             let mono = spec.mono || (spec.mono_media && daw_core::render::mono_media(&project, t, job.sound != StemSound::Raw, None, channels_of));
                             match finish_stem(&mut out, rate, &unshifted, mono, together) {
                                 Ok(f) => shaped = f,
-                                Err(e) => return tell(fail(e)),
+                                Err(e) => return w.tell(fail(e)),
                             }
                             together.get_or_insert(shaped.gain);
                             lanes.push(out.iter().step_by(2).copied().collect());
@@ -1287,7 +1277,7 @@ impl State {
                         shaped.shift = daw_engine::finish::trim_and_pad(&mut audio, lanes.len(), shaped.rate, &spec);
                         written.push((k, audio, lanes.len() as u16, shaped));
                     } else if want > 2 {
-                        let out = daw_engine::render_master(&p, rate, &catalog, |p| clips.get(p).cloned(), span, spec.tail, |x| step(x * 0.85));
+                        let out = daw_engine::render_master(&p, rate, &catalog, |p| clips.get(p).cloned(), span, spec.tail, |c| w.chunk(c, c.done * 0.85));
                         let even = want.next_multiple_of(2);
                         let mut out = widen(&out, p.master.pairs() as usize * 2, even);
                         match daw_engine::finish::finish_wide(&mut out, even, rate, &spec, together) {
@@ -1296,10 +1286,10 @@ impl State {
                                 let out = if even != want { widen(&out, even, want) } else { out };
                                 written.push((k, out, want as u16, shaped));
                             }
-                            Err(e) => return tell(fail(e)),
+                            Err(e) => return w.tell(fail(e)),
                         }
                     } else {
-                        let mut out = daw_engine::render_range(&p, rate, &catalog, |p| clips.get(p).cloned(), span, spec.tail, |x| step(x * 0.85));
+                        let mut out = daw_engine::render_range(&p, rate, &catalog, |p| clips.get(p).cloned(), span, spec.tail, |c| w.chunk(c, c.done * 0.85));
                         let mono = want == 1 || (job.channels.is_none() && job.mono_media(&project, &spec, channels_of));
                         match finish_stem(&mut out, rate, &spec, mono, together) {
                             Ok(shaped) => {
@@ -1307,8 +1297,12 @@ impl State {
                                 let (audio, ch) = if job.solo.is_none() && spec.format.is_video() { (out, 2) } else { fold(out, mono) };
                                 written.push((k, audio, ch, shaped));
                             }
-                            Err(e) => return tell(fail(e)),
+                            Err(e) => return w.tell(fail(e)),
                         }
+                    }
+                    w.flush();
+                    if w.stopped() {
+                        return w.tell(RenderMsg::Stopped);
                     }
                     for (j, audio, ch, shaped) in written {
                         finished[j] = true;
@@ -1319,18 +1313,22 @@ impl State {
                         let heard = if j == k || !write_needs_project(&spec) { std::borrow::Cow::Borrowed(&p) } else { std::borrow::Cow::Owned(job.project(&project)) };
                         if !spec.dry_run {
                             let out = Out { path: &job.path, start: job.start, end: job.end, shift: shaped.shift };
-                            if let Err(e) = write_render(&heard, &spec, at, &audio, ch, &out, |x| step(0.9 + x * 0.05)) {
-                                return tell(RenderMsg::Done(Err(format!("{}: {e}", job.path.display()))));
+                            if let Err(e) = write_render(&heard, &spec, at, &audio, ch, &out, |x| {
+                                w.step(0.9 + x * 0.05);
+                            }) {
+                                return w.tell(RenderMsg::Done(Err(format!("{}: {e}", job.path.display()))));
                             }
                             if let (Some(path), Some(sec)) = (&job.second, spec.secondary) {
                                 let second = sec.spec(&spec);
                                 let (audio, ch, at) = match for_secondary(&audio, ch, at, &second) {
                                     Ok(x) => x,
-                                    Err(e) => return tell(RenderMsg::Done(Err(format!("{}: {e}", path.display())))),
+                                    Err(e) => return w.tell(RenderMsg::Done(Err(format!("{}: {e}", path.display())))),
                                 };
                                 let out = Out { path, ..out };
-                                if let Err(e) = write_render(&heard, &second, at, &audio, ch, &out, |x| step(0.95 + x * 0.05)) {
-                                    return tell(RenderMsg::Done(Err(format!("{}: {e}", path.display()))));
+                                if let Err(e) = write_render(&heard, &second, at, &audio, ch, &out, |x| {
+                                    w.step(0.95 + x * 0.05);
+                                }) {
+                                    return w.tell(RenderMsg::Done(Err(format!("{}: {e}", path.display()))));
                                 }
                             }
                         }
@@ -1338,7 +1336,7 @@ impl State {
                         done_files.push(Rendered { path: job.path.clone(), start: job.start + shaped.shift, secs, levels, gain: shaped.gain });
                     }
                 }
-                tell(RenderMsg::Done(Ok(Finished { files: done_files, dry_run: spec.dry_run, add: spec.add_to_project })));
+                w.tell(RenderMsg::Done(Ok(Finished { files: done_files, dry_run: spec.dry_run, add: spec.add_to_project })));
             })
             .expect("spawn render thread");
         self.rendering = Some(rx);
@@ -1353,10 +1351,20 @@ impl State {
         let mut changed = false;
         while let Ok(m) = rx.try_recv() {
             changed = true;
+            if let Some(w) = &mut self.render_watch {
+                w.hear(&m);
+            }
             match m {
                 RenderMsg::Progress(p) => {
                     self.render_progress = p;
                     self.notice = Some(format!("Rendering… {:.0}%", p * 100.0));
+                }
+                RenderMsg::File { .. } | RenderMsg::Wave { .. } => {}
+                RenderMsg::Stopped => {
+                    self.rendering = None;
+                    self.render_queue_running = false;
+                    self.notice = Some("Render stopped".into());
+                    break;
                 }
                 RenderMsg::Done(result) => {
                     self.rendering = None;
@@ -1370,6 +1378,9 @@ impl State {
                                 }
                             }
                             self.render_stats = f.files;
+                            if self.settings.close_render_window {
+                                self.render_watch = None;
+                            }
                             said
                         }
                         Err(e) => format!("Render failed: {e}"),
@@ -1405,7 +1416,14 @@ pub struct QueuedRender {
 /// News from a render's thread.
 pub enum RenderMsg {
     Progress(f32),
+    /// It started on file `index`.
+    File { index: usize, name: String },
+    /// The wave's columns from `from` on, each its loudest sample and whether it went over
+    /// 0 dB, with the loudest yet and how many samples went over.
+    Wave { from: usize, bins: Vec<(f32, bool)>, peak: f32, overs: u64 },
     Done(Result<Finished, String>),
+    /// It was stopped before it finished, and wrote nothing more.
+    Stopped,
 }
 
 /// A finished render: each file, and whether it only measured or goes in the project.
@@ -1540,29 +1558,6 @@ fn for_secondary(audio: &[f32], channels: u16, rate: u32, spec: &daw_core::rende
         move |c| pairs[c / 2][i * 2 + c % 2]
     })).collect();
     Ok((out, channels, to))
-}
-
-/// Holds a render to a multiple of real time, as REAPER's limited render speeds.
-struct Pace {
-    limit: Option<f64>,
-    began: std::time::Instant,
-    /// Seconds of sound the whole job makes.
-    secs: f64,
-}
-
-impl Pace {
-    fn new(limit: Option<f64>, secs: f64) -> Self {
-        Pace { limit, began: std::time::Instant::now(), secs }
-    }
-
-    /// Wait until the share `done` of the job is due.
-    fn wait(&self, done: f32) {
-        let Some(x) = self.limit else { return };
-        let due = std::time::Duration::from_secs_f64((self.secs * done.clamp(0.0, 1.0) as f64 / x).max(0.0));
-        if let Some(rest) = due.checked_sub(self.began.elapsed()) {
-            std::thread::sleep(rest);
-        }
-    }
 }
 
 /// Run this thread at a low priority, for REAPER's idle render speeds.

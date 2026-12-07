@@ -115,7 +115,7 @@ pub fn record(chain: &[FxSlot], signal: impl Fn(usize) -> daw_dsp::capture::Sign
             project.tracks.push(dry);
         }
         let clips = |p: &std::path::Path| irs.get(p).cloned().or_else(|| (p == std::path::Path::new("capture.wav")).then(|| clip.clone()));
-        let stems = crate::render::render_stems(&project, rate, catalog, clips, (0.0, secs + 2.0 * pre as f64 / rate as f64), 0.0, &ids, |p| progress((i as f32 + p) / n));
+        let stems = crate::render::render_stems(&project, rate, catalog, clips, (0.0, secs + 2.0 * pre as f64 / rate as f64), 0.0, &ids, |p| progress((i as f32 + p.done) / n));
         let mut stems = stems.into_iter().map(|s| mono(&s));
         let wet = stems.next().ok_or("the render came back short")?;
         if let Some(dry) = stems.next() {

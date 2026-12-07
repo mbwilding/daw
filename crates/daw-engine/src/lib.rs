@@ -34,7 +34,7 @@ pub use instrument::source_audio;
 pub use perf::{FxCost, Performance, TrackCost};
 pub use processor::{Captured, Feed, Lead, LiveMidi, Processor, SCRUB_SEGMENT, ScrubMode};
 pub use record::{LIVE_FRAMES, Live, LiveTake, MAX_INPUTS, RecordPlan, RecordTarget, Recording, Speed};
-pub use render::{TAIL_SECS, clips, interleaved_clip, needs_render, render, render_master, render_range, render_stems, subproject};
+pub use render::{Chunk, Keep, TAIL_SECS, clips, interleaved_clip, needs_render, render, render_master, render_range, render_stems, subproject};
 pub use daw_host;
 
 use daw_core::{Project, TrackId};
@@ -2447,11 +2447,35 @@ mod tests {
         let project = with_item(0.5, 0.0, 0.5);
         let c = clip(48_000, 0.5);
         let mut last = 0.0;
-        let out = render(&project, 48_000, &Default::default(), |_| Some(c.clone()), |p| last = p);
+        let out = render(&project, 48_000, &Default::default(), |_| Some(c.clone()), |p| last = p.done);
         assert_eq!(out.len(), ((1.0 + TAIL_SECS) * 48_000.0) as usize * 2);
         assert_eq!(last, 1.0);
         assert_eq!(peak(&out[..24_000 * 2]), 0.0, "no metronome");
         assert!(peak(&out[30_000 * 2..40_000 * 2]) > 0.3);
+    }
+
+    /// What a render's watcher sees, chunk by chunk, is the render itself, lined up past plugin
+    /// latency; and it can stop the render.
+    #[test]
+    fn a_renders_watcher_sees_it_as_it_is_made_and_can_stop_it() {
+        let mut project = with_item(0.5, 0.0, 0.5);
+        project.tracks[0].fx.push(daw_core::FxSlot::builtin(daw_core::Builtin::new("Limiter").unwrap()));
+        let c = clip(48_000, 0.5);
+        let mut seen = Vec::new();
+        let out = render(&project, 48_000, &Default::default(), |_| Some(c.clone()), |p| {
+            assert_eq!((p.at * 2, p.frames * 2, p.channels), (seen.len(), ((1.0 + TAIL_SECS) * 48_000.0) as usize * 2, 2));
+            seen.extend_from_slice(p.audio);
+        });
+        let (mut engine, _p) = Engine::offline(&project, 48_000);
+        engine.sync(&project, |_| Some(c.clone()));
+        assert!(engine.latency() > 0, "the limiter looks ahead");
+        assert!(out == seen, "the chunks are the render");
+        let mut chunks = 0;
+        render(&project, 48_000, &Default::default(), |_| Some(c.clone()), |_| {
+            chunks += 1;
+            chunks < 2
+        });
+        assert_eq!(chunks, 2, "it stops when told");
     }
 
     #[test]

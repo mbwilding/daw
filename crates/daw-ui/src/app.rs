@@ -231,6 +231,8 @@ pub struct State {
     pub render_progress: f32,
     /// What the last render made and how loud each file is.
     pub render_stats: Vec<crate::media::Rendered>,
+    /// The render window: the render running or last finished, until it's closed.
+    pub render_watch: Option<crate::render_watch::Watch>,
     /// The render settings used last, to start the dialog from.
     pub render_spec: daw_core::render::RenderSpec,
     /// The folder renders went to last, and the file name pattern, as REAPER keeps its render
@@ -738,6 +740,7 @@ impl State {
             render_video: Default::default(),
             render_progress: 0.0,
             render_stats: Vec::new(),
+            render_watch: None,
             render_spec: Default::default(),
             render_folder: None,
             render_pattern: None,
@@ -3469,6 +3472,8 @@ pub fn run(options: Options) {
                 s.io_window = Some(s.selected);
             }),
             ("render", crate::demo::render),
+            ("render-progress", crate::demo::render_progress),
+            ("render-done", crate::demo::render_done),
             ("big", crate::demo::big),
             ("actions", |s| {
                 crate::demo::items(s);

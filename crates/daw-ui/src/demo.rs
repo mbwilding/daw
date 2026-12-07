@@ -270,6 +270,44 @@ pub fn render(s: &mut State) {
     s.render_dialog = Some(crate::views::render::RenderDialog { spec, folder, stems: crate::views::render::Stems::All, source: crate::views::render::Source::MasterAndStems });
 }
 
+/// The render window most of the way through a song that goes over 0 dB in its last chorus.
+pub fn render_progress(s: &mut State) {
+    s.render_watch = Some(watch_of_a_song(0.62));
+    let (_tx, rx) = std::sync::mpsc::channel();
+    s.rendering = Some(rx);
+}
+
+/// The render window once the song is done, with each file's levels.
+pub fn render_done(s: &mut State) {
+    render(s);
+    s.render_dialog = None;
+    let mut w = watch_of_a_song(1.0);
+    w.took = Some(std::time::Duration::from_secs_f64(9.4));
+    s.render_watch = Some(w);
+}
+
+fn watch_of_a_song(done: f32) -> crate::render_watch::Watch {
+    use crate::render_watch::{BINS, Watch};
+    let mut w = Watch::new(3, 3.0 * 64.0);
+    w.started = std::time::Instant::now().checked_sub(std::time::Duration::from_secs_f64(5.8 * done as f64 / 0.62)).unwrap_or_else(std::time::Instant::now);
+    (w.file, w.name, w.done) = (((done * 3.0) as usize).min(2), "Demo song - Chorus.flac".into(), done);
+    w.filled = ((done * 3.0).fract() * BINS as f32) as usize;
+    if done >= 1.0 {
+        w.filled = BINS;
+    }
+    for k in 0..BINS {
+        let t = k as f32 / BINS as f32;
+        let section = if t < 0.2 { 0.35 } else if t < 0.45 { 0.55 } else if t < 0.55 { 0.3 } else { 0.85 };
+        let beat = 0.75 + 0.25 * ((k as f32 * 0.9).sin() * (k as f32 * 0.13).cos()).abs();
+        let v = (section * beat).min(1.2) + if t > 0.8 && k % 37 < 2 { 0.3 } else { 0.0 };
+        w.bins[k] = v;
+        w.over[k] = v > 1.0;
+    }
+    w.overs = w.over[..w.filled].iter().filter(|&&o| o).count() as u64 * 7;
+    w.peak = w.bins[..w.filled].iter().copied().fold(0.0, f32::max);
+    w
+}
+
 /// A file dragged over the bass track before anything is known of it, and one dropped on the
 /// pad track still waiting for its length.
 pub fn loading(s: &mut State) {

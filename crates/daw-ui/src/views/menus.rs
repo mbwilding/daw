@@ -152,6 +152,9 @@ fn file_menu(s: &State) -> PopupMenu {
         .item(item("project-notes", "Project notes…"))
         .separator()
         .item(item("render", "Render…").enabled(s.project.end() > 0.0))
+        .item(item("render-window", "Show render progress").enabled(s.render_watch.is_some()))
+        .item(item("render-pause", if s.render_watch.as_ref().is_some_and(|w| w.paused()) { "Resume render" } else { "Pause render" }).enabled(s.rendering.is_some()))
+        .item(item("render-stop", "Stop render").enabled(s.rendering.is_some()))
         .submenu(format!("Queued renders ({})", s.render_queue.len()), queued)
         .item(item("render-matrix", "Region render matrix…").enabled(!s.project.regions.is_empty() || s.project.end() > 0.0))
         .separator()
@@ -591,6 +594,12 @@ pub enum Cmd {
     Save,
     SaveAs,
     Render,
+    /// Show the render window again after hiding it.
+    RenderWindow,
+    /// Pause the running render, or carry it on.
+    RenderPause,
+    /// Stop the running render and the queue behind it.
+    RenderStop,
     RenderQueue,
     RenderQueueClear,
     Quit,
@@ -1051,6 +1060,9 @@ impl Cmd {
             "save" => Cmd::Save,
             "save-as" => Cmd::SaveAs,
             "render" => Cmd::Render,
+            "render-window" => Cmd::RenderWindow,
+            "render-pause" => Cmd::RenderPause,
+            "render-stop" => Cmd::RenderStop,
             "render-queue" => Cmd::RenderQueue,
             "render-queue-clear" => Cmd::RenderQueueClear,
             "quit" => Cmd::Quit,
@@ -1532,6 +1544,9 @@ pub fn run(s: &mut State, cmd: Cmd) -> Ran {
         Cmd::Save => return Ran::Ui(Ui::Save),
         Cmd::SaveAs => return Ran::Ui(Ui::SaveAs),
         Cmd::Render => return Ran::Ui(Ui::Render),
+        Cmd::RenderWindow => s.show_render_window(),
+        Cmd::RenderPause => s.pause_render(),
+        Cmd::RenderStop => s.stop_render(),
         Cmd::RenderQueue => s.run_render_queue(),
         Cmd::RenderQueueClear => s.clear_render_queue(),
         Cmd::Quit => return Ran::Ui(Ui::Quit),

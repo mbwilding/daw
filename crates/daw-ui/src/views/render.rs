@@ -488,7 +488,7 @@ fn toggle(key: &str, on: bool, name: &str, enabled: bool, flip: fn(&mut RenderDi
 }
 
 /// The levels of each file the last render made or measured.
-fn stats(s: &State) -> Option<El> {
+pub(super) fn stats(s: &State) -> Option<El> {
     if s.render_stats.is_empty() {
         return None;
     }
