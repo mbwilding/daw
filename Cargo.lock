@@ -1446,6 +1446,7 @@ dependencies = [
  "igd-next",
  "libc",
  "log",
+ "midir",
  "naga",
  "png 0.18.1",
  "rhai",

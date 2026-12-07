@@ -1,0 +1,642 @@
+//! Control surfaces: hardware that drives the app and shows what it's doing, set up as REAPER's
+//! Preferences > Control/OSC/web sets them up, and kept in this machine's settings.
+//!
+//! Each surface's MIDI ports run on a thread of their own ([`midi_port`]), so a busy or missing
+//! port is a notice, never a hang. What a device sends becomes [`Act`]s, which run as the menu
+//! commands and project edits the mouse and MCP use, so they undo and reach collaborators. What
+//! a device shows comes from one [`Model`] of the project built each frame; each surface
+//! compares it with what it sent before and sends only what changed.
+//!
+//! A kind of surface implements [`Surface`]: it answers the device's messages with acts and
+//! turns a [`View`] (the model through its bank of tracks) into messages. To add one, add it
+//! to `daw_core::control_surface::SurfaceKind`, give it a file here and make it in [`make`].
+
+pub mod komplete_kontrol;
+pub mod midi_port;
+pub mod model;
+
+use crate::app::State;
+use crate::views::prefs::Row;
+use daw_core::control_surface::{ControlSurface, SurfaceKind, SurfaceTracks};
+use daw_core::{Edit, TrackId};
+pub use midi_port::{Event, Out, Port};
+pub use model::{FxView, Model, View};
+use rune_ui::{PopupItem, PopupMenu};
+
+/// A kind of surface's half of the conversation with its device.
+pub trait Surface {
+    /// Start talking to the device, as a handshake does.
+    fn open(&mut self, out: &mut Out);
+    /// A message from the device: what it asks of the app, and any reply.
+    fn receive(&mut self, message: &[u8], view: &View, acts: &mut Vec<Act>, out: &mut Out);
+    /// Bring the device up to date with `view`, sending only what changed since last time.
+    fn show(&mut self, view: &View, out: &mut Out);
+    /// Leave the device as it was found, as a goodbye does.
+    fn close(&mut self, out: &mut Out);
+    /// Its knobs reach the focused effect's parameters, so its view needs them.
+    fn wants_fx(&self) -> bool {
+        false
+    }
+    /// How it's getting on beyond its ports being open, such as waiting for the device.
+    fn status(&self) -> Option<String> {
+        None
+    }
+}
+
+/// Make the surface for a kind.
+pub fn make(kind: SurfaceKind) -> Box<dyn Surface> {
+    match kind {
+        SurfaceKind::KompleteKontrol => Box::new(komplete_kontrol::KompleteKontrol::default()),
+    }
+}
+
+/// What a surface asks of the app. Slots count from 0 in its bank of tracks or its page of
+/// parameters; `None` for a track is the selected one.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Act {
+    /// Run a menu command by its id, as the menus and MCP's command tool do.
+    Command(&'static str),
+    /// Move the bank this many banks along.
+    Bank(i32),
+    /// Select the track this many along from the selected one.
+    Track(i32),
+    /// Select the track in a slot, alone.
+    Select(usize),
+    Mute(Option<usize>),
+    Solo(Option<usize>),
+    Arm(Option<usize>),
+    /// Move a fader by this much of its travel.
+    Volume(Option<usize>, f32),
+    /// Move a pan by this much, 2 being from hard left to hard right.
+    Pan(Option<usize>, f32),
+    /// Move the parameter in a slot of the page by this much of its range.
+    Param(usize, f32),
+    /// Show the page of parameters this many along.
+    Page(i32),
+    /// Focus the effect this many along the selected track's chain.
+    FxStep(i32),
+    /// Focus the effect at this place in the selected track's chain.
+    Fx(usize),
+    Tempo(f64),
+}
+
+/// Whether a surface's ports are open.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Status {
+    Opening,
+    Open,
+    Failed(String),
+}
+
+/// A surface that's on: its device's ports, its half of the conversation and where it is.
+struct Running {
+    config: ControlSurface,
+    port: Port,
+    status: Status,
+    driver: Box<dyn Surface>,
+    /// Where its bank starts, in the tracks it steps through.
+    start: usize,
+    page: usize,
+    /// The selected track its bank last moved to.
+    followed: Option<TrackId>,
+    fx: FxView,
+    /// When its ports were last opened, to try again a while after they fail.
+    opened: f64,
+}
+
+/// A fader or pan a surface is turning: how it was, for undo, and when it last moved.
+struct Turn {
+    id: TrackId,
+    pan: bool,
+    before: Edit,
+    last: f64,
+}
+
+/// How long a knob rests before its turn is one undo step, as MIDI learn's movements.
+const REST: f64 = 0.4;
+/// How long after its ports fail a surface tries them again.
+const RETRY: f64 = 5.0;
+/// How long the list of MIDI ports is kept before it's looked up again.
+const PORTS_FOR: f64 = 2.0;
+
+/// The MIDI inputs and outputs there are, by name.
+#[derive(Clone, Default)]
+pub struct Ports {
+    pub inputs: Vec<String>,
+    pub outputs: Vec<String>,
+}
+
+/// The surfaces that are on, and the model they all read.
+#[derive(Default)]
+pub struct Surfaces {
+    running: Vec<Running>,
+    /// Ports closing on their threads, and the input each held until it's done.
+    closing: Vec<(Option<String>, std::thread::JoinHandle<()>)>,
+    model: Model,
+    turns: Vec<Turn>,
+    /// Open every surface afresh on the next frame.
+    refresh: bool,
+    /// The MIDI inputs and outputs there are, looked up at most every [`PORTS_FOR`] seconds
+    /// since views ask on every rebuild.
+    ports: std::cell::RefCell<Option<(std::time::Instant, Ports)>>,
+    /// The fake devices behind tests' surfaces, by surface id.
+    #[cfg(test)]
+    pub devices: Vec<(u32, midi_port::Device)>,
+}
+
+impl Surfaces {
+    /// A knob is turning, so frames must keep coming until it rests.
+    pub fn busy(&self) -> bool {
+        !self.turns.is_empty() || !self.closing.is_empty() || self.running.iter().any(|r| r.status == Status::Opening)
+    }
+
+    /// The MIDI ports there are, as of a moment ago.
+    pub fn ports(&self) -> std::cell::Ref<'_, Ports> {
+        let stale = self.ports.borrow().as_ref().is_none_or(|(at, _)| at.elapsed().as_secs_f64() > PORTS_FOR);
+        if stale {
+            let ports = Ports { inputs: daw_engine::Engine::midi_input_ports(), outputs: daw_engine::Engine::midi_outputs() };
+            *self.ports.borrow_mut() = Some((std::time::Instant::now(), ports));
+        }
+        std::cell::Ref::map(self.ports.borrow(), |p| &p.as_ref().expect("just looked up").1)
+    }
+
+    /// How surface `id` is getting on, in words.
+    pub fn status(&self, c: &ControlSurface) -> String {
+        if c.off {
+            return "Off".into();
+        }
+        let Some(r) = self.running.iter().find(|r| r.config.id == c.id) else { return "Starting".into() };
+        match &r.status {
+            Status::Opening => "Opening its ports".into(),
+            Status::Failed(why) => why.clone(),
+            Status::Open => match r.driver.status() {
+                Some(s) => format!("Connected: {s}"),
+                None => "Connected".into(),
+            },
+        }
+    }
+
+    /// The MIDI inputs surfaces hold or are letting go of, which tracks don't hear.
+    fn held(&self, wanted: &[ControlSurface]) -> Vec<String> {
+        let mut held: Vec<String> = wanted.iter().filter_map(|c| c.held_input()).chain(self.closing.iter().filter_map(|(p, _)| p.as_deref())).map(str::to_string).collect();
+        held.sort();
+        held.dedup();
+        held
+    }
+}
+
+impl Running {
+    fn start(config: ControlSurface, t: f64, surfaces: &mut Surfaces, wake: Option<rune_ui::Waker>) -> Running {
+        #[cfg(test)]
+        let port = {
+            let _ = wake;
+            let (port, device) = Port::fake();
+            surfaces.devices.retain(|(id, _)| *id != config.id);
+            surfaces.devices.push((config.id, device));
+            port
+        };
+        #[cfg(not(test))]
+        let port = {
+            let _ = &surfaces;
+            Port::open(config.input.clone(), config.output.clone(), wake)
+        };
+        Running { start: config.offset as usize, driver: make(config.kind), config, port, status: Status::Opening, page: 0, followed: None, fx: FxView::default(), opened: t }
+    }
+
+    /// Say goodbye if it got as far as hello, and close its ports.
+    fn stop(mut self) -> Option<(Option<String>, std::thread::JoinHandle<()>)> {
+        if self.status == Status::Open {
+            let mut out = Out::default();
+            self.driver.close(&mut out);
+            self.port.send(out);
+        }
+        let input = self.config.input.clone();
+        self.port.close().map(|h| (input, h))
+    }
+
+    /// Move the bank to show the selected track when it's a different one than before.
+    fn follow(&mut self, model: &Model) {
+        let order = model.order(self.config.tracks);
+        let size = self.config.bank();
+        let selected = model.selected.and_then(|i| model.tracks.get(i)).map(|s| s.id);
+        if self.config.follow && selected != self.followed {
+            self.followed = selected;
+            if let Some(at) = order.iter().position(|&i| Some(i) == model.selected)
+                && !(self.start..self.start + size).contains(&at)
+            {
+                self.start = at - at % size;
+            }
+        }
+        self.start = self.start.min(order.len().saturating_sub(1));
+    }
+}
+
+impl Drop for Surfaces {
+    fn drop(&mut self) {
+        let mut threads: Vec<_> = std::mem::take(&mut self.running).into_iter().filter_map(Running::stop).map(|(_, h)| h).collect();
+        threads.extend(self.closing.drain(..).map(|(_, h)| h));
+        let until = std::time::Instant::now() + std::time::Duration::from_millis(500);
+        while threads.iter().any(|h| !h.is_finished()) && std::time::Instant::now() < until {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+    }
+}
+
+impl State {
+    /// A frame's work for the control surfaces: start and stop them as the settings ask, act on
+    /// what their devices sent and send each what changed. Returns whether the window changed.
+    pub fn surfaces_tick(&mut self, t: f64, dt: f32) -> bool {
+        if self.settings.surfaces.is_empty() && self.surfaces.running.is_empty() && self.surfaces.closing.is_empty() {
+            return false;
+        }
+        let mut sf = std::mem::take(&mut self.surfaces);
+        let mut changed = self.reconcile_surfaces(&mut sf, t);
+        sf.model.build(self, dt);
+        let mut acts = Vec::new();
+        let mut asked = Vec::new();
+        {
+            let Surfaces { running, model, .. } = &mut sf;
+            for (k, r) in running.iter_mut().enumerate() {
+                let mut out = Out::default();
+                while let Some(e) = r.port.take() {
+                    match e {
+                        Event::Opened => {
+                            r.status = Status::Open;
+                            r.driver.open(&mut out);
+                        }
+                        Event::Failed(why) => {
+                            if r.status != Status::Failed(why.clone()) {
+                                self.notice = Some(format!("{}: {why}", r.config.kind.label()));
+                            }
+                            r.status = Status::Failed(why);
+                            r.opened = t;
+                        }
+                        Event::Message(m) => {
+                            let view = View { model, order: model.order(r.config.tracks), start: r.start, size: r.config.bank(), fx: Some(&r.fx) };
+                            r.driver.receive(&m, &view, &mut asked, &mut out);
+                            acts.extend(asked.drain(..).map(|a| (k, a)));
+                        }
+                    }
+                    changed = true;
+                }
+                r.port.send(out);
+            }
+        }
+        if !acts.is_empty() {
+            for (k, a) in acts {
+                self.surface_act(&mut sf, k, a, t);
+            }
+            sf.model.build(self, 0.0);
+        }
+        let Surfaces { running, model, turns, .. } = &mut sf;
+        for r in running.iter_mut() {
+            r.follow(model);
+            if r.status != Status::Open {
+                continue;
+            }
+            if r.driver.wants_fx() {
+                r.fx.update(self, r.page, r.config.bank());
+                r.page = r.fx.page;
+            }
+            let view = View { model, order: model.order(r.config.tracks), start: r.start, size: r.config.bank(), fx: r.driver.wants_fx().then_some(&r.fx) };
+            let mut out = Out::default();
+            r.driver.show(&view, &mut out);
+            r.port.send(out);
+        }
+        changed |= self.settle_turns(turns, t);
+        self.surfaces = sf;
+        changed
+    }
+
+    /// Start, stop and change surfaces to match the settings, keeping their inputs from tracks.
+    fn reconcile_surfaces(&mut self, sf: &mut Surfaces, t: f64) -> bool {
+        let mut changed = false;
+        let refresh = std::mem::take(&mut sf.refresh);
+        let mut k = 0;
+        while k < sf.running.len() {
+            let r = &sf.running[k];
+            let wanted = self.settings.surfaces.iter().find(|c| c.id == r.config.id && !c.off);
+            let retry = matches!(r.status, Status::Failed(_)) && t - r.opened >= RETRY;
+            match wanted {
+                Some(c) if !refresh && !retry && (c.kind, &c.input, &c.output) == (r.config.kind, &r.config.input, &r.config.output) => {
+                    if *c != r.config {
+                        let r = &mut sf.running[k];
+                        if c.offset != r.config.offset || c.tracks != r.config.tracks {
+                            r.start = c.offset as usize;
+                        }
+                        r.config = c.clone();
+                        changed = true;
+                    }
+                    k += 1;
+                }
+                _ => {
+                    let r = sf.running.remove(k);
+                    sf.closing.extend(r.stop());
+                    changed = true;
+                }
+            }
+        }
+        sf.closing.retain(|(_, h)| !h.is_finished());
+        let held = sf.held(&self.settings.surfaces);
+        if let Some(e) = self.engine.as_mut() {
+            e.skip_midi_inputs(&held);
+        }
+        let busy: Vec<String> = sf.closing.iter().filter_map(|(p, _)| p.clone()).collect();
+        for c in self.settings.surfaces.iter().filter(|c| !c.off) {
+            if sf.running.iter().any(|r| r.config.id == c.id) || c.input.as_ref().is_some_and(|p| busy.contains(p)) {
+                continue;
+            }
+            let r = Running::start(c.clone(), t, sf, self.waker.clone());
+            sf.running.push(r);
+            changed = true;
+        }
+        changed
+    }
+
+    /// Do what a surface asked.
+    fn surface_act(&mut self, sf: &mut Surfaces, k: usize, act: Act, t: f64) {
+        let Surfaces { running, model, turns, .. } = sf;
+        let Some(r) = running.get_mut(k) else { return };
+        let order = model.order(r.config.tracks);
+        let size = r.config.bank();
+        let track = |slot: Option<usize>| match slot {
+            Some(k) => order.get(r.start + k).and_then(|&i| model.tracks.get(i)).map(|s| s.id),
+            None => model.selected.and_then(|i| model.tracks.get(i)).map(|s| s.id),
+        };
+        match act {
+            Act::Command(id) => {
+                if let Some(cmd) = crate::views::menus::Cmd::parse(id) {
+                    let _ = crate::views::menus::run(self, cmd);
+                }
+            }
+            Act::Bank(n) => {
+                let to = r.start as i64 + n as i64 * size as i64;
+                if to >= 0 && (to as usize) < order.len() {
+                    r.start = to as usize;
+                }
+            }
+            Act::Track(n) => {
+                let at = order.iter().position(|&i| Some(i) == model.selected);
+                let to = match at {
+                    Some(at) => (at as i64 + n as i64).clamp(0, order.len() as i64 - 1) as usize,
+                    None => 0,
+                };
+                if let Some(id) = order.get(to).and_then(|&i| model.tracks.get(i)).map(|s| s.id) {
+                    self.select_tracks(&[id]);
+                }
+            }
+            Act::Select(slot) => {
+                if let Some(id) = track(Some(slot)) {
+                    self.select_tracks(&[id]);
+                }
+            }
+            Act::Mute(slot) | Act::Solo(slot) | Act::Arm(slot) => {
+                let what = match act {
+                    Act::Mute(_) => "Mute",
+                    Act::Solo(_) => "Solo",
+                    _ => "Arm",
+                };
+                if let Some(id) = track(slot) {
+                    self.toggle_track(id, what);
+                }
+            }
+            Act::Volume(slot, by) | Act::Pan(slot, by) => {
+                if let Some(id) = track(slot) {
+                    self.surface_turn(turns, id, matches!(act, Act::Pan(..)), by, t);
+                }
+            }
+            Act::Param(slot, by) => {
+                let (Some(owner), Some(focus)) = (r.fx.track, r.fx.focus) else { return };
+                let Some(fx) = self.project.chain_of(Some(owner)).and_then(|c| c.get(focus)).map(|f| f.id) else { return };
+                let Some(p) = r.fx.params.get_mut(slot) else { return };
+                let norm = (p.norm + by).clamp(0.0, 1.0);
+                let norm = if p.switch { (by > 0.0) as u8 as f32 } else { norm };
+                p.norm = norm;
+                let target = daw_core::midi_map::MidiTarget { owner: Some(owner), fx, param: p.index as u16 };
+                if self.move_param(target, norm, t) {
+                    self.sync();
+                }
+            }
+            Act::Page(n) => r.page = (r.page as i64 + n as i64).clamp(0, r.fx.pages.saturating_sub(1) as i64) as usize,
+            Act::FxStep(n) => {
+                let count = r.fx.names.len() as i64;
+                if count > 0 {
+                    let at = r.fx.focus.map_or(0, |f| f as i64 + n as i64).clamp(0, count - 1);
+                    self.fx_focus = Some(at as usize);
+                    r.page = 0;
+                }
+            }
+            Act::Fx(at) => {
+                if at < r.fx.names.len() {
+                    self.fx_focus = Some(at);
+                    r.page = 0;
+                }
+            }
+            Act::Tempo(bpm) => {
+                let e = self.tempo_here(bpm.clamp(daw_core::tempo::MIN_BPM, daw_core::tempo::MAX_BPM));
+                self.edit("Tempo", e);
+            }
+        }
+    }
+
+    /// Move a track's fader or pan from a knob, as a drag does: in place, recording automation
+    /// that's writing, and one undo step once the knob rests.
+    fn surface_turn(&mut self, turns: &mut Vec<Turn>, id: TrackId, pan: bool, by: f32, t: f64) {
+        use crate::kit::scale::{db_to_top, top_to_db};
+        let Some(tr) = self.project.track(id) else { return };
+        let edit = if pan { Edit::Pan { id, pan: (tr.pan + by).clamp(-1.0, 1.0) } } else { Edit::Volume { id, db: top_to_db((db_to_top(tr.volume_db) - by).clamp(0.0, 1.0)) } };
+        self.automate(&edit, true);
+        let Ok(before) = edit.apply(&mut self.project) else { return };
+        match turns.iter_mut().find(|x| x.id == id && x.pan == pan) {
+            Some(x) => x.last = t,
+            None => turns.push(Turn { id, pan, before, last: t }),
+        }
+        self.sync();
+    }
+
+    /// Make each knob turn that has rested by `t` one undo step.
+    fn settle_turns(&mut self, turns: &mut Vec<Turn>, t: f64) -> bool {
+        let mut done = false;
+        let mut k = 0;
+        while k < turns.len() {
+            if t - turns[k].last < REST {
+                k += 1;
+                continue;
+            }
+            let x = turns.swap_remove(k);
+            if let Some(tr) = self.project.track(x.id) {
+                let now = if x.pan { Edit::Pan { id: x.id, pan: tr.pan } } else { Edit::Volume { id: x.id, db: tr.volume_db } };
+                self.automate(&now, false);
+            }
+            self.history.record(if x.pan { "Pan" } else { "Volume" }, x.before);
+            done = true;
+        }
+        done
+    }
+
+    /// Add a surface of `kind`, on the first ports that look like its device's.
+    pub fn add_surface(&mut self, kind: SurfaceKind) -> u32 {
+        let id = daw_core::control_surface::next_id(&self.settings.surfaces);
+        let mut c = ControlSurface::new(id, kind);
+        *self.surfaces.ports.borrow_mut() = None;
+        let ports = self.surfaces.ports();
+        c.input = ports.inputs.iter().find(|p| kind.matches_port(p)).cloned();
+        c.output = ports.outputs.iter().find(|p| kind.matches_port(p)).cloned();
+        drop(ports);
+        self.settings.surfaces.push(c);
+        self.save_settings();
+        id
+    }
+
+    /// Change surface `id`'s settings, keeping them.
+    pub fn change_surface(&mut self, id: u32, f: impl FnOnce(&mut ControlSurface)) -> bool {
+        let Some(c) = self.settings.surfaces.iter_mut().find(|c| c.id == id) else { return false };
+        f(c);
+        self.save_settings();
+        true
+    }
+
+    pub fn remove_surface(&mut self, id: u32) -> bool {
+        let before = self.settings.surfaces.len();
+        self.settings.surfaces.retain(|c| c.id != id);
+        self.save_settings();
+        self.settings.surfaces.len() != before
+    }
+
+    /// REAPER's "Control surface: refresh all surfaces": open each again and send it everything.
+    pub fn refresh_surfaces(&mut self) {
+        self.surfaces.refresh = true;
+        *self.surfaces.ports.borrow_mut() = None;
+    }
+}
+
+/// A Control/OSC/web page command, parsed from its id.
+#[derive(Clone, Debug, PartialEq)]
+pub enum SurfaceCmd {
+    Add(SurfaceKind),
+    Refresh,
+    Remove(u32),
+    Input(u32, Option<String>),
+    Output(u32, Option<String>),
+    Follow(u32),
+    Off(u32),
+    Offset(u32, u16),
+    Size(u32, u16),
+    Tracks(u32, SurfaceTracks),
+}
+
+/// The offsets and bank sizes the page offers.
+const OFFSETS: [u16; 9] = [0, 8, 16, 24, 32, 48, 64, 96, 128];
+const SIZES: [u16; 6] = [1, 4, 8, 16, 24, 32];
+
+impl SurfaceCmd {
+    pub fn parse(id: &str) -> Option<SurfaceCmd> {
+        if id == "surfaces-refresh" {
+            return Some(SurfaceCmd::Refresh);
+        }
+        let rest = id.strip_prefix("surface-")?;
+        if let Some(kind) = rest.strip_prefix("add-") {
+            return SurfaceKind::parse(kind).map(SurfaceCmd::Add);
+        }
+        let (n, what) = rest.split_once('-')?;
+        let n: u32 = n.parse().ok()?;
+        Some(match what {
+            "remove" => SurfaceCmd::Remove(n),
+            "follow" => SurfaceCmd::Follow(n),
+            "off" => SurfaceCmd::Off(n),
+            "in-none" => SurfaceCmd::Input(n, None),
+            "out-none" => SurfaceCmd::Output(n, None),
+            w if w.starts_with("in:") => SurfaceCmd::Input(n, Some(w[3..].to_string())),
+            w if w.starts_with("out:") => SurfaceCmd::Output(n, Some(w[4..].to_string())),
+            w if w.starts_with("offset-") => SurfaceCmd::Offset(n, w[7..].parse().ok()?),
+            w if w.starts_with("size-") => SurfaceCmd::Size(n, w[5..].parse().ok().filter(|s| *s > 0)?),
+            w if w.starts_with("tracks-") => SurfaceCmd::Tracks(n, SurfaceTracks::parse(&w[7..])?),
+            _ => return None,
+        })
+    }
+
+    pub fn run(self, s: &mut State) {
+        match self {
+            SurfaceCmd::Add(kind) => {
+                s.add_surface(kind);
+            }
+            SurfaceCmd::Refresh => s.refresh_surfaces(),
+            SurfaceCmd::Remove(n) => {
+                s.remove_surface(n);
+            }
+            SurfaceCmd::Input(n, port) => {
+                s.change_surface(n, |c| c.input = port);
+            }
+            SurfaceCmd::Output(n, port) => {
+                s.change_surface(n, |c| c.output = port);
+            }
+            SurfaceCmd::Follow(n) => {
+                s.change_surface(n, |c| c.follow = !c.follow);
+            }
+            SurfaceCmd::Off(n) => {
+                s.change_surface(n, |c| c.off = !c.off);
+            }
+            SurfaceCmd::Offset(n, offset) => {
+                s.change_surface(n, |c| c.offset = offset);
+            }
+            SurfaceCmd::Size(n, size) => {
+                s.change_surface(n, |c| c.size = Some(size));
+            }
+            SurfaceCmd::Tracks(n, tracks) => {
+                s.change_surface(n, |c| c.tracks = tracks);
+            }
+        }
+    }
+}
+
+/// A port picker: none, then each port there is, with the one in use kept even when it's gone.
+fn ports_menu(prefix: &str, ports: &[String], current: Option<&str>) -> PopupMenu {
+    let gone = current.filter(|c| !ports.iter().any(|p| p == c));
+    let options = std::iter::once((format!("{prefix}-none"), "None".to_string())).chain(ports.iter().map(String::as_str).chain(gone).map(|p| (format!("{prefix}:{p}"), p.to_string())));
+    PopupMenu::picker(options, &current.map_or(format!("{prefix}-none"), |p| format!("{prefix}:{p}")))
+}
+
+/// The Control/OSC/web page of Preferences: adding surfaces, then each one's settings.
+pub fn rows(s: &State) -> Vec<Row> {
+    let kinds = SurfaceKind::ALL.into_iter().fold(PopupMenu::new(), |m, k| m.item(PopupItem::new(format!("surface-add-{}", k.key()), k.label())));
+    let mut rows = vec![
+        Row::Group("Control surfaces"),
+        Row::Choice { title: "Add".into(), menu: kinds, enabled: true },
+        Row::Button { id: "surfaces-refresh".into(), title: "Refresh all surfaces".into(), enabled: !s.settings.surfaces.is_empty() },
+        Row::Note("A surface's MIDI input is kept from tracks: they don't record or play from it."),
+    ];
+    if s.settings.surfaces.is_empty() {
+        return rows;
+    }
+    let ports = s.surfaces.ports();
+    let (inputs, outputs) = (&ports.inputs, &ports.outputs);
+    for c in &s.settings.surfaces {
+        let id = c.id;
+        let pick = |what: &str, k: &str| format!("surface-{id}-{what}-{k}");
+        let mut offsets: Vec<u16> = OFFSETS.to_vec();
+        if !offsets.contains(&c.offset) {
+            offsets.push(c.offset);
+            offsets.sort_unstable();
+        }
+        let offsets = PopupMenu::picker(offsets.into_iter().map(|o| (pick("offset", &o.to_string()), if o == 0 { "None".to_string() } else { format!("{o} tracks") })), &pick("offset", &c.offset.to_string()));
+        let bank = c.bank() as u16;
+        let sizes = PopupMenu::picker(SIZES.into_iter().chain((!SIZES.contains(&bank)).then_some(bank)).map(|n| (pick("size", &n.to_string()), format!("{n} tracks"))), &pick("size", &bank.to_string()));
+        let tracks = PopupMenu::picker(SurfaceTracks::ALL.map(|t| (pick("tracks", t.key()), t.label().to_string())), &pick("tracks", c.tracks.key()));
+        rows.extend([
+            Row::Group(c.kind.label()),
+            Row::Text(format!("Surface {id}: {}", s.surfaces.status(c))),
+            Row::Choice { title: "MIDI input".into(), menu: ports_menu(&format!("surface-{id}-in"), inputs, c.input.as_deref()), enabled: true },
+            Row::Choice { title: "MIDI output".into(), menu: ports_menu(&format!("surface-{id}-out"), outputs, c.output.as_deref()), enabled: true },
+            Row::Choice { title: "Tracks".into(), menu: tracks, enabled: true },
+            Row::Choice { title: "Surface offset".into(), menu: offsets, enabled: true },
+            Row::Choice { title: "Tracks at once".into(), menu: sizes, enabled: c.kind.fixed_bank().is_none() },
+            Row::Toggle { id: format!("surface-{id}-follow"), title: "Follow the selected track".into(), on: c.follow, enabled: true },
+            Row::Toggle { id: format!("surface-{id}-off"), title: "Turned off".into(), on: c.off, enabled: true },
+            Row::Button { id: format!("surface-{id}-remove"), title: "Remove".into(), enabled: true },
+        ]);
+    }
+    rows
+}
+
+#[cfg(test)]
+mod tests;

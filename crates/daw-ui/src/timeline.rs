@@ -78,6 +78,25 @@ impl State {
         }
     }
 
+    /// REAPER's "Markers: Go to next marker/project end", or with false its previous marker or
+    /// the project's start.
+    pub fn step_marker(&mut self, next: bool) {
+        let at = self.cursor;
+        let marks = self.project.markers.iter().map(|m| m.position);
+        let to = if next { marks.filter(|&p| p > at + 1e-9).reduce(f64::min).unwrap_or_else(|| self.project.end()) } else { marks.filter(|&p| p < at - 1e-9).reduce(f64::max).unwrap_or(0.0) };
+        self.seek(to);
+    }
+
+    /// Move the loop points a grid line right, or left with false, keeping their length.
+    pub fn shift_loop(&mut self, right: bool) {
+        let (a, b) = self.project.loop_range;
+        if b <= a {
+            return;
+        }
+        let by = (crate::views::arrange::grid_next(self, a, right) - a).max(-a);
+        self.set_loop(Some((a + by, b + by)));
+    }
+
     /// Set the loop points, and the time selection with them, as in Reaper.
     pub fn set_loop(&mut self, range: Option<(f64, f64)>) {
         let range = range.map(|(a, b)| (a.min(b).max(0.0), a.max(b).max(0.0))).filter(|(a, b)| b - a > 1e-6);

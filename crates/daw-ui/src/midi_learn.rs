@@ -86,7 +86,7 @@ impl State {
         for k in 0..self.project.midi_maps.len() {
             let m = self.project.midi_maps[k];
             if let Some(&(_, v)) = latest.iter().find(|(c, _)| *c == m.control) {
-                moved |= self.midi_set(m, m.place(v), t);
+                moved |= self.move_param(m.target, m.place(v), t);
             }
         }
         if moved {
@@ -102,9 +102,10 @@ impl State {
         self.notice = Some(format!("{} moves {name}", control.label()));
     }
 
-    /// Move a mapped parameter to `norm` of its range, in place.
-    fn midi_set(&mut self, m: MidiMap, norm: f32, t: f64) -> bool {
-        let MidiTarget { owner, fx, param } = m.target;
+    /// Move a parameter to `norm` of its range, in place, as a controller or a surface's knob
+    /// does: a built-in's movement becomes one undo step once it rests ([`State::settle_midi`]).
+    pub fn move_param(&mut self, target: MidiTarget, norm: f32, t: f64) -> bool {
+        let MidiTarget { owner, fx, param } = target;
         if let Some(key) = self.project.chain_of(owner).and_then(|c| c.iter().find(|s| s.id == fx)?.plugin.as_ref()).map(|r| r.instance) {
             let Some(p) = self.engine.as_mut().and_then(|e| e.plugin(key)) else { return false };
             let Some(value) = p.params().get(param as usize).map(|i| i.denormalise(norm as f64)) else { return false };
@@ -114,7 +115,7 @@ impl State {
             p.set(param as usize, value);
             return true;
         }
-        let Some((slot, p)) = self.project.target_param(m.target) else { return false };
+        let Some((slot, p)) = self.project.target_param(target) else { return false };
         let value = p.denormalise(norm);
         if slot.get_param(param as usize) == Some(value) {
             return false;

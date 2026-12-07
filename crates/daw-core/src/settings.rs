@@ -181,6 +181,9 @@ pub struct Settings {
     /// own choice for the file when none is set.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub external_editor: Option<std::path::PathBuf>,
+    /// The control surfaces this machine drives, as REAPER's Control/OSC/web preferences.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub surfaces: Vec<crate::control_surface::ControlSurface>,
 }
 
 /// REAPER's Preferences > Project > Item loop defaults: which new items get "Loop source", so

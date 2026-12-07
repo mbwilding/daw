@@ -338,8 +338,12 @@ The menu bar, left to right. In a narrow window they fold into one menu, so ever
 | Record | `record` |
 | Repeat | `loop` |
 | Set loop points to time selection | `loop-to-selection` |
+| Move loop points left by grid | `loop-shift-left` |
+| Move loop points right by grid | `loop-shift-right` |
 | Go to start of project | `go-start` |
 | Go to end of project | `go-end` |
+| Go to previous marker or project start | `marker-prev` |
+| Go to next marker or project end | `marker-next` |
 | Go to marker > Marker 1 to 9 | `goto-marker-{1-9}` |
 | Tap tempo | `tap-tempo` |
 | Play rate > Set to 1.0 | `rate-reset` |
@@ -557,6 +561,25 @@ Options > Preferences… (`preferences`, Ctrl+P). Pages on the left, a search bo
 | Blur and glow > Full | `effects-full` |
 | Blur and glow > Low, to save power | `effects-low` |
 | Ambient background | `ambient` |
+
+### Control/OSC/web
+
+Control surfaces, kept in this machine's settings. Each surface added gets its own group of options, its commands numbered by its id (`{n}`).
+
+| Option | Cmd |
+| --- | --- |
+| Add > Komplete Kontrol S MK2 / A / M | `surface-add-komplete-kontrol` |
+| Refresh all surfaces | `surfaces-refresh` |
+| MIDI input > None | `surface-{n}-in-none` |
+| MIDI input > each port | `surface-{n}-in:{port}` |
+| MIDI output > None | `surface-{n}-out-none` |
+| MIDI output > each port | `surface-{n}-out:{port}` |
+| Tracks > All tracks / Tracks shown in the arrange / Tracks shown in the mixer | `surface-{n}-tracks-{all,arrange,mixer}` |
+| Surface offset > None to 128 tracks | `surface-{n}-offset-{tracks}` |
+| Tracks at once (for surfaces without a fixed bank) | `surface-{n}-size-{tracks}` |
+| Follow the selected track | `surface-{n}-follow` |
+| Turned off | `surface-{n}-off` |
+| Remove | `surface-{n}-remove` |
 
 ### Plug-ins
 

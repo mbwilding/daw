@@ -64,6 +64,8 @@ pub enum Row {
     Button { id: String, title: String, enabled: bool },
     /// A line explaining the rows around it.
     Note(&'static str),
+    /// A line saying how something is, such as a control surface's connection.
+    Text(String),
 }
 
 fn toggle(id: &str, title: &str, on: bool) -> Row {
@@ -82,6 +84,7 @@ impl Row {
     fn title(&self) -> &str {
         match self {
             Row::Group(t) | Row::Note(t) => t,
+            Row::Text(t) => t,
             Row::Toggle { title, .. } | Row::Choice { title, .. } | Row::Button { title, .. } => title,
         }
     }
@@ -104,6 +107,7 @@ pub const PREFERENCES: &[Page] = &[
     Page { name: "Editing behaviour", child: false, rows: editing },
     Page { name: "Mouse modifiers", child: true, rows: mouse },
     Page { name: "Appearance", child: false, rows: appearance },
+    Page { name: "Control/OSC/web", child: false, rows: crate::surfaces::rows },
     Page { name: "Plug-ins", child: false, rows: plugins },
     Page { name: "Video", child: false, rows: video_window },
 ];
@@ -321,7 +325,7 @@ pub fn menu(s: &State, page: &Page) -> PopupMenu {
             Row::Toggle { id, title, on, enabled } => m.item(PopupItem::new(id, title).checked(on).enabled(enabled)),
             Row::Button { id, title, enabled } => m.item(PopupItem::new(id, title).enabled(enabled)),
             Row::Choice { title, menu, enabled } => m.submenu_enabled(title, menu, enabled),
-            Row::Note(_) => m,
+            Row::Note(_) | Row::Text(_) => m,
         };
         first = false;
     }
@@ -405,7 +409,7 @@ fn search_edit(s: &mut State) -> &mut TextEdit {
 
 /// Whether `row` answers `query`, lower case: its title or its page's name holds it.
 fn matches(page: &Page, row: &Row, query: &str) -> bool {
-    !matches!(row, Row::Group(_) | Row::Note(_)) && (row.title().to_lowercase().contains(query) || page.name.to_lowercase().contains(query))
+    !matches!(row, Row::Group(_) | Row::Note(_) | Row::Text(_)) && (row.title().to_lowercase().contains(query) || page.name.to_lowercase().contains(query))
 }
 
 fn pick(s: &mut State, id: &str, tx: &mut Tx) {
@@ -417,6 +421,7 @@ fn row_el(r: Row, n: usize) -> Option<El> {
     Some(match r {
         Row::Group(t) => kit::label(t).pt(if n == 0 { 0.0 } else { 10.0 }),
         Row::Note(t) => text(t).font(SMALL).color(GHOST()).wrap(),
+        Row::Text(t) => text(t).font(BODY).color(TEXT_2()).wrap(),
         Row::Toggle { id, title, on, enabled } => {
             let face = kit::field::tick_face(&format!("pref-{id}"), on, false, &title, enabled);
             if enabled { face.on_press_tx(move |s: &mut State, tx: &mut Tx| pick(s, &id, tx)) } else { face }

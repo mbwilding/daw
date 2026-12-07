@@ -177,7 +177,19 @@ pub fn hfader<S: 'static>(key: &str, db: f32, h: f32, color: Color, aria: &str, 
 }
 
 pub fn pan_text(pan: f32) -> String {
-    if pan.abs() < 0.005 { "C".into() } else { format!("{}{:.0}", if pan < 0.0 { "L" } else { "R" }, pan.abs() * 100.0) }
+    let mut out = String::new();
+    write_pan(&mut out, pan);
+    out
+}
+
+/// A pan as "C", "L20" or "R35".
+pub fn write_pan(out: &mut String, pan: f32) {
+    use std::fmt::Write as _;
+    if pan.abs() < 0.005 {
+        out.push('C');
+    } else {
+        let _ = write!(out, "{}{:.0}", if pan < 0.0 { 'L' } else { 'R' }, pan.abs() * 100.0);
+    }
 }
 
 /// How a dragged number moves: change per point of travel, limits, and the double click value.

@@ -81,6 +81,8 @@ pub struct Engine {
     midi_taken: Vec<(i64, [u8; 3])>,
     midi_ports: Vec<midir::MidiInputConnection<()>>,
     midi_names: Vec<String>,
+    /// Inputs control surfaces hold, which tracks don't hear.
+    midi_skip: Vec<String>,
     midi_out: Option<midi_out::Sender>,
     midi_out_ring: Option<rtrb::Consumer<midi_out::OutMidi>>,
     catalog: daw_host::Catalog,
@@ -241,6 +243,7 @@ fn parts(project: &Project, info: DeviceInfo) -> Parts {
         midi_taken: Vec::new(),
         midi_ports: Vec::new(),
         midi_names: Vec::new(),
+        midi_skip: Vec::new(),
         midi_out: None,
         midi_out_ring: Some(out_rx),
         catalog: daw_host::Catalog::default(),
@@ -962,12 +965,15 @@ impl Engine {
         std::array::from_fn(|c| f32::from_bits(self.shared.input_peaks[c].swap(0, Ordering::Relaxed)))
     }
 
-    /// Listen to every MIDI input port.
+    /// Listen to every MIDI input port not already heard or held by a control surface.
     fn open_midi(&mut self) {
         let Ok(probe) = midir::MidiInput::new("daw") else { return };
         let ports = probe.ports();
         for port in ports {
             let name = probe.port_name(&port).unwrap_or_else(|_| "MIDI input".into());
+            if self.midi_names.contains(&name) || self.midi_skip.contains(&name) {
+                continue;
+            }
             let Ok(input) = midir::MidiInput::new("daw") else { continue };
             let ring = self.midi_in.clone();
             let controls = self.controls.clone();
@@ -1013,6 +1019,31 @@ impl Engine {
     /// MIDI output ports a track can send to.
     pub fn midi_outputs() -> Vec<String> {
         midi_out::available()
+    }
+
+    /// Every MIDI input port there is, whether it's listened to or not.
+    pub fn midi_input_ports() -> Vec<String> {
+        let Ok(probe) = midir::MidiInput::new("daw") else { return Vec::new() };
+        probe.ports().iter().filter_map(|p| probe.port_name(p).ok()).collect()
+    }
+
+    /// Leave the inputs in `skip` to control surfaces: stop listening to them, so tracks
+    /// neither record nor play from them, and listen again to any no longer skipped.
+    pub fn skip_midi_inputs(&mut self, skip: &[String]) {
+        if self.midi_skip == skip {
+            return;
+        }
+        let mut k = 0;
+        while k < self.midi_names.len() {
+            if skip.contains(&self.midi_names[k]) {
+                self.midi_names.remove(k);
+                self.midi_ports.remove(k);
+            } else {
+                k += 1;
+            }
+        }
+        self.midi_skip = skip.to_vec();
+        self.open_midi();
     }
 
     /// Whether output `name` is open, after a sync that uses it.

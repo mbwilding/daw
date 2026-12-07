@@ -14,6 +14,7 @@ use std::path::PathBuf;
 mod fx_chrome;
 mod jsfx;
 mod midi;
+mod surfaces;
 
 /// What a tool can reach beyond the state: the window's frame, when there is a window.
 pub struct Ctx<'a> {
@@ -115,6 +116,7 @@ fn make() -> Vec<Tool> {
     .chain(fx_chrome::tools())
     .chain(jsfx::tools())
     .chain(midi::tools())
+    .chain(surfaces::tools())
     .collect()
 }
 

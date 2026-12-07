@@ -124,6 +124,8 @@ pub struct State {
     pub mod_hover: Option<usize>,
     /// MIDI controllers being learned and moving parameters.
     pub midi: crate::midi_learn::MidiLearn,
+    /// The control surfaces that are on, and what they last showed.
+    pub surfaces: crate::surfaces::Surfaces,
     pub mb_band: Option<usize>,
     pub mb_grab: Option<crate::views::multiband::MbGrab>,
     pub sat_band: Option<usize>,
@@ -447,7 +449,7 @@ pub struct State {
     /// The change count when every track's slot was last found in place.
     slots_settled: Option<u64>,
     /// The engine's levels, kept to copy each frame's into.
-    feed: Option<daw_engine::Feed>,
+    pub(crate) feed: Option<daw_engine::Feed>,
     /// The settings' keys for the audio device's output and input channels.
     pub port_keys: (String, Option<String>),
     /// The group the groups panel shows the members of.
@@ -640,6 +642,7 @@ impl State {
             mod_more: Vec::new(),
             mod_hover: None,
             midi: Default::default(),
+            surfaces: Default::default(),
             mod_out: [0.0; 2 * daw_core::modulation::SOURCES],
             mb_band: None,
             mb_grab: None,
@@ -973,7 +976,7 @@ impl State {
 
     /// Write a control's change into its track's automation, if it's playing in a mode that
     /// writes. Called before the change applies, so a changed effect setting can be found.
-    fn automate(&mut self, edit: &Edit, held: bool) {
+    pub(crate) fn automate(&mut self, edit: &Edit, held: bool) {
         if !self.playing {
             return;
         }
@@ -1918,7 +1921,7 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
         tx.animated();
     }
     let midi = s.midi_poll(t);
-    if s.midi.moving() {
+    if s.midi.moving() || s.surfaces.busy() {
         tx.animated();
     }
     let asked = crate::mcp::answer(s, tx);
@@ -1940,6 +1943,7 @@ pub(crate) fn tick(s: &mut State, t: f64) -> bool {
     s.autosave_tick();
     s.fit_piano();
     let mut rebuild = s.notice_tick(t) | s.pace_effects(dt) | s.collab_tick(t);
+    rebuild |= s.surfaces_tick(t, dt);
     rebuild |= s.media_poll() | s.render_poll() | s.freeze_poll() | s.glue_poll() | s.transients_poll() | s.split_preview_tick() | s.subproject_poll() | s.resolve_param_lanes() | s.eq_match_poll() | s.palette_poll() | s.panels_poll() | s.record_poll() | s.plugin_scan_poll() | s.code_poll() | s.capture_poll() | s.models_poll() | s.browser.poll() | s.pictures_poll() | s.thumbs.poll();
     let routing = s.ease_slots(dt);
     rebuild |= routing;

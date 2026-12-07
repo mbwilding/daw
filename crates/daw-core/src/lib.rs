@@ -37,6 +37,7 @@ pub mod builtin;
 pub mod cc_lfo;
 pub mod click;
 pub mod container;
+pub mod control_surface;
 pub mod fx_chain_file;
 pub mod curve;
 pub mod edit;

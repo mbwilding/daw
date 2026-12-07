@@ -44,6 +44,7 @@ mod presets;
 mod razor;
 mod ripple;
 mod spacers;
+mod surfaces;
 mod recording;
 mod timeline;
 mod track_selection;

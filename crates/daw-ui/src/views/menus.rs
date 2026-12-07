@@ -99,9 +99,13 @@ pub fn transport_menu(s: &State) -> PopupMenu {
         .separator()
         .item(item("loop", "Repeat").checked(s.project.looping))
         .item(item("loop-to-selection", "Set loop points to time selection").enabled(s.selection.is_some_and(|(a, b)| b > a)))
+        .item(item("loop-shift-left", "Move loop points left by grid").enabled(s.project.loop_range.1 > s.project.loop_range.0))
+        .item(item("loop-shift-right", "Move loop points right by grid").enabled(s.project.loop_range.1 > s.project.loop_range.0))
         .separator()
         .item(item("go-start", "Go to start of project"))
         .item(item("go-end", "Go to end of project"))
+        .item(item("marker-prev", "Go to previous marker or project start"))
+        .item(item("marker-next", "Go to next marker or project end"))
         .submenu("Go to marker", markers)
         .separator()
         .item(item("tap-tempo", "Tap tempo"))
@@ -915,6 +919,12 @@ pub enum Cmd {
     JsSaveCopy,
     /// Close the open file in the code editor.
     JsClose,
+    /// Add, change or remove a control surface, from the Control/OSC/web preferences.
+    Surface(crate::surfaces::SurfaceCmd),
+    /// REAPER's "Markers: Go to next marker/project end", or with false the previous one or the start.
+    MarkerStep(bool),
+    /// Move the loop points a grid line right, or left with false.
+    LoopShift(bool),
 }
 
 impl Cmd {
@@ -1234,6 +1244,11 @@ impl Cmd {
             l if l.starts_with("layout-delete-") => Cmd::LayoutDelete(l[14..].parse().ok()?),
             "track-io" => Cmd::TrackIo,
             "master-io" => Cmd::MasterIo,
+            "marker-next" => Cmd::MarkerStep(true),
+            "marker-prev" => Cmd::MarkerStep(false),
+            "loop-shift-right" => Cmd::LoopShift(true),
+            "loop-shift-left" => Cmd::LoopShift(false),
+            m if m.starts_with("surface") => Cmd::Surface(crate::surfaces::SurfaceCmd::parse(m)?),
             _ => {
                 if let Some(port) = id.strip_prefix("out:") {
                     Cmd::MidiOut(Some(port.to_string()))
@@ -1565,6 +1580,9 @@ pub fn run(s: &mut State, cmd: Cmd) -> Ran {
         Cmd::MacroRecord => s.toggle_macro_recording(),
         Cmd::CustomEdit(name) => s.edit_custom(name.as_deref()),
         Cmd::Stop => s.stop(),
+        Cmd::Surface(c) => c.run(s),
+        Cmd::MarkerStep(next) => s.step_marker(next),
+        Cmd::LoopShift(right) => s.shift_loop(right),
         Cmd::GoStart => s.seek(0.0),
         Cmd::GoEnd => {
             let end = s.project.end();
