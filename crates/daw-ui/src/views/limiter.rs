@@ -3,14 +3,14 @@
 use super::dynamics::key_bar;
 use super::fx_kit::{action, bar, change, controls, dial, grab, group, knob_group, knobs, picker, toggle};
 use crate::app::State;
-use crate::kit::{Axis, Gesture, Level, stat};
+use crate::kit::{Axis, Gesture, Level};
 use crate::lives::{FxMeters, LABEL_W};
 use crate::theme::*;
 use daw_core::TrackId;
 use daw_core::fx::{Builtin, Dither, DisplayMode, Limiter, LimiterMeter, LimiterStyle, LoudnessScale, LoudnessTarget, LoudnessTime, MeterScale, Oversampling, Shaping};
 use rune_ui::{Color, Drag, El, Live, LiveText, Tx, col, el, row, text};
 
-const METER_H: f32 = 96.0;
+const METER_H: f32 = 78.0;
 /// The tallest the compact editor's transfer curve grows.
 pub const COMPACT_H: f32 = 150.0;
 
@@ -125,12 +125,14 @@ fn loudness_meter(s: &State, l: &Limiter, m: FxMeters) -> El {
     row().gap(4.0).child(bars).child(ticks(marks, 18.0))
 }
 
+/// A loudness reading as a row: its name, then its value.
 fn reading(name: &str, key: &str, live: &LiveText, tone: Option<&Live<Color>>) -> El {
     let value = text("−∞").key(key).font(MONO).color(TEXT()).w(52.0).live_text(live);
-    stat(name, match tone {
+    let value = match tone {
         Some(t) => value.live_text_color(t),
         None => value,
-    })
+    };
+    row().gap(8.0).center_y().child(text(name.to_string()).font(SMALL).color(DIM()).w(72.0)).child(value)
 }
 
 pub fn editor_controls(s: &State, b: &Builtin, l: &Limiter, owner: Option<TrackId>, slot: usize) -> (El, El) {
@@ -154,10 +156,10 @@ pub fn editor_controls(s: &State, b: &Builtin, l: &Limiter, owner: Option<TrackI
 
     let lives = &s.lives;
     let (most_name, most, most_tone) = if mt.max_short { ("Max S", &lives.fx_stats[1], &lives.fx_tones[4]) } else { ("Max M", &lives.fx_stats[0], &lives.fx_tones[3]) };
-    let readings = col()
-        .gap(6.0)
-        .child(row().gap(4.0).child(reading("Momentary", "lim-lufs-m", &lives.fx_loudness[0], Some(&lives.fx_tones[0]))).child(reading("Short", "lim-lufs-s", &lives.fx_loudness[1], Some(&lives.fx_tones[1]))).child(reading("Integrated", "lim-lufs-i", &lives.fx_loudness[2], Some(&lives.fx_tones[2]))))
-        .child(row().gap(4.0).child(reading(most_name, "lim-lufs-max", most, Some(most_tone))).child(reading("Range", "lim-lra", &lives.fx_stats[2], None)).child(reading("PLR", "lim-plr", &lives.fx_stats[3], None)));
+    let readings = row()
+        .gap(14.0)
+        .child(col().gap(3.0).child(reading("Momentary", "lim-lufs-m", &lives.fx_loudness[0], Some(&lives.fx_tones[0]))).child(reading("Short", "lim-lufs-s", &lives.fx_loudness[1], Some(&lives.fx_tones[1]))).child(reading("Integrated", "lim-lufs-i", &lives.fx_loudness[2], Some(&lives.fx_tones[2]))))
+        .child(col().gap(3.0).child(reading(most_name, "lim-lufs-max", most, Some(most_tone))).child(reading("Range", "lim-lra", &lives.fx_stats[2], None)).child(reading("PLR", "lim-plr", &lives.fx_stats[3], None)));
     let paused = lives.fx_paused.get();
     let buttons = row()
         .gap(4.0)
@@ -189,8 +191,8 @@ pub fn editor_controls(s: &State, b: &Builtin, l: &Limiter, owner: Option<TrackI
             .chain(if l.target == LoudnessTarget::Custom { super::fx_kit::knobs(owner, slot, b, [7]) } else { Vec::new() }),
     );
     let top = bar([style, oversampling, true_peak, dc, unity, audition, display], key_bar(s, owner, slot));
-    let level = group("Level", std::iter::once(gain_dial(owner, slot, b)).chain(knobs(owner, slot, b, [1])));
-    let cards = controls([level, knob_group("Timing", owner, slot, b, [3, 2, 4]), knob_group("Link", owner, slot, b, [5, 6]), knob_group("Maximize", owner, slot, b, [8, 9]), output, loudness, options]);
+    let level = group("Level", std::iter::once(gain_dial(owner, slot, b)).chain(knobs(owner, slot, b, [1, 8, 9])));
+    let cards = controls([level, knob_group("Timing", owner, slot, b, [3, 2, 4]), knob_group("Link", owner, slot, b, [5, 6]), output, loudness, options]);
     (top, cards)
 }
 
