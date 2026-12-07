@@ -18,7 +18,8 @@ pub fn clips(p: &Project, rate: u32, catalog: &daw_host::Catalog, failed: impl F
 
 fn clips_nested(p: &Project, rate: u32, catalog: &daw_host::Catalog, depth: usize, mut failed: impl FnMut(&Path, MediaError) -> Result<(), String>) -> Result<HashMap<PathBuf, Arc<Clip>>, String> {
     let mut clips = HashMap::new();
-    for path in p.media() {
+    let keys = p.tracks.iter().flat_map(|t| &t.items).filter_map(|i| i.source_key()).map(std::borrow::Cow::into_owned).collect::<Vec<_>>();
+    for path in p.media().chain(keys.iter().map(PathBuf::as_path)) {
         if clips.contains_key(path) {
             continue;
         }
@@ -169,4 +170,27 @@ fn run(project: &Project, rate: u32, catalog: &daw_host::Catalog, clips: impl Fn
     out.drain(..lead * channels);
     out.truncate(frames * channels);
     (out, stems)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// An offline render decodes what each item plays, a section of a file as well as the file.
+    #[test]
+    fn offline_clips_hold_each_items_section() {
+        let path = daw_core::scratch::path("section.wav");
+        daw_media::write_wav(&path, 48_000, &[0.25; 9600], daw_media::WavFormat::Float32).unwrap();
+        let mut p = Project::default();
+        let mut t = daw_core::Track::new(TrackId(1), "t", daw_core::Rgb(0));
+        let mut i = daw_core::Item::audio(path.clone(), 0.0, 0.05);
+        i.offset = 0.02;
+        assert!(i.loop_section(0.1));
+        t.items.push(i);
+        p.tracks.push(t);
+        let clips = clips(&p, 48_000, &daw_host::Catalog::default(), |_, e| Err(e.to_string())).unwrap();
+        let key = p.tracks[0].items[0].source_key().unwrap();
+        assert_eq!(clips.get(key.as_ref()).map(|c| c.frames()), Some(2400));
+        let _ = std::fs::remove_file(path);
+    }
 }

@@ -179,6 +179,10 @@ mod tests {
         let faded = decode(&section_key(&path, Section { fade: 0.01, ..s }), 48_000).unwrap();
         assert!((faded.frame(1000).unwrap()[0] - plain.frame(1000).unwrap()[0]).abs() < 1e-6, "before the fade it's the same");
         assert!((faded.frame(2399).unwrap()[0] - 1199.0 / 4800.0).abs() < 2e-3, "it ends where the section's start carries on from");
+        let mix = |k: usize, x: f32| plain.frame(k).unwrap()[0] * (1.0 - x) + (k as f32 - 1200.0) / 4800.0 * x;
+        for (k, x) in [(1919, 0.0), (1920, 0.0), (1921, 1.0 / 480.0), (2160, 0.5), (2399, 479.0 / 480.0)] {
+            assert!((faded.frame(k).unwrap()[0] - mix(k, x)).abs() < 1e-4, "frame {k}: a straight line from the fade's first frame, as REAPER 7.86 renders OVERLAP");
+        }
         let back = decode(&reverse_key(&section_key(&path, s), 0.05), 48_000).unwrap();
         assert_eq!(back.frames(), 2400);
         assert!((back.frame(0).unwrap()[0] - 3599.0 / 4800.0).abs() < 1e-3, "reversed, it starts at the section's end");

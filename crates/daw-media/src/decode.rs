@@ -229,7 +229,8 @@ fn decode_planes(key: &Path, rate: u32, progress: &dyn Fn(Progress)) -> Result<D
 }
 
 /// Just `s` of `planes`, its last `s.fade` crossfading into what comes before its start, so
-/// repeating it carries on without a jump, as REAPER's section overlap.
+/// repeating it carries on without a jump, as REAPER's section overlap: a straight line from
+/// all of the section at the fade's first frame, frame for frame as REAPER 7.86 renders it.
 fn section(planes: &mut [Vec<f32>; 2], rate: u32, s: daw_core::project::Section) {
     let frames = |secs: f64| (secs.max(0.0) * rate as f64).round() as usize;
     let (start, n) = (frames(s.start), frames(s.length).max(1));
@@ -238,7 +239,7 @@ fn section(planes: &mut [Vec<f32>; 2], rate: u32, s: daw_core::project::Section)
         let at = |i: usize| p.get(i).copied().unwrap_or(0.0);
         let mut out: Vec<f32> = (start..start + n).map(at).collect();
         for k in 0..fade {
-            let x = (k as f32 + 0.5) / fade as f32;
+            let x = k as f32 / fade as f32;
             let o = &mut out[n - fade + k];
             *o = *o * (1.0 - x) + at(start - fade + k) * x;
         }
