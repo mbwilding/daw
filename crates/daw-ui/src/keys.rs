@@ -10,7 +10,7 @@ pub const DEFAULTS: &[(&str, &[&str])] = &[
     ("open", &["mod+o"]),
     ("save", &["mod+s"]),
     ("save-as", &["mod+shift+s"]),
-    ("render", &["mod+r"]),
+    ("render", &["mod+alt+r"]),
     ("undo", &["mod+z"]),
     ("redo", &["mod+shift+z", "mod+y"]),
     ("split", &["s"]),
@@ -55,8 +55,8 @@ pub const DEFAULTS: &[(&str, &[&str])] = &[
     ("project-settings", &["alt+enter"]),
     ("snap", &["g"]),
     ("ripple-cycle", &["alt+p"]),
-    ("loop", &["l"]),
-    ("record", &["r"]),
+    ("loop", &["r"]),
+    ("record", &["mod+r"]),
     ("metronome", &["ctrl+shift+m"]),
     ("actions", &["mod+shift+p"]),
     ("play-stop", &["space"]),
@@ -293,7 +293,7 @@ mod tests {
         assert_eq!(taken, vec!["toggle-browser".to_string()]);
         assert_eq!(bound(&s, "loop"), vec!["mod+b"]);
         assert!(bound(&s, "toggle-browser").is_empty());
-        bind(&mut s, "loop", Some("l".parse().unwrap()));
+        bind(&mut s, "loop", Some("r".parse().unwrap()));
         assert!(!s.keys.contains_key("loop"), "back to its default, so nothing is kept");
         bind(&mut s, "split", None);
         assert!(bound(&s, "split").is_empty());
