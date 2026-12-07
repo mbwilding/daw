@@ -3405,6 +3405,30 @@ mod loop_tests {
         assert_eq!(i.loop_points(&t, Some(1.0)), vec![2.0, 3.0]);
     }
 
+    /// REAPER's take reverse on a trimmed item: the same stretch of the file plays backwards
+    /// between the same edges, and the edges can still be dragged out over the rest of it.
+    #[test]
+    fn reversing_a_trimmed_item_plays_the_same_audio_backwards_and_still_extends() {
+        for rate in [1.0, 2.0] {
+            let source = 6.0;
+            let mut i = Item { position: 10.0, offset: 1.0 / rate, length: 2.0 / rate, rate, ..wav(false) };
+            let heard = |i: &Item, at: f64| {
+                let pos = (i.offset + at - i.position) * i.rate;
+                i.reversed.map_or(pos, |end| end - pos)
+            };
+            let (start, end) = (heard(&i, i.position), heard(&i, i.end()));
+            i.reverse(source);
+            assert!(close(heard(&i, i.position), end) && close(heard(&i, i.end()), start), "the same audio, backwards, at {rate}x");
+            let tempo = crate::Tempo::default();
+            i.trim_end(i.end() + 0.5 / rate, &tempo);
+            assert!(close(heard(&i, i.end()), start - 0.5), "the right edge reveals what was before the left one");
+            i.trim_start(i.position - 0.5 / rate, &tempo, Some(source));
+            assert!(close(heard(&i, i.position), end + 0.5), "and the left what was after the right");
+            i.reverse(source);
+            assert!(i.reversed.is_none() && close(heard(&i, i.position), start - 0.5), "reversing again gives the extended item forwards");
+        }
+    }
+
     #[test]
     fn a_reversed_items_section_plays_back_from_its_end_as_reapers_section_reverse() {
         let mut i = Item { offset: 0.5, length: 1.0, ..wav(false) };
