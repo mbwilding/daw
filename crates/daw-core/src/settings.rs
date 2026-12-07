@@ -159,6 +159,9 @@ pub struct Settings {
     /// What the transport's second clock shows under the bars and beats.
     #[serde(default, skip_serializing_if = "crate::serde_util::is_default")]
     pub clock: crate::timecode::TimeUnit,
+    /// Which clicks move playback as well as the edit cursor while playing.
+    #[serde(default, skip_serializing_if = "crate::serde_util::is_default")]
+    pub seek_on_click: SeekOnClick,
     /// Which new items loop their source, as REAPER's item loop defaults.
     #[serde(default, skip_serializing_if = "crate::serde_util::is_default")]
     pub loop_defaults: LoopDefaults,
@@ -200,6 +203,58 @@ pub struct Settings {
 pub const RECENT_COLOURS: usize = 10;
 /// How many colours the picker's own palette holds, as REAPER's 16 custom colours.
 pub const CUSTOM_COLOURS: usize = 16;
+
+/// REAPER's "Seek playback when clicked" options. Only the ruler does by default.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(default)]
+pub struct SeekOnClick {
+    pub ruler: bool,
+    pub items: bool,
+    /// Empty areas of tracks.
+    pub tracks: bool,
+    /// Empty area below the tracks.
+    pub below: bool,
+}
+
+impl Default for SeekOnClick {
+    fn default() -> Self {
+        SeekOnClick { ruler: true, items: false, tracks: false, below: false }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Clicked {
+    Ruler,
+    Items,
+    Tracks,
+    Below,
+}
+
+impl Clicked {
+    pub fn parse(s: &str) -> Option<Clicked> {
+        [Clicked::Ruler, Clicked::Items, Clicked::Tracks, Clicked::Below].into_iter().find(|c| c.key() == s)
+    }
+
+    pub fn key(self) -> &'static str {
+        match self {
+            Clicked::Ruler => "ruler",
+            Clicked::Items => "items",
+            Clicked::Tracks => "tracks",
+            Clicked::Below => "below",
+        }
+    }
+}
+
+impl SeekOnClick {
+    pub fn on(&mut self, c: Clicked) -> &mut bool {
+        match c {
+            Clicked::Ruler => &mut self.ruler,
+            Clicked::Items => &mut self.items,
+            Clicked::Tracks => &mut self.tracks,
+            Clicked::Below => &mut self.below,
+        }
+    }
+}
 
 /// REAPER's Preferences > Project > Item loop defaults: which new items get "Loop source", so
 /// dragging their right edge repeats them. REAPER's defaults loop all four kinds.

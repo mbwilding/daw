@@ -2,6 +2,7 @@ use crate::kit::Gesture;
 use crate::lives::Lives;
 use crate::media::{ItemDrag, ItemRef, Pending};
 use crate::views::{self, browser::Browser};
+use daw_core::settings::Clicked;
 use daw_core::{Edit, History, Project, Settings, TrackId, file};
 use daw_engine::Engine;
 use daw_media::Pool;
@@ -250,6 +251,9 @@ pub struct State {
     pub typing: Option<crate::views::typing::Typing>,
     /// The action list, while it's open.
     pub actions: Option<crate::views::actions::Actions>,
+    pub fx_picker: Option<crate::views::fx_picker::FxPicker>,
+    /// The edit cursor was moved during playback without playback following.
+    pub cursor_apart: bool,
     /// The shared session this window is in, hosting or joined.
     pub collab: Option<crate::collab::Collab>,
     pub collab_dialog: Option<crate::views::collab::Dialog>,
@@ -556,6 +560,17 @@ mod wheel_tests {
     use rune_ui::Mods;
 
     #[test]
+    fn clicking_an_item_while_playing_moves_only_the_edit_cursor() {
+        use daw_core::settings::Clicked;
+        let mut s = super::State::new();
+        s.playing = true;
+        s.click_seek(4.0, Clicked::Items);
+        assert!(s.cursor == 4.0 && s.cursor_apart, "playback carries on");
+        s.click_seek(2.0, Clicked::Ruler);
+        assert!(s.cursor == 2.0 && !s.cursor_apart, "the ruler seeks");
+    }
+
+    #[test]
     fn the_wheel_does_what_reapers_does() {
         let none = Mods::default();
         let ctrl = Mods { ctrl: true, cmd: true, ..none };
@@ -720,6 +735,8 @@ impl State {
             spare_edit: TextEdit::new(""),
             typing: None,
             actions: None,
+            fx_picker: None,
+            cursor_apart: false,
             collab: None,
             collab_dialog: None,
             midi_imports: std::collections::VecDeque::new(),
@@ -1265,14 +1282,29 @@ impl State {
         }
         if let Some(e) = self.engine.as_mut() {
             e.stop();
+            if std::mem::take(&mut self.cursor_apart) {
+                e.seek(self.cursor);
+            }
         }
         self.playing = false;
         self.finish_automation();
         self.lives.place_playhead(&self.project, self.clock_shown(), self.cursor, self.bars);
     }
 
+    /// A click that moves the edit cursor to `secs`. While playing, playback follows only
+    /// where the settings say it does.
+    pub fn click_seek(&mut self, secs: f64, on: Clicked) {
+        let mut seeks = self.settings.seek_on_click;
+        if !self.playing || *seeks.on(on) {
+            return self.seek(secs);
+        }
+        self.cursor = secs.max(0.0);
+        self.cursor_apart = true;
+    }
+
     pub fn seek(&mut self, secs: f64) {
         let secs = secs.max(0.0);
+        self.cursor_apart = false;
         self.cursor = secs;
         if let Some(e) = self.engine.as_mut() {
             e.seek(secs);
@@ -2173,7 +2205,7 @@ pub(crate) fn on_key_capture(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
         s.save_code();
         return true;
     }
-    if s.capture_key(e) || s.actions_key(e, tx) || s.custom_key(e) {
+    if s.capture_key(e) || s.actions_key(e, tx) || s.fx_picker_key(e) || s.custom_key(e) {
         return true;
     }
     if e.key == Key::Tab && !e.mods.alt && !e.mods.cmd && !s.dialog_open() {
@@ -2184,7 +2216,7 @@ pub(crate) fn on_key_capture(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
         }
         return true;
     }
-    if tx.text_focused() || s.actions.is_some() || s.custom.is_some() {
+    if tx.text_focused() || s.actions.is_some() || s.fx_picker.is_some() || s.custom.is_some() {
         return false;
     }
     if e.key == Key::Enter && e.mods == rune_ui::Mods::default() && s.dialog_open() {
@@ -2207,6 +2239,7 @@ pub(crate) fn on_key(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
         return true;
     }
     if s.actions.is_none()
+        && s.fx_picker.is_none()
         && s.custom.is_none()
         && !((s.renaming.is_some() || s.renaming_item.is_some() || s.renaming_take_marker.is_some()) && e.key == Key::Enter)
         && let Some(id) = crate::keys::find(&s.settings, e, tx)

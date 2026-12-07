@@ -3,7 +3,6 @@
 //! merge: press a cable's plus to put a block on it, drag a block onto one to move it there,
 //! and drag from a block's output to another block to send it there too.
 
-use super::fx::add_menu;
 use super::fx_chain::FxCmd;
 use crate::app::State;
 use crate::kit::Gesture;
@@ -340,7 +339,6 @@ fn block(s: &State, g: &Grid, owner: Option<TrackId>, k: usize, f: &FxSlot, focu
 /// path from here.
 fn port(key: &str, color: Color, from: From, owner: Option<TrackId>) -> El {
     let key = key.to_string();
-    let anchor = key.clone();
     el()
         .key(key)
         .size(14.0, 14.0)
@@ -355,7 +353,7 @@ fn port(key: &str, color: Color, from: From, owner: Option<TrackId>) -> El {
         .drag_preview_label("Send to…")
         .on_press_tx(move |s: &mut State, tx: &mut Tx| {
             s.fx_place = Some(Place::Branch(from));
-            add_menu(s, owner, &anchor, tx);
+            s.open_fx_picker(owner, tx);
         })
 }
 
@@ -383,7 +381,7 @@ fn block_menu(s: &mut State, owner: Option<TrackId>, k: usize, tx: &mut Tx) {
             let chain = s.chain(owner);
             let to = (0..chain.len()).find(|&j| flow::sources(chain, j).any(|(f, _)| f == From::Slot(k)));
             s.fx_place = Some(Place::Wire(From::Slot(k), to));
-            add_menu(s, owner, &anchor, tx);
+            s.open_fx_picker(owner, tx);
         }
         Some("duplicate") => s.rewire(owner, "Duplicate block", |fx| {
             let copy = fx.get(k)?.duplicate();
@@ -478,7 +476,6 @@ impl ChildrenIf for PopupMenu {
 /// there, right click for the link's level or to remove it.
 fn plug(owner: Option<TrackId>, n: usize, from: From, to: Option<usize>, (gain, mapped): (f32, bool), at: [f32; 2]) -> El {
     let key = format!("block-wire-{n}");
-    let anchor = key.clone();
     let menu_anchor = key.clone();
     el()
         .key(key)
@@ -495,7 +492,7 @@ fn plug(owner: Option<TrackId>, n: usize, from: From, to: Option<usize>, (gain, 
         .child(text(if gain != 0.0 { format!("{gain:+.0}") } else if mapped { "ch".into() } else { "+".into() }).font(TINY).color(if gain != 0.0 || mapped { AMBER_TEXT() } else { DIM() }))
         .on_press_tx(move |s: &mut State, tx: &mut Tx| {
             s.fx_place = Some(Place::Wire(from, to));
-            add_menu(s, owner, &anchor, tx);
+            s.open_fx_picker(owner, tx);
         })
         .on_secondary_press(move |_: &mut State, _, tx: &mut Tx| {
             let Some(to) = to else {

@@ -2,6 +2,7 @@ use super::menus;
 use crate::app::{Dock, State};
 use super::devices::{DeviceDrag, Target};
 use crate::grid::Grid;
+use daw_core::settings::Clicked;
 use daw_core::tempo::{Line, Step};
 use crate::media::{DragMode, ItemDrag, ItemRef, MediaDrag};
 use crate::razor::RazorDrag;
@@ -614,7 +615,7 @@ fn ruler_drag(s: &mut State, d: &mut Drag, tx: &mut Tx) {
             s.project.loop_range = (0.0, 0.0);
             s.set_loop(Some(range).filter(|(a, b)| b - a > 1e-6));
             if matches!(drag, LoopDrag::Create { .. }) {
-                s.seek(range.0);
+                s.click_seek(range.0, Clicked::Ruler);
             }
         }
     }
@@ -708,7 +709,7 @@ fn hand_scroll(s: &mut State, d: &Drag, tx: &mut Tx) {
 fn ruler_click(s: &mut State, x: f32, act: Act) {
     let at = if act.free() { secs_free(s, x) } else { secs_at(s, x) };
     match act {
-        Act::Cursor | Act::CursorFree => s.seek(at),
+        Act::Cursor | Act::CursorFree => s.click_seek(at, Clicked::Ruler),
         Act::LoopExtend | Act::LoopExtendFree => {
             let (a, b) = if s.project.has_loop() { s.project.loop_range } else { (s.cursor, s.cursor) };
             s.set_loop(Some((a.min(at), b.max(at))));
@@ -1039,14 +1040,14 @@ fn input_menu(s: &mut State, id: daw_core::TrackId, at: rune_ui::PointerPress, t
 
 /// A drag in empty space selecting time, `x` points into the lane: a click moves the cursor and
 /// clears the selection.
-fn select_time(s: &mut State, d: &Drag, x: f32, mods: rune_ui::Mods) {
+fn select_time(s: &mut State, d: &Drag, x: f32, mods: rune_ui::Mods, on: Clicked) {
     match d.phase {
         Phase::Down => {
             let at = secs_at(s, x);
             let shift = (mouse::act_for(&s.settings, "empty", mods) == Act::MoveSelection).then_some(s.selection).flatten();
             if shift.is_none() {
                 s.item = None;
-                s.seek(at);
+                s.click_seek(at, on);
             }
             s.time_drag = Some(crate::app::TimeDrag { anchor: at, x, moved: false, last: None, shift });
         }
@@ -1063,7 +1064,7 @@ fn select_time(s: &mut State, d: &Drag, x: f32, mods: rune_ui::Mods) {
             let range = s.selection;
             s.set_selection(range);
             if let Some((a, _)) = s.selection {
-                s.seek(a);
+                s.click_seek(a, on);
             }
         }
         Phase::Up => {
@@ -1072,7 +1073,7 @@ fn select_time(s: &mut State, d: &Drag, x: f32, mods: rune_ui::Mods) {
                 s.selection = Some((a, b));
             }
             if d.dx.abs() <= 3.0 && !d.cancelled() {
-                empty_click(s, x, mouse::act_for(&s.settings, "empty-click", mods));
+                empty_click(s, x, mouse::act_for(&s.settings, "empty-click", mods), on);
             }
         }
     }
@@ -1080,12 +1081,12 @@ fn select_time(s: &mut State, d: &Drag, x: f32, mods: rune_ui::Mods) {
 
 /// What a click `x` points into a track's empty space does with `act`, as REAPER's track
 /// left click.
-fn empty_click(s: &mut State, x: f32, act: Act) {
+fn empty_click(s: &mut State, x: f32, act: Act, on: Clicked) {
     let at = if act.free() { secs_free(s, x) } else { secs_at(s, x) };
     match act {
         Act::CursorDeselect | Act::CursorDeselectFree => {
             s.deselect_items();
-            s.seek(at);
+            s.click_seek(at, on);
         }
         Act::ExtendSelection | Act::ExtendSelectionFree => {
             let (a, b) = s.selection.unwrap_or((s.cursor, s.cursor));
@@ -1882,8 +1883,8 @@ pub(crate) fn button_drag(s: &mut State, id: TrackId, rows: &[TrackId], d: &Drag
                 }
                 Some(ButtonDrag::Heard) => heard_drag(s, Act::None, Phase::Up, s.cursor),
                 Some(ButtonDrag::Pressed { middle: true, .. }) if !moved && !d.cancelled() => match mouse::act_for(&s.settings, "arrange-middle-click", tx.mods()) {
-                    Act::CursorFree => s.seek(secs_free(s, d.x)),
-                    Act::Cursor => s.seek(secs_at(s, d.x)),
+                    Act::CursorFree => s.click_seek(secs_free(s, d.x), Clicked::Tracks),
+                    Act::Cursor => s.click_seek(secs_at(s, d.x), Clicked::Tracks),
                     Act::ZoomPrev => {
                         s.restore_zoom(true, false);
                     }
@@ -2536,7 +2537,7 @@ fn item_click(s: &mut State, r: ItemRef, x: f32, act: Act, fresh: bool) {
     }
     let at = if act.free() { secs_free(s, x) } else { secs_at(s, x) };
     match act {
-        Act::SelectCursor | Act::SelectCursorFree => s.seek(at),
+        Act::SelectCursor | Act::SelectCursorFree => s.click_seek(at, Clicked::Items),
         Act::PickAdd if !fresh => {
             if let Some(i) = s.item(r) {
                 let (a, b) = s.selection.unwrap_or((i.position, i.end()));
@@ -3135,7 +3136,7 @@ fn lane(s: &State, t: &Track, info: &RowInfo, rows: &Rc<[TrackId]>, dragged: Opt
                 return;
             }
             if d.dx.abs() <= 3.0 {
-                empty_click(s, d.x, mouse::act_for(&s.settings, "empty-click", tx.mods()));
+                empty_click(s, d.x, mouse::act_for(&s.settings, "empty-click", tx.mods()), Clicked::Tracks);
                 return;
             }
             if let Some((source, pooled)) = copy {
@@ -3150,7 +3151,7 @@ fn lane(s: &State, t: &Track, info: &RowInfo, rows: &Rc<[TrackId]>, dragged: Opt
                 s.selected = Some(id);
                 s.razor.clear();
             }
-            select_time(s, d, d.x, tx.mods());
+            select_time(s, d, d.x, tx.mods(), Clicked::Tracks);
         }
     })
     .on_secondary_press_local(move |s: &mut State, p: PointerEvent, tx: &mut Tx| {
@@ -3695,7 +3696,9 @@ pub fn view(s: &State, height: f32) -> El {
                 s.selected = None;
                 s.master_picked = false;
             }
-            select_time(s, d, d.x - PANEL_W, tx.mods());
+            if d.start_x >= PANEL_W {
+                select_time(s, d, d.x - PANEL_W, tx.mods(), Clicked::Below);
+            }
         })
         .on_wheel(|s: &mut State, e: WheelEvent, tx: &mut Tx| {
             let mut e = e;

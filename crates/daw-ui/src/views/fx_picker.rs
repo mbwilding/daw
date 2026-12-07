@@ -1,0 +1,129 @@
+//! Add FX: every effect and plugin the chain can take, searched as you type, as REAPER's FX
+//! browser opens with its filter ready.
+
+use super::devices::{self, Device, Kind};
+use crate::app::State;
+use crate::kit;
+use crate::theme::*;
+use daw_core::{PluginFormat, TrackId};
+use daw_engine::daw_host;
+use rune_ui::{El, Key, KeyEvent, TextEdit, Tx, col, row, text};
+
+#[derive(Default)]
+pub struct FxPicker {
+    pub owner: Option<TrackId>,
+    pub query: TextEdit,
+    pub at: usize,
+}
+
+fn matching(s: &State, p: &FxPicker) -> Vec<Device> {
+    let words = super::browser::words(&p.query.text);
+    devices::all(s)
+        .iter()
+        .filter(|d| (p.owner.is_some() || !d.instrument) && daw_host::supports(d.format) && d.matches(&words))
+        .cloned()
+        .collect()
+}
+
+impl State {
+    pub fn open_fx_picker(&mut self, owner: Option<TrackId>, tx: &mut Tx) {
+        self.fx_picker = Some(FxPicker { owner, ..FxPicker::default() });
+        tx.focus("fx-picker-search", false);
+    }
+
+    fn pick_fx(&mut self, kind: &Kind) {
+        let Some(owner) = self.fx_picker.take().map(|p| p.owner) else { return };
+        let before = self.chain(owner).len();
+        match (kind, owner) {
+            (Kind::Effect(k), _) => self.add_fx(owner, k),
+            (Kind::Plugin { format, id }, _) => self.add_plugin(owner, *format, id),
+            (Kind::Instrument(k), Some(id)) => self.add_instrument(id, k),
+            (Kind::Instrument(_), None) => {}
+        }
+        if self.chain(owner).len() > before {
+            self.show_added(owner);
+        }
+    }
+
+    /// Up, Down, Enter and Escape in the list. Returns whether the key was the list's.
+    pub fn fx_picker_key(&mut self, e: &KeyEvent) -> bool {
+        let Some(p) = &self.fx_picker else { return false };
+        match e.key {
+            Key::Escape => self.fx_picker = None,
+            Key::Down | Key::Up => {
+                let last = matching(self, p).len().saturating_sub(1);
+                let at = if e.key == Key::Down { p.at + 1 } else { p.at.saturating_sub(1) };
+                if let Some(p) = self.fx_picker.as_mut() {
+                    p.at = at.min(last);
+                }
+            }
+            Key::Enter => {
+                if let Some(d) = matching(self, p).into_iter().nth(p.at) {
+                    self.pick_fx(&d.kind);
+                }
+            }
+            _ => return false,
+        }
+        true
+    }
+}
+
+pub fn view(s: &State, p: &FxPicker) -> El {
+    let list = matching(s, p);
+    let at = p.at.min(list.len().saturating_sub(1));
+    let rows = list.iter().enumerate().map(|(k, d)| {
+        let kind = d.kind.clone();
+        let sub = match d.format {
+            PluginFormat::Builtin if d.instrument => "Built-in instrument".into(),
+            PluginFormat::Builtin => "Built-in effect".into(),
+            f if d.vendor.is_empty() => f.label().to_string(),
+            f => format!("{} · {}", d.vendor, f.label()),
+        };
+        row()
+            .key(format!("fx-pick-{k}"))
+            .w_full()
+            .h(30.0)
+            .px(10.0)
+            .gap(10.0)
+            .center_y()
+            .radius(8.0)
+            .fill(if k == at { CYAN().alpha(0.1) } else { fg(0.0) })
+            .hover_fill(fg(0.06))
+            .role("button")
+            .label(d.name.clone())
+            .child(text(d.name.clone()).font(BODY).color(TEXT()).truncate().grow(1.0).min_w(0.0))
+            .child(text(sub).font(SUB).color(FAINT()))
+            .on_press(move |s: &mut State| s.pick_fx(&kind))
+    });
+    let empty = list.is_empty().then(|| text("Nothing matches").font(SMALL).color(DIM()).py(10.0));
+    let scanning = s.plugin_scan.is_some();
+    let card = kit::dialog::<State>("fx-picker", "Add FX", 560.0, 16.0)
+        .max_h(580.0)
+        .gap(10.0)
+        .child(kit::field::search("fx-picker-search", &p.query, "Search effects and plugins", |s: &mut State| {
+            let p = s.fx_picker.get_or_insert_with(Default::default);
+            p.at = 0;
+            &mut p.query
+        }))
+        .child(col().key("fx-picker-list").w_full().max_h(420.0).gap(2.0).scroll(rune_ui::ScrollSpec::default()).children(rows).children(empty))
+        .child(row().child(kit::text_button("fx-picker-rescan", if scanning { "Looking for plugins…" } else { "Rescan plugins" }, None).on_press(|s: &mut State| s.rescan_plugins())));
+    kit::scrim("fx-picker-scrim", card, |s: &mut State| s.fx_picker = None)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn typing_narrows_the_list_and_enter_adds_the_highlighted_effect() {
+        let mut s = State::new();
+        crate::demo::items(&mut s);
+        let id = s.project.tracks[0].id;
+        s.fx_picker = Some(FxPicker { owner: Some(id), query: TextEdit::new("delay"), at: 0 });
+        let before = s.chain(Some(id)).len();
+        assert!(s.fx_picker_key(&KeyEvent { key: Key::Enter, mods: Default::default() }));
+        assert!(s.fx_picker.is_none());
+        assert_eq!(s.chain(Some(id)).len(), before + 1);
+        assert_eq!(s.chain(Some(id))[before].name, "Delay");
+    }
+}

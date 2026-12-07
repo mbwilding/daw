@@ -62,6 +62,17 @@ fn hit(e: &Eq, v: FreqView, x: f32, y: f32, w: f32, h: f32, range: f32) -> Optio
         .map(|(i, _)| i)
 }
 
+/// The frozen spectrum's peak under (`x`, `y`): its place in [`State::grab_peaks`] and on the
+/// display.
+fn peak_at(peaks: &[[f32; 3]], v: FreqView, x: f32, y: f32, w: f32, h: f32) -> Option<(usize, [f32; 2])> {
+    peaks
+        .iter()
+        .map(|p| [v.x(p[0], w), h * (1.0 - p[1])])
+        .enumerate()
+        .filter(|(_, at)| (at[0] - x).abs() < HIT && (at[1] - y).abs() < 2.0 * HIT)
+        .min_by(|a, b| (a.1[0] - x).abs().total_cmp(&(b.1[0] - x).abs()))
+}
+
 /// Where the summed curve is at `x`, if it's within reach of `y` and there's a band free to add.
 fn on_curve(e: &Eq, v: FreqView, x: f32, y: f32, w: f32, h: f32, range: f32) -> Option<[f32; 2]> {
     e.bands.iter().any(|b| !b.used).then_some(())?;
@@ -206,7 +217,8 @@ fn drag(s: &mut State, d: &mut Drag, tx: &mut Tx, owner: Option<TrackId>, slot: 
                 (None, false) => {
                     s.eq_band = None;
                     s.fx_view.eq_picked = 0;
-                    if let Some(&[freq, _, q]) = s.grab_peaks.iter().find(|p| (v.x(p[0], w) - d.x).abs() < HIT && (h * (1.0 - p[1]) - d.y).abs() < 2.0 * HIT) {
+                    if let Some((k, _)) = peak_at(&s.grab_peaks, v, d.x, d.y, w, h) {
+                        let [freq, _, q] = s.grab_peaks[k];
                         let band = e.bands.iter().position(|b| !b.used).unwrap_or_default();
                         s.eq_grab = Some(EqGrab { band, freq, gain: 0.0, q, listen: None, pending: true, solo: [0.0; 2], note: false });
                     } else if on_curve(&e, v, d.x, d.y, w, h, range).is_some() {
@@ -413,21 +425,15 @@ fn curves(e: &Eq, picked: u32, v: FreqView, w: f32, h: f32, range: f32) -> Shape
     let freqs: Vec<f32> = (0..=POINTS).map(|i| v.f(i as f32 / POINTS as f32 * w, w)).collect();
     let xs: Vec<f32> = (0..=POINTS).map(|i| i as f32 / POINTS as f32 * w).collect();
     let y = |db: f32| h / 2.0 - db.clamp(-range * 1.2, range * 1.2) / range * (h / 2.0);
-    let area = |gains: &[f32]| -> Vec<[f32; 2]> {
-        let mut pts: Vec<[f32; 2]> = xs.iter().zip(gains).map(|(&x, &g)| [x, y(g)]).collect();
-        pts.push([w, h / 2.0]);
-        pts.push([0.0, h / 2.0]);
-        pts
-    };
+    let points = |gains: &[f32]| -> Vec<[f32; 2]> { xs.iter().zip(gains).map(|(&x, &g)| [x, y(g)]).collect() };
     let mut sh = Shape::new();
     for (i, b) in e.bands.iter().enumerate().filter(|(_, b)| b.active()) {
         let gains = daw_dsp::band_response(b, e.phase, RATE, &freqs);
         let c = band_color(i);
-        sh = sh.fill(area(&gains), c.alpha(if picked & bit(i) != 0 { 0.22 } else { 0.09 }));
+        sh = fx_kit::fill_to(sh, &points(&gains), h / 2.0, c.alpha(if picked & bit(i) != 0 { 0.22 } else { 0.09 }));
     }
     let total = daw_dsp::eq_response(e, RATE, &freqs, |_| true);
-    let line: Vec<[f32; 2]> = xs.iter().zip(&total).map(|(&x, &g)| [x, y(g)]).collect();
-    sh = sh.stroke(line, 2.0, TEXT().alpha(0.92));
+    sh = sh.stroke(points(&total), 2.0, TEXT().alpha(0.92));
     for (i, b) in e.bands.iter().enumerate().filter(|(_, b)| b.used && b.is_dynamic()) {
         let x = v.x(b.freq, w);
         let (from, to) = (node_y(b, h, range), node_y(&EqBand { gain_db: b.gain_db + b.range_db, ..*b }, h, range));
@@ -807,7 +813,7 @@ pub fn view(s: &State, owner: Option<TrackId>, slot: usize, e: &Eq) -> El {
         let Some(e) = read::<Eq>(s, owner, slot) else { return Cursor::Default };
         let v = super::fx_view::view_at(s, owner, slot);
         let over = hit(&e, v, p.x, p.y, p.w, p.h, s.eq_range);
-        let ghost = (over.is_none() && s.eq_sketch.is_none()).then(|| on_curve(&e, v, p.x, p.y, p.w, p.h, s.eq_range)).flatten();
+        let ghost = (over.is_none() && s.eq_sketch.is_none()).then(|| peak_at(&s.grab_peaks, v, p.x, p.y, p.w, p.h).map(|(_, at)| at).or_else(|| on_curve(&e, v, p.x, p.y, p.w, p.h, s.eq_range))).flatten();
         if s.eq_ghost != ghost {
             s.eq_ghost = ghost;
         }

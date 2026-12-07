@@ -677,7 +677,7 @@ fn insert_list(s: &State, fx: &[FxSlot], owner: &str, id: Option<TrackId>, g: Ge
             .role("button")
             .label(format!("Add insert to {owner}"))
             .child(text("+").font(SMALL).color(GHOST()))
-            .on_press_tx(move |s: &mut State, tx: &mut rune_ui::Tx| super::fx::add_menu(s, id, &add_key, tx));
+            .on_press_tx(move |s: &mut State, tx: &mut rune_ui::Tx| s.open_fx_picker(id, tx));
     let list = col().key(g.key(&format!("inserts-{}", id.map_or(0, |t| t.0)))).gap(4.0).grow(1.0).min_h(0.0).scroll(rune_ui::ScrollSpec::default()).children(slots).child(add);
     col().gap(4.0).h(g.inserts as f32 * 28.0 + 14.0).child(caption("Inserts")).child(list)
 }

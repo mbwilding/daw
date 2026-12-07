@@ -679,11 +679,20 @@ pub fn view(s: &State) -> El {
         place_row(&name, path, on, icon::DRIVE, DIM())
     }));
     let up = current.as_ref().and_then(|d| d.parent()).map(Path::to_path_buf);
-    let heading = row()
-        .gap(8.0)
-        .center_y()
-        .child(caption(&current.as_ref().map(|d| d.file_name().map_or_else(|| d.display().to_string(), |n| n.to_string_lossy().into_owned())).unwrap_or_else(|| "Files".into())).grow(1.0).min_w(0.0).truncate())
-        .children(up.map(|p| kit::ghost_button("browser-up", icon::UP, 24.0, "Up one folder").on_press(move |s: &mut State| s.browser.go(p.clone()))));
+    let name = current.as_ref().map(|d| d.file_name().map_or_else(|| d.display().to_string(), |n| n.to_string_lossy().into_owned())).unwrap_or_else(|| "Files".into());
+    let heading = row().h(32.0).px(6.0).gap(8.0).center_y().radius(8.0);
+    let heading = match up {
+        Some(p) => heading
+            .key("browser-up")
+            .hover_fill(fg(0.06))
+            .role("button")
+            .label("Up one folder")
+            .help("Up one folder")
+            .child(icon::UP.el(16.0, TEXT_2()))
+            .on_press(move |s: &mut State| s.browser.go(p.clone())),
+        None => heading,
+    };
+    let heading = heading.child(caption(&name).grow(1.0).min_w(0.0).truncate());
     let body = if let Some(err) = &b.error {
         kit::empty_state(icon::FOLDER, "Can't read this folder", err)
     } else if b.entries.is_empty() {

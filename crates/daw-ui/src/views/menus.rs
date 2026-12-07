@@ -602,6 +602,7 @@ pub enum Cmd {
     /// REAPER's item loop defaults: which new items loop their source, on the Preferences
     /// window's Project page.
     LoopDefaults,
+    SeekClick(daw_core::settings::Clicked),
     /// Turn one of the item loop defaults over.
     LoopDefault(super::loop_defaults::LoopDefault),
     LoopDefaultsReset,
@@ -1038,6 +1039,7 @@ impl Cmd {
             "metronome-settings" => Cmd::MetronomeSettings,
             "transient-settings" => Cmd::TransientSettings,
             "loop-defaults" => Cmd::LoopDefaults,
+            c if c.starts_with("seek-click-") => Cmd::SeekClick(daw_core::settings::Clicked::parse(&c[11..])?),
             "loop-defaults-reset" => Cmd::LoopDefaultsReset,
             l if l.starts_with("loop-default-") => Cmd::LoopDefault(super::loop_defaults::LoopDefault::parse(&l[13..])?),
             "preferences" => Cmd::Prefs(super::prefs::Window::Preferences, None),
@@ -1537,6 +1539,11 @@ pub fn run(s: &mut State, cmd: Cmd) -> Ran {
         Cmd::TransientSettings => {
             s.split_dialog = false;
             s.transient_dialog = true;
+        }
+        Cmd::SeekClick(on) => {
+            let seeks = s.settings.seek_on_click.on(on);
+            *seeks = !*seeks;
+            s.save_settings();
         }
         Cmd::LoopDefaults => s.open_prefs(super::prefs::Window::Preferences, Some("Project")),
         Cmd::LoopDefault(which) => s.flip_loop_default(which),

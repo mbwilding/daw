@@ -727,6 +727,33 @@ pub fn band_menu<B: Banded>(menu: PopupMenu, band: B) -> PopupMenu {
         .item(PopupItem::new("delete", "Delete band"))
 }
 
+/// Fill between `line`, left to right, and the level `base`. Built from triangles, as a line
+/// that crosses or runs along `base` makes a polygon that can't be filled.
+pub fn fill_to(sh: rune_ui::Shape, line: &[[f32; 2]], base: f32, color: rune_ui::Color) -> rune_ui::Shape {
+    sh.triangles(triangles_to(line, base), [color])
+}
+
+fn triangles_to(line: &[[f32; 2]], base: f32) -> Vec<[f32; 2]> {
+    let mut out = Vec::with_capacity(line.len() * 6);
+    for s in line.windows(2) {
+        let (a, b) = (s[0], s[1]);
+        let (da, db) = (a[1] - base, b[1] - base);
+        let (foot_a, foot_b) = ([a[0], base], [b[0], base]);
+        if da * db < 0.0 {
+            let cross = [a[0] + (b[0] - a[0]) * da / (da - db), base];
+            out.extend([foot_a, a, cross, cross, b, foot_b]);
+            continue;
+        }
+        if db.abs() > 0.01 {
+            out.extend([foot_a, b, foot_b]);
+        }
+        if da.abs() > 0.01 {
+            out.extend([foot_a, a, b]);
+        }
+    }
+    out
+}
+
 pub fn freq_x(f: f32, w: f32) -> f32 {
     FreqView::FULL.x(f, w)
 }

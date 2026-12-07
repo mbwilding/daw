@@ -337,54 +337,6 @@ fn plugin_menu(list: &[&PluginInfo]) -> PopupMenu {
     vendors.into_iter().fold(PopupMenu::new(), |m, (v, ps)| m.submenu(v, PopupMenu::new().items(ps.into_iter().map(plugin_item))))
 }
 
-/// The effects and plugins that can be added to a chain, opened under the button keyed `anchor`.
-pub fn add_menu(s: &State, owner: Option<TrackId>, anchor: &str, tx: &mut Tx) {
-    let mut menu = PopupMenu::new();
-    if owner.is_some() {
-        let mut instruments = super::devices::INSTRUMENTS.iter().fold(PopupMenu::new(), |m, k| m.item(PopupItem::new(format!("inst|{k}"), *k)));
-        let plugins: Vec<&PluginInfo> = s.catalog.plugins.iter().filter(|p| p.instrument && daw_host::supports(p.format)).collect();
-        for f in PluginFormat::ALL.into_iter().filter(|&f| f != PluginFormat::Builtin) {
-            let list: Vec<&PluginInfo> = plugins.iter().copied().filter(|p| p.format == f).collect();
-            if !list.is_empty() {
-                instruments = instruments.submenu(f.label(), plugin_menu(&list));
-            }
-        }
-        menu = menu.submenu("Instruments", instruments).separator();
-    }
-    let mut menu = Builtin::KINDS.iter().fold(menu, |m, k| m.item(PopupItem::new(*k, *k)));
-    let usable: Vec<&PluginInfo> = s.catalog.plugins.iter().filter(|p| !p.instrument && daw_host::supports(p.format)).collect();
-    if !usable.is_empty() {
-        menu = menu.separator();
-    }
-    for f in PluginFormat::ALL.into_iter().filter(|&f| f != PluginFormat::Builtin) {
-        let list: Vec<&PluginInfo> = usable.iter().copied().filter(|p| p.format == f).collect();
-        if !list.is_empty() {
-            menu = menu.submenu(f.label(), plugin_menu(&list));
-        }
-    }
-    let scanning = s.plugin_scan.is_some();
-    menu = menu.separator().item(PopupItem::new("rescan", if scanning { "Looking for plugins…" } else { "Rescan plugins" }).enabled(!scanning));
-    tx.popup_menu(crate::keys::hint(&s.settings, menu), anchor, move |s: &mut State, picked, _| {
-        let Some(picked) = picked else { return };
-        if picked == "rescan" {
-            return s.rescan_plugins();
-        }
-        let before = s.chain(owner).len();
-        match (picked.strip_prefix("inst|"), owner, picked.split_once('|').map(|(_, rest)| rest.split_once('|'))) {
-            (Some(kind), Some(id), _) => s.add_instrument(id, kind),
-            (_, _, Some(Some((format, id)))) => {
-                if let Some(f) = PluginFormat::ALL.into_iter().find(|f| format!("{f:?}") == format) {
-                    s.add_plugin(owner, f, id);
-                }
-            }
-            _ => s.add_fx(owner, picked),
-        }
-        if s.chain(owner).len() > before {
-            s.show_added(owner);
-        }
-    });
-}
-
 fn plugin_knob(key: u64, p: &PanelParam) -> El {
     let index = p.index;
     let face = crate::kit::value_tile(p.name.as_str(), p.text.as_str(), 84.0);
@@ -583,7 +535,7 @@ pub fn panel(s: &State) -> El {
         .child(el().grow(1.0).min_w(8.0))
         .child(chip("fx-master", "Master", s.fx_master, AMBER(), "Edit the master's FX", 58.0).on_press(|s: &mut State| s.fx_master = !s.fx_master))
         .child(text_button("fx-rigs", "Rigs", Some(AMBER())).help("Load a whole rig in place of this chain, or keep this one as a rig").on_press_tx(move |s: &mut State, tx: &mut Tx| super::rigs::menu(s, owner, "fx-rigs", tx)))
-        .child(text_button("fx-add", "+ Add", Some(TEAL())).help(if owner.is_some() { "Add an instrument or effect" } else { "Add an effect" }).on_press_tx(move |s: &mut State, tx: &mut Tx| add_menu(s, owner, "fx-add", tx)));
+        .child(text_button("fx-add", "+ Add", Some(TEAL())).help(if owner.is_some() { "Add an instrument or effect" } else { "Add an effect" }).on_press_tx(move |s: &mut State, tx: &mut Tx| s.open_fx_picker(owner, tx)));
     let room = s.lives.fx_panel.get()[1];
     let tall = room <= 0.0 || room - super::blocks::tall_height(s.chain(owner)) - HEADER_H >= EDITOR_H;
     let board = row().key("fx-blocks").w_full().min_w(0.0).max_h(220.0).scroll(rune_ui::ScrollSpec::default()).child(super::blocks::view(s, owner, focus, tall));

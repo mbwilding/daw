@@ -171,6 +171,11 @@ fn audio(s: &State) -> Vec<Row> {
         Row::Note("The device, sample rate, buffer size and channel names apply when you press Apply in the device window, which reopens the device."),
         Row::Group("Metronome"),
         button("metronome-settings", "Metronome and pre-roll settings…"),
+        Row::Group("Seek playback when clicked"),
+        toggle("seek-click-ruler", "Ruler", s.settings.seek_on_click.ruler),
+        toggle("seek-click-items", "Media items", s.settings.seek_on_click.items),
+        toggle("seek-click-tracks", "Empty areas of tracks", s.settings.seek_on_click.tracks),
+        toggle("seek-click-below", "Empty area below tracks", s.settings.seek_on_click.below),
     ]
 }
 

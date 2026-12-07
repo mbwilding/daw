@@ -410,7 +410,7 @@ pub fn finish(s: &mut State, ui: FxChainUi, tx: &mut Tx) {
     match ui {
         FxChainUi::Replace(owner, k) => {
             s.fx_replace = Some(k);
-            super::fx::add_menu(s, owner, &format!("block-{k}"), tx);
+            s.open_fx_picker(owner, tx);
         }
         FxChainUi::Load(owner) => {
             let options = rune_ui::FileDialogOptions { title: "Load FX chain".into(), directory: chains_dir(), filters: load_filter(), ..Default::default() };
