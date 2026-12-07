@@ -300,12 +300,12 @@ fn band_menu_at(s: &mut State, tx: &mut Tx, at: rune_ui::PointerPress, owner: Op
         .separator()
         .submenu_enabled("Split into", splits, e.bands.iter().any(|b| !b.used))
         .submenu_enabled("Slope", slopes, b.shape.has_slope())
-        .item(PopupItem::new("dynamic", "Dynamic").checked(b.dynamic))
-        .item(PopupItem::new("spectral", "Spectral").checked(b.spectral).enabled(b.dynamic))
+        .item(PopupItem::new("dynamic", "Make dynamic").checked(b.dynamic))
+        .item(PopupItem::new("spectral", "Make spectral").checked(b.spectral).enabled(b.dynamic))
         .item(PopupItem::new("audition", "Audition").checked(b.audition).enabled(b.dynamic))
         .separator()
-        .item(PopupItem::new("copy", "Copy band"))
-        .item(PopupItem::new("paste", "Paste band").enabled(s.eq_clipboard.is_some()));
+        .item(PopupItem::new("copy", "Copy"))
+        .item(PopupItem::new("paste", "Paste").enabled(s.eq_clipboard.is_some()));
     tx.popup_menu(crate::keys::hint(&s.settings, band_menu(menu, b)), at, move |s: &mut State, picked, _| {
         let Some(id) = picked else { return };
         act(s, owner, slot, i, id);

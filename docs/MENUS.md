@@ -301,6 +301,7 @@ The menu bar, left to right. In a narrow window they fold into one menu, so ever
 | FX > Chain oversampling > 4x | `fx-oversample-4x` |
 | FX > Chain oversampling > 8x | `fx-oversample-8x` |
 | FX > Chain oversampling > 16x | `fx-oversample-16x` |
+| FX > FX chain > (REAPER's FX chain menu, as the effect block's below) | |
 | Mute and solo > Mute | `mute` |
 | Mute and solo > Mute for me only | `listen-mute` |
 | Mute and solo > Solo | `solo` |
@@ -976,20 +977,45 @@ The Track menu, then:
 
 ### Effect block
 
-In the order of REAPER 7.86's FX chain menu, with what only a graph of blocks has beside it.
+In the order of REAPER 7.86's FX chain menu, with what only a graph of blocks has beside it. The same commands, less the block's own, are under Track > FX > FX chain, acting on the effect the FX tab shows. On a picked block the keys REAPER's FX chain window gives them work too: Ctrl+R, Shift+A, Ctrl+S, Ctrl+Shift+C, Ctrl+C, Ctrl+X, Ctrl+V, Delete, Shift+Delete, Ctrl+B and Ctrl+Alt+B. Ctrl-dragging a block onto a cable copies it there; Enter or a double click on a container shows its effects.
 
 | Item | Cmd |
 | --- | --- |
 | Add FX… | `add` (local) |
+| Replace FX… | `fx-replace` |
+| Add container | `fx-add-container` |
+| Move FX to container | `fx-move-to-container` |
+| Show container contents (containers) | `fx-container-open` |
+| Move FX out of container (containers) | `fx-container-unwrap` |
+| Back to the chain around this container (inside one) | `fx-container-up` |
 | Duplicate beside | `duplicate` (local) |
 | Hear only the first cable (where cables merge) | `unmerge` (local) |
-| Remove FX | `remove` (local) |
-| Remove all FX | `remove-all` (local) |
-| FX bypass | `bypass` (local) |
-| Rename FX instance… | `rename` (local) |
-| Open in a window (plugins) | `float` (local) |
+| FX chains > Load FX chain… | `fx-chain-load` |
+| FX chains > Load default track FX chain | `fx-chain-load-default` |
+| FX chains > Show FX chain path in explorer/finder | `fx-chain-folder` |
+| FX chains > Save selected FX as chain… | `fx-chain-save-selected` |
+| FX chains > Save all FX as chain… | `fx-chain-save-all` |
+| FX chains > Save all FX as default chain for new tracks | `fx-chain-save-default` |
+| Copy all FX | `fx-copy-all` |
+| Copy selected FX | `fx-copy` |
+| Cut selected FX | `fx-cut` |
+| Paste FX | `fx-paste` |
+| Remove selected FX | `fx-remove` |
+| Remove all FX | `fx-remove-all` |
+| FX bypass | `fx-bypass` |
+| FX offline | `fx-offline` |
+| Rename FX instance… | `fx-rename` |
+| Window float selected FX (plugins) | `fx-float` |
+| Show embedded UI in TCP | `fx-embed-tcp` |
+| Show embedded UI in MCP | `fx-embed-mcp` |
+| Chain PDC mode > Per-chain compensation | `fx-pdc-chain` |
+| Chain PDC mode > Per-FX compensation (classic REAPER 1.0-6.19) | `fx-pdc-fx` |
+| Chain PDC mode > Ignore plug-in delay | `fx-pdc-ignore` |
+| Chain PDC mode > Hardware output compensation (master track only) | `fx-pdc-hardware` |
 | Chain oversampling | `os-all` (local) |
 | FX instance oversampling | `os` (local) |
+| Force auto-bypass on silence for selected FX | `fx-auto-bypass` |
+| Build multichannel routing for output of selected FX… | `fx-multichannel` |
 | Pin connector… | `pins` (local) |
 | Capture as a model… | `capture` (local) |
 

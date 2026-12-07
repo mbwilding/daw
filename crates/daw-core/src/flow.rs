@@ -116,7 +116,7 @@ pub fn columns(chain: &[FxSlot]) -> Vec<usize> {
 }
 
 /// Every slot's links spelled out, so the chain can be reordered without changing what it hears.
-fn spell(chain: &mut [FxSlot]) {
+pub(crate) fn spell(chain: &mut [FxSlot]) {
     FxSlot::number(chain);
     let links: Vec<Vec<Link>> = (0..chain.len()).map(|k| sources(chain, k).map(|(f, l)| Link { from: id_of(chain, f), ..l }).collect()).collect();
     for (s, l) in chain.iter_mut().zip(links) {
@@ -133,7 +133,7 @@ fn id_of(chain: &[FxSlot], f: From) -> u32 {
 
 /// Put every slot after the slots it hears, keeping the order otherwise, then drop links that
 /// say only what the order already does.
-fn settle(chain: &mut Vec<FxSlot>) {
+pub(crate) fn settle(chain: &mut Vec<FxSlot>) {
     let mut left: Vec<FxSlot> = std::mem::take(chain);
     while !left.is_empty() {
         let k = {

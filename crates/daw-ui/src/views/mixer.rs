@@ -657,6 +657,11 @@ fn insert_list(s: &State, fx: &[FxSlot], owner: &str, id: Option<TrackId>, g: Ge
             .child(kit::dot(c, 6.0))
             .child(text(f.name.clone()).font(SMALL).color(TEXT_2()).truncate().grow(1.0).min_w(0.0))
             .children(super::blocks::oversample_badge(f))
+            .children(f.offline.then(|| text("off").font(TINY).color(GHOST()).help("Offline: its plugin is unloaded")))
+    });
+    let slots = slots.zip(fx).enumerate().map(|(k, (r, f))| match (&f.builtin, f.embed_mcp) {
+        (Some(daw_core::fx::Builtin::Eq(e)), true) => col().gap(2.0).child(r).child(super::eq_thumb::thumb(id, k, e, [(g.w - 30.0).max(60.0), 40.0], format_color(f.format))),
+        _ => r,
     });
     let add_key = g.key(&format!("insert-add-{}", id.map_or(0, |t| t.0)));
     let add = row()

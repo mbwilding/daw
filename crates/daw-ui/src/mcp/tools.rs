@@ -90,6 +90,7 @@ fn make() -> Vec<Tool> {
         tool("capture_hardware", "Capture real gear patched between an output and an input of the audio device (a reamp loop): check (play a 1 kHz test tone at level_db and report the level that comes back: its peak and RMS in dBFS and whether it's silent, low, good or clipping), start (the level check, refusing a silent or clipping return and warning on a low one, then time the round trip with a sweep, play the capture signal through the gear, line what comes back up by the round trip and train a NAM WaveNet on it, played afterwards in the Amp in `slot`, or a new Amp at the end of the chain), status or cancel. Channels count from 0. The signal peaks at level_db (0 dBFS when left out), so set the reamp box or the gear's input for that. Runs on the open device in the background: start, then status until it says done. Set the knobs on the gear before starting; each capture is one setting of them.", capture_hardware),
         tool("model", "The NAM model the Amp in a slot plays: info shows its name, gear and knobs (name, the range the model hears, where it starts from 0 to 1); edit names it, its gear and its knobs and sets where knobs start. Changes are kept in the model's .nam (in extra metadata NAM's loaders skip, so it still plays anywhere); a model from outside this person's library is copied in first and the Amp pointed at the copy, leaving the original as it was. load plays a .nam, its knobs at their starts.", model),
         tool("rig", "Rigs: whole chains, graph and all, kept by name. List this person's rigs (there are no starter rigs), load one in place of a track's chain or the master's (one undo step; a missing capture or plugin is reported and degrades to silence or the dry sound), keep a chain as a rig, or delete one of this person's.", rig),
+        tool("fx_chain", "REAPER's FX chain menu for a track's chain, or the master's with no track. Show (each slot with its bypass, offline, auto-bypass, embedding and container, the containers opened, the chain's PDC mode, how many effects are copied and in the default track chain), replace (put a built-in `kind` or a `plugin`, as add_effect takes them, in `slot`'s place, keeping its place, bypass, pins and wet), copy / cut (`slot`), copy_all, paste (after `slot`, or at the end), add_container, move_to_container (`slots`, or `slot`), unwrap (take a container's effects out where it was), open (show inside the container at `slot`, so slots count inside it until up), up, load / save (an .RfxChain at `path`, REAPER's format; save writes only `slot` when given), load_default / save_default / clear_default (the chain new tracks start with, kept on this machine), offline (unload the plugin keeping its state), auto_bypass (stop it after a second of silence in and out), embed_tcp / embed_mcp (show its UI in the track panel or mixer strip), each set by `on` or flipped, and pdc (`mode`: per_chain, per_fx, ignore, or hardware_outputs on the master). Each change is one undo step.", fx_chain),
         tool("fx_graph", "See or change how a chain's effects connect, as the blocks in the effects panel do. A chain is a graph: each slot hears the slot before it unless it lists inputs, every slot no later slot hears is summed at the output, and parallel paths are lined up for latency. Slots count from 0; `from` left out is the chain's input, `to` left out its output. Show (each slot's inputs with their gains, and which reach the output), connect (send `from` into `to` too, refusing loops; with no `to`, send it to the output as well, as a split's dry path), disconnect (with no `to`, take it off the output when something else hears it), gain (a cable's level in dB), move (take `slot` out and put it on the cable from `from` to `to`), remove (its listeners hear what it heard), amp_model (play a NAM capture, `path` to a .nam or one of `built_in_models`, through the Amp in `slot`; answers what the file says about itself), cab_ir (play the impulse response at `path` through the Cab in `slot`, or make the cab itself with no path), pins (the pin connector of `slot`, as REAPER's: `ins` lists each input pin's channels and `outs` the channels each output pin plays to, counted from 1; a channel no output pin plays to passes by; neither given puts each pin back on its own channel) or channels (which channels of `from` feed which of `to`'s on their cable, `chans` listing for each channel fed the channels feeding it; with no `to`, the channels `from` plays into the output; left out, each feeds its own). Show also gives the chain's channel count. Each change is one undo step.", fx_graph),
         tool("plugins", "List installed plugins, optionally filtered, or rescan the plugin folders. Each has the path of a PNG picture of its window once one has been taken (the plugin-pictures command takes them all).", plugins),
         tool("search", "Search as the browser does: audio files and projects under the Music, Documents and Desktop folders, and every effect and instrument, built in or plugin. Each effect or instrument says how to add it.", search),
@@ -606,6 +607,7 @@ fn command(s: &mut State, a: CommandArgs, cx: &mut Ctx) -> Result<Value, String>
             s.ask = None;
             return Err("this asks for text: use midi_text or note_names".into());
         }
+        Ran::Ui(Ui::FxChain(_)) => return Err("this asks for a plugin or a file: use fx_chain".into()),
         Ran::Ui(Ui::Midi(_)) => return Err("this asks for a file or the clipboard: use note_names, lyrics or export_midi with a path or text".into()),
         Ran::Ui(Ui::Reveal(id)) => {
             if let Some(tx) = cx.tx.as_deref_mut() {
@@ -1409,7 +1411,17 @@ fn add_effect(s: &mut State, a: AddEffect, _: &mut Ctx) -> Result<Value, String>
         (None, None) => None,
         _ => return Err("pass on_cable or branch_from, not both".into()),
     };
-    match (a.kind, a.plugin) {
+    put_effect(s, owner, a.kind, a.plugin)?;
+    s.fx_place = None;
+    if s.chain(owner).len() == before {
+        return Err(s.notice.clone().unwrap_or_else(|| "couldn't add it".into()));
+    }
+    Ok(json!({ "slot": s.focused_fx(owner), "chain": chain_json(s, owner) }))
+}
+
+/// Add a built-in by its kind or an installed plugin where the chain says next.
+fn put_effect(s: &mut State, owner: Option<TrackId>, kind: Option<String>, plugin: Option<PluginPick>) -> Result<(), String> {
+    match (kind, plugin) {
         (Some(kind), None) if crate::views::devices::INSTRUMENTS.contains(&kind.as_str()) => {
             let id = owner.ok_or("instruments go on tracks, not the master")?;
             s.add_instrument(id, &kind);
@@ -1428,11 +1440,191 @@ fn add_effect(s: &mut State, a: AddEffect, _: &mut Ctx) -> Result<Value, String>
         }
         _ => return Err("pass either kind or plugin".into()),
     }
-    s.fx_place = None;
-    if s.chain(owner).len() == before {
-        return Err(s.notice.clone().unwrap_or_else(|| "couldn't add it".into()));
+    Ok(())
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ChainAction {
+    Show,
+    Replace,
+    Copy,
+    CopyAll,
+    Cut,
+    Paste,
+    AddContainer,
+    MoveToContainer,
+    Unwrap,
+    Open,
+    Up,
+    Load,
+    Save,
+    LoadDefault,
+    SaveDefault,
+    ClearDefault,
+    Offline,
+    AutoBypass,
+    EmbedTcp,
+    EmbedMcp,
+    Pdc,
+}
+
+#[derive(Deserialize, JsonSchema)]
+pub struct FxChain {
+    action: ChainAction,
+    /// The track; leave out for the master.
+    #[serde(default)]
+    track: Option<u64>,
+    /// The slot acted on, from 0, in the chain shown (inside the container opened, if one is).
+    /// Paste and load put effects after it, or at the end without it; save writes only it.
+    #[serde(default)]
+    slot: Option<usize>,
+    /// For move_to_container: the slots moved in, in order. Without it, `slot`.
+    #[serde(default)]
+    slots: Option<Vec<usize>>,
+    /// For replace: a built-in's kind, as add_effect takes.
+    #[serde(default)]
+    kind: Option<String>,
+    /// For replace: an installed plugin, as add_effect takes.
+    #[serde(default)]
+    plugin: Option<PluginPick>,
+    /// For load and save: the .RfxChain file.
+    #[serde(default)]
+    path: Option<std::path::PathBuf>,
+    /// For offline, auto_bypass, embed_tcp and embed_mcp: on or off; left out, it flips.
+    #[serde(default)]
+    on: Option<bool>,
+    /// For pdc: the chain's plugin delay compensation.
+    #[serde(default)]
+    mode: Option<daw_core::container::PdcMode>,
+}
+
+fn fx_chain(s: &mut State, a: FxChain, _: &mut Ctx) -> Result<Value, String> {
+    use crate::views::fx_chain::FxCmd;
+    let owner = track(s, a.track)?;
+    if s.fx_owner() != Some(owner) {
+        s.fx_inside = None;
     }
-    Ok(json!({ "slot": s.focused_fx(owner), "chain": chain_json(s, owner) }))
+    s.fx_master = owner.is_none();
+    if let Some(id) = owner {
+        s.selected = s.project.chain_track(id).or(Some(id));
+        s.fx_extra = (s.selected != Some(id)).then_some(id);
+    }
+    let n = s.chain(owner).len();
+    let slot = || a.slot.filter(|&k| k < n).ok_or_else(|| format!("pass slot, from 0 to {}", n.saturating_sub(1)));
+    if let Some(k) = a.slot.filter(|&k| k < n) {
+        s.fx_focus = Some(k);
+    } else if matches!(a.action, ChainAction::Paste | ChainAction::Load | ChainAction::LoadDefault) {
+        s.fx_focus = n.checked_sub(1);
+    }
+    let flip = |s: &mut State, k: usize, label: &str, get: fn(&mut daw_core::FxSlot) -> &mut bool, on: Option<bool>| {
+        s.change_chain(owner, label, crate::kit::Gesture::Step, |fx| {
+            let b = get(&mut fx[k]);
+            *b = on.unwrap_or(!*b);
+        });
+    };
+    match a.action {
+        ChainAction::Show => {}
+        ChainAction::Replace => {
+            let k = slot()?;
+            s.fx_replace = Some(k);
+            let r = put_effect(s, owner, a.kind, a.plugin);
+            s.fx_replace = None;
+            r?;
+        }
+        ChainAction::Copy => {
+            slot()?;
+            s.fx_command(FxCmd::Copy);
+        }
+        ChainAction::CopyAll => {
+            s.fx_command(FxCmd::CopyAll);
+        }
+        ChainAction::Cut => {
+            slot()?;
+            s.fx_command(FxCmd::Cut);
+        }
+        ChainAction::Paste => {
+            if s.fx_clipboard.is_empty() {
+                return Err("nothing copied: copy or cut first".into());
+            }
+            s.fx_command(FxCmd::Paste);
+        }
+        ChainAction::AddContainer => {
+            s.fx_command(FxCmd::AddContainer);
+        }
+        ChainAction::MoveToContainer => {
+            let picked = match a.slots {
+                Some(v) if v.iter().all(|&k| k < n) && !v.is_empty() => v,
+                Some(_) => return Err(format!("slots go from 0 to {}", n.saturating_sub(1))),
+                None => vec![slot()?],
+            };
+            let at = std::cell::Cell::new(None);
+            s.change_chain(owner, "Move FX to container", crate::kit::Gesture::Step, |fx| at.set(daw_core::container::wrap(fx, &picked)));
+            s.fx_focus = at.get();
+        }
+        ChainAction::Unwrap | ChainAction::Open => {
+            let k = slot()?;
+            if !s.chain(owner)[k].is_container() {
+                return Err(format!("slot {k} isn't a container"));
+            }
+            s.fx_command(if matches!(a.action, ChainAction::Open) { FxCmd::Open } else { FxCmd::Unwrap });
+        }
+        ChainAction::Up => {
+            if s.fx_path(owner).is_empty() {
+                return Err("not inside a container".into());
+            }
+            s.fx_command(FxCmd::Up);
+        }
+        ChainAction::Load => {
+            let path = a.path.ok_or("pass path, an .RfxChain file")?;
+            s.load_fx_chain(owner, &path)?;
+        }
+        ChainAction::Save => {
+            let path = a.path.ok_or("pass path, where the .RfxChain goes")?;
+            let k = a.slot.map(|_| slot()).transpose()?;
+            s.save_fx_chain(owner, k, &path)?;
+        }
+        ChainAction::LoadDefault => {
+            if s.settings.default_track_fx.is_empty() {
+                return Err("there's no default track FX chain: save_default one first".into());
+            }
+            s.fx_command(FxCmd::LoadDefault);
+        }
+        ChainAction::SaveDefault => {
+            s.fx_command(FxCmd::SaveDefault);
+        }
+        ChainAction::ClearDefault => {
+            s.settings.default_track_fx.clear();
+            s.save_settings();
+        }
+        ChainAction::Offline => {
+            let k = slot()?;
+            s.capture_plugins();
+            flip(s, k, "FX offline", |f| &mut f.offline, a.on);
+        }
+        ChainAction::AutoBypass => flip(s, slot()?, "Force auto-bypass on silence", |f| &mut f.auto_bypass, a.on),
+        ChainAction::EmbedTcp => flip(s, slot()?, "Show embedded UI in TCP", |f| &mut f.embed_tcp, a.on),
+        ChainAction::EmbedMcp => flip(s, slot()?, "Show embedded UI in MCP", |f| &mut f.embed_mcp, a.on),
+        ChainAction::Pdc => {
+            let mode = a.mode.ok_or("pass mode")?;
+            if mode == daw_core::container::PdcMode::HardwareOutputs && owner.is_some() {
+                return Err("hardware output compensation is the master's only".into());
+            }
+            s.fx_command(FxCmd::Pdc(mode));
+        }
+    }
+    let chain = s.chain(owner);
+    let slots: Vec<Value> = chain
+        .iter()
+        .enumerate()
+        .map(|(k, f)| json!({ "slot": k, "name": f.name, "bypass": f.bypass, "offline": f.offline, "auto_bypass": f.auto_bypass, "embed_tcp": f.embed_tcp, "embed_mcp": f.embed_mcp, "wet": f.wet, "container": f.container.as_ref().map(|c| json!({ "effects": c.fx.len(), "channels": c.channels })) }))
+        .collect();
+    let inside: Vec<String> = {
+        let top = s.project.chain_of(owner).unwrap_or(&[]);
+        let path = s.fx_path(owner);
+        (0..path.len()).filter_map(|d| daw_core::container::inner(top, &path[..d])?.iter().find(|x| x.id == path[d]).map(|x| x.name.clone())).collect()
+    };
+    Ok(json!({ "inside": inside, "pdc": s.project.chain_pdc(owner), "copied": s.fx_clipboard.len(), "default_track_fx": s.settings.default_track_fx.len(), "focused": s.focused_fx(owner), "slots": slots }))
 }
 
 #[derive(Deserialize, JsonSchema)]

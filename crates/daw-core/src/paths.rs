@@ -38,14 +38,14 @@ macro_rules! walkers {
             for t in tracks {
                 $track(t, f);
             }
-            let Master { fx, volume_db: _, pan: _, outputs: _, mute: _, mono: _, polarity: _, automation: _, auto_mode: _, show_automation: _, channels: _, fx_oversample: _ } = master;
+            let Master { fx, volume_db: _, pan: _, outputs: _, mute: _, mono: _, polarity: _, automation: _, auto_mode: _, show_automation: _, channels: _, fx_oversample: _, fx_pdc: _ } = master;
             for s in fx {
                 $slot(s, f);
             }
         }
 
         pub fn $track<'a>(t: &'a $($m)? Track, f: &mut dyn FnMut(Kind, &'a $($m)? PathBuf)) {
-            let Track { items, fx, input_fx, frozen, id: _, name: _, color: _, volume_db: _, pan: _, mono: _, mute: _, listen_mute: _, solo: _, armed: _, lanes: _, midi_out: _, monitor: _, input: _, parent: _, collapsed: _, sends: _, automation: _, show_automation: _, height: _, output: _, plugin_out: _, auto_mode: _, groups: _, solo_plain: _, solo_defeat: _, hide_in_mixer: _, hide_in_arrange: _, mixer_collapsed: _, polarity: _, pan_mode: _, width: _, dual_pan: _, pan_law: _, parent_send: _, meter: _, channels: _, parent_chans: _, timebase: _, fixed_lanes: _, play_offset: _, notes: _, fx_oversample: _, input_fx_oversample: _, spacer: _, note_names: _, note_order: _ } = t;
+            let Track { items, fx, input_fx, frozen, id: _, name: _, color: _, volume_db: _, pan: _, mono: _, mute: _, listen_mute: _, solo: _, armed: _, lanes: _, midi_out: _, monitor: _, input: _, parent: _, collapsed: _, sends: _, automation: _, show_automation: _, height: _, output: _, plugin_out: _, auto_mode: _, groups: _, solo_plain: _, solo_defeat: _, hide_in_mixer: _, hide_in_arrange: _, mixer_collapsed: _, polarity: _, pan_mode: _, width: _, dual_pan: _, pan_law: _, parent_send: _, meter: _, channels: _, parent_chans: _, timebase: _, fixed_lanes: _, play_offset: _, notes: _, fx_oversample: _, input_fx_oversample: _, fx_pdc: _, input_fx_pdc: _, spacer: _, note_names: _, note_order: _ } = t;
             for i in items {
                 $item(i, f);
             }
@@ -59,7 +59,7 @@ macro_rules! walkers {
 
         pub fn $item<'a>(i: &'a $($m)? Item, f: &mut dyn FnMut(Kind, &'a $($m)? PathBuf)) {
             let Item { takes, id: _, position: _, length: _, offset: _, gain_db: _, fade_in: _, fade_out: _, fade_in_shape: _, fade_out_shape: _, fade_in_curve: _, fade_out_curve: _, active_take: _, muted: _, color: _, timebase: _, rate: _, pitch: _, preserve_pitch: _, stretch_mode: _, stretch: _, channels: _, midi_channel: _, looped: _, lane: _, reversed: _, locked: _, snap_offset: _, notes: _, group: _ } = i;
-            for Take { source, fx, name: _, volume: _, pan: _, mute: _, pitch: _, fx_oversample: _, markers: _, gain_db: _, balance: _, polarity: _, guides: _ } in takes {
+            for Take { source, fx, name: _, volume: _, pan: _, mute: _, pitch: _, fx_oversample: _, fx_pdc: _, markers: _, gain_db: _, balance: _, polarity: _, guides: _ } in takes {
                 match source {
                     Source::Audio { path, section: _ } => f(Kind::Sound, path),
                     Source::Image { path } => f(Kind::Picture, path),
@@ -79,7 +79,12 @@ macro_rules! walkers {
         }
 
         pub fn $slot<'a>(s: &'a $($m)? FxSlot, f: &mut dyn FnMut(Kind, &'a $($m)? PathBuf)) {
-            let FxSlot { impulse, model, instrument, plugin: _, id: _, name: _, format: _, bypass: _, builtin: _, sidechain: _, modulation: _, key_pair: _, inputs: _, out: _, wet: _, preset: _, mods: _, out_chans: _, pins: _, oversample: _, container_oversample: _ } = s;
+            let FxSlot { impulse, model, instrument, plugin: _, id: _, name: _, format: _, bypass: _, builtin: _, sidechain: _, modulation: _, key_pair: _, inputs: _, out: _, wet: _, preset: _, mods: _, out_chans: _, pins: _, oversample: _, container_oversample: _, container, offline: _, auto_bypass: _, embed_tcp: _, embed_mcp: _ } = s;
+            if let Some(c) = container {
+                for x in & $($m)? c.fx {
+                    $slot(x, f);
+                }
+            }
             if let Some(path) = impulse {
                 f(Kind::Sound, path);
             }

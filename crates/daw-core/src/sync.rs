@@ -158,6 +158,9 @@ pub fn diff(a: &Project, b: &Project) -> Vec<Edit> {
     if a.master.fx_oversample != master.fx_oversample {
         out.push(Edit::ChainOversample { owner: None, oversample: master.fx_oversample });
     }
+    if a.master.fx_pdc != master.fx_pdc {
+        out.push(Edit::ChainPdc { owner: None, mode: master.fx_pdc });
+    }
     if a.pan_law != *pan_law {
         out.push(Edit::ProjectPanLaw { law: *pan_law });
     }
@@ -268,6 +271,8 @@ fn track(a: &Track, b: &Track, out: &mut Vec<Edit>, counts: &mut Vec<Edit>) {
         input_fx,
         fx_oversample,
         input_fx_oversample,
+        fx_pdc,
+        input_fx_pdc,
         spacer,
         note_names,
         note_order,
@@ -365,6 +370,12 @@ fn track(a: &Track, b: &Track, out: &mut Vec<Edit>, counts: &mut Vec<Edit>) {
     }
     if &a.input_fx_oversample != input_fx_oversample {
         out.push(Edit::ChainOversample { owner: Some(id.input_chain()), oversample: *input_fx_oversample });
+    }
+    if &a.fx_pdc != fx_pdc {
+        out.push(Edit::ChainPdc { owner: Some(id), mode: *fx_pdc });
+    }
+    if &a.input_fx_pdc != input_fx_pdc {
+        out.push(Edit::ChainPdc { owner: Some(id.input_chain()), mode: *input_fx_pdc });
     }
     if &a.input_fx != input_fx {
         out.push(Edit::SetFx { owner: Some(id.input_chain()), fx: input_fx.clone() });

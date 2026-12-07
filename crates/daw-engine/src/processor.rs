@@ -417,7 +417,13 @@ type Sent<'a> = Option<(&'a mut Vec<daw_host::Event>, &'a mut Vec<u8>)>;
 /// Run a chain in place, sending the watched effect's output and gain changes to the UI.
 /// Returns whether a plugin in it passed MIDI on, which `sent` then holds.
 #[allow(clippy::too_many_arguments)]
-fn run_chain((chain, wet, overs): (&mut [(usize, crate::graph::Stage)], &[f32], &mut crate::over::Overs), mut flow: Option<&mut crate::flow::Flow>, buf: &mut [f32], (keys, keyed, (slot, own)): Keys, (events, ctx, transport, reads): (&[daw_host::Event], daw_dsp::modulate::Ctx, &daw_host::Transport, &[f64]), watch: u64, node: u64, (mut taps, mut other): (Option<&mut rtrb::Producer<f32>>, Option<&mut rtrb::Producer<f32>>), shared: &Shared, spent: &[AtomicU64], sent: Sent) -> bool {
+/// Whether a chain's sound is silent on every channel for auto-bypass.
+fn silent(buf: &[f32], own: &[crate::graph::Buffer], frames: usize) -> bool {
+    let quiet = |b: &[f32]| b.iter().all(|s| s.abs() < crate::graph::QUIET_LEVEL);
+    quiet(buf) && own.iter().all(|b| quiet(&b[..(frames * 2).min(b.len())]))
+}
+
+fn run_chain((chain, wet, overs, quiet): (&mut [(usize, crate::graph::Stage)], &[f32], &mut crate::over::Overs, &mut [crate::graph::Quiet]), mut flow: Option<&mut crate::flow::Flow>, buf: &mut [f32], (keys, keyed, (slot, own)): Keys, (events, ctx, transport, reads): (&[daw_host::Event], daw_dsp::modulate::Ctx, &daw_host::Transport, &[f64]), watch: u64, node: u64, (mut taps, mut other): (Option<&mut rtrb::Producer<f32>>, Option<&mut rtrb::Producer<f32>>), shared: &Shared, spent: &[AtomicU64], sent: Sent) -> bool {
     let compared = if other.is_some() { shared.other.load(Ordering::Relaxed) } else { 0 };
     let flowing = watch >> 32 == node >> 32;
     if let Some(f) = flow.as_deref_mut() {
@@ -478,7 +484,9 @@ fn run_chain((chain, wet, overs): (&mut [(usize, crate::graph::Stage)], &[f32], 
         if let Some(j) = span.filter(|_| first) {
             spans[j].up(buf, own);
         }
-        if !runs {
+        let still = quiet.get(i).filter(|q| q.hold > 0).map(|_| silent(buf, own, frames));
+        let resting = still == Some(true) && quiet.get(i).is_some_and(|q| q.heard >= q.hold);
+        if !runs || resting {
             if let crate::graph::Stage::Plugin { auto: Some(a), .. } = stage {
                 a.forget();
             }
@@ -557,6 +565,9 @@ fn run_chain((chain, wet, overs): (&mut [(usize, crate::graph::Stage)], &[f32], 
         };
         if pinned && let Some(f) = flow.as_deref_mut() {
             f.pins_out(i, buf, own);
+        }
+        if let (Some(heard), Some(q)) = (still, quiet.get_mut(i)) {
+            q.heard = if heard && silent(buf, own, frames) { q.heard.saturating_add(frames as u32) } else { 0 };
         }
         spent.fetch_add(began.elapsed().as_nanos() as u64, Ordering::Relaxed);
         let last = span.is_none_or(|j| spans[j].last == i);
@@ -1644,7 +1655,7 @@ impl Processor {
                     let other = (compared >> 32 == code >> 32).then(|| unsafe { compare.get() });
                     let cells = &costs[node.cost..=node.cost + node.fx.len()];
                     let sent = node.out.is_some().then_some((&mut node.sent, &mut node.sent_sysex));
-                    node.passes_midi = run_chain((&mut node.fx, &node.wet, &mut node.over), node.flow.as_deref_mut(), buf, (&node.keys, taps, (slot, own)), (&node.events, ctx, transport, span.at), watch, code, (out, other), shared, &cells[1..], sent);
+                    node.passes_midi = run_chain((&mut node.fx, &node.wet, &mut node.over, &mut node.quiet), node.flow.as_deref_mut(), buf, (&node.keys, taps, (slot, own)), (&node.events, ctx, transport, span.at), watch, code, (out, other), shared, &cells[1..], sent);
                     node.events.clear();
                     cells[0].fetch_add(began.elapsed().as_nanos() as u64, Ordering::Relaxed);
                 });
@@ -1743,7 +1754,7 @@ impl Processor {
 
         let began = Instant::now();
         let cells = &g.costs[g.master_cost..=g.master_cost + g.master_fx.len()];
-        run_chain((&mut g.master_fx, &g.master_wet, &mut g.master_over), g.master_flow.as_deref_mut(), &mut mix[..n * 2], (&[], &[], (usize::MAX, &mut g.master_extra)), (&[], ctx, transport, &reads[..=n]), watch, watch_code(None, 0), (Some(&mut self.watch_taps), Some(&mut self.other_taps)), &self.shared, &cells[1..], None);
+        run_chain((&mut g.master_fx, &g.master_wet, &mut g.master_over, &mut g.master_quiet), g.master_flow.as_deref_mut(), &mut mix[..n * 2], (&[], &[], (usize::MAX, &mut g.master_extra)), (&[], ctx, transport, &reads[..=n]), watch, watch_code(None, 0), (Some(&mut self.watch_taps), Some(&mut self.other_taps)), &self.shared, &cells[1..], None);
         cells[0].fetch_add(began.elapsed().as_nanos() as u64, Ordering::Relaxed);
         let clock = self.clock + offset as i64;
         for node in &g.nodes {

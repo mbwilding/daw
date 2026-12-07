@@ -148,11 +148,32 @@ pub struct FxSlot {
     /// same value run as one container.
     #[serde(default, skip_serializing_if = "crate::serde_util::is_default")]
     pub container_oversample: crate::fx::Oversampling,
+    /// A chain of its own, as REAPER 7's FX containers: its effects run inside it, through its
+    /// pins, wet and bypass.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub container: Option<Box<crate::container::Container>>,
+    /// Unloaded, keeping its settings, its sound passed by, as REAPER's "FX offline".
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub offline: bool,
+    /// Stops running once what it hears and plays has been silent a while, and starts again
+    /// with the next sound, as REAPER's "Force auto-bypass on silence".
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub auto_bypass: bool,
+    /// Its editor shows in the track's row and in its mixer strip, as REAPER's "Show embedded
+    /// UI in TCP" and "in MCP".
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub embed_tcp: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub embed_mcp: bool,
 }
 
 impl FxSlot {
     fn empty(name: String, format: PluginFormat) -> Self {
-        FxSlot { id: 0, name, format, bypass: false, builtin: None, plugin: None, sidechain: None, modulation: Default::default(), impulse: None, model: None, instrument: None, key_pair: 0, inputs: Vec::new(), out: false, wet: 1.0, preset: String::new(), mods: Vec::new(), out_chans: None, pins: None, oversample: crate::fx::Oversampling::Off, container_oversample: crate::fx::Oversampling::Off }
+        FxSlot { id: 0, name, format, bypass: false, builtin: None, plugin: None, sidechain: None, modulation: Default::default(), impulse: None, model: None, instrument: None, key_pair: 0, inputs: Vec::new(), out: false, wet: 1.0, preset: String::new(), mods: Vec::new(), out_chans: None, pins: None, oversample: crate::fx::Oversampling::Off, container_oversample: crate::fx::Oversampling::Off, container: None, offline: false, auto_bypass: false, embed_tcp: false, embed_mcp: false }
+    }
+
+    pub(crate) fn empty_named(name: &str) -> Self {
+        Self::empty(name.into(), PluginFormat::Builtin)
     }
 
     pub fn builtin(b: crate::fx::Builtin) -> Self {
@@ -192,19 +213,26 @@ impl FxSlot {
     }
 
     /// Give each slot in a chain without an id, or sharing one, an id of its own.
+    /// Those inside containers are numbered with the rest, so ids are unique across the chain.
     pub fn number(chain: &mut [FxSlot]) {
-        if chain.iter().enumerate().all(|(k, s)| s.id != 0 && chain[..k].iter().all(|o| o.id != s.id)) {
+        let mut seen = std::collections::HashSet::new();
+        if crate::container::walk(chain).all(|s| s.id != 0 && seen.insert(s.id)) {
             return;
         }
-        let mut next = chain.iter().map(|s| s.id).max().unwrap_or(0) + 1;
-        let mut seen = std::collections::HashSet::new();
-        for s in chain {
+        let mut next = crate::container::walk(chain).map(|s| s.id).max().unwrap_or(0) + 1;
+        seen.clear();
+        crate::container::visit_mut(chain, &mut |s| {
             if s.id == 0 || !seen.insert(s.id) {
                 s.id = next;
                 seen.insert(next);
                 next += 1;
             }
-        }
+        });
+    }
+
+    /// Whether it holds a chain of its own.
+    pub fn is_container(&self) -> bool {
+        self.container.is_some()
     }
 }
 
@@ -731,6 +759,9 @@ pub struct Take {
     /// The oversampling of its whole effect chain, as REAPER 7's chain oversampling.
     #[serde(default, skip_serializing_if = "crate::serde_util::is_default")]
     pub fx_oversample: crate::fx::Oversampling,
+    /// How the chain's plugin delay is made up for, as REAPER's "Chain PDC mode".
+    #[serde(default, skip_serializing_if = "crate::serde_util::is_default")]
+    pub fx_pdc: crate::container::PdcMode,
     /// Marks inside the take, at seconds of its source, so they stay with its sound.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub markers: Vec<TakeMarker>,
@@ -822,7 +853,7 @@ impl TakeEnv {
 
 impl Take {
     pub fn midi(notes: Vec<Note>) -> Self {
-        Take { name: "MIDI".into(), source: Source::Midi { notes, cc: Vec::new(), pool: None, expression: Vec::new(), text: Vec::new(), tempo: None, length: 0.0 }, volume: None, pan: None, mute: None, pitch: None, fx: Vec::new(), fx_oversample: Default::default(), markers: Vec::new(), gain_db: 0.0, balance: 0.0, polarity: false, guides: Vec::new() }
+        Take { name: "MIDI".into(), source: Source::Midi { notes, cc: Vec::new(), pool: None, expression: Vec::new(), text: Vec::new(), tempo: None, length: 0.0 }, volume: None, pan: None, mute: None, pitch: None, fx: Vec::new(), fx_oversample: Default::default(), fx_pdc: Default::default(), markers: Vec::new(), gain_db: 0.0, balance: 0.0, polarity: false, guides: Vec::new() }
     }
 
     pub fn audio(path: impl Into<PathBuf>) -> Self {
@@ -841,7 +872,7 @@ impl Take {
     /// A take of the file at `path`, named after it.
     fn named(path: PathBuf, source: impl FnOnce(PathBuf) -> Source) -> Self {
         let name = path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
-        Take { name, source: source(path), volume: None, pan: None, mute: None, pitch: None, fx: Vec::new(), fx_oversample: Default::default(), markers: Vec::new(), gain_db: 0.0, balance: 0.0, polarity: false, guides: Vec::new() }
+        Take { name, source: source(path), volume: None, pan: None, mute: None, pitch: None, fx: Vec::new(), fx_oversample: Default::default(), fx_pdc: Default::default(), markers: Vec::new(), gain_db: 0.0, balance: 0.0, polarity: false, guides: Vec::new() }
     }
 }
 
@@ -1960,6 +1991,11 @@ pub struct Track {
     /// The oversampling of its whole input effect chain.
     #[serde(default, skip_serializing_if = "crate::serde_util::is_default")]
     pub input_fx_oversample: crate::fx::Oversampling,
+    /// How the chain's plugin delay is made up for, as REAPER's "Chain PDC mode".
+    #[serde(default, skip_serializing_if = "crate::serde_util::is_default")]
+    pub fx_pdc: crate::container::PdcMode,
+    #[serde(default, skip_serializing_if = "crate::serde_util::is_default")]
+    pub input_fx_pdc: crate::container::PdcMode,
     /// A gap this many points tall above the track in the arrange view, and a narrow one
     /// before it in the mixer, as REAPER 7's visual spacers. It moves with the track.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -2230,7 +2266,7 @@ impl Track {
     /// A copy without its items, effects or automation, for building a changed track without
     /// cloning what's replaced.
     pub fn shell(&self) -> Track {
-        let Track { id, name, color, volume_db, pan, mono, mute, listen_mute, solo, armed, lanes, midi_out, monitor, input, parent, collapsed, items: _, fx: _, sends, automation: _, show_automation, height, output, plugin_out, auto_mode, frozen, groups, solo_plain, solo_defeat, hide_in_mixer, hide_in_arrange, mixer_collapsed, polarity, pan_mode, width, dual_pan, pan_law, parent_send, meter, channels, parent_chans, timebase, fixed_lanes, play_offset, notes, input_fx, fx_oversample, input_fx_oversample, spacer, note_names, note_order } = self;
+        let Track { id, name, color, volume_db, pan, mono, mute, listen_mute, solo, armed, lanes, midi_out, monitor, input, parent, collapsed, items: _, fx: _, sends, automation: _, show_automation, height, output, plugin_out, auto_mode, frozen, groups, solo_plain, solo_defeat, hide_in_mixer, hide_in_arrange, mixer_collapsed, polarity, pan_mode, width, dual_pan, pan_law, parent_send, meter, channels, parent_chans, timebase, fixed_lanes, play_offset, notes, input_fx, fx_oversample, input_fx_oversample, fx_pdc, input_fx_pdc, spacer, note_names, note_order } = self;
         Track {
             id: *id,
             name: name.clone(),
@@ -2280,6 +2316,8 @@ impl Track {
             input_fx: input_fx.clone(),
             fx_oversample: *fx_oversample,
             input_fx_oversample: *input_fx_oversample,
+            fx_pdc: *fx_pdc,
+            input_fx_pdc: *input_fx_pdc,
             spacer: *spacer,
             note_names: note_names.clone(),
             note_order: note_order.clone(),
@@ -2341,6 +2379,8 @@ impl Track {
             input_fx: Vec::new(),
             fx_oversample: Default::default(),
             input_fx_oversample: Default::default(),
+            fx_pdc: Default::default(),
+            input_fx_pdc: Default::default(),
             spacer: None,
             note_names: Vec::new(),
             note_order: Vec::new(),
@@ -2391,6 +2431,9 @@ pub struct Master {
     /// The oversampling of its whole effect chain, as REAPER 7's chain oversampling.
     #[serde(default, skip_serializing_if = "crate::serde_util::is_default")]
     pub fx_oversample: crate::fx::Oversampling,
+    /// How the chain's plugin delay is made up for, as REAPER's "Chain PDC mode".
+    #[serde(default, skip_serializing_if = "crate::serde_util::is_default")]
+    pub fx_pdc: crate::container::PdcMode,
 }
 
 impl Master {
@@ -2413,7 +2456,7 @@ fn first_pair() -> Vec<HwOut> {
 
 impl Default for Master {
     fn default() -> Self {
-        Master { volume_db: 0.0, pan: 0.0, fx: Vec::new(), outputs: first_pair(), mute: false, mono: Default::default(), polarity: false, automation: Vec::new(), auto_mode: Default::default(), show_automation: false, channels: crate::chans::STEREO, fx_oversample: Default::default() }
+        Master { volume_db: 0.0, pan: 0.0, fx: Vec::new(), outputs: first_pair(), mute: false, mono: Default::default(), polarity: false, automation: Vec::new(), auto_mode: Default::default(), show_automation: false, channels: crate::chans::STEREO, fx_oversample: Default::default(), fx_pdc: Default::default() }
     }
 }
 
@@ -2684,6 +2727,31 @@ impl Project {
             return i.takes.get_mut(k).map(|t| &mut t.fx_oversample);
         }
         Some(&mut self.track_mut(id.input_track()?)?.input_fx_oversample)
+    }
+
+    /// How a chain's plugin delay is made up for, by its owner as [`Project::chain`] names it.
+    pub fn chain_pdc(&self, owner: Option<TrackId>) -> Option<crate::container::PdcMode> {
+        let Some(id) = owner else { return Some(self.master.fx_pdc) };
+        if let Some(t) = self.track(id) {
+            return Some(t.fx_pdc);
+        }
+        if let Some(item) = id.take_item() {
+            return self.tracks.iter().flat_map(|t| &t.items).find(|i| i.id == item).and_then(|i| i.take()).map(|t| t.fx_pdc);
+        }
+        Some(self.track(id.input_track()?)?.input_fx_pdc)
+    }
+
+    pub fn chain_pdc_mut(&mut self, owner: Option<TrackId>) -> Option<&mut crate::container::PdcMode> {
+        let Some(id) = owner else { return Some(&mut self.master.fx_pdc) };
+        if let Some(k) = self.index_of(id) {
+            return Some(&mut self.tracks[k].fx_pdc);
+        }
+        if let Some(item) = id.take_item() {
+            let i = self.tracks.iter_mut().flat_map(|t| t.items.iter_mut()).find(|i| i.id == item)?;
+            let k = i.active_take;
+            return i.takes.get_mut(k).map(|t| &mut t.fx_pdc);
+        }
+        Some(&mut self.track_mut(id.input_track()?)?.input_fx_pdc)
     }
 
     /// The track and item a take chain owner names.

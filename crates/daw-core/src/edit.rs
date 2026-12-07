@@ -50,6 +50,9 @@ pub enum Edit {
     /// once before the first effect, every effect runs at the higher rate, and it comes down
     /// once after the last. The owner is as [`Edit::SetFx`] names it.
     ChainOversample { owner: Option<TrackId>, oversample: crate::fx::Oversampling },
+    /// How a chain's plugin delay is made up for, as REAPER's "Chain PDC mode". The owner is
+    /// as [`Edit::SetFx`] names it.
+    ChainPdc { owner: Option<TrackId>, mode: crate::container::PdcMode },
     MasterVolume { db: f32 },
     MasterPan { pan: f32 },
     Tempo { bpm: f64 },
@@ -257,6 +260,7 @@ impl Edit {
             | Edit::SetSends { .. }
             | Edit::SetFx { .. }
             | Edit::ChainOversample { .. }
+            | Edit::ChainPdc { .. }
             | Edit::MasterVolume { .. }
             | Edit::MasterPan { .. }
             | Edit::Tempo { .. }
@@ -947,16 +951,23 @@ impl Edit {
             }
             Edit::SetFx { owner, mut fx } => {
                 let chain = chain_mut(p, owner)?;
-                let first = chain.iter().chain(&fx).map(|s| s.id).max().unwrap_or(0) + 1;
-                for (id, s) in (first..).zip(fx.iter_mut().filter(|s| s.id == 0)) {
-                    s.id = id;
-                }
+                let mut next = crate::container::walk(chain).chain(crate::container::walk(&fx)).map(|s| s.id).max().unwrap_or(0) + 1;
+                crate::container::visit_mut(&mut fx, &mut |s| {
+                    if s.id == 0 {
+                        s.id = next;
+                        next += 1;
+                    }
+                });
                 crate::FxSlot::number(&mut fx);
                 Edit::SetFx { owner, fx: std::mem::replace(chain, fx) }
             }
             Edit::ChainOversample { owner, oversample } => {
                 let at = p.chain_oversample_mut(owner).ok_or(EditError::NoTrack(owner.unwrap_or(TrackId(0))))?;
                 Edit::ChainOversample { owner, oversample: std::mem::replace(at, oversample.min(crate::fx::Oversampling::X16)) }
+            }
+            Edit::ChainPdc { owner, mode } => {
+                let at = p.chain_pdc_mut(owner).ok_or(EditError::NoTrack(owner.unwrap_or(TrackId(0))))?;
+                Edit::ChainPdc { owner, mode: std::mem::replace(at, mode) }
             }
             Edit::MasterVolume { db } => {
                 let old = std::mem::replace(&mut p.master.volume_db, clamp_db(db));
@@ -1184,14 +1195,18 @@ impl Edit {
             Edit::PutSlot { owner, index, mut slot } => {
                 let chain = chain_mut(p, owner)?;
                 if slot.id == 0 {
-                    slot.id = chain.iter().map(|s| s.id).max().unwrap_or(0) + 1;
+                    slot.id = crate::container::walk(chain).map(|s| s.id).max().unwrap_or(0) + 1;
                 }
                 let old = take_by(chain, slot.id, |s| s.id);
-                if let Some((_, was)) = &old
-                    && let (Some(o), Some(n)) = (&was.plugin, slot.plugin.as_mut())
-                    && o.id == n.id
-                {
-                    n.instance = o.instance;
+                if let Some((_, was)) = &old {
+                    let was = std::slice::from_ref(was);
+                    crate::container::visit_mut(std::slice::from_mut(&mut *slot), &mut |x| {
+                        if let (Some(o), Some(n)) = (crate::container::find(was, x.id).and_then(|w| w.plugin.as_ref()), x.plugin.as_mut())
+                            && o.id == n.id
+                        {
+                            n.instance = o.instance;
+                        }
+                    });
                 }
                 let id = slot.id;
                 chain.insert(index.min(chain.len()), *slot);

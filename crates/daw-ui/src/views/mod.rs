@@ -24,6 +24,7 @@ pub mod eq_compare;
 pub mod eq_pick;
 pub mod eq_thumb;
 pub mod fx;
+pub mod fx_chain;
 pub mod fx_chrome;
 pub mod fx_kit;
 pub mod fx_view;

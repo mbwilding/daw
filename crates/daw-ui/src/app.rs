@@ -49,6 +49,12 @@ pub struct State {
     pub fx_focus: Option<usize>,
     /// Where the next block added to the chain goes, set by pressing a cable or a block's output.
     pub fx_place: Option<crate::views::blocks::Place>,
+    /// The containers the FX tab shows the inside of, by id, and whose chain they're in.
+    pub fx_inside: Option<(Option<TrackId>, Vec<u32>)>,
+    /// Effects copied from a chain, to paste into any other.
+    pub fx_clipboard: Vec<daw_core::FxSlot>,
+    /// The slot the next effect added takes the place of, as REAPER's "Replace FX".
+    pub fx_replace: Option<usize>,
     /// The pin connector or cable whose channels show under the blocks.
     pub routing: Option<crate::views::pins::Routing>,
     /// Which 16 channels and which 16 pins (or channels fed) the routing grids show.
@@ -588,6 +594,9 @@ impl State {
             fx_extra: None,
             fx_focus: Some(0),
             fx_place: None,
+            fx_inside: None,
+            fx_clipboard: Vec::new(),
+            fx_replace: None,
             routing: None,
             routing_page: [0; 2],
             rig_naming: None,
@@ -1026,6 +1035,7 @@ impl State {
             None => (self.project.tracks.len(), None),
         };
         track.parent = parent;
+        track.fx = self.default_track_fx();
         let id = track.id;
         self.edit("Add track", Edit::InsertTrack { index, track: Box::new(track) });
         self.selected = Some(id);
