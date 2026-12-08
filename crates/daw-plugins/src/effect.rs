@@ -404,6 +404,32 @@ pub enum ParamEdit {
     Hear(usize, f64),
 }
 
+/// What the audio thread tells an open editor about the sound, never waiting on it.
+pub struct Watch {
+    /// What the editor's analyser asks for, packed, with the top bit set while one shows.
+    pub asked: AtomicU32,
+    /// The loudest input and output on each side since the editor last read them, linear,
+    /// as `f32` bits: never negative, so they order as the numbers do.
+    pub input: AtomicU32,
+    pub output: [AtomicU32; 2],
+    /// The effect's gain changes at the end of the last block, and how many it has.
+    pub changes: [AtomicU32; daw_dsp::METERS],
+    pub count: AtomicU32,
+    /// Counts blocks heard while watched, so an editor draws as sound flows.
+    pub heard: AtomicU32,
+    /// The tagged blocks of the effect's sound for the analysers, while an editor holds them.
+    pub taps: Mutex<Option<rtrb::Consumer<f32>>>,
+}
+
+/// The top bit of [`Watch::asked`]: an editor is showing.
+pub const SHOWING: u32 = 1 << 31;
+
+impl Default for Watch {
+    fn default() -> Self {
+        Watch { asked: AtomicU32::new(0), input: AtomicU32::new(0), output: Default::default(), changes: Default::default(), count: AtomicU32::new(0), heard: AtomicU32::new(0), taps: Mutex::new(None) }
+    }
+}
+
 /// What a running instance and its host's threads share.
 pub struct Shared {
     pub kind: &'static Kind,
@@ -419,6 +445,7 @@ pub struct Shared {
     pub bpm: AtomicU64,
     /// The sample rate it last ran at.
     pub rate: AtomicU64,
+    pub watch: Watch,
 }
 
 impl Shared {
@@ -433,6 +460,7 @@ impl Shared {
             rebuild: AtomicBool::new(false),
             bpm: AtomicU64::new(120f64.to_bits()),
             rate: AtomicU64::new(48_000f64.to_bits()),
+            watch: Watch::default(),
         })
     }
 
@@ -575,6 +603,7 @@ pub struct Runner {
     key_buf: Box<[f32]>,
     bpm: f64,
     latency: u32,
+    taps: rtrb::Producer<f32>,
 }
 
 impl Runner {
@@ -614,7 +643,9 @@ impl Runner {
             *shared.worker.lock().unwrap_or_else(|e| e.into_inner()) = Some(w.thread().clone());
         }
         let seen = shared.numbers.load(Ordering::Acquire);
-        Runner { key: base.latency_key(), shared, fx, base, seen, updates, spent, stop, worker, buf: vec![0.0; BLOCK * 2].into_boxed_slice(), key_buf: vec![0.0; BLOCK * 2].into_boxed_slice(), bpm, latency }
+        let (taps, watched) = rtrb::RingBuffer::new(1 << 15);
+        *shared.watch.taps.lock().unwrap_or_else(|e| e.into_inner()) = Some(watched);
+        Runner { key: base.latency_key(), shared, fx, base, seen, updates, spent, stop, worker, buf: vec![0.0; BLOCK * 2].into_boxed_slice(), key_buf: vec![0.0; BLOCK * 2].into_boxed_slice(), bpm, latency, taps }
     }
 
     /// The frames its sound is delayed by now.
@@ -657,6 +688,10 @@ impl Runner {
             self.fx.set_tempo(t as f32);
         }
         let frames = outs.iter().map(|o| o.len()).min().unwrap_or(0);
+        let asked = self.shared.watch.asked.load(Ordering::Relaxed);
+        let watching = asked & SHOWING != 0;
+        let (pre, wants_key) = (asked & 1 != 0, asked & 4 != 0);
+        let (mut loudest_in, mut loudest_out) = (0.0f32, [0.0f32; 2]);
         let mut at = 0;
         while at < frames {
             let n = (frames - at).min(BLOCK);
@@ -666,6 +701,12 @@ impl Runner {
                 let r = ins.get(1).map_or(l, |c| c.get(at + f).copied().unwrap_or(l));
                 *d = [l, r];
             }
+            if watching {
+                loudest_in = buf.iter().fold(loudest_in, |m, s| m.max(s.abs()));
+                if pre {
+                    daw_dsp::analysis::tap(&mut self.taps, daw_dsp::analysis::PRE, buf);
+                }
+            }
             match key.filter(|k| !k.is_empty() && self.shared.external()) {
                 Some(k) => {
                     let kb = &mut self.key_buf[..n * 2];
@@ -674,9 +715,18 @@ impl Runner {
                         let r = k.get(1).map_or(l, |c| c.get(at + f).copied().unwrap_or(l));
                         *d = [l, r];
                     }
+                    if watching && wants_key {
+                        daw_dsp::analysis::tap(&mut self.taps, daw_dsp::analysis::KEY, kb);
+                    }
                     self.fx.process_keyed(buf, kb);
                 }
                 None => self.fx.process(buf),
+            }
+            if watching {
+                daw_dsp::analysis::tap(&mut self.taps, daw_dsp::analysis::POST, buf);
+                for [l, r] in buf.as_chunks::<2>().0 {
+                    loudest_out = [loudest_out[0].max(l.abs()), loudest_out[1].max(r.abs())];
+                }
             }
             for (c, out) in outs.iter_mut().enumerate() {
                 for (f, s) in out[at..at + n].iter_mut().enumerate() {
@@ -684,6 +734,19 @@ impl Runner {
                 }
             }
             at += n;
+        }
+        if watching {
+            let w = &self.shared.watch;
+            w.input.fetch_max(loudest_in.to_bits(), Ordering::Relaxed);
+            for (o, v) in w.output.iter().zip(loudest_out) {
+                o.fetch_max(v.to_bits(), Ordering::Relaxed);
+            }
+            let (changes, n) = self.fx.changes();
+            for (c, v) in w.changes.iter().zip(changes) {
+                c.store(v.to_bits(), Ordering::Relaxed);
+            }
+            w.count.store(n as u32, Ordering::Relaxed);
+            w.heard.fetch_add(1, Ordering::Release);
         }
         let latency = self.fx.latency() as u32;
         std::mem::replace(&mut self.latency, latency) != latency

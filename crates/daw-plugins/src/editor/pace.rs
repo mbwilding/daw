@@ -24,7 +24,7 @@ pub(crate) enum Changes {
 impl Changes {
     fn get(&self) -> u32 {
         match self {
-            Changes::Shared(s) => s.changes(),
+            Changes::Shared(s) => s.changes().wrapping_add(s.watch.heard.load(Ordering::Acquire)),
             Changes::Count(c) => c.load(Ordering::Acquire),
         }
     }

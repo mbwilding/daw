@@ -698,7 +698,7 @@ fn play<P: AsMut<[f32]> + AsRef<[f32]>>(stage: &mut crate::graph::Stage, (buf, p
 
 /// Send a block of the watched effect's signal to the analyser, tagged with what it is.
 fn tap(taps: &mut rtrb::Producer<f32>, tag: f32, buf: &[f32]) {
-    crate::record::push(taps, buf.len() + 2, [tag, (buf.len() / 2) as f32].into_iter().chain(buf.iter().copied()));
+    daw_dsp::analysis::tap(taps, tag, buf);
 }
 
 /// A slice handed to the pool's threads, each taking different elements.

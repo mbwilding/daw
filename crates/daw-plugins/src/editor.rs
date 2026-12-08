@@ -1,11 +1,12 @@
 //! The plugins' editors: the app's own, drawn by rune in a window of their own inside the
 //! host's, changing the effect through its parameters as the host sees them.
 
+mod meters;
 pub(crate) mod pace;
 mod win32;
 
 pub(crate) use crate::effect::ParamEdit;
-use crate::effect::Kind;
+use crate::effect::{Kind, Watch};
 use daw_core::TrackId;
 use daw_core::fx::Builtin;
 use daw_gui::fx_host::FxHost;
@@ -39,6 +40,10 @@ pub(crate) trait Params {
         48_000.0
     }
     fn edit(&self, e: ParamEdit);
+    /// What the audio thread says about the sound, where the editor can reach it.
+    fn watch(&self) -> Option<&Watch> {
+        None
+    }
 }
 
 /// An open editor's state: the effect as its parameters make it, and what the app's editors
@@ -56,6 +61,9 @@ pub(crate) struct View {
     before: Option<Vec<f64>>,
     /// The parameters listening changed, with the values to put back.
     heard: Option<Vec<(usize, f64)>>,
+    meters: meters::Meters,
+    /// Something shown is still moving: draw again.
+    pub(crate) busy: bool,
 }
 
 impl View {
@@ -63,11 +71,16 @@ impl View {
         let kind = params.kind();
         let values: Vec<f64> = (0..kind.params.len()).map(|pos| params.get(pos)).collect();
         let builtin = kind.with_values(&params.template(), &values);
-        View { params, kind, values, builtin, ui: FxUi::default(), spare: TextEdit::default(), notice: None, touched: Vec::new(), before: None, heard: None }
+        let ui = FxUi::default();
+        let meters = meters::Meters::new(params.rate(), ui.analyser);
+        View { params, kind, values, builtin, ui, spare: TextEdit::default(), notice: None, touched: Vec::new(), before: None, heard: None, meters, busy: false }
     }
 
-    /// Bring the values up to date with the host's, saying whether any changed.
+    /// Bring the values up to date with the host's and the meters with the sound, saying
+    /// whether any value changed.
     fn refresh(&mut self) -> bool {
+        let params = self.params.clone();
+        self.busy = params.watch().is_some_and(|w| self.meters.follow(w, self.ui.analyser, params.rate(), &self.ui.fx_lives));
         let mut changed = false;
         for (pos, v) in self.values.iter_mut().enumerate() {
             let now = self.params.get(pos);
@@ -188,6 +201,14 @@ impl FxHost for View {
         self.builtin = self.kind.with_values(&self.params.template(), &self.values);
     }
 
+    fn reset_loudness(&mut self) {
+        self.meters.reset_loudness();
+    }
+
+    fn pause_loudness(&mut self, on: bool) {
+        self.meters.pause_loudness(on);
+    }
+
     fn spare_edit(&mut self) -> &mut TextEdit {
         &mut self.spare
     }
@@ -200,6 +221,14 @@ impl FxHost for View {
         let head = row().h(HEAD_H).gap(10.0).center_y().child(text(self.kind.name).font(NAME).color(TEXT())).child(bar);
         let notice = self.notice.as_deref().map(|n| text(n.to_string()).font(SMALL).color(AMBER_TEXT()));
         col().grow(1.0).min_w(0.0).gap(GAP).child(head).child(display).child(cards).children(notice)
+    }
+}
+
+impl Drop for View {
+    fn drop(&mut self) {
+        if let Some(w) = self.params.watch() {
+            self.meters.close(w);
+        }
     }
 }
 

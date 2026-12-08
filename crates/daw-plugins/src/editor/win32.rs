@@ -186,7 +186,7 @@ impl Inner {
     fn draw(&mut self) {
         self.ui.runtime_mut().update_if(|v, _| v.refresh());
         let f = self.ui.frame();
-        self.slot.drew(f.animating, f.wake_after_secs);
+        self.slot.drew(f.animating || self.ui.runtime().state.busy, f.wake_after_secs);
         let cursor = self.ui.runtime().cursor();
         if cursor != self.cursor {
             self.cursor = cursor;

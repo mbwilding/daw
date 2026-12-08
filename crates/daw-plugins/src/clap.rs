@@ -416,6 +416,9 @@ mod gui {
         fn rate(&self) -> f64 {
             f64::from_bits(self.shared.rate.load(Ordering::Relaxed))
         }
+        fn watch(&self) -> Option<&crate::effect::Watch> {
+            Some(&self.shared.watch)
+        }
         fn edit(&self, e: ParamEdit) {
             if let ParamEdit::Set(pos, v) | ParamEdit::Hear(pos, v) = e {
                 self.shared.set(pos, v);

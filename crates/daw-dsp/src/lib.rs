@@ -2,6 +2,7 @@
 //! built, and can take over another instance's state so edits don't cut tails off.
 
 mod amp;
+pub mod analysis;
 mod analog;
 mod biquad;
 mod cab;
