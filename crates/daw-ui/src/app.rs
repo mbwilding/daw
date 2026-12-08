@@ -262,7 +262,7 @@ pub struct State {
     /// Takes typing meant for a field that has gone.
     pub spare_edit: TextEdit,
     /// The dial a value is being typed into.
-    pub typing: Option<crate::views::typing::Typing>,
+    pub typing: Option<crate::views::typing::Typing<State>>,
     /// The action list, while it's open.
     pub actions: Option<crate::views::actions::Actions>,
     pub fx_picker: Option<crate::views::fx_picker::FxPicker>,

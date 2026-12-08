@@ -23,11 +23,9 @@ pub fn wheel_notches(s: &State, place: &str, e: &WheelEvent) -> Option<f32> {
     Some(e.ticks.unwrap_or(along / 40.0) * k)
 }
 
-/// Where the wheel turns effect knobs, plugin sliders and send controls.
-pub const KNOB_WHEEL: &str = "knob-wheel";
+pub use daw_gui::fx_kit::{KNOB_NOTCH, KNOB_WHEEL};
 
-/// How far a notch turns a knob from 0 to 1 in [`KNOB_WHEEL`], and a level control, in dB.
-pub const KNOB_NOTCH: f64 = 0.04;
+/// How far a notch turns a level control, in dB.
 pub const LEVEL_NOTCH: f64 = 0.5;
 
 /// `value` after the wheel turns over a control in `place`, `notch` a notch, kept within

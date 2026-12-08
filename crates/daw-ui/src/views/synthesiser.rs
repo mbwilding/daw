@@ -129,7 +129,7 @@ fn link_dial(syn: &Synthesiser, id: Inst, target: u16, p: Param, value: f32, lab
         })
     });
     let key = format!("syn-{}-{target}", id.key());
-    let face = crate::kit::dial_face_with(label, sh, super::typing::value(&key, p.format(value))).w(58.0).children(dot);
+    let face = crate::kit::dial_face_with(label, sh, super::typing::value::<State>(&key, p.format(value))).w(58.0).children(dot);
     let (wheel_put, typed_put) = (put.clone(), put.clone());
     let set = move |s: &mut State, v: f64, g: Gesture| s.change_synth(id, label, g, |x| put(x, p.denormalise(v as f32)));
     let typed = move |s: &mut State, v: f32, g: Gesture| s.change_synth(id, label, g, |x| typed_put(x, v));

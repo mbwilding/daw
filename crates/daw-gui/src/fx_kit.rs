@@ -3,11 +3,11 @@
 //! the sizes they share.
 
 use crate::fx_host::FxHost;
-use crate::kit::Gesture;
+use crate::kit::{Gesture, NumberRange};
 use crate::theme::*;
 use daw_core::TrackId;
-use daw_core::fx::{self, Builtin, DynBand, EqBand, Placement, WATCH_HIGH, WATCH_LOW};
-use rune_ui::{Color, Cursor, Drag, El, Mods, Phase, Tx, PopupItem, PopupMenu, Shape, col, el, row, text};
+use daw_core::fx::{self, Builtin, DynBand, EqBand, Param, Placement, WATCH_HIGH, WATCH_LOW};
+use rune_ui::{Color, Cursor, Drag, El, Mods, Phase, Tx, WheelEvent, PopupItem, PopupMenu, Shape, col, el, row, text};
 
 /// The gain change meters' full scale, in dB.
 pub const CHANGE_DB: f32 = 24.0;
@@ -822,6 +822,192 @@ pub fn phase_pickers<T: Copy + PartialEq + 'static, S: FxHost>(
 ) -> Vec<El> {
     let length = resolution.map(|r| picker(&format!("{prefix}-resolution"), &fx::Resolution::ALL, fx::Resolution::name, r, None, pick_resolution));
     std::iter::once(picker(&format!("{prefix}-phase"), all, name, phase, Some(TEAL()), pick)).chain(length).collect()
+}
+
+/// Where the wheel turns effect knobs, plugin sliders and send controls, and how far a notch
+/// turns a knob from 0 to 1 there.
+pub const KNOB_WHEEL: &str = "knob-wheel";
+pub const KNOB_NOTCH: f64 = 0.04;
+
+/// The colour a kind of modulation source draws in.
+pub fn mod_color(kind: &daw_core::modulation::SourceKind) -> Color {
+    use daw_core::modulation::SourceKind;
+    match kind {
+        SourceKind::Lfo(_) => TEAL(),
+        SourceKind::Envelope(_) => AMBER(),
+        SourceKind::Follower(_) => CYAN(),
+        SourceKind::Midi(_) => VIOLET(),
+        SourceKind::Xy(_) => ORANGE(),
+    }
+}
+
+/// The modulation of the effect being drawn, so its dials can show what moves them.
+pub struct ModView {
+    pub owner: Option<TrackId>,
+    pub slot: usize,
+    pub m: daw_core::modulation::Modulation,
+    pub live: [f32; 2 * daw_core::modulation::SOURCES],
+    /// The parameters MIDI controllers move, and the one waiting for a controller.
+    pub midi: Vec<(u16, daw_core::midi_map::Control)>,
+    pub learning: Option<u16>,
+    /// Each modulation target drawn so far as a dial, and its dial's key.
+    pub drawn: Vec<(daw_core::modulation::ModTarget, String)>,
+}
+
+
+thread_local! {
+    static MODS: std::cell::RefCell<Option<ModView>> = const { std::cell::RefCell::new(None) };
+}
+
+
+/// Draw `f` with `view` as the modulation its dials show.
+pub fn with_modulation<T>(view: ModView, f: impl FnOnce() -> T) -> T {
+    MODS.with(|m| *m.borrow_mut() = Some(view));
+    let out = f();
+    MODS.with(|m| *m.borrow_mut() = None);
+    out
+}
+
+
+/// The effect being drawn, while [`with_modulation`] draws it.
+pub fn drawn() -> Option<(Option<TrackId>, usize)> {
+    MODS.with(|v| v.borrow().as_ref().map(|v| (v.owner, v.slot)))
+}
+
+
+/// Where each slot moving `target` takes it, as (colour, amount, live offset) in normalised units.
+pub fn rings(owner: Option<TrackId>, slot: usize, target: daw_core::modulation::ModTarget) -> Vec<(Color, f32, f32, bool)> {
+    MODS.with(|v| {
+        let v = v.borrow();
+        let Some(v) = v.as_ref().filter(|v| v.owner == owner && v.slot == slot) else { return Vec::new() };
+        v.m.slots
+            .iter()
+            .filter(|sl| sl.on && sl.target == target)
+            .filter_map(|sl| {
+                let src = v.m.sources.get(sl.source as usize)?;
+                let live = v.live.get(sl.source as usize * 2 + (sl.output as usize & 1)).copied().unwrap_or(0.0);
+                Some((mod_color(&src.kind), sl.amount, sl.amount * live, src.kind.bipolar()))
+            })
+            .collect()
+    })
+}
+
+
+pub fn note_drawn(owner: Option<TrackId>, slot: usize, t: daw_core::modulation::ModTarget, key: &str) {
+    MODS.with(|v| {
+        if let Some(v) = v.borrow_mut().as_mut().filter(|v| v.owner == owner && v.slot == slot) {
+            v.drawn.push((t, key.to_string()));
+        }
+    })
+}
+
+
+/// The key of the dial drawn for modulation target `t` of the effect being drawn.
+pub fn drawn_key(t: daw_core::modulation::ModTarget) -> Option<String> {
+    MODS.with(|v| v.borrow().as_ref()?.drawn.iter().find(|(d, _)| *d == t).map(|(_, k)| k.clone()))
+}
+
+
+/// A dot on a dial whose parameter a MIDI controller moves, or is waiting for one.
+pub fn midi_badge(owner: Option<TrackId>, slot: usize, param: u16) -> Option<El> {
+    MODS.with(|v| {
+        let v = v.borrow();
+        let v = v.as_ref().filter(|v| v.owner == owner && v.slot == slot)?;
+        let mapped = v.midi.iter().find(|(p, _)| *p == param).map(|(_, c)| c.label());
+        let learning = v.learning == Some(param);
+        midi_dot(learning, mapped, DIAL_W)
+    })
+}
+
+
+/// Dials for a built-in's parameters, by index.
+pub fn knobs<S: FxHost>(owner: Option<TrackId>, slot: usize, b: &Builtin, indices: impl IntoIterator<Item = usize>) -> Vec<El> {
+    knobs_in::<S>(owner, slot, b, indices, TEAL())
+}
+
+
+/// Dials lit in `color`, for a band's own parameters.
+pub fn knobs_in<S: FxHost>(owner: Option<TrackId>, slot: usize, b: &Builtin, indices: impl IntoIterator<Item = usize>, color: Color) -> Vec<El> {
+    indices.into_iter().filter(|&i| i < b.params().len()).map(|i| dial::<S>(owner, slot, b, i, color)).collect()
+}
+
+
+/// A card of dials.
+pub fn knob_group<S: FxHost>(title: &str, owner: Option<TrackId>, slot: usize, b: &Builtin, indices: impl IntoIterator<Item = usize>) -> El {
+    group(title, knobs::<S>(owner, slot, b, indices))
+}
+
+
+/// A dial for one of a built-in's parameters, lit in `color`: drag up and down, scroll, or step
+/// with the arrow keys, Shift for fine; double click to reset. Drop a modulation source on it
+/// to modulate it.
+pub fn dial<S: FxHost>(owner: Option<TrackId>, slot: usize, b: &Builtin, index: usize, color: Color) -> El {
+    let p: Param = b.params()[index];
+    let numbered = |prefix: &str| p.name.strip_prefix(prefix).is_some_and(|r| r.starts_with(|c: char| c.is_ascii_digit()));
+    let words = if p.name.starts_with("Band ") || numbered("Filter ") || numbered("Tap ") { 2 } else if p.name.starts_with("Side band ") { 3 } else { 0 };
+    let name = if words > 0 { p.name.splitn(words + 1, ' ').last().unwrap_or(p.name) } else { p.name };
+    named_dial::<S>(owner, slot, b, index, color, name)
+}
+
+
+/// The dial for parameter `index`, labelled `name`.
+pub fn named_dial<S: FxHost>(owner: Option<TrackId>, slot: usize, b: &Builtin, index: usize, color: Color, name: &'static str) -> El {
+    shown_dial::<S>(owner, slot, b, index, color, name, None)
+}
+
+
+/// As [`named_dial`], reading `shown` of its value when given, as a capture's knob reads in the
+/// units it was captured in.
+pub fn shown_dial<S: FxHost>(owner: Option<TrackId>, slot: usize, b: &Builtin, index: usize, color: Color, name: &'static str, shown: Option<&dyn Fn(f32) -> String>) -> El {
+    let p: Param = b.params()[index];
+    let value = b.get(index).unwrap_or(p.default);
+    let key = format!("fx-{}-{slot}-{index}", owner.map_or(0, |t| t.0));
+    let target = daw_core::modulation::ModTarget::Param(index as u16);
+    let text = shown.map(|f| f(value));
+    dial_reading(key, p, value, short_label(name), color, Some((owner, slot, target)), text, move |s: &mut S, v, g| s.change_builtin(owner, slot, name, g, |b| b.set(index, v)))
+}
+
+
+/// A dial for any value with a [`Param`]'s range, `set` taking the new value. With a target it
+/// shows the modulation moving it and takes modulation sources dropped on it.
+pub fn mod_dial<S: FxHost>(key: String, p: Param, value: f32, label: &'static str, color: Color, target: Option<(Option<TrackId>, usize, daw_core::modulation::ModTarget)>, set: impl Fn(&mut S, f32, Gesture) + Clone + 'static) -> El {
+    dial_reading(key, p, value, label, color, target, None, set)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn dial_reading<S: FxHost>(key: String, p: Param, value: f32, label: &'static str, color: Color, target: Option<(Option<TrackId>, usize, daw_core::modulation::ModTarget)>, text: Option<String>, set: impl Fn(&mut S, f32, Gesture) + Clone + 'static) -> El {
+    let norm = p.normalise(value);
+    let range = NumberRange { per_point: 0.004, min: 0.0, max: 1.0, reset: p.normalise(p.default) as f64 };
+    if let Some((o, sl, t)) = target {
+        note_drawn(o, sl, t, &key);
+    }
+    let rings = target.map(|(o, sl, t)| rings(o, sl, t)).unwrap_or_default();
+    let mut sh = arc_in(norm, p.min < 0.0 && p.max > 0.0, color, if rings.is_empty() { 13.0 } else { 10.5 });
+    for &(c, amount, live, bipolar) in &rings {
+        sh = mod_ring(sh, norm, amount, live, bipolar, 14.6, c);
+    }
+    let name = label;
+    let set_norm = {
+        let set = set.clone();
+        move |s: &mut S, v: f64, g: Gesture| set(s, p.denormalise(v as f32), g)
+    };
+    let param = target.and_then(|(o, sl, t)| match t {
+        daw_core::modulation::ModTarget::Param(i) => Some((o, sl, i)),
+        _ => None,
+    });
+    let badge = param.and_then(|(o, sl, i)| midi_badge(o, sl, i));
+    let face = crate::kit::dial_face_with(name, sh, crate::typing::value::<S>(&key, text.unwrap_or_else(|| p.format(value)))).w(DIAL_W).children(badge);
+    let wheel = set_norm.clone();
+    let dial = crate::kit::drag_number(&key, norm as f64, range, face, name, set_norm).on_wheel(move |s: &mut S, e: WheelEvent, _| {
+        let Some(to) = s.wheel_notches(KNOB_WHEEL, &e).map(|n| (norm as f64 + n as f64 * KNOB_NOTCH).clamp(0.0, 1.0)) else { return false };
+        wheel(s, to, Gesture::Step);
+        true
+    });
+    let dial = crate::typing::typable(dial, &key, p, value, set);
+    match target {
+        Some((owner, slot, t)) => S::dial_hooks(dial, owner, slot, t),
+        None => dial,
+    }
 }
 
 #[cfg(test)]

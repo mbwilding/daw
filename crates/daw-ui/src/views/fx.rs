@@ -566,6 +566,30 @@ impl daw_gui::fx_host::FxHost for State {
     fn fx_grab(&mut self) -> &mut Option<(u8, Builtin)> {
         &mut self.fx_grab
     }
+
+    fn typing(&mut self) -> &mut Option<daw_gui::typing::Typing<State>> {
+        &mut self.typing
+    }
+
+    fn spare_edit(&mut self) -> &mut rune_ui::TextEdit {
+        &mut self.spare_edit
+    }
+
+    fn notice(&mut self, text: String) {
+        self.notice = Some(text);
+    }
+
+    fn wheel_notches(&self, place: &str, e: &rune_ui::WheelEvent) -> Option<f32> {
+        super::strip::wheel_notches(self, place, e)
+    }
+
+    fn dial_hooks(dial: rune_ui::El, owner: Option<TrackId>, slot: usize, target: daw_core::modulation::ModTarget) -> rune_ui::El {
+        let dial = match target {
+            daw_core::modulation::ModTarget::Param(i) => crate::midi_learn::on_dial(dial, owner, slot, i as usize),
+            _ => dial,
+        };
+        dial.on_payload_drop_as(move |s: &mut State, d: &super::modulation::ModDrag, _, _| super::modulation::connect(s, owner, slot, *d, target))
+    }
 }
 
 #[cfg(test)]

@@ -19,15 +19,7 @@ pub struct ModDrag {
 
 pub const TABS_H: f32 = 28.0;
 
-pub fn color(kind: &SourceKind) -> Color {
-    match kind {
-        SourceKind::Lfo(_) => TEAL(),
-        SourceKind::Envelope(_) => AMBER(),
-        SourceKind::Follower(_) => CYAN(),
-        SourceKind::Midi(_) => VIOLET(),
-        SourceKind::Xy(_) => ORANGE(),
-    }
-}
+pub use daw_gui::fx_kit::mod_color as color;
 
 static NONE: Modulation = Modulation { sources: Vec::new(), slots: Vec::new() };
 

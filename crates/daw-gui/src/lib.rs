@@ -8,3 +8,4 @@ pub mod fx_kit;
 pub mod kit;
 pub mod shaders;
 pub mod theme;
+pub mod typing;
