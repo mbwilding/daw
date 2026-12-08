@@ -15,15 +15,26 @@ clap-sys.workspace = true
 daw-assets.workspace = true
 daw-core.workspace = true
 daw-dsp.workspace = true
+daw-gui.workspace = true
 rtrb.workspace = true
+rune-plugin.workspace = true
 schemars.workspace = true
 serde_json.workspace = true
 vst3.workspace = true
 
 [target.'cfg(windows)'.dependencies]
-daw-gui.workspace = true
-rune-plugin.workspace = true
 windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_Graphics_Dwm", "Win32_Graphics_Gdi", "Win32_System_LibraryLoader", "Win32_System_Performance", "Win32_UI_HiDpi", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_WindowsAndMessaging"] }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[target.'cfg(all(unix, not(target_os = "macos")))'.dependencies]
+x11-dl = "2.21"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6"
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSCursor", "NSEvent", "NSGraphics", "NSResponder", "NSTrackingArea", "NSView", "NSWindow"] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSGeometry", "NSString"] }
 
 [dev-dependencies]
 daw-host.workspace = true

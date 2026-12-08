@@ -2,7 +2,7 @@
 //! it, input passed on from the window procedure, and frames at the display's refresh when
 //! there's something to show (`pace`).
 
-use super::pace::{self, Slot, WM_FRAME};
+use super::pace::{self, Slot};
 use super::{Params, View, spec};
 use rune_plugin::embed::LayerHost;
 use rune_plugin::{Cursor, Key, KeyEvent, Mods, PhysicalInput};
@@ -28,6 +28,8 @@ const CLASS: [u16; 11] = {
     wide
 };
 const WM_MOUSELEAVE: u32 = 0x02A3;
+/// What the frames thread posts the window when it is time to draw.
+const WM_FRAME: u32 = WM_APP + 0x0D;
 /// Points a mouse wheel's notch moves, as rune's own windows have it.
 const NOTCH: f32 = 40.0;
 
@@ -135,7 +137,8 @@ impl Window {
         let mut handle = Win32WindowHandle::new(id);
         handle.hinstance = NonZeroIsize::new(module as isize);
         let points = (pixels.0 as f32 / scale, pixels.1 as f32 / scale);
-        let slot = Slot::new(hwnd, params.changes());
+        let to = hwnd as usize;
+        let slot = Slot::new(Box::new(move || unsafe { PostMessageW(to as HWND, WM_FRAME, 0, 0) } != 0), params.changes());
         let view = View::new(params);
         let wake = slot.clone();
         // SAFETY: the window lives until `Drop`, which drops the host first, on this thread.
@@ -185,10 +188,7 @@ impl Drop for Window {
 
 impl Inner {
     fn draw(&mut self) {
-        self.ui.runtime_mut().update_if(|v, _| v.refresh());
-        let f = self.ui.frame();
-        self.slot.drew(f.animating || self.ui.runtime().state.busy, f.wake_after_secs);
-        let cursor = self.ui.runtime().cursor();
+        let cursor = super::draw(&mut self.ui, &self.slot);
         if cursor != self.cursor {
             self.cursor = cursor;
             if self.tracking {
@@ -307,4 +307,32 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LR
         return r;
     }
     unsafe { DefWindowProcW(hwnd, msg, w, l) }
+}
+
+/// The display's refresh, from DWM's timing, or a 60 Hz frame when it won't say.
+pub(crate) struct Clock;
+
+impl pace::Vblank for Clock {
+    fn new() -> Clock {
+        Clock
+    }
+
+    fn wait(&mut self) {
+        use windows_sys::Win32::Graphics::Dwm::{DWM_TIMING_INFO, DwmGetCompositionTimingInfo};
+        use windows_sys::Win32::System::Performance::{QueryPerformanceCounter, QueryPerformanceFrequency};
+        let wait = unsafe {
+            let mut t: DWM_TIMING_INFO = std::mem::zeroed();
+            t.cbSize = size_of::<DWM_TIMING_INFO>() as u32;
+            let (mut qpc, mut freq) = (0i64, 0i64);
+            if DwmGetCompositionTimingInfo(std::ptr::null_mut(), &mut t) < 0 || t.qpcRefreshPeriod == 0 || QueryPerformanceCounter(&mut qpc) == 0 || QueryPerformanceFrequency(&mut freq) == 0 || freq <= 0 {
+                pace::FRAME
+            } else {
+                let (period, last) = (t.qpcRefreshPeriod as i64, t.qpcVBlank as i64);
+                let next = last + ((qpc - last).div_euclid(period) + 1) * period;
+                let wait = std::time::Duration::from_nanos(((next - qpc).max(0) as i128 * 1_000_000_000 / freq as i128) as u64);
+                if wait > pace::FRAME * 4 { pace::FRAME } else { wait }
+            }
+        };
+        std::thread::sleep(wait);
+    }
 }

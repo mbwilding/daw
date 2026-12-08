@@ -1,9 +1,14 @@
 //! The plugins' editors: the app's own, drawn by rune in a window of their own inside the
 //! host's, changing the effect through its parameters as the host sees them.
 
+#[cfg(target_os = "macos")]
+mod cocoa;
 mod meters;
 pub(crate) mod pace;
+#[cfg(windows)]
 mod win32;
+#[cfg(all(unix, not(target_os = "macos")))]
+mod x11;
 
 pub(crate) use crate::effect::ParamEdit;
 use crate::effect::{Kind, Watch, What};
@@ -20,7 +25,16 @@ use std::cell::{Cell, RefCell};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
-pub(crate) use win32::Window;
+#[cfg(target_os = "macos")]
+use cocoa as platform;
+#[cfg(windows)]
+use win32 as platform;
+#[cfg(all(unix, not(target_os = "macos")))]
+use x11 as platform;
+
+pub(crate) use platform::Window;
+#[cfg(all(unix, not(target_os = "macos")))]
+pub(crate) use x11::{fds, service};
 
 /// The editor's size before the host asks for another, and the smallest it goes, in points.
 const SIZE: (f32, f32) = (920.0, 600.0);
@@ -367,6 +381,27 @@ fn spec() -> AppSpec<View> {
     AppSpec::new("daw", SIZE, || unreachable!("an editor's state comes from its plugin"), view)
 }
 
+/// Draw the frame `slot` asked for, telling it what comes next, and give the cursor to show.
+fn draw(ui: &mut rune_plugin::embed::LayerHost<View>, slot: &pace::Slot) -> rune_plugin::Cursor {
+    ui.runtime_mut().update_if(|v, _| v.refresh());
+    let f = ui.frame();
+    slot.drew(f.animating || ui.runtime().state.busy, f.wake_after_secs);
+    ui.runtime().cursor()
+}
+
+/// Keep this library loaded from now on: rune leaves threads running in it (the shared GPU
+/// device's among them) that can't be joined, and they'd crash once the host unloaded it.
+#[cfg(unix)]
+fn pin() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| unsafe {
+        let mut info: libc::Dl_info = std::mem::zeroed();
+        if libc::dladdr(pin as *const std::ffi::c_void, &mut info) != 0 && !info.dli_fname.is_null() {
+            libc::dlopen(info.dli_fname, libc::RTLD_NOW | libc::RTLD_NODELETE);
+        }
+    });
+}
+
 /// A plugin's editor as the host sees it: its size and scale, and its window while open.
 #[derive(Default)]
 pub(crate) struct Editor {
@@ -377,7 +412,7 @@ pub(crate) struct Editor {
 
 impl Editor {
     fn scale(&self) -> f32 {
-        self.scale.get().unwrap_or_else(|| win32::scale_of(std::ptr::null_mut()))
+        self.scale.get().unwrap_or_else(|| platform::scale_of(std::ptr::null_mut()))
     }
 
     /// Its size in pixels.
@@ -400,7 +435,7 @@ impl Editor {
     pub(crate) unsafe fn open(&self, parent: *mut std::ffi::c_void, params: Rc<dyn Params>) -> bool {
         self.close();
         if self.scale.get().is_none() {
-            self.scale.set(Some(win32::scale_of(parent)));
+            self.scale.set(Some(platform::scale_of(parent)));
         }
         match unsafe { Window::open(parent, params, self.pixels(), self.scale()) } {
             Ok(w) => {
@@ -415,11 +450,17 @@ impl Editor {
         drop(self.window.borrow_mut().take());
     }
 
-    pub(crate) fn set_scale(&self, scale: f32) {
+    /// Take the host's scale, saying whether it was taken: on macOS sizes are in points, and
+    /// the window follows its screen's scale itself.
+    pub(crate) fn set_scale(&self, scale: f32) -> bool {
+        if cfg!(target_os = "macos") {
+            return false;
+        }
         self.scale.set(Some(scale));
         if let Some(w) = self.window.borrow().as_ref() {
             w.set_scale(scale);
         }
+        true
     }
 
     pub(crate) fn set_pixels(&self, (w, h): (u32, u32)) {

@@ -1481,12 +1481,17 @@ dependencies = [
  "daw-dsp",
  "daw-gui",
  "daw-host",
+ "libc",
+ "objc2 0.6.5",
+ "objc2-app-kit 0.3.2",
+ "objc2-foundation 0.3.2",
  "rtrb",
  "rune",
  "schemars",
  "serde_json",
  "vst3",
  "windows-sys 0.101.0",
+ "x11-dl",
 ]
 
 [[package]]

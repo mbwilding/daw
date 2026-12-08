@@ -93,8 +93,10 @@ struct Plugin {
     runner: UnsafeCell<Option<Runner>>,
     rate: AtomicU64,
     outbox: Arc<Outbox>,
-    #[cfg(windows)]
     editor: crate::editor::Editor,
+    /// What the host calls the editor back on.
+    #[cfg(all(unix, not(target_os = "macos")))]
+    looped: std::cell::Cell<run_loop::Looped>,
 }
 
 /// Changes made in the editor, on their way to the host as events from the audio thread or a
@@ -342,6 +344,8 @@ unsafe extern "C" fn extension(_: *const clap_plugin, id: *const c_char) -> *con
         &LATENCY as *const _ as _
     } else if id == clap_sys::ext::gui::CLAP_EXT_GUI {
         gui::extension()
+    } else if let Some(ext) = run_loop::extension(id) {
+        ext
     } else {
         std::ptr::null()
     }
@@ -363,8 +367,9 @@ unsafe extern "C" fn create(_: *const clap_plugin_factory, host: *const clap_hos
         runner: UnsafeCell::new(None),
         rate: AtomicU64::new(48_000f64.to_bits()),
         outbox: Outbox::new(),
-        #[cfg(windows)]
         editor: Default::default(),
+        #[cfg(all(unix, not(target_os = "macos")))]
+        looped: Default::default(),
         raw: clap_plugin {
             desc: &d.desc,
             plugin_data: std::ptr::null_mut(),
@@ -385,7 +390,6 @@ unsafe extern "C" fn create(_: *const clap_plugin_factory, host: *const clap_hos
         &(*p).raw
     }
 }
-#[cfg(windows)]
 mod gui {
     use super::*;
     use crate::editor::Params;
@@ -446,28 +450,45 @@ mod gui {
     }
     use clap_sys::ext::gui::*;
 
-    fn win32(api: *const c_char, floating: bool) -> bool {
-        !floating && !api.is_null() && unsafe { CStr::from_ptr(api) } == CLAP_WINDOW_API_WIN32
+    #[cfg(windows)]
+    const API: &CStr = CLAP_WINDOW_API_WIN32;
+    #[cfg(target_os = "macos")]
+    const API: &CStr = CLAP_WINDOW_API_COCOA;
+    #[cfg(all(unix, not(target_os = "macos")))]
+    const API: &CStr = CLAP_WINDOW_API_X11;
+
+    /// The host's window, as the platform's editor takes it.
+    fn native(h: &clap_window_handle) -> *mut c_void {
+        #[cfg(windows)]
+        return unsafe { h.win32 };
+        #[cfg(target_os = "macos")]
+        return unsafe { h.cocoa };
+        #[cfg(all(unix, not(target_os = "macos")))]
+        return unsafe { h.x11 } as usize as *mut c_void;
+    }
+
+    fn ours(api: *const c_char, floating: bool) -> bool {
+        !floating && !api.is_null() && unsafe { CStr::from_ptr(api) } == API
     }
     unsafe extern "C" fn supported(_: *const clap_plugin, api: *const c_char, floating: bool) -> bool {
-        win32(api, floating)
+        ours(api, floating)
     }
     unsafe extern "C" fn preferred(_: *const clap_plugin, api: *mut *const c_char, floating: *mut bool) -> bool {
         unsafe {
-            *api = CLAP_WINDOW_API_WIN32.as_ptr();
+            *api = API.as_ptr();
             *floating = false;
         }
         true
     }
     unsafe extern "C" fn create(_: *const clap_plugin, api: *const c_char, floating: bool) -> bool {
-        win32(api, floating)
+        ours(api, floating)
     }
     unsafe extern "C" fn destroy(p: *const clap_plugin) {
+        run_loop::stop(this(p));
         this(p).editor.close();
     }
     unsafe extern "C" fn set_scale(p: *const clap_plugin, scale: f64) -> bool {
-        this(p).editor.set_scale(scale as f32);
-        true
+        this(p).editor.set_scale(scale as f32)
     }
     unsafe extern "C" fn get_size(p: *const clap_plugin, w: *mut u32, h: *mut u32) -> bool {
         unsafe { (*w, *h) = this(p).editor.pixels() };
@@ -500,7 +521,14 @@ mod gui {
     unsafe extern "C" fn set_parent(p: *const clap_plugin, window: *const clap_window) -> bool {
         let me = this(p);
         let link = Link { shared: me.shared.clone(), outbox: me.outbox.clone(), host: me.host };
-        unsafe { me.editor.open((*window).specific.win32, Rc::new(link)) }
+        if !unsafe { me.editor.open(native(&(*window).specific), Rc::new(link)) } {
+            return false;
+        }
+        if !run_loop::start(me) {
+            me.editor.close();
+            return false;
+        }
+        true
     }
     unsafe extern "C" fn set_transient(_: *const clap_plugin, _: *const clap_window) -> bool {
         false
@@ -538,10 +566,106 @@ mod gui {
     }
 }
 
-#[cfg(not(windows))]
-mod gui {
-    pub fn extension() -> *const std::ffi::c_void {
-        std::ptr::null()
+/// On Linux the host's run loop calls the editors back, when their file descriptors are ready
+/// or failing that on a timer: they have no message loop of their own there.
+#[cfg(all(unix, not(target_os = "macos")))]
+mod run_loop {
+    use super::*;
+    use clap_sys::ext::posix_fd_support::*;
+    use clap_sys::ext::timer_support::*;
+
+    #[derive(Clone, Copy, Default)]
+    pub(super) enum Looped {
+        #[default]
+        No,
+        Fds([i32; 2]),
+        Timer(clap_id),
+    }
+
+    fn host_ext<T>(host: *const clap_host, id: &CStr) -> Option<&'static T> {
+        unsafe { ((*host).get_extension.map_or(std::ptr::null(), |f| f(host, id.as_ptr())) as *const T).as_ref() }
+    }
+
+    /// Ask the host to call the editors back, saying whether it will.
+    pub(super) fn start(me: &Plugin) -> bool {
+        stop(me);
+        let host = me.host;
+        let fds = host_ext::<clap_host_posix_fd_support>(host, CLAP_EXT_POSIX_FD_SUPPORT);
+        if let (Some(watch), Some(fds)) = (fds.and_then(|e| e.register_fd), crate::editor::fds()) {
+            let watched = fds.iter().take_while(|&&fd| unsafe { watch(host, fd, CLAP_POSIX_FD_READ) }).count();
+            if watched == fds.len() {
+                me.looped.set(Looped::Fds(fds));
+                return true;
+            }
+            if let Some(unwatch) = fds_unwatch(host) {
+                for &fd in &fds[..watched] {
+                    unsafe { unwatch(host, fd) };
+                }
+            }
+        }
+        let Some(every) = host_ext::<clap_host_timer_support>(host, CLAP_EXT_TIMER_SUPPORT).and_then(|e| e.register_timer) else { return false };
+        let mut id = CLAP_INVALID_ID;
+        if !unsafe { every(host, 16, &mut id) } {
+            return false;
+        }
+        me.looped.set(Looped::Timer(id));
+        true
+    }
+
+    fn fds_unwatch(host: *const clap_host) -> Option<unsafe extern "C" fn(*const clap_host, i32) -> bool> {
+        host_ext::<clap_host_posix_fd_support>(host, CLAP_EXT_POSIX_FD_SUPPORT).and_then(|e| e.unregister_fd)
+    }
+
+    pub(super) fn stop(me: &Plugin) {
+        let host = me.host;
+        match me.looped.replace(Looped::No) {
+            Looped::No => {}
+            Looped::Fds(fds) => {
+                if let Some(unwatch) = fds_unwatch(host) {
+                    for fd in fds {
+                        unsafe { unwatch(host, fd) };
+                    }
+                }
+            }
+            Looped::Timer(id) => {
+                if let Some(stop) = host_ext::<clap_host_timer_support>(host, CLAP_EXT_TIMER_SUPPORT).and_then(|e| e.unregister_timer) {
+                    unsafe { stop(host, id) };
+                }
+            }
+        }
+    }
+
+    unsafe extern "C" fn on_fd(_: *const clap_plugin, _: i32, _: clap_posix_fd_flags) {
+        crate::editor::service();
+    }
+    unsafe extern "C" fn on_timer(_: *const clap_plugin, _: clap_id) {
+        crate::editor::service();
+    }
+    static FDS: clap_plugin_posix_fd_support = clap_plugin_posix_fd_support { on_fd: Some(on_fd) };
+    static TIMER: clap_plugin_timer_support = clap_plugin_timer_support { on_timer: Some(on_timer) };
+
+    pub(super) fn extension(id: &CStr) -> Option<*const c_void> {
+        if id == CLAP_EXT_POSIX_FD_SUPPORT {
+            Some(&FDS as *const _ as _)
+        } else if id == CLAP_EXT_TIMER_SUPPORT {
+            Some(&TIMER as *const _ as _)
+        } else {
+            None
+        }
+    }
+}
+
+/// Elsewhere the editors have the platform's own loop to post to.
+#[cfg(not(all(unix, not(target_os = "macos"))))]
+mod run_loop {
+    use super::*;
+
+    pub(super) fn start(_: &Plugin) -> bool {
+        true
+    }
+    pub(super) fn stop(_: &Plugin) {}
+    pub(super) fn extension(_: &CStr) -> Option<*const c_void> {
+        None
     }
 }
 

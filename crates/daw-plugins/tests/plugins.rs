@@ -180,7 +180,7 @@ fn keyed(format: Format) {
 }
 
 /// The editor opens inside the host's window and draws there: dark, with its text on it.
-#[cfg(windows)]
+#[cfg(any(windows, all(unix, not(target_os = "macos"))))]
 fn draws_its_editor(format: Format) {
     let kind = kind_by_id("rs.daw.limiter").unwrap();
     let mut plugin = load(format, kind);
@@ -226,9 +226,21 @@ fn unloads_after_showing_its_editor(format: Format) {
     unsafe { DestroyWindow(app) };
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, all(unix, not(target_os = "macos"))))]
 #[test]
 fn plugins_draw_their_editors_in_the_hosts_window() {
+    if cfg!(unix) && std::env::var_os("DISPLAY").is_none() {
+        assert!(std::env::var_os("DAW_X11_TEST_STRICT").is_none(), "no X display");
+        return;
+    }
+    // On Linux the editors run from the host's main thread run loop, and daw's host takes the
+    // first thread to load a plugin as its main one: draw in a process of its own.
+    if cfg!(unix) && std::env::var_os("DAW_DRAW_ALONE").is_none() {
+        let me = std::env::current_exe().unwrap();
+        let alone = std::process::Command::new(me).args(["plugins_draw_their_editors_in_the_hosts_window", "--exact", "--nocapture"]).env("DAW_DRAW_ALONE", "1").status().unwrap();
+        assert!(alone.success(), "the editors drew in a process of their own");
+        return;
+    }
     draws_its_editor(Format::Clap);
     draws_its_editor(Format::Vst3);
 }

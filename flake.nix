@@ -75,6 +75,7 @@
             libglvnd
             libx11
             libxcb
+            libxcomposite
             libxcursor
             libxi
             libxkbcommon

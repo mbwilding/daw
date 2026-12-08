@@ -348,7 +348,6 @@ impl Controller {
 }
 
 impl Ctl {
-
     fn changed(&self) {
         self.changes.fetch_add(1, std::sync::atomic::Ordering::Release);
     }
@@ -456,21 +455,21 @@ impl IEditControllerTrait for Controller {
         *self.handler.borrow_mut() = unsafe { ComRef::from_raw(handler) }.map(|h| h.to_com_ptr());
         kResultOk
     }
-    #[cfg(windows)]
     unsafe fn createView(&self, name: FIDString) -> *mut IPlugView {
         if name.is_null() || unsafe { std::ffi::CStr::from_ptr(name) } != unsafe { std::ffi::CStr::from_ptr(ViewType::kEditor) } {
             return std::ptr::null_mut();
         }
-        let view = View { ctl: self.0.clone(), editor: Default::default(), frame: RefCell::new(None) };
+        let view = View {
+            ctl: self.0.clone(),
+            editor: Default::default(),
+            frame: RefCell::new(None),
+            #[cfg(all(unix, not(target_os = "macos")))]
+            looped: RefCell::new(None),
+        };
         ComWrapper::new(view).to_com_ptr::<IPlugView>().map_or(std::ptr::null_mut(), |p| p.into_raw())
-    }
-    #[cfg(not(windows))]
-    unsafe fn createView(&self, _: FIDString) -> *mut IPlugView {
-        std::ptr::null_mut()
     }
 }
 
-#[cfg(windows)]
 impl crate::editor::Params for Ctl {
     fn kind(&self) -> &'static Kind {
         self.kind
@@ -528,45 +527,99 @@ impl crate::editor::Params for Ctl {
 }
 
 /// A controller's editor, in a window of its own inside the host's.
-#[cfg(windows)]
 struct View {
     ctl: Rc<Ctl>,
     editor: crate::editor::Editor,
     frame: RefCell<Option<ComPtr<IPlugFrame>>>,
+    /// The host's run loop and what it calls back, while open.
+    #[cfg(all(unix, not(target_os = "macos")))]
+    looped: RefCell<Option<(ComPtr<Linux::IRunLoop>, ComPtr<Linux::IEventHandler>)>>,
 }
 
-#[cfg(windows)]
 impl Class for View {
     type Interfaces = (IPlugView, IPlugViewContentScaleSupport);
 }
 
-#[cfg(windows)]
-fn hwnd(platform: FIDString) -> bool {
-    !platform.is_null() && unsafe { std::ffi::CStr::from_ptr(platform) } == unsafe { std::ffi::CStr::from_ptr(kPlatformTypeHWND) }
+/// The kind of window the host hands the editor here.
+fn ours(platform: FIDString) -> bool {
+    #[cfg(windows)]
+    let want = kPlatformTypeHWND;
+    #[cfg(target_os = "macos")]
+    let want = kPlatformTypeNSView;
+    #[cfg(all(unix, not(target_os = "macos")))]
+    let want = kPlatformTypeX11EmbedWindowID;
+    !platform.is_null() && unsafe { std::ffi::CStr::from_ptr(platform) } == unsafe { std::ffi::CStr::from_ptr(want) }
 }
 
-#[cfg(windows)]
 fn rect((w, h): (u32, u32)) -> ViewRect {
     ViewRect { left: 0, top: 0, right: w as i32, bottom: h as i32 }
 }
 
-#[cfg(windows)]
 fn pixels(r: &ViewRect) -> (u32, u32) {
     ((r.right - r.left).max(1) as u32, (r.bottom - r.top).max(1) as u32)
 }
 
-#[cfg(windows)]
+/// What the host's run loop calls on Linux when the editors' descriptors are ready.
+#[cfg(all(unix, not(target_os = "macos")))]
+struct Wake;
+
+#[cfg(all(unix, not(target_os = "macos")))]
+impl Class for Wake {
+    type Interfaces = (Linux::IEventHandler,);
+}
+
+#[cfg(all(unix, not(target_os = "macos")))]
+impl Linux::IEventHandlerTrait for Wake {
+    unsafe fn onFDIsSet(&self, _: Linux::FileDescriptor) {
+        crate::editor::service();
+    }
+}
+
+impl View {
+    /// Have the host's run loop call the editors back, saying whether it will: only Linux
+    /// needs it, where the editors have no message loop of their own.
+    fn start_loop(&self) -> bool {
+        #[cfg(all(unix, not(target_os = "macos")))]
+        {
+            use Linux::IRunLoopTrait;
+            self.stop_loop();
+            let run = self.frame.borrow().as_ref().and_then(|f| f.cast::<Linux::IRunLoop>());
+            let (Some(run), Some(fds)) = (run, crate::editor::fds()) else { return false };
+            let Some(wake) = ComWrapper::new(Wake).to_com_ptr::<Linux::IEventHandler>() else { return false };
+            if !fds.iter().all(|&fd| unsafe { run.registerEventHandler(wake.as_ptr(), fd) } == kResultOk) {
+                unsafe { run.unregisterEventHandler(wake.as_ptr()) };
+                return false;
+            }
+            *self.looped.borrow_mut() = Some((run, wake));
+        }
+        true
+    }
+
+    fn stop_loop(&self) {
+        #[cfg(all(unix, not(target_os = "macos")))]
+        if let Some((run, wake)) = self.looped.borrow_mut().take() {
+            use Linux::IRunLoopTrait;
+            unsafe { run.unregisterEventHandler(wake.as_ptr()) };
+        }
+    }
+}
+
 impl IPlugViewTrait for View {
     unsafe fn isPlatformTypeSupported(&self, platform: FIDString) -> tresult {
-        if hwnd(platform) { kResultTrue } else { kResultFalse }
+        if ours(platform) { kResultTrue } else { kResultFalse }
     }
     unsafe fn attached(&self, parent: *mut c_void, platform: FIDString) -> tresult {
-        if !hwnd(platform) || parent.is_null() {
+        if !ours(platform) || parent.is_null() || !unsafe { self.editor.open(parent, self.ctl.clone()) } {
             return kResultFalse;
         }
-        if unsafe { self.editor.open(parent, self.ctl.clone()) } { kResultOk } else { kResultFalse }
+        if !self.start_loop() {
+            self.editor.close();
+            return kResultFalse;
+        }
+        kResultOk
     }
     unsafe fn removed(&self) -> tresult {
+        self.stop_loop();
         self.editor.close();
         kResultOk
     }
@@ -608,11 +661,9 @@ impl IPlugViewTrait for View {
     }
 }
 
-#[cfg(windows)]
 impl IPlugViewContentScaleSupportTrait for View {
     unsafe fn setContentScaleFactor(&self, factor: f32) -> tresult {
-        self.editor.set_scale(factor);
-        kResultOk
+        if self.editor.set_scale(factor) { kResultOk } else { kResultFalse }
     }
 }
 

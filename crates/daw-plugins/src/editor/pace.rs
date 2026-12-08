@@ -1,19 +1,26 @@
 //! Frames for the editors at the display's refresh: a thread waits for each vblank and asks the
 //! editors with something to show to draw then, so a fast screen gets every frame and an idle
-//! editor draws nothing. It runs only while an editor is open.
+//! editor draws nothing. It runs only while an editor is open. Each platform gives the vblank to
+//! wait on ([`Vblank`]) and the way a frame reaches the editor's thread ([`Post`]).
 
 use crate::effect::Shared;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
-use windows_sys::Win32::Foundation::HWND;
-use windows_sys::Win32::Graphics::Dwm::{DWM_TIMING_INFO, DwmGetCompositionTimingInfo};
-use windows_sys::Win32::System::Performance::{QueryPerformanceCounter, QueryPerformanceFrequency};
-use windows_sys::Win32::UI::WindowsAndMessaging::{PostMessageW, WM_APP};
 
-/// What the thread posts an editor's window when it's time to draw.
-pub(crate) const WM_FRAME: u32 = WM_APP + 0x0D;
+/// A frame of a 60 Hz display, for clocks that can't say.
+pub(crate) const FRAME: Duration = Duration::from_micros(16_667);
+
+/// What the frames thread waits on for the display.
+pub(crate) trait Vblank: Sized {
+    fn new() -> Self;
+    /// Wait until the display next refreshes.
+    fn wait(&mut self);
+}
+
+/// Ask an editor's thread to draw, saying whether the ask went.
+pub(crate) type Post = Box<dyn Fn() -> bool + Send + Sync>;
 
 /// A count that moves whenever the values an editor shows change.
 pub(crate) enum Changes {
@@ -33,7 +40,7 @@ impl Changes {
 
 /// An open editor, as the thread sees it.
 pub(crate) struct Slot {
-    hwnd: usize,
+    post: Post,
     changes: Changes,
     seen: AtomicU32,
     /// It has something to show: input, an animation, rune asking.
@@ -54,13 +61,19 @@ fn micros(at: Instant) -> u64 {
 }
 
 impl Slot {
-    pub(crate) fn new(hwnd: HWND, changes: Changes) -> Arc<Slot> {
+    pub(crate) fn new(post: Post, changes: Changes) -> Arc<Slot> {
         let seen = AtomicU32::new(changes.get());
-        Arc::new(Slot { hwnd: hwnd as usize, changes, seen, wanted: AtomicBool::new(true), posted: AtomicBool::new(false), due: AtomicU64::new(0) })
+        Arc::new(Slot { post, changes, seen, wanted: AtomicBool::new(true), posted: AtomicBool::new(false), due: AtomicU64::new(0) })
     }
 
     pub(crate) fn want(&self) {
         self.wanted.store(true, Ordering::Release);
+    }
+
+    /// A frame is posted and not yet drawn.
+    #[cfg(all(unix, not(target_os = "macos")))]
+    pub(crate) fn posted(&self) -> bool {
+        self.posted.load(Ordering::Acquire)
     }
 
     /// The posted frame is being drawn: what it says next.
@@ -81,7 +94,7 @@ impl Slot {
         let changed = self.seen.swap(changes, Ordering::AcqRel) != changes;
         let due = self.due.load(Ordering::Acquire);
         let wanted = self.wanted.swap(false, Ordering::AcqRel) | changed | (due != 0 && now >= due);
-        if wanted && !self.posted.swap(true, Ordering::AcqRel) && unsafe { PostMessageW(self.hwnd as HWND, WM_FRAME, 0, 0) } == 0 {
+        if wanted && !self.posted.swap(true, Ordering::AcqRel) && !(self.post)() {
             self.posted.store(false, Ordering::Release);
             self.want();
         }
@@ -123,8 +136,9 @@ pub(crate) fn remove(slot: &Arc<Slot>) {
 }
 
 fn frames(run: u64) {
+    let mut clock = super::platform::Clock::new();
     loop {
-        std::thread::sleep(until_vblank());
+        clock.wait();
         let p = pacer();
         if p.run != run || p.slots.is_empty() {
             return;
@@ -136,20 +150,11 @@ fn frames(run: u64) {
     }
 }
 
-/// How long until the display next refreshes, from DWM's timing, or a 60 Hz frame when it won't
-/// say.
-fn until_vblank() -> Duration {
-    const FALLBACK: Duration = Duration::from_micros(16_667);
-    unsafe {
-        let mut t: DWM_TIMING_INFO = std::mem::zeroed();
-        t.cbSize = size_of::<DWM_TIMING_INFO>() as u32;
-        let (mut qpc, mut freq) = (0i64, 0i64);
-        if DwmGetCompositionTimingInfo(std::ptr::null_mut(), &mut t) < 0 || t.qpcRefreshPeriod == 0 || QueryPerformanceCounter(&mut qpc) == 0 || QueryPerformanceFrequency(&mut freq) == 0 || freq <= 0 {
-            return FALLBACK;
-        }
-        let (period, last) = (t.qpcRefreshPeriod as i64, t.qpcVBlank as i64);
-        let next = last + ((qpc - last).div_euclid(period) + 1) * period;
-        let wait = Duration::from_nanos(((next - qpc).max(0) as i128 * 1_000_000_000 / freq as i128) as u64);
-        if wait > FALLBACK * 4 { FALLBACK } else { wait }
-    }
+/// Sleep to the next tick of a clock running at `period`, for displays whose vblank can't be
+/// waited on.
+#[cfg_attr(windows, allow(dead_code))]
+pub(crate) fn sleep_to_tick(period: Duration) {
+    let p = period.as_nanos().max(1);
+    let since = epoch().elapsed().as_nanos();
+    std::thread::sleep(Duration::from_nanos((p - since % p) as u64));
 }

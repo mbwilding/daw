@@ -161,6 +161,22 @@ mod x11 {
         });
     }
 
+    /// Have the server draw `win` and what's in it off screen, through the Composite extension
+    /// (libXcomposite, loaded at run time), saying whether it will.
+    fn redirect(x: &X, win: xlib::Window) -> bool {
+        type Redirect = unsafe extern "C" fn(*mut xlib::Display, xlib::Window, i32);
+        const MANUAL: i32 = 1;
+        static LIB: std::sync::OnceLock<Option<libloading::Library>> = std::sync::OnceLock::new();
+        let (mut op, mut event, mut error) = (0, 0, 0);
+        if unsafe { (x.lib.XQueryExtension)(x.display, c"Composite".as_ptr(), &mut op, &mut event, &mut error) } == 0 {
+            return false;
+        }
+        let Some(lib) = LIB.get_or_init(|| unsafe { libloading::Library::new("libXcomposite.so.1") }.ok()) else { return false };
+        let Ok(f) = (unsafe { lib.get::<Redirect>(b"XCompositeRedirectWindow\0") }) else { return false };
+        unsafe { f(x.display, win, MANUAL) };
+        true
+    }
+
     /// A top-level X11 window a plugin's editor embeds itself in.
     pub struct Window {
         win: xlib::Window,
@@ -206,17 +222,59 @@ mod x11 {
             });
         }
 
+        /// Show the window where it can draw but can't be seen: kept from the window manager,
+        /// and drawn off screen through the Composite extension where the server has it, or
+        /// else moved off the screen.
         pub fn show_hidden(&self) {
             self.shown.set(true);
             with(|x| unsafe {
-                (x.lib.XMoveWindow)(x.display, self.win, -20_000, -20_000);
+                let mut attrs: xlib::XSetWindowAttributes = std::mem::zeroed();
+                attrs.override_redirect = xlib::True;
+                (x.lib.XChangeWindowAttributes)(x.display, self.win, xlib::CWOverrideRedirect, &mut attrs);
+                if !redirect(x, self.win) {
+                    (x.lib.XMoveWindow)(x.display, self.win, -20_000, -20_000);
+                }
                 (x.lib.XMapWindow)(x.display, self.win);
                 (x.lib.XFlush)(x.display);
             });
         }
 
+        /// What the editor shows now, read back from the server: the window must be drawn off
+        /// screen (`show_hidden` under Composite, or a compositing desktop) or on it.
         pub fn capture(&self) -> Option<super::Picture> {
-            None
+            unsafe extern "C" fn ignore(_: *mut xlib::Display, _: *mut xlib::XErrorEvent) -> i32 {
+                0
+            }
+            with(|x| unsafe {
+                let mut attrs: xlib::XWindowAttributes = std::mem::zeroed();
+                if (x.lib.XGetWindowAttributes)(x.display, self.win, &mut attrs) == 0 || attrs.map_state != xlib::IsViewable || attrs.width < 8 || attrs.height < 8 {
+                    return None;
+                }
+                let (w, h) = (attrs.width as u32, attrs.height as u32);
+                // A window the server can't read back is an error, not a reason to end the process.
+                (x.lib.XSync)(x.display, xlib::False);
+                let before = (x.lib.XSetErrorHandler)(Some(ignore));
+                let image = (x.lib.XGetImage)(x.display, self.win, 0, 0, w, h, !0, xlib::ZPixmap);
+                (x.lib.XSync)(x.display, xlib::False);
+                (x.lib.XSetErrorHandler)(before);
+                let img = image.as_ref()?;
+                let mut rgba = Vec::new();
+                if img.bits_per_pixel == 32 {
+                    rgba.reserve((w * h * 4) as usize);
+                    let channel = |p: u32, mask: u64| ((p as u64 & mask) >> mask.trailing_zeros()) as u8;
+                    for y in 0..h as usize {
+                        let row = img.data.add(y * img.bytes_per_line as usize) as *const u32;
+                        for i in 0..w as usize {
+                            let p = row.add(i).read_unaligned();
+                            rgba.extend_from_slice(&[channel(p, img.red_mask), channel(p, img.green_mask), channel(p, img.blue_mask), 255]);
+                        }
+                    }
+                }
+                (x.lib.XDestroyImage)(image);
+                (!rgba.is_empty()).then_some(super::Picture { width: w, height: h, rgba })
+            })
+            .flatten()
+            .filter(|p| p.rgba.as_chunks::<4>().0.iter().any(|c| c[..3] != p.rgba[..3]))
         }
 
         pub fn focus(&self) {
