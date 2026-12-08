@@ -1403,6 +1403,7 @@ dependencies = [
  "daw-core",
  "daw-dsp",
  "rune",
+ "rune-kit",
  "serde",
  "serde_json",
 ]

@@ -30,7 +30,7 @@ png = "0.18"
 rtrb = "0.4"
 rustfft = "6.4"
 rune-ui = { package = "rune", git = "https://github.com/mbwilding/rune", rev = "e9c7b0bea55e4c181d42e8b60c1cbc743f600c62", features = ["native-file-dialog"] }
-rune-kit = { git = "https://github.com/mbwilding/rune", rev = "e9c7b0bea55e4c181d42e8b60c1cbc743f600c62" }
+rune-kit = { git = "https://github.com/mbwilding/rune", rev = "e9c7b0bea55e4c181d42e8b60c1cbc743f600c62", default-features = false }
 # The same rune for the web remote (crates/daw-remote), without the desktop-only features.
 rune-web = { package = "rune", git = "https://github.com/mbwilding/rune", rev = "e9c7b0bea55e4c181d42e8b60c1cbc743f600c62", default-features = false, features = ["embedded-fonts"] }
 # The same rune for the plugins' editors (crates/daw-plugins), drawing inside a host's window.

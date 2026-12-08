@@ -140,13 +140,14 @@ impl Window {
         let wake = slot.clone();
         // SAFETY: the window lives until `Drop`, which drops the host first, on this thread.
         let made = unsafe { LayerHost::from_window_handle(RawDisplayHandle::Windows(WindowsDisplayHandle::new()), RawWindowHandle::Win32(handle), &spec(), view, points, scale, true, Arc::new(move || wake.want())) };
-        let ui = match made {
+        let mut ui = match made {
             Ok(ui) => ui,
             Err(e) => {
                 unsafe { DestroyWindow(hwnd) };
                 return Err(e);
             }
         };
+        super::menus_inside(ui.runtime_mut());
         let inner = Box::into_raw(Box::new(RefCell::new(Inner { ui, slot: slot.clone(), scale, tracking: false, mods: Mods::default(), cursor: Cursor::Default })));
         unsafe { SetWindowLongPtrW(hwnd, GWLP_USERDATA, inner as isize) };
         pace::add(slot.clone());

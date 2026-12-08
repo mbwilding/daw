@@ -64,6 +64,7 @@ pub(crate) struct View {
     meters: meters::Meters,
     /// Something shown is still moving: draw again.
     pub(crate) busy: bool,
+    popup: Option<rune_plugin::PopupMenuRequest>,
 }
 
 impl View {
@@ -73,7 +74,7 @@ impl View {
         let builtin = kind.with_values(&params.template(), &values);
         let ui = FxUi::default();
         let meters = meters::Meters::new(params.rate(), ui.analyser);
-        View { params, kind, values, builtin, ui, spare: TextEdit::default(), notice: None, touched: Vec::new(), before: None, heard: None, meters, busy: false }
+        View { params, kind, values, builtin, ui, spare: TextEdit::default(), notice: None, touched: Vec::new(), before: None, heard: None, meters, busy: false, popup: None }
     }
 
     /// Bring the values up to date with the host's and the meters with the sound, saying
@@ -244,7 +245,24 @@ fn view(v: &View, cx: &mut Cx<View>) -> El {
     }
     v.ui.fx_lives.graph.set([0.0, -60.0, 0.0]);
     let body = daw_gui::editors::view(v, None, 0, &v.builtin).unwrap_or_else(|| v.frame(None, 0, rune_plugin::el(), rune_plugin::el(), daw_gui::fx_kit::knob_row(v, &v.builtin, None, 0)));
-    col().key("fx-editor").w_full().h_full().padding(14.0).fill(PANEL()).scroll(ScrollSpec::default()).child(body)
+    let editor = col().key("fx-editor").w_full().h_full().padding(14.0).fill(PANEL()).scroll(ScrollSpec::default()).child(body);
+    rune_plugin::el().w_full().h_full().child(editor).children(daw_gui::popup::layer(v))
+}
+
+impl daw_gui::popup::Popups for View {
+    fn popup(&self) -> Option<&rune_plugin::PopupMenuRequest> {
+        self.popup.as_ref()
+    }
+
+    fn set_popup(&mut self, request: Option<rune_plugin::PopupMenuRequest>) {
+        self.popup = request;
+    }
+}
+
+/// Menus open inside the editor: it has no window of its own to open them from.
+fn menus_inside(rt: &mut rune_plugin::Runtime<View>) {
+    rt.set_in_window_popup_menus(true);
+    rt.set_on_popup_menu(Some(daw_gui::popup::open::<View>));
 }
 
 fn spec() -> AppSpec<View> {
@@ -398,6 +416,7 @@ mod tests {
         for kind in kinds() {
             let p = fake(kind.name);
             let mut rt = rune_plugin::App::new(spec()).init(move || View::new(p)).headless_runtime(SIZE, rune_plugin::Env::new(true, 1.0));
+            menus_inside(&mut rt);
             rt.frame(0.0);
             rt.frame(1.0 / 60.0);
             let keys: Vec<String> = rt.elements().iter().filter_map(|e| e.key.clone()).collect();
@@ -405,5 +424,38 @@ mod tests {
             let drawn_here = daw_gui::editors::view(&View::new(fake(kind.name)), None, 0, &kind.default).is_some();
             assert_eq!(keys.iter().any(|k| k == "fx-display"), drawn_here, "{}", kind.name);
         }
+    }
+
+    #[test]
+    fn a_dropdown_opens_in_the_editor_and_its_pick_reaches_the_host() {
+        let p = fake("Compressor");
+        let style = p.kind.params.iter().position(|q| q.name == "Style").unwrap();
+        let fake = p.clone();
+        let mut rt = rune_plugin::App::new(spec()).init(move || View::new(fake)).headless_runtime(SIZE, rune_plugin::Env::new(true, 1.0));
+        menus_inside(&mut rt);
+        let mut t = 0.0;
+        let mut settle = |rt: &mut rune_plugin::Runtime<View>| {
+            for _ in 0..4 {
+                t += 1.0 / 60.0;
+                rt.frame(t);
+            }
+        };
+        let mut press = |rt: &mut rune_plugin::Runtime<View>, at: [f32; 4]| {
+            let (x, y) = (at[0] + at[2] / 2.0, at[1] + at[3] / 2.0);
+            rt.pointer_move(x, y);
+            rt.pointer_down(x, y);
+            rt.pointer_up(x, y);
+            settle(rt);
+        };
+        rt.frame(0.0);
+        let face = rt.elements().iter().find(|e| e.label.as_deref() == Some("Clean")).map(|e| e.rect).expect("the style dropdown");
+        press(&mut rt, face);
+        assert!(rt.state.popup.is_some(), "the menu opened in the editor");
+        let items: Vec<(String, [f32; 4])> = rt.elements().iter().filter_map(|e| Some((e.key.as_deref()?.strip_prefix("popup-item-")?.to_owned(), e.rect))).collect();
+        assert!(items.len() > 1, "with its choices: {items:?}");
+        press(&mut rt, items[1].1);
+        assert!(rt.state.popup.is_none(), "picking closes it");
+        let sent = p.sent.borrow();
+        assert!(sent.iter().any(|e| matches!(e, ParamEdit::Set(pos, v) if *pos == style && *v != p.kind.params[style].default)), "and the pick reached the host: {sent:?}");
     }
 }

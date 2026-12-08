@@ -1,164 +1,48 @@
-//! Pop-up and context menus drawn in the main window. A native Windows menu runs its own
-//! message loop, which leaves the window drawing only on a coarse timer while it's open.
-//! Panels in windows of their own keep native menus: rune has no in-window hook for them.
-//!
-//! The open menu doesn't block the window: a press elsewhere closes it and still lands where it
-//! was aimed, and hovering another menu bar title switches to that menu.
-
-use std::cell::RefCell;
-use std::rc::Rc;
+//! The main window's menus, drawn in it (`daw_gui::popup`). Panels in windows of their own keep
+//! native menus: rune has no in-window hook for them. Hovering another menu bar title switches to
+//! that menu, and Left and Right step through the bar.
 
 use crate::app::State;
-use crate::theme::{CYAN, PANEL, TEXT};
-use rune_kit::{Menu, MenuEntry, MenuItem};
-use rune_ui::{El, PopupAnchor, PopupEntry, PopupMenuRequest, Tx, el};
+use daw_gui::popup::Popups;
+use rune_ui::{El, PopupMenuRequest, Tx};
 
-const LAYER: &str = "popup-layer";
+impl Popups for State {
+    fn popup(&self) -> Option<&PopupMenuRequest> {
+        self.popup.as_ref()
+    }
+
+    fn set_popup(&mut self, request: Option<PopupMenuRequest>) {
+        self.popup = request;
+        self.place_embedded();
+    }
+
+    /// Left and Right move to the menu bar's next menu while one of its menus is open, as
+    /// Windows does, once the open menu hasn't used the key for a submenu.
+    fn popup_key(&mut self, e: &rune_ui::KeyEvent, tx: &mut Tx) -> bool {
+        use crate::views::menus::{self, MENUS};
+        let by = match e.key {
+            rune_ui::Key::Left => MENUS.len() - 1,
+            rune_ui::Key::Right => 1,
+            _ => return false,
+        };
+        let Some(i) = anchor(self).and_then(|a| a.strip_prefix("menu-")).and_then(|name| MENUS.iter().position(|m| *m == name)) else { return false };
+        let next = MENUS[(i + by) % MENUS.len()];
+        menus::open(self, next, format!("menu-{next}"), tx);
+        true
+    }
+}
 
 pub fn open(s: &mut State, request: PopupMenuRequest, tx: &mut Tx) {
-    // The trigger of the open menu pressed again closes it, as a menu bar title does.
-    if let (Some(open), PopupAnchor::Key(key)) = (&s.popup, request.anchor())
-        && matches!(open.anchor(), PopupAnchor::Key(k) if k == key)
-    {
-        close(s, tx);
-        return;
-    }
-    s.popup = Some(request);
-    s.place_embedded();
-    tx.focus_when_shown("popup-menu", false);
+    daw_gui::popup::open(s, request, tx);
 }
 
-fn close(s: &mut State, tx: &mut Tx) {
-    s.popup = None;
-    s.place_embedded();
-    tx.resolve_popup_menu(None);
-}
-
-/// The key of the element the open menu dropped from, if it dropped from one.
 pub fn anchor(s: &State) -> Option<&str> {
-    match s.popup.as_ref()?.anchor() {
-        PopupAnchor::Key(k) => Some(k),
-        _ => None,
-    }
+    daw_gui::popup::anchor(s)
 }
 
 /// The open menu's layer, to go last in the main window's root.
-pub fn layers(s: &State) -> Vec<El> {
-    let Some(request) = &s.popup else { return Vec::new() };
-    let kit = rune_kit::Kit::from_palette(rune_kit::PaletteSeed { bg: PANEL(), fg: TEXT(), accent: CYAN() });
-    let mut inner = Vec::new();
-    let _ = menu(request).build(&kit, &mut inner);
-    let trigger = anchor(s).map(str::to_owned);
-    vec![
-        el().key(LAYER)
-            .role("none")
-            .absolute(0.0, 0.0)
-            .w_full()
-            .h_full()
-            .children(inner.into_iter().map(|e| e.hit().on_press_tx_any(|tx| tx.live_only()).preserve_focus_on_press(true)))
-            .on_escape(close)
-            .on_key(step_menu_bar)
-            .on_any_press(move |_: &mut State, _, p, tx| {
-                let trigger = trigger.clone();
-                tx.elements_at(p.window_x, p.window_y, move |s: &mut State, stack: Vec<rune_ui::Picked>, tx| {
-                    let inside = stack.iter().any(|e| e.key() != Some(LAYER) && e.path().split('/').any(|seg| seg == LAYER));
-                    let on_trigger = trigger.is_some_and(|t| stack.iter().any(|e| e.key() == Some(t.as_str())));
-                    if !inside && !on_trigger && s.popup.is_some() {
-                        close(s, tx);
-                    }
-                });
-            }),
-    ]
-}
-
-/// Left and Right move to the menu bar's next menu while one of its menus is open, as Windows
-/// does, once the open menu hasn't used the key for a submenu.
-fn step_menu_bar(s: &mut State, e: &rune_ui::KeyEvent, tx: &mut Tx) -> bool {
-    use crate::views::menus::{self, MENUS};
-    let by = match e.key {
-        rune_ui::Key::Left => MENUS.len() - 1,
-        rune_ui::Key::Right => 1,
-        _ => return false,
-    };
-    let Some(i) = anchor(s).and_then(|a| a.strip_prefix("menu-")).and_then(|name| MENUS.iter().position(|m| *m == name)) else { return false };
-    let next = MENUS[(i + by) % MENUS.len()];
-    menus::open(s, next, format!("menu-{next}"), tx);
-    true
-}
-
-fn menu(req: &PopupMenuRequest) -> Menu {
-    let open_path = req.submenu_open_path();
-    let current = open_path.borrow().clone();
-    let mut menu = Menu::new("popup").label(rune_ui::labels::label(rune_ui::Label::ContextMenu)).min_width(req.min_width().max(160.0)).open(true);
-    menu = match req.anchor_rect() {
-        Some([x, y, _, _]) if req.positioned().is_some() => menu.at(x, y),
-        Some([x, y, _, h]) => menu.at(x, y + h + 4.0),
-        None => menu.at(req.point().x, req.point().y),
-    };
-    for entry in entries(req.menu().entries(), &[], &current, &open_path) {
-        menu = match entry {
-            MenuEntry::Item(i) => menu.item(*i),
-            MenuEntry::Separator => menu.separator(),
-            MenuEntry::Label(l) => menu.group_label(l),
-            MenuEntry::Custom(e) => menu.custom(e),
-        };
-    }
-    menu
-}
-
-fn entries(list: &[PopupEntry], prefix: &[usize], current: &[usize], open_path: &Rc<RefCell<Vec<usize>>>) -> Vec<MenuEntry> {
-    list.iter()
-        .enumerate()
-        .map(|(idx, entry)| match entry {
-            PopupEntry::Item(item) => {
-                let id = item.id().to_owned();
-                let mut row = MenuItem::new(item.title()).key(format!("popup-item-{id}")).disabled(!item.is_enabled());
-                if item.is_checked() {
-                    row = row.checked(true);
-                }
-                if let Some(keys) = item.key_equivalent_shortcut() {
-                    row = row.shortcut(keys.menu_keycaps().join("+"));
-                }
-                MenuEntry::item(row.on_select_tx(move |s: &mut State, tx: &mut Tx| {
-                    s.popup = None;
-                    s.place_embedded();
-                    tx.resolve_popup_menu(Some(&id));
-                }))
-            }
-            PopupEntry::Submenu { title, menu, enabled } => {
-                let mut path = prefix.to_vec();
-                path.push(idx);
-                let open = *enabled && current.starts_with(&path);
-                let sub = entries(menu.entries(), &path, current, open_path);
-                let key = format!("popup-sub-{}", path.iter().map(usize::to_string).collect::<Vec<_>>().join("-"));
-                let (hover, click) = (Rc::clone(open_path), Rc::clone(open_path));
-                let (hover_path, click_path) = (path.clone(), path);
-                MenuEntry::item(
-                    MenuItem::new(title)
-                        .key(key)
-                        .disabled(!*enabled)
-                        .submenu(sub, open)
-                        .on_submenu(move |_: &mut State, open: bool| {
-                            let mut cur = hover.borrow_mut();
-                            if open {
-                                *cur = hover_path.clone();
-                            } else if cur.starts_with(&hover_path) {
-                                cur.truncate(hover_path.len() - 1);
-                            }
-                        })
-                        .on_select(move |_: &mut State| {
-                            let mut cur = click.borrow_mut();
-                            if cur.starts_with(&click_path) {
-                                cur.truncate(click_path.len() - 1);
-                            } else {
-                                *cur = click_path.clone();
-                            }
-                        }),
-                )
-            }
-            _ => MenuEntry::Separator,
-        })
-        .collect()
+pub fn layers(s: &State) -> Option<El> {
+    daw_gui::popup::layer(s)
 }
 
 #[cfg(test)]

@@ -21,7 +21,7 @@ naga = { version = "30", features = ["wgsl-in"] }
 png.workspace = true
 rhai.workspace = true
 rune-ui.workspace = true
-rune-kit.workspace = true
+rune-kit = { workspace = true, features = ["syntax"] }
 schemars.workspace = true
 serde.workspace = true
 serde_json.workspace = true
