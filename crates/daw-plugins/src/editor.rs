@@ -70,6 +70,8 @@ pub(crate) struct View {
     /// Something shown is still moving: draw again.
     pub(crate) busy: bool,
     popup: Option<rune_plugin::PopupMenuRequest>,
+    /// When the values and meters were last brought up to date.
+    ticked: Option<std::time::Instant>,
     /// Where the capture or impulse to play is among the parameters, the built-in one played
     /// by its key, and what a capture says about itself.
     asset: Option<usize>,
@@ -85,7 +87,7 @@ impl View {
         let ui = FxUi::default();
         let meters = meters::Meters::new(params.rate(), ui.analyser);
         let asset = kind.params.iter().position(|p| matches!(p.what, What::Asset { .. }));
-        let mut v = View { params, kind, values, builtin, ui, spare: TextEdit::default(), notice: None, touched: Vec::new(), before: None, heard: None, meters, busy: false, popup: None, asset, file: None, capture: None };
+        let mut v = View { params, kind, values, builtin, ui, spare: TextEdit::default(), notice: None, touched: Vec::new(), before: None, heard: None, meters, busy: false, popup: None, ticked: None, asset, file: None, capture: None };
         v.follow_file();
         v
     }
@@ -132,8 +134,12 @@ impl View {
             self.builtin = self.kind.with_values(&self.params.template(), &self.values);
             self.follow_file();
         }
-        let grabbing = self.ui.analyser.freeze && self.ui.analyser.post && matches!(self.builtin, Builtin::Eq(_));
-        daw_gui::editors::eq::follow_peaks(&mut self.ui, self.meters.output(), grabbing) || changed
+        let now = std::time::Instant::now();
+        let dt = self.ticked.replace(now).map_or(0.0, |t| (now - t).as_secs_f32().min(0.25));
+        let eq = matches!(self.builtin, Builtin::Eq(_));
+        // A pointer resting on the display grabs after a while: keep drawing to see it out.
+        self.busy |= eq && self.ui.hovered("eq").is_some() && !self.ui.fx_view.hover_grab;
+        daw_gui::editors::eq::follow_grab(&mut self.ui, eq, self.meters.output(), dt) || changed
     }
 
     /// The values `b` makes, keeping those it doesn't hold.
@@ -603,5 +609,24 @@ mod tests {
         assert_eq!(pulse(p.template.get()), 2.0);
         v.change_builtin(None, 0, "", Gesture::Cancel, |_| {});
         assert_eq!((pulse(p.template.get()), pulse(v.builtin)), (0.5, 0.5), "a cancelled gesture puts it back");
+    }
+
+    #[test]
+    fn resting_on_the_eq_freezes_it_to_grab_a_peak() {
+        let p = fake("EQ");
+        let mut rt = rune_plugin::App::new(spec()).init(move || View::new(p)).headless_runtime(SIZE, rune_plugin::Env::new(true, 1.0));
+        rt.frame(0.0);
+        let r = rt.elements().iter().find(|e| e.key.as_deref() == Some("fx-display")).map(|e| e.rect).expect("the display");
+        rt.pointer_move(r[0] + r[2] * 0.5, r[1] + r[3] * 0.5);
+        let mut t = 0.0;
+        for _ in 0..8 {
+            std::thread::sleep(std::time::Duration::from_millis(200));
+            rt.update(|v, _| {
+                v.refresh();
+            });
+            t += 0.2;
+            rt.frame(t);
+        }
+        assert!(rt.state.ui.fx_view.hover_grab, "after resting a moment it freezes to grab");
     }
 }

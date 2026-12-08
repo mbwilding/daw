@@ -2110,8 +2110,6 @@ pub(crate) fn tick(s: &mut State, t: f64) -> bool {
         None => s.fx_ui.fx_lives.apply_watch_more(&[], &[]),
     }
     rebuild |= views::fx_view::tick(s, &analysis, other.is_some(), dt);
-    let grabbing = (s.fx_ui.analyser.freeze || s.fx_ui.fx_view.hover_grab) && s.fx_ui.analyser.post && watch.is_some();
-    rebuild |= crate::views::eq::follow_peaks(&mut s.fx_ui, &analysis.watch, grabbing);
     if let Some(e) = s.engine.as_ref() {
         e.keep_awake(((moving || routing) && !feed.playing) || editors);
     }

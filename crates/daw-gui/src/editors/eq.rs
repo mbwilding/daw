@@ -698,6 +698,15 @@ pub fn peaks(spectrum: &[f32]) -> Vec<[f32; 3]> {
     found
 }
 
+/// Each frame: follow the pointer resting on the open EQ's display, which freezes the analyser,
+/// and the peaks of `spectrum` to grab while it's frozen. Returns whether what's shown changed.
+pub fn follow_grab<S>(ui: &mut crate::fx_ui::FxUi<S>, open: bool, spectrum: &[f32], dt: f32) -> bool {
+    let over = open && ui.analyser.post && ui.hovered("eq").is_some() && ui.eq_grab.is_none();
+    let hover = ui.fx_view.follow_hover(over, dt);
+    let grabbing = open && ui.analyser.post && (ui.analyser.freeze || ui.fx_view.hover_grab);
+    follow_peaks(ui, spectrum, grabbing) || hover
+}
+
 /// Keep the peaks of `spectrum` to grab while `grabbing`, or none. Returns whether they changed.
 pub fn follow_peaks<S>(ui: &mut crate::fx_ui::FxUi<S>, spectrum: &[f32], grabbing: bool) -> bool {
     if !grabbing && ui.grab_peaks.is_empty() {
