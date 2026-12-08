@@ -892,7 +892,7 @@ pub struct AnalyserArgs {
 fn analyser(s: &mut State, a: AnalyserArgs, _: &mut Ctx) -> Result<Value, String> {
     use daw_engine::AnalyserSettings as A;
     let nearest = |list: &[f32], v: f32| list.iter().enumerate().min_by(|x, y| (x.1 - v).abs().total_cmp(&(y.1 - v).abs())).map_or(0, |(i, _)| i as u8);
-    let st = &mut s.analyser;
+    let st = &mut s.fx_ui.analyser;
     st.pre = a.pre.unwrap_or(st.pre);
     st.post = a.post.unwrap_or(st.post);
     st.key = a.side_chain.unwrap_or(st.key);
@@ -3005,9 +3005,9 @@ fn loudness(s: &mut State, a: LoudnessArgs, _: &mut Ctx) -> Result<Value, String
         return Err("no effect is open in the effects panel: focus one with the view tool".into());
     }
     if let Some(on) = a.hold {
-        s.fx_lives.paused.set(on);
+        s.fx_ui.fx_lives.paused.set(on);
     }
-    let held = s.fx_lives.paused.get();
+    let held = s.fx_ui.fx_lives.paused.get();
     let Some(e) = s.engine.as_mut() else { return Err("the audio engine isn't running".into()) };
     if a.reset {
         e.reset_watch_loudness();

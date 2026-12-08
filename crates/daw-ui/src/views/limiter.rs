@@ -40,7 +40,7 @@ mod tests {
         s.add_fx(id, "Limiter");
         let before = s.history.undo_label().map(str::to_string);
         super::super::menus::run(&mut s, super::super::menus::Cmd::LimiterCompact);
-        assert!(s.limiter_compact);
+        assert!(s.fx_ui.limiter_compact);
         assert_eq!(s.history.undo_label().map(str::to_string), before);
     }
 }

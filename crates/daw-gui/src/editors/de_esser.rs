@@ -105,7 +105,7 @@ pub fn key<S: FxHost>(s: &mut S, k: &KeyEvent, owner: Option<TrackId>, slot: usi
 pub const GAP: f32 = 8.0;
 
 pub fn view<S: FxHost>(s: &S, owner: Option<TrackId>, slot: usize, d: &DeEsser) -> El {
-    let [full, _] = s.fx_lives.size.get();
+    let [full, _] = s.ui().fx_lives.size.get();
     let h = fx_kit::display_h(s);
     let hw = (h * 1.6).floor().min(full * 0.4);
     let w = (full - hw - GAP).max(120.0);
@@ -121,7 +121,7 @@ pub fn view<S: FxHost>(s: &S, owner: Option<TrackId>, slot: usize, d: &DeEsser) 
         .focusable(true)
         .on_key(move |s: &mut S, k: &KeyEvent, _: &mut Tx| key(s, k, owner, slot))
         .help(HINT)
-        .cursor(s.fx_grab.map(|(h, _)| Part::ALL[(h as usize).min(2)].cursor(true)).or(s.hovered("deesser")).unwrap_or(Cursor::Default));
+        .cursor(s.ui().fx_grab.map(|(h, _)| Part::ALL[(h as usize).min(2)].cursor(true)).or(s.ui().hovered("deesser")).unwrap_or(Cursor::Default));
     let shown = crate::cursor::hover::<S>(shown, "deesser", move |s, p| {
         read::<DeEsser>(s, owner, slot).and_then(|d| region_hit(d.low_hz, d.high_hz, p.x, p.w)).map_or(Cursor::Default, |part| part.cursor(false))
     });

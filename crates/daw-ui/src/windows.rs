@@ -351,7 +351,7 @@ fn closed_for(p: Panel) -> fn(&mut State, &mut Tx) {
 /// A panel's window: the panel filling it, under a bar that docks it back.
 pub fn window_view(s: &State, cx: &mut Cx<State>, p: Panel) -> El {
     crate::app::theme_for(s, cx);
-    crate::views::typing::mirror(s.typing.as_ref());
+    crate::views::typing::mirror(s.fx_ui.typing.as_ref());
     if let Some(size) = cx.layout_size("piano-grid") {
         s.lives.piano_size.set(size);
     }
@@ -359,10 +359,10 @@ pub fn window_view(s: &State, cx: &mut Cx<State>, p: Panel) -> El {
         s.lives.spectrum_size.set(size);
     }
     if let Some(size) = cx.layout_size("fx-display") {
-        s.fx_lives.size.set(size);
+        s.fx_ui.fx_lives.size.set(size);
     }
     if let Some(size) = cx.layout_size("fx-editor") {
-        s.fx_lives.room.set(size);
+        s.fx_ui.fx_lives.room.set(size);
     }
     if let Some(size) = cx.layout_size("fx-panel") {
         s.lives.fx_panel.set(size);

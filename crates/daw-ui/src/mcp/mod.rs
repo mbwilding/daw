@@ -456,7 +456,7 @@ mod tests {
         assert_eq!(range(&mut s, 2, 40.0), 30.0);
         assert!(call(&mut s, "fx_display", json!({ "track": id, "slot": 3, "range_db": 12.0 })).0, "a compressor has no display range");
         let filter = s.project.tracks[0].fx[0].id;
-        assert!(!s.fx_view.view(Some(s.project.tracks[0].id), filter).is_full(), "the filter zooms");
+        assert!(!s.fx_ui.fx_view.view(Some(s.project.tracks[0].id), filter).is_full(), "the filter zooms");
     }
 
     #[test]

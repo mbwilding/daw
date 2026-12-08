@@ -364,17 +364,17 @@ fn freeze_switch(r: &Reverb, owner: Option<TrackId>, slot: usize) -> El {
 
 /// The reverb's output level, each channel, with its peak, along the display's right edge.
 fn output_meter(s: &State, [w, h]: [f32; 2]) -> El {
-    let meter = crate::kit::meter::stereo(&s.fx_lives.out, (h - 44.0).max(24.0), 5.0, 2.0, &crate::kit::Palette::of(VIOLET()));
-    col().absolute(w - 44.0, 8.0).w(36.0).gap(4.0).items_center().child(text("−∞").w(36.0).font(SCALE).color(TEXT_2()).live_text(&s.fx_lives.out.readout)).child(meter)
+    let meter = crate::kit::meter::stereo(&s.fx_ui.fx_lives.out, (h - 44.0).max(24.0), 5.0, 2.0, &crate::kit::Palette::of(VIOLET()));
+    col().absolute(w - 44.0, 8.0).w(36.0).gap(4.0).items_center().child(text("−∞").w(36.0).font(SCALE).color(TEXT_2()).live_text(&s.fx_ui.fx_lives.out.readout)).child(meter)
 }
 
 const HINT: &str = "Drag up and down for the space · double-click to add a band · drag a band for frequency and decay, scroll for Q · right-click for its shape · Delete removes it";
 const POST_HINT: &str = "Double-click to add an EQ band · drag a band for frequency and gain, scroll for Q · right-click for its shape · Delete removes it";
 
 pub fn view(s: &State, owner: Option<TrackId>, slot: usize, r: &Reverb) -> El {
-    s.fx_lives.graph.set([0.0, -60.0, 0.0]);
+    s.fx_ui.fx_lives.graph.set([0.0, -60.0, 0.0]);
     let Some(b) = s.chain(owner).get(slot).and_then(|f| f.builtin) else { return el() };
-    let [w, _] = s.fx_lives.size.get();
+    let [w, _] = s.fx_ui.fx_lives.size.get();
     let h = display_h(s);
     let post = s.reverb_post;
     let chosen = s.reverb_band.filter(|&i| if post { i < POST_BANDS && r.post[i].used } else { i < DECAY_BANDS && r.decay[i].used });

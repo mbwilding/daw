@@ -13,12 +13,12 @@ pub fn layers(s: &State, v: FreqView, size: [f32; 2]) -> Vec<El> {
     let [w, h] = size;
     let mut out = Vec::new();
     if fx_view::other_target(s).is_some() {
-        out.push(spectrum_layer(&s.fx_lives.other, Tint::Other, size));
-        if s.fx_view.collide {
-            out.push(spectrum_layer(&s.fx_lives.collide, Tint::Collide, size));
+        out.push(spectrum_layer(&s.fx_ui.fx_lives.other, Tint::Other, size));
+        if s.fx_ui.fx_view.collide {
+            out.push(spectrum_layer(&s.fx_ui.fx_lives.collide, Tint::Collide, size));
         }
     }
-    let shown: Vec<(usize, &fx_view::Reference)> = s.fx_view.refs.iter().enumerate().filter(|(_, r)| r.shown).collect();
+    let shown: Vec<(usize, &fx_view::Reference)> = s.fx_ui.fx_view.refs.iter().enumerate().filter(|(_, r)| r.shown).collect();
     if shown.is_empty() {
         return out;
     }
@@ -26,7 +26,7 @@ pub fn layers(s: &State, v: FreqView, size: [f32; 2]) -> Vec<El> {
     let mut tags = Vec::new();
     for (k, r) in shown {
         let c = ref_color(k);
-        let line: Vec<[f32; 2]> = r.levels(s.analyser).filter(|(f, _)| (v.lo..=v.hi).contains(f)).map(|(f, l)| [v.x(f, w), h * (1.0 - l)]).collect();
+        let line: Vec<[f32; 2]> = r.levels(s.fx_ui.analyser).filter(|(f, _)| (v.lo..=v.hi).contains(f)).map(|(f, l)| [v.x(f, w), h * (1.0 - l)]).collect();
         if let Some(&[x, y]) = line.iter().max_by(|a, b| b[1].total_cmp(&a[1])) {
             tags.push(fx_kit::tag(r.name.clone(), c, (x + 6.0).min(w - 90.0), (y - 18.0).max(0.0)));
         }
@@ -60,7 +60,7 @@ fn parse_ext(id: &str) -> Option<External> {
 /// The comparisons menu in the EQ's bar: the sound to show behind the curve, collisions with
 /// it, Spectrum Grab on hover, and saving, showing and deleting reference spectra.
 pub fn menu_button(s: &State) -> El {
-    let label = match s.fx_view.external {
+    let label = match s.fx_ui.fx_view.external {
         Some(e) => format!("Compare: {}", fx_view::external_name(s, e)),
         None => "Compare".to_string(),
     };
@@ -69,14 +69,14 @@ pub fn menu_button(s: &State) -> El {
 }
 
 fn menu(s: &State) -> PopupMenu {
-    let v = &s.fx_view;
+    let v = &s.fx_ui.fx_view;
     let sources = fx_view::externals(s).into_iter().fold(PopupMenu::new().item(PopupItem::new("ext:none", "Nothing").checked(v.external.is_none())), |m, e| m.item(PopupItem::new(ext_id(e), fx_view::external_name(s, e)).checked(v.external == Some(e))));
     let mut m = PopupMenu::new()
         .submenu("Compare with", sources)
         .item(PopupItem::new("collide", "Show collisions").checked(v.collide).enabled(v.external.is_some()))
         .item(PopupItem::new("grab-hover", "Spectrum Grab on hover").checked(v.grab_on_hover))
         .separator()
-        .item(PopupItem::new("save", "Save spectrum…").enabled(s.analyser.post));
+        .item(PopupItem::new("save", "Save spectrum…").enabled(s.fx_ui.analyser.post));
     if !v.refs.is_empty() {
         let shown = v.refs.iter().enumerate().fold(PopupMenu::new(), |m, (k, r)| m.item(PopupItem::new(format!("show:{k}"), r.name.clone()).checked(r.shown)));
         let gone = v.refs.iter().enumerate().fold(PopupMenu::new(), |m, (k, r)| m.item(PopupItem::new(format!("delete:{k}"), r.name.clone())));
@@ -91,19 +91,19 @@ pub fn act(s: &mut State, id: &str) {
     let (what, n) = id.split_once(':').unwrap_or((id, ""));
     let k: Option<usize> = n.parse().ok();
     match what {
-        "ext" => s.fx_view.external = parse_ext(id),
-        "collide" => s.fx_view.collide = !s.fx_view.collide,
-        "grab-hover" => s.fx_view.grab_on_hover = !s.fx_view.grab_on_hover,
-        "save" => s.fx_view.naming = Some(rune_ui::TextEdit::new(format!("Spectrum {}", s.fx_view.refs.len() + 1))),
+        "ext" => s.fx_ui.fx_view.external = parse_ext(id),
+        "collide" => s.fx_ui.fx_view.collide = !s.fx_ui.fx_view.collide,
+        "grab-hover" => s.fx_ui.fx_view.grab_on_hover = !s.fx_ui.fx_view.grab_on_hover,
+        "save" => s.fx_ui.fx_view.naming = Some(rune_ui::TextEdit::new(format!("Spectrum {}", s.fx_ui.fx_view.refs.len() + 1))),
         "show" => {
-            if let Some(r) = k.and_then(|k| s.fx_view.refs.get_mut(k)) {
+            if let Some(r) = k.and_then(|k| s.fx_ui.fx_view.refs.get_mut(k)) {
                 r.shown = !r.shown;
                 crate::views::fx_view::save_refs(s);
             }
         }
         "delete" => {
-            if let Some(k) = k.filter(|&k| k < s.fx_view.refs.len()) {
-                s.fx_view.refs.remove(k);
+            if let Some(k) = k.filter(|&k| k < s.fx_ui.fx_view.refs.len()) {
+                s.fx_ui.fx_view.refs.remove(k);
                 crate::views::fx_view::save_refs(s);
             }
         }
@@ -113,20 +113,20 @@ pub fn act(s: &mut State, id: &str) {
 
 /// While naming a spectrum to keep: the name and buttons to keep it or not, for the bar.
 pub fn naming(s: &State) -> Option<El> {
-    let name = s.fx_view.naming.as_ref()?;
-    let field = crate::kit::field::plain("eq-spectrum-name", name, "Spectrum name", |s: &mut State| s.fx_view.naming.get_or_insert_with(|| rune_ui::TextEdit::new(""))).on_submit(|s: &mut State, _| confirm(s)).w(180.0);
+    let name = s.fx_ui.fx_view.naming.as_ref()?;
+    let field = crate::kit::field::plain("eq-spectrum-name", name, "Spectrum name", |s: &mut State| s.fx_ui.fx_view.naming.get_or_insert_with(|| rune_ui::TextEdit::new(""))).on_submit(|s: &mut State, _| confirm(s)).w(180.0);
     Some(
         row()
             .gap(6.0)
             .center_y()
             .child(field)
             .child(fx_kit::action("eq-spectrum-keep", "Keep", "Keep the spectrum shown now under this name", 56.0).on_press(confirm))
-            .child(fx_kit::action("eq-spectrum-cancel", "✕", "Don't keep it", 30.0).on_press(|s: &mut State| s.fx_view.naming = None)),
+            .child(fx_kit::action("eq-spectrum-cancel", "✕", "Don't keep it", 30.0).on_press(|s: &mut State| s.fx_ui.fx_view.naming = None)),
     )
 }
 
 fn confirm(s: &mut State) {
-    let Some(name) = s.fx_view.naming.take().map(|n| n.text.trim().to_string()).filter(|n| !n.is_empty()) else { return };
+    let Some(name) = s.fx_ui.fx_view.naming.take().map(|n| n.text.trim().to_string()).filter(|n| !n.is_empty()) else { return };
     fx_view::keep_reference(s, name);
 }
 
@@ -141,15 +141,15 @@ mod tests {
         }
         assert_eq!(parse_ext("ext:none"), None);
         let mut s = State::new();
-        s.fx_view.last = std::array::from_fn(|i| i as f32 / 200.0);
+        s.fx_ui.fx_view.last = std::array::from_fn(|i| i as f32 / 200.0);
         act(&mut s, "save");
-        assert!(s.fx_view.naming.is_some());
+        assert!(s.fx_ui.fx_view.naming.is_some());
         confirm(&mut s);
-        assert_eq!(s.fx_view.refs.len(), 1);
-        assert!(s.fx_view.refs[0].shown && s.fx_view.refs[0].name == "Spectrum 1");
+        assert_eq!(s.fx_ui.fx_view.refs.len(), 1);
+        assert!(s.fx_ui.fx_view.refs[0].shown && s.fx_ui.fx_view.refs[0].name == "Spectrum 1");
         act(&mut s, "show:0");
-        assert!(!s.fx_view.refs[0].shown);
+        assert!(!s.fx_ui.fx_view.refs[0].shown);
         act(&mut s, "delete:0");
-        assert!(s.fx_view.refs.is_empty());
+        assert!(s.fx_ui.fx_view.refs.is_empty());
     }
 }

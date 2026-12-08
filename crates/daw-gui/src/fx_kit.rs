@@ -784,11 +784,11 @@ pub fn grab(s: &mut impl FxHost, d: &Drag, tx: &Tx, owner: Option<TrackId>, slot
         Phase::Down => {
             let Some(b) = s.builtin(owner, slot) else { return };
             let Some(h) = hit(b, [d.start_x, d.start_y], [d.w, d.h]) else { return };
-            s.fx_grab = Some((h, *b));
+            s.ui_mut().fx_grab = Some((h, *b));
             s.change_builtin(owner, slot, label, Gesture::Begin, |_| {});
         }
         Phase::Move => {
-            let Some((h, start)) = s.fx_grab else { return };
+            let Some((h, start)) = s.ui_mut().fx_grab else { return };
             let fine = tx.mods().shift;
             let k = if fine { 0.15 } else { 1.0 };
             let (from, by, size) = ([d.start_x, d.start_y], [d.dx * k, d.dy * k], [d.w, d.h]);
@@ -798,7 +798,7 @@ pub fn grab(s: &mut impl FxHost, d: &Drag, tx: &Tx, owner: Option<TrackId>, slot
             });
         }
         Phase::Up => {
-            if s.fx_grab.take().is_some() {
+            if s.ui_mut().fx_grab.take().is_some() {
                 s.change_builtin(owner, slot, label, if d.cancelled() { Gesture::Cancel } else { Gesture::Commit }, |_| {});
             }
         }
@@ -1016,7 +1016,7 @@ pub const TABS_H: f32 = 28.0;
 /// How tall the display is: whatever the title and the cards leave of the editor's room, the
 /// way a plugin's window gives its spare height to its graph.
 pub fn display_h<S: FxHost>(s: &S) -> f32 {
-    match s.fx_lives.room.get()[1] {
+    match s.ui().fx_lives.room.get()[1] {
         room if room > 0.0 => (room - HEAD_H - CARDS_H - TABS_H - 3.0 * GAP).max(MIN_H).floor(),
         _ => H,
     }
@@ -1036,7 +1036,7 @@ pub fn change_bars_in<S: FxHost>(s: &S, meter: usize, lo: f32, hi: f32, h: f32, 
     let size = half * CHANGE_DB / range.max(0.1);
     let w = (hi - lo - 2.0).max(0.0);
     let bar = |axis: Axis, live: &crate::kit::Level, top: f32, inner: f32| el().absolute(lo + 1.0, top).size(w, half).clip_rounded(0.0).child(el().absolute(0.0, inner).size(w, size).fill(color.alpha(0.45)).live_offset(&live.bind(axis, size)));
-    [bar(Axis::Down, &s.fx_lives.down[meter], half, 0.0), bar(Axis::Vertical, &s.fx_lives.up[meter], 0.0, half - size)]
+    [bar(Axis::Down, &s.ui().fx_lives.down[meter], half, 0.0), bar(Axis::Vertical, &s.ui().fx_lives.up[meter], 0.0, half - size)]
 }
 
 
@@ -1144,7 +1144,7 @@ pub const ANALYSER_TILTS: [&str; 5] = ["0 dB/oct", "1.5 dB/oct", "3 dB/oct", "4.
 /// The analyser's settings, as a menu in an effect's bar: which signals it shows, its range,
 /// resolution, speed and tilt, and freezing it.
 pub fn analyser_menu<S: FxHost>(s: &S, keyed: bool) -> El {
-    let a = s.analyser;
+    let a = s.ui().analyser;
     let pick = |names: &'static [&'static str], what: &str, at: u8| PopupMenu::picker(names.iter().enumerate().map(|(i, v)| (format!("{what}:{i}"), *v)), &format!("{what}:{at}"));
     let label = if a.freeze { "Analyser (frozen)" } else { "Analyser" };
     let face = action("fx-analyser", label, "What the analyser shows and how", 96.0);
@@ -1152,7 +1152,7 @@ pub fn analyser_menu<S: FxHost>(s: &S, keyed: bool) -> El {
         face,
         "fx-analyser",
         move |s: &S| {
-            let a = s.analyser;
+            let a = s.ui().analyser;
             PopupMenu::new()
                 .item(PopupItem::new("pre", "Input").checked(a.pre))
                 .item(PopupItem::new("post", "Output").checked(a.post))
@@ -1165,7 +1165,7 @@ pub fn analyser_menu<S: FxHost>(s: &S, keyed: bool) -> El {
                 .separator()
                 .item(PopupItem::new("freeze", "Freeze").checked(a.freeze))
         },
-        |s: &mut S, id: &str| set_analyser(&mut s.analyser, id),
+        |s: &mut S, id: &str| set_analyser(&mut s.ui_mut().analyser, id),
     )
 }
 
@@ -1204,16 +1204,16 @@ pub fn spectrum_curve(lives: &[rune_ui::Live<[f32; 4]>], [w, h]: [f32; 2]) -> El
 /// [`display`] showing the part `v` of the frequency axis.
 pub fn display_in<S: FxHost>(s: &S, key: &str, size: [f32; 2], v: FreqView, db: f32, step: f32, layers: Vec<El>) -> El {
     let [w, h] = size;
-    s.fx_lives.span.set(v.span());
+    s.ui().fx_lives.span.set(v.span());
     let version = (w.to_bits(), h.to_bits(), db.to_bits(), step.to_bits(), v.lo.to_bits(), v.hi.to_bits());
     let curve = |lives: &[rune_ui::Live<[f32; 4]>], shader: &'static std::thread::LocalKey<ShaderSpec>| {
         let uniforms = lives.iter().fold(ShaderUniforms::new(), |u, l| u.live_vec4(l));
         el().absolute(0.0, 0.0).size(w, h).fill(fg(0.0).alpha(0.001)).shader(ElementShader::new(shader.with(|s| s.clone())).uniforms(uniforms))
     };
-    let a = s.analyser;
-    let pre = a.pre.then(|| curve(&s.fx_lives.pre, &SPECTRUM_PRE));
-    let spectrum = a.post.then(|| curve(&s.fx_lives.curve, &SPECTRUM));
-    let side = a.key.then(|| curve(&s.fx_lives.key, &SPECTRUM_KEY));
+    let a = s.ui().analyser;
+    let pre = a.pre.then(|| curve(&s.ui().fx_lives.pre, &SPECTRUM_PRE));
+    let spectrum = a.post.then(|| curve(&s.ui().fx_lives.curve, &SPECTRUM));
+    let side = a.key.then(|| curve(&s.ui().fx_lives.key, &SPECTRUM_KEY));
     el().key(key)
         .w_full()
         .h(h)
@@ -1233,7 +1233,7 @@ pub fn display_in<S: FxHost>(s: &S, key: &str, size: [f32; 2], v: FreqView, db: 
 pub fn display_key<S: FxHost>(s: &S, key: &str, size: [f32; 2], db: f32, step: f32, keyed: bool, layers: Vec<El>) -> El {
     let [w, h] = size;
     let v = FreqView::FULL;
-    s.fx_lives.span.set(v.span());
+    s.ui().fx_lives.span.set(v.span());
     let version = (w.to_bits(), h.to_bits(), db.to_bits(), step.to_bits(), v.lo.to_bits(), v.hi.to_bits());
     el().key(key)
         .w_full()
@@ -1243,7 +1243,7 @@ pub fn display_key<S: FxHost>(s: &S, key: &str, size: [f32; 2], db: f32, step: f
         .fill(WELL().alpha(0.9))
         .border(1.0, fg(0.06))
         .child(memo(format!("{key}-grid"), version, || canvas(grid(v, w, h, db, step).view_box(w, h)).absolute(0.0, 0.0).size(w, h)))
-        .child(spectrum_layer(if keyed { &s.fx_lives.key } else { &s.fx_lives.pre }, Tint::Key, size))
+        .child(spectrum_layer(if keyed { &s.ui().fx_lives.key } else { &s.ui().fx_lives.pre }, Tint::Key, size))
         .child(memo(format!("{key}-scale"), version, || el().absolute(0.0, 0.0).size(w, h).children(scale(v, w, h, db, step))))
         .children(layers)
 }
@@ -1295,16 +1295,16 @@ pub fn zoom_drag<S: FxHost>(s: &mut S, d: &Drag, owner: Option<TrackId>, slot: u
     let Some(id) = s.fx_id(owner, slot) else { return };
     match d.phase {
         Phase::Down if crate::kit::double(d.clicks) => {
-            s.fx_view.set_view((owner, id), FreqView::FULL);
-            s.fx_view.zoom_from = None;
+            s.ui_mut().fx_view.set_view((owner, id), FreqView::FULL);
+            s.ui_mut().fx_view.zoom_from = None;
         }
-        Phase::Down => s.fx_view.zoom_from = Some(s.fx_view.view(owner, id)),
+        Phase::Down => s.ui_mut().fx_view.zoom_from = Some(s.ui_mut().fx_view.view(owner, id)),
         Phase::Move => {
-            let Some(from) = s.fx_view.zoom_from else { return };
+            let Some(from) = s.ui_mut().fx_view.zoom_from else { return };
             let v = from.zoomed(d.start_x, d.w, (-d.dy * 0.012).exp()).panned(d.dx, d.w);
-            s.fx_view.set_view((owner, id), v);
+            s.ui_mut().fx_view.set_view((owner, id), v);
         }
-        Phase::Up => s.fx_view.zoom_from = None,
+        Phase::Up => s.ui_mut().fx_view.zoom_from = None,
     }
 }
 

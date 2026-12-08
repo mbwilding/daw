@@ -235,7 +235,7 @@ fn view_menu(s: &State) -> PopupMenu {
         .submenu("Mixer", mixer_menu(s))
         .submenu(
             "Effect editor",
-            PopupMenu::new().item(item("fx-full", "Full screen effect editor").checked(s.fx_full)).item(item("limiter-compact", "Compact limiter editor").checked(s.limiter_compact)),
+            PopupMenu::new().item(item("fx-full", "Full screen effect editor").checked(s.fx_full)).item(item("limiter-compact", "Compact limiter editor").checked(s.fx_ui.limiter_compact)),
         )
         .submenu("MIDI editor note rows", rows_menu(s))
         .separator()
@@ -1571,7 +1571,7 @@ pub fn run(s: &mut State, cmd: Cmd) -> Ran {
             s.fx_full = !s.fx_full;
             return Ran::Ui(Ui::FullScreen(s.fx_full));
         }
-        Cmd::LimiterCompact => s.limiter_compact = !s.limiter_compact,
+        Cmd::LimiterCompact => s.fx_ui.limiter_compact = !s.fx_ui.limiter_compact,
         Cmd::ModView(p) => super::modulation_flow::toggle(s, p),
         Cmd::Layout(i) => return Ran::Ui(Ui::Layout(i)),
         Cmd::LayoutSave => return Ran::Ui(Ui::LayoutSave),
@@ -2675,9 +2675,9 @@ mod tests {
         assert_eq!(run(&mut s, Cmd::FxFull), Ran::Ui(Ui::FullScreen(false)));
         assert!(!s.fx_full);
         run(&mut s, Cmd::parse("limiter-compact").unwrap());
-        assert!(s.limiter_compact);
+        assert!(s.fx_ui.limiter_compact);
         run(&mut s, Cmd::LimiterCompact);
-        assert!(!s.limiter_compact);
+        assert!(!s.fx_ui.limiter_compact);
     }
 
     #[test]

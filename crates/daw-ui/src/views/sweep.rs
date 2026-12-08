@@ -430,7 +430,7 @@ fn cards(owner: Option<TrackId>, slot: usize, b: &Builtin) -> El {
 }
 
 pub fn view(s: &State, owner: Option<TrackId>, slot: usize, b: &Builtin) -> El {
-    let [w, _] = s.fx_lives.size.get();
+    let [w, _] = s.fx_ui.fx_lives.size.get();
     let w = w.max(200.0);
     let h = (display_h(s) - STRIP - fx_kit::GAP).max(80.0);
     let n = now(s, b);
@@ -471,7 +471,7 @@ pub fn view(s: &State, owner: Option<TrackId>, slot: usize, b: &Builtin) -> El {
         })
         .mod_drops::<State>(owner, slot, drop_target)
         .help(HINTS[kind])
-        .cursor(if s.fx_grab.is_some() { Cursor::Grabbing } else { Cursor::Crosshair });
+        .cursor(if s.fx_ui.fx_grab.is_some() { Cursor::Grabbing } else { Cursor::Crosshair });
     let strip = fx_kit::well("fx-lfo", STRIP)
         .w_full()
         .child(canvas(strip_shape(b, &n, [w, STRIP]).view_box(w, STRIP)).absolute(0.0, 0.0).size(w, STRIP))

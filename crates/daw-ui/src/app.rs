@@ -40,7 +40,7 @@ pub struct State {
     pub path: Option<PathBuf>,
     pub engine: Option<Engine>,
     pub lives: Lives,
-    /// What the effect editors keep while shown, reached through `State` itself.
+    /// What the effect editors keep while shown.
     pub fx_ui: daw_gui::fx_ui::FxUi<State>,
     pub dock: Dock,
     /// The FX tab shows the master's chain rather than the selected track's.
@@ -610,19 +610,6 @@ mod wheel_tests {
         assert!((s.project.tempo.bpm - 100.0).abs() < 0.01, "a pause starts again: {}", s.project.tempo.bpm);
         s.undo();
         assert!((s.project.tempo.bpm - 120.0).abs() < 0.01, "the second run undoes alone");
-    }
-}
-
-impl std::ops::Deref for State {
-    type Target = daw_gui::fx_ui::FxUi<State>;
-    fn deref(&self) -> &Self::Target {
-        &self.fx_ui
-    }
-}
-
-impl std::ops::DerefMut for State {
-    fn deref_mut(&mut self) -> &mut Self::Target {
-        &mut self.fx_ui
     }
 }
 
@@ -2182,23 +2169,23 @@ pub(crate) fn tick(s: &mut State, t: f64) -> bool {
     }
     s.lane_seen = lane;
     let moving = s.lives.apply(&s.project, Some(&feed), Some(&analysis), feed.generation == generation, dt);
-    s.fx_lives.apply_loudness(analysis.watch_loudness, analysis.watch_stats);
+    s.fx_ui.fx_lives.apply_loudness(analysis.watch_loudness, analysis.watch_stats);
     if s.settings.ambient {
         s.lives.set_pulse(&s.project, secs, feed.playing);
     }
-    s.fx_lives.apply_output(watched_output, dt);
+    s.fx_ui.fx_lives.apply_output(watched_output, dt);
     for ((m, rms), (peaks, power)) in s.lives.syn_meters.iter().zip(&s.lives.syn_rms).zip(synth_meters.into_iter().zip(synth_power)) {
         m.apply(peaks, dt);
         rms.apply_rms(power, peaks, dt);
     }
     s.lives.apply_flow(s.shown_flow(flow), dt);
-    s.fx_lives.apply_watch(watch.map(|_| (&analysis.watch[..], &changes[..n_changes], watched_input)));
+    s.fx_ui.fx_lives.apply_watch(watch.map(|_| (&analysis.watch[..], &changes[..n_changes], watched_input)));
     match watch {
-        Some(_) => s.fx_lives.apply_watch_more(&analysis.watch_pre, &analysis.watch_key),
-        None => s.fx_lives.apply_watch_more(&[], &[]),
+        Some(_) => s.fx_ui.fx_lives.apply_watch_more(&analysis.watch_pre, &analysis.watch_key),
+        None => s.fx_ui.fx_lives.apply_watch_more(&[], &[]),
     }
     rebuild |= views::fx_view::tick(s, &analysis, other.is_some(), dt);
-    let grabbing = (s.analyser.freeze || s.fx_view.hover_grab) && s.analyser.post && watch.is_some();
+    let grabbing = (s.fx_ui.analyser.freeze || s.fx_ui.fx_view.hover_grab) && s.fx_ui.analyser.post && watch.is_some();
     if grabbing || !s.grab_peaks.is_empty() {
         let peaks = if grabbing { crate::views::eq::peaks(&analysis.watch) } else { Vec::new() };
         if peaks != s.grab_peaks {
@@ -2316,7 +2303,7 @@ pub(crate) fn view(s: &State, cx: &mut Cx<State>) -> El {
     }
     theme_for(s, cx);
     s.embedded.built.set(false);
-    crate::views::typing::mirror(s.typing.as_ref());
+    crate::views::typing::mirror(s.fx_ui.typing.as_ref());
     if let Some([w, _]) = cx.layout_size("ruler") {
         s.lives.lane_width.set(w);
     }
@@ -2336,10 +2323,10 @@ pub(crate) fn view(s: &State, cx: &mut Cx<State>) -> El {
         s.lives.rows_h.set(h);
     }
     if let Some(size) = cx.layout_size("fx-display") {
-        s.fx_lives.size.set(size);
+        s.fx_ui.fx_lives.size.set(size);
     }
     if let Some(size) = cx.layout_size("fx-editor") {
-        s.fx_lives.room.set(size);
+        s.fx_ui.fx_lives.room.set(size);
     }
     if let Some(size) = cx.layout_size("fx-panel") {
         s.lives.fx_panel.set(size);
@@ -2541,7 +2528,7 @@ fn builtin_scene(s: &mut State, kind: &str) {
     s.dock = Dock::Fx;
     s.fx_focus = Some(0);
     if let Some(daw_core::fx::Builtin::Limiter(l)) = s.chain(Some(id)).first().and_then(|f| f.builtin) {
-        s.fx_lives.scroll.set(Some(l.meter.display));
+        s.fx_ui.fx_lives.scroll.set(Some(l.meter.display));
     }
     for k in 0..200 {
         let t = k as f32 / 20.0;
@@ -2549,11 +2536,11 @@ fn builtin_scene(s: &mut State, kind: &str) {
         let level = 0.03 + 0.9 * hit * (0.7 + 0.3 * (t * 0.7).sin());
         let change = -14.0 * hit.powf(0.6);
         let out = level * daw_core::mix::db_to_gain(change);
-        s.fx_lives.apply_output([out, out], 1.0 / 60.0);
-        s.fx_lives.apply_watch(Some((&[], &[change], level)));
+        s.fx_ui.fx_lives.apply_output([out, out], 1.0 / 60.0);
+        s.fx_ui.fx_lives.apply_watch(Some((&[], &[change], level)));
     }
     if kind == "Limiter" {
-        for (live, v) in s.fx_lives.loudness.iter().zip(["−9.6", "−10.4", "−11.2", "−0.3"]) {
+        for (live, v) in s.fx_ui.fx_lives.loudness.iter().zip(["−9.6", "−10.4", "−11.2", "−0.3"]) {
             live.set(v.to_string());
         }
     }
@@ -2595,7 +2582,7 @@ fn fx_scene(s: &mut State) {
         })
         .collect();
     for _ in 0..40 {
-        s.fx_lives.apply_watch(Some((&music, &[], 0.0)));
+        s.fx_ui.fx_lives.apply_watch(Some((&music, &[], 0.0)));
     }
 }
 
@@ -3036,7 +3023,7 @@ pub fn run(options: Options) {
             ("fx-limiter", |s| builtin_scene(s, "Limiter")),
             ("fx-limiter-compact", |s| {
                 builtin_scene(s, "Limiter");
-                s.limiter_compact = true;
+                s.fx_ui.limiter_compact = true;
             }),
             ("fx-gate-side", |s| {
                 builtin_scene(s, "Gate");

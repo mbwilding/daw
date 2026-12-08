@@ -170,7 +170,7 @@ fn drive(b: &mut Builtin, _: u8, from: [f32; 2], by: [f32; 2], [_, h]: [f32; 2],
 const AMP_HINT: &str = "Drag up and down to drive the capture · load any NAM model (.nam) of an amp or pedal";
 
 pub fn amp_view(s: &State, owner: Option<TrackId>, slot: usize, a: &Amp) -> El {
-    let [w, _] = s.fx_lives.size.get();
+    let [w, _] = s.fx_ui.fx_lives.size.get();
     let h = fx_kit::display_h(s);
     let path = s.chain(owner).get(slot).and_then(|f| f.model.clone());
     let info = path.as_deref().map(about);
@@ -215,7 +215,7 @@ pub fn amp_view(s: &State, owner: Option<TrackId>, slot: usize, a: &Amp) -> El {
         .child(face)
         .child(drive_tag)
         .help(AMP_HINT)
-        .cursor(if s.fx_grab.is_some() { Cursor::Grabbing } else { Cursor::ResizeNs })
+        .cursor(if s.fx_ui.fx_grab.is_some() { Cursor::Grabbing } else { Cursor::ResizeNs })
         .on_drag(move |s: &mut State, d: &mut Drag, tx: &mut Tx| grab(s, d, tx, owner, slot, "Drive", hit_amp, drive))
         .mod_drops::<State>(owner, slot, |b, _, _| fx_kit::param_named(b, "Input"));
     let shown = library.unwrap_or(shown);
@@ -285,7 +285,7 @@ fn move_mic(b: &mut Builtin, _: u8, from: [f32; 2], by: [f32; 2], [w, _]: [f32; 
 const CAB_HINT: &str = "Drag the mic from the dust cap to the cone's edge, and down to move it back from the grille · or load an impulse response file";
 
 pub fn cab_view(s: &State, owner: Option<TrackId>, slot: usize, c: &Cab) -> El {
-    let [w, _] = s.fx_lives.size.get();
+    let [w, _] = s.fx_ui.fx_lives.size.get();
     let h = fx_kit::display_h(s);
     let file = s.chain(owner).get(slot).and_then(|f| f.impulse.clone());
     let made = file.is_none();
@@ -304,7 +304,7 @@ pub fn cab_view(s: &State, owner: Option<TrackId>, slot: usize, c: &Cab) -> El {
             .child(face)
             .child(fx_kit::tag(format!("{:.0} cm · {:.0}°", c.distance, c.angle), TEAL(), 6.0, side - 22.0))
             .help(CAB_HINT)
-            .cursor(if s.fx_grab.is_some() { Cursor::Grabbing } else { Cursor::Grab })
+            .cursor(if s.fx_ui.fx_grab.is_some() { Cursor::Grabbing } else { Cursor::Grab })
             .on_drag(move |s: &mut State, d: &mut Drag, tx: &mut Tx| {
                 if read::<Cab>(s, owner, slot).is_some() {
                     grab(s, d, tx, owner, slot, "Move mic", hit_mic, move_mic)

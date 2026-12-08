@@ -90,13 +90,13 @@ pub fn output_meter<S: FxHost>(s: &S, l: &Limiter) -> El {
     let scale = l.meter.scale;
     let zero = scale.k_zero().unwrap_or(0.0);
     let marks = scale_marks(scale).iter().map(|&db| (db - zero, scale.place(db)));
-    let bar = column(&s.fx_lives.bars[3], 12.0, TEAL()).child(line(scale.place(l.ceiling_db), 12.0, AMBER())).child(line(0.0, 12.0, REC().alpha(0.8)));
+    let bar = column(&s.ui().fx_lives.bars[3], 12.0, TEAL()).child(line(scale.place(l.ceiling_db), 12.0, AMBER())).child(line(0.0, 12.0, REC().alpha(0.8)));
     let peak = text("−∞")
         .key("lim-peak")
         .font(MONO)
         .color(TEXT())
-        .live_text(&s.fx_lives.peak)
-        .live_text_color(&s.fx_lives.tones[5])
+        .live_text(&s.ui().fx_lives.peak)
+        .live_text_color(&s.ui().fx_lives.tones[5])
         .role("button")
         .focusable(true)
         .help("The loudest true peak since the readings were reset, orange over the ceiling and red over 0 dBTP: click to reset")
@@ -108,7 +108,7 @@ pub fn output_meter<S: FxHost>(s: &S, l: &Limiter) -> El {
 pub fn loudness_meter<S: FxHost>(s: &S, l: &Limiter, m: FxMeters) -> El {
     let target = l.target_lufs();
     let down = |v: f32| (m.top - v) / m.span;
-    let bars = LoudnessTime::ALL.into_iter().zip(&s.fx_lives.bars).fold(row().gap(3.0), |r, (time, level)| {
+    let bars = LoudnessTime::ALL.into_iter().zip(&s.ui().fx_lives.bars).fold(row().gap(3.0), |r, (time, level)| {
         let big = time == l.meter.time;
         let mut c = column(level, if big { 18.0 } else { 6.0 }, if big { CYAN() } else { CYAN().alpha(0.5) });
         if let Some(t) = target {
@@ -150,9 +150,9 @@ pub fn editor_controls<S: FxHost>(s: &S, b: &Builtin, l: &Limiter, owner: Option
     let (above, span) = mt.loudness_scale.span();
     let at = l.target_lufs().unwrap_or(-14.0);
     let meters = FxMeters { top: at + above, span, zero: if mt.relative { at } else { 0.0 }, scale: mt.scale, target: l.target_lufs(), ceiling: l.ceiling_db };
-    s.fx_lives.meters.set(meters);
+    s.ui().fx_lives.meters.set(meters);
 
-    let fx_lives = &s.fx_lives;
+    let fx_lives = &s.ui().fx_lives;
     let (most_name, most, most_tone) = if mt.max_short { ("Max S", &fx_lives.stats[1], &fx_lives.tones[4]) } else { ("Max M", &fx_lives.stats[0], &fx_lives.tones[3]) };
     let readings = row()
         .gap(14.0)
@@ -163,8 +163,8 @@ pub fn editor_controls<S: FxHost>(s: &S, b: &Builtin, l: &Limiter, owner: Option
         .gap(4.0)
         .child(action("lim-reset", "Reset", "Start the loudness and peak readings again", 56.0).on_press(reset_readings::<S>))
         .child(toggle("lim-pause", "Hold", paused, AMBER(), "Hold the loudness readings where they are", |s: &mut S| {
-            let on = !s.fx_lives.paused.get();
-            s.fx_lives.paused.set(on);
+            let on = !s.ui_mut().fx_lives.paused.get();
+            s.ui_mut().fx_lives.paused.set(on);
             s.pause_loudness(on);
         }));
     let loudness = group("Loudness", [loudness_meter(s, l, meters), col().gap(6.0).child(readings).child(buttons)]);
@@ -175,7 +175,7 @@ pub fn editor_controls<S: FxHost>(s: &S, b: &Builtin, l: &Limiter, owner: Option
     let relative = toggle("lim-relative", "Relative", mt.relative, CYAN(), "Read loudness against the target, which reads 0", move |s: &mut S| set_meter(s, owner, slot, "Relative loudness", |m| m.relative = !m.relative));
     let max_short = toggle("lim-max-short", "Max short", mt.max_short, CYAN(), "Show the loudest short-term reading rather than the loudest momentary one", move |s: &mut S| set_meter(s, owner, slot, "Loudest reading", |m| m.max_short = !m.max_short));
     let auto = toggle("lim-auto-reset", "Auto reset", mt.auto_reset, CYAN(), "Start the loudness readings again whenever playback starts", move |s: &mut S| set_meter(s, owner, slot, "Auto reset", |m| m.auto_reset = !m.auto_reset));
-    let compact = toggle("lim-compact", "Compact", s.limiter_compact, CYAN(), "Leave out the scrolling display for a smaller editor", |s: &mut S| s.limiter_compact = !s.limiter_compact);
+    let compact = toggle("lim-compact", "Compact", s.ui().limiter_compact, CYAN(), "Leave out the scrolling display for a smaller editor", |s: &mut S| s.ui_mut().limiter_compact = !s.ui_mut().limiter_compact);
     let options = group("Meters", [col().gap(4.0).w(130.0).child(time).child(range).child(scale), col().gap(4.0).child(relative).child(max_short).child(auto), col().gap(4.0).child(compact)]);
 
     let output = group(

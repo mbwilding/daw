@@ -158,16 +158,16 @@ fn drag(s: &mut State, d: &mut Drag, tx: &mut Tx, owner: Option<TrackId>, slot: 
                 change::<Eq>(s, owner, slot, "Solo level", Gesture::Step, |e| e.solo_db = g.solo[1]);
             }
         }
-        Phase::Move if s.fx_view.eq_rect.is_some() => {
-            if let Some(r) = s.fx_view.eq_rect.as_mut() {
+        Phase::Move if s.fx_ui.fx_view.eq_rect.is_some() => {
+            if let Some(r) = s.fx_ui.fx_view.eq_rect.as_mut() {
                 (r[2], r[3]) = (d.x.clamp(0.0, w), d.y.clamp(0.0, h));
             }
         }
-        Phase::Up if s.fx_view.eq_rect.is_some() => {
-            let Some(r) = s.fx_view.eq_rect.take() else { return };
+        Phase::Up if s.fx_ui.fx_view.eq_rect.is_some() => {
+            let Some(r) = s.fx_ui.fx_view.eq_rect.take() else { return };
             let mask = if d.cancelled() { 0 } else { eq_pick::in_rect(&e, v, [w, h], range, r) };
             s.eq_band = eq_pick::bands(mask).next();
-            s.fx_view.eq_picked = mask & !s.eq_band.map_or(0, bit);
+            s.fx_ui.fx_view.eq_picked = mask & !s.eq_band.map_or(0, bit);
         }
         Phase::Down if s.eq_piano && d.y > h - PIANO_H => {
             s.eq_grab = None;
@@ -175,7 +175,7 @@ fn drag(s: &mut State, d: &mut Drag, tx: &mut Tx, owner: Option<TrackId>, slot: 
             let Some((i, _)) = near else { return };
             let b = e.bands[i];
             s.eq_band = Some(i);
-            s.fx_view.eq_picked = 0;
+            s.fx_ui.fx_view.eq_picked = 0;
             s.eq_grab = Some(EqGrab { band: i, freq: b.freq, gain: b.gain_db, q: b.q, listen: None, pending: false, solo: [0.0; 2], note: true });
             change::<Eq>(s, owner, slot, "Move band", Gesture::Begin, |e| e.bands[i].freq = note_freq(b.freq));
         }
@@ -192,15 +192,15 @@ fn drag(s: &mut State, d: &mut Drag, tx: &mut Tx, owner: Option<TrackId>, slot: 
         }
         Phase::Down => {
             s.eq_grab = None;
-            s.fx_view.eq_from = None;
+            s.fx_ui.fx_view.eq_from = None;
             match (hit(&e, v, d.x, d.y, w, h, range), crate::kit::double(d.clicks)) {
                 (Some(i), true) => act(s, owner, slot, i, "toggle"),
                 (Some(i), _) => {
                     let b = e.bands[i];
-                    let all = eq_pick::picked(&e, s.eq_band, s.fx_view.eq_picked);
+                    let all = eq_pick::picked(&e, s.eq_band, s.fx_ui.fx_view.eq_picked);
                     let together = all & bit(i) != 0 && all.count_ones() > 1;
-                    s.fx_view.eq_picked = if together { all & !bit(i) } else { 0 };
-                    s.fx_view.eq_from = together.then_some(e);
+                    s.fx_ui.fx_view.eq_picked = if together { all & !bit(i) } else { 0 };
+                    s.fx_ui.fx_view.eq_from = together.then_some(e);
                     s.eq_band = Some(i);
                     s.eq_grab = Some(EqGrab { band: i, freq: b.freq, gain: b.gain_db, q: b.q, listen: None, pending: false, solo: [0.0; 2], note: false });
                     change::<Eq>(s, owner, slot, if together { "Move bands" } else { "Move band" }, Gesture::Begin, |_| {});
@@ -210,13 +210,13 @@ fn drag(s: &mut State, d: &mut Drag, tx: &mut Tx, owner: Option<TrackId>, slot: 
                     let band = EqBand::at(v.f(d.x, w), gain);
                     let Some(i) = e.bands.iter().position(|b| !b.used) else { return };
                     s.eq_band = Some(i);
-                    s.fx_view.eq_picked = 0;
+                    s.fx_ui.fx_view.eq_picked = 0;
                     s.eq_grab = Some(EqGrab { band: i, freq: band.freq, gain: band.gain_db, q: band.q, listen: None, pending: false, solo: [0.0; 2], note: false });
                     change::<Eq>(s, owner, slot, "Add band", Gesture::Begin, |e| e.bands[i] = band);
                 }
                 (None, false) => {
                     s.eq_band = None;
-                    s.fx_view.eq_picked = 0;
+                    s.fx_ui.fx_view.eq_picked = 0;
                     if let Some((k, _)) = peak_at(&s.grab_peaks, v, d.x, d.y, w, h) {
                         let [freq, _, q] = s.grab_peaks[k];
                         let band = e.bands.iter().position(|b| !b.used).unwrap_or_default();
@@ -225,7 +225,7 @@ fn drag(s: &mut State, d: &mut Drag, tx: &mut Tx, owner: Option<TrackId>, slot: 
                         let (freq, band) = (v.f(d.x, w), e.bands.iter().position(|b| !b.used).unwrap_or_default());
                         s.eq_grab = Some(EqGrab { band, freq, gain: 0.0, q: EqBand::at(freq, 0.0).q, listen: None, pending: true, solo: [0.0; 2], note: false });
                     } else {
-                        s.fx_view.eq_rect = Some([d.x, d.y, d.x, d.y]);
+                        s.fx_ui.fx_view.eq_rect = Some([d.x, d.y, d.x, d.y]);
                     }
                 }
             }
@@ -235,7 +235,7 @@ fn drag(s: &mut State, d: &mut Drag, tx: &mut Tx, owner: Option<TrackId>, slot: 
             let fine = if tx.mods().shift { 0.15 } else { 1.0 };
             let (dx, dy) = (d.dx * fine, d.dy * fine);
             let gain_shape = e.bands[g.band].shape.has_gain();
-            let group = s.fx_view.eq_from.map(|from| (from, s.fx_view.eq_picked | bit(g.band)));
+            let group = s.fx_ui.fx_view.eq_from.map(|from| (from, s.fx_ui.fx_view.eq_picked | bit(g.band)));
             let label = if group.is_some() { "Move bands" } else { "Move band" };
             change::<Eq>(s, owner, slot, label, Gesture::Update, |e| {
                 let gain = (g.gain - dy / (h / 2.0) * range).clamp(-30.0, 30.0);
@@ -253,9 +253,9 @@ fn drag(s: &mut State, d: &mut Drag, tx: &mut Tx, owner: Option<TrackId>, slot: 
             });
         }
         Phase::Up => {
-            let label = if s.fx_view.eq_from.take().is_some() { "Move bands" } else { "Move band" };
-            if s.fx_view.hover_grab {
-                s.fx_view.grabbed();
+            let label = if s.fx_ui.fx_view.eq_from.take().is_some() { "Move bands" } else { "Move band" };
+            if s.fx_ui.fx_view.hover_grab {
+                s.fx_ui.fx_view.grabbed();
             }
             if s.eq_grab.take().is_some_and(|g| !g.pending) {
                 change::<Eq>(s, owner, slot, label, if d.cancelled() { Gesture::Cancel } else { Gesture::Commit }, |_| {});
@@ -266,26 +266,26 @@ fn drag(s: &mut State, d: &mut Drag, tx: &mut Tx, owner: Option<TrackId>, slot: 
 
 /// Add band `i` to the bands picked together, or take it out.
 fn toggle_pick(s: &mut State, e: &Eq, i: usize) {
-    let all = eq_pick::picked(e, s.eq_band, s.fx_view.eq_picked) ^ bit(i);
+    let all = eq_pick::picked(e, s.eq_band, s.fx_ui.fx_view.eq_picked) ^ bit(i);
     s.eq_band = if all & bit(i) != 0 { Some(i) } else { eq_pick::bands(all).next() };
-    s.fx_view.eq_picked = all & !s.eq_band.map_or(0, bit);
+    s.fx_ui.fx_view.eq_picked = all & !s.eq_band.map_or(0, bit);
 }
 
 /// The bands an action on band `i` works on: every band picked when it's one of them, else
 /// it alone.
 fn group_of(s: &State, e: &Eq, i: usize) -> u32 {
-    let all = eq_pick::picked(e, s.eq_band, s.fx_view.eq_picked);
+    let all = eq_pick::picked(e, s.eq_band, s.fx_ui.fx_view.eq_picked);
     if all & bit(i) != 0 { all } else { bit(i) }
 }
 
 fn wheel(s: &mut State, e: WheelEvent, owner: Option<TrackId>, slot: usize) -> bool {
     let Some(eq) = read::<Eq>(s, owner, slot) else { return false };
-    let [w, h] = s.fx_lives.size.get();
+    let [w, h] = s.fx_ui.fx_lives.size.get();
     let v = super::fx_view::view_at(s, owner, slot);
     let Some(i) = hit(&eq, v, e.x, e.y, w, h, s.eq_range).or(s.eq_band.filter(|&i| eq.bands[i].used)) else { return false };
     let group = group_of(s, &eq, i);
     s.eq_band = Some(i);
-    s.fx_view.eq_picked = group & !bit(i);
+    s.fx_ui.fx_view.eq_picked = group & !bit(i);
     let fine = if e.mods.shift { 0.2 } else { 1.0 };
     if second(e.mods) && eq.bands[i].shape.has_gain() {
         change::<Eq>(s, owner, slot, "Band gain", Gesture::Step, |eq| eq.bands[i].gain_db = (eq.bands[i].gain_db + e.dy * 0.05 * fine).clamp(-30.0, 30.0));
@@ -332,7 +332,7 @@ fn act(s: &mut State, owner: Option<TrackId>, slot: usize, i: usize, id: &str) {
         let group = group_of(s, &e, i);
         change::<Eq>(s, owner, slot, "Delete bands", Gesture::Step, |e| eq_pick::delete(e, group));
         s.eq_band = None;
-        s.fx_view.eq_picked = 0;
+        s.fx_ui.fx_view.eq_picked = 0;
         return;
     }
     let (what, n) = id.split_once(':').unwrap_or((id, ""));
@@ -539,7 +539,7 @@ fn live_dots(s: &State, e: &Eq, v: FreqView, w: f32, h: f32, range: f32) -> Vec<
         .enumerate()
         .filter(|(_, b)| b.used && b.on && b.is_dynamic())
         .map(|(i, b)| {
-            let (axis, level, base) = if b.range_db < 0.0 { (Axis::Down, &s.fx_lives.down[i], node_y(b, h, range) + size) } else { (Axis::Vertical, &s.fx_lives.up[i], node_y(b, h, range) - size) };
+            let (axis, level, base) = if b.range_db < 0.0 { (Axis::Down, &s.fx_ui.fx_lives.down[i], node_y(b, h, range) + size) } else { (Axis::Vertical, &s.fx_ui.fx_lives.up[i], node_y(b, h, range) - size) };
             el().absolute(v.x(b.freq, w) - 4.0, base - 4.0).size(8.0, 8.0).radius(4.0).fill(TEXT()).border(1.5, band_color(i)).live_offset(&level.bind(axis, size))
         })
         .collect()
@@ -642,12 +642,12 @@ fn key(s: &mut State, k: &KeyEvent, owner: Option<TrackId>, slot: usize) -> bool
             let at = selected.and_then(|i| used.iter().position(|&u| u == i));
             let n = used.len();
             s.eq_band = Some(used[at.map_or(0, |a| if m.shift { (a + n - 1) % n } else { (a + 1) % n })]);
-            s.fx_view.eq_picked = 0;
+            s.fx_ui.fx_view.eq_picked = 0;
             return true;
         }
         Key::Escape if selected.is_some() => {
             s.eq_band = None;
-            s.fx_view.eq_picked = 0;
+            s.fx_ui.fx_view.eq_picked = 0;
             return true;
         }
         _ => {}
@@ -753,13 +753,13 @@ fn peak_tags(s: &State, v: FreqView, w: f32, h: f32) -> Vec<El> {
 }
 
 pub fn view(s: &State, owner: Option<TrackId>, slot: usize, e: &Eq) -> El {
-    let [w, _] = s.fx_lives.size.get();
+    let [w, _] = s.fx_ui.fx_lives.size.get();
     let h = fx_kit::display_h(s);
     let range = s.eq_range;
     let v = super::fx_view::view_at(s, owner, slot);
     let selected = s.eq_band.filter(|&i| e.bands[i].used);
-    let picked = eq_pick::picked(e, selected, s.fx_view.eq_picked);
-    let rect = s.fx_view.eq_rect.map(|[x0, y0, x1, y1]| {
+    let picked = eq_pick::picked(e, selected, s.fx_ui.fx_view.eq_picked);
+    let rect = s.fx_ui.fx_view.eq_rect.map(|[x0, y0, x1, y1]| {
         let (l, t) = (x0.min(x1), y0.min(y1));
         el().absolute(l, t).size((x1 - x0).abs(), (y1 - y0).abs()).radius(3.0).fill(TEXT().alpha(0.06)).border(1.0, TEXT().alpha(0.4))
     });
@@ -778,7 +778,7 @@ pub fn view(s: &State, owner: Option<TrackId>, slot: usize, e: &Eq) -> El {
             let line: Vec<[f32; 2]> = p.iter().map(|[f, g]| [v.x(*f, w), h / 2.0 - g / range * (h / 2.0)]).collect();
             canvas(Shape::new().stroke(line, 2.0, AMBER()).view_box(w, h)).absolute(0.0, 0.0).size(w, h)
         }))
-        .chain(s.eq_ghost.filter(|_| s.eq_grab.is_none() && s.eq_sketch.is_none() && s.hovered("eq").is_some()).map(|at| {
+        .chain(s.eq_ghost.filter(|_| s.eq_grab.is_none() && s.eq_sketch.is_none() && s.fx_ui.hovered("eq").is_some()).map(|at| {
             canvas(ring(Shape::new(), at, 7.0, 1.5, TEXT().alpha(0.7)).view_box(w, h)).absolute(0.0, 0.0).size(w, h)
         }))
         .chain(rect)
@@ -799,7 +799,7 @@ pub fn view(s: &State, owner: Option<TrackId>, slot: usize, e: &Eq) -> El {
             if let Some(i) = hit(&eq, v, p.x, p.y, p.w, p.h, s.eq_range) {
                 if group_of(s, &eq, i).count_ones() < 2 {
                     s.eq_band = Some(i);
-                    s.fx_view.eq_picked = 0;
+                    s.fx_ui.fx_view.eq_picked = 0;
                 }
                 band_menu_at(s, tx, p.window(), owner, slot, i);
             }
@@ -807,9 +807,9 @@ pub fn view(s: &State, owner: Option<TrackId>, slot: usize, e: &Eq) -> El {
         .focusable(true)
         .on_key(move |s: &mut State, k: &KeyEvent, _: &mut Tx| key(s, k, owner, slot))
         .help(HINT)
-        .cursor(if s.eq_grab.is_some() { Cursor::Grabbing } else { s.hovered("eq").unwrap_or(Cursor::Default) });
+        .cursor(if s.eq_grab.is_some() { Cursor::Grabbing } else { s.fx_ui.hovered("eq").unwrap_or(Cursor::Default) });
     let shown = crate::cursor::hover_mut::<State>(shown, "eq", move |s, p| {
-        s.fx_view.pointer = Some([p.x, p.y]);
+        s.fx_ui.fx_view.pointer = Some([p.x, p.y]);
         let Some(e) = read::<Eq>(s, owner, slot) else { return Cursor::Default };
         let v = super::fx_view::view_at(s, owner, slot);
         let over = hit(&e, v, p.x, p.y, p.w, p.h, s.eq_range);

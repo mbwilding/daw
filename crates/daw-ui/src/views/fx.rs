@@ -461,7 +461,7 @@ fn editor(s: &State, owner: Option<TrackId>, focus: Option<usize>) -> El {
         let at = super::instrument::Inst { track, slot: k };
         return col().key("fx-editor").grow(1.0).min_w(0.0).min_h(0.0).scroll(rune_ui::ScrollSpec::default()).child(super::instrument::view(s, at, f, i));
     }
-    s.fx_lives.graph.set([0.0, -60.0, 0.0]);
+    s.fx_ui.fx_lives.graph.set([0.0, -60.0, 0.0]);
     let learning = s.midi.learning.filter(|t| t.owner == owner && t.fx == f.id).map(|t| t.param);
     let view = super::fx_kit::ModView { owner, slot: k, m: f.modulation.clone(), live: s.mod_out, midi: s.midi_maps_of(owner, f.id), learning, drawn: Vec::new() };
     let body = super::fx_kit::with_modulation(view, || match &f.builtin {
@@ -555,6 +555,14 @@ pub fn panel(s: &State) -> El {
 }
 
 impl daw_gui::fx_host::FxHost for State {
+    fn ui(&self) -> &daw_gui::fx_ui::FxUi<State> {
+        &self.fx_ui
+    }
+
+    fn ui_mut(&mut self) -> &mut daw_gui::fx_ui::FxUi<State> {
+        &mut self.fx_ui
+    }
+
     fn builtin(&self, owner: Option<TrackId>, slot: usize) -> Option<&Builtin> {
         self.chain(owner).get(slot)?.builtin.as_ref()
     }

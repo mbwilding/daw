@@ -11,7 +11,7 @@ use rune_ui::{Color, Drag, El, Phase, Tx, WheelEvent};
 
 /// Picks how far either side of 0 dB the display shows.
 pub fn range_picker(s: &State) -> El {
-    fx_kit::range_picker("mb-range", &MB_RANGES, s.fx_view.mb_range, |s: &mut State, r| s.fx_view.mb_range = r)
+    fx_kit::range_picker("mb-range", &MB_RANGES, s.fx_ui.fx_view.mb_range, |s: &mut State, r| s.fx_ui.fx_view.mb_range = r)
 }
 
 fn db(v: f32) -> f32 {
@@ -39,7 +39,7 @@ pub fn level_dial(owner: Option<TrackId>, slot: usize, b: &Builtin, band: usize,
     let face = crate::kit::dial_face("Gain", fx_kit::arc_in(norm, true, color, 13.0), p.format(value)).w(60.0);
     let set = move |s: &mut State, g: Gesture, to: f32, keep: bool| {
         let Some(Builtin::Multiband(m)) = s.chain(owner).get(slot).and_then(|f| f.builtin) else { return };
-        let (g0, p0) = s.fx_view.mb_level_from.unwrap_or((m.bands[band].gain_db, m.bands[band].pan));
+        let (g0, p0) = s.fx_ui.fx_view.mb_level_from.unwrap_or((m.bands[band].gain_db, m.bands[band].pan));
         let to = p.denormalise(to.clamp(0.0, 1.0));
         let pan_to = if keep { keep_side(m.bands[band].placement, g0, p0, to) } else { p0 };
         s.change_builtin(owner, slot, "Gain", g, |b| {
@@ -55,14 +55,14 @@ pub fn level_dial(owner: Option<TrackId>, slot: usize, b: &Builtin, band: usize,
             Phase::Down if crate::kit::double(d.clicks) => set(s, Gesture::Step, p.normalise(p.default), false),
             Phase::Down => {
                 let Some(Builtin::Multiband(m)) = s.chain(owner).get(slot).and_then(|f| f.builtin) else { return };
-                s.fx_view.mb_level_from = Some((m.bands[band].gain_db, m.bands[band].pan));
+                s.fx_ui.fx_view.mb_level_from = Some((m.bands[band].gain_db, m.bands[band].pan));
                 s.change_builtin(owner, slot, "Gain", Gesture::Begin, |_| {});
             }
-            Phase::Move if s.fx_view.mb_level_from.is_some() => {
+            Phase::Move if s.fx_ui.fx_view.mb_level_from.is_some() => {
                 let fine = if tx.mods().shift { 0.0005 } else { 0.004 };
                 set(s, Gesture::Update, norm - (d.y - d.start_y) * fine, tx.mods().alt);
             }
-            Phase::Up if s.fx_view.mb_level_from.take().is_some() => s.change_builtin(owner, slot, "Gain", if d.cancelled() { Gesture::Cancel } else { Gesture::Commit }, |_| {}),
+            Phase::Up if s.fx_ui.fx_view.mb_level_from.take().is_some() => s.change_builtin(owner, slot, "Gain", if d.cancelled() { Gesture::Cancel } else { Gesture::Commit }, |_| {}),
             _ => {}
         })
         .on_wheel(move |s: &mut State, e: WheelEvent, _| {

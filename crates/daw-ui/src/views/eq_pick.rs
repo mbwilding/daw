@@ -115,7 +115,7 @@ mod tests {
         rt.pointer_up(x1, y1);
         rt.frame(1.0);
         let mut picked_now = 0;
-        rt.update(|s, _| picked_now = read::<Eq>(s, id, 0).map_or(0, |e| picked(&e, s.eq_band, s.fx_view.eq_picked)));
+        rt.update(|s, _| picked_now = read::<Eq>(s, id, 0).map_or(0, |e| picked(&e, s.eq_band, s.fx_ui.fx_view.eq_picked)));
         assert_eq!(picked_now, bit(1) | bit(2), "the box picks the two dots inside it");
         let [x, y] = dot(&eq().bands[1], v, [r[2], r[3]], range);
         let (x, y) = (r[0] + x, r[1] + y);

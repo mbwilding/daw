@@ -853,7 +853,7 @@ pub fn lane(s: &State, lane: LaneId, key: &str, w: f32, h: f32) -> El {
         .cursor(match s.curve_drag.as_ref().filter(|c| c.lane == lane) {
             Some(c) if c.tension => Cursor::ResizeNs,
             Some(_) => Cursor::Grabbing,
-            None => s.hovered(key_surface(lane)).unwrap_or(Cursor::Crosshair),
+            None => s.fx_ui.hovered(key_surface(lane)).unwrap_or(Cursor::Crosshair),
         });
     let mut e = crate::cursor::hover::<State>(e, key_surface(lane), move |s, p| {
         let (spec, pts) = (s.lane_spec(lane), s.lane_points(lane));

@@ -215,7 +215,7 @@ fn top_bar(owner: Option<TrackId>, slot: usize, b: &Builtin) -> El {
 }
 
 pub fn view(s: &State, owner: Option<TrackId>, slot: usize, b: &Builtin) -> El {
-    let [w, _] = s.fx_lives.size.get();
+    let [w, _] = s.fx_ui.fx_lives.size.get();
     let h = display_h(s);
     let size = [w.max(100.0), h];
     let shown = el()
@@ -235,7 +235,7 @@ pub fn view(s: &State, owner: Option<TrackId>, slot: usize, b: &Builtin) -> El {
             if x / w.max(1.0) > 1.0 - y / h.max(1.0) { across.or(up) } else { up.or(across) }
         })
         .help(HINT)
-        .cursor(if s.fx_grab.is_some() { Cursor::Grabbing } else { Cursor::Crosshair });
+        .cursor(if s.fx_ui.fx_grab.is_some() { Cursor::Grabbing } else { Cursor::Crosshair });
     let groups: Vec<El> = cards(b).iter().map(|(title, ids)| knob_group(title, owner, slot, b, ids.iter().map(|&i| synced(b, i)))).collect();
     editor(s, owner, slot, shown, top_bar(owner, slot, b), controls(groups))
 }

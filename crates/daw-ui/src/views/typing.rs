@@ -19,7 +19,7 @@ mod tests {
         let open = |s: &mut crate::app::State, index: usize, typed: &str| {
             let p = params[index];
             let set = move |s: &mut crate::app::State, v: f32, g| s.change_builtin(id, 0, p.name, g, |b| b.set(index, v));
-            s.typing = Some(daw_gui::typing::Typing::new(format!("fx-{index}"), rune_ui::TextEdit::new(typed), p, std::rc::Rc::new(set)));
+            s.fx_ui.typing = Some(daw_gui::typing::Typing::new(format!("fx-{index}"), rune_ui::TextEdit::new(typed), p, std::rc::Rc::new(set)));
             daw_gui::typing::finish_typing(s);
         };
         open(&mut s, freq, "A4");
@@ -32,7 +32,7 @@ mod tests {
         open(&mut s, freq, "loud");
         assert!(s.notice.as_deref().is_some_and(|n| n.contains("loud")), "{:?}", s.notice);
         assert!((value(&s, freq) - 570.61).abs() < 0.05, "a value it can't read changes nothing");
-        assert!(s.typing.is_none());
+        assert!(s.fx_ui.typing.is_none());
     }
 
     #[test]
@@ -65,6 +65,6 @@ mod tests {
         let mut got = None;
         rt.update(|s, _| got = s.chain(id)[0].builtin.and_then(|b| b.get(freq)));
         assert!((got.unwrap() - 220.0).abs() < 1e-3, "{got:?}");
-        rt.update(|s, _| assert!(s.typing.is_none()));
+        rt.update(|s, _| assert!(s.fx_ui.typing.is_none()));
     }
 }

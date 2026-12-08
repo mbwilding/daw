@@ -156,7 +156,7 @@ impl FxView {
 
 /// The part of the frequencies the display of the effect in `owner`'s chain at `slot` shows.
 pub fn view_at<S: FxHost>(s: &S, owner: Option<TrackId>, slot: usize) -> FreqView {
-    s.fx_id(owner, slot).map_or(FreqView::FULL, |id| s.fx_view.view(owner, id))
+    s.fx_id(owner, slot).map_or(FreqView::FULL, |id| s.ui().fx_view.view(owner, id))
 }
 
 #[cfg(test)]

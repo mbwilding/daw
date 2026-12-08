@@ -9,12 +9,12 @@ use daw_engine::Analysis;
 
 /// The reference spectra kept on disk, read the first time they're wanted.
 pub fn load_refs(s: &mut State) {
-    if s.fx_view.refs_loaded || !s.settings_loaded {
+    if s.fx_ui.fx_view.refs_loaded || !s.settings_loaded {
         return;
     }
-    s.fx_view.refs_loaded = true;
+    s.fx_ui.fx_view.refs_loaded = true;
     if let Some(text) = refs_path().and_then(|p| std::fs::read_to_string(p).ok()) {
-        s.fx_view.refs = serde_json::from_str(&text).unwrap_or_default();
+        s.fx_ui.fx_view.refs = serde_json::from_str(&text).unwrap_or_default();
     }
 }
 
@@ -24,7 +24,7 @@ pub fn save_refs(s: &State) {
     if let Some(dir) = path.parent() {
         let _ = std::fs::create_dir_all(dir);
     }
-    if let Ok(text) = serde_json::to_string_pretty(&s.fx_view.refs) {
+    if let Ok(text) = serde_json::to_string_pretty(&s.fx_ui.fx_view.refs) {
         let _ = std::fs::write(path, text);
     }
 }
@@ -48,8 +48,8 @@ fn eq_open(s: &State) -> bool {
 /// What the analyser should measure: as this person set it, frozen while grabbing after a
 /// hover, and with what drives the detector while a side chain EQ is shown.
 pub fn analyser_wanted(s: &State) -> AnalyserSettings {
-    let mut a = s.analyser;
-    if s.fx_view.hover_grab {
+    let mut a = s.fx_ui.analyser;
+    if s.fx_ui.fx_view.hover_grab {
         a.freeze = true;
     }
     if s.dock == crate::app::Dock::Fx
@@ -76,7 +76,7 @@ pub fn other_target(s: &State) -> Option<(Option<usize>, Option<usize>)> {
             None => Some(None),
         }
     };
-    match s.fx_view.external? {
+    match s.fx_ui.fx_view.external? {
         External::Track(id) if Some(id) != owner => Some((index(Some(id))?, None)),
         External::Fx(o, fx) => {
             let at = s.chain(o).iter().position(|f| f.id == fx)?;
@@ -113,25 +113,25 @@ pub fn externals(s: &State) -> Vec<External> {
 /// should be built again.
 pub fn tick(s: &mut State, analysis: &Analysis, comparing: bool, dt: f32) -> bool {
     match comparing {
-        true => s.fx_lives.apply_other(&analysis.watch_other, if s.fx_view.collide { &analysis.watch_collide[..] } else { &[] }),
-        false => s.fx_lives.apply_other(&[], &[]),
+        true => s.fx_ui.fx_lives.apply_other(&analysis.watch_other, if s.fx_ui.fx_view.collide { &analysis.watch_collide[..] } else { &[] }),
+        false => s.fx_ui.fx_lives.apply_other(&[], &[]),
     }
     let open = eq_open(s);
     if open {
-        s.fx_view.last = analysis.watch;
+        s.fx_ui.fx_view.last = analysis.watch;
     }
-    let over = open && s.analyser.post && s.hovered("eq").is_some() && s.eq_grab.is_none();
-    s.fx_view.follow_hover(over, dt)
+    let over = open && s.fx_ui.analyser.post && s.fx_ui.hovered("eq").is_some() && s.eq_grab.is_none();
+    s.fx_ui.fx_view.follow_hover(over, dt)
 }
 
 /// Keep the open EQ's spectrum as the reference spectrum `name`, replacing one by that name,
 /// on disk.
 pub fn keep_reference(s: &mut State, name: String) {
     load_refs(s);
-    let r = Reference::take(name, &s.fx_view.last, s.analyser);
-    match s.fx_view.refs.iter_mut().find(|x| x.name == r.name) {
+    let r = Reference::take(name, &s.fx_ui.fx_view.last, s.fx_ui.analyser);
+    match s.fx_ui.fx_view.refs.iter_mut().find(|x| x.name == r.name) {
         Some(x) => *x = r,
-        None => s.fx_view.refs.push(r),
+        None => s.fx_ui.fx_view.refs.push(r),
     }
     save_refs(s);
 }
@@ -151,17 +151,17 @@ mod tests {
         s.dock = crate::app::Dock::Fx;
         s.fx_focus = Some(0);
         assert_eq!(other_target(&s), None, "nothing chosen");
-        s.fx_view.external = Some(External::Track(b));
+        s.fx_ui.fx_view.external = Some(External::Track(b));
         assert_eq!(other_target(&s), Some((Some(1), None)));
         let other = s.chain(Some(b))[0].id;
-        s.fx_view.external = Some(External::Fx(Some(b), other));
+        s.fx_ui.fx_view.external = Some(External::Fx(Some(b), other));
         assert_eq!(other_target(&s), Some((Some(1), Some(0))));
         let own = s.chain(Some(a))[0].id;
-        s.fx_view.external = Some(External::Fx(Some(a), own));
+        s.fx_ui.fx_view.external = Some(External::Fx(Some(a), own));
         assert_eq!(other_target(&s), None, "not itself");
         assert!(externals(&s).contains(&External::Fx(Some(b), other)) && !externals(&s).contains(&External::Fx(Some(a), own)));
         s.dock = crate::app::Dock::Mixer;
-        s.fx_view.external = Some(External::Track(b));
+        s.fx_ui.fx_view.external = Some(External::Track(b));
         assert_eq!(other_target(&s), None, "only while the EQ is open");
     }
 }

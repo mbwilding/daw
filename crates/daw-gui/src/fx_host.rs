@@ -10,7 +10,10 @@ use daw_core::modulation::ModTarget;
 use daw_core::preset::Part;
 use rune_ui::{El, PointerEvent, PopupMenu, TextEdit, WheelEvent};
 
-pub trait FxHost: std::ops::DerefMut<Target = FxUi<Self>> + Sized + 'static {
+pub trait FxHost: Sized + 'static {
+    /// What the editors keep while shown.
+    fn ui(&self) -> &FxUi<Self>;
+    fn ui_mut(&mut self) -> &mut FxUi<Self>;
     /// The built-in effect in slot `slot` of `owner`'s chain.
     fn builtin(&self, owner: Option<TrackId>, slot: usize) -> Option<&Builtin>;
     /// The effect's id in its chain, which outlives moving it.

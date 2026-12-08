@@ -13,13 +13,13 @@ pub fn hover<S: FxHost>(e: El, surface: &'static str, pick: impl Fn(&S, &Pointer
 pub fn hover_mut<S: FxHost>(e: El, surface: &'static str, pick: impl Fn(&mut S, &PointerEvent) -> Cursor + 'static) -> El {
     e.on_pointer_move_local(move |s: &mut S, p: PointerEvent, _: &mut Tx| {
         let c = Some((surface, pick(s, &p)));
-        if s.hover_cursor != c {
-            s.hover_cursor = c;
+        if s.ui_mut().hover_cursor != c {
+            s.ui_mut().hover_cursor = c;
         }
     })
     .on_hover_change(move |s: &mut S, inside, _| {
-        if !inside && s.hover_cursor.is_some_and(|(k, _)| k == surface) {
-            s.hover_cursor = None;
+        if !inside && s.ui_mut().hover_cursor.is_some_and(|(k, _)| k == surface) {
+            s.ui_mut().hover_cursor = None;
         }
     })
 }

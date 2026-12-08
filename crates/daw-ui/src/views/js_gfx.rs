@@ -205,8 +205,8 @@ impl State {
         s.input.hwheel = 0.0;
         s.cursor = g.cursor();
         let cursor = pointer(s.cursor);
-        if self.hover_cursor.is_some_and(|(k, c)| k == KEY && c != cursor) {
-            self.hover_cursor = Some((KEY, cursor));
+        if self.fx_ui.hover_cursor.is_some_and(|(k, c)| k == KEY && c != cursor) {
+            self.fx_ui.hover_cursor = Some((KEY, cursor));
         }
         rebuild
     }
@@ -268,14 +268,14 @@ pub fn surface(s: &State, key: u64, size: (u32, u32)) -> El {
         .on_pointer_move_local(move |st: &mut State, e: PointerEvent, _: &mut Tx| {
             st.js_gfx_input(|i, drawn| at(i, drawn, e.x, e.y, e.w, e.h));
             let c = Some((KEY, st.js_gfx_cursor()));
-            if st.hover_cursor != c {
-                st.hover_cursor = c;
+            if st.fx_ui.hover_cursor != c {
+                st.fx_ui.hover_cursor = c;
             }
         })
         .on_hover_change(|st: &mut State, on: bool, _: &mut Tx| {
             st.js_gfx_input(|i, _| i.hovered = on);
-            if !on && st.hover_cursor.is_some_and(|(k, _)| k == KEY) {
-                st.hover_cursor = None;
+            if !on && st.fx_ui.hover_cursor.is_some_and(|(k, _)| k == KEY) {
+                st.fx_ui.hover_cursor = None;
             }
         })
         .on_drag(move |st: &mut State, d: &mut Drag, tx: &mut Tx| {

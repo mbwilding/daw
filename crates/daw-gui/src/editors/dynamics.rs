@@ -179,20 +179,20 @@ pub fn history_apply_linked(b: &mut Builtin, h: u8, from: [f32; 2], by: [f32; 2]
 }
 
 pub fn history<S: FxHost>(s: &S, b: &Builtin, owner: Option<TrackId>, slot: usize) -> El {
-    history_in(s, b, owner, slot, "fx-display", s.fx_lives.size.get()[0].max(120.0))
+    history_in(s, b, owner, slot, "fx-display", s.ui().fx_lives.size.get()[0].max(120.0))
 }
 
 /// The input level and gain reduction scrolling past, `w` wide, with the threshold to drag.
 pub fn history_in<S: FxHost>(s: &S, b: &Builtin, owner: Option<TrackId>, slot: usize, key: &str, w: f32) -> El {
     let h = crate::fx_kit::display_h(s);
-    s.fx_lives.scroll.set(match b {
+    s.ui().fx_lives.scroll.set(match b {
         Builtin::Limiter(l) => Some(l.meter.display),
         Builtin::Clipper(_) | Builtin::Transient(_) => Some(daw_core::fx::DisplayMode::default()),
         _ => None,
     });
-    s.fx_lives.set_history_size([w, h]);
-    let input = s.fx_lives.history.iter().fold(ShaderUniforms::new(), |u, l| u.live_vec4(l));
-    let reduction = s.fx_lives.reduction.iter().fold(ShaderUniforms::new(), |u, l| u.live_vec4(l));
+    s.ui().fx_lives.set_history_size([w, h]);
+    let input = s.ui().fx_lives.history.iter().fold(ShaderUniforms::new(), |u, l| u.live_vec4(l));
+    let reduction = s.ui().fx_lives.reduction.iter().fold(ShaderUniforms::new(), |u, l| u.live_vec4(l));
     let mut grid = Shape::new();
     let mut labels = Vec::new();
     for db in [-12.0, -24.0, -36.0, -48.0] {
@@ -219,20 +219,20 @@ pub fn history_in<S: FxHost>(s: &S, b: &Builtin, owner: Option<TrackId>, slot: u
     let layer = |spec: &'static std::thread::LocalKey<ShaderSpec>, u: ShaderUniforms| el().absolute(0.0, 0.0).size(w, h).fill(fg(0.0).alpha(0.001)).shader(ElementShader::new(spec.with(|s| s.clone())).uniforms(u));
     let output = match b {
         Builtin::Limiter(l) => {
-            s.fx_lives.lift.set(if l.unity { l.gain_db } else { 0.0 });
-            Some(layer(&OUTPUT, s.fx_lives.output.iter().fold(ShaderUniforms::new(), |u, l| u.live_vec4(l))))
+            s.ui().fx_lives.lift.set(if l.unity { l.gain_db } else { 0.0 });
+            Some(layer(&OUTPUT, s.ui().fx_lives.output.iter().fold(ShaderUniforms::new(), |u, l| u.live_vec4(l))))
         }
         Builtin::Clipper(c) => {
-            s.fx_lives.lift.set(if c.unity { c.input_db } else { 0.0 });
-            Some(layer(&OUTPUT, s.fx_lives.output.iter().fold(ShaderUniforms::new(), |u, l| u.live_vec4(l))))
+            s.ui().fx_lives.lift.set(if c.unity { c.input_db } else { 0.0 });
+            Some(layer(&OUTPUT, s.ui().fx_lives.output.iter().fold(ShaderUniforms::new(), |u, l| u.live_vec4(l))))
         }
         Builtin::Transient(_) => {
-            s.fx_lives.lift.set(0.0);
-            Some(layer(&OUTPUT, s.fx_lives.output.iter().fold(ShaderUniforms::new(), |u, l| u.live_vec4(l))))
+            s.ui().fx_lives.lift.set(0.0);
+            Some(layer(&OUTPUT, s.ui().fx_lives.output.iter().fold(ShaderUniforms::new(), |u, l| u.live_vec4(l))))
         }
         _ => None,
     };
-    let peaks = output.is_some().then(|| s.fx_lives.labels.iter().map(|(at, live)| super::limiter::peak_label(at, live)));
+    let peaks = output.is_some().then(|| s.ui().fx_lives.labels.iter().map(|(at, live)| super::limiter::peak_label(at, live)));
     well(key, h)
         .grow(1.0)
         .min_w(0.0)
@@ -257,13 +257,13 @@ pub fn level_target(b: &Builtin, _: [f32; 2], _: [f32; 2]) -> Option<usize> {
 }
 
 pub fn transfer_view<S: FxHost>(s: &S, b: &Builtin, owner: Option<TrackId>, slot: usize, h: f32) -> El {
-    s.fx_lives.graph.set([h, lowest(b), pre_gain(b)]);
-    let dot = el().absolute(-4.5, -4.5).size(9.0, 9.0).radius(4.5).fill(TEXT()).border(1.5, CYAN()).live_offset(&s.fx_lives.dot);
+    s.ui().fx_lives.graph.set([h, lowest(b), pre_gain(b)]);
+    let dot = el().absolute(-4.5, -4.5).size(9.0, 9.0).radius(4.5).fill(TEXT()).border(1.5, CYAN()).live_offset(&s.ui().fx_lives.dot);
     well("fx-transfer", h)
         .w(h)
         .child(canvas(transfer_shape(b, h).view_box(h, h)).absolute(0.0, 0.0).size(h, h))
         .child(dot)
-        .cursor(if s.fx_grab.is_some() { Cursor::Grabbing } else { Cursor::Grab })
+        .cursor(if s.ui().fx_grab.is_some() { Cursor::Grabbing } else { Cursor::Grab })
         .on_drag(move |s: &mut S, d: &mut Drag, tx: &mut Tx| grab(s, d, tx, owner, slot, "Transfer curve", transfer_hit, transfer_apply))
         .mod_drops::<S>(owner, slot, level_target)
 }
@@ -473,7 +473,7 @@ pub fn side_view<S: FxHost>(s: &S, b: &Builtin, owner: Option<TrackId>, slot: us
         crate::fx_kit::display_key(s, "side-eq", [w, h], SIDE_DB, 12.0, s.keyed(owner, slot), layers)
             .w(w)
             .help(SIDE_HINT)
-            .cursor(if s.fx_grab.is_some() { Cursor::Grabbing } else { Cursor::Grab })
+            .cursor(if s.ui().fx_grab.is_some() { Cursor::Grabbing } else { Cursor::Grab })
             .on_drag(move |s: &mut S, d: &mut Drag, tx: &mut Tx| side_drag(s, d, tx, owner, slot)),
     )
 }
@@ -511,7 +511,7 @@ pub fn view<S: FxHost>(s: &S, owner: Option<TrackId>, slot: usize, b: &Builtin) 
         Builtin::Clipper(_) => "Drag the curve across for the input, up and down for the ceiling · scroll for the input, Ctrl for the ceiling",
         _ => "Drag the curve across for gain, up and down for the ceiling · scroll for gain, Ctrl for the ceiling",
     };
-    let compact = matches!(b, Builtin::Limiter(_)) && s.limiter_compact;
+    let compact = matches!(b, Builtin::Limiter(_)) && s.ui().limiter_compact;
     let h = if compact { crate::fx_kit::display_h(s).min(super::limiter::COMPACT_H) } else { crate::fx_kit::display_h(s) };
     let curve = transfer_view(s, b, owner, slot, h).help(tip).on_wheel(move |s: &mut S, e: WheelEvent, _| {
         crate::fx_kit::wheel_param(s, owner, slot, if crate::fx_kit::second(e.mods) { second_param } else { 0 }, &e);

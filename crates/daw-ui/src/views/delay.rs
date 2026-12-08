@@ -609,9 +609,9 @@ const HINT: &str = "Drag the first echo for time and mix, the second for feedbac
 const FILTER_HINT: &str = "Double-click to add a filter · drag a dot for frequency and gain or resonance · scroll for Q · right-click for its shape and style";
 
 pub fn view(s: &State, owner: Option<TrackId>, slot: usize, d: &Delay) -> El {
-    s.fx_lives.graph.set([0.0, -60.0, 0.0]);
+    s.fx_ui.fx_lives.graph.set([0.0, -60.0, 0.0]);
     let Some(b) = s.chain(owner).get(slot).and_then(|f| f.builtin) else { return el() };
-    let [w, _] = s.fx_lives.size.get();
+    let [w, _] = s.fx_ui.fx_lives.size.get();
     let h = display_h(s);
     let (ew, fw) = widths(w.max(300.0));
     let tempo = bpm(s);

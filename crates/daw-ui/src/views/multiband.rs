@@ -61,7 +61,7 @@ fn sweep(f: f32) -> (f32, f32) {
 fn drag(s: &mut State, d: &mut Drag, tx: &mut Tx, owner: Option<TrackId>, slot: usize) {
     let Some(m) = read::<Multiband>(s, owner, slot) else { return };
     let (w, h) = (d.w, d.h);
-    let (v, range) = (super::fx_view::view_at(s, owner, slot), s.fx_view.mb_range);
+    let (v, range) = (super::fx_view::view_at(s, owner, slot), s.fx_ui.fx_view.mb_range);
     match d.phase {
         Phase::Down if tx.mods().alt => {
             let (band, sweeping) = match hit(&m, v, s.mb_band, d.x, w) {
@@ -278,7 +278,7 @@ const HINT: &str = "Double-click to add a band · drag it to move and set its ra
 fn wheel(s: &mut State, e: &WheelEvent, owner: Option<TrackId>, slot: usize) -> bool {
     let Some(m) = read::<Multiband>(s, owner, slot) else { return false };
     let v = super::fx_view::view_at(s, owner, slot);
-    let Some((i, _)) = hit(&m, v, s.mb_band, e.x, s.fx_lives.size.get()[0]) else { return false };
+    let Some((i, _)) = hit(&m, v, s.mb_band, e.x, s.fx_ui.fx_lives.size.get()[0]) else { return false };
     s.mb_band = Some(i);
     let fine = e.mods.shift;
     let k = if fine { 0.01 } else { 0.05 };
@@ -341,10 +341,10 @@ fn key(s: &mut State, k: &KeyEvent, owner: Option<TrackId>, slot: usize) -> bool
 }
 
 pub fn view(s: &State, owner: Option<TrackId>, slot: usize, m: &Multiband) -> El {
-    let [w, _] = s.fx_lives.size.get();
+    let [w, _] = s.fx_ui.fx_lives.size.get();
     let h = fx_kit::display_h(s);
     let selected = s.mb_band.filter(|&i| m.bands[i].used);
-    let (v, range) = (super::fx_view::view_at(s, owner, slot), s.fx_view.mb_range);
+    let (v, range) = (super::fx_view::view_at(s, owner, slot), s.fx_ui.fx_view.mb_range);
     let mut layers: Vec<El> = m.bands.iter().enumerate().filter(|(_, b)| b.used && b.on).flat_map(|(i, b)| change_bars_in(s, i, v.x(b.low, w), v.x(b.high, w), h, band_color(i), range)).collect();
     layers.push(canvas(regions(m, v, range, selected, w, h).view_box(w, h)).absolute(0.0, 0.0).size(w, h));
     layers.extend(super::instances::overlays(s, (owner, slot), v, w, h, range));
@@ -369,7 +369,7 @@ pub fn view(s: &State, owner: Option<TrackId>, slot: usize, m: &Multiband) -> El
                 band_menu_at(s, tx, p.window(), owner, slot, i);
             }
         })
-        .cursor(s.mb_grab.map(|g| g.part.cursor(true)).or(s.hovered("multiband")).unwrap_or(Cursor::Default));
+        .cursor(s.mb_grab.map(|g| g.part.cursor(true)).or(s.fx_ui.hovered("multiband")).unwrap_or(Cursor::Default));
     let shown = crate::cursor::hover::<State>(shown, "multiband", move |s, p| read::<Multiband>(s, owner, slot).and_then(|m| hit(&m, super::fx_view::view_at(s, owner, slot), s.mb_band, p.x, p.w)).map_or(Cursor::Default, |(_, part)| part.cursor(false)));
     editor(s, owner, slot, shown, mb_bar(s, owner, slot, m), band_panel(s, owner, slot, m))
 }
