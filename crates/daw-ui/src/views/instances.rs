@@ -28,7 +28,7 @@ pub fn has_curve(b: &Builtin) -> bool {
 
 /// How far up and down the effect's display reaches, in dB.
 fn range(s: &State, b: &Builtin) -> f32 {
-    if matches!(b, Builtin::Multiband(_)) { CHANGE_DB } else { s.eq_range }
+    if matches!(b, Builtin::Multiband(_)) { CHANGE_DB } else { s.fx_ui.eq_range }
 }
 
 /// An effect's curve across a display `w` by `h` showing the part `v` of the frequencies and

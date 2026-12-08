@@ -9,4 +9,5 @@ license.workspace = true
 daw-core.workspace = true
 rtrb.workspace = true
 rustfft.workspace = true
+serde.workspace = true
 serde_json.workspace = true

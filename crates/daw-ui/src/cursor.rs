@@ -4,7 +4,7 @@
 #[cfg(test)]
 use crate::app::State;
 
-pub use daw_gui::cursor::{hover, hover_mut};
+pub use daw_gui::cursor::hover;
 
 /// The app in a headless window, for tests that point at things.
 #[cfg(test)]

@@ -1373,6 +1373,7 @@ dependencies = [
  "daw-core",
  "rtrb",
  "rustfft",
+ "serde",
  "serde_json",
 ]
 
@@ -1400,6 +1401,7 @@ dependencies = [
 name = "daw-gui"
 version = "0.1.0"
 dependencies = [
+ "daw-assets",
  "daw-core",
  "daw-dsp",
  "rune",

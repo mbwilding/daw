@@ -76,15 +76,6 @@ pub struct State {
     pub models: crate::views::model_library::Library,
     /// A model or one of its knobs being named, on the amp in a slot.
     pub model_naming: Option<(Option<TrackId>, usize, crate::views::amp_model::Naming, rune_ui::TextEdit)>,
-    pub eq_band: Option<usize>,
-    pub eq_range: f32,
-    pub eq_grab: Option<crate::views::eq::EqGrab>,
-    /// Where the EQ curve would take a new band, while the pointer is over it.
-    pub eq_ghost: Option<[f32; 2]>,
-    /// The curve being drawn on the EQ, while sketching.
-    pub eq_sketch: Option<Vec<[f32; 2]>>,
-    /// An EQ band copied to paste into another band or another EQ.
-    pub eq_clipboard: Option<daw_core::fx::EqBand>,
     pub item_clipboard: Vec<crate::item_clipboard::Copied>,
     pub track_clipboard: Vec<daw_core::Track>,
     /// Notes copied in the MIDI editor, starting from beat 0.
@@ -97,12 +88,8 @@ pub struct State {
     /// Notes copied, from the timeline beat the first started on.
     pub note_clip_at: f64,
     pub nudge_open: bool,
-    /// The EQ shows a piano along the bottom of its display.
-    pub eq_piano: bool,
     /// The effect editors' presets, A/B states and instance list: this person's own.
     pub fx_chrome: crate::presets::Chrome,
-    /// The frozen spectrum's peaks to grab on the EQ: frequency, height and Q.
-    pub grab_peaks: Vec<[f32; 3]>,
     /// How many bands an EQ match from the editor adds at most.
     pub eq_match_bands: usize,
     /// The effect editor fills the screen.
@@ -608,12 +595,6 @@ impl State {
             capture_trip: None,
             models: Default::default(),
             model_naming: None,
-            eq_band: None,
-            eq_range: 18.0,
-            eq_grab: None,
-            eq_ghost: None,
-            eq_sketch: None,
-            eq_clipboard: None,
             item_clipboard: Vec::new(),
             track_clipboard: Vec::new(),
             note_clipboard: Vec::new(),
@@ -624,9 +605,7 @@ impl State {
             nudge_open: false,
             quantise_options: None,
             eq_match_bands: crate::eq_match::MOST,
-            grab_peaks: Vec::new(),
             fx_chrome: Default::default(),
-            eq_piano: false,
             fx_full: false,
             picked: Default::default(),
             picked_items: Vec::new(),
@@ -2132,13 +2111,7 @@ pub(crate) fn tick(s: &mut State, t: f64) -> bool {
     }
     rebuild |= views::fx_view::tick(s, &analysis, other.is_some(), dt);
     let grabbing = (s.fx_ui.analyser.freeze || s.fx_ui.fx_view.hover_grab) && s.fx_ui.analyser.post && watch.is_some();
-    if grabbing || !s.grab_peaks.is_empty() {
-        let peaks = if grabbing { crate::views::eq::peaks(&analysis.watch) } else { Vec::new() };
-        if peaks != s.grab_peaks {
-            s.grab_peaks = peaks;
-            rebuild = true;
-        }
-    }
+    rebuild |= crate::views::eq::follow_peaks(&mut s.fx_ui, &analysis.watch, grabbing);
     if let Some(e) = s.engine.as_ref() {
         e.keep_awake(((moving || routing) && !feed.playing) || editors);
     }
@@ -2517,7 +2490,7 @@ fn fx_scene(s: &mut State) {
     });
     s.dock = Dock::Fx;
     s.fx_focus = Some(0);
-    s.eq_band = Some(2);
+    s.fx_ui.eq_band = Some(2);
     let n = daw_engine::WATCH_BANDS;
     let music: Vec<f32> = (0..n)
         .map(|i| {
@@ -3271,8 +3244,8 @@ pub fn run(options: Options) {
                     e.bands[2] = EqBand { used: true, shape: FilterShape::HighCut, freq: 12_000.0, slope: daw_core::fx::BRICKWALL, q: 0.71, ..EqBand::default() };
                     e.bands[3] = EqBand { used: true, shape: FilterShape::Bell, freq: 2500.0, gain_db: 3.0, q: 1.0, gain_q: true, ..EqBand::default() };
                     e.bands[4] = EqBand { used: true, shape: FilterShape::Bell, freq: 400.0, q: 1.0, dynamic: true, free: true, auto_threshold: true, trigger_freq: 5000.0, ..EqBand::default() };
-                    s.eq_band = Some(4);
-                    s.eq_sketch = Some(vec![[3000.0, 0.0], [4500.0, 4.0], [6000.0, 7.0], [8000.0, 2.0], [9500.0, 0.0]]);
+                    s.fx_ui.eq_band = Some(4);
+                    s.fx_ui.eq_sketch = Some(vec![[3000.0, 0.0], [4500.0, 4.0], [6000.0, 7.0], [8000.0, 2.0], [9500.0, 0.0]]);
                 }
                 s.edit("FX", daw_core::Edit::SetFx { owner: Some(id), fx });
             }),
