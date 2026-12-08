@@ -5,6 +5,7 @@
 use super::pace::{self, Slot, WM_FRAME};
 use super::{Params, View, spec};
 use rune_plugin::embed::LayerHost;
+use rune_plugin::{Cursor, Key, KeyEvent, Mods, PhysicalInput};
 use rune_plugin::raw_window_handle::{RawDisplayHandle, RawWindowHandle, Win32WindowHandle, WindowsDisplayHandle};
 use std::cell::RefCell;
 use std::num::NonZeroIsize;
@@ -13,7 +14,7 @@ use windows_sys::Win32::Foundation::*;
 use windows_sys::Win32::Graphics::Gdi::{ScreenToClient, ValidateRect};
 use windows_sys::Win32::System::LibraryLoader::*;
 use windows_sys::Win32::UI::HiDpi::{GetDpiForSystem, GetDpiForWindow};
-use windows_sys::Win32::UI::Input::KeyboardAndMouse::{ReleaseCapture, SetCapture, SetFocus, TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent};
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::*;
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
 const CLASS: [u16; 11] = {
@@ -61,12 +62,60 @@ struct Inner {
     slot: Arc<Slot>,
     scale: f32,
     tracking: bool,
+    mods: Mods,
+    cursor: Cursor,
 }
 
 pub(crate) struct Window {
     hwnd: HWND,
     inner: *mut RefCell<Inner>,
     slot: Arc<Slot>,
+}
+
+/// The modifier keys held now.
+fn held() -> Mods {
+    let down = |vk: VIRTUAL_KEY| unsafe { GetKeyState(vk as i32) } < 0;
+    let ctrl = down(VK_CONTROL);
+    Mods { shift: down(VK_SHIFT), cmd: ctrl, alt: down(VK_MENU), ctrl, logo: down(VK_LWIN) || down(VK_RWIN) }
+}
+
+/// The key rune knows for virtual key `vk`, beyond those that type text.
+fn key_of(vk: VIRTUAL_KEY, mods: Mods) -> Option<Key> {
+    Some(match vk {
+        VK_RETURN => Key::Enter,
+        VK_ESCAPE => Key::Escape,
+        VK_BACK => Key::Backspace,
+        VK_DELETE => Key::Delete,
+        VK_TAB => Key::Tab,
+        VK_LEFT => Key::Left,
+        VK_RIGHT => Key::Right,
+        VK_UP => Key::Up,
+        VK_DOWN => Key::Down,
+        VK_HOME => Key::Home,
+        VK_END => Key::End,
+        VK_PRIOR => Key::PageUp,
+        VK_NEXT => Key::PageDown,
+        0x41..=0x5A if mods.ctrl && !mods.alt => Key::Command((vk as u8 as char).to_ascii_lowercase()),
+        _ => return None,
+    })
+}
+
+fn system_cursor(c: Cursor) -> windows_sys::core::PCWSTR {
+    match c {
+        Cursor::Pointer => IDC_HAND,
+        Cursor::Text => IDC_IBEAM,
+        Cursor::Grab | Cursor::Grabbing | Cursor::Move | Cursor::AllScroll => IDC_SIZEALL,
+        Cursor::NotAllowed => IDC_NO,
+        Cursor::ResizeColumn | Cursor::ResizeEw | Cursor::ResizeE | Cursor::ResizeW => IDC_SIZEWE,
+        Cursor::ResizeRow | Cursor::ResizeNs | Cursor::ResizeN | Cursor::ResizeS => IDC_SIZENS,
+        Cursor::ResizeNwse => IDC_SIZENWSE,
+        Cursor::ResizeNesw => IDC_SIZENESW,
+        Cursor::Crosshair | Cursor::Cell => IDC_CROSS,
+        Cursor::Help => IDC_HELP,
+        Cursor::Progress => IDC_APPSTARTING,
+        Cursor::Wait => IDC_WAIT,
+        _ => IDC_ARROW,
+    }
 }
 
 fn point(l: LPARAM) -> (f32, f32) {
@@ -98,7 +147,7 @@ impl Window {
                 return Err(e);
             }
         };
-        let inner = Box::into_raw(Box::new(RefCell::new(Inner { ui, slot: slot.clone(), scale, tracking: false })));
+        let inner = Box::into_raw(Box::new(RefCell::new(Inner { ui, slot: slot.clone(), scale, tracking: false, mods: Mods::default(), cursor: Cursor::Default })));
         unsafe { SetWindowLongPtrW(hwnd, GWLP_USERDATA, inner as isize) };
         pace::add(slot.clone());
         Ok(Window { hwnd, inner, slot })
@@ -138,6 +187,23 @@ impl Inner {
         self.ui.runtime_mut().update_if(|v, _| v.refresh());
         let f = self.ui.frame();
         self.slot.drew(f.animating, f.wake_after_secs);
+        let cursor = self.ui.runtime().cursor();
+        if cursor != self.cursor {
+            self.cursor = cursor;
+            if self.tracking {
+                unsafe { SetCursor(LoadCursorW(std::ptr::null_mut(), system_cursor(cursor))) };
+            }
+        }
+    }
+
+    /// Tell rune when the modifier keys held change.
+    fn follow_mods(&mut self) -> Mods {
+        let now = held();
+        if now != self.mods {
+            self.mods = now;
+            self.ui.runtime_mut().physical_input(PhysicalInput::Modifiers(now));
+        }
+        now
     }
 
     fn handle(&mut self, hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> Option<LRESULT> {
@@ -146,7 +212,27 @@ impl Inner {
             let (x, y) = point(l);
             (x / s, y / s)
         };
+        if matches!(msg, WM_MOUSEMOVE | WM_LBUTTONDOWN | WM_LBUTTONDBLCLK | WM_LBUTTONUP | WM_RBUTTONDOWN | WM_RBUTTONUP | WM_MOUSEWHEEL | WM_KEYDOWN | WM_KEYUP | WM_SYSKEYDOWN | WM_SYSKEYUP | WM_CHAR) {
+            self.follow_mods();
+        }
         match msg {
+            WM_GETDLGCODE => return Some(DLGC_WANTALLKEYS as LRESULT),
+            WM_SETCURSOR if (l & 0xFFFF) as u32 == HTCLIENT => {
+                unsafe { SetCursor(LoadCursorW(std::ptr::null_mut(), system_cursor(self.cursor))) };
+                return Some(1);
+            }
+            WM_KEYDOWN | WM_SYSKEYDOWN => {
+                let Some(key) = key_of(w as VIRTUAL_KEY, self.mods) else { return (w as VIRTUAL_KEY == VK_MENU).then_some(0) };
+                self.ui.runtime_mut().key(KeyEvent { key, mods: self.mods });
+            }
+            WM_KEYUP | WM_SYSKEYUP if w as VIRTUAL_KEY == VK_MENU => {}
+            WM_CHAR => {
+                let c = char::from_u32(w as u32).filter(|c| !c.is_control())?;
+                if self.mods.ctrl && !self.mods.alt {
+                    return Some(0);
+                }
+                self.ui.runtime_mut().key(KeyEvent { key: Key::Text(c.to_string()), mods: self.mods });
+            }
             WM_FRAME => {
                 self.draw();
                 return Some(0);
