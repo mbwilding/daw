@@ -41,11 +41,19 @@ fn curve(db: impl Fn(f32) -> f32, [w, h]: [f32; 2], range: f32, color: rune_ui::
     sh.fill(fill, color.alpha(0.08)).stroke_path(&path, 2.0, LineCap::Round, color)
 }
 
-/// A menu of files built into the app, showing `label`, ticking `chosen` and playing the one
-/// whose key `key_of` gives.
-fn built_ins<S: FxHost>(key: &str, label: &'static str, chosen: Option<&'static str>, color: rune_ui::Color, names: fn() -> Vec<&'static str>, key_of: fn(&str) -> std::path::PathBuf, owner: Option<TrackId>, slot: usize) -> El {
-    fx_kit::dropdown(key, label, Some(color), move |_: &S| rune_ui::PopupMenu::picker(names().into_iter().map(|n| (n.to_string(), n.to_string())), chosen.unwrap_or("")), move |s: &mut S, name| {
-        if let Err(e) = s.set_fx_file(owner, slot, Some(&key_of(name))) {
+/// Files built into the app: their names, and the key that plays each.
+struct Library {
+    names: fn() -> Vec<&'static str>,
+    key: fn(&str) -> std::path::PathBuf,
+}
+
+const CAPTURES: Library = Library { names: || daw_assets::models::names().collect(), key: daw_assets::models::key };
+const IMPULSES: Library = Library { names: || daw_assets::impulses::names().collect(), key: daw_assets::impulses::key };
+
+/// A menu of `library`, showing `label`, ticking `chosen` and playing the one picked.
+fn built_ins<S: FxHost>(key: &str, label: &'static str, chosen: Option<&'static str>, color: rune_ui::Color, library: Library, owner: Option<TrackId>, slot: usize) -> El {
+    fx_kit::dropdown(key, label, Some(color), move |_: &S| rune_ui::PopupMenu::picker((library.names)().into_iter().map(|n| (n.to_string(), n.to_string())), chosen.unwrap_or("")), move |s: &mut S, name| {
+        if let Err(e) = s.set_fx_file(owner, slot, Some(&(library.key)(name))) {
             s.notice(e);
         }
     })
@@ -128,7 +136,7 @@ pub fn amp_view<S: FxHost>(s: &S, owner: Option<TrackId>, slot: usize, a: &Amp) 
     cards.push(knob_group::<S>("Output", owner, slot, &b, [1]));
     let chosen = path.and_then(daw_assets::models::name);
     let label = chosen.unwrap_or(if path.is_some() { "Your capture" } else { "Built-in captures" });
-    let models = built_ins::<S>(&format!("amp-model-{slot}"), label, chosen, AMBER(), || daw_assets::models::names().collect(), daw_assets::models::key, owner, slot).help("Play one of the captures built into the app");
+    let models = built_ins::<S>(&format!("amp-model-{slot}"), label, chosen, AMBER(), CAPTURES, owner, slot).help("Play one of the captures built into the app");
     let (shown, left): (El, Vec<El>) = match tools {
         Some(CaptureTools { library, browse, load, more }) => (library.unwrap_or(shown), [models, browse, load, norm].into_iter().chain(more).collect()),
         None => (shown, vec![models, norm]),
@@ -237,7 +245,7 @@ pub fn cab_view<S: FxHost>(s: &S, owner: Option<TrackId>, slot: usize, c: &Cab) 
     let load = s.opens_files().then(|| fx_kit::action(&format!("cab-load-{slot}"), "Load IR…", "Play an impulse response file in place of the cab made here", 96.0).on_press_tx(move |s: &mut S, tx: &mut Tx| pick_ir(s, tx, owner, slot)));
     let ir = file.and_then(daw_assets::impulses::name);
     let label = ir.unwrap_or(if file.is_some() { "Your IR" } else { "Built-in IRs" });
-    let irs = built_ins::<S>(&format!("cab-ir-{slot}"), label, ir, TEAL(), || daw_assets::impulses::names().collect(), daw_assets::impulses::key, owner, slot).help("Play one of the impulse responses built into the app");
+    let irs = built_ins::<S>(&format!("cab-ir-{slot}"), label, ir, TEAL(), IMPULSES, owner, slot).help("Play one of the impulse responses built into the app");
     let built_in = (!made).then(|| {
         fx_kit::action(&format!("cab-made-{slot}"), "Make it here", "Drop the file and make the cab from its speaker, back and mic", 110.0).on_press(move |s: &mut S| {
             if let Err(e) = s.set_fx_file(owner, slot, None) {
