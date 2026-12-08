@@ -39,6 +39,8 @@ jobs:
     name: ${{ matrix.name }}
     needs: version
     runs-on: ${{ matrix.os }}
+    # A cold build takes about two hours on the slowest runner; a hung one shouldn't run for six.
+    timeout-minutes: 180
     env:
       DAW_VERSION: ${{ needs.version.outputs.version }}
     strategy:
