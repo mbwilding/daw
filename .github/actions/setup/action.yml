@@ -68,7 +68,7 @@ runs:
           cargo update --manifest-path "$src/cargo-vcpkg-0.1.7/Cargo.toml" -p winapi -p serde -p serde_derive -p crossbeam-deque -p crossbeam-epoch -p crossbeam-utils
           cargo install --locked --path "$src/cargo-vcpkg-0.1.7"
         }
-        # The Rust cache keeps part of target/vcpkg but not its clone, which stops cargo-vcpkg cloning.
-        if ((Test-Path target/vcpkg) -and -not (Test-Path target/vcpkg/.git)) { Remove-Item -Recurse -Force target/vcpkg }
+        # The Rust cache keeps part of target/vcpkg but not the clone (its .vcpkg-root), which stops cargo-vcpkg cloning.
+        if ((Test-Path target/vcpkg) -and -not (Test-Path target/vcpkg/.vcpkg-root)) { Remove-Item -Recurse -Force target/vcpkg }
         cargo ffmpeg
         Remove-Item -Recurse -Force -ErrorAction SilentlyContinue target/vcpkg/buildtrees, target/vcpkg/packages
