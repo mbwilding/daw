@@ -159,6 +159,7 @@ impl FilterStyle {
 
 /// One echo read from the line on its way, besides the main one.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(default)]
 pub struct Tap {
     #[serde(skip)]
     pub used: bool,
@@ -187,6 +188,7 @@ impl Slot for Tap {
 
 /// One of the filters in the feedback loop.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(default)]
 pub struct EchoFilter {
     #[serde(skip)]
     pub used: bool,

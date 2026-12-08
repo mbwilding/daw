@@ -138,21 +138,9 @@ fn kind(name: &'static str, default: Builtin, schema: &Value) -> Kind {
     let mut found = Vec::new();
     let mut bands = HashMap::new();
     let node = schema["oneOf"].as_array().into_iter().flatten().find_map(|o| o["properties"].get(&tag)).cloned().unwrap_or_default();
-    let blank = match default {
-        Builtin::Eq(_) => serde_json::to_value(daw_core::fx::EqBand::default()),
-        Builtin::Multiband(_) => serde_json::to_value(daw_core::fx::DynBand::default()),
-        _ => serde_json::to_value(daw_core::fx::SatBand::default()),
-    }
-    .unwrap_or_default();
     let probe = |path: &[Seg]| -> Vec<Value> {
         let mut all = json.clone();
-        let every: Vec<Value> = (1..=64)
-            .map(|n| {
-                let mut e = blank.clone();
-                e["band"] = n.into();
-                e
-            })
-            .collect();
+        let every: Vec<Value> = (1..=64).map(|n| serde_json::json!({ "band": n })).collect();
         set_path(&mut all[tag.as_str()], path, Value::Array(every));
         let back = serde_json::from_value::<Builtin>(all).ok().and_then(|b| serde_json::to_value(b).ok());
         back.and_then(|v| at_path(&v[tag.as_str()], path).and_then(Value::as_array).cloned()).unwrap_or_default()
@@ -255,7 +243,7 @@ fn options(root: &Value, node: &Value) -> Option<(Vec<Value>, Vec<String>)> {
     }
     let listed: Vec<Value> = match (node["enum"].as_array(), node["oneOf"].as_array().or(node["anyOf"].as_array())) {
         (Some(e), _) => e.clone(),
-        (None, Some(alts)) => alts.iter().map(|a| resolve(root, a)).filter_map(|a| a.get("const").cloned()).collect(),
+        (None, Some(alts)) => alts.iter().map(|a| resolve(root, a)).flat_map(|a| a.get("const").cloned().into_iter().chain(a["enum"].as_array().cloned().into_iter().flatten())).collect(),
         _ => return None,
     };
     let strings: Vec<Value> = listed.into_iter().filter(Value::is_string).collect();
@@ -650,6 +638,9 @@ mod tests {
         for want in ["Ceiling", "Style", "True peak", "Oversampling", "Dither"] {
             assert!(names.contains(&want), "{want} in {names:?}");
         }
+        let comp = kind_by_id("rs.daw.compressor").unwrap();
+        let placement = comp.params.iter().find(|p| p.name == "Placement").unwrap();
+        assert_eq!((placement.steps(), placement.text(placement.default).as_str()), (6, "Stereo"), "documented and undocumented variants both count");
         let style = limiter.params.iter().find(|p| p.name == "Style").unwrap();
         assert_eq!((style.text(0.0).as_str(), style.steps()), ("Transparent", 7));
         let eq = kind_by_id("rs.daw.eq").unwrap();
@@ -690,5 +681,13 @@ mod tests {
         let again = Shared::new(k);
         assert!(again.load(&s.save()));
         assert_eq!(again.values(), s.values());
+    }
+
+    #[test]
+    fn a_new_instance_has_the_built_ins_defaults() {
+        for k in kinds() {
+            let s = Shared::new(k);
+            assert_eq!(serde_json::to_value(s.settings()).unwrap(), serde_json::to_value(k.default).unwrap(), "{}", k.name);
+        }
     }
 }

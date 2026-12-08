@@ -397,17 +397,22 @@ cargo test --workspace
 cargo clippy --workspace --all-targets
 ```
 
+## The built-in effects as plugins
+
+`daw-plugins` builds every built-in effect as a CLAP and a VST3 plugin for other hosts: one `daw.clap` and one `daw.vst3` bundle, each holding all 21. They run the same code the app does, so they sound exactly as the built-ins (tests load them with daw's own host and compare them sample for sample), and REAPER finds and loads both. Each effect's parameters are the numbers it has in the app and every switch and choice it has (styles, modes, oversampling, an EQ band being in use and its shape and placement), read from its settings so a new one shows up without being listed; their ids come from where each lives in the settings, so automation keeps its place across versions. Switches and choices are applied off the audio thread, building the effect again when they change how it's built (oversampling, linear phase, true peak), and the latency is reported again when that moves it. An effect with a sidechain listens to it once its External sidechain parameter is on, since hosts feed an unrouted sidechain silence. They don't yet have their editors: hosts show their parameters in their own generic view. AU isn't built.
+
 ## Releases
 
 Releases are made by hand: run the Release workflow from the Actions tab, or `gh workflow run release.yml`. It builds for Windows x64 and arm64, macOS arm64, and Linux x64 and arm64, and publishes only if every build succeeds. Pull requests only run the tests.
 
-Each release has one file per platform, made from `packaging/`:
+Each release has the app and the plugins for each platform, made from `packaging/`:
 
 | Platform | File | Made by |
 | --- | --- | --- |
 | Windows x64 and arm64 | `daw.exe` itself, with its icon built in; run it from anywhere | the build, signed by `packaging/windows/sign.ps1` |
 | macOS arm64 | `.dmg` holding `daw.app`, with its icon, to drag into Applications | `packaging/macos/bundle.sh` |
 | Linux x64 and arm64 | `.AppImage` carrying the libraries a distribution may lack, with its menu entry and icon on the file | `packaging/linux/appimage.sh`, using linuxdeploy |
+| Every platform | `daw-plugins-…zip` holding `daw.vst3` and `daw.clap`, each with every built-in effect, and where to put them | `packaging/plugins.sh` |
 
 The `.daw` file type, menu entry and icon are registered by the app itself (Preferences > General > Open .daw files with this app), so none of them need an installer; from an AppImage it registers the `.AppImage` file, not its temporary mount.
 
@@ -415,9 +420,9 @@ Signing happens when these repository secrets are set, and is skipped otherwise 
 
 | Secret | What |
 | --- | --- |
-| `WINDOWS_CERTIFICATE`, `WINDOWS_CERTIFICATE_PASSWORD` | A code signing `.pfx`, base64, and its password; signs `daw.exe` |
+| `WINDOWS_CERTIFICATE`, `WINDOWS_CERTIFICATE_PASSWORD` | A code signing `.pfx`, base64, and its password; signs `daw.exe` and the plugins |
 | `MACOS_CERTIFICATE`, `MACOS_CERTIFICATE_PASSWORD`, `MACOS_SIGNING_IDENTITY` | A Developer ID Application `.p12`, base64, its password, and the identity name to sign with, under the hardened runtime |
-| `APPLE_ID`, `APPLE_TEAM_ID`, `APPLE_APP_PASSWORD` | An Apple ID, team and app specific password; with these the `.dmg` is notarised and stapled |
+| `APPLE_ID`, `APPLE_TEAM_ID`, `APPLE_APP_PASSWORD` | An Apple ID, team and app specific password; with these the `.dmg` and the plugins are notarised and stapled |
 
 The app bundle's identifier is `io.github.daw`, in `packaging/macos/Info.plist`.
 

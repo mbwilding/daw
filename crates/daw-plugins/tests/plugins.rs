@@ -37,10 +37,10 @@ fn installed(format: Format) -> PathBuf {
     match format {
         Format::Vst3 => {
             let bundle = dir.join("daw.vst3");
-            let arch = if cfg!(windows) { "x86_64-win" } else if cfg!(target_os = "macos") { "MacOS" } else { "x86_64-linux" };
+            let arch = if cfg!(windows) { "x86_64-win" } else { "x86_64-linux" };
             let inner = bundle.join("Contents").join(arch);
             std::fs::create_dir_all(&inner).unwrap();
-            std::fs::copy(&lib, inner.join(if cfg!(windows) { "daw.vst3" } else if cfg!(target_os = "macos") { "daw" } else { "daw.so" })).unwrap();
+            std::fs::copy(&lib, inner.join(if cfg!(windows) { "daw.vst3" } else { "daw.so" })).unwrap();
             bundle
         }
         _ => {
@@ -129,22 +129,70 @@ fn keeps_its_settings(format: Format) {
     assert_eq!(again.text(style), "Dynamic");
 }
 
-#[test]
-fn every_built_in_is_listed_as_a_clap_plugin() {
-    let found = daw_host::describe(Format::Clap, &installed(Format::Clap)).unwrap();
+fn listed(format: Format) {
+    let found = daw_host::describe(format, &installed(format)).unwrap();
     let names: Vec<&str> = found.iter().map(|p| p.name.as_str()).collect();
-    assert_eq!(names, kinds().iter().map(|k| k.name).collect::<Vec<_>>());
+    assert_eq!(names, kinds().iter().map(|k| k.name).collect::<Vec<_>>(), "{format:?}");
+}
+
+fn sound(format: Format) {
+    sounds_as_built_in(format, "rs.daw.limiter", &[("Gain", 9.0), ("Style", 2.0), ("Ceiling", -1.0)]);
+    sounds_as_built_in(format, "rs.daw.compressor", &[("Threshold", -30.0), ("Ratio", 6.0)]);
+    sounds_as_built_in(format, "rs.daw.eq", &[("Band 2", 1.0), ("Band 2 Gain", 9.0), ("Band 2 Freq", 3_000.0)]);
+    sounds_as_built_in(format, "rs.daw.clipper", &[("Input", 9.0), ("Oversampling", 2.0)]);
+}
+
+/// A compressor keyed from its sidechain only once External sidechain is on.
+fn keyed(format: Format) {
+    let kind = kind_by_id("rs.daw.compressor").unwrap();
+    let mut plugin = load(format, kind);
+    let at = |p: &Plugin, name: &str| p.names().iter().position(|n| n == name).unwrap();
+    plugin.set(at(&plugin, "Threshold"), -12.0);
+    plugin.set(at(&plugin, "Ratio"), 20.0);
+    let mut audio = plugin.activate(48_000.0, 256, 2).unwrap();
+    settle(&mut audio);
+    let sine = |amp: f32, hz: f32, at: usize| -> Vec<f32> { (0..256).flat_map(|i| [((at + i) as f32 / 48_000.0 * hz * std::f32::consts::TAU).sin() * amp; 2]).collect() };
+    let level = |audio: &mut Processor| {
+        let mut rms = 0.0f32;
+        for b in 0..100 {
+            let mut buf = sine(0.1, 440.0, b * 256);
+            audio.process_keyed(&mut buf, &[], Some(&sine(0.9, 100.0, b * 256)));
+            rms = (buf.iter().map(|s| s * s).sum::<f32>() / buf.len() as f32).sqrt();
+        }
+        rms
+    };
+    assert!(plugin.keyed() && audio.keyed(), "{format:?}: the host finds the sidechain");
+    let own = level(&mut audio);
+    plugin.set(at(&plugin, "External sidechain"), 1.0);
+    settle(&mut audio);
+    let keyed = level(&mut audio);
+    assert!(own > 0.06 && keyed < own * 0.5, "{format:?}: a quiet signal passes on its own ({own}) and ducks under a loud key ({keyed})");
+}
+
+#[test]
+fn every_built_in_is_listed_as_a_plugin() {
+    listed(Format::Clap);
+    listed(Format::Vst3);
 }
 
 #[test]
 fn clap_plugins_sound_as_the_built_ins() {
-    sounds_as_built_in(Format::Clap, "rs.daw.limiter", &[("Gain", 9.0), ("Style", 2.0), ("Ceiling", -1.0)]);
-    sounds_as_built_in(Format::Clap, "rs.daw.compressor", &[("Threshold", -30.0), ("Ratio", 6.0)]);
-    sounds_as_built_in(Format::Clap, "rs.daw.eq", &[("Band 2", 1.0), ("Band 2 Gain", 9.0), ("Band 2 Freq", 3_000.0)]);
-    sounds_as_built_in(Format::Clap, "rs.daw.clipper", &[("Input", 9.0), ("Oversampling", 2.0)]);
+    sound(Format::Clap);
 }
 
 #[test]
-fn clap_plugins_keep_their_settings() {
+fn vst3_plugins_sound_as_the_built_ins() {
+    sound(Format::Vst3);
+}
+
+#[test]
+fn plugins_keep_their_settings() {
     keeps_its_settings(Format::Clap);
+    keeps_its_settings(Format::Vst3);
+}
+
+#[test]
+fn a_sidechain_keys_the_compressor_once_asked() {
+    keyed(Format::Clap);
+    keyed(Format::Vst3);
 }

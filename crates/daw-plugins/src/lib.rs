@@ -3,6 +3,7 @@
 
 mod clap;
 pub mod effect;
+mod vst3;
 
 pub const VENDOR: &str = "daw";
 pub const URL: &str = "https://github.com/mbwilding/daw";

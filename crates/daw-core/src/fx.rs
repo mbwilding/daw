@@ -434,6 +434,7 @@ mod placed {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(default)]
 pub struct EqBand {
     /// Placed on the display. An unused band is hidden and silent.
     #[serde(skip)]
@@ -976,6 +977,7 @@ impl DynamicsMode {
 
 /// One region of the multiband: dynamics applied to the frequencies between `low` and `high`.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(default)]
 pub struct DynBand {
     #[serde(skip)]
     pub used: bool,
@@ -2530,6 +2532,7 @@ impl SatStyle {
 
 /// One band of the saturation: the part of the sound from its low edge up to the next band's.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(default)]
 pub struct SatBand {
     #[serde(skip)]
     pub used: bool,

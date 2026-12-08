@@ -58,7 +58,7 @@ jobs:
           cache-key: release
 
       - name: Build
-        run: cargo build --release --locked -p daw
+        run: cargo build --release --locked -p daw -p daw-plugins
 
       - name: Sign (Windows)
         if: runner.os == 'Windows'
@@ -88,6 +88,18 @@ jobs:
         if: runner.os == 'Linux'
         run: packaging/linux/appimage.sh "$DAW_VERSION" ${{ matrix.asset }}
 
+      - name: Plugins
+        shell: bash
+        env:
+          MACOS_CERTIFICATE: ${{ secrets.MACOS_CERTIFICATE }}
+          MACOS_SIGNING_IDENTITY: ${{ secrets.MACOS_SIGNING_IDENTITY }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          APPLE_APP_PASSWORD: ${{ secrets.APPLE_APP_PASSWORD }}
+          WINDOWS_CERTIFICATE: ${{ secrets.WINDOWS_CERTIFICATE }}
+          WINDOWS_CERTIFICATE_PASSWORD: ${{ secrets.WINDOWS_CERTIFICATE_PASSWORD }}
+        run: packaging/plugins.sh "$DAW_VERSION" ${{ matrix.asset }}
+
       - uses: actions/upload-artifact@v7
         with:
           name: ${{ matrix.asset }}
@@ -95,6 +107,7 @@ jobs:
             daw-*.exe
             daw-*.dmg
             daw-*.AppImage
+            daw-plugins-*.zip
           if-no-files-found: error
 
   publish:

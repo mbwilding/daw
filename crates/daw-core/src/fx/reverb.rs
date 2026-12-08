@@ -98,6 +98,7 @@ impl DecayShape {
 
 /// A band of the decay EQ: how much longer or shorter the tail rings around a frequency.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(default)]
 pub struct DecayBand {
     #[serde(skip)]
     pub used: bool,
@@ -127,6 +128,7 @@ impl Slot for DecayBand {
 
 /// A band of the EQ after the reverb.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(default)]
 pub struct PostBand {
     #[serde(skip)]
     pub used: bool,
