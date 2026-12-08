@@ -28,10 +28,10 @@ log = "0.4"
 png = "0.18"
 rtrb = "0.4"
 rustfft = "6.4"
-rune-ui = { package = "rune", git = "https://github.com/mbwilding/rune", rev = "6538ac2d5052dfd64a74b53d431a3530821e4405", features = ["native-file-dialog"] }
-rune-kit = { git = "https://github.com/mbwilding/rune", rev = "6538ac2d5052dfd64a74b53d431a3530821e4405" }
+rune-ui = { package = "rune", git = "https://github.com/mbwilding/rune", rev = "b321b876f3c91ff070e55871c3a347e3f3610cca", features = ["native-file-dialog"] }
+rune-kit = { git = "https://github.com/mbwilding/rune", rev = "b321b876f3c91ff070e55871c3a347e3f3610cca" }
 # The same rune for the web remote (crates/daw-remote), without the desktop-only features.
-rune-web = { package = "rune", git = "https://github.com/mbwilding/rune", rev = "6538ac2d5052dfd64a74b53d431a3530821e4405", default-features = false, features = ["embedded-fonts"] }
+rune-web = { package = "rune", git = "https://github.com/mbwilding/rune", rev = "b321b876f3c91ff070e55871c3a347e3f3610cca", default-features = false, features = ["embedded-fonts"] }
 schemars = "1.2"
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
@@ -79,12 +79,12 @@ opt-level = "z"
 strip = "debuginfo"
 
 [patch.crates-io]
-accesskit_atspi_common = { git = "https://github.com/mbwilding/rune", rev = "6538ac2d5052dfd64a74b53d431a3530821e4405" }
-accesskit_macos = { git = "https://github.com/mbwilding/rune", rev = "6538ac2d5052dfd64a74b53d431a3530821e4405" }
-accesskit_unix = { git = "https://github.com/mbwilding/rune", rev = "6538ac2d5052dfd64a74b53d431a3530821e4405" }
-accesskit_windows = { git = "https://github.com/mbwilding/rune", rev = "6538ac2d5052dfd64a74b53d431a3530821e4405" }
-naga = { git = "https://github.com/mbwilding/rune", rev = "6538ac2d5052dfd64a74b53d431a3530821e4405" }
-parley_engine = { git = "https://github.com/mbwilding/rune", rev = "6538ac2d5052dfd64a74b53d431a3530821e4405" }
-sctk-adwaita = { git = "https://github.com/mbwilding/rune", rev = "6538ac2d5052dfd64a74b53d431a3530821e4405" }
-wgpu-hal = { git = "https://github.com/mbwilding/rune", rev = "6538ac2d5052dfd64a74b53d431a3530821e4405" }
-winit = { git = "https://github.com/mbwilding/rune", rev = "6538ac2d5052dfd64a74b53d431a3530821e4405" }
+accesskit_atspi_common = { git = "https://github.com/mbwilding/rune", rev = "b321b876f3c91ff070e55871c3a347e3f3610cca" }
+accesskit_macos = { git = "https://github.com/mbwilding/rune", rev = "b321b876f3c91ff070e55871c3a347e3f3610cca" }
+accesskit_unix = { git = "https://github.com/mbwilding/rune", rev = "b321b876f3c91ff070e55871c3a347e3f3610cca" }
+accesskit_windows = { git = "https://github.com/mbwilding/rune", rev = "b321b876f3c91ff070e55871c3a347e3f3610cca" }
+naga = { git = "https://github.com/mbwilding/rune", rev = "b321b876f3c91ff070e55871c3a347e3f3610cca" }
+parley_engine = { git = "https://github.com/mbwilding/rune", rev = "b321b876f3c91ff070e55871c3a347e3f3610cca" }
+sctk-adwaita = { git = "https://github.com/mbwilding/rune", rev = "b321b876f3c91ff070e55871c3a347e3f3610cca" }
+wgpu-hal = { git = "https://github.com/mbwilding/rune", rev = "b321b876f3c91ff070e55871c3a347e3f3610cca" }
+winit = { git = "https://github.com/mbwilding/rune", rev = "b321b876f3c91ff070e55871c3a347e3f3610cca" }
