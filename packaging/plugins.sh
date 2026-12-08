@@ -18,8 +18,10 @@ pack() {
   rm -f "$zip_name"
   if command -v zip > /dev/null; then
     (cd "$stage" && zip -qry "../$zip_name" .)
-  else
+  elif command -v 7z > /dev/null; then
     7z a -tzip "$zip_name" "./$stage/*" > /dev/null
+  else
+    pwsh -NoProfile -Command "Compress-Archive -Path '$stage/*' -DestinationPath '$zip_name'"
   fi
 }
 
@@ -50,7 +52,7 @@ case "$(uname -s)" in
     mkdir -p "$inner"
     cp target/release/daw_plugins.dll "$inner/daw.vst3"
     cp target/release/daw_plugins.dll "$stage/daw.clap"
-    pwsh -File packaging/windows/sign.ps1 "$inner/daw.vst3" "$stage/daw.clap"
+    pwsh -NoProfile -File packaging/windows/sign.ps1 "$inner/daw.vst3" "$stage/daw.clap"
     cp packaging/plugins/README.txt "$stage/"
     pack
     ;;

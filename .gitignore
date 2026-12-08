@@ -7,3 +7,5 @@
 /.claude/worktrees/
 .direnv/
 /result
+/dist-plugins/
+/daw-plugins-*.zip
