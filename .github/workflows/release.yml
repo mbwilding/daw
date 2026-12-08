@@ -55,11 +55,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
-      - uses: ./.github/actions/setup
-        with:
-          cache-key: release
-
-      # The fat LTO link runs out of memory on the hosted Linux runners without more swap.
+      # Swap before FFmpeg builds as well as for the fat LTO link: the hosted Linux runners are short of memory for both.
       - name: Swap (Linux)
         if: runner.os == 'Linux'
         run: |
@@ -69,6 +65,10 @@ jobs:
           sudo mkswap /swapfile-build
           sudo swapon /swapfile-build
           free -h
+
+      - uses: ./.github/actions/setup
+        with:
+          cache-key: release
 
       - name: Build
         run: cargo build --release --locked -p daw -p daw-plugins
