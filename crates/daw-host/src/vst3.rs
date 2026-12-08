@@ -168,6 +168,12 @@ pub fn describe(path: &Path) -> Result<Vec<PluginInfo>> {
 
 struct HostApp;
 
+/// The host's context as a VST3 plugin is handed it, for plugins' own tests.
+#[doc(hidden)]
+pub fn host_context() -> *mut c_void {
+    ComWrapper::new(HostApp).to_com_ptr::<FUnknown>().map_or(std::ptr::null_mut(), |p| p.into_raw() as *mut c_void)
+}
+
 impl Class for HostApp {
     type Interfaces = (IHostApplication,);
 }

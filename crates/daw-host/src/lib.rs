@@ -28,6 +28,9 @@ pub use catalog::{Catalog, Failed, Seen, candidates, describe, scan, search_path
 pub use daw_core::PluginFormat as Format;
 pub use editor::{Picture, Place, set_dark};
 pub use plugin::{PICTURE_AFTER, Plugin, load, load_sandboxed};
+#[cfg(feature = "vst3")]
+#[doc(hidden)]
+pub use vst3::host_context as vst3_host_context;
 #[cfg(feature = "js")]
 pub use js::{roots as js_roots, set_folder as set_js_folder};
 

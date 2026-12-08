@@ -115,7 +115,7 @@ mod tests {
         let mut meters = Meters::new(48_000.0, settings);
         let lives = FxLives::default();
         let sine: Vec<f32> = (0..4096).map(|i| (i as f32 / 48_000.0 * 1000.0 * std::f32::consts::TAU).sin() * 0.5).collect();
-        let mut run = |runner: &mut Runner| {
+        let run = |runner: &mut Runner| {
             let mut out = [vec![0.0; sine.len()], vec![0.0; sine.len()]];
             let [l, r] = &mut out;
             runner.process(&[&sine, &sine], &mut [l, r], None, None);

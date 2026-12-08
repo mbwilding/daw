@@ -359,7 +359,7 @@ mod tests {
             self.kind
         }
         fn changes(&self) -> pace::Changes {
-            pace::Changes::Count(self.changes.clone())
+            pace::Changes::Count(self.changes.clone(), Default::default())
         }
         fn get(&self, pos: usize) -> f64 {
             self.values.borrow()[pos]

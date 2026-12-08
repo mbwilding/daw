@@ -8,7 +8,7 @@ use daw_core::fx::Builtin;
 use std::cell::{Cell, RefCell, UnsafeCell};
 use std::ffi::{c_char, c_void};
 use std::rc::Rc;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, OnceLock, Weak};
 use vst3::Steinberg::Vst::*;
 use vst3::Steinberg::*;
 use vst3::{Class, ComPtr, ComRef, ComWrapper, uid};
@@ -79,19 +79,41 @@ unsafe fn read_all(stream: *mut IBStream) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
+/// The message a processor sends the controller it's connected to, naming itself.
+const LINK: &std::ffi::CStr = c"daw.link";
+
+/// Processors their controllers can find, by the number each sends its own.
+static PROCESSORS: Mutex<Vec<Weak<Shared>>> = Mutex::new(Vec::new());
+
+fn link_key(s: &Arc<Shared>) -> i64 {
+    Arc::as_ptr(s) as i64
+}
+
+fn find_processor(key: i64) -> Option<Arc<Shared>> {
+    PROCESSORS.lock().ok()?.iter().find(|w| w.as_ptr() as i64 == key)?.upgrade()
+}
+
 struct Processor {
     shared: Arc<Shared>,
+    host: RefCell<Option<ComPtr<IHostApplication>>>,
     /// Only touched on the audio thread, or while the processor is inactive.
     runner: UnsafeCell<Option<Runner>>,
     rate: Cell<f64>,
 }
 
+impl Processor {
+    fn new(kind: &'static Kind) -> Processor {
+        Processor { shared: Shared::new(kind), host: RefCell::new(None), runner: UnsafeCell::new(None), rate: Cell::new(48_000.0) }
+    }
+}
+
 impl Class for Processor {
-    type Interfaces = (IComponent, IAudioProcessor);
+    type Interfaces = (IComponent, IAudioProcessor, IConnectionPoint);
 }
 
 impl IPluginBaseTrait for Processor {
-    unsafe fn initialize(&self, _: *mut FUnknown) -> tresult {
+    unsafe fn initialize(&self, context: *mut FUnknown) -> tresult {
+        *self.host.borrow_mut() = unsafe { ComRef::from_raw(context) }.and_then(|c| c.cast());
         kResultOk
     }
     unsafe fn terminate(&self) -> tresult {
@@ -235,6 +257,36 @@ impl IAudioProcessorTrait for Processor {
     }
 }
 
+/// Tell the controller which processor it's connected to, so its editor can show the sound.
+impl IConnectionPointTrait for Processor {
+    unsafe fn connect(&self, other: *mut IConnectionPoint) -> tresult {
+        let Some(other) = (unsafe { ComRef::from_raw(other) }) else { return kInvalidArgument };
+        let Some(host) = self.host.borrow().clone() else { return kResultOk };
+        if let Ok(mut list) = PROCESSORS.lock() {
+            list.retain(|w| w.strong_count() > 0);
+            list.push(Arc::downgrade(&self.shared));
+        }
+        let mut obj = std::ptr::null_mut();
+        let mut id = IMessage_iid;
+        unsafe { host.createInstance(&mut id, &mut id, &mut obj) };
+        let Some(message) = (unsafe { ComPtr::<IMessage>::from_raw(obj as *mut IMessage) }) else { return kResultOk };
+        unsafe {
+            message.setMessageID(LINK.as_ptr());
+            if let Some(a) = ComRef::from_raw(message.getAttributes()) {
+                a.setInt(LINK.as_ptr(), link_key(&self.shared));
+            }
+            other.notify(message.as_ptr());
+        }
+        kResultOk
+    }
+    unsafe fn disconnect(&self, _: *mut IConnectionPoint) -> tresult {
+        kResultOk
+    }
+    unsafe fn notify(&self, _: *mut IMessage) -> tresult {
+        kResultOk
+    }
+}
+
 struct Controller(Rc<Ctl>);
 
 /// A controller's state, shared with its editor.
@@ -248,10 +300,37 @@ struct Ctl {
     handler: RefCell<Option<ComPtr<IComponentHandler>>>,
     /// What decides the effect's latency, as the values last stood.
     key: Cell<(u32, u32)>,
+    /// The processor, once it says which it is.
+    link: Arc<OnceLock<Arc<Shared>>>,
 }
 
 impl Class for Controller {
-    type Interfaces = (IEditController,);
+    type Interfaces = (IEditController, IConnectionPoint);
+}
+
+impl IConnectionPointTrait for Controller {
+    unsafe fn connect(&self, _: *mut IConnectionPoint) -> tresult {
+        kResultOk
+    }
+    unsafe fn disconnect(&self, _: *mut IConnectionPoint) -> tresult {
+        kResultOk
+    }
+    unsafe fn notify(&self, message: *mut IMessage) -> tresult {
+        let Some(m) = (unsafe { ComRef::from_raw(message) }) else { return kInvalidArgument };
+        let id = unsafe { m.getMessageID() };
+        if id.is_null() || unsafe { std::ffi::CStr::from_ptr(id) } != LINK {
+            return kResultFalse;
+        }
+        let mut key = 0;
+        if let Some(a) = unsafe { ComRef::from_raw(m.getAttributes()) }
+            && unsafe { a.getInt(LINK.as_ptr(), &mut key) } == kResultOk
+            && let Some(shared) = find_processor(key)
+            && shared.kind.id == self.kind.id
+        {
+            let _ = self.link.set(shared);
+        }
+        kResultOk
+    }
 }
 
 impl std::ops::Deref for Controller {
@@ -264,7 +343,7 @@ impl std::ops::Deref for Controller {
 impl Controller {
     fn new(kind: &'static Kind) -> Controller {
         let values = RefCell::new(kind.params.iter().map(|p| p.normalise(p.default)).collect());
-        Controller(Rc::new(Ctl { kind, values, changes: Default::default(), template: Cell::new(kind.default), handler: RefCell::new(None), key: Cell::new(kind.default.latency_key()) }))
+        Controller(Rc::new(Ctl { kind, values, changes: Default::default(), template: Cell::new(kind.default), handler: RefCell::new(None), key: Cell::new(kind.default.latency_key()), link: Default::default() }))
     }
 }
 
@@ -397,7 +476,13 @@ impl crate::editor::Params for Ctl {
         self.kind
     }
     fn changes(&self) -> crate::editor::pace::Changes {
-        crate::editor::pace::Changes::Count(self.changes.clone())
+        crate::editor::pace::Changes::Count(self.changes.clone(), self.link.clone())
+    }
+    fn rate(&self) -> f64 {
+        self.link.get().map_or(48_000.0, |s| f64::from_bits(s.rate.load(std::sync::atomic::Ordering::Relaxed)))
+    }
+    fn watch(&self) -> Option<&crate::effect::Watch> {
+        self.link.get().map(|s| &s.watch)
     }
     fn get(&self, pos: usize) -> f64 {
         self.kind.params[pos].denormalise(self.values.borrow()[pos])
@@ -560,7 +645,7 @@ impl IPluginFactoryTrait for Factory {
         let made: Option<ComPtr<FUnknown>> = kinds().iter().find_map(|k| {
             let (p, c) = cids(k);
             if want == p {
-                ComWrapper::new(Processor { shared: Shared::new(k), runner: UnsafeCell::new(None), rate: Cell::new(48_000.0) }).to_com_ptr()
+                ComWrapper::new(Processor::new(k)).to_com_ptr()
             } else if want == c {
                 ComWrapper::new(Controller::new(k)).to_com_ptr()
             } else {
@@ -631,4 +716,31 @@ extern "system" fn InitDll() -> bool {
 #[unsafe(no_mangle)]
 extern "system" fn ExitDll() -> bool {
     true
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_controller_finds_the_processor_it_is_connected_to() {
+        let kind = crate::effect::kind_by_id("rs.daw.compressor").unwrap();
+        let other = crate::effect::kind_by_id("rs.daw.limiter").unwrap();
+        let host = daw_host::vst3_host_context() as *mut FUnknown;
+        let processor = ComWrapper::new(Processor::new(kind));
+        let decoy = ComWrapper::new(Processor::new(other));
+        let controller = ComWrapper::new(Controller::new(kind));
+        let point = controller.to_com_ptr::<IConnectionPoint>().unwrap();
+        unsafe {
+            processor.initialize(host);
+            decoy.initialize(host);
+            controller.initialize(host);
+            decoy.connect(point.as_ptr());
+            assert!(controller.link.get().is_none(), "another effect's processor isn't taken");
+            processor.connect(point.as_ptr());
+        }
+        assert!(controller.link.get().is_some_and(|s| Arc::ptr_eq(s, &processor.shared)), "it found its own");
+        use crate::editor::Params;
+        assert!(controller.0.watch().is_some(), "so its editor can show the sound");
+    }
 }

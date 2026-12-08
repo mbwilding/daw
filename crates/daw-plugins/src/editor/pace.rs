@@ -18,14 +18,15 @@ pub(crate) const WM_FRAME: u32 = WM_APP + 0x0D;
 /// A count that moves whenever the values an editor shows change.
 pub(crate) enum Changes {
     Shared(Arc<Shared>),
-    Count(Arc<AtomicU32>),
+    /// A count, and the effect's sound once it's known which effect the count belongs to.
+    Count(Arc<AtomicU32>, Arc<std::sync::OnceLock<Arc<Shared>>>),
 }
 
 impl Changes {
     fn get(&self) -> u32 {
         match self {
             Changes::Shared(s) => s.changes().wrapping_add(s.watch.heard.load(Ordering::Acquire)),
-            Changes::Count(c) => c.load(Ordering::Acquire),
+            Changes::Count(c, link) => c.load(Ordering::Acquire).wrapping_add(link.get().map_or(0, |s| s.watch.heard.load(Ordering::Acquire))),
         }
     }
 }
