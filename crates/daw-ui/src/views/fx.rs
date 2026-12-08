@@ -479,19 +479,10 @@ fn editor(s: &State, owner: Option<TrackId>, focus: Option<usize>) -> El {
             if draws { page.min_h(s.js_gfx.page()) } else { page }
         }
         Some(Builtin::Eq(e)) => super::eq::view(s, owner, k, e),
-        Some(Builtin::Multiband(m)) => super::multiband::view(s, owner, k, m),
-        Some(b @ (Builtin::Compressor(_) | Builtin::Gate(_) | Builtin::Limiter(_) | Builtin::Clipper(_))) => super::dynamics::view(s, owner, k, b),
-        Some(b @ Builtin::Transient(t)) => daw_gui::editors::transient::view(s, owner, k, b, t),
-        Some(Builtin::Saturation(m)) => super::saturation::view(s, owner, k, m),
-        Some(Builtin::Delay(d)) => super::delay::view(s, owner, k, d),
-        Some(Builtin::Reverb(r)) => super::reverb::view(s, owner, k, r),
         Some(Builtin::Convolution(c)) => super::convolution::view(s, owner, k, c),
-        Some(Builtin::DeEsser(d)) => super::de_esser::view(s, owner, k, d),
-        Some(Builtin::Filter(f)) => super::filter::view(s, owner, k, f),
-        Some(b @ (Builtin::Chorus(_) | Builtin::Flanger(_) | Builtin::Phaser(_))) => super::sweep::view(s, owner, k, b),
         Some(Builtin::Amp(a)) => super::amp::amp_view(s, owner, k, a),
         Some(Builtin::Cab(c)) => super::amp::cab_view(s, owner, k, c),
-        Some(b) => super::motion::view(s, owner, k, b),
+        Some(b) => daw_gui::editors::view(s, owner, k, b).unwrap_or_else(el),
     });
     col().key("fx-editor").grow(1.0).min_w(0.0).min_h(0.0).scroll(rune_ui::ScrollSpec::default()).child(body).on_layout_tx(|s: &mut State, r, tx| {
         s.embedded.viewport = Some(r);

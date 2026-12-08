@@ -11,15 +11,18 @@ pub mod capture_bar;
 pub mod automation;
 pub mod convolution;
 pub mod curve;
-pub mod de_esser;
-pub mod delay;
+#[cfg(test)]
+mod de_esser;
+#[cfg(test)]
+mod delay;
 pub mod browser;
 pub mod collab;
 pub mod colour_picker;
 pub mod devices;
 pub mod code;
 pub mod dock;
-pub mod dynamics;
+#[cfg(test)]
+mod dynamics;
 pub mod eq;
 pub mod eq_compare;
 pub mod eq_pick;
@@ -41,7 +44,8 @@ pub mod point_editor;
 pub mod marks;
 #[cfg(test)]
 mod mouse_tests;
-pub mod multiband;
+#[cfg(test)]
+mod multiband;
 pub mod menus;
 pub mod metronome;
 pub mod loop_defaults;
@@ -66,12 +70,15 @@ pub mod render;
 pub mod render_progress;
 pub mod modulation_flow;
 pub mod modulation;
-pub mod motion;
-pub mod sweep;
+#[cfg(test)]
+mod motion;
+#[cfg(test)]
+mod sweep;
 pub mod reverb;
 pub mod rigs;
 pub mod synthesiser;
-pub mod saturation;
+#[cfg(test)]
+mod saturation;
 pub mod strip;
 pub mod save;
 pub mod toolbar;
