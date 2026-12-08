@@ -3,7 +3,7 @@
 //! there's something to show (`pace`).
 
 use super::pace::{self, Slot, WM_FRAME};
-use super::{Source, View, spec};
+use super::{Params, View, spec};
 use rune_plugin::embed::LayerHost;
 use rune_plugin::raw_window_handle::{RawDisplayHandle, RawWindowHandle, Win32WindowHandle, WindowsDisplayHandle};
 use std::cell::RefCell;
@@ -58,7 +58,6 @@ pub(crate) fn scale_of(hwnd: *mut std::ffi::c_void) -> f32 {
 
 struct Inner {
     ui: LayerHost<View>,
-    source: Source,
     slot: Arc<Slot>,
     scale: f32,
     tracking: bool,
@@ -79,7 +78,7 @@ impl Window {
     ///
     /// # Safety
     /// `parent` must be a live window on this thread, outliving the one returned.
-    pub(crate) unsafe fn open(parent: *mut std::ffi::c_void, source: Source, pixels: (u32, u32), scale: f32) -> Result<Window, String> {
+    pub(crate) unsafe fn open(parent: *mut std::ffi::c_void, params: std::rc::Rc<dyn Params>, pixels: (u32, u32), scale: f32) -> Result<Window, String> {
         let module = module();
         register(module);
         let hwnd = unsafe { CreateWindowExW(0, CLASS.as_ptr(), std::ptr::null(), WS_CHILD | WS_VISIBLE | WS_CLIPCHILDREN | WS_CLIPSIBLINGS, 0, 0, pixels.0 as i32, pixels.1 as i32, parent as HWND, std::ptr::null_mut(), module, std::ptr::null()) };
@@ -87,8 +86,8 @@ impl Window {
         let mut handle = Win32WindowHandle::new(id);
         handle.hinstance = NonZeroIsize::new(module as isize);
         let points = (pixels.0 as f32 / scale, pixels.1 as f32 / scale);
-        let view = View::new(&source);
-        let slot = Slot::new(hwnd, source.changes());
+        let slot = Slot::new(hwnd, params.changes());
+        let view = View::new(params);
         let wake = slot.clone();
         // SAFETY: the window lives until `Drop`, which drops the host first, on this thread.
         let made = unsafe { LayerHost::from_window_handle(RawDisplayHandle::Windows(WindowsDisplayHandle::new()), RawWindowHandle::Win32(handle), &spec(), view, points, scale, true, Arc::new(move || wake.want())) };
@@ -99,7 +98,7 @@ impl Window {
                 return Err(e);
             }
         };
-        let inner = Box::into_raw(Box::new(RefCell::new(Inner { ui, source, slot: slot.clone(), scale, tracking: false })));
+        let inner = Box::into_raw(Box::new(RefCell::new(Inner { ui, slot: slot.clone(), scale, tracking: false })));
         unsafe { SetWindowLongPtrW(hwnd, GWLP_USERDATA, inner as isize) };
         pace::add(slot.clone());
         Ok(Window { hwnd, inner, slot })
@@ -136,8 +135,7 @@ impl Drop for Window {
 
 impl Inner {
     fn draw(&mut self) {
-        let source = &self.source;
-        self.ui.runtime_mut().update_if(|v, _| source.fill(&mut v.values));
+        self.ui.runtime_mut().update_if(|v, _| v.refresh());
         let f = self.ui.frame();
         self.slot.drew(f.animating, f.wake_after_secs);
     }

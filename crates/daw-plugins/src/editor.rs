@@ -1,94 +1,225 @@
-//! The plugins' editors: a window of their own inside the host's, drawn by rune. For now each
-//! shows its effect's parameters as they stand; the app's own editors come later.
+//! The plugins' editors: the app's own, drawn by rune in a window of their own inside the
+//! host's, changing the effect through its parameters as the host sees them.
 
-mod pace;
+pub(crate) mod pace;
 mod win32;
 
-use crate::effect::{Kind, Shared};
-use rune_plugin::{AppSpec, Cx, El, ScrollSpec, TextStyle, col, oklch, row, text};
+pub(crate) use crate::effect::ParamEdit;
+use crate::effect::Kind;
+use daw_core::TrackId;
+use daw_core::fx::Builtin;
+use daw_gui::fx_host::FxHost;
+use daw_gui::fx_kit::{GAP, HEAD_H};
+use daw_gui::fx_ui::FxUi;
+use daw_gui::kit::Gesture;
+use daw_gui::theme::{AMBER_TEXT, NAME, PANEL, SMALL, TEXT};
+use rune_plugin::{AppSpec, Cx, El, ScrollSpec, TextEdit, col, row, text};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
-use std::sync::Arc;
-use std::sync::atomic::AtomicU32;
 
 pub(crate) use win32::Window;
 
 /// The editor's size before the host asks for another, and the smallest it goes, in points.
-const SIZE: (f32, f32) = (480.0, 360.0);
-const SMALLEST: (f32, f32) = (240.0, 160.0);
+const SIZE: (f32, f32) = (920.0, 600.0);
+const SMALLEST: (f32, f32) = (560.0, 400.0);
 
-/// Where an editor reads the parameters from: the plugin's own values (CLAP), or a VST3
-/// controller's, from 0 to 1, with a count it moves on each change.
-pub(crate) enum Source {
-    Shared(Arc<Shared>),
-    Normalised(&'static Kind, Rc<RefCell<Vec<f64>>>, Arc<AtomicU32>),
+/// Where an editor reads its effect's parameters, and where the changes made in it go.
+pub(crate) trait Params {
+    fn kind(&self) -> &'static Kind;
+    /// A count that moves whenever the values change.
+    fn changes(&self) -> pace::Changes;
+    /// Parameter `pos`'s plain value.
+    fn get(&self, pos: usize) -> f64;
+    /// The settings beyond the parameters.
+    fn template(&self) -> Builtin {
+        self.kind().default
+    }
+    /// The sample rate the effect runs at.
+    fn rate(&self) -> f64 {
+        48_000.0
+    }
+    fn edit(&self, e: ParamEdit);
 }
 
-impl Source {
-    fn kind(&self) -> &'static Kind {
-        match self {
-            Source::Shared(s) => s.kind,
-            Source::Normalised(k, ..) => k,
-        }
-    }
-
-    fn changes(&self) -> pace::Changes {
-        match self {
-            Source::Shared(s) => pace::Changes::Shared(s.clone()),
-            Source::Normalised(.., c) => pace::Changes::Count(c.clone()),
-        }
-    }
-
-    /// Bring `values` up to date, saying whether any changed.
-    fn fill(&self, values: &mut [f64]) -> bool {
-        let mut changed = false;
-        let mut put = |slot: &mut f64, v: f64| {
-            if *slot != v {
-                *slot = v;
-                changed = true;
-            }
-        };
-        match self {
-            Source::Shared(s) => values.iter_mut().enumerate().for_each(|(i, slot)| put(slot, s.get(i))),
-            Source::Normalised(k, n, _) => values.iter_mut().zip(k.params.iter().zip(n.borrow().iter())).for_each(|(slot, (p, &n))| put(slot, p.denormalise(n))),
-        }
-        changed
-    }
-}
-
-#[derive(Default)]
+/// An open editor's state: the effect as its parameters make it, and what the app's editors
+/// keep while shown.
 pub(crate) struct View {
-    kind: Option<&'static Kind>,
+    params: Rc<dyn Params>,
+    kind: &'static Kind,
     values: Vec<f64>,
+    builtin: Builtin,
+    ui: FxUi<View>,
+    spare: TextEdit,
+    notice: Option<String>,
+    /// The parameters the gesture under way has begun on, and the values before it.
+    touched: Vec<usize>,
+    before: Option<Vec<f64>>,
+    /// The parameters listening changed, with the values to put back.
+    heard: Option<Vec<(usize, f64)>>,
 }
 
 impl View {
-    fn new(source: &Source) -> View {
-        let kind = source.kind();
-        let mut values = vec![f64::NAN; kind.params.len()];
-        source.fill(&mut values);
-        View { kind: Some(kind), values }
+    fn new(params: Rc<dyn Params>) -> View {
+        let kind = params.kind();
+        let values: Vec<f64> = (0..kind.params.len()).map(|pos| params.get(pos)).collect();
+        let builtin = kind.with_values(&params.template(), &values);
+        View { params, kind, values, builtin, ui: FxUi::default(), spare: TextEdit::default(), notice: None, touched: Vec::new(), before: None, heard: None }
+    }
+
+    /// Bring the values up to date with the host's, saying whether any changed.
+    fn refresh(&mut self) -> bool {
+        let mut changed = false;
+        for (pos, v) in self.values.iter_mut().enumerate() {
+            let now = self.params.get(pos);
+            if *v != now {
+                *v = now;
+                changed = true;
+            }
+        }
+        if changed {
+            self.builtin = self.kind.with_values(&self.params.template(), &self.values);
+        }
+        changed
+    }
+
+    /// The values `b` makes, keeping those it doesn't hold.
+    fn values_for(&self, b: &Builtin) -> Vec<f64> {
+        let mut next = self.values.clone();
+        self.kind.fill_values(b, &mut next);
+        next
+    }
+
+    fn end_gesture(&mut self) {
+        for pos in self.touched.drain(..) {
+            self.params.edit(ParamEdit::End(pos));
+        }
+        self.before = None;
+    }
+
+    fn cancel_gesture(&mut self) {
+        if let Some(before) = self.before.take() {
+            for &pos in &self.touched {
+                if self.values[pos] != before[pos] {
+                    self.params.edit(ParamEdit::Set(pos, before[pos]));
+                }
+            }
+            self.builtin = self.kind.with_values(&self.params.template(), &before);
+            self.values = before;
+        }
+        self.end_gesture();
     }
 }
 
-const BAR: f32 = 120.0;
+impl FxHost for View {
+    fn ui(&self) -> &FxUi<Self> {
+        &self.ui
+    }
 
-fn view(v: &View, _: &mut Cx<View>) -> El {
-    let Some(kind) = v.kind else { return col() };
-    let rows = kind.params.iter().zip(&v.values).map(|(p, &x)| {
-        row().key(format!("param-{}", p.id)).w_full().h(22.0).gap(10.0).items_center()
-            .child(text(p.name.as_str()).grow(1.0).min_w(0.0).color(oklch(0.78, 0.01, 265.0)))
-            .child(row().w(BAR).h(4.0).radius(2.0).fill(oklch(0.3, 0.02, 265.0))
-                .child(row().w(BAR * p.normalise(x) as f32).h_full().radius(2.0).fill(oklch(0.7, 0.13, 220.0))))
-            .child(text(p.text(x)).w(90.0).color(oklch(0.95, 0.0, 0.0)))
-    });
-    col().key("root").w_full().h_full().padding(16.0).gap(12.0).fill(oklch(0.18, 0.02, 265.0))
-        .child(text(kind.name).font(TextStyle::new(18.0, 600.0)))
-        .child(col().key("params").w_full().grow(1.0).min_h(0.0).gap(2.0).scroll(ScrollSpec::default()).children(rows))
+    fn ui_mut(&mut self) -> &mut FxUi<Self> {
+        &mut self.ui
+    }
+
+    fn builtin(&self, _: Option<TrackId>, _: usize) -> Option<&Builtin> {
+        Some(&self.builtin)
+    }
+
+    fn open_fx(&self) -> Option<(Option<TrackId>, usize)> {
+        Some((None, 0))
+    }
+
+    fn fx_id(&self, _: Option<TrackId>, _: usize) -> Option<u32> {
+        Some(0)
+    }
+
+    fn change_builtin(&mut self, _: Option<TrackId>, _: usize, _: &str, g: Gesture, f: impl FnOnce(&mut Builtin)) {
+        if g == Gesture::Cancel {
+            return self.cancel_gesture();
+        }
+        let mut b = self.builtin;
+        f(&mut b);
+        let next = self.values_for(&b);
+        if self.before.is_none() && g != Gesture::Step {
+            self.before = Some(self.values.clone());
+        }
+        for (pos, (&now, &was)) in next.iter().zip(&self.values).enumerate() {
+            if now == was {
+                continue;
+            }
+            if !self.touched.contains(&pos) {
+                self.params.edit(ParamEdit::Begin(pos));
+                self.touched.push(pos);
+            }
+            self.params.edit(ParamEdit::Set(pos, now));
+        }
+        self.values = next;
+        self.builtin = b;
+        if matches!(g, Gesture::Commit | Gesture::Step) {
+            self.end_gesture();
+        }
+    }
+
+    fn listen(&mut self, _: Option<TrackId>, _: usize, f: impl FnOnce(&mut Builtin)) {
+        let mut b = self.builtin;
+        f(&mut b);
+        let next = self.values_for(&b);
+        let heard = self.heard.get_or_insert_with(Vec::new);
+        for (pos, (&now, &was)) in next.iter().zip(&self.values).enumerate() {
+            if now != was {
+                if !heard.iter().any(|&(p, _)| p == pos) {
+                    heard.push((pos, was));
+                }
+                self.params.edit(ParamEdit::Hear(pos, now));
+            }
+        }
+        self.values = next;
+        self.builtin = b;
+    }
+
+    fn listening(&self) -> bool {
+        self.heard.is_some()
+    }
+
+    fn unlisten(&mut self) {
+        let Some(heard) = self.heard.take() else { return };
+        for (pos, v) in heard {
+            self.params.edit(ParamEdit::Hear(pos, v));
+            self.values[pos] = v;
+        }
+        self.builtin = self.kind.with_values(&self.params.template(), &self.values);
+    }
+
+    fn spare_edit(&mut self) -> &mut TextEdit {
+        &mut self.spare
+    }
+
+    fn notice(&mut self, text: String) {
+        self.notice = Some(text);
+    }
+
+    fn frame(&self, _: Option<TrackId>, _: usize, display: El, bar: El, cards: El) -> El {
+        let head = row().h(HEAD_H).gap(10.0).center_y().child(text(self.kind.name).font(NAME).color(TEXT())).child(bar);
+        let notice = self.notice.as_deref().map(|n| text(n.to_string()).font(SMALL).color(AMBER_TEXT()));
+        col().grow(1.0).min_w(0.0).gap(GAP).child(head).child(display).child(cards).children(notice)
+    }
+}
+
+fn view(v: &View, cx: &mut Cx<View>) -> El {
+    daw_gui::typing::mirror(v.ui.typing.as_ref());
+    daw_gui::fx_kit::show_rate(v.params.rate() as u32);
+    cx.foreground(TEXT());
+    if let Some(size) = cx.layout_size("fx-display") {
+        v.ui.fx_lives.size.set(size);
+    }
+    if let Some(size) = cx.layout_size("fx-editor") {
+        v.ui.fx_lives.room.set(size);
+    }
+    v.ui.fx_lives.graph.set([0.0, -60.0, 0.0]);
+    let body = daw_gui::editors::view(v, None, 0, &v.builtin).unwrap_or_else(|| v.frame(None, 0, rune_plugin::el(), rune_plugin::el(), daw_gui::fx_kit::knob_row(v, &v.builtin, None, 0)));
+    col().key("fx-editor").w_full().h_full().padding(14.0).fill(PANEL()).scroll(ScrollSpec::default()).child(body)
 }
 
 fn spec() -> AppSpec<View> {
-    AppSpec::new("daw", SIZE, View::default, view)
+    AppSpec::new("daw", SIZE, || unreachable!("an editor's state comes from its plugin"), view)
 }
 
 /// A plugin's editor as the host sees it: its size and scale, and its window while open.
@@ -121,12 +252,12 @@ impl Editor {
     ///
     /// # Safety
     /// `parent` must be a live window on this thread, kept until [`Self::close`].
-    pub(crate) unsafe fn open(&self, parent: *mut std::ffi::c_void, source: Source) -> bool {
+    pub(crate) unsafe fn open(&self, parent: *mut std::ffi::c_void, params: Rc<dyn Params>) -> bool {
         self.close();
         if self.scale.get().is_none() {
             self.scale.set(Some(win32::scale_of(parent)));
         }
-        match unsafe { Window::open(parent, source, self.pixels(), self.scale()) } {
+        match unsafe { Window::open(parent, params, self.pixels(), self.scale()) } {
             Ok(w) => {
                 *self.window.borrow_mut() = Some(w);
                 true
@@ -157,6 +288,93 @@ impl Editor {
     pub(crate) fn show(&self, on: bool) {
         if let Some(w) = self.window.borrow().as_ref() {
             w.show(on);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::effect::kinds;
+    use std::sync::Arc;
+    use std::sync::atomic::AtomicU32;
+
+    /// Parameters kept here, with every change the editor sends.
+    struct Fake {
+        kind: &'static Kind,
+        values: RefCell<Vec<f64>>,
+        sent: RefCell<Vec<ParamEdit>>,
+        changes: Arc<AtomicU32>,
+    }
+
+    impl Params for Fake {
+        fn kind(&self) -> &'static Kind {
+            self.kind
+        }
+        fn changes(&self) -> pace::Changes {
+            pace::Changes::Count(self.changes.clone())
+        }
+        fn get(&self, pos: usize) -> f64 {
+            self.values.borrow()[pos]
+        }
+        fn edit(&self, e: ParamEdit) {
+            if let ParamEdit::Set(pos, v) | ParamEdit::Hear(pos, v) = e {
+                self.values.borrow_mut()[pos] = v;
+            }
+            self.sent.borrow_mut().push(e);
+        }
+    }
+
+    fn fake(name: &str) -> Rc<Fake> {
+        let kind = kinds().iter().find(|k| k.name == name).unwrap();
+        Rc::new(Fake { kind, values: RefCell::new(kind.params.iter().map(|p| p.default).collect()), sent: RefCell::new(Vec::new()), changes: Default::default() })
+    }
+
+    #[test]
+    fn a_drag_is_one_gesture_on_each_parameter_it_moves() {
+        let p = fake("Compressor");
+        let mut v = View::new(p.clone());
+        let threshold = p.kind.params.iter().position(|q| q.name == "Threshold").unwrap();
+        let index = daw_gui::fx_kit::param_named(&v.builtin, "Threshold").unwrap();
+        for (g, db) in [(Gesture::Begin, -20.0), (Gesture::Update, -24.0), (Gesture::Commit, -30.0)] {
+            v.change_builtin(None, 0, "", g, |b| b.set(index, db));
+        }
+        assert_eq!(*p.sent.borrow(), [ParamEdit::Begin(threshold), ParamEdit::Set(threshold, -20.0), ParamEdit::Set(threshold, -24.0), ParamEdit::Set(threshold, -30.0), ParamEdit::End(threshold)]);
+        assert_eq!(v.builtin.get(index), Some(-30.0));
+
+        p.sent.borrow_mut().clear();
+        v.change_builtin(None, 0, "", Gesture::Begin, |b| b.set(index, -10.0));
+        v.change_builtin(None, 0, "", Gesture::Cancel, |_| {});
+        assert_eq!(*p.sent.borrow(), [ParamEdit::Begin(threshold), ParamEdit::Set(threshold, -10.0), ParamEdit::Set(threshold, -30.0), ParamEdit::End(threshold)]);
+        assert_eq!(v.builtin.get(index), Some(-30.0));
+    }
+
+    #[test]
+    fn listening_changes_the_sound_alone_and_puts_it_back() {
+        let p = fake("De-esser");
+        let mut v = View::new(p.clone());
+        v.listen(None, 0, |b| {
+            if let Builtin::DeEsser(d) = b {
+                d.listen = true;
+            }
+        });
+        assert!(v.listening() && matches!(v.builtin, Builtin::DeEsser(d) if d.listen));
+        v.unlisten();
+        assert!(!v.listening() && matches!(v.builtin, Builtin::DeEsser(d) if !d.listen));
+        assert!(p.sent.borrow().iter().all(|e| matches!(e, ParamEdit::Hear(..))));
+    }
+
+    #[test]
+    fn every_kind_draws_its_editor() {
+        for kind in kinds() {
+            let p = fake(kind.name);
+            let mut rt = rune_plugin::App::new(spec()).init(move || View::new(p)).headless_runtime(SIZE, rune_plugin::Env::new(true, 1.0));
+            rt.frame(0.0);
+            rt.frame(1.0 / 60.0);
+            let keys: Vec<String> = rt.elements().iter().filter_map(|e| e.key.clone()).collect();
+            assert!(keys.iter().any(|k| k == "fx-editor"), "{}", kind.name);
+            let drawn_here = daw_gui::editors::view(&View::new(fake(kind.name)), None, 0, &kind.default).is_some();
+            assert_eq!(keys.iter().any(|k| k == "fx-display"), drawn_here, "{}", kind.name);
         }
     }
 }

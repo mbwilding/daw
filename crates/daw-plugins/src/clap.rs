@@ -1,6 +1,6 @@
 //! Every built-in effect as a CLAP plugin, from one library.
 
-use crate::effect::{Kind, Runner, Shared, kinds};
+use crate::effect::{Kind, ParamEdit, Runner, Shared, kinds};
 use clap_sys::audio_buffer::clap_audio_buffer;
 use clap_sys::entry::clap_plugin_entry;
 use clap_sys::events::*;
@@ -18,7 +18,7 @@ use clap_sys::version::CLAP_VERSION;
 use std::cell::UnsafeCell;
 use std::ffi::{CStr, CString, c_char, c_void};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 
 /// A descriptor for each kind, with the strings it points to kept alive.
 struct Described {
@@ -92,8 +92,45 @@ struct Plugin {
     /// Only touched on the audio thread, or while the plugin is inactive.
     runner: UnsafeCell<Option<Runner>>,
     rate: AtomicU64,
+    outbox: Arc<Outbox>,
     #[cfg(windows)]
     editor: crate::editor::Editor,
+}
+
+/// Changes made in the editor, on their way to the host as events from the audio thread or a
+/// flush.
+struct Outbox {
+    send: Mutex<rtrb::Producer<ParamEdit>>,
+    take: Mutex<rtrb::Consumer<ParamEdit>>,
+}
+
+impl Outbox {
+    fn new() -> Arc<Outbox> {
+        let (send, take) = rtrb::RingBuffer::new(1024);
+        Arc::new(Outbox { send: Mutex::new(send), take: Mutex::new(take) })
+    }
+}
+
+/// Hand the host the editor's changes waiting for it.
+fn give_params(me: &Plugin, out: *const clap_output_events) {
+    let Some(try_push) = (unsafe { out.as_ref() }).and_then(|o| o.try_push) else { return };
+    let Ok(mut take) = me.outbox.take.try_lock() else { return };
+    let header = |size: usize, type_: u16| clap_event_header { size: size as u32, time: 0, space_id: CLAP_CORE_EVENT_SPACE_ID, type_, flags: 0 };
+    let params = &me.shared.kind.params;
+    while let Ok(e) = take.pop() {
+        match e {
+            ParamEdit::Begin(pos) | ParamEdit::End(pos) => {
+                let type_ = if matches!(e, ParamEdit::Begin(_)) { CLAP_EVENT_PARAM_GESTURE_BEGIN } else { CLAP_EVENT_PARAM_GESTURE_END };
+                let ev = clap_event_param_gesture { header: header(size_of::<clap_event_param_gesture>(), type_), param_id: params[pos].id };
+                unsafe { try_push(out, &ev.header) };
+            }
+            ParamEdit::Set(pos, value) => {
+                let ev = clap_event_param_value { header: header(size_of::<clap_event_param_value>(), CLAP_EVENT_PARAM_VALUE), param_id: params[pos].id, cookie: std::ptr::null_mut(), note_id: -1, port_index: -1, channel: -1, key: -1, value };
+                unsafe { try_push(out, &ev.header) };
+            }
+            ParamEdit::Hear(..) => {}
+        }
+    }
 }
 
 // SAFETY: `runner` follows CLAP's threading rules, above; the rest is shared safely.
@@ -158,6 +195,7 @@ unsafe extern "C" fn process(p: *const clap_plugin, pr: *const clap_process) -> 
     let me = this(p);
     let pr = unsafe { &*pr };
     take_params(&me.shared, pr.in_events);
+    give_params(me, pr.out_events);
     let Some(runner) = (unsafe { &mut *me.runner.get() }) else { return CLAP_PROCESS_ERROR };
     if pr.audio_outputs_count == 0 || pr.audio_inputs_count == 0 {
         return CLAP_PROCESS_CONTINUE;
@@ -232,8 +270,9 @@ unsafe extern "C" fn text_to_value(p: *const clap_plugin, id: clap_id, text: *co
         None => false,
     }
 }
-unsafe extern "C" fn flush(p: *const clap_plugin, inp: *const clap_input_events, _: *const clap_output_events) {
+unsafe extern "C" fn flush(p: *const clap_plugin, inp: *const clap_input_events, out: *const clap_output_events) {
     take_params(&this(p).shared, inp);
+    give_params(this(p), out);
 }
 static PARAMS: clap_plugin_params = clap_plugin_params { count: Some(params_count), get_info: Some(param_info), get_value: Some(param_value), value_to_text: Some(value_to_text), text_to_value: Some(text_to_value), flush: Some(flush) };
 
@@ -323,6 +362,7 @@ unsafe extern "C" fn create(_: *const clap_plugin_factory, host: *const clap_hos
         shared: Shared::new(k),
         runner: UnsafeCell::new(None),
         rate: AtomicU64::new(48_000f64.to_bits()),
+        outbox: Outbox::new(),
         #[cfg(windows)]
         editor: Default::default(),
         raw: clap_plugin {
@@ -348,7 +388,51 @@ unsafe extern "C" fn create(_: *const clap_plugin_factory, host: *const clap_hos
 #[cfg(windows)]
 mod gui {
     use super::*;
-    use crate::editor::Source;
+    use crate::editor::Params;
+    use crate::editor::pace::Changes;
+    use daw_core::fx::Builtin;
+    use std::rc::Rc;
+
+    /// The editor's way to the plugin's parameters, and to the host.
+    struct Link {
+        shared: Arc<Shared>,
+        outbox: Arc<Outbox>,
+        host: *const clap_host,
+    }
+
+    impl Params for Link {
+        fn kind(&self) -> &'static Kind {
+            self.shared.kind
+        }
+        fn changes(&self) -> Changes {
+            Changes::Shared(self.shared.clone())
+        }
+        fn get(&self, pos: usize) -> f64 {
+            self.shared.get(pos)
+        }
+        fn template(&self) -> Builtin {
+            self.shared.template()
+        }
+        fn rate(&self) -> f64 {
+            f64::from_bits(self.shared.rate.load(Ordering::Relaxed))
+        }
+        fn edit(&self, e: ParamEdit) {
+            if let ParamEdit::Set(pos, v) | ParamEdit::Hear(pos, v) = e {
+                self.shared.set(pos, v);
+            }
+            if matches!(e, ParamEdit::Hear(..)) {
+                return;
+            }
+            if let Ok(mut send) = self.outbox.send.lock() {
+                let _ = send.push(e);
+            }
+            let host = self.host;
+            let ext = unsafe { (*host).get_extension.map_or(std::ptr::null(), |f| f(host, CLAP_EXT_PARAMS.as_ptr())) } as *const clap_host_params;
+            if let Some(flush) = unsafe { ext.as_ref() }.and_then(|e| e.request_flush) {
+                unsafe { flush(host) };
+            }
+        }
+    }
     use clap_sys::ext::gui::*;
 
     fn win32(api: *const c_char, floating: bool) -> bool {
@@ -404,7 +488,8 @@ mod gui {
     }
     unsafe extern "C" fn set_parent(p: *const clap_plugin, window: *const clap_window) -> bool {
         let me = this(p);
-        unsafe { me.editor.open((*window).specific.win32, Source::Shared(me.shared.clone())) }
+        let link = Link { shared: me.shared.clone(), outbox: me.outbox.clone(), host: me.host };
+        unsafe { me.editor.open((*window).specific.win32, Rc::new(link)) }
     }
     unsafe extern "C" fn set_transient(_: *const clap_plugin, _: *const clap_window) -> bool {
         false

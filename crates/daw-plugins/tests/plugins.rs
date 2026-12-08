@@ -188,7 +188,7 @@ fn draws_its_editor(format: Format) {
     plugin.set(ceiling, -2.5);
     let pic = plugin.picture_hidden(std::time::Duration::from_millis(1500)).unwrap_or_else(|e| panic!("{format:?}: {e}"));
     let (w, h) = (pic.width as f32, pic.height as f32);
-    assert!((w / h - 480.0 / 360.0).abs() < 0.02, "{format:?}: {w}x{h}");
+    assert!((w / h - 920.0 / 600.0).abs() < 0.02, "{format:?}: {w}x{h}");
     let px = |x: u32, y: u32| &pic.rgba[((y * pic.width + x) * 4) as usize..][..3];
     let corner = px(pic.width - 2, pic.height - 2);
     assert!(corner.iter().all(|&c| c < 50) && corner.iter().map(|&c| c as u32).sum::<u32>() > 20, "{format:?}: the background is rune's, {corner:?}");

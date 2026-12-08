@@ -340,17 +340,24 @@ fn set_path(v: &mut Value, path: &[Seg], to: Value) {
 impl Kind {
     /// Each parameter's value in `b`.
     pub fn values_of(&self, b: &Builtin) -> Vec<f64> {
+        let mut out: Vec<f64> = self.params.iter().map(|p| p.default).collect();
+        self.fill_values(b, &mut out);
+        out
+    }
+
+    /// Set each value in `out` that `b` holds to its value there, leaving the sidechain switch
+    /// and the capture or impulse, which aren't in its settings.
+    pub fn fill_values(&self, b: &Builtin, out: &mut [f64]) {
         let json = serde_json::to_value(b).unwrap_or_default();
         let inner = json.as_object().and_then(|o| o.values().next()).cloned().unwrap_or_default();
-        self.params
-            .iter()
-            .map(|p| match &p.what {
+        for (p, v) in self.params.iter().zip(out) {
+            *v = match &p.what {
                 What::Number { index, .. } => b.get(*index).map_or(p.default, |v| v as f64),
                 What::Choice { path, .. } if matches!(path.last(), Some(Seg::Band(_))) => at_path(&inner, path).is_some() as u8 as f64,
                 What::Choice { path, options, .. } => at_path(&inner, path).and_then(|v| options.iter().position(|o| o == v)).map_or(p.default, |i| i as f64),
-                What::External | What::Asset { .. } => p.default,
-            })
-            .collect()
+                What::External | What::Asset { .. } => continue,
+            };
+        }
     }
 
     /// `template` with `values` for each parameter.
@@ -387,6 +394,16 @@ impl Kind {
     }
 }
 
+/// A change an editor makes to parameter `pos`, by position in its kind's list, with plain
+/// values. `Hear` changes the sound for a moment without telling the host, to hear part of it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum ParamEdit {
+    Begin(usize),
+    Set(usize, f64),
+    End(usize),
+    Hear(usize, f64),
+}
+
 /// What a running instance and its host's threads share.
 pub struct Shared {
     pub kind: &'static Kind,
@@ -400,6 +417,8 @@ pub struct Shared {
     /// The audio thread found a number changed how the effect is built.
     rebuild: AtomicBool,
     pub bpm: AtomicU64,
+    /// The sample rate it last ran at.
+    pub rate: AtomicU64,
 }
 
 impl Shared {
@@ -413,6 +432,7 @@ impl Shared {
             worker: Mutex::new(None),
             rebuild: AtomicBool::new(false),
             bpm: AtomicU64::new(120f64.to_bits()),
+            rate: AtomicU64::new(48_000f64.to_bits()),
         })
     }
 
@@ -456,10 +476,14 @@ impl Shared {
         (0..self.values.len()).map(|k| self.get(k)).collect()
     }
 
+    /// The settings beyond the parameters, as the last state loaded had them.
+    pub fn template(&self) -> Builtin {
+        *self.template.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
     /// The settings the parameters make. Not for the audio thread.
     pub fn settings(&self) -> Builtin {
-        let template = *self.template.lock().unwrap_or_else(|e| e.into_inner());
-        self.kind.with_values(&template, &self.values())
+        self.kind.with_values(&self.template(), &self.values())
     }
 
     /// Whether it listens to its sidechain input.
@@ -556,6 +580,7 @@ pub struct Runner {
 impl Runner {
     /// Start running at `rate`. Not for the audio thread.
     pub fn new(shared: Arc<Shared>, rate: f64) -> Runner {
+        shared.rate.store(rate.to_bits(), Ordering::Relaxed);
         let base = shared.settings();
         let bpm = f64::from_bits(shared.bpm.load(Ordering::Relaxed));
         let fx = Box::new(shared.build(&base, rate));

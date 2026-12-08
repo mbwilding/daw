@@ -4,6 +4,7 @@
 #![allow(clippy::unnecessary_cast)]
 
 use crate::effect::{Kind, Runner, Shared, kinds};
+use daw_core::fx::Builtin;
 use std::cell::{Cell, RefCell, UnsafeCell};
 use std::ffi::{c_char, c_void};
 use std::rc::Rc;
@@ -234,12 +235,16 @@ impl IAudioProcessorTrait for Processor {
     }
 }
 
-struct Controller {
+struct Controller(Rc<Ctl>);
+
+/// A controller's state, shared with its editor.
+struct Ctl {
     kind: &'static Kind,
-    /// Each parameter's value, from 0 to 1, shared with its editor, and a count moved with each
-    /// change.
-    values: Rc<RefCell<Vec<f64>>>,
+    /// Each parameter's value, from 0 to 1, and a count moved with each change.
+    values: RefCell<Vec<f64>>,
     changes: Arc<std::sync::atomic::AtomicU32>,
+    /// The settings beyond the parameters, as the processor's state had them.
+    template: Cell<Builtin>,
     handler: RefCell<Option<ComPtr<IComponentHandler>>>,
     /// What decides the effect's latency, as the values last stood.
     key: Cell<(u32, u32)>,
@@ -249,19 +254,43 @@ impl Class for Controller {
     type Interfaces = (IEditController,);
 }
 
+impl std::ops::Deref for Controller {
+    type Target = Ctl;
+    fn deref(&self) -> &Ctl {
+        &self.0
+    }
+}
+
 impl Controller {
     fn new(kind: &'static Kind) -> Controller {
-        Controller { kind, values: Rc::new(RefCell::new(kind.params.iter().map(|p| p.normalise(p.default)).collect())), changes: Default::default(), handler: RefCell::new(None), key: Cell::new(kind.default.latency_key()) }
+        let values = RefCell::new(kind.params.iter().map(|p| p.normalise(p.default)).collect());
+        Controller(Rc::new(Ctl { kind, values, changes: Default::default(), template: Cell::new(kind.default), handler: RefCell::new(None), key: Cell::new(kind.default.latency_key()) }))
     }
+}
+
+impl Ctl {
 
     fn changed(&self) {
         self.changes.fetch_add(1, std::sync::atomic::Ordering::Release);
     }
 
+    /// Set parameter `pos` to `n`, from 0 to 1.
+    fn put(&self, pos: usize, n: f64) {
+        let n = n.clamp(0.0, 1.0);
+        let was = std::mem::replace(&mut self.values.borrow_mut()[pos], n);
+        if was == n {
+            return;
+        }
+        self.changed();
+        if self.kind.params[pos].is_choice() || self.kind.params[pos].name == "Lookahead" {
+            self.follow_latency();
+        }
+    }
+
     /// Tell the host the latency changed when a value changed what decides it.
     fn follow_latency(&self) {
         let plain: Vec<f64> = self.kind.params.iter().zip(self.values.borrow().iter()).map(|(p, &n)| p.denormalise(n)).collect();
-        let key = self.kind.with_values(&self.kind.default, &plain).latency_key();
+        let key = self.kind.with_values(&self.template.get(), &plain).latency_key();
         if self.key.replace(key) != key
             && let Some(h) = self.handler.borrow().as_ref()
         {
@@ -286,6 +315,7 @@ impl IEditControllerTrait for Controller {
             return kResultFalse;
         }
         *self.values.borrow_mut() = self.kind.params.iter().enumerate().map(|(k, p)| p.normalise(s.get(k))).collect();
+        self.template.set(s.template());
         self.key.set(s.settings().latency_key());
         self.changed();
         kResultOk
@@ -340,13 +370,7 @@ impl IEditControllerTrait for Controller {
     }
     unsafe fn setParamNormalized(&self, id: u32, value: f64) -> tresult {
         let Some(&pos) = self.kind.by_id.get(&id) else { return kInvalidArgument };
-        let was = std::mem::replace(&mut self.values.borrow_mut()[pos], value.clamp(0.0, 1.0));
-        if was != value {
-            self.changed();
-        }
-        if was != value && (self.kind.params[pos].is_choice() || self.kind.params[pos].name == "Lookahead") {
-            self.follow_latency();
-        }
+        self.put(pos, value);
         kResultOk
     }
     unsafe fn setComponentHandler(&self, handler: *mut IComponentHandler) -> tresult {
@@ -358,7 +382,7 @@ impl IEditControllerTrait for Controller {
         if name.is_null() || unsafe { std::ffi::CStr::from_ptr(name) } != unsafe { std::ffi::CStr::from_ptr(ViewType::kEditor) } {
             return std::ptr::null_mut();
         }
-        let view = View { kind: self.kind, values: self.values.clone(), changes: self.changes.clone(), editor: Default::default(), frame: RefCell::new(None) };
+        let view = View { ctl: self.0.clone(), editor: Default::default(), frame: RefCell::new(None) };
         ComWrapper::new(view).to_com_ptr::<IPlugView>().map_or(std::ptr::null_mut(), |p| p.into_raw())
     }
     #[cfg(not(windows))]
@@ -367,12 +391,51 @@ impl IEditControllerTrait for Controller {
     }
 }
 
+#[cfg(windows)]
+impl crate::editor::Params for Ctl {
+    fn kind(&self) -> &'static Kind {
+        self.kind
+    }
+    fn changes(&self) -> crate::editor::pace::Changes {
+        crate::editor::pace::Changes::Count(self.changes.clone())
+    }
+    fn get(&self, pos: usize) -> f64 {
+        self.kind.params[pos].denormalise(self.values.borrow()[pos])
+    }
+    fn template(&self) -> Builtin {
+        self.template.get()
+    }
+    fn edit(&self, e: crate::editor::ParamEdit) {
+        use crate::editor::ParamEdit;
+        let id = |pos: usize| self.kind.params[pos].id;
+        let handler = self.handler.borrow().clone();
+        match e {
+            ParamEdit::Begin(pos) => {
+                if let Some(h) = &handler {
+                    unsafe { h.beginEdit(id(pos)) };
+                }
+            }
+            ParamEdit::Set(pos, v) => {
+                let n = self.kind.params[pos].normalise(v);
+                self.put(pos, n);
+                if let Some(h) = &handler {
+                    unsafe { h.performEdit(id(pos), n) };
+                }
+            }
+            ParamEdit::End(pos) => {
+                if let Some(h) = &handler {
+                    unsafe { h.endEdit(id(pos)) };
+                }
+            }
+            ParamEdit::Hear(..) => {}
+        }
+    }
+}
+
 /// A controller's editor, in a window of its own inside the host's.
 #[cfg(windows)]
 struct View {
-    kind: &'static Kind,
-    values: Rc<RefCell<Vec<f64>>>,
-    changes: Arc<std::sync::atomic::AtomicU32>,
+    ctl: Rc<Ctl>,
     editor: crate::editor::Editor,
     frame: RefCell<Option<ComPtr<IPlugFrame>>>,
 }
@@ -406,8 +469,7 @@ impl IPlugViewTrait for View {
         if !hwnd(platform) || parent.is_null() {
             return kResultFalse;
         }
-        let source = crate::editor::Source::Normalised(self.kind, self.values.clone(), self.changes.clone());
-        if unsafe { self.editor.open(parent, source) } { kResultOk } else { kResultFalse }
+        if unsafe { self.editor.open(parent, self.ctl.clone()) } { kResultOk } else { kResultFalse }
     }
     unsafe fn removed(&self) -> tresult {
         self.editor.close();
