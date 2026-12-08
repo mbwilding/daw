@@ -419,7 +419,7 @@ pub fn view(s: &State, owner: Option<TrackId>, slot: usize, m: &Saturation) -> E
             Some(_) => Cursor::ResizeNs,
             None => s.hovered("saturation").unwrap_or(Cursor::Default),
         });
-    let shown = crate::cursor::hover(shown, "saturation", move |s, p| match read::<Saturation>(s, owner, slot).and_then(|m| hit(&m, p.x, p.w)) {
+    let shown = crate::cursor::hover::<State>(shown, "saturation", move |s, p| match read::<Saturation>(s, owner, slot).and_then(|m| hit(&m, p.x, p.w)) {
         Some((_, true)) => Cursor::ResizeEw,
         Some(_) => Cursor::ResizeNs,
         None => Cursor::Default,

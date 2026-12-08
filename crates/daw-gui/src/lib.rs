@@ -3,6 +3,8 @@
 
 extern crate rune_plugin as rune_ui;
 
+pub mod cursor;
+pub mod editors;
 pub mod fx_host;
 pub mod fx_lives;
 pub mod fx_ui;

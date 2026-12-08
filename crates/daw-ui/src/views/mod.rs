@@ -52,9 +52,8 @@ pub mod midi_import;
 pub mod notes;
 pub mod instrument;
 pub mod js_gfx;
-pub mod limiter;
-mod clipper;
-mod transient;
+#[cfg(test)]
+mod limiter;
 pub mod matrix;
 pub mod multiband_level;
 pub mod mixer;

@@ -9,6 +9,7 @@ publish = false
 
 [dependencies]
 daw-core.workspace = true
+daw-dsp.workspace = true
 rune-plugin.workspace = true
 serde.workspace = true
 

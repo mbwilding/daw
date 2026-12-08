@@ -2,7 +2,6 @@
 //! the curve to pull one out of it, drag a band to move it (Shift for fine), scroll to change its Q, right-click for its shape, slope and
 //! stereo placement.
 
-use std::sync::atomic::{AtomicU32, Ordering};
 use super::eq_pick::{self, bit};
 use super::fx_kit::{self, CHANGE_DB, FreqView, band_act, band_act_label, band_color, band_head, band_menu, bar, change, circle, controls, editor, group, knob_group, listen, listening, phase_pickers, picker, read, ring, second, switches, toggle, unlisten};
 use crate::app::State;
@@ -14,17 +13,7 @@ use rune_ui::{Cursor, Drag, El, Key, KeyEvent, Phase, PointerEvent, PopupItem, P
 
 pub const RANGES: [f32; 5] = [3.0, 6.0, 12.0, 18.0, 30.0];
 const POINTS: usize = 260;
-pub(crate) const RATE: f32 = 48_000.0;
-static SHOWN_RATE: AtomicU32 = AtomicU32::new(RATE as u32);
-
-/// The sample rate effect responses are drawn at: the one the project plays at.
-pub(crate) fn rate() -> f32 {
-    SHOWN_RATE.load(Ordering::Relaxed) as f32
-}
-
-pub(crate) fn show_rate(rate: u32) {
-    SHOWN_RATE.store(rate, Ordering::Relaxed);
-}
+pub(crate) use crate::views::fx_kit::{RATE, rate, show_rate};
 const HIT: f32 = 12.0;
 
 /// A band being dragged, as it was when the drag began.
@@ -819,7 +808,7 @@ pub fn view(s: &State, owner: Option<TrackId>, slot: usize, e: &Eq) -> El {
         .on_key(move |s: &mut State, k: &KeyEvent, _: &mut Tx| key(s, k, owner, slot))
         .help(HINT)
         .cursor(if s.eq_grab.is_some() { Cursor::Grabbing } else { s.hovered("eq").unwrap_or(Cursor::Default) });
-    let shown = crate::cursor::hover_mut(shown, "eq", move |s, p| {
+    let shown = crate::cursor::hover_mut::<State>(shown, "eq", move |s, p| {
         s.fx_view.pointer = Some([p.x, p.y]);
         let Some(e) = read::<Eq>(s, owner, slot) else { return Cursor::Default };
         let v = super::fx_view::view_at(s, owner, slot);

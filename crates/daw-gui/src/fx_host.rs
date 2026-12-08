@@ -12,7 +12,7 @@ use rune_ui::{El, PointerEvent, PopupMenu, TextEdit, WheelEvent};
 
 pub trait FxHost: std::ops::DerefMut<Target = FxUi<Self>> + Sized + 'static {
     /// The built-in effect in slot `slot` of `owner`'s chain.
-    fn builtin(&self, owner: Option<TrackId>, slot: usize) -> Option<Builtin>;
+    fn builtin(&self, owner: Option<TrackId>, slot: usize) -> Option<&Builtin>;
     /// The effect's id in its chain, which outlives moving it.
     fn fx_id(&self, owner: Option<TrackId>, slot: usize) -> Option<u32>;
     /// Change it as part of gesture `g`, named `label` for undo.
@@ -26,6 +26,12 @@ pub trait FxHost: std::ops::DerefMut<Target = FxUi<Self>> + Sized + 'static {
     fn spare_edit(&mut self) -> &mut TextEdit;
     /// Tell the user something went wrong.
     fn notice(&mut self, text: String);
+    /// Start the watched effect's loudness and peak readings again.
+    fn reset_loudness(&mut self) {}
+    /// Hold the watched effect's loudness readings where they are, or let them go.
+    fn pause_loudness(&mut self, on: bool) {
+        let _ = on;
+    }
     /// The editor around an effect's display, its bar and its cards.
     fn frame(&self, owner: Option<TrackId>, slot: usize, display: El, bar: El, cards: El) -> El;
     /// A menu with the keys that reach its items shown beside them.
@@ -38,6 +44,11 @@ pub trait FxHost: std::ops::DerefMut<Target = FxUi<Self>> + Sized + 'static {
         let _ = place;
         let along = if e.dy != 0.0 { e.dy } else { e.dx };
         Some(e.ticks.unwrap_or(along / 40.0) * if e.mods.ctrl || e.mods.cmd { 0.1 } else { 1.0 })
+    }
+    /// Whether another track drives the effect's side chain.
+    fn keyed(&self, owner: Option<TrackId>, slot: usize) -> bool {
+        let _ = (owner, slot);
+        false
     }
     /// The picker for which track drives the effect's side chain, where the host has them.
     fn key_picker(&self, id: TrackId, slot: usize) -> Option<El> {

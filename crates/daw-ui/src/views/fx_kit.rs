@@ -25,9 +25,6 @@ pub fn knobs_in(owner: Option<TrackId>, slot: usize, b: &Builtin, indices: impl 
 pub fn knob_group(title: &str, owner: Option<TrackId>, slot: usize, b: &Builtin, indices: impl IntoIterator<Item = usize>) -> El {
     daw_gui::fx_kit::knob_group::<State>(title, owner, slot, b, indices)
 }
-pub fn dial(owner: Option<TrackId>, slot: usize, b: &Builtin, index: usize, color: Color) -> El {
-    daw_gui::fx_kit::dial::<State>(owner, slot, b, index, color)
-}
 pub fn shown_dial(owner: Option<TrackId>, slot: usize, b: &Builtin, index: usize, color: Color, name: &'static str, shown: Option<&dyn Fn(f32) -> String>) -> El {
     daw_gui::fx_kit::shown_dial::<State>(owner, slot, b, index, color, name, shown)
 }

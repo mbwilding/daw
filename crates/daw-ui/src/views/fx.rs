@@ -481,7 +481,7 @@ fn editor(s: &State, owner: Option<TrackId>, focus: Option<usize>) -> El {
         Some(Builtin::Eq(e)) => super::eq::view(s, owner, k, e),
         Some(Builtin::Multiband(m)) => super::multiband::view(s, owner, k, m),
         Some(b @ (Builtin::Compressor(_) | Builtin::Gate(_) | Builtin::Limiter(_) | Builtin::Clipper(_))) => super::dynamics::view(s, owner, k, b),
-        Some(b @ Builtin::Transient(t)) => super::transient::view(s, owner, k, b, t),
+        Some(b @ Builtin::Transient(t)) => daw_gui::editors::transient::view(s, owner, k, b, t),
         Some(Builtin::Saturation(m)) => super::saturation::view(s, owner, k, m),
         Some(Builtin::Delay(d)) => super::delay::view(s, owner, k, d),
         Some(Builtin::Reverb(r)) => super::reverb::view(s, owner, k, r),
@@ -555,8 +555,8 @@ pub fn panel(s: &State) -> El {
 }
 
 impl daw_gui::fx_host::FxHost for State {
-    fn builtin(&self, owner: Option<TrackId>, slot: usize) -> Option<Builtin> {
-        self.chain(owner).get(slot).and_then(|x| x.builtin)
+    fn builtin(&self, owner: Option<TrackId>, slot: usize) -> Option<&Builtin> {
+        self.chain(owner).get(slot)?.builtin.as_ref()
     }
 
     fn fx_id(&self, owner: Option<TrackId>, slot: usize) -> Option<u32> {
@@ -598,6 +598,18 @@ impl daw_gui::fx_host::FxHost for State {
         self.notice = Some(text);
     }
 
+    fn reset_loudness(&mut self) {
+        if let Some(e) = self.engine.as_ref() {
+            e.reset_watch_loudness();
+        }
+    }
+
+    fn pause_loudness(&mut self, on: bool) {
+        if let Some(e) = self.engine.as_ref() {
+            e.pause_watch_loudness(on);
+        }
+    }
+
     fn frame(&self, owner: Option<TrackId>, slot: usize, display: rune_ui::El, bar: rune_ui::El, cards: rune_ui::El) -> rune_ui::El {
         super::fx_kit::frame(self, owner, slot, display, bar, cards)
     }
@@ -608,6 +620,10 @@ impl daw_gui::fx_host::FxHost for State {
 
     fn wheel_notches(&self, place: &str, e: &rune_ui::WheelEvent) -> Option<f32> {
         super::strip::wheel_notches(self, place, e)
+    }
+
+    fn keyed(&self, owner: Option<TrackId>, slot: usize) -> bool {
+        self.chain(owner).get(slot).is_some_and(|f| f.sidechain.is_some())
     }
 
     fn key_picker(&self, id: TrackId, slot: usize) -> Option<rune_ui::El> {

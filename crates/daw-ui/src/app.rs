@@ -186,8 +186,6 @@ pub struct State {
     pub reverb_piano: bool,
     /// When the reverb's freeze button was let go of, and whether it had been held down.
     pub reverb_freeze_held: Option<(std::time::Instant, bool)>,
-    /// The limiter editor leaves out its scrolling display.
-    pub limiter_compact: bool,
     pub delay_tap: Option<usize>,
     pub delay_filter: Option<usize>,
     pub delay_grab: Option<crate::views::delay::DelayGrab>,
@@ -309,8 +307,6 @@ pub struct State {
     pub notice_hover: bool,
     /// Buttons on the notice whose text this is: a menu command's id and its label.
     pub notice_actions: Option<(String, Vec<(&'static str, &'static str)>)>,
-    /// The pointer's shape over a surface that picks it by what is under the pointer.
-    pub hover_cursor: Option<(&'static str, rune_ui::Cursor)>,
     /// Bumped for each countdown, so its bar starts again full.
     pub notice_id: u64,
     /// The countdown is running, so the bar is shrinking.
@@ -727,7 +723,6 @@ impl State {
             reverb_range: 1,
             reverb_piano: false,
             reverb_freeze_held: None,
-            limiter_compact: false,
             delay_tap: None,
             delay_filter: None,
             delay_grab: None,
@@ -830,7 +825,6 @@ impl State {
             notice_shown: None,
             notice_hover: false,
             notice_actions: None,
-            hover_cursor: None,
             notice_id: 0,
             notice_running: false,
             console: Default::default(),

@@ -1,28 +1,10 @@
 //! Pointer shapes that depend on what is under the pointer inside one element, such as a note's
 //! edge in the piano roll, which draws all its notes on one canvas.
 
+#[cfg(test)]
 use crate::app::State;
-use rune_ui::{Cursor, El, PointerEvent, Tx};
 
-/// Follow the pointer over `surface`, keeping the shape `pick` chooses for where it is.
-pub fn hover(e: El, surface: &'static str, pick: impl Fn(&State, &PointerEvent) -> Cursor + 'static) -> El {
-    hover_mut(e, surface, move |s, p| pick(s, p))
-}
-
-/// [`hover`], for a surface that also keeps something of its own about where the pointer is.
-pub fn hover_mut(e: El, surface: &'static str, pick: impl Fn(&mut State, &PointerEvent) -> Cursor + 'static) -> El {
-    e.on_pointer_move_local(move |s: &mut State, p: PointerEvent, _: &mut Tx| {
-        let c = Some((surface, pick(s, &p)));
-        if s.hover_cursor != c {
-            s.hover_cursor = c;
-        }
-    })
-    .on_hover_change(move |s: &mut State, inside, _| {
-        if !inside && s.hover_cursor.is_some_and(|(k, _)| k == surface) {
-            s.hover_cursor = None;
-        }
-    })
-}
+pub use daw_gui::cursor::{hover, hover_mut};
 
 /// The app in a headless window, for tests that point at things.
 #[cfg(test)]
@@ -34,7 +16,7 @@ pub fn window(s: State) -> rune_ui::Runtime<State> {
 
 /// The pointer's shape at (`x`, `y`) once the app has seen it move there.
 #[cfg(test)]
-pub fn at(rt: &mut rune_ui::Runtime<State>, x: f32, y: f32) -> Cursor {
+pub fn at(rt: &mut rune_ui::Runtime<State>, x: f32, y: f32) -> rune_ui::Cursor {
     rt.pointer_move(x, y);
     rt.frame(1.0 / 60.0);
     rt.frame(2.0 / 60.0);
@@ -120,11 +102,4 @@ pub fn drag_with(rt: &mut rune_ui::Runtime<State>, at: impl Spot, (dx, dy): (f32
     *clock += 0.6;
     rt.frame(*clock);
     rt.physical_input(rune_ui::PhysicalInput::Modifiers(rune_ui::Mods::default()));
-}
-
-impl State {
-    /// The shape picked for the pointer over `surface`, while it is there.
-    pub fn hovered(&self, surface: &str) -> Option<Cursor> {
-        self.hover_cursor.filter(|(k, _)| *k == surface).map(|(_, c)| c)
-    }
 }

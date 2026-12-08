@@ -3123,7 +3123,7 @@ pub fn inline_view(s: &State, r: ItemRef, item: &Item, w: f32, h: f32, color: ru
             s.piano.inline_low = (s.piano.inline_low as i32 + rows).clamp(0, 100) as u8;
             true
         });
-    crate::cursor::hover(e, surface, move |s, p| s.item(r).map_or(Cursor::Default, |item| note_cursor(s, r, item, p, Roll::Inline)))
+    crate::cursor::hover::<State>(e, surface, move |s, p| s.item(r).map_or(Cursor::Default, |item| note_cursor(s, r, item, p, Roll::Inline)))
 }
 
 impl State {

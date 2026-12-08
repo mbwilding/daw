@@ -15,10 +15,21 @@ pub struct FxUi<S> {
     pub fx_view: FxView,
     /// How this person has the analyser measure and show the watched effect.
     pub analyser: AnalyserSettings,
+    /// The pointer shape picked for the surface it's over, inside one element.
+    pub hover_cursor: Option<(&'static str, rune_ui::Cursor)>,
+    /// The limiter editor leaves out its scrolling display.
+    pub limiter_compact: bool,
 }
 
 impl<S> Default for FxUi<S> {
     fn default() -> Self {
-        FxUi { fx_lives: FxLives::default(), fx_grab: None, typing: None, fx_view: FxView::default(), analyser: AnalyserSettings::default() }
+        FxUi { fx_lives: FxLives::default(), fx_grab: None, typing: None, fx_view: FxView::default(), analyser: AnalyserSettings::default(), hover_cursor: None, limiter_compact: false }
+    }
+}
+
+impl<S> FxUi<S> {
+    /// The shape picked for the pointer over `surface`, while it is there.
+    pub fn hovered(&self, surface: &str) -> Option<rune_ui::Cursor> {
+        self.hover_cursor.filter(|(k, _)| *k == surface).map(|(_, c)| c)
     }
 }

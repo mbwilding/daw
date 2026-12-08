@@ -705,7 +705,7 @@ pub fn nudge_freq(f: f32, steps: f32, fine: bool) -> f32 {
 
 /// The settings of the built-in in a chain's slot, when it is that kind.
 pub fn read<T: Settings>(s: &impl FxHost, owner: Option<TrackId>, slot: usize) -> Option<T> {
-    T::of(&s.builtin(owner, slot)?)
+    T::of(s.builtin(owner, slot)?)
 }
 
 /// Change the settings of the built-in in a chain's slot, when it is that kind.
@@ -783,8 +783,8 @@ pub fn grab(s: &mut impl FxHost, d: &Drag, tx: &Tx, owner: Option<TrackId>, slot
     match d.phase {
         Phase::Down => {
             let Some(b) = s.builtin(owner, slot) else { return };
-            let Some(h) = hit(&b, [d.start_x, d.start_y], [d.w, d.h]) else { return };
-            s.fx_grab = Some((h, b));
+            let Some(h) = hit(b, [d.start_x, d.start_y], [d.w, d.h]) else { return };
+            s.fx_grab = Some((h, *b));
             s.change_builtin(owner, slot, label, Gesture::Begin, |_| {});
         }
         Phase::Move => {
@@ -1052,11 +1052,11 @@ pub trait ModDrops {
 
 impl ModDrops for El {
     fn mod_drops<S: FxHost>(self, owner: Option<TrackId>, slot: usize, target: fn(&Builtin, [f32; 2], [f32; 2]) -> Option<usize>) -> El {
-        S::param_drops(self, owner, slot, move |s: &S, p| target(&s.builtin(owner, slot)?, [p.x, p.y], [p.w, p.h]))
+        S::param_drops(self, owner, slot, move |s: &S, p| target(s.builtin(owner, slot)?, [p.x, p.y], [p.w, p.h]))
     }
 
     fn mod_drops_in<S: FxHost>(self, owner: Option<TrackId>, slot: usize, target: fn(&Builtin, FreqView, [f32; 2], [f32; 2]) -> Option<usize>) -> El {
-        S::param_drops(self, owner, slot, move |s: &S, p| target(&s.builtin(owner, slot)?, crate::fx_view::view_at(s, owner, slot), [p.x, p.y], [p.w, p.h]))
+        S::param_drops(self, owner, slot, move |s: &S, p| target(s.builtin(owner, slot)?, crate::fx_view::view_at(s, owner, slot), [p.x, p.y], [p.w, p.h]))
     }
 }
 
@@ -1347,6 +1347,19 @@ pub fn key_inline<S: FxHost>(s: &S, id: TrackId, slot: usize) -> El {
         Some(k) => row().gap(8.0).center_y().child(text("KEY").font(TINY).color(FAINT())).child(k),
         None => el(),
     }
+}
+
+/// The sample rate responses are drawn at before the project says its own.
+pub const RATE: f32 = 48_000.0;
+static SHOWN_RATE: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(RATE as u32);
+
+/// The sample rate effect responses are drawn at: the one the project plays at.
+pub fn rate() -> f32 {
+    SHOWN_RATE.load(std::sync::atomic::Ordering::Relaxed) as f32
+}
+
+pub fn show_rate(rate: u32) {
+    SHOWN_RATE.store(rate, std::sync::atomic::Ordering::Relaxed);
 }
 
 #[cfg(test)]

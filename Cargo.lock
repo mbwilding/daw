@@ -1400,6 +1400,7 @@ name = "daw-gui"
 version = "0.1.0"
 dependencies = [
  "daw-core",
+ "daw-dsp",
  "rune",
  "serde",
  "serde_json",

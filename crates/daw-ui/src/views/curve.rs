@@ -855,7 +855,7 @@ pub fn lane(s: &State, lane: LaneId, key: &str, w: f32, h: f32) -> El {
             Some(_) => Cursor::Grabbing,
             None => s.hovered(key_surface(lane)).unwrap_or(Cursor::Crosshair),
         });
-    let mut e = crate::cursor::hover(e, key_surface(lane), move |s, p| {
+    let mut e = crate::cursor::hover::<State>(e, key_surface(lane), move |s, p| {
         let (spec, pts) = (s.lane_spec(lane), s.lane_points(lane));
         let (f, t) = (frame(s, lane, spec, p.w, p.h), &s.project.tempo);
         if (0..pts.len()).any(|i| f.handle(t, &pts, i).is_some_and(|[x, y]| (x - p.x).hypot(y - p.y) <= HIT)) {
