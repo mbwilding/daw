@@ -35,6 +35,8 @@ pub(crate) trait Params {
     fn template(&self) -> Builtin {
         self.kind().default
     }
+    /// Change the settings beyond the parameters.
+    fn set_template(&self, b: Builtin);
     /// The sample rate the effect runs at.
     fn rate(&self) -> f64 {
         48_000.0
@@ -58,7 +60,8 @@ pub(crate) struct View {
     notice: Option<String>,
     /// The parameters the gesture under way has begun on, and the values before it.
     touched: Vec<usize>,
-    before: Option<Vec<f64>>,
+    /// The values and the other settings as a gesture found them.
+    before: Option<(Vec<f64>, Builtin)>,
     /// The parameters listening changed, with the values to put back.
     heard: Option<Vec<(usize, f64)>>,
     meters: meters::Meters,
@@ -111,13 +114,16 @@ impl View {
     }
 
     fn cancel_gesture(&mut self) {
-        if let Some(before) = self.before.take() {
+        if let Some((before, template)) = self.before.take() {
             for &pos in &self.touched {
                 if self.values[pos] != before[pos] {
                     self.params.edit(ParamEdit::Set(pos, before[pos]));
                 }
             }
-            self.builtin = self.kind.with_values(&self.params.template(), &before);
+            if self.params.template() != template {
+                self.params.set_template(template);
+            }
+            self.builtin = self.kind.with_values(&template, &before);
             self.values = before;
         }
         self.end_gesture();
@@ -153,7 +159,10 @@ impl FxHost for View {
         f(&mut b);
         let next = self.values_for(&b);
         if self.before.is_none() && g != Gesture::Step {
-            self.before = Some(self.values.clone());
+            self.before = Some((self.values.clone(), self.params.template()));
+        }
+        if self.kind.with_values(&self.builtin, &next) != b {
+            self.params.set_template(b);
         }
         for (pos, (&now, &was)) in next.iter().zip(&self.values).enumerate() {
             if now == was {
@@ -352,6 +361,7 @@ mod tests {
         values: RefCell<Vec<f64>>,
         sent: RefCell<Vec<ParamEdit>>,
         changes: Arc<AtomicU32>,
+        template: Cell<Builtin>,
     }
 
     impl Params for Fake {
@@ -364,6 +374,12 @@ mod tests {
         fn get(&self, pos: usize) -> f64 {
             self.values.borrow()[pos]
         }
+        fn template(&self) -> Builtin {
+            self.template.get()
+        }
+        fn set_template(&self, b: Builtin) {
+            self.template.set(b);
+        }
         fn edit(&self, e: ParamEdit) {
             if let ParamEdit::Set(pos, v) | ParamEdit::Hear(pos, v) = e {
                 self.values.borrow_mut()[pos] = v;
@@ -374,7 +390,7 @@ mod tests {
 
     fn fake(name: &str) -> Rc<Fake> {
         let kind = kinds().iter().find(|k| k.name == name).unwrap();
-        Rc::new(Fake { kind, values: RefCell::new(kind.params.iter().map(|p| p.default).collect()), sent: RefCell::new(Vec::new()), changes: Default::default() })
+        Rc::new(Fake { kind, values: RefCell::new(kind.params.iter().map(|p| p.default).collect()), sent: RefCell::new(Vec::new()), changes: Default::default(), template: Cell::new(kind.default) })
     }
 
     #[test]
@@ -457,5 +473,31 @@ mod tests {
         assert!(rt.state.popup.is_none(), "picking closes it");
         let sent = p.sent.borrow();
         assert!(sent.iter().any(|e| matches!(e, ParamEdit::Set(pos, v) if *pos == style && *v != p.kind.params[style].default)), "and the pick reached the host: {sent:?}");
+    }
+
+    #[test]
+    fn a_setting_beyond_the_parameters_reaches_the_effect_and_stays() {
+        let p = fake("Compressor");
+        let mut v = View::new(p.clone());
+        let pulse = |b: Builtin| match b {
+            Builtin::Compressor(c) => c.side.pulse,
+            _ => 0.0,
+        };
+        let set = |to: f32| move |b: &mut Builtin| {
+            if let Builtin::Compressor(c) = b {
+                c.side.pulse = to;
+            }
+        };
+        v.change_builtin(None, 0, "", Gesture::Step, set(0.5));
+        assert_eq!(pulse(p.template.get()), 0.5, "the pulse length reached the effect");
+        let threshold = p.kind.params.iter().position(|q| q.name == "Threshold").unwrap();
+        p.values.borrow_mut()[threshold] = -40.0;
+        assert!(v.refresh());
+        assert_eq!(pulse(v.builtin), 0.5, "and stays when the host moves a parameter");
+
+        v.change_builtin(None, 0, "", Gesture::Begin, set(2.0));
+        assert_eq!(pulse(p.template.get()), 2.0);
+        v.change_builtin(None, 0, "", Gesture::Cancel, |_| {});
+        assert_eq!((pulse(p.template.get()), pulse(v.builtin)), (0.5, 0.5), "a cancelled gesture puts it back");
     }
 }

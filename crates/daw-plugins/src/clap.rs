@@ -416,6 +416,14 @@ mod gui {
         fn rate(&self) -> f64 {
             f64::from_bits(self.shared.rate.load(Ordering::Relaxed))
         }
+        fn set_template(&self, b: Builtin) {
+            self.shared.set_template(b);
+            let host = self.host;
+            let ext = unsafe { (*host).get_extension.map_or(std::ptr::null(), |f| f(host, CLAP_EXT_STATE.as_ptr())) } as *const clap_sys::ext::state::clap_host_state;
+            if let Some(dirty) = unsafe { ext.as_ref() }.and_then(|e| e.mark_dirty) {
+                unsafe { dirty(host) };
+            }
+        }
         fn watch(&self) -> Option<&crate::effect::Watch> {
             Some(&self.shared.watch)
         }

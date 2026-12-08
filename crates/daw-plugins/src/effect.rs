@@ -509,6 +509,16 @@ impl Shared {
         *self.template.lock().unwrap_or_else(|e| e.into_inner())
     }
 
+    /// Change the settings beyond the parameters, from the editor. Not for the audio thread.
+    pub fn set_template(&self, b: Builtin) {
+        if b.kind() != self.kind.default.kind() {
+            return;
+        }
+        *self.template.lock().unwrap_or_else(|e| e.into_inner()) = b;
+        self.choices.fetch_add(1, Ordering::Release);
+        self.wake();
+    }
+
     /// The settings the parameters make. Not for the audio thread.
     pub fn settings(&self) -> Builtin {
         self.kind.with_values(&self.template(), &self.values())
@@ -838,3 +848,4 @@ mod tests {
         }
     }
 }
+

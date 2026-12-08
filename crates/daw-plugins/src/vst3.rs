@@ -478,6 +478,16 @@ impl crate::editor::Params for Ctl {
     fn changes(&self) -> crate::editor::pace::Changes {
         crate::editor::pace::Changes::Count(self.changes.clone(), self.link.clone())
     }
+    fn set_template(&self, b: Builtin) {
+        self.template.set(b);
+        if let Some(s) = self.link.get() {
+            s.set_template(b);
+        }
+        if let Some(h) = self.handler.borrow().as_ref().and_then(|h| h.cast::<IComponentHandler2>()) {
+            unsafe { h.setDirty(1) };
+        }
+        self.follow_latency();
+    }
     fn rate(&self) -> f64 {
         self.link.get().map_or(48_000.0, |s| f64::from_bits(s.rate.load(std::sync::atomic::Ordering::Relaxed)))
     }
