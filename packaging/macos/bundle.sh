@@ -11,7 +11,7 @@ rm -rf dist
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 cp target/release/daw "$app/Contents/MacOS/daw"
 sed "s/@VERSION@/$version/g" packaging/macos/Info.plist > "$app/Contents/Info.plist"
-icon=$(ls -t target/release/build/daw-*/out/icon-1024.png | head -1)
+icon=$(ls -t target/release/build/daw/*/out/icon-1024.png | head -1)
 set=dist/daw.iconset
 mkdir -p "$set"
 for s in 16 32 128 256 512; do

@@ -10,7 +10,7 @@ mkdir -p dist/appimage/tools dist/appimage/icon
 deploy=dist/appimage/tools/linuxdeploy
 curl -fsSL -o "$deploy" "https://github.com/linuxdeploy/linuxdeploy/releases/download/continuous/linuxdeploy-$arch.AppImage"
 chmod +x "$deploy"
-icon=$(ls -t target/release/build/daw-*/out/icon.png | head -1)
+icon=$(ls -t target/release/build/daw/*/out/icon.png | head -1)
 cp "$icon" dist/appimage/icon/daw.png
 export APPIMAGE_EXTRACT_AND_RUN=1 LDAI_OUTPUT="daw-v$version-$asset.AppImage"
 "$deploy" --appdir dist/appimage/AppDir \
