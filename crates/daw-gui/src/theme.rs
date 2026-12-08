@@ -158,6 +158,23 @@ pub fn SHADOW() -> Color {
 }
 
 /// `rune_ui::memo`, rebuilt when the palette changes.
+/// A colour from hue in degrees, saturation and lightness 0 to 1.
+pub fn hsl(h: f32, s: f32, l: f32) -> Color {
+    let c = (1.0 - (2.0 * l - 1.0).abs()) * s;
+    let hp = h / 60.0;
+    let x = c * (1.0 - (hp % 2.0 - 1.0).abs());
+    let (r, g, b) = match hp as u32 {
+        0 => (c, x, 0.0),
+        1 => (x, c, 0.0),
+        2 => (0.0, c, x),
+        3 => (0.0, x, c),
+        4 => (x, 0.0, c),
+        _ => (c, 0.0, x),
+    };
+    let m = l - c / 2.0;
+    Color { r: decode(r + m), g: decode(g + m), b: decode(b + m), a: 1.0 }
+}
+
 pub fn memo<K: std::hash::Hash + PartialEq + Clone + 'static>(key: impl Into<String>, k: K, f: impl FnOnce() -> rune_ui::El) -> rune_ui::El {
     rune_ui::memo(key, (is_light(), generation(), k), f)
 }

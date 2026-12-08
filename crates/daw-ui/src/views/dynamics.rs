@@ -13,7 +13,7 @@ use daw_dsp::detect::Curve;
 use rune_ui::{Cursor, Drag, El, ElementShader, Shape, ShaderSpec, ShaderUniforms, Tx, WheelEvent, canvas, el, row, text};
 
 thread_local! {
-    static INPUT: ShaderSpec = ShaderSpec::new(include_str!("spectrum.wgsl"));
+    static INPUT: ShaderSpec = ShaderSpec::new(daw_gui::fx_kit::SPECTRUM_WGSL);
     static REDUCTION: ShaderSpec = ShaderSpec::new(include_str!("reduction.wgsl"));
     static OUTPUT: ShaderSpec = ShaderSpec::new(include_str!("output.wgsl"));
 }
@@ -247,7 +247,7 @@ pub(super) fn history_in(s: &State, b: &Builtin, owner: Option<TrackId>, slot: u
             let apply = if tx.mods().alt { history_apply_linked } else { history_apply };
             grab(s, d, tx, owner, slot, "Threshold", history_hit, apply)
         })
-        .mod_drops(owner, slot, level_target)
+        .mod_drops::<State>(owner, slot, level_target)
 }
 
 /// What a modulation source dropped on the graphs moves: the threshold, or the limiter's gain.
@@ -265,7 +265,7 @@ fn transfer_view(s: &State, b: &Builtin, owner: Option<TrackId>, slot: usize, h:
         .child(dot)
         .cursor(if s.fx_grab.is_some() { Cursor::Grabbing } else { Cursor::Grab })
         .on_drag(move |s: &mut State, d: &mut Drag, tx: &mut Tx| grab(s, d, tx, owner, slot, "Transfer curve", transfer_hit, transfer_apply))
-        .mod_drops(owner, slot, level_target)
+        .mod_drops::<State>(owner, slot, level_target)
 }
 
 /// The sidechain key on the bar's right, when the effect sits on a track.

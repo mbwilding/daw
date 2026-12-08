@@ -17,7 +17,7 @@ pub struct ModDrag {
     pub output: usize,
 }
 
-pub const TABS_H: f32 = 28.0;
+pub use daw_gui::fx_kit::TABS_H;
 
 pub use daw_gui::fx_kit::mod_color as color;
 

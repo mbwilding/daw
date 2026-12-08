@@ -398,7 +398,7 @@ pub fn view(s: &State, owner: Option<TrackId>, slot: usize, r: &Reverb) -> El {
     }
     layers.push(fx_kit::tag(caption, TEXT_2(), 6.0, 5.0));
     layers.push(output_meter(s, [w, h]));
-    layers.push(fx_kit::zoom_strip(owner, slot, [w, h - fx_kit::ZOOM_H - if s.reverb_piano { PIANO_H } else { 0.0 }]));
+    layers.push(fx_kit::zoom_strip::<State>(owner, slot, [w, h - fx_kit::ZOOM_H - if s.reverb_piano { PIANO_H } else { 0.0 }]));
     let shown = fx_kit::display_in(s, "fx-display", [w, h], v, db, if post { db / 3.0 } else { f32::INFINITY }, layers)
         .help(if post { POST_HINT } else { HINT })
         .cursor(if s.reverb_grab.is_some() { Cursor::Grabbing } else { Cursor::Grab })
@@ -406,7 +406,7 @@ pub fn view(s: &State, owner: Option<TrackId>, slot: usize, r: &Reverb) -> El {
         .on_key(move |s: &mut State, k: &KeyEvent, _: &mut Tx| key(s, k, owner, slot))
         .on_wheel(move |s: &mut State, e: WheelEvent, _| wheel(s, &e, owner, slot))
         .on_drag(move |s: &mut State, d: &mut Drag, tx: &mut Tx| drag(s, d, tx, owner, slot))
-        .mod_drops(owner, slot, |b, _, _| fx_kit::param_named(b, "Space"))
+        .mod_drops::<State>(owner, slot, |b, _, _| fx_kit::param_named(b, "Space"))
         .on_secondary_press_local(move |s: &mut State, p: PointerEvent, tx: &mut Tx| {
             let Some(r) = read::<Reverb>(s, owner, slot) else { return };
             if let Some(i) = hit(&r, super::fx_view::view_at(s, owner, slot), s.reverb_post, [p.x, p.y], [p.w, p.h], range(s)) {

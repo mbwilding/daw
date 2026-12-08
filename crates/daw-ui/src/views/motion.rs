@@ -230,7 +230,7 @@ pub fn view(s: &State, owner: Option<TrackId>, slot: usize, b: &Builtin) -> El {
         .child(text(caption(b)).font(SCALE).color(TEXT_2()).absolute(10.0, 6.0));
     let shown = shown
         .on_drag(move |s: &mut State, d: &mut Drag, tx: &mut Tx| grab(s, d, tx, owner, slot, "Drag", hit, apply))
-        .mod_drops(owner, slot, |b, [x, y], [w, h]| {
+        .mod_drops::<State>(owner, slot, |b, [x, y], [w, h]| {
             let [across, up] = axes(b);
             if x / w.max(1.0) > 1.0 - y / h.max(1.0) { across.or(up) } else { up.or(across) }
         })

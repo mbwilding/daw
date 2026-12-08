@@ -533,7 +533,7 @@ fn feedback_card(owner: Option<TrackId>, slot: usize, b: &Builtin, d: &Delay) ->
         .gap(5.0)
         .child(flip("ping", "Ping pong", d.ping_pong, "Echoes go left and right in turn", |d| d.ping_pong = !d.ping_pong))
         .child(flip("start", "Start right", d.start_right, "Ping pong starts on the right", |d| d.start_right = !d.start_right))
-        .child(flip("freeze", "Freeze", d.frozen(), "Hold what's in the loop and take nothing new · drop a modulation source here to move it", |d| d.freeze = if d.frozen() { 0.0 } else { 1.0 }).mod_drops(owner, slot, |b, _, _| fx_kit::param_named(b, "Freeze")));
+        .child(flip("freeze", "Freeze", d.frozen(), "Hold what's in the loop and take nothing new · drop a modulation source here to move it", |d| d.freeze = if d.frozen() { 0.0 } else { 1.0 }).mod_drops::<State>(owner, slot, |b, _, _| fx_kit::param_named(b, "Freeze")));
     let right = col()
         .gap(5.0)
         .child(flip("inv-l", "Invert L", d.invert_left, "Flip the left feedback's polarity", |d| d.invert_left = !d.invert_left))
@@ -640,7 +640,7 @@ pub fn view(s: &State, owner: Option<TrackId>, slot: usize, d: &Delay) -> El {
         .focusable(true)
         .on_key(move |s: &mut State, k: &KeyEvent, _: &mut Tx| key(s, k, owner, slot))
         .on_drag(move |s: &mut State, dr: &mut Drag, tx: &mut Tx| echo_drag(s, dr, tx, owner, slot))
-        .mod_drops(owner, slot, |b, _, _| fx_kit::param_named(b, "Time"));
+        .mod_drops::<State>(owner, slot, |b, _, _| fx_kit::param_named(b, "Time"));
     let rate = super::eq::rate();
     let filters = fx_kit::display(s, "delay-filters", [fw, h], DB, 12.0, vec![canvas(filter_shape(d, rate, chosen_filter, [fw, h]).view_box(fw, h)).absolute(0.0, 0.0).size(fw, h)])
         .w(fw)

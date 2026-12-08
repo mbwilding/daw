@@ -120,7 +120,7 @@ pub fn view(s: &State, owner: Option<TrackId>, slot: usize, c: &Convolution) -> 
         .help(HINT)
         .cursor(if s.fx_grab.is_some() { Cursor::Grabbing } else { Cursor::Crosshair })
         .on_drag(move |s: &mut State, d: &mut Drag, tx: &mut Tx| grab(s, d, tx, owner, slot, "Drag", hit, apply))
-        .mod_drops(owner, slot, |b, _, _| fx_kit::param_named(b, "Mix"));
+        .mod_drops::<State>(owner, slot, |b, _, _| fx_kit::param_named(b, "Mix"));
     let load = fx_kit::action(&format!("conv-load-{slot}"), "Load IR…", "Choose an impulse response file to play the sound through", 96.0).on_press_tx(move |s: &mut State, tx: &mut Tx| pick(s, tx, owner, slot));
     let builtin = picker(&format!("conv-impulse-{slot}"), &Impulse::ALL, Impulse::name, c.impulse, Some(CYAN()), move |s: &mut State, v| s.use_builtin_impulse(owner, slot, v));
     let sync = toggle(&format!("conv-sync-{slot}"), "Sync", c.predelay_sync, CYAN(), "Predelay follows the tempo", move |s: &mut State| change::<Convolution>(s, owner, slot, "Predelay sync", Gesture::Step, |c| c.predelay_sync = !c.predelay_sync));

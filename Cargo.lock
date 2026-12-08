@@ -1401,6 +1401,8 @@ version = "0.1.0"
 dependencies = [
  "daw-core",
  "rune",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

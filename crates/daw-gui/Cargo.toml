@@ -10,3 +10,7 @@ publish = false
 [dependencies]
 daw-core.workspace = true
 rune-plugin.workspace = true
+serde.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true

@@ -559,8 +559,35 @@ impl daw_gui::fx_host::FxHost for State {
         self.chain(owner).get(slot).and_then(|x| x.builtin)
     }
 
+    fn fx_id(&self, owner: Option<TrackId>, slot: usize) -> Option<u32> {
+        self.chain(owner).get(slot).map(|f| f.id)
+    }
+
     fn change_builtin(&mut self, owner: Option<TrackId>, slot: usize, label: &str, g: Gesture, f: impl FnOnce(&mut Builtin)) {
         State::change_builtin(self, owner, slot, label, g, f)
+    }
+
+    fn listen(&mut self, owner: Option<TrackId>, slot: usize, f: impl FnOnce(&mut Builtin)) {
+        let mut fx = self.chain(owner).to_vec();
+        let Some(b) = fx.get_mut(slot).and_then(|x| x.builtin.as_mut()) else { return };
+        f(b);
+        if let Ok(inverse) = (daw_core::Edit::SetFx { owner, fx }).apply(&mut self.project) {
+            if self.fx_listen.is_none() {
+                self.fx_listen = Some(inverse);
+            }
+            self.sync();
+        }
+    }
+
+    fn listening(&self) -> bool {
+        self.fx_listen.is_some()
+    }
+
+    fn unlisten(&mut self) {
+        if let Some(inverse) = self.fx_listen.take() {
+            let _ = inverse.apply(&mut self.project);
+            self.sync();
+        }
     }
 
     fn spare_edit(&mut self) -> &mut rune_ui::TextEdit {
@@ -571,8 +598,20 @@ impl daw_gui::fx_host::FxHost for State {
         self.notice = Some(text);
     }
 
+    fn frame(&self, owner: Option<TrackId>, slot: usize, display: rune_ui::El, bar: rune_ui::El, cards: rune_ui::El) -> rune_ui::El {
+        super::fx_kit::frame(self, owner, slot, display, bar, cards)
+    }
+
+    fn hint(&self, menu: rune_ui::PopupMenu) -> rune_ui::PopupMenu {
+        crate::keys::hint(&self.settings, menu)
+    }
+
     fn wheel_notches(&self, place: &str, e: &rune_ui::WheelEvent) -> Option<f32> {
         super::strip::wheel_notches(self, place, e)
+    }
+
+    fn key_picker(&self, id: TrackId, slot: usize) -> Option<rune_ui::El> {
+        Some(super::fx_kit::key_button(self, id, slot))
     }
 
     fn dial_hooks(dial: rune_ui::El, owner: Option<TrackId>, slot: usize, target: daw_core::modulation::ModTarget) -> rune_ui::El {
@@ -581,6 +620,18 @@ impl daw_gui::fx_host::FxHost for State {
             _ => dial,
         };
         dial.on_payload_drop_as(move |s: &mut State, d: &super::modulation::ModDrag, _, _| super::modulation::connect(s, owner, slot, *d, target))
+    }
+
+    fn param_drops(el: rune_ui::El, owner: Option<TrackId>, slot: usize, pick: impl Fn(&State, &rune_ui::PointerEvent) -> Option<usize> + 'static) -> rune_ui::El {
+        el.on_payload_drop_as(move |s: &mut State, d: &super::modulation::ModDrag, p: rune_ui::PointerEvent, _: &mut rune_ui::Tx| {
+            if let Some(i) = pick(s, &p) {
+                super::modulation::connect(s, owner, slot, *d, daw_core::modulation::ModTarget::Param(i as u16));
+            }
+        })
+    }
+
+    fn part_button(owner: Option<TrackId>, slot: usize, part: daw_core::preset::Part, index: usize) -> Option<rune_ui::El> {
+        Some(super::fx_chrome::part_button(owner, slot, part, index))
     }
 }
 

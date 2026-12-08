@@ -87,7 +87,7 @@ fn menu(s: &State) -> PopupMenu {
 
 /// Do what the comparisons menu item `id` says.
 pub fn act(s: &mut State, id: &str) {
-    s.fx_view.load_refs(s.settings_loaded);
+    crate::views::fx_view::load_refs(s);
     let (what, n) = id.split_once(':').unwrap_or((id, ""));
     let k: Option<usize> = n.parse().ok();
     match what {
@@ -98,13 +98,13 @@ pub fn act(s: &mut State, id: &str) {
         "show" => {
             if let Some(r) = k.and_then(|k| s.fx_view.refs.get_mut(k)) {
                 r.shown = !r.shown;
-                s.fx_view.save_refs(s.settings_loaded);
+                crate::views::fx_view::save_refs(s);
             }
         }
         "delete" => {
             if let Some(k) = k.filter(|&k| k < s.fx_view.refs.len()) {
                 s.fx_view.refs.remove(k);
-                s.fx_view.save_refs(s.settings_loaded);
+                crate::views::fx_view::save_refs(s);
             }
         }
         _ => {}

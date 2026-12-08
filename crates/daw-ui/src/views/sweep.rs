@@ -469,7 +469,7 @@ pub fn view(s: &State, owner: Option<TrackId>, slot: usize, b: &Builtin) -> El {
             fx_kit::wheel_param(s, owner, slot, wheel, &e);
             true
         })
-        .mod_drops(owner, slot, drop_target)
+        .mod_drops::<State>(owner, slot, drop_target)
         .help(HINTS[kind])
         .cursor(if s.fx_grab.is_some() { Cursor::Grabbing } else { Cursor::Crosshair });
     let strip = fx_kit::well("fx-lfo", STRIP)
@@ -477,7 +477,7 @@ pub fn view(s: &State, owner: Option<TrackId>, slot: usize, b: &Builtin) -> El {
         .child(canvas(strip_shape(b, &n, [w, STRIP]).view_box(w, STRIP)).absolute(0.0, 0.0).size(w, STRIP))
         .child(fx_kit::tag(format!("LFO · {}", rate_text(b)), TEXT_2(), 6.0, 3.0))
         .on_drag(move |s: &mut State, d: &mut Drag, tx: &mut Tx| grab(s, d, tx, owner, slot, "LFO", strip_hit, strip_apply))
-        .mod_drops(owner, slot, strip_drop)
+        .mod_drops::<State>(owner, slot, strip_drop)
         .help("Drag across for the LFO's rate, up and down for its depth · drop a modulation source here to move the rate")
         .cursor(Cursor::ResizeEw);
     let shown = col().w_full().gap(fx_kit::GAP).child(main).child(strip);

@@ -703,7 +703,7 @@ pub fn view(s: &State, owner: Option<TrackId>, slot: usize, f: &FilterFx) -> El 
     ];
     layers.extend(sel.map(|i| readout(f, i, a)));
     layers.extend(rect);
-    layers.push(fx_kit::zoom_strip(owner, slot, [w, h - fx_kit::ZOOM_H - if s.filter_piano { fx_kit::PIANO_H } else { 0.0 }]));
+    layers.push(fx_kit::zoom_strip::<State>(owner, slot, [w, h - fx_kit::ZOOM_H - if s.filter_piano { fx_kit::PIANO_H } else { 0.0 }]));
     let shown = display_in(s, "fx-display", [w, h], a.v, a.db, (a.db / 2.0).min(12.0), layers)
         .help(HINT)
         .focusable(true)
@@ -721,7 +721,7 @@ pub fn view(s: &State, owner: Option<TrackId>, slot: usize, f: &FilterFx) -> El 
                 menu_at(s, tx, p.window(), owner, slot, i);
             }
         })
-        .mod_drops_in(owner, slot, drop_target);
+        .mod_drops_in::<State>(owner, slot, drop_target);
     let cards = if f.compact {
         compact_cards(owner, slot, &b, f)
     } else {

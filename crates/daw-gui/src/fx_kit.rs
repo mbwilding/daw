@@ -7,7 +7,7 @@ use crate::kit::{Gesture, NumberRange};
 use crate::theme::*;
 use daw_core::TrackId;
 use daw_core::fx::{self, Builtin, DynBand, EqBand, Param, Placement, WATCH_HIGH, WATCH_LOW};
-use rune_ui::{Color, Cursor, Drag, El, Mods, Phase, Tx, WheelEvent, PopupItem, PopupMenu, Shape, col, el, row, text};
+use rune_ui::{Color, Cursor, Drag, El, ElementShader, Mods, Phase, ShaderSpec, ShaderUniforms, Tx, WheelEvent, canvas, PopupItem, PopupMenu, Shape, col, el, row, text};
 
 /// The gain change meters' full scale, in dB.
 pub const CHANGE_DB: f32 = 24.0;
@@ -1007,6 +1007,345 @@ pub fn dial_reading<S: FxHost>(key: String, p: Param, value: f32, label: &'stati
     match target {
         Some((owner, slot, t)) => S::dial_hooks(dial, owner, slot, t),
         None => dial,
+    }
+}
+
+/// The height of the modulation tabs under a display.
+pub const TABS_H: f32 = 28.0;
+
+/// How tall the display is: whatever the title and the cards leave of the editor's room, the
+/// way a plugin's window gives its spare height to its graph.
+pub fn display_h<S: FxHost>(s: &S) -> f32 {
+    match s.fx_lives.room.get()[1] {
+        room if room > 0.0 => (room - HEAD_H - CARDS_H - TABS_H - 3.0 * GAP).max(MIN_H).floor(),
+        _ => H,
+    }
+}
+
+
+/// Bars from a display's 0 dB line showing a gain change live, down or up, across a region.
+pub fn change_bars<S: FxHost>(s: &S, meter: usize, lo: f32, hi: f32, h: f32, color: Color) -> [El; 2] {
+    change_bars_in(s, meter, lo, hi, h, color, CHANGE_DB)
+}
+
+
+/// [`change_bars`] on a display showing ±`range` dB.
+pub fn change_bars_in<S: FxHost>(s: &S, meter: usize, lo: f32, hi: f32, h: f32, color: Color, range: f32) -> [El; 2] {
+    use crate::kit::Axis;
+    let half = h / 2.0;
+    let size = half * CHANGE_DB / range.max(0.1);
+    let w = (hi - lo - 2.0).max(0.0);
+    let bar = |axis: Axis, live: &crate::kit::Level, top: f32, inner: f32| el().absolute(lo + 1.0, top).size(w, half).clip_rounded(0.0).child(el().absolute(0.0, inner).size(w, size).fill(color.alpha(0.45)).live_offset(&live.bind(axis, size)));
+    [bar(Axis::Down, &s.fx_lives.down[meter], half, 0.0), bar(Axis::Vertical, &s.fx_lives.up[meter], 0.0, half - size)]
+}
+
+
+/// Let modulation sources dropped on `el` connect to the parameter `target` picks for the
+/// effect, from where they landed and the display's size.
+pub trait ModDrops {
+    fn mod_drops<S: FxHost>(self, owner: Option<TrackId>, slot: usize, target: fn(&Builtin, [f32; 2], [f32; 2]) -> Option<usize>) -> Self;
+    /// As [`ModDrops::mod_drops`], for a display that zooms: `target` also gets the part of the
+    /// frequencies it shows.
+    fn mod_drops_in<S: FxHost>(self, owner: Option<TrackId>, slot: usize, target: fn(&Builtin, FreqView, [f32; 2], [f32; 2]) -> Option<usize>) -> Self;
+}
+
+
+impl ModDrops for El {
+    fn mod_drops<S: FxHost>(self, owner: Option<TrackId>, slot: usize, target: fn(&Builtin, [f32; 2], [f32; 2]) -> Option<usize>) -> El {
+        S::param_drops(self, owner, slot, move |s: &S, p| target(&s.builtin(owner, slot)?, [p.x, p.y], [p.w, p.h]))
+    }
+
+    fn mod_drops_in<S: FxHost>(self, owner: Option<TrackId>, slot: usize, target: fn(&Builtin, FreqView, [f32; 2], [f32; 2]) -> Option<usize>) -> El {
+        S::param_drops(self, owner, slot, move |s: &S, p| target(&s.builtin(owner, slot)?, crate::fx_view::view_at(s, owner, slot), [p.x, p.y], [p.w, p.h]))
+    }
+}
+
+/// An editor: its name with its modes beside it, the display taking the spare height, and its
+/// cards along the bottom.
+pub fn editor<S: FxHost>(s: &S, owner: Option<TrackId>, slot: usize, display: El, bar: El, cards: El) -> El {
+    s.frame(owner, slot, display, bar, cards)
+}
+
+/// Every dial of a simple effect in one card, its sidechain picker if it takes one, and a hint.
+pub fn knob_row<S: FxHost>(s: &S, b: &Builtin, owner: Option<TrackId>, slot: usize) -> El {
+    let key = match owner {
+        Some(id) if b.keyable() => s.key_picker(id, slot).map(|k| group("Key", [k])),
+        _ => None,
+    };
+    controls(std::iter::once(knob_group::<S>(b.kind(), owner, slot, b, 0..b.params().len())).chain(key))
+}
+
+
+/// The selected band's card: its colour and number with switches to turn it on and off and solo
+/// it and a button to delete it, then where in the stereo signal it works with `under` stacked
+/// below and `beside` in columns to the right.
+pub fn band_head<B: Banded, S: FxHost>(prefix: &str, i: usize, band: B, act: impl Fn(&mut S, &str) + Clone + 'static, under: impl IntoIterator<Item = El>, beside: impl IntoIterator<Item = El>) -> El {
+    let mut band = band;
+    let (on, solo, place) = (*band.on(), *band.solo(), *band.placement());
+    let c = band_color(i);
+    let (a, b, d, p) = (act.clone(), act.clone(), act.clone(), act);
+    let small = |e: El| e.h(22.0).px(7.0);
+    let title = row()
+        .w_full()
+        .gap(4.0)
+        .center_y()
+        .child(crate::kit::dot(if on { c } else { GHOST() }, 7.0))
+        .child(text(format!("BAND {}", i + 1)).font(TINY).color(if on { c } else { FAINT() }).px(2.0))
+        .child(el().grow(1.0))
+        .children(drawn().and_then(|(owner, slot)| S::part_button(owner, slot, B::PART, i)))
+        .child(small(switch(&format!("{prefix}-band-on"), if on { "On" } else { "Off" }, on, c, "Enable band (E)", 50.0)).on_press(move |s: &mut S| a(s, "toggle")))
+        .child(small(switch(&format!("{prefix}-band-solo"), "S", solo, AMBER(), "Solo: hear only this band (S)", 38.0)).on_press(move |s: &mut S| b(s, "solo")))
+        .child(small(action(&format!("{prefix}-band-del"), "✕", "Delete band (Delete)", 24.0)).on_press(move |s: &mut S| d(s, "delete")));
+    let place = picker(&format!("{prefix}-place"), &Placement::ALL, Placement::name, place, (place != Placement::Stereo).then_some(c), move |s: &mut S, v| {
+        let k = Placement::ALL.iter().position(|x| *x == v).unwrap_or(0);
+        p(s, &format!("place:{k}"))
+    });
+    card(title, std::iter::once(col().gap(6.0).child(place).children(under)).chain(beside))
+}
+
+
+pub fn band_color(i: usize) -> Color {
+    hsl(((i * 47) as f32 + 165.0) % 360.0, 0.85, 0.64)
+}
+
+
+/// Fill between a line and a level, as triangles, so a line that dips and rises fills cleanly.
+pub fn under(sh: Shape, line: &[[f32; 2]], base: f32, color: Color) -> Shape {
+    sh.triangles(crate::kit::strip(line.iter().map(|p| (p[0], p[1].min(base), p[1].max(base)))), [color])
+}
+
+
+/// The shader a live spectrum draws with.
+pub const SPECTRUM_WGSL: &str = include_str!("spectrum.wgsl");
+
+thread_local! {
+    static SPECTRUM: ShaderSpec = ShaderSpec::new(SPECTRUM_WGSL);
+    static SPECTRUM_PRE: ShaderSpec = ShaderSpec::new(tinted([0.55, 0.58, 0.66], [0.66, 0.68, 0.74]));
+    static SPECTRUM_KEY: ShaderSpec = ShaderSpec::new(tinted([1.0, 0.42, 0.40], [1.0, 0.55, 0.50]));
+}
+
+
+/// The spectrum shader in other colours, low to high.
+pub fn tinted(low: [f32; 3], high: [f32; 3]) -> String {
+    let rgb = |c: [f32; 3]| format!("vec3<f32>({:.2}, {:.2}, {:.2})", c[0], c[1], c[2]);
+    SPECTRUM_WGSL.replace("vec3<f32>(0.42, 0.50, 1.00)", &rgb(low)).replace("vec3<f32>(0.36, 0.92, 1.00)", &rgb(high))
+}
+
+
+pub const ANALYSER_RANGES: [&str; 3] = ["60 dB", "90 dB", "120 dB"];
+
+pub const ANALYSER_RESOLUTIONS: [&str; 4] = ["Low", "Medium", "High", "Maximum"];
+
+pub const ANALYSER_SPEEDS: [&str; 5] = ["Very slow", "Slow", "Medium", "Fast", "Very fast"];
+
+pub const ANALYSER_TILTS: [&str; 5] = ["0 dB/oct", "1.5 dB/oct", "3 dB/oct", "4.5 dB/oct", "6 dB/oct"];
+
+
+/// The analyser's settings, as a menu in an effect's bar: which signals it shows, its range,
+/// resolution, speed and tilt, and freezing it.
+pub fn analyser_menu<S: FxHost>(s: &S, keyed: bool) -> El {
+    let a = s.analyser;
+    let pick = |names: &'static [&'static str], what: &str, at: u8| PopupMenu::picker(names.iter().enumerate().map(|(i, v)| (format!("{what}:{i}"), *v)), &format!("{what}:{at}"));
+    let label = if a.freeze { "Analyser (frozen)" } else { "Analyser" };
+    let face = action("fx-analyser", label, "What the analyser shows and how", 96.0);
+    crate::kit::on_menu(
+        face,
+        "fx-analyser",
+        move |s: &S| {
+            let a = s.analyser;
+            PopupMenu::new()
+                .item(PopupItem::new("pre", "Input").checked(a.pre))
+                .item(PopupItem::new("post", "Output").checked(a.post))
+                .item(PopupItem::new("key", "Side chain").checked(a.key).enabled(keyed))
+                .separator()
+                .submenu("Range", pick(&ANALYSER_RANGES, "range", a.range))
+                .submenu("Resolution", pick(&ANALYSER_RESOLUTIONS, "resolution", a.resolution))
+                .submenu("Speed", pick(&ANALYSER_SPEEDS, "speed", a.speed))
+                .submenu("Tilt", pick(&ANALYSER_TILTS, "tilt", a.tilt))
+                .separator()
+                .item(PopupItem::new("freeze", "Freeze").checked(a.freeze))
+        },
+        |s: &mut S, id: &str| set_analyser(&mut s.analyser, id),
+    )
+}
+
+
+/// Change one analyser setting by its menu id, such as `pre` or `speed:3`.
+pub fn set_analyser(a: &mut daw_core::fx::AnalyserSettings, id: &str) {
+    let (what, n) = id.split_once(':').unwrap_or((id, ""));
+    let n: u8 = n.parse().unwrap_or(0);
+    match what {
+        "pre" => a.pre = !a.pre,
+        "post" => a.post = !a.post,
+        "key" => a.key = !a.key,
+        "freeze" => a.freeze = !a.freeze,
+        "range" => a.range = n.min(ANALYSER_RANGES.len() as u8 - 1),
+        "resolution" => a.resolution = n.min(ANALYSER_RESOLUTIONS.len() as u8 - 1),
+        "speed" => a.speed = n.min(ANALYSER_SPEEDS.len() as u8 - 1),
+        "tilt" => a.tilt = n.min(ANALYSER_TILTS.len() as u8 - 1),
+        _ => {}
+    }
+}
+
+
+/// The frequency and gain grid, its labels, and the live spectrum of the effect's output.
+pub fn display<S: FxHost>(s: &S, key: &str, size: [f32; 2], db: f32, step: f32, layers: Vec<El>) -> El {
+    display_in(s, key, size, FreqView::FULL, db, step, layers)
+}
+
+
+/// An output spectrum filling a display `size`.
+pub fn spectrum_curve(lives: &[rune_ui::Live<[f32; 4]>], [w, h]: [f32; 2]) -> El {
+    let uniforms = lives.iter().fold(ShaderUniforms::new(), |u, l| u.live_vec4(l));
+    el().absolute(0.0, 0.0).size(w, h).fill(fg(0.0).alpha(0.001)).shader(ElementShader::new(SPECTRUM.with(|s| s.clone())).uniforms(uniforms))
+}
+
+
+/// [`display`] showing the part `v` of the frequency axis.
+pub fn display_in<S: FxHost>(s: &S, key: &str, size: [f32; 2], v: FreqView, db: f32, step: f32, layers: Vec<El>) -> El {
+    let [w, h] = size;
+    s.fx_lives.span.set(v.span());
+    let version = (w.to_bits(), h.to_bits(), db.to_bits(), step.to_bits(), v.lo.to_bits(), v.hi.to_bits());
+    let curve = |lives: &[rune_ui::Live<[f32; 4]>], shader: &'static std::thread::LocalKey<ShaderSpec>| {
+        let uniforms = lives.iter().fold(ShaderUniforms::new(), |u, l| u.live_vec4(l));
+        el().absolute(0.0, 0.0).size(w, h).fill(fg(0.0).alpha(0.001)).shader(ElementShader::new(shader.with(|s| s.clone())).uniforms(uniforms))
+    };
+    let a = s.analyser;
+    let pre = a.pre.then(|| curve(&s.fx_lives.pre, &SPECTRUM_PRE));
+    let spectrum = a.post.then(|| curve(&s.fx_lives.curve, &SPECTRUM));
+    let side = a.key.then(|| curve(&s.fx_lives.key, &SPECTRUM_KEY));
+    el().key(key)
+        .w_full()
+        .h(h)
+        .radius(10.0)
+        .clip_rounded(10.0)
+        .fill(WELL().alpha(0.9))
+        .border(1.0, fg(0.06))
+        .child(memo(format!("{key}-grid"), version, || canvas(grid(v, w, h, db, step).view_box(w, h)).absolute(0.0, 0.0).size(w, h)))
+        .children(pre.into_iter().chain(spectrum).chain(side))
+        .child(memo(format!("{key}-scale"), version, || el().absolute(0.0, 0.0).size(w, h).children(scale(v, w, h, db, step))))
+        .children(layers)
+}
+
+
+/// A display's grid and labels with only the spectrum of what drives the effect's detector
+/// behind them: its side chain key when `keyed`, else its own input.
+pub fn display_key<S: FxHost>(s: &S, key: &str, size: [f32; 2], db: f32, step: f32, keyed: bool, layers: Vec<El>) -> El {
+    let [w, h] = size;
+    let v = FreqView::FULL;
+    s.fx_lives.span.set(v.span());
+    let version = (w.to_bits(), h.to_bits(), db.to_bits(), step.to_bits(), v.lo.to_bits(), v.hi.to_bits());
+    el().key(key)
+        .w_full()
+        .h(h)
+        .radius(10.0)
+        .clip_rounded(10.0)
+        .fill(WELL().alpha(0.9))
+        .border(1.0, fg(0.06))
+        .child(memo(format!("{key}-grid"), version, || canvas(grid(v, w, h, db, step).view_box(w, h)).absolute(0.0, 0.0).size(w, h)))
+        .child(spectrum_layer(if keyed { &s.fx_lives.key } else { &s.fx_lives.pre }, Tint::Key, size))
+        .child(memo(format!("{key}-scale"), version, || el().absolute(0.0, 0.0).size(w, h).children(scale(v, w, h, db, step))))
+        .children(layers)
+}
+
+
+/// The colours a spectrum is drawn in besides the effect's output.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Tint {
+    Key,
+    /// Another track's or effect's sound, compared with this one's.
+    Other,
+    /// Where this one's and the other's crowd the same frequencies.
+    Collide,
+}
+
+
+thread_local! {
+    static SPECTRUM_OTHER: ShaderSpec = ShaderSpec::new(tinted([1.0, 0.62, 0.62], [1.0, 0.72, 0.70]));
+    static SPECTRUM_COLLIDE: ShaderSpec = ShaderSpec::new(tinted([0.78, 0.08, 0.10], [0.92, 0.12, 0.14]));
+}
+
+
+/// A live spectrum filling a display `size`, in `tint`.
+pub fn spectrum_layer(lives: &[rune_ui::Live<[f32; 4]>], tint: Tint, [w, h]: [f32; 2]) -> El {
+    let spec = match tint {
+        Tint::Key => SPECTRUM_KEY.with(|s| s.clone()),
+        Tint::Other => SPECTRUM_OTHER.with(|s| s.clone()),
+        Tint::Collide => SPECTRUM_COLLIDE.with(|s| s.clone()),
+    };
+    let uniforms = lives.iter().fold(ShaderUniforms::new(), |u, l| u.live_vec4(l));
+    el().absolute(0.0, 0.0).size(w, h).fill(fg(0.0).alpha(0.001)).shader(ElementShader::new(spec).uniforms(uniforms))
+}
+
+
+/// The strip along the bottom of a display, over its frequency labels, that zooms the axis:
+/// drag up to zoom in on where it was pressed and down to zoom out, left and right to slide
+/// along, and double click to see the whole range again. `top` is where the strip starts.
+pub fn zoom_strip<S: FxHost>(owner: Option<TrackId>, slot: usize, [w, top]: [f32; 2]) -> El {
+    el().key("fx-zoom")
+        .absolute(0.0, top)
+        .size(w, ZOOM_H)
+        .cursor(Cursor::ResizeEw)
+        .help("Drag up or down to zoom the frequencies, left or right to slide along · double click for all of them")
+        .on_drag(move |s: &mut S, d: &mut Drag, _: &mut Tx| zoom_drag(s, d, owner, slot))
+}
+
+
+pub fn zoom_drag<S: FxHost>(s: &mut S, d: &Drag, owner: Option<TrackId>, slot: usize) {
+    let Some(id) = s.fx_id(owner, slot) else { return };
+    match d.phase {
+        Phase::Down if crate::kit::double(d.clicks) => {
+            s.fx_view.set_view((owner, id), FreqView::FULL);
+            s.fx_view.zoom_from = None;
+        }
+        Phase::Down => s.fx_view.zoom_from = Some(s.fx_view.view(owner, id)),
+        Phase::Move => {
+            let Some(from) = s.fx_view.zoom_from else { return };
+            let v = from.zoomed(d.start_x, d.w, (-d.dy * 0.012).exp()).panned(d.dx, d.w);
+            s.fx_view.set_view((owner, id), v);
+        }
+        Phase::Up => s.fx_view.zoom_from = None,
+    }
+}
+
+
+/// Move parameter `index` by a wheel's turn, as its dial would.
+pub fn wheel_param<S: FxHost>(s: &mut S, owner: Option<TrackId>, slot: usize, index: usize, e: &WheelEvent) {
+    let Some(b) = s.builtin(owner, slot) else { return };
+    let Some(p) = b.params().get(index).copied() else { return };
+    let norm = p.normalise(b.get(index).unwrap_or(p.default));
+    let to = (norm + e.dy * if e.mods.shift { 0.0005 } else { 0.004 }).clamp(0.0, 1.0);
+    let name = p.name.rsplit_once(' ').filter(|_| p.name.starts_with("Band ")).map_or(p.name, |(_, n)| n);
+    s.change_builtin(owner, slot, name, Gesture::Step, |b| b.set(index, p.denormalise(to)));
+}
+
+
+/// Hear only part of the sound while the mouse is held: `f` changes the settings for now, and
+/// [`unlisten`] puts them back. Nothing reaches the undo history or the automation.
+pub fn listen<S: FxHost>(s: &mut S, owner: Option<TrackId>, slot: usize, f: impl FnOnce(&mut Builtin)) {
+    s.listen(owner, slot, f)
+}
+
+pub fn listening<S: FxHost>(s: &S) -> bool {
+    s.listening()
+}
+
+/// Let go of what [`listen`] changed.
+pub fn unlisten<S: FxHost>(s: &mut S) {
+    s.unlisten()
+}
+
+/// Which track drives the effect in `slot`: its own sound, or another track's.
+pub fn sidechain<S: FxHost>(s: &S, id: TrackId, slot: usize) -> El {
+    col().gap(6.0).child(text("Key").font(TINY).color(FAINT())).children(s.key_picker(id, slot))
+}
+
+
+/// The sidechain picker on one line, for an editor's bar.
+pub fn key_inline<S: FxHost>(s: &S, id: TrackId, slot: usize) -> El {
+    match s.key_picker(id, slot) {
+        Some(k) => row().gap(8.0).center_y().child(text("KEY").font(TINY).color(FAINT())).child(k),
+        None => el(),
     }
 }
 

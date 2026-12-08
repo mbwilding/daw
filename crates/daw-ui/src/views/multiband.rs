@@ -348,7 +348,7 @@ pub fn view(s: &State, owner: Option<TrackId>, slot: usize, m: &Multiband) -> El
     let mut layers: Vec<El> = m.bands.iter().enumerate().filter(|(_, b)| b.used && b.on).flat_map(|(i, b)| change_bars_in(s, i, v.x(b.low, w), v.x(b.high, w), h, band_color(i), range)).collect();
     layers.push(canvas(regions(m, v, range, selected, w, h).view_box(w, h)).absolute(0.0, 0.0).size(w, h));
     layers.extend(super::instances::overlays(s, (owner, slot), v, w, h, range));
-    layers.push(fx_kit::zoom_strip(owner, slot, [w, h - fx_kit::ZOOM_H]));
+    layers.push(fx_kit::zoom_strip::<State>(owner, slot, [w, h - fx_kit::ZOOM_H]));
     let step = match range as u32 {
         3 => 1.0,
         6 => 2.0,
@@ -357,7 +357,7 @@ pub fn view(s: &State, owner: Option<TrackId>, slot: usize, m: &Multiband) -> El
     };
     let shown = fx_kit::display_in(s, "fx-display", [w, h], v, range, step, layers)
         .on_drag(move |s: &mut State, d: &mut Drag, tx: &mut Tx| drag(s, d, tx, owner, slot))
-        .mod_drops_in(owner, slot, threshold_target)
+        .mod_drops_in::<State>(owner, slot, threshold_target)
         .on_wheel(move |s: &mut State, e: WheelEvent, _| wheel(s, &e, owner, slot))
         .focusable(true)
         .on_key(move |s: &mut State, k: &KeyEvent, _: &mut Tx| key(s, k, owner, slot))

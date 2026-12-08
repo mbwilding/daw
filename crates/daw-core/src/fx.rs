@@ -5,6 +5,60 @@ use serde::{Deserialize, Serialize};
 /// The frequencies an effect's display and its watched spectrum span, in Hz.
 pub const WATCH_LOW: f32 = 10.0;
 pub const WATCH_HIGH: f32 = 24_000.0;
+/// Bands of the watched effect's spectrum, spaced evenly in log frequency over this range.
+pub const WATCH_BANDS: usize = 160;
+
+/// How the watched effect's spectrum is measured and which signals it shows. Each setting
+/// indexes its list of choices.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct AnalyserSettings {
+    pub pre: bool,
+    pub post: bool,
+    pub key: bool,
+    pub range: u8,
+    pub resolution: u8,
+    pub speed: u8,
+    pub tilt: u8,
+    /// Stop falling and build up the most each band has reached.
+    pub freeze: bool,
+}
+
+impl AnalyserSettings {
+    /// The levels the spectrum spans below 0 dB.
+    pub const RANGES: [f32; 3] = [60.0, 90.0, 120.0];
+    /// The points each spectrum takes at 48 kHz.
+    pub const RESOLUTIONS: [usize; 4] = [1024, 2048, 4096, 8192];
+    /// How much of each band's level stays each update as it falls, slowest first.
+    pub const SPEEDS: [f32; 5] = [0.96, 0.9, 0.8, 0.65, 0.45];
+    /// The tilt, in dB per octave about 1 kHz.
+    pub const TILTS: [f32; 5] = [0.0, 1.5, 3.0, 4.5, 6.0];
+
+    /// The settings in one word, for the audio thread to read.
+    pub fn pack(self) -> u32 {
+        (self.pre as u32) | (self.post as u32) << 1 | (self.key as u32) << 2 | (self.freeze as u32) << 3 | (self.range as u32 & 15) << 4 | (self.resolution as u32 & 15) << 8 | (self.speed as u32 & 15) << 12 | (self.tilt as u32 & 15) << 16
+    }
+
+    pub fn unpack(v: u32) -> Self {
+        let pick = |shift: u32, len: usize| (((v >> shift) & 15) as usize).min(len - 1) as u8;
+        AnalyserSettings {
+            pre: v & 1 != 0,
+            post: v & 2 != 0,
+            key: v & 4 != 0,
+            freeze: v & 8 != 0,
+            range: pick(4, Self::RANGES.len()),
+            resolution: pick(8, Self::RESOLUTIONS.len()),
+            speed: pick(12, Self::SPEEDS.len()),
+            tilt: pick(16, Self::TILTS.len()),
+        }
+    }
+}
+
+impl Default for AnalyserSettings {
+    fn default() -> Self {
+        AnalyserSettings { pre: false, post: true, key: false, range: 1, resolution: 3, speed: 2, tilt: 3, freeze: false }
+    }
+}
+
 
 mod amp;
 mod delay;

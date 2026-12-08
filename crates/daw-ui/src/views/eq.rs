@@ -793,7 +793,7 @@ pub fn view(s: &State, owner: Option<TrackId>, slot: usize, e: &Eq) -> El {
             canvas(ring(Shape::new(), at, 7.0, 1.5, TEXT().alpha(0.7)).view_box(w, h)).absolute(0.0, 0.0).size(w, h)
         }))
         .chain(rect)
-        .chain(s.eq_sketch.is_none().then(|| fx_kit::zoom_strip(owner, slot, [w, zoom_top])))
+        .chain(s.eq_sketch.is_none().then(|| fx_kit::zoom_strip::<State>(owner, slot, [w, zoom_top])))
         .collect::<Vec<_>>();
     let shown = fx_kit::display_in(s, "fx-display", [w, h], v, range, if range > 12.0 { 6.0 } else { 3.0 }, layers)
         .on_payload_drop_as(move |s: &mut State, d: &super::modulation::ModDrag, p: PointerEvent, _: &mut Tx| {

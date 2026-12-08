@@ -3,7 +3,8 @@
 
 use crate::fx_lives::FxLives;
 use crate::typing::Typing;
-use daw_core::fx::Builtin;
+use crate::fx_view::FxView;
+use daw_core::fx::{AnalyserSettings, Builtin};
 
 pub struct FxUi<S> {
     pub fx_lives: FxLives,
@@ -11,10 +12,13 @@ pub struct FxUi<S> {
     pub fx_grab: Option<(u8, Builtin)>,
     /// The dial being typed into.
     pub typing: Option<Typing<S>>,
+    pub fx_view: FxView,
+    /// How this person has the analyser measure and show the watched effect.
+    pub analyser: AnalyserSettings,
 }
 
 impl<S> Default for FxUi<S> {
     fn default() -> Self {
-        FxUi { fx_lives: FxLives::default(), fx_grab: None, typing: None }
+        FxUi { fx_lives: FxLives::default(), fx_grab: None, typing: None, fx_view: FxView::default(), analyser: AnalyserSettings::default() }
     }
 }

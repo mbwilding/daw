@@ -98,7 +98,7 @@ pub struct SpectraArgs {
 }
 
 pub fn spectra(s: &mut State, a: SpectraArgs, _: &mut Ctx) -> Result<Value, String> {
-    s.fx_view.load_refs(s.settings_loaded);
+    crate::views::fx_view::load_refs(s);
     match a.compare {
         Some(Compare::Nothing) => s.fx_view.external = None,
         Some(Compare::Track(id)) => s.fx_view.external = Some(External::Track(one_track(s, id)?)),
@@ -119,13 +119,13 @@ pub fn spectra(s: &mut State, a: SpectraArgs, _: &mut Ctx) -> Result<Value, Stri
         if let Some(n) = name {
             let k = named(s, &n)?;
             s.fx_view.refs[k].shown = shown;
-            s.fx_view.save_refs(s.settings_loaded);
+            crate::views::fx_view::save_refs(s);
         }
     }
     if let Some(n) = a.delete {
         let k = named(s, &n)?;
         s.fx_view.refs.remove(k);
-        s.fx_view.save_refs(s.settings_loaded);
+        crate::views::fx_view::save_refs(s);
     }
     Ok(json!({
         "compare": s.fx_view.external.map(|e| fx_view::external_name(s, e)),

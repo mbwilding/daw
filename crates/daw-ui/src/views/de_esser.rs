@@ -116,7 +116,7 @@ pub fn view(s: &State, owner: Option<TrackId>, slot: usize, d: &DeEsser) -> El {
     let shown = display(s, "deess-band", [w, h], CHANGE_DB, 6.0, layers)
         .w(w)
         .on_drag(move |s: &mut State, d: &mut Drag, tx: &mut Tx| drag(s, d, tx, owner, slot))
-        .mod_drops(owner, slot, |b, _, _| fx_kit::param_named(b, "Threshold"))
+        .mod_drops::<State>(owner, slot, |b, _, _| fx_kit::param_named(b, "Threshold"))
         .on_wheel(move |s: &mut State, e: WheelEvent, _| wheel(s, &e, owner, slot))
         .focusable(true)
         .on_key(move |s: &mut State, k: &KeyEvent, _: &mut Tx| key(s, k, owner, slot))

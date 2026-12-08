@@ -66,3 +66,16 @@ pub use meter::{Axis, Level, Meter, Palette};
 pub use picker::{on_menu, picker};
 pub use surface::{caption, card, dot, empty_state, hairline, label, pill, stat, vrule, well};
 pub use tabs::{segmented, segmented_fill, tab, tab_bar};
+
+/// The area between a top and bottom line, from `(x, top, bottom)` columns, as triangles: a
+/// waveform drawn this way paints without being triangulated again each frame.
+pub fn strip(columns: impl IntoIterator<Item = (f32, f32, f32)>) -> Vec<[f32; 2]> {
+    let columns: Vec<_> = columns.into_iter().collect();
+    columns
+        .windows(2)
+        .flat_map(|w| {
+            let ((x0, t0, b0), (x1, t1, b1)) = (w[0], w[1]);
+            [[x0, t0], [x1, t1], [x1, b1], [x0, t0], [x1, b1], [x0, b0]]
+        })
+        .collect()
+}

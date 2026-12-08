@@ -217,7 +217,7 @@ pub fn amp_view(s: &State, owner: Option<TrackId>, slot: usize, a: &Amp) -> El {
         .help(AMP_HINT)
         .cursor(if s.fx_grab.is_some() { Cursor::Grabbing } else { Cursor::ResizeNs })
         .on_drag(move |s: &mut State, d: &mut Drag, tx: &mut Tx| grab(s, d, tx, owner, slot, "Drive", hit_amp, drive))
-        .mod_drops(owner, slot, |b, _, _| fx_kit::param_named(b, "Input"));
+        .mod_drops::<State>(owner, slot, |b, _, _| fx_kit::param_named(b, "Input"));
     let shown = library.unwrap_or(shown);
     let open = s.models.open == Some((owner, slot));
     let browse = toggle(&format!("amp-library-{slot}"), "Library", open, AMBER(), "Browse the captures built in, your own and the NAM files in your folders, by gear, with search", move |s: &mut State| s.toggle_library(owner, slot));
@@ -321,7 +321,7 @@ pub fn cab_view(s: &State, owner: Option<TrackId>, slot: usize, c: &Cab) -> El {
         .children(shape)
         .children(face)
         .child(fx_kit::tag(caption, TEXT_2(), if made { side + 6.0 } else { 6.0 }, 5.0))
-        .mod_drops(owner, slot, |b, _, _| fx_kit::param_named(b, "Position"));
+        .mod_drops::<State>(owner, slot, |b, _, _| fx_kit::param_named(b, "Position"));
     let speaker = picker(&format!("cab-speaker-{slot}"), &Speaker::ALL, Speaker::name, c.speaker, Some(TEAL()), move |s: &mut State, v| change::<Cab>(s, owner, slot, "Speaker", Gesture::Step, |c| c.speaker = v));
     let mic_pick = picker(&format!("cab-mic-{slot}"), &Mic::ALL, Mic::name, c.mic, None, move |s: &mut State, v| change::<Cab>(s, owner, slot, "Mic", Gesture::Step, |c| c.mic = v));
     let closed = toggle(&format!("cab-closed-{slot}"), "Closed back", c.closed, TEAL(), "A closed back: tighter lows with a thump; open, looser and airier", move |s: &mut State| change::<Cab>(s, owner, slot, "Closed back", Gesture::Step, |c| c.closed = !c.closed));

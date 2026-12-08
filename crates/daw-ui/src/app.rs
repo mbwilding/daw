@@ -105,10 +105,6 @@ pub struct State {
     pub grab_peaks: Vec<[f32; 3]>,
     /// How many bands an EQ match from the editor adds at most.
     pub eq_match_bands: usize,
-    /// What the effect editors' analyser shows and how it measures: this person's own.
-    pub analyser: daw_engine::AnalyserSettings,
-    /// What this person sees of the effect displays: zoom, picked EQ bands, comparisons.
-    pub fx_view: crate::views::fx_view::FxView,
     /// The effect editor fills the screen.
     pub fx_full: bool,
     /// A MIDI item being drawn in a track's empty space: its track, and where the drag began
@@ -676,8 +672,6 @@ impl State {
             note_clip_at: 0.0,
             nudge_open: false,
             quantise_options: None,
-            analyser: Default::default(),
-            fx_view: Default::default(),
             eq_match_bands: crate::eq_match::MOST,
             grab_peaks: Vec::new(),
             fx_chrome: Default::default(),
