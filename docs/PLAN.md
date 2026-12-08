@@ -15,7 +15,7 @@ A modern, lightweight DAW for Windows, macOS and Linux.
 | Concern | Crate | Version |
 | --- | --- | --- |
 | Toolchain | rustc / cargo | 1.100.0, edition 2024 |
-| GUI | Rune UI, from our fork `mbwilding/rune` of `anomalyco/rune` (branch `embed-window-handle`, upstream `dev` plus drawing into a host's window for plugin editors, raised upstream as anomalyco/rune#4421), git dep pinned to a rev | `b321b876` |
+| GUI | Rune UI, from our fork `mbwilding/rune` of `anomalyco/rune` (branch `embed-window-handle`, upstream `dev` plus drawing into a host's window for plugin editors, raised upstream as anomalyco/rune#4421), git dep pinned to a rev | `fcabe143` |
 | Audio I/O | `cpal` | 0.18.2 |
 | RT queues | `rtrb` | 0.4.1 |
 | RT shared state | `triple_buffer` | 9.0.1 |
@@ -42,7 +42,7 @@ A modern, lightweight DAW for Windows, macOS and Linux.
 
 * **Name clash.** Rune UI's lib name is `rune`, and so is the scripting language crate. Rename in `Cargo.toml`:
   ```toml
-  rune-ui = { package = "rune", git = "https://github.com/mbwilding/rune", rev = "b321b876f3c91ff070e55871c3a347e3f3610cca" }
+  rune-ui = { package = "rune", git = "https://github.com/mbwilding/rune", rev = "fcabe143e1ffd1545a89c17652bfd184a9a433c8" }
   rune-script = { package = "rune", version = "0.14.2" }
   ```
   Only `daw-ui` depends on `rune-ui` and only `daw-script` depends on `rune-script`, so the clash never meets in one crate.
