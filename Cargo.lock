@@ -1474,6 +1474,7 @@ dependencies = [
  "daw-assets",
  "daw-core",
  "daw-dsp",
+ "daw-gui",
  "daw-host",
  "rtrb",
  "rune",
