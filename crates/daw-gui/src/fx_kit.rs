@@ -2,9 +2,12 @@
 //! settings, the frequency display's geometry and drawing, cards, bars, switches, bands and
 //! the sizes they share.
 
+use crate::fx_host::FxHost;
+use crate::kit::Gesture;
 use crate::theme::*;
+use daw_core::TrackId;
 use daw_core::fx::{self, Builtin, DynBand, EqBand, Placement, WATCH_HIGH, WATCH_LOW};
-use rune_ui::{Color, Cursor, El, Mods, PopupItem, PopupMenu, Shape, col, el, row, text};
+use rune_ui::{Color, Cursor, Drag, El, Mods, Phase, Tx, PopupItem, PopupMenu, Shape, col, el, row, text};
 
 /// The gain change meters' full scale, in dB.
 pub const CHANGE_DB: f32 = 24.0;
@@ -698,6 +701,127 @@ pub fn slide(lo: f32, hi: f32, steps: f32, fine: bool) -> (f32, f32) {
 /// A frequency `steps` twelfths of an octave from `f`, or 48ths when fine.
 pub fn nudge_freq(f: f32, steps: f32, fine: bool) -> f32 {
     (f * (steps / if fine { 48.0 } else { 12.0 }).exp2()).clamp(10.0, 30_000.0)
+}
+
+/// The settings of the built-in in a chain's slot, when it is that kind.
+pub fn read<T: Settings>(s: &impl FxHost, owner: Option<TrackId>, slot: usize) -> Option<T> {
+    T::of(&s.builtin(owner, slot)?)
+}
+
+/// Change the settings of the built-in in a chain's slot, when it is that kind.
+pub fn change<T: Settings>(s: &mut impl FxHost, owner: Option<TrackId>, slot: usize, label: &str, g: Gesture, f: impl FnOnce(&mut T)) {
+    s.change_builtin(owner, slot, label, g, |b| {
+        if let Some(x) = T::of_mut(b) {
+            f(x);
+        }
+    });
+}
+
+/// A button naming the current choice that opens a menu of them all.
+pub fn picker<T: Copy + PartialEq + 'static, S: FxHost>(key: &str, all: &'static [T], name: fn(T) -> &'static str, current: T, color: Option<Color>, pick: impl Fn(&mut S, T) + 'static) -> El {
+    choice_dropdown(key, all, name, current, color, PICK_W, pick)
+}
+
+/// A [`picker`] `w` points wide, its choice cut short to fit, for tight rows.
+pub fn picker_w<T: Copy + PartialEq + 'static, S: FxHost>(key: &str, all: &'static [T], name: fn(T) -> &'static str, current: T, color: Option<Color>, w: f32, pick: impl Fn(&mut S, T) + 'static) -> El {
+    choice_dropdown(key, all, name, current, color, w, pick).w(w)
+}
+
+pub fn choice_dropdown<T: Copy + PartialEq + 'static, S: FxHost>(key: &str, all: &'static [T], name: fn(T) -> &'static str, current: T, color: Option<Color>, w: f32, pick: impl Fn(&mut S, T) + 'static) -> El {
+    let at = all.iter().position(|v| *v == current).unwrap_or(0);
+    dropdown_w(key, w, all.get(at).map_or("", |v| name(*v)), color, move |_| PopupMenu::picker(all.iter().enumerate().map(|(i, v)| (i.to_string(), name(*v))), &at.to_string()), move |s, p| {
+        if let Some(v) = p.parse::<usize>().ok().and_then(|i| all.get(i)) {
+            pick(s, *v);
+        }
+    })
+}
+
+/// Picks how far either side of 0 dB a display shows, from `ranges`.
+pub fn range_picker<S: FxHost>(key: &str, ranges: &'static [f32], current: f32, pick: impl Fn(&mut S, f32) + 'static) -> El {
+    picker(key, ranges, range_name, current, None, pick).help("How far the display shows either side of 0 dB")
+}
+
+/// A dropdown over `options` by name, `at` being chosen; `pick` gets the index chosen.
+pub fn choices<S: FxHost>(key: &str, options: &'static [&'static str], at: usize, color: Option<Color>, pick: impl Fn(&mut S, usize) + 'static) -> El {
+    dropdown(key, options.get(at).copied().unwrap_or(""), color, move |_| PopupMenu::picker(options.iter().enumerate().map(|(i, v)| (i.to_string(), *v)), &at.to_string()), move |s, p| {
+        if let Ok(i) = p.parse::<usize>() {
+            pick(s, i);
+        }
+    })
+}
+
+/// The face every effect picker shares, naming `current`, opening `menu` when pressed.
+pub fn dropdown<S: FxHost>(key: &str, current: &'static str, color: Option<Color>, menu: impl Fn(&S) -> PopupMenu + 'static, pick: impl Fn(&mut S, &str) + 'static) -> El {
+    dropdown_w(key, PICK_W, current, color, menu, pick)
+}
+
+/// A [`dropdown`] at least `w` points wide, its name cut short to fit.
+pub fn dropdown_w<S: FxHost>(key: &str, w: f32, current: &'static str, color: Option<Color>, menu: impl Fn(&S) -> PopupMenu + 'static, pick: impl Fn(&mut S, &str) + 'static) -> El {
+    let ink = color.map(|c| c.mix(TEXT(), 0.5)).unwrap_or(TEXT_2());
+    let face = row()
+        .key(key)
+        .min_w(w)
+        .h(30.0)
+        .px(12.0)
+        .gap(8.0)
+        .center_y()
+        .radius(8.0)
+        .role("button")
+        .focusable(true)
+        .label_static(current)
+        .fill(color.map(|c| c.alpha(0.14)).unwrap_or(fg(0.04)))
+        .border(1.0, color.map(|c| c.alpha(0.45)).unwrap_or(fg(0.08)))
+        .hover_fill(color.map(|c| c.alpha(0.22)).unwrap_or(fg(0.09)))
+        .child(text(current).font(SMALL).color(ink).grow(1.0).min_w(0.0).truncate())
+        .child(text("▾").font(SMALL).color(FAINT()));
+    crate::kit::on_menu(face, key, menu, pick)
+}
+
+/// Drag a handle of a built-in's display: one undo step per drag.
+#[allow(clippy::too_many_arguments)]
+pub fn grab(s: &mut impl FxHost, d: &Drag, tx: &Tx, owner: Option<TrackId>, slot: usize, label: &'static str, hit: Hit, apply: Apply) {
+    match d.phase {
+        Phase::Down => {
+            let Some(b) = s.builtin(owner, slot) else { return };
+            let Some(h) = hit(&b, [d.start_x, d.start_y], [d.w, d.h]) else { return };
+            *s.fx_grab() = Some((h, b));
+            s.change_builtin(owner, slot, label, Gesture::Begin, |_| {});
+        }
+        Phase::Move => {
+            let Some((h, start)) = *s.fx_grab() else { return };
+            let fine = tx.mods().shift;
+            let k = if fine { 0.15 } else { 1.0 };
+            let (from, by, size) = ([d.start_x, d.start_y], [d.dx * k, d.dy * k], [d.w, d.h]);
+            s.change_builtin(owner, slot, label, Gesture::Update, |b| {
+                *b = start;
+                apply(b, h, from, by, size, fine);
+            });
+        }
+        Phase::Up => {
+            if s.fx_grab().take().is_some() {
+                s.change_builtin(owner, slot, label, if d.cancelled() { Gesture::Cancel } else { Gesture::Commit }, |_| {});
+            }
+        }
+    }
+}
+
+/// A switch, lit in `color` while on. Switches share a width so a column of them lines up.
+pub fn toggle<S: FxHost>(key: &str, label: &str, on: bool, color: Color, help: &str, press: impl Fn(&mut S) + 'static) -> El {
+    switch(key, label, on, color, help, SWITCH_W.max(36.0 + 7.0 * label.chars().count() as f32)).on_press(press)
+}
+
+/// The phase mode picker, and the filter length picker beside it while the mode is linear phase.
+pub fn phase_pickers<T: Copy + PartialEq + 'static, S: FxHost>(
+    prefix: &str,
+    all: &'static [T],
+    name: fn(T) -> &'static str,
+    phase: T,
+    resolution: Option<fx::Resolution>,
+    pick: impl Fn(&mut S, T) + Clone + 'static,
+    pick_resolution: impl Fn(&mut S, fx::Resolution) + Clone + 'static,
+) -> Vec<El> {
+    let length = resolution.map(|r| picker(&format!("{prefix}-resolution"), &fx::Resolution::ALL, fx::Resolution::name, r, None, pick_resolution));
+    std::iter::once(picker(&format!("{prefix}-phase"), all, name, phase, Some(TEAL()), pick)).chain(length).collect()
 }
 
 #[cfg(test)]

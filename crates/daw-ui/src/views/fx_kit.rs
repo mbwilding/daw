@@ -7,7 +7,7 @@ pub use daw_gui::fx_kit::*;
 use crate::app::State;
 use crate::kit::{Gesture, NumberRange};
 use crate::theme::*;
-use daw_core::fx::{self, Builtin, Param, Placement};
+use daw_core::fx::{Builtin, Param, Placement};
 use daw_core::{Edit, TrackId};
 use rune_ui::{Color, Cursor, Drag, El, ElementShader, Phase, PopupItem, PopupMenu, Shape, ShaderSpec, ShaderUniforms, Tx, WheelEvent, canvas, col, el, row, text};
 
@@ -17,108 +17,6 @@ pub fn display_h(s: &State) -> f32 {
     match s.lives.fx_room.get()[1] {
         room if room > 0.0 => (room - HEAD_H - CARDS_H - super::modulation::TABS_H - 3.0 * GAP).max(MIN_H).floor(),
         _ => H,
-    }
-}
-
-/// The settings of the built-in in a chain's slot, when it is that kind.
-pub fn read<T: Settings>(s: &State, owner: Option<TrackId>, slot: usize) -> Option<T> {
-    T::of(s.chain(owner).get(slot)?.builtin.as_ref()?)
-}
-
-/// Change the settings of the built-in in a chain's slot, when it is that kind.
-pub fn change<T: Settings>(s: &mut State, owner: Option<TrackId>, slot: usize, label: &str, g: Gesture, f: impl FnOnce(&mut T)) {
-    s.change_builtin(owner, slot, label, g, |b| {
-        if let Some(x) = T::of_mut(b) {
-            f(x);
-        }
-    });
-}
-
-/// A button naming the current choice that opens a menu of them all.
-pub fn picker<T: Copy + PartialEq + 'static>(key: &str, all: &'static [T], name: fn(T) -> &'static str, current: T, color: Option<Color>, pick: impl Fn(&mut State, T) + 'static) -> El {
-    choice_dropdown(key, all, name, current, color, PICK_W, pick)
-}
-
-/// A [`picker`] `w` points wide, its choice cut short to fit, for tight rows.
-pub fn picker_w<T: Copy + PartialEq + 'static>(key: &str, all: &'static [T], name: fn(T) -> &'static str, current: T, color: Option<Color>, w: f32, pick: impl Fn(&mut State, T) + 'static) -> El {
-    choice_dropdown(key, all, name, current, color, w, pick).w(w)
-}
-
-fn choice_dropdown<T: Copy + PartialEq + 'static>(key: &str, all: &'static [T], name: fn(T) -> &'static str, current: T, color: Option<Color>, w: f32, pick: impl Fn(&mut State, T) + 'static) -> El {
-    let at = all.iter().position(|v| *v == current).unwrap_or(0);
-    dropdown_w(key, w, all.get(at).map_or("", |v| name(*v)), color, move |_| PopupMenu::picker(all.iter().enumerate().map(|(i, v)| (i.to_string(), name(*v))), &at.to_string()), move |s, p| {
-        if let Some(v) = p.parse::<usize>().ok().and_then(|i| all.get(i)) {
-            pick(s, *v);
-        }
-    })
-}
-
-/// Picks how far either side of 0 dB a display shows, from `ranges`.
-pub fn range_picker(key: &str, ranges: &'static [f32], current: f32, pick: impl Fn(&mut State, f32) + 'static) -> El {
-    picker(key, ranges, range_name, current, None, pick).help("How far the display shows either side of 0 dB")
-}
-
-/// A dropdown over `options` by name, `at` being chosen; `pick` gets the index chosen.
-pub fn choices(key: &str, options: &'static [&'static str], at: usize, color: Option<Color>, pick: impl Fn(&mut State, usize) + 'static) -> El {
-    dropdown(key, options.get(at).copied().unwrap_or(""), color, move |_| PopupMenu::picker(options.iter().enumerate().map(|(i, v)| (i.to_string(), *v)), &at.to_string()), move |s, p| {
-        if let Ok(i) = p.parse::<usize>() {
-            pick(s, i);
-        }
-    })
-}
-
-/// The face every effect picker shares, naming `current`, opening `menu` when pressed.
-pub fn dropdown(key: &str, current: &'static str, color: Option<Color>, menu: impl Fn(&State) -> PopupMenu + 'static, pick: impl Fn(&mut State, &str) + 'static) -> El {
-    dropdown_w(key, PICK_W, current, color, menu, pick)
-}
-
-/// A [`dropdown`] at least `w` points wide, its name cut short to fit.
-pub fn dropdown_w(key: &str, w: f32, current: &'static str, color: Option<Color>, menu: impl Fn(&State) -> PopupMenu + 'static, pick: impl Fn(&mut State, &str) + 'static) -> El {
-    let ink = color.map(|c| c.mix(TEXT(), 0.5)).unwrap_or(TEXT_2());
-    let face = row()
-        .key(key)
-        .min_w(w)
-        .h(30.0)
-        .px(12.0)
-        .gap(8.0)
-        .center_y()
-        .radius(8.0)
-        .role("button")
-        .focusable(true)
-        .label_static(current)
-        .fill(color.map(|c| c.alpha(0.14)).unwrap_or(fg(0.04)))
-        .border(1.0, color.map(|c| c.alpha(0.45)).unwrap_or(fg(0.08)))
-        .hover_fill(color.map(|c| c.alpha(0.22)).unwrap_or(fg(0.09)))
-        .child(text(current).font(SMALL).color(ink).grow(1.0).min_w(0.0).truncate())
-        .child(text("▾").font(SMALL).color(FAINT()));
-    crate::kit::on_menu(face, key, menu, pick)
-}
-
-/// Drag a handle of a built-in's display: one undo step per drag.
-#[allow(clippy::too_many_arguments)]
-pub fn grab(s: &mut State, d: &Drag, tx: &Tx, owner: Option<TrackId>, slot: usize, label: &'static str, hit: Hit, apply: Apply) {
-    match d.phase {
-        Phase::Down => {
-            let Some(b) = s.chain(owner).get(slot).and_then(|x| x.builtin) else { return };
-            let Some(h) = hit(&b, [d.start_x, d.start_y], [d.w, d.h]) else { return };
-            s.fx_grab = Some((h, b));
-            s.change_builtin(owner, slot, label, Gesture::Begin, |_| {});
-        }
-        Phase::Move => {
-            let Some((h, start)) = s.fx_grab else { return };
-            let fine = tx.mods().shift;
-            let k = if fine { 0.15 } else { 1.0 };
-            let (from, by, size) = ([d.start_x, d.start_y], [d.dx * k, d.dy * k], [d.w, d.h]);
-            s.change_builtin(owner, slot, label, Gesture::Update, |b| {
-                *b = start;
-                apply(b, h, from, by, size, fine);
-            });
-        }
-        Phase::Up => {
-            if s.fx_grab.take().is_some() {
-                s.change_builtin(owner, slot, label, if d.cancelled() { Gesture::Cancel } else { Gesture::Commit }, |_| {});
-            }
-        }
     }
 }
 
@@ -135,25 +33,6 @@ pub fn change_bars_in(s: &State, meter: usize, lo: f32, hi: f32, h: f32, color: 
     let w = (hi - lo - 2.0).max(0.0);
     let bar = |axis: Axis, live: &crate::kit::Level, top: f32, inner: f32| el().absolute(lo + 1.0, top).size(w, half).clip_rounded(0.0).child(el().absolute(0.0, inner).size(w, size).fill(color.alpha(0.45)).live_offset(&live.bind(axis, size)));
     [bar(Axis::Down, &s.lives.fx_down[meter], half, 0.0), bar(Axis::Vertical, &s.lives.fx_up[meter], 0.0, half - size)]
-}
-
-/// A switch, lit in `color` while on. Switches share a width so a column of them lines up.
-pub fn toggle(key: &str, label: &str, on: bool, color: Color, help: &str, press: impl Fn(&mut State) + 'static) -> El {
-    switch(key, label, on, color, help, SWITCH_W.max(36.0 + 7.0 * label.chars().count() as f32)).on_press(press)
-}
-
-/// The phase mode picker, and the filter length picker beside it while the mode is linear phase.
-pub fn phase_pickers<T: Copy + PartialEq + 'static>(
-    prefix: &str,
-    all: &'static [T],
-    name: fn(T) -> &'static str,
-    phase: T,
-    resolution: Option<fx::Resolution>,
-    pick: impl Fn(&mut State, T) + Clone + 'static,
-    pick_resolution: impl Fn(&mut State, fx::Resolution) + Clone + 'static,
-) -> Vec<El> {
-    let length = resolution.map(|r| picker(&format!("{prefix}-resolution"), &fx::Resolution::ALL, fx::Resolution::name, r, None, pick_resolution));
-    std::iter::once(picker(&format!("{prefix}-phase"), all, name, phase, Some(TEAL()), pick)).chain(length).collect()
 }
 
 /// Let modulation sources dropped on `el` connect to the parameter `target` picks for the

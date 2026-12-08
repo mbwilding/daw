@@ -554,6 +554,20 @@ pub fn panel(s: &State) -> El {
     col().key("fx-panel").grow(1.0).min_h(0.0).gap(8.0).padding(12.0).child(super::devices::target(board, target)).children(super::capture_bar::bar(s)).children(super::pins::view(s, owner)).child(editor(s, owner, focus))
 }
 
+impl daw_gui::fx_host::FxHost for State {
+    fn builtin(&self, owner: Option<TrackId>, slot: usize) -> Option<Builtin> {
+        self.chain(owner).get(slot).and_then(|x| x.builtin)
+    }
+
+    fn change_builtin(&mut self, owner: Option<TrackId>, slot: usize, label: &str, g: Gesture, f: impl FnOnce(&mut Builtin)) {
+        State::change_builtin(self, owner, slot, label, g, f)
+    }
+
+    fn fx_grab(&mut self) -> &mut Option<(u8, Builtin)> {
+        &mut self.fx_grab
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
