@@ -57,6 +57,17 @@ jobs:
         with:
           cache-key: release
 
+      # The fat LTO link runs out of memory on the hosted Linux runners without more swap.
+      - name: Swap (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo swapoff -a
+          sudo fallocate -l 16G /swapfile-build
+          sudo chmod 600 /swapfile-build
+          sudo mkswap /swapfile-build
+          sudo swapon /swapfile-build
+          free -h
+
       - name: Build
         run: cargo build --release --locked -p daw -p daw-plugins
 
