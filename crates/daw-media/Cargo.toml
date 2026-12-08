@@ -14,6 +14,7 @@ aarch64-unknown-linux-gnu = { triplet = "arm64-linux", dependencies = ["ffmpeg[c
 aarch64-apple-darwin = { triplet = "arm64-osx", dependencies = ["ffmpeg[core,avcodec,avformat,swscale,swresample,dav1d,openh264,svt-av1,vpx]"] }
 
 [dependencies]
+daw-assets.workspace = true
 daw-core.workspace = true
 ffmpeg-next = { version = "9.1", default-features = false, features = ["codec", "format", "software-resampling", "software-scaling", "static"] }
 # Only so build.rs runs after FFmpeg is built and can find its licence.

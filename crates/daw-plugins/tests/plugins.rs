@@ -77,11 +77,16 @@ fn run(p: &mut Processor, input: &[f32]) -> Vec<f32> {
 /// Set the plugin's parameters by name, then let a few silent blocks pass so the switches
 /// and choices, applied off the audio thread, are in.
 fn settle(p: &mut Processor) {
-    for _ in 0..4 {
+    for _ in 0..12 {
         run(p, &vec![0.0; 256 * 2]);
-        std::thread::sleep(std::time::Duration::from_millis(30));
+        std::thread::sleep(std::time::Duration::from_millis(50));
     }
+    run(p, &vec![0.0; WARM * 2]);
 }
+
+/// Frames of silence an effect hears before it's compared, long enough for a neural capture
+/// to come to rest.
+const WARM: usize = 48_000;
 
 fn sounds_as_built_in(format: Format, id: &str, set: &[(&str, f64)]) {
     let kind = kind_by_id(id).unwrap();
@@ -97,10 +102,13 @@ fn sounds_as_built_in(format: Format, id: &str, set: &[(&str, f64)]) {
     let mut audio = plugin.activate(48_000.0, 256, 2).unwrap();
     settle(&mut audio);
     let heard = run(&mut audio, &tone());
-    let settings = kind.with_values(&kind.default, &values);
-    let mut fx = daw_dsp::Fx::new(&settings, 48_000.0, 120.0);
-    for _ in 0..4 {
-        fx.process(&mut [0.0; 256 * 2]);
+    let reference = daw_plugins::effect::Shared::new(kind);
+    for (k, &v) in values.iter().enumerate() {
+        reference.set(k, v);
+    }
+    let mut fx = reference.build(&reference.settings(), 48_000.0);
+    for block in vec![0.0; (12 * 256 + WARM) * 2].chunks_mut(256 * 2) {
+        fx.process(block);
     }
     let mut want = tone();
     for block in want.chunks_mut(256 * 2) {
@@ -140,6 +148,8 @@ fn sound(format: Format) {
     sounds_as_built_in(format, "rs.daw.compressor", &[("Threshold", -30.0), ("Ratio", 6.0)]);
     sounds_as_built_in(format, "rs.daw.eq", &[("Band 2", 1.0), ("Band 2 Gain", 9.0), ("Band 2 Freq", 3_000.0)]);
     sounds_as_built_in(format, "rs.daw.clipper", &[("Input", 9.0), ("Oversampling", 2.0)]);
+    sounds_as_built_in(format, "rs.daw.amp", &[("Capture", 1.0)]);
+    sounds_as_built_in(format, "rs.daw.cab", &[]);
 }
 
 /// A compressor keyed from its sidechain only once External sidechain is on.

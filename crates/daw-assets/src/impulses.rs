@@ -47,20 +47,23 @@ pub fn name(path: &Path) -> Option<&'static str> {
 }
 
 /// The WAV file of the built-in impulse at `path`.
-pub(crate) fn bytes(path: &Path) -> Option<&'static [u8]> {
+pub fn bytes(path: &Path) -> Option<&'static [u8]> {
     IMPULSES.bytes(path)
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn the_default_cab_impulse_is_built_in_and_plays() {
-        let path = Path::new(daw_core::builtin::DEFAULT_CAB_IR);
-        assert_eq!(name(path), Some("Zilla Djent"));
-        assert_eq!(key("Zilla Djent"), path);
-        let clip = crate::load(path, 48_000, Some(&daw_core::scratch::path("daw-cab-cache"))).unwrap();
-        assert!(clip.frames() > 1_000 && clip.frames() < 480_000, "{}", clip.frames());
-    }
+/// The built-in impulse at `path` at `rate` Hz, each channel up to `longest` seconds.
+pub fn audio(path: &Path, rate: u32, longest: f32) -> Option<[Vec<f32>; 2]> {
+    let mut wav = hound::WavReader::new(std::io::Cursor::new(bytes(path)?)).ok()?;
+    let spec = wav.spec();
+    let samples: Vec<f32> = match spec.sample_format {
+        hound::SampleFormat::Float => wav.samples::<f32>().filter_map(Result::ok).collect(),
+        hound::SampleFormat::Int => {
+            let scale = 1.0 / (1u64 << (spec.bits_per_sample - 1)) as f32;
+            wav.samples::<i32>().filter_map(Result::ok).map(|s| s as f32 * scale).collect()
+        }
+    };
+    let ch = spec.channels.max(1) as usize;
+    let frames = (samples.len() / ch).min((longest * spec.sample_rate as f32) as usize);
+    let planes = [0, 1].map(|c| (0..frames).map(|f| samples[f * ch + c.min(ch - 1)]).collect::<Vec<f32>>());
+    if spec.sample_rate == rate { Some(planes) } else { crate::resample(&planes, spec.sample_rate, rate).ok() }
 }

@@ -8,9 +8,7 @@ mod lossy;
 pub mod video;
 mod write;
 mod encode;
-mod builtin;
-pub mod impulses;
-pub mod models;
+pub use daw_assets::{impulses, models};
 
 pub use clip::{Clip, PAGE, Page, Pinned};
 pub use decode::{Progress, STREAM_ABOVE_SECS, decode, load, load_with, prune_cache, resample_stereo, resample_stereo_with};
@@ -253,5 +251,25 @@ mod tests {
         std::fs::write(&path, b"not audio").unwrap();
         assert!(decode(&path, 48_000).is_err());
         let _ = std::fs::remove_file(path);
+    }
+}
+
+#[cfg(test)]
+mod built_in_tests {
+    use std::path::Path;
+
+    #[test]
+    fn the_default_cab_impulse_is_built_in_and_plays() {
+        let path = Path::new(daw_core::builtin::DEFAULT_CAB_IR);
+        assert_eq!(crate::impulses::name(path), Some("Zilla Djent"));
+        assert_eq!(crate::impulses::key("Zilla Djent"), path);
+        let clip = crate::load(path, 48_000, Some(&daw_core::scratch::path("daw-cab-cache"))).unwrap();
+        assert!(clip.frames() > 1_000 && clip.frames() < 480_000, "{}", clip.frames());
+        let ir = crate::impulses::audio(path, 48_000, 10.0).unwrap();
+        let mut both = vec![0.0; clip.frames() * 2];
+        let _ = clip.ensure(0..clip.frames());
+        clip.read(0, &mut both);
+        assert_eq!(ir[0].len(), clip.frames());
+        assert!(ir[0].iter().zip(both.iter().step_by(2)).all(|(a, b)| (a - b).abs() < 1e-6), "read the same as the media code reads it");
     }
 }

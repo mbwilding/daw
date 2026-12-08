@@ -1,0 +1,12 @@
+[package]
+name = "daw-assets"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "The neural captures and cab impulses built into daw, and the resampler that fits them to a rate."
+
+[dependencies]
+daw-core.workspace = true
+hound.workspace = true
+rubato = "5.1"

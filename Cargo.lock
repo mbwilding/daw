@@ -1343,6 +1343,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "daw-assets"
+version = "0.1.0"
+dependencies = [
+ "daw-core",
+ "hound",
+ "rubato",
+]
+
+[[package]]
 name = "daw-core"
 version = "0.1.0"
 dependencies = [
@@ -1425,6 +1434,7 @@ dependencies = [
 name = "daw-media"
 version = "0.1.0"
 dependencies = [
+ "daw-assets",
  "daw-core",
  "ffmpeg-next",
  "ffmpeg-sys-next",
@@ -1450,6 +1460,7 @@ name = "daw-plugins"
 version = "0.1.0"
 dependencies = [
  "clap-sys",
+ "daw-assets",
  "daw-core",
  "daw-dsp",
  "daw-host",

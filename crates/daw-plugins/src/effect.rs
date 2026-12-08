@@ -53,10 +53,14 @@ pub enum What {
     /// Listen to the sidechain input rather than the sound itself. Hosts feed an unrouted
     /// sidechain silence, so it starts off, as most plugins' does.
     External,
+    /// Which of the captures or impulses built into daw it plays, the first of `names` none.
+    Asset { names: Vec<String> },
 }
 
-/// The external sidechain switch's id.
+/// The external sidechain switch's id, and the capture and impulse choices'.
 pub const EXTERNAL: u32 = 0x3FFF_FF01;
+pub const CAPTURE: u32 = 0x3FFF_FF02;
+pub const IMPULSE: u32 = 0x3FFF_FF03;
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Seg {
@@ -75,11 +79,13 @@ impl Param {
             What::Number { def, .. } if matches!(def.unit, Unit::Switch | Unit::Count) => (self.max - self.min).round().max(1.0) as u32,
             What::Number { .. } => 0,
             What::External => 1,
+            What::Asset { names } => names.len().saturating_sub(1) as u32,
         }
     }
 
+    /// It's applied off the audio thread, as switches, choices and assets are.
     pub fn is_choice(&self) -> bool {
-        matches!(self.what, What::Choice { .. })
+        matches!(self.what, What::Choice { .. } | What::Asset { .. })
     }
 
     pub fn clamp(&self, v: f64) -> f64 {
@@ -87,18 +93,21 @@ impl Param {
         if self.steps() > 0 { v.round() } else { v }
     }
 
-    /// From its value to 0 to 1, on a log scale where it's dragged on one.
+    /// From its value to 0 to 1, on a log scale where it's dragged on one, in full precision
+    /// so a value survives the trip through VST3's 0 to 1 unchanged.
     pub fn normalise(&self, v: f64) -> f64 {
+        let span = (self.max - self.min).max(1e-12);
         match &self.what {
-            What::Number { def, .. } if self.steps() == 0 => daw_core::fx::Param { min: self.min as f32, max: self.max as f32, ..*def }.normalise(v as f32) as f64,
-            _ => ((v - self.min) / (self.max - self.min).max(1e-9)).clamp(0.0, 1.0),
+            What::Number { def, .. } if self.steps() == 0 && def.log && self.min > 0.0 => ((v.clamp(self.min, self.max) / self.min).ln() / (self.max / self.min).ln()).clamp(0.0, 1.0),
+            _ => ((v - self.min) / span).clamp(0.0, 1.0),
         }
     }
 
     pub fn denormalise(&self, n: f64) -> f64 {
+        let n = n.clamp(0.0, 1.0);
         match &self.what {
-            What::Number { def, .. } if self.steps() == 0 => daw_core::fx::Param { min: self.min as f32, max: self.max as f32, ..*def }.denormalise(n as f32) as f64,
-            _ => self.clamp(self.min + (self.max - self.min) * n.clamp(0.0, 1.0)),
+            What::Number { def, .. } if self.steps() == 0 && def.log && self.min > 0.0 => self.min * (self.max / self.min).powf(n),
+            _ => self.clamp(self.min + (self.max - self.min) * n),
         }
     }
 
@@ -107,6 +116,7 @@ impl Param {
             What::Number { def, .. } => def.format(v as f32),
             What::Choice { labels, .. } => labels.get(v.round().max(0.0) as usize).cloned().unwrap_or_default(),
             What::External => (if v >= 0.5 { "On" } else { "Off" }).into(),
+            What::Asset { names } => names.get(v.round().max(0.0) as usize).cloned().unwrap_or_default(),
         }
     }
 
@@ -115,6 +125,7 @@ impl Param {
             What::Number { def, .. } => def.parse(text).map(|v| self.clamp(v as f64)),
             What::Choice { labels, .. } => labels.iter().position(|l| l.eq_ignore_ascii_case(text.trim())).map(|i| i as f64),
             What::External => ["off", "on"].iter().position(|l| l.eq_ignore_ascii_case(text.trim())).map(|i| i as f64),
+            What::Asset { names } => names.iter().position(|l| l.eq_ignore_ascii_case(text.trim())).map(|i| i as f64),
         }
     }
 }
@@ -164,6 +175,16 @@ fn kind(name: &'static str, default: Builtin, schema: &Value) -> Kind {
     }
     if default.keyable() {
         params.push(Param { id: EXTERNAL, name: "External sidechain".into(), min: 0.0, max: 1.0, default: 0.0, what: What::External });
+    }
+    let asset = |id: u32, name: &str, none: &str, names: Vec<&str>, default: Option<&str>| {
+        let names: Vec<String> = std::iter::once(none).chain(names).map(String::from).collect();
+        let at = default.and_then(|d| names.iter().position(|n| n == d)).unwrap_or(0);
+        Param { id, name: name.into(), min: 0.0, max: (names.len() - 1) as f64, default: at as f64, what: What::Asset { names } }
+    };
+    match default {
+        Builtin::Amp(_) => params.push(asset(CAPTURE, "Capture", "None", daw_assets::models::names().collect(), None)),
+        Builtin::Cab(_) => params.push(asset(IMPULSE, "Impulse", "Speaker model", daw_assets::impulses::names().collect(), daw_assets::impulses::name(std::path::Path::new(daw_core::builtin::DEFAULT_CAB_IR)))),
+        _ => {}
     }
     let by_id = params.iter().enumerate().map(|(k, p)| (p.id, k)).collect();
     Kind { name, id: format!("rs.daw.{}", name.to_lowercase().replace([' ', '-'], "")), default, params, by_id, keyed: default.keyable(), bands }
@@ -327,7 +348,7 @@ impl Kind {
                 What::Number { index, .. } => b.get(*index).map_or(p.default, |v| v as f64),
                 What::Choice { path, .. } if matches!(path.last(), Some(Seg::Band(_))) => at_path(&inner, path).is_some() as u8 as f64,
                 What::Choice { path, options, .. } => at_path(&inner, path).and_then(|v| options.iter().position(|o| o == v)).map_or(p.default, |i| i as f64),
-                What::External => p.default,
+                What::External | What::Asset { .. } => p.default,
             })
             .collect()
     }
@@ -441,8 +462,16 @@ impl Shared {
         self.position(EXTERNAL).is_some_and(|pos| self.get(pos) >= 0.5)
     }
 
+    /// The capture or impulse it plays, when it has one: its name.
+    pub fn asset(&self) -> Option<String> {
+        let pos = self.kind.params.iter().position(|p| matches!(p.what, What::Asset { .. }))?;
+        let p = &self.kind.params[pos];
+        let v = self.get(pos);
+        (v >= 0.5).then(|| p.text(v))
+    }
+
     pub fn save(&self) -> String {
-        serde_json::json!({ "version": 1, "settings": self.settings(), "external": self.external() }).to_string()
+        serde_json::json!({ "version": 1, "settings": self.settings(), "external": self.external(), "asset": self.asset() }).to_string()
     }
 
     pub fn load(&self, text: &str) -> bool {
@@ -455,6 +484,10 @@ impl Shared {
         for (slot, v) in self.values.iter().zip(self.kind.values_of(&b)) {
             slot.store(v.to_bits(), Ordering::Relaxed);
         }
+        if let Some(pos) = self.kind.params.iter().position(|p| matches!(p.what, What::Asset { .. })) {
+            let v = state["asset"].as_str().and_then(|a| self.kind.params[pos].parse(a)).unwrap_or(0.0);
+            self.values[pos].store(v.to_bits(), Ordering::Relaxed);
+        }
         if let Some(pos) = self.position(EXTERNAL) {
             self.values[pos].store(f64::from(u8::from(state["external"] == true)).to_bits(), Ordering::Relaxed);
         }
@@ -466,7 +499,27 @@ impl Shared {
 
     /// How many frames the effect delays its sound by at `rate`, as the parameters stand.
     pub fn latency(&self, rate: f64) -> u32 {
-        Fx::new(&self.settings(), rate as f32, f64::from_bits(self.bpm.load(Ordering::Relaxed)) as f32).latency() as u32
+        self.build(&self.settings(), rate).latency() as u32
+    }
+
+    /// The effect for `b` at `rate`, playing its capture or impulse. Not for the audio thread.
+    pub fn build(&self, b: &Builtin, rate: f64) -> Fx {
+        let mut fx = Fx::new(b, rate as f32, f64::from_bits(self.bpm.load(Ordering::Relaxed)) as f32);
+        let id = |name: &str| fnv(name) as u64;
+        match (b, self.asset()) {
+            (Builtin::Amp(_), Some(name)) => {
+                if let Some(model) = daw_assets::models::text(&daw_assets::models::key(&name)).and_then(|t| daw_dsp::nam::Model::parse(t).ok()) {
+                    fx.set_model(id(&name), model);
+                }
+            }
+            (Builtin::Cab(_), Some(name)) => {
+                if let Some(ir) = daw_assets::impulses::audio(&daw_assets::impulses::key(&name), rate as u32, daw_dsp::LONGEST_SECS) {
+                    fx.set_impulse(id(&name), [&ir[0], &ir[1]]);
+                }
+            }
+            _ => {}
+        }
+        fx
     }
 }
 
@@ -500,13 +553,13 @@ impl Runner {
     pub fn new(shared: Arc<Shared>, rate: f64) -> Runner {
         let base = shared.settings();
         let bpm = f64::from_bits(shared.bpm.load(Ordering::Relaxed));
-        let fx = Box::new(Fx::new(&base, rate as f32, bpm as f32));
+        let fx = Box::new(shared.build(&base, rate));
         let latency = fx.latency() as u32;
         let (mut send, updates) = rtrb::RingBuffer::new(8);
         let (spent, mut trash) = rtrb::RingBuffer::<Box<Fx>>::new(8);
         let stop = Arc::new(AtomicBool::new(false));
         let (s, halt) = (shared.clone(), stop.clone());
-        let mut key = (std::mem::discriminant(&base), base.latency_key());
+        let mut key = (std::mem::discriminant(&base), base.latency_key(), shared.asset());
         let mut seen = shared.choices.load(Ordering::Acquire);
         let worker = std::thread::Builder::new()
             .name("daw-plugin-settings".into())
@@ -520,8 +573,8 @@ impl Runner {
                     }
                     seen = now;
                     let b = s.settings();
-                    let k = (std::mem::discriminant(&b), b.latency_key());
-                    let update = if k == key { Update::Settings(b) } else { Update::Rebuild(Box::new(Fx::new(&b, rate as f32, f64::from_bits(s.bpm.load(Ordering::Relaxed)) as f32))) };
+                    let k = (std::mem::discriminant(&b), b.latency_key(), s.asset());
+                    let update = if k == key { Update::Settings(b) } else { Update::Rebuild(Box::new(s.build(&b, rate))) };
                     key = k;
                     let _ = send.push(update);
                 }
@@ -628,6 +681,7 @@ mod tests {
         for k in kinds() {
             assert_eq!(k.by_id.len(), k.params.len(), "{}: two parameters share an id", k.name);
             assert!(k.params.iter().filter(|p| matches!(p.what, What::Number { .. })).count() == k.default.params().len());
+            assert_eq!(k.params.iter().any(|p| matches!(p.what, What::Asset { .. })), matches!(k.default, Builtin::Amp(_) | Builtin::Cab(_)));
             assert_eq!(k.keyed, k.params.iter().any(|p| p.id == EXTERNAL));
             for p in &k.params {
                 assert!(p.min <= p.default && p.default <= p.max, "{} {}: {} outside {}..{}", k.name, p.name, p.default, p.min, p.max);

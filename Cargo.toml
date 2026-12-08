@@ -9,6 +9,7 @@ rust-version = "1.100"
 license = "MIT"
 
 [workspace.dependencies]
+daw-assets = { path = "crates/daw-assets" }
 daw-core = { path = "crates/daw-core" }
 rhai = { version = "1.23", default-features = false, features = ["std", "serde"] }
 daw-dsp = { path = "crates/daw-dsp" }

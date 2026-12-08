@@ -12,6 +12,7 @@ crate-type = ["cdylib", "rlib"]
 
 [dependencies]
 clap-sys.workspace = true
+daw-assets.workspace = true
 daw-core.workspace = true
 daw-dsp.workspace = true
 rtrb.workspace = true
