@@ -1,0 +1,23 @@
+[package]
+name = "daw-plugins"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "The built-in effects as CLAP and VST3 plugins for other hosts."
+publish = false
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+clap-sys.workspace = true
+daw-core.workspace = true
+daw-dsp.workspace = true
+rtrb.workspace = true
+schemars.workspace = true
+serde_json.workspace = true
+vst3.workspace = true
+
+[dev-dependencies]
+daw-host.workspace = true

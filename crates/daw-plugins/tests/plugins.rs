@@ -1,0 +1,150 @@
+//! The plugins as a host sees them: loaded by daw's own host from the built library, each one
+//! listed with its parameters, sounding as the app's built-in does, and keeping its settings.
+
+use daw_host::{Format, Plugin, Processor};
+use daw_plugins::effect::{Kind, kind_by_id, kinds};
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+
+static BUILD: Mutex<Option<PathBuf>> = Mutex::new(None);
+
+/// The plugin library, built for this profile.
+fn library() -> PathBuf {
+    let mut built = BUILD.lock().unwrap();
+    if let Some(p) = built.as_ref() {
+        return p.clone();
+    }
+    let release = !cfg!(debug_assertions);
+    let target = std::env::var_os("CARGO_TARGET_DIR").map(PathBuf::from).unwrap_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target"));
+    let mut cmd = std::process::Command::new(env!("CARGO"));
+    cmd.args(["build", "-p", "daw-plugins"]).current_dir(env!("CARGO_MANIFEST_DIR"));
+    if release {
+        cmd.arg("--release");
+    }
+    assert!(cmd.status().unwrap().success(), "couldn't build the plugins");
+    let name = if cfg!(windows) { "daw_plugins.dll" } else if cfg!(target_os = "macos") { "libdaw_plugins.dylib" } else { "libdaw_plugins.so" };
+    let path = target.join(if release { "release" } else { "debug" }).join(name);
+    *built = Some(path.clone());
+    path
+}
+
+/// The library installed as `format` would be.
+fn installed(format: Format) -> PathBuf {
+    let dir = daw_core::scratch::path(&format!("daw-plugins-{format:?}"));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let lib = library();
+    match format {
+        Format::Vst3 => {
+            let bundle = dir.join("daw.vst3");
+            let arch = if cfg!(windows) { "x86_64-win" } else if cfg!(target_os = "macos") { "MacOS" } else { "x86_64-linux" };
+            let inner = bundle.join("Contents").join(arch);
+            std::fs::create_dir_all(&inner).unwrap();
+            std::fs::copy(&lib, inner.join(if cfg!(windows) { "daw.vst3" } else if cfg!(target_os = "macos") { "daw" } else { "daw.so" })).unwrap();
+            bundle
+        }
+        _ => {
+            let path = dir.join("daw.clap");
+            std::fs::copy(&lib, &path).unwrap();
+            path
+        }
+    }
+}
+
+fn load(format: Format, kind: &Kind) -> Plugin {
+    let found = daw_host::describe(format, &installed(format)).unwrap();
+    let info = found.iter().find(|p| p.name == kind.name).unwrap_or_else(|| panic!("{} is listed", kind.name));
+    daw_host::load(info).expect("it loads")
+}
+
+/// A second of a loud tone with a quiet one under it, interleaved stereo, in blocks.
+fn tone() -> Vec<f32> {
+    (0..48_000).flat_map(|i| {
+        let t = i as f32 / 48_000.0;
+        let s = (t * 220.0 * std::f32::consts::TAU).sin() * 0.9 + (t * 3_000.0 * std::f32::consts::TAU).sin() * 0.1;
+        [s, s * 0.8]
+    }).collect()
+}
+
+fn run(p: &mut Processor, input: &[f32]) -> Vec<f32> {
+    let mut out = input.to_vec();
+    for block in out.chunks_mut(256 * 2) {
+        p.process(block, &[]);
+    }
+    out
+}
+
+/// Set the plugin's parameters by name, then let a few silent blocks pass so the switches
+/// and choices, applied off the audio thread, are in.
+fn settle(p: &mut Processor) {
+    for _ in 0..4 {
+        run(p, &vec![0.0; 256 * 2]);
+        std::thread::sleep(std::time::Duration::from_millis(30));
+    }
+}
+
+fn sounds_as_built_in(format: Format, id: &str, set: &[(&str, f64)]) {
+    let kind = kind_by_id(id).unwrap();
+    let mut plugin = load(format, kind);
+    assert_eq!(plugin.names().len(), kind.params.len(), "{id}: every parameter is there");
+    let mut values: Vec<f64> = kind.params.iter().map(|p| p.default).collect();
+    for &(name, v) in set {
+        let at = kind.params.iter().position(|p| p.name == name).unwrap_or_else(|| panic!("{id} has {name}"));
+        let host = plugin.names().iter().position(|n| n == name).unwrap();
+        plugin.set(host, v);
+        values[at] = v;
+    }
+    let mut audio = plugin.activate(48_000.0, 256, 2).unwrap();
+    settle(&mut audio);
+    let heard = run(&mut audio, &tone());
+    let settings = kind.with_values(&kind.default, &values);
+    let mut fx = daw_dsp::Fx::new(&settings, 48_000.0, 120.0);
+    for _ in 0..4 {
+        fx.process(&mut [0.0; 256 * 2]);
+    }
+    let mut want = tone();
+    for block in want.chunks_mut(256 * 2) {
+        fx.process(block);
+    }
+    let worst = heard.iter().zip(&want).map(|(a, b)| (a - b).abs()).fold(0.0f32, f32::max);
+    assert!(worst < 1e-5, "{format:?} {id}: as the built-in, but out by {worst}");
+    assert!(heard.iter().zip(&tone()).any(|(a, b)| (a - b).abs() > 1e-3), "{format:?} {id}: and it does something");
+    audio.stop();
+    drop(audio);
+    plugin.deactivate().unwrap();
+}
+
+fn keeps_its_settings(format: Format) {
+    let kind = kind_by_id("rs.daw.limiter").unwrap();
+    let mut plugin = load(format, kind);
+    let at = |p: &Plugin, name: &str| p.names().iter().position(|n| n == name).unwrap();
+    let (style, ceiling) = (at(&plugin, "Style"), at(&plugin, "Ceiling"));
+    plugin.set(style, 2.0);
+    plugin.set(ceiling, -2.5);
+    let mut r = daw_core::PluginRef::new(&kind.id, daw_plugins::VENDOR, None);
+    plugin.capture(&mut r).unwrap();
+    let mut again = load(format, kind);
+    again.restore(&r).unwrap();
+    assert_eq!((again.values()[style], again.values()[ceiling]), (2.0, -2.5), "{format:?}");
+    assert_eq!(again.text(style), "Dynamic");
+}
+
+#[test]
+fn every_built_in_is_listed_as_a_clap_plugin() {
+    let found = daw_host::describe(Format::Clap, &installed(Format::Clap)).unwrap();
+    let names: Vec<&str> = found.iter().map(|p| p.name.as_str()).collect();
+    assert_eq!(names, kinds().iter().map(|k| k.name).collect::<Vec<_>>());
+}
+
+#[test]
+fn clap_plugins_sound_as_the_built_ins() {
+    sounds_as_built_in(Format::Clap, "rs.daw.limiter", &[("Gain", 9.0), ("Style", 2.0), ("Ceiling", -1.0)]);
+    sounds_as_built_in(Format::Clap, "rs.daw.compressor", &[("Threshold", -30.0), ("Ratio", 6.0)]);
+    sounds_as_built_in(Format::Clap, "rs.daw.eq", &[("Band 2", 1.0), ("Band 2 Gain", 9.0), ("Band 2 Freq", 3_000.0)]);
+    sounds_as_built_in(Format::Clap, "rs.daw.clipper", &[("Input", 9.0), ("Oversampling", 2.0)]);
+}
+
+#[test]
+fn clap_plugins_keep_their_settings() {
+    keeps_its_settings(Format::Clap);
+}

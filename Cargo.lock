@@ -1446,6 +1446,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "daw-plugins"
+version = "0.1.0"
+dependencies = [
+ "clap-sys",
+ "daw-core",
+ "daw-dsp",
+ "daw-host",
+ "rtrb",
+ "schemars",
+ "serde_json",
+ "vst3",
+]
+
+[[package]]
 name = "daw-remote"
 version = "0.1.0"
 dependencies = [

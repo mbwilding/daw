@@ -1,0 +1,354 @@
+//! Every built-in effect as a CLAP plugin, from one library.
+
+use crate::effect::{Kind, Runner, Shared, kinds};
+use clap_sys::audio_buffer::clap_audio_buffer;
+use clap_sys::entry::clap_plugin_entry;
+use clap_sys::events::*;
+use clap_sys::ext::audio_ports::*;
+use clap_sys::ext::latency::*;
+use clap_sys::ext::params::*;
+use clap_sys::ext::state::*;
+use clap_sys::factory::plugin_factory::*;
+use clap_sys::host::clap_host;
+use clap_sys::id::{CLAP_INVALID_ID, clap_id};
+use clap_sys::plugin::*;
+use clap_sys::process::*;
+use clap_sys::stream::*;
+use clap_sys::version::CLAP_VERSION;
+use std::cell::UnsafeCell;
+use std::ffi::{CStr, CString, c_char, c_void};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, OnceLock};
+
+/// A descriptor for each kind, with the strings it points to kept alive.
+struct Described {
+    desc: clap_plugin_descriptor,
+    _strings: Vec<CString>,
+    _features: Box<[*const c_char]>,
+}
+
+struct Descriptors(Vec<Described>);
+
+// SAFETY: the descriptors and what they point to never change once made.
+unsafe impl Sync for Descriptors {}
+unsafe impl Send for Descriptors {}
+
+/// The CLAP features that place a kind in a host's browser.
+fn category(name: &str) -> &'static str {
+    match name {
+        "EQ" => "equalizer",
+        "Multiband" | "Compressor" => "compressor",
+        "Gate" => "gate",
+        "Limiter" | "Clipper" => "limiter",
+        "De-esser" => "deesser",
+        "Transient" => "transient-shaper",
+        "Delay" => "delay",
+        "Reverb" | "Convolution" => "reverb",
+        "Saturation" | "Amp" => "distortion",
+        "Chorus" | "Dimension" => "chorus",
+        "Flanger" => "flanger",
+        "Phaser" => "phaser",
+        "Frequency shifter" => "frequency-shifter",
+        "Filter" | "Cab" => "filter",
+        _ => "utility",
+    }
+}
+
+fn descriptors() -> &'static [Described] {
+    static ALL: OnceLock<Descriptors> = OnceLock::new();
+    &ALL.get_or_init(|| {
+        Descriptors(
+            kinds()
+                .iter()
+                .map(|k| {
+                    let c = |s: &str| CString::new(s).unwrap_or_default();
+                    let strings = vec![c(&k.id), c(k.name), c(crate::VENDOR), c(crate::URL), c(env!("CARGO_PKG_VERSION")), c(&format!("{}, as daw has it built in.", k.name)), c("audio-effect"), c(category(k.name)), c("stereo")];
+                    let features: Box<[*const c_char]> = vec![strings[6].as_ptr(), strings[7].as_ptr(), strings[8].as_ptr(), std::ptr::null()].into_boxed_slice();
+                    let desc = clap_plugin_descriptor {
+                        clap_version: CLAP_VERSION,
+                        id: strings[0].as_ptr(),
+                        name: strings[1].as_ptr(),
+                        vendor: strings[2].as_ptr(),
+                        url: strings[3].as_ptr(),
+                        manual_url: strings[3].as_ptr(),
+                        support_url: strings[3].as_ptr(),
+                        version: strings[4].as_ptr(),
+                        description: strings[5].as_ptr(),
+                        features: features.as_ptr(),
+                    };
+                    Described { desc, _strings: strings, _features: features }
+                })
+                .collect(),
+        )
+    })
+    .0
+}
+
+#[repr(C)]
+struct Plugin {
+    raw: clap_plugin,
+    host: *const clap_host,
+    shared: Arc<Shared>,
+    /// Only touched on the audio thread, or while the plugin is inactive.
+    runner: UnsafeCell<Option<Runner>>,
+    rate: AtomicU64,
+}
+
+// SAFETY: `runner` follows CLAP's threading rules, above; the rest is shared safely.
+unsafe impl Sync for Plugin {}
+
+fn this<'a>(p: *const clap_plugin) -> &'a Plugin {
+    unsafe { &*((*p).plugin_data as *const Plugin) }
+}
+
+fn kind(p: *const clap_plugin) -> &'static Kind {
+    this(p).shared.kind
+}
+
+unsafe extern "C" fn init(_: *const clap_plugin) -> bool {
+    true
+}
+unsafe extern "C" fn destroy(p: *const clap_plugin) {
+    drop(unsafe { Box::from_raw((*p).plugin_data as *mut Plugin) });
+}
+unsafe extern "C" fn activate(p: *const clap_plugin, rate: f64, _: u32, _: u32) -> bool {
+    let me = this(p);
+    me.rate.store(rate.to_bits(), Ordering::Relaxed);
+    unsafe { *me.runner.get() = Some(Runner::new(me.shared.clone(), rate)) };
+    true
+}
+unsafe extern "C" fn deactivate(p: *const clap_plugin) {
+    unsafe { *this(p).runner.get() = None };
+}
+unsafe extern "C" fn start(_: *const clap_plugin) -> bool {
+    true
+}
+unsafe extern "C" fn stop(_: *const clap_plugin) {}
+unsafe extern "C" fn reset(_: *const clap_plugin) {}
+
+/// Apply the parameter changes among `events`.
+fn take_params(s: &Shared, events: *const clap_input_events) {
+    let Some(ev) = (unsafe { events.as_ref() }) else { return };
+    let n = unsafe { ev.size.map_or(0, |f| f(events)) };
+    for i in 0..n {
+        let e = unsafe { ev.get.map_or(std::ptr::null(), |f| f(events, i)) };
+        let Some(h) = (unsafe { e.as_ref() }) else { continue };
+        if h.space_id != CLAP_CORE_EVENT_SPACE_ID || h.type_ != CLAP_EVENT_PARAM_VALUE {
+            continue;
+        }
+        let v = unsafe { &*(e as *const clap_event_param_value) };
+        if let Some(pos) = s.position(v.param_id) {
+            s.set(pos, v.value);
+        }
+    }
+}
+
+/// Channel `c` of `buf`, `n` frames long.
+unsafe fn channel<'a>(buf: &clap_audio_buffer, c: u32, n: usize) -> Option<&'a mut [f32]> {
+    if c >= buf.channel_count || buf.data32.is_null() {
+        return None;
+    }
+    let p = unsafe { *buf.data32.add(c as usize) };
+    (!p.is_null()).then(|| unsafe { std::slice::from_raw_parts_mut(p, n) })
+}
+
+unsafe extern "C" fn process(p: *const clap_plugin, pr: *const clap_process) -> clap_process_status {
+    let me = this(p);
+    let pr = unsafe { &*pr };
+    take_params(&me.shared, pr.in_events);
+    let Some(runner) = (unsafe { &mut *me.runner.get() }) else { return CLAP_PROCESS_ERROR };
+    if pr.audio_outputs_count == 0 || pr.audio_inputs_count == 0 {
+        return CLAP_PROCESS_CONTINUE;
+    }
+    let n = pr.frames_count as usize;
+    let bpm = unsafe { pr.transport.as_ref() }.filter(|t| t.flags & CLAP_TRANSPORT_HAS_TEMPO != 0).map(|t| t.tempo);
+    let (inp, out) = unsafe { (&*pr.audio_inputs, &*pr.audio_outputs) };
+    let ins: [&[f32]; 2] = std::array::from_fn(|c| unsafe { channel(inp, c as u32, n) }.map_or(&[][..], |s| &*s));
+    let key_bus = (pr.audio_inputs_count >= 2).then(|| unsafe { &*pr.audio_inputs.add(1) });
+    let keys: Option<[&[f32]; 2]> = key_bus.filter(|k| k.channel_count > 0).map(|k| std::array::from_fn(|c| unsafe { channel(k, c as u32, n) }.map_or(&[][..], |s| &*s)));
+    let width = (inp.channel_count.min(2) as usize).max(1);
+    let mut outs: [&mut [f32]; 2] = [unsafe { channel(out, 0, n) }.unwrap_or_default(), unsafe { channel(out, 1, n) }.unwrap_or_default()];
+    let live = if out.channel_count >= 2 { 2 } else { 1 };
+    let changed = runner.process(&ins[..width], &mut outs[..live], keys.as_ref().map(|k| &k[..]), bpm);
+    if changed && let Some(restart) = unsafe { (*me.host).request_restart } {
+        unsafe { restart(me.host) };
+    }
+    CLAP_PROCESS_CONTINUE
+}
+
+fn write_text(text: &str, buf: *mut c_char, cap: usize) {
+    if cap == 0 {
+        return;
+    }
+    let mut n = text.len().min(cap - 1);
+    while !text.is_char_boundary(n) {
+        n -= 1;
+    }
+    unsafe {
+        std::ptr::copy_nonoverlapping(text.as_ptr() as *const c_char, buf, n);
+        *buf.add(n) = 0;
+    }
+}
+
+unsafe extern "C" fn params_count(p: *const clap_plugin) -> u32 {
+    kind(p).params.len() as u32
+}
+unsafe extern "C" fn param_info(p: *const clap_plugin, index: u32, info: *mut clap_param_info) -> bool {
+    let Some(param) = kind(p).params.get(index as usize) else { return false };
+    let info = unsafe { &mut *info };
+    info.id = param.id;
+    info.flags = CLAP_PARAM_IS_AUTOMATABLE | if param.steps() > 0 { CLAP_PARAM_IS_STEPPED } else { 0 } | if param.is_choice() { CLAP_PARAM_IS_ENUM } else { 0 };
+    info.cookie = std::ptr::null_mut();
+    info.name = [0; _];
+    write_text(&param.name, info.name.as_mut_ptr(), info.name.len());
+    info.module = [0; _];
+    info.min_value = param.min;
+    info.max_value = param.max;
+    info.default_value = param.default;
+    true
+}
+unsafe extern "C" fn param_value(p: *const clap_plugin, id: clap_id, out: *mut f64) -> bool {
+    let s = &this(p).shared;
+    let Some(pos) = s.position(id) else { return false };
+    unsafe { *out = s.get(pos) };
+    true
+}
+unsafe extern "C" fn value_to_text(p: *const clap_plugin, id: clap_id, v: f64, buf: *mut c_char, cap: u32) -> bool {
+    let s = &this(p).shared;
+    let Some(pos) = s.position(id) else { return false };
+    write_text(&s.kind.params[pos].text(v), buf, cap as usize);
+    true
+}
+unsafe extern "C" fn text_to_value(p: *const clap_plugin, id: clap_id, text: *const c_char, out: *mut f64) -> bool {
+    let s = &this(p).shared;
+    let Some(pos) = s.position(id) else { return false };
+    match s.kind.params[pos].parse(&unsafe { CStr::from_ptr(text) }.to_string_lossy()) {
+        Some(v) => {
+            unsafe { *out = v };
+            true
+        }
+        None => false,
+    }
+}
+unsafe extern "C" fn flush(p: *const clap_plugin, inp: *const clap_input_events, _: *const clap_output_events) {
+    take_params(&this(p).shared, inp);
+}
+static PARAMS: clap_plugin_params = clap_plugin_params { count: Some(params_count), get_info: Some(param_info), get_value: Some(param_value), value_to_text: Some(value_to_text), text_to_value: Some(text_to_value), flush: Some(flush) };
+
+unsafe extern "C" fn save(p: *const clap_plugin, s: *const clap_ostream) -> bool {
+    let text = this(p).shared.save();
+    let mut at = 0;
+    while at < text.len() {
+        let n = unsafe { (*s).write.map_or(-1, |w| w(s, text[at..].as_ptr() as *const c_void, (text.len() - at) as u64)) };
+        if n <= 0 {
+            return false;
+        }
+        at += n as usize;
+    }
+    true
+}
+unsafe extern "C" fn load(p: *const clap_plugin, s: *const clap_istream) -> bool {
+    let mut bytes = Vec::new();
+    let mut buf = [0u8; 4096];
+    loop {
+        let n = unsafe { (*s).read.map_or(-1, |r| r(s, buf.as_mut_ptr() as *mut c_void, buf.len() as u64)) };
+        if n <= 0 {
+            break;
+        }
+        bytes.extend_from_slice(&buf[..n as usize]);
+    }
+    this(p).shared.load(&String::from_utf8_lossy(&bytes))
+}
+static STATE: clap_plugin_state = clap_plugin_state { save: Some(save), load: Some(load) };
+
+unsafe extern "C" fn ports_count(p: *const clap_plugin, is_input: bool) -> u32 {
+    if is_input && kind(p).keyed { 2 } else { 1 }
+}
+unsafe extern "C" fn port_get(p: *const clap_plugin, index: u32, is_input: bool, info: *mut clap_audio_port_info) -> bool {
+    if index >= unsafe { ports_count(p, is_input) } {
+        return false;
+    }
+    let info = unsafe { &mut *info };
+    info.id = index;
+    info.name = [0; _];
+    write_text(if index == 0 { "Main" } else { "Sidechain" }, info.name.as_mut_ptr(), info.name.len());
+    info.flags = if index == 0 { CLAP_AUDIO_PORT_IS_MAIN } else { 0 };
+    info.channel_count = 2;
+    info.port_type = CLAP_PORT_STEREO.as_ptr();
+    info.in_place_pair = CLAP_INVALID_ID;
+    true
+}
+static PORTS: clap_plugin_audio_ports = clap_plugin_audio_ports { count: Some(ports_count), get: Some(port_get) };
+
+unsafe extern "C" fn latency_get(p: *const clap_plugin) -> u32 {
+    let me = this(p);
+    match unsafe { &*me.runner.get() } {
+        Some(r) => r.latency(),
+        None => me.shared.latency(f64::from_bits(me.rate.load(Ordering::Relaxed)).max(1.0)),
+    }
+}
+static LATENCY: clap_plugin_latency = clap_plugin_latency { get: Some(latency_get) };
+
+unsafe extern "C" fn extension(_: *const clap_plugin, id: *const c_char) -> *const c_void {
+    let id = unsafe { CStr::from_ptr(id) };
+    if id == CLAP_EXT_PARAMS {
+        &PARAMS as *const _ as _
+    } else if id == CLAP_EXT_STATE {
+        &STATE as *const _ as _
+    } else if id == CLAP_EXT_AUDIO_PORTS {
+        &PORTS as *const _ as _
+    } else if id == CLAP_EXT_LATENCY {
+        &LATENCY as *const _ as _
+    } else {
+        std::ptr::null()
+    }
+}
+unsafe extern "C" fn on_main_thread(_: *const clap_plugin) {}
+
+unsafe extern "C" fn count(_: *const clap_plugin_factory) -> u32 {
+    descriptors().len() as u32
+}
+unsafe extern "C" fn descriptor(_: *const clap_plugin_factory, i: u32) -> *const clap_plugin_descriptor {
+    descriptors().get(i as usize).map_or(std::ptr::null(), |d| &d.desc)
+}
+unsafe extern "C" fn create(_: *const clap_plugin_factory, host: *const clap_host, id: *const c_char) -> *const clap_plugin {
+    let id = unsafe { CStr::from_ptr(id) }.to_string_lossy();
+    let Some((k, d)) = kinds().iter().zip(descriptors()).find(|(k, _)| k.id == id) else { return std::ptr::null() };
+    let p = Box::into_raw(Box::new(Plugin {
+        host,
+        shared: Shared::new(k),
+        runner: UnsafeCell::new(None),
+        rate: AtomicU64::new(48_000f64.to_bits()),
+        raw: clap_plugin {
+            desc: &d.desc,
+            plugin_data: std::ptr::null_mut(),
+            init: Some(init),
+            destroy: Some(destroy),
+            activate: Some(activate),
+            deactivate: Some(deactivate),
+            start_processing: Some(start),
+            stop_processing: Some(stop),
+            reset: Some(reset),
+            process: Some(process),
+            get_extension: Some(extension),
+            on_main_thread: Some(on_main_thread),
+        },
+    }));
+    unsafe {
+        (*p).raw.plugin_data = p as *mut c_void;
+        &(*p).raw
+    }
+}
+static FACTORY: clap_plugin_factory = clap_plugin_factory { get_plugin_count: Some(count), get_plugin_descriptor: Some(descriptor), create_plugin: Some(create) };
+
+unsafe extern "C" fn entry_init(_: *const c_char) -> bool {
+    true
+}
+unsafe extern "C" fn entry_deinit() {}
+unsafe extern "C" fn get_factory(id: *const c_char) -> *const c_void {
+    if unsafe { CStr::from_ptr(id) } == CLAP_PLUGIN_FACTORY_ID { &FACTORY as *const _ as _ } else { std::ptr::null() }
+}
+
+#[unsafe(no_mangle)]
+#[allow(non_upper_case_globals)]
+pub static clap_entry: clap_plugin_entry = clap_plugin_entry { clap_version: CLAP_VERSION, init: Some(entry_init), deinit: Some(entry_deinit), get_factory: Some(get_factory) };
