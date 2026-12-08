@@ -105,7 +105,7 @@ fn key(s: &mut State, k: &KeyEvent, owner: Option<TrackId>, slot: usize) -> bool
 const GAP: f32 = 8.0;
 
 pub fn view(s: &State, owner: Option<TrackId>, slot: usize, d: &DeEsser) -> El {
-    let [full, _] = s.lives.fx_size.get();
+    let [full, _] = s.fx_lives.size.get();
     let h = fx_kit::display_h(s);
     let hw = (h * 1.6).floor().min(full * 0.4);
     let w = (full - hw - GAP).max(120.0);

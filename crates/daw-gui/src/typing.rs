@@ -41,7 +41,7 @@ pub fn value<S: FxHost>(key: &str, shown: String) -> El {
     SHOWN.with(|s| match s.borrow().as_ref().filter(|(k, _)| k == key) {
         Some((_, edit)) => {
             let field = text_input(edit, MONO).key(FIELD).single_line().w(FIELD_W).color(TEXT()).px(3.0).radius(4.0).fill(WELL()).border(1.0, CYAN().alpha(0.6)).label("Type a value").on_edit(|s: &mut S| typed_edit(s));
-            crate::kit::field::rename(field, |s: &mut S| finish_typing(s), |s: &mut S| *s.typing() = None)
+            crate::kit::field::rename(field, |s: &mut S| finish_typing(s), |s: &mut S| s.typing = None)
         }
         None => text(shown).font(MONO).color(TEXT()),
     })
@@ -63,7 +63,7 @@ pub fn typable<S: FxHost>(dial: El, key: &str, p: Param, value: f32, set: impl F
             edit.anchor = 0;
         }
         edit.focused = true;
-        *s.typing() = Some(Typing { key: key.clone(), edit, param: p, set: set.clone() });
+        s.typing = Some(Typing { key: key.clone(), edit, param: p, set: set.clone() });
         tx.focus(FIELD, false);
         true
     })
@@ -71,15 +71,15 @@ pub fn typable<S: FxHost>(dial: El, key: &str, p: Param, value: f32, set: impl F
 
 /// The text being typed into a dial, or a spare while none is.
 pub fn typed_edit<S: FxHost>(s: &mut S) -> &mut TextEdit {
-    if s.typing().is_some() {
-        return &mut s.typing().as_mut().expect("typing").edit;
+    if s.typing.is_some() {
+        return &mut s.typing.as_mut().expect("typing").edit;
     }
     s.spare_edit()
 }
 
 /// Set the dial being typed into to what was typed, or say why it can't be read.
 pub fn finish_typing<S: FxHost>(s: &mut S) {
-    let Some(t) = s.typing().take() else { return };
+    let Some(t) = s.typing.take() else { return };
     match t.param.parse(&t.edit.text) {
         Some(v) => (t.set)(s, v, Gesture::Step),
         None => s.notice(format!("Couldn't read \u{201C}{}\u{201D} as {}", t.edit.text.trim(), t.param.name.to_lowercase())),

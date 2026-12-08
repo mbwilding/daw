@@ -179,20 +179,20 @@ fn history_apply_linked(b: &mut Builtin, h: u8, from: [f32; 2], by: [f32; 2], si
 }
 
 fn history(s: &State, b: &Builtin, owner: Option<TrackId>, slot: usize) -> El {
-    history_in(s, b, owner, slot, "fx-display", s.lives.fx_size.get()[0].max(120.0))
+    history_in(s, b, owner, slot, "fx-display", s.fx_lives.size.get()[0].max(120.0))
 }
 
 /// The input level and gain reduction scrolling past, `w` wide, with the threshold to drag.
 pub(super) fn history_in(s: &State, b: &Builtin, owner: Option<TrackId>, slot: usize, key: &str, w: f32) -> El {
     let h = super::fx_kit::display_h(s);
-    s.lives.fx_scroll.set(match b {
+    s.fx_lives.scroll.set(match b {
         Builtin::Limiter(l) => Some(l.meter.display),
         Builtin::Clipper(_) | Builtin::Transient(_) => Some(daw_core::fx::DisplayMode::default()),
         _ => None,
     });
-    s.lives.set_history_size([w, h]);
-    let input = s.lives.fx_history.iter().fold(ShaderUniforms::new(), |u, l| u.live_vec4(l));
-    let reduction = s.lives.fx_reduction.iter().fold(ShaderUniforms::new(), |u, l| u.live_vec4(l));
+    s.fx_lives.set_history_size([w, h]);
+    let input = s.fx_lives.history.iter().fold(ShaderUniforms::new(), |u, l| u.live_vec4(l));
+    let reduction = s.fx_lives.reduction.iter().fold(ShaderUniforms::new(), |u, l| u.live_vec4(l));
     let mut grid = Shape::new();
     let mut labels = Vec::new();
     for db in [-12.0, -24.0, -36.0, -48.0] {
@@ -219,20 +219,20 @@ pub(super) fn history_in(s: &State, b: &Builtin, owner: Option<TrackId>, slot: u
     let layer = |spec: &'static std::thread::LocalKey<ShaderSpec>, u: ShaderUniforms| el().absolute(0.0, 0.0).size(w, h).fill(fg(0.0).alpha(0.001)).shader(ElementShader::new(spec.with(|s| s.clone())).uniforms(u));
     let output = match b {
         Builtin::Limiter(l) => {
-            s.lives.fx_lift.set(if l.unity { l.gain_db } else { 0.0 });
-            Some(layer(&OUTPUT, s.lives.fx_output.iter().fold(ShaderUniforms::new(), |u, l| u.live_vec4(l))))
+            s.fx_lives.lift.set(if l.unity { l.gain_db } else { 0.0 });
+            Some(layer(&OUTPUT, s.fx_lives.output.iter().fold(ShaderUniforms::new(), |u, l| u.live_vec4(l))))
         }
         Builtin::Clipper(c) => {
-            s.lives.fx_lift.set(if c.unity { c.input_db } else { 0.0 });
-            Some(layer(&OUTPUT, s.lives.fx_output.iter().fold(ShaderUniforms::new(), |u, l| u.live_vec4(l))))
+            s.fx_lives.lift.set(if c.unity { c.input_db } else { 0.0 });
+            Some(layer(&OUTPUT, s.fx_lives.output.iter().fold(ShaderUniforms::new(), |u, l| u.live_vec4(l))))
         }
         Builtin::Transient(_) => {
-            s.lives.fx_lift.set(0.0);
-            Some(layer(&OUTPUT, s.lives.fx_output.iter().fold(ShaderUniforms::new(), |u, l| u.live_vec4(l))))
+            s.fx_lives.lift.set(0.0);
+            Some(layer(&OUTPUT, s.fx_lives.output.iter().fold(ShaderUniforms::new(), |u, l| u.live_vec4(l))))
         }
         _ => None,
     };
-    let peaks = output.is_some().then(|| s.lives.fx_labels.iter().map(|(at, live)| super::limiter::peak_label(at, live)));
+    let peaks = output.is_some().then(|| s.fx_lives.labels.iter().map(|(at, live)| super::limiter::peak_label(at, live)));
     well(key, h)
         .grow(1.0)
         .min_w(0.0)
@@ -257,8 +257,8 @@ fn level_target(b: &Builtin, _: [f32; 2], _: [f32; 2]) -> Option<usize> {
 }
 
 fn transfer_view(s: &State, b: &Builtin, owner: Option<TrackId>, slot: usize, h: f32) -> El {
-    s.lives.fx_graph.set([h, lowest(b), pre_gain(b)]);
-    let dot = el().absolute(-4.5, -4.5).size(9.0, 9.0).radius(4.5).fill(TEXT()).border(1.5, CYAN()).live_offset(&s.lives.fx_dot);
+    s.fx_lives.graph.set([h, lowest(b), pre_gain(b)]);
+    let dot = el().absolute(-4.5, -4.5).size(9.0, 9.0).radius(4.5).fill(TEXT()).border(1.5, CYAN()).live_offset(&s.fx_lives.dot);
     well("fx-transfer", h)
         .w(h)
         .child(canvas(transfer_shape(b, h).view_box(h, h)).absolute(0.0, 0.0).size(h, h))

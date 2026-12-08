@@ -278,7 +278,7 @@ const HINT: &str = "Double-click to add a band · drag it to move and set its ra
 fn wheel(s: &mut State, e: &WheelEvent, owner: Option<TrackId>, slot: usize) -> bool {
     let Some(m) = read::<Multiband>(s, owner, slot) else { return false };
     let v = super::fx_view::view_at(s, owner, slot);
-    let Some((i, _)) = hit(&m, v, s.mb_band, e.x, s.lives.fx_size.get()[0]) else { return false };
+    let Some((i, _)) = hit(&m, v, s.mb_band, e.x, s.fx_lives.size.get()[0]) else { return false };
     s.mb_band = Some(i);
     let fine = e.mods.shift;
     let k = if fine { 0.01 } else { 0.05 };
@@ -341,7 +341,7 @@ fn key(s: &mut State, k: &KeyEvent, owner: Option<TrackId>, slot: usize) -> bool
 }
 
 pub fn view(s: &State, owner: Option<TrackId>, slot: usize, m: &Multiband) -> El {
-    let [w, _] = s.lives.fx_size.get();
+    let [w, _] = s.fx_lives.size.get();
     let h = fx_kit::display_h(s);
     let selected = s.mb_band.filter(|&i| m.bands[i].used);
     let (v, range) = (super::fx_view::view_at(s, owner, slot), s.fx_view.mb_range);

@@ -11,7 +11,7 @@ use daw_core::fx::{Builtin, Transient, TransientAlgo, TransientMode};
 use rune_ui::{El, text};
 
 pub fn view(s: &State, owner: Option<TrackId>, slot: usize, b: &Builtin, t: &Transient) -> El {
-    let display = super::dynamics::history_in(s, b, owner, slot, "fx-display", s.lives.fx_size.get()[0].max(120.0));
+    let display = super::dynamics::history_in(s, b, owner, slot, "fx-display", s.fx_lives.size.get()[0].max(120.0));
     let mode = picker("transient-mode", &TransientMode::ALL, TransientMode::name, t.mode, Some(CYAN()), move |s: &mut State, v| change::<Transient>(s, owner, slot, "Mode", Gesture::Step, |t| t.mode = v));
     let algorithm = picker("transient-algorithm", &TransientAlgo::ALL, TransientAlgo::name, t.algorithm, None, move |s: &mut State, v| change::<Transient>(s, owner, slot, "Algorithm", Gesture::Step, |t| t.algorithm = v));
     let mojo = group(&format!("Mojo · {}", t.mode.mojo()), knobs(owner, slot, b, [2]).into_iter().chain([text(mojo_help(t.mode)).font(SMALL).color(FAINT()).max_w(180.0).wrap()]));

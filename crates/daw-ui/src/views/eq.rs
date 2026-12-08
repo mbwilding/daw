@@ -291,7 +291,7 @@ fn group_of(s: &State, e: &Eq, i: usize) -> u32 {
 
 fn wheel(s: &mut State, e: WheelEvent, owner: Option<TrackId>, slot: usize) -> bool {
     let Some(eq) = read::<Eq>(s, owner, slot) else { return false };
-    let [w, h] = s.lives.fx_size.get();
+    let [w, h] = s.fx_lives.size.get();
     let v = super::fx_view::view_at(s, owner, slot);
     let Some(i) = hit(&eq, v, e.x, e.y, w, h, s.eq_range).or(s.eq_band.filter(|&i| eq.bands[i].used)) else { return false };
     let group = group_of(s, &eq, i);
@@ -550,7 +550,7 @@ fn live_dots(s: &State, e: &Eq, v: FreqView, w: f32, h: f32, range: f32) -> Vec<
         .enumerate()
         .filter(|(_, b)| b.used && b.on && b.is_dynamic())
         .map(|(i, b)| {
-            let (axis, level, base) = if b.range_db < 0.0 { (Axis::Down, &s.lives.fx_down[i], node_y(b, h, range) + size) } else { (Axis::Vertical, &s.lives.fx_up[i], node_y(b, h, range) - size) };
+            let (axis, level, base) = if b.range_db < 0.0 { (Axis::Down, &s.fx_lives.down[i], node_y(b, h, range) + size) } else { (Axis::Vertical, &s.fx_lives.up[i], node_y(b, h, range) - size) };
             el().absolute(v.x(b.freq, w) - 4.0, base - 4.0).size(8.0, 8.0).radius(4.0).fill(TEXT()).border(1.5, band_color(i)).live_offset(&level.bind(axis, size))
         })
         .collect()
@@ -764,7 +764,7 @@ fn peak_tags(s: &State, v: FreqView, w: f32, h: f32) -> Vec<El> {
 }
 
 pub fn view(s: &State, owner: Option<TrackId>, slot: usize, e: &Eq) -> El {
-    let [w, _] = s.lives.fx_size.get();
+    let [w, _] = s.fx_lives.size.get();
     let h = fx_kit::display_h(s);
     let range = s.eq_range;
     let v = super::fx_view::view_at(s, owner, slot);

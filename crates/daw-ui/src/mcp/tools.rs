@@ -3005,9 +3005,9 @@ fn loudness(s: &mut State, a: LoudnessArgs, _: &mut Ctx) -> Result<Value, String
         return Err("no effect is open in the effects panel: focus one with the view tool".into());
     }
     if let Some(on) = a.hold {
-        s.lives.fx_paused.set(on);
+        s.fx_lives.paused.set(on);
     }
-    let held = s.lives.fx_paused.get();
+    let held = s.fx_lives.paused.get();
     let Some(e) = s.engine.as_mut() else { return Err("the audio engine isn't running".into()) };
     if a.reset {
         e.reset_watch_loudness();

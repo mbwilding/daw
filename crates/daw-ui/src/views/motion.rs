@@ -215,7 +215,7 @@ fn top_bar(owner: Option<TrackId>, slot: usize, b: &Builtin) -> El {
 }
 
 pub fn view(s: &State, owner: Option<TrackId>, slot: usize, b: &Builtin) -> El {
-    let [w, _] = s.lives.fx_size.get();
+    let [w, _] = s.fx_lives.size.get();
     let h = display_h(s);
     let size = [w.max(100.0), h];
     let shown = el()

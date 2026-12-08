@@ -13,9 +13,9 @@ pub fn layers(s: &State, v: FreqView, size: [f32; 2]) -> Vec<El> {
     let [w, h] = size;
     let mut out = Vec::new();
     if fx_view::other_target(s).is_some() {
-        out.push(spectrum_layer(&s.lives.fx_other, Tint::Other, size));
+        out.push(spectrum_layer(&s.fx_lives.other, Tint::Other, size));
         if s.fx_view.collide {
-            out.push(spectrum_layer(&s.lives.fx_collide, Tint::Collide, size));
+            out.push(spectrum_layer(&s.fx_lives.collide, Tint::Collide, size));
         }
     }
     let shown: Vec<(usize, &fx_view::Reference)> = s.fx_view.refs.iter().enumerate().filter(|(_, r)| r.shown).collect();

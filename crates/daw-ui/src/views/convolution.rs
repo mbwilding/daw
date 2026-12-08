@@ -94,7 +94,7 @@ fn pick(s: &mut State, tx: &mut Tx, owner: Option<TrackId>, slot: usize) {
 const HINT: &str = "Drag across for predelay, up and down for mix · load an impulse response, a recording of a space's echo, or pick a built-in one to play the sound through it";
 
 pub fn view(s: &State, owner: Option<TrackId>, slot: usize, c: &Convolution) -> El {
-    let [w, _] = s.lives.fx_size.get();
+    let [w, _] = s.fx_lives.size.get();
     let h = fx_kit::display_h(s);
     let path = s.chain(owner).get(slot).and_then(|f| f.impulse.clone());
     let caption = match &path {

@@ -92,13 +92,13 @@ fn output_meter(s: &State, l: &Limiter) -> El {
     let scale = l.meter.scale;
     let zero = scale.k_zero().unwrap_or(0.0);
     let marks = scale_marks(scale).iter().map(|&db| (db - zero, scale.place(db)));
-    let bar = column(&s.lives.fx_bars[3], 12.0, TEAL()).child(line(scale.place(l.ceiling_db), 12.0, AMBER())).child(line(0.0, 12.0, REC().alpha(0.8)));
+    let bar = column(&s.fx_lives.bars[3], 12.0, TEAL()).child(line(scale.place(l.ceiling_db), 12.0, AMBER())).child(line(0.0, 12.0, REC().alpha(0.8)));
     let peak = text("−∞")
         .key("lim-peak")
         .font(MONO)
         .color(TEXT())
-        .live_text(&s.lives.fx_peak)
-        .live_text_color(&s.lives.fx_tones[5])
+        .live_text(&s.fx_lives.peak)
+        .live_text_color(&s.fx_lives.tones[5])
         .role("button")
         .focusable(true)
         .help("The loudest true peak since the readings were reset, orange over the ceiling and red over 0 dBTP: click to reset")
@@ -110,7 +110,7 @@ fn output_meter(s: &State, l: &Limiter) -> El {
 fn loudness_meter(s: &State, l: &Limiter, m: FxMeters) -> El {
     let target = l.target_lufs();
     let down = |v: f32| (m.top - v) / m.span;
-    let bars = LoudnessTime::ALL.into_iter().zip(&s.lives.fx_bars).fold(row().gap(3.0), |r, (time, level)| {
+    let bars = LoudnessTime::ALL.into_iter().zip(&s.fx_lives.bars).fold(row().gap(3.0), |r, (time, level)| {
         let big = time == l.meter.time;
         let mut c = column(level, if big { 18.0 } else { 6.0 }, if big { CYAN() } else { CYAN().alpha(0.5) });
         if let Some(t) = target {
@@ -152,21 +152,21 @@ pub fn editor_controls(s: &State, b: &Builtin, l: &Limiter, owner: Option<TrackI
     let (above, span) = mt.loudness_scale.span();
     let at = l.target_lufs().unwrap_or(-14.0);
     let meters = FxMeters { top: at + above, span, zero: if mt.relative { at } else { 0.0 }, scale: mt.scale, target: l.target_lufs(), ceiling: l.ceiling_db };
-    s.lives.fx_meters.set(meters);
+    s.fx_lives.meters.set(meters);
 
-    let lives = &s.lives;
-    let (most_name, most, most_tone) = if mt.max_short { ("Max S", &lives.fx_stats[1], &lives.fx_tones[4]) } else { ("Max M", &lives.fx_stats[0], &lives.fx_tones[3]) };
+    let fx_lives = &s.fx_lives;
+    let (most_name, most, most_tone) = if mt.max_short { ("Max S", &fx_lives.stats[1], &fx_lives.tones[4]) } else { ("Max M", &fx_lives.stats[0], &fx_lives.tones[3]) };
     let readings = row()
         .gap(14.0)
-        .child(col().gap(3.0).child(reading("Momentary", "lim-lufs-m", &lives.fx_loudness[0], Some(&lives.fx_tones[0]))).child(reading("Short", "lim-lufs-s", &lives.fx_loudness[1], Some(&lives.fx_tones[1]))).child(reading("Integrated", "lim-lufs-i", &lives.fx_loudness[2], Some(&lives.fx_tones[2]))))
-        .child(col().gap(3.0).child(reading(most_name, "lim-lufs-max", most, Some(most_tone))).child(reading("Range", "lim-lra", &lives.fx_stats[2], None)).child(reading("PLR", "lim-plr", &lives.fx_stats[3], None)));
-    let paused = lives.fx_paused.get();
+        .child(col().gap(3.0).child(reading("Momentary", "lim-lufs-m", &fx_lives.loudness[0], Some(&fx_lives.tones[0]))).child(reading("Short", "lim-lufs-s", &fx_lives.loudness[1], Some(&fx_lives.tones[1]))).child(reading("Integrated", "lim-lufs-i", &fx_lives.loudness[2], Some(&fx_lives.tones[2]))))
+        .child(col().gap(3.0).child(reading(most_name, "lim-lufs-max", most, Some(most_tone))).child(reading("Range", "lim-lra", &fx_lives.stats[2], None)).child(reading("PLR", "lim-plr", &fx_lives.stats[3], None)));
+    let paused = fx_lives.paused.get();
     let buttons = row()
         .gap(4.0)
         .child(action("lim-reset", "Reset", "Start the loudness and peak readings again", 56.0).on_press(reset_readings))
         .child(toggle("lim-pause", "Hold", paused, AMBER(), "Hold the loudness readings where they are", |s: &mut State| {
-            let on = !s.lives.fx_paused.get();
-            s.lives.fx_paused.set(on);
+            let on = !s.fx_lives.paused.get();
+            s.fx_lives.paused.set(on);
             if let Some(e) = s.engine.as_ref() {
                 e.pause_watch_loudness(on);
             }

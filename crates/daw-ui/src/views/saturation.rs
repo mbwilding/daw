@@ -141,7 +141,7 @@ fn menu_at(s: &mut State, tx: &mut Tx, at: rune_ui::PointerPress, owner: Option<
 
 fn wheel(s: &mut State, e: &WheelEvent, owner: Option<TrackId>, slot: usize) -> bool {
     let Some(m) = read::<Saturation>(s, owner, slot) else { return false };
-    let Some(i) = m.band_at(fx_kit::x_freq(e.x, s.lives.fx_size.get()[0])) else { return false };
+    let Some(i) = m.band_at(fx_kit::x_freq(e.x, s.fx_lives.size.get()[0])) else { return false };
     s.sat_band = Some(i);
     let fine = if e.mods.shift { 0.2 } else { 1.0 };
     if second(e.mods) {
@@ -387,7 +387,7 @@ fn drive_target(i: usize) -> daw_core::modulation::ModTarget {
 const HINT: &str = "Drop a modulation source on a band to move its drive · Double-click to split a band · drag a band up and down for drive, a crossover to move it · scroll for drive, Ctrl for mix, Alt for dynamics · hold Alt to listen to a band · right-click for its style · Tab picks a band, arrows move it";
 
 pub fn view(s: &State, owner: Option<TrackId>, slot: usize, m: &Saturation) -> El {
-    let [w, _] = s.lives.fx_size.get();
+    let [w, _] = s.fx_lives.size.get();
     let h = fx_kit::display_h(s);
     let selected = s.sat_band.filter(|&i| i < SAT_BANDS && m.bands[i].used);
     let shown_band = selected.unwrap_or_else(|| m.spans().0[0].0);

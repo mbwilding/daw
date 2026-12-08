@@ -345,7 +345,7 @@ fn drag(s: &mut State, d: &mut Drag, tx: &mut Tx, owner: Option<TrackId>, slot: 
 
 fn wheel(s: &mut State, e: &WheelEvent, owner: Option<TrackId>, slot: usize) -> bool {
     let Some(f) = read::<FilterFx>(s, owner, slot) else { return false };
-    let size = Area::of(s, owner, slot, [s.lives.fx_size.get()[0], display_h(s)]);
+    let size = Area::of(s, owner, slot, [s.fx_lives.size.get()[0], display_h(s)]);
     let Some(i) = hit(&f, [e.x, e.y], size).or(s.filter_sel.filter(|&i| f.filters[i].used)) else { return false };
     let group = group_of(s, i);
     s.filter_sel = Some(i);
@@ -689,7 +689,7 @@ const HINT: &str = "Double-click to add a filter, or drag the curve · drag a do
 
 pub fn view(s: &State, owner: Option<TrackId>, slot: usize, f: &FilterFx) -> El {
     let Some(b) = s.chain(owner).get(slot).and_then(|x| x.builtin) else { return el() };
-    let [w, _] = s.lives.fx_size.get();
+    let [w, _] = s.fx_lives.size.get();
     let w = w.max(200.0);
     let h = display_h(s);
     let sel = s.filter_sel.filter(|&i| i < FILTERS && f.filters[i].used);

@@ -2,22 +2,18 @@
 //! plugin, with its one effect. Effects are addressed as the app has them, by the track whose
 //! chain holds them (the master's with `None`) and their slot in it.
 
+use crate::fx_ui::FxUi;
 use crate::kit::Gesture;
-use crate::typing::Typing;
 use daw_core::TrackId;
 use daw_core::fx::Builtin;
 use daw_core::modulation::ModTarget;
 use rune_ui::{El, TextEdit, WheelEvent};
 
-pub trait FxHost: Sized + 'static {
+pub trait FxHost: std::ops::DerefMut<Target = FxUi<Self>> + Sized + 'static {
     /// The built-in effect in slot `slot` of `owner`'s chain.
     fn builtin(&self, owner: Option<TrackId>, slot: usize) -> Option<Builtin>;
     /// Change it as part of gesture `g`, named `label` for undo.
     fn change_builtin(&mut self, owner: Option<TrackId>, slot: usize, label: &str, g: Gesture, f: impl FnOnce(&mut Builtin));
-    /// The handle being dragged on an effect's display, and the effect as the drag began.
-    fn fx_grab(&mut self) -> &mut Option<(u8, Builtin)>;
-    /// The dial being typed into.
-    fn typing(&mut self) -> &mut Option<Typing<Self>>;
     /// An edit for the typing field to work on while no dial is typed into.
     fn spare_edit(&mut self) -> &mut TextEdit;
     /// Tell the user something went wrong.

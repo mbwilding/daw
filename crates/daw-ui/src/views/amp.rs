@@ -170,7 +170,7 @@ fn drive(b: &mut Builtin, _: u8, from: [f32; 2], by: [f32; 2], [_, h]: [f32; 2],
 const AMP_HINT: &str = "Drag up and down to drive the capture · load any NAM model (.nam) of an amp or pedal";
 
 pub fn amp_view(s: &State, owner: Option<TrackId>, slot: usize, a: &Amp) -> El {
-    let [w, _] = s.lives.fx_size.get();
+    let [w, _] = s.fx_lives.size.get();
     let h = fx_kit::display_h(s);
     let path = s.chain(owner).get(slot).and_then(|f| f.model.clone());
     let info = path.as_deref().map(about);
@@ -285,7 +285,7 @@ fn move_mic(b: &mut Builtin, _: u8, from: [f32; 2], by: [f32; 2], [w, _]: [f32; 
 const CAB_HINT: &str = "Drag the mic from the dust cap to the cone's edge, and down to move it back from the grille · or load an impulse response file";
 
 pub fn cab_view(s: &State, owner: Option<TrackId>, slot: usize, c: &Cab) -> El {
-    let [w, _] = s.lives.fx_size.get();
+    let [w, _] = s.fx_lives.size.get();
     let h = fx_kit::display_h(s);
     let file = s.chain(owner).get(slot).and_then(|f| f.impulse.clone());
     let made = file.is_none();

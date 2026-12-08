@@ -1605,7 +1605,7 @@ fn effects(s: &State, syn: &Synthesiser, id: Inst) -> El {
     let dials = chosen.map(|(k, i)| {
         let fx = syn.effects.racks[k][i].fx;
         let c = RACK_COLORS[k]();
-        let per_row = match s.lives.fx_room.get()[0] {
+        let per_row = match s.fx_lives.room.get()[0] {
             room if room > 0.0 => ((room - 40.0) / 68.0).floor().max(4.0) as usize,
             _ => 12,
         };
@@ -1624,7 +1624,7 @@ fn effects(s: &State, syn: &Synthesiser, id: Inst) -> El {
             }
         }
         let settings = fx.settings();
-        let room = match s.lives.fx_room.get()[0] {
+        let room = match s.fx_lives.room.get()[0] {
             room if room > 0.0 => (room - 60.0).min(900.0),
             _ => 900.0,
         };
@@ -1703,7 +1703,7 @@ fn sound(s: &State, syn: &Synthesiser, id: Inst) -> El {
         .scroll_edge_fade(28.0)
         .children(syn.oscs.slots().map(|o| super::synth_oscillator::panel(s, syn, id, o)))
         .children((count < OSCS).then(|| super::synth_oscillator::add_panel(id, count)));
-    let room = s.lives.fx_room.get()[0];
+    let room = s.fx_lives.room.get()[0];
     if room <= 0.0 || room >= BESIDE_W {
         row().gap(10.0).items_start().min_w(0.0).child(col().gap(10.0).child(sub_card(syn, id)).child(noise_card(syn, id))).child(oscs).child(filter_card(s, syn, id))
     } else {

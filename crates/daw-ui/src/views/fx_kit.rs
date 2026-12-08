@@ -14,7 +14,7 @@ use rune_ui::{Color, Cursor, Drag, El, ElementShader, Phase, PopupItem, PopupMen
 /// How tall the display is: whatever the title and the cards leave of the editor's room, the
 /// way a plugin's window gives its spare height to its graph.
 pub fn display_h(s: &State) -> f32 {
-    match s.lives.fx_room.get()[1] {
+    match s.fx_lives.room.get()[1] {
         room if room > 0.0 => (room - HEAD_H - CARDS_H - super::modulation::TABS_H - 3.0 * GAP).max(MIN_H).floor(),
         _ => H,
     }
@@ -32,7 +32,7 @@ pub fn change_bars_in(s: &State, meter: usize, lo: f32, hi: f32, h: f32, color: 
     let size = half * CHANGE_DB / range.max(0.1);
     let w = (hi - lo - 2.0).max(0.0);
     let bar = |axis: Axis, live: &crate::kit::Level, top: f32, inner: f32| el().absolute(lo + 1.0, top).size(w, half).clip_rounded(0.0).child(el().absolute(0.0, inner).size(w, size).fill(color.alpha(0.45)).live_offset(&live.bind(axis, size)));
-    [bar(Axis::Down, &s.lives.fx_down[meter], half, 0.0), bar(Axis::Vertical, &s.lives.fx_up[meter], 0.0, half - size)]
+    [bar(Axis::Down, &s.fx_lives.down[meter], half, 0.0), bar(Axis::Vertical, &s.fx_lives.up[meter], 0.0, half - size)]
 }
 
 /// Let modulation sources dropped on `el` connect to the parameter `target` picks for the
@@ -217,16 +217,16 @@ pub fn spectrum_curve(lives: &[rune_ui::Live<[f32; 4]>], [w, h]: [f32; 2]) -> El
 /// [`display`] showing the part `v` of the frequency axis.
 pub fn display_in(s: &State, key: &str, size: [f32; 2], v: FreqView, db: f32, step: f32, layers: Vec<El>) -> El {
     let [w, h] = size;
-    s.lives.fx_span.set(v.span());
+    s.fx_lives.span.set(v.span());
     let version = (w.to_bits(), h.to_bits(), db.to_bits(), step.to_bits(), v.lo.to_bits(), v.hi.to_bits());
     let curve = |lives: &[rune_ui::Live<[f32; 4]>], shader: &'static std::thread::LocalKey<ShaderSpec>| {
         let uniforms = lives.iter().fold(ShaderUniforms::new(), |u, l| u.live_vec4(l));
         el().absolute(0.0, 0.0).size(w, h).fill(fg(0.0).alpha(0.001)).shader(ElementShader::new(shader.with(|s| s.clone())).uniforms(uniforms))
     };
     let a = s.analyser;
-    let pre = a.pre.then(|| curve(&s.lives.fx_pre, &SPECTRUM_PRE));
-    let spectrum = a.post.then(|| curve(&s.lives.fx_curve, &SPECTRUM));
-    let side = a.key.then(|| curve(&s.lives.fx_key, &SPECTRUM_KEY));
+    let pre = a.pre.then(|| curve(&s.fx_lives.pre, &SPECTRUM_PRE));
+    let spectrum = a.post.then(|| curve(&s.fx_lives.curve, &SPECTRUM));
+    let side = a.key.then(|| curve(&s.fx_lives.key, &SPECTRUM_KEY));
     el().key(key)
         .w_full()
         .h(h)
@@ -245,7 +245,7 @@ pub fn display_in(s: &State, key: &str, size: [f32; 2], v: FreqView, db: f32, st
 pub fn display_key(s: &State, key: &str, size: [f32; 2], db: f32, step: f32, keyed: bool, layers: Vec<El>) -> El {
     let [w, h] = size;
     let v = FreqView::FULL;
-    s.lives.fx_span.set(v.span());
+    s.fx_lives.span.set(v.span());
     let version = (w.to_bits(), h.to_bits(), db.to_bits(), step.to_bits(), v.lo.to_bits(), v.hi.to_bits());
     el().key(key)
         .w_full()
@@ -255,7 +255,7 @@ pub fn display_key(s: &State, key: &str, size: [f32; 2], db: f32, step: f32, key
         .fill(WELL().alpha(0.9))
         .border(1.0, fg(0.06))
         .child(memo(format!("{key}-grid"), version, || canvas(grid(v, w, h, db, step).view_box(w, h)).absolute(0.0, 0.0).size(w, h)))
-        .child(spectrum_layer(if keyed { &s.lives.fx_key } else { &s.lives.fx_pre }, Tint::Key, size))
+        .child(spectrum_layer(if keyed { &s.fx_lives.key } else { &s.fx_lives.pre }, Tint::Key, size))
         .child(memo(format!("{key}-scale"), version, || el().absolute(0.0, 0.0).size(w, h).children(scale(v, w, h, db, step))))
         .children(layers)
 }

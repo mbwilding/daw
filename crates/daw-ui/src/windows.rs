@@ -359,10 +359,10 @@ pub fn window_view(s: &State, cx: &mut Cx<State>, p: Panel) -> El {
         s.lives.spectrum_size.set(size);
     }
     if let Some(size) = cx.layout_size("fx-display") {
-        s.lives.fx_size.set(size);
+        s.fx_lives.size.set(size);
     }
     if let Some(size) = cx.layout_size("fx-editor") {
-        s.lives.fx_room.set(size);
+        s.fx_lives.room.set(size);
     }
     if let Some(size) = cx.layout_size("fx-panel") {
         s.lives.fx_panel.set(size);

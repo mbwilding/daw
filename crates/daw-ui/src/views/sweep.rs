@@ -430,7 +430,7 @@ fn cards(owner: Option<TrackId>, slot: usize, b: &Builtin) -> El {
 }
 
 pub fn view(s: &State, owner: Option<TrackId>, slot: usize, b: &Builtin) -> El {
-    let [w, _] = s.lives.fx_size.get();
+    let [w, _] = s.fx_lives.size.get();
     let w = w.max(200.0);
     let h = (display_h(s) - STRIP - fx_kit::GAP).max(80.0);
     let n = now(s, b);

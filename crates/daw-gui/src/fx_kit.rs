@@ -784,11 +784,11 @@ pub fn grab(s: &mut impl FxHost, d: &Drag, tx: &Tx, owner: Option<TrackId>, slot
         Phase::Down => {
             let Some(b) = s.builtin(owner, slot) else { return };
             let Some(h) = hit(&b, [d.start_x, d.start_y], [d.w, d.h]) else { return };
-            *s.fx_grab() = Some((h, b));
+            s.fx_grab = Some((h, b));
             s.change_builtin(owner, slot, label, Gesture::Begin, |_| {});
         }
         Phase::Move => {
-            let Some((h, start)) = *s.fx_grab() else { return };
+            let Some((h, start)) = s.fx_grab else { return };
             let fine = tx.mods().shift;
             let k = if fine { 0.15 } else { 1.0 };
             let (from, by, size) = ([d.start_x, d.start_y], [d.dx * k, d.dy * k], [d.w, d.h]);
@@ -798,7 +798,7 @@ pub fn grab(s: &mut impl FxHost, d: &Drag, tx: &Tx, owner: Option<TrackId>, slot
             });
         }
         Phase::Up => {
-            if s.fx_grab().take().is_some() {
+            if s.fx_grab.take().is_some() {
                 s.change_builtin(owner, slot, label, if d.cancelled() { Gesture::Cancel } else { Gesture::Commit }, |_| {});
             }
         }

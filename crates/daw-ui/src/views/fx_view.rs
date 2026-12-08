@@ -266,8 +266,8 @@ pub fn externals(s: &State) -> Vec<External> {
 /// should be built again.
 pub fn tick(s: &mut State, analysis: &Analysis, comparing: bool, dt: f32) -> bool {
     match comparing {
-        true => s.lives.apply_other(&analysis.watch_other, if s.fx_view.collide { &analysis.watch_collide[..] } else { &[] }),
-        false => s.lives.apply_other(&[], &[]),
+        true => s.fx_lives.apply_other(&analysis.watch_other, if s.fx_view.collide { &analysis.watch_collide[..] } else { &[] }),
+        false => s.fx_lives.apply_other(&[], &[]),
     }
     let open = eq_open(s);
     if open {
