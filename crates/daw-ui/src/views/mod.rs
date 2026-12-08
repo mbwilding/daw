@@ -55,7 +55,8 @@ pub mod js_gfx;
 #[cfg(test)]
 mod limiter;
 pub mod matrix;
-pub mod multiband_level;
+#[cfg(test)]
+mod multiband_level;
 pub mod mixer;
 pub mod panels;
 pub mod performance;

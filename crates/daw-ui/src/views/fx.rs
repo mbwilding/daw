@@ -646,12 +646,16 @@ impl daw_gui::fx_host::FxHost for State {
         dial.on_payload_drop_as(move |s: &mut State, d: &super::modulation::ModDrag, _, _| super::modulation::connect(s, owner, slot, *d, target))
     }
 
-    fn param_drops(el: rune_ui::El, owner: Option<TrackId>, slot: usize, pick: impl Fn(&State, &rune_ui::PointerEvent) -> Option<usize> + 'static) -> rune_ui::El {
+    fn param_drops(el: rune_ui::El, owner: Option<TrackId>, slot: usize, pick: impl Fn(&mut State, &rune_ui::PointerEvent) -> Option<usize> + 'static) -> rune_ui::El {
         el.on_payload_drop_as(move |s: &mut State, d: &super::modulation::ModDrag, p: rune_ui::PointerEvent, _: &mut rune_ui::Tx| {
             if let Some(i) = pick(s, &p) {
                 super::modulation::connect(s, owner, slot, *d, daw_core::modulation::ModTarget::Param(i as u16));
             }
         })
+    }
+
+    fn overlays(&self, open: (Option<TrackId>, usize), v: daw_gui::fx_kit::FreqView, w: f32, h: f32, range: f32) -> Option<rune_ui::El> {
+        super::instances::overlays(self, open, v, w, h, range)
     }
 
     fn part_button(owner: Option<TrackId>, slot: usize, part: daw_core::preset::Part, index: usize) -> Option<rune_ui::El> {

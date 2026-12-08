@@ -1052,11 +1052,11 @@ pub trait ModDrops {
 
 impl ModDrops for El {
     fn mod_drops<S: FxHost>(self, owner: Option<TrackId>, slot: usize, target: fn(&Builtin, [f32; 2], [f32; 2]) -> Option<usize>) -> El {
-        S::param_drops(self, owner, slot, move |s: &S, p| target(s.builtin(owner, slot)?, [p.x, p.y], [p.w, p.h]))
+        S::param_drops(self, owner, slot, move |s: &mut S, p| target(s.builtin(owner, slot)?, [p.x, p.y], [p.w, p.h]))
     }
 
     fn mod_drops_in<S: FxHost>(self, owner: Option<TrackId>, slot: usize, target: fn(&Builtin, FreqView, [f32; 2], [f32; 2]) -> Option<usize>) -> El {
-        S::param_drops(self, owner, slot, move |s: &S, p| target(s.builtin(owner, slot)?, crate::fx_view::view_at(s, owner, slot), [p.x, p.y], [p.w, p.h]))
+        S::param_drops(self, owner, slot, move |s: &mut S, p| target(s.builtin(owner, slot)?, crate::fx_view::view_at(s, owner, slot), [p.x, p.y], [p.w, p.h]))
     }
 }
 

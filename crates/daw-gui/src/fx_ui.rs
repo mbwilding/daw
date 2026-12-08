@@ -19,11 +19,20 @@ pub struct FxUi<S> {
     pub hover_cursor: Option<(&'static str, rune_ui::Cursor)>,
     /// The limiter editor leaves out its scrolling display.
     pub limiter_compact: bool,
+    pub sat_band: Option<usize>,
+    pub sat_grab: Option<crate::editors::saturation::SatGrab>,
+    /// Which of the X-shaper's two curves the saturation editor draws.
+    pub sat_curve: usize,
+    pub mb_band: Option<usize>,
+    pub mb_grab: Option<crate::editors::multiband::MbGrab>,
+    /// Where the watched chorus, flanger or phaser's sweep is, for its display to move with it.
+    pub sweep_live: [f32; daw_dsp::SWEEP_READINGS],
+    pub filter_piano: bool,
 }
 
 impl<S> Default for FxUi<S> {
     fn default() -> Self {
-        FxUi { fx_lives: FxLives::default(), fx_grab: None, typing: None, fx_view: FxView::default(), analyser: AnalyserSettings::default(), hover_cursor: None, limiter_compact: false }
+        FxUi { fx_lives: FxLives::default(), fx_grab: None, typing: None, fx_view: FxView::default(), analyser: AnalyserSettings::default(), hover_cursor: None, limiter_compact: false, sat_band: None, sat_grab: None, sat_curve: 0, mb_band: None, mb_grab: None, sweep_live: [0.0; daw_dsp::SWEEP_READINGS], filter_piano: false }
     }
 }
 

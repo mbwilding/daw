@@ -207,7 +207,7 @@ fn shape_at(at: [f32; 2], Area { w, h, .. }: Area) -> FilterFxShape {
 fn add_at(s: &mut State, owner: Option<TrackId>, slot: usize, at: [f32; 2], a: Area) -> Option<usize> {
     let mut next = read::<FilterFx>(s, owner, slot)?;
     let shape = shape_at(at, a);
-    let freq = fx_kit::snap(a.freq(at[0]), s.filter_piano);
+    let freq = fx_kit::snap(a.freq(at[0]), s.fx_ui.filter_piano);
     let i = next.add(shape, freq)?;
     if shape == FilterFxShape::Bell {
         next.filters[i].gain_db = a.gain(at[1]).clamp(-GAIN, GAIN);
@@ -312,7 +312,7 @@ fn drag(s: &mut State, d: &mut Drag, tx: &mut Tx, owner: Option<TrackId>, slot: 
             let fine = if m.shift { 0.15 } else { 1.0 };
             let (dx, dy) = (d.dx * fine, d.dy * fine);
             let group = group_of(s, g.band) | bit(g.band);
-            let (start, piano, Area { w, h, v, db }) = (g.start, s.filter_piano, size);
+            let (start, piano, Area { w, h, v, db }) = (g.start, s.fx_ui.filter_piano, size);
             let lead = start.filters[g.band];
             change::<FilterFx>(s, owner, slot, if g.second { "Filter pan" } else { "Move filter" }, Gesture::Update, |f| {
                 *f = start;
@@ -622,7 +622,7 @@ fn output_card(owner: Option<TrackId>, slot: usize, b: &Builtin) -> El {
 
 fn filter_bar(s: &State, owner: Option<TrackId>, slot: usize, f: &FilterFx) -> El {
     let flip = |key: &str, label: &'static str, on: bool, help: &str, op: fn(&mut FilterFx)| toggle(&format!("filter-{key}-{slot}"), label, on, TEAL(), help, move |s: &mut State| change::<FilterFx>(s, owner, slot, label, Gesture::Step, op));
-    let piano = toggle(&format!("filter-piano-{slot}"), "Piano", s.filter_piano, TEAL(), "Show a keyboard along the display, and move filters from note to note", |s: &mut State| s.filter_piano = !s.filter_piano);
+    let piano = toggle(&format!("filter-piano-{slot}"), "Piano", s.fx_ui.filter_piano, TEAL(), "Show a keyboard along the display, and move filters from note to note", |s: &mut State| s.fx_ui.filter_piano = !s.fx_ui.filter_piano);
     let quality = f.high_quality.then(|| {
         picker(&format!("filter-quality-{slot}"), &FILTER_QUALITIES, quality_name, f.quality, None, move |s: &mut State, q| change::<FilterFx>(s, owner, slot, "Quality", Gesture::Step, |f| f.quality = q))
             .help("How many times the rate high quality runs the filters at: more is cleaner when driven hard, and costs more and delays the sound longer")
@@ -698,12 +698,12 @@ pub fn view(s: &State, owner: Option<TrackId>, slot: usize, f: &FilterFx) -> El 
     let a = Area::of(s, owner, slot, [w, h]);
     let rect = s.filter_rect.map(|[x0, y0, x1, y1]| el().absolute(x0.min(x1), y0.min(y1)).size((x1 - x0).abs(), (y1 - y0).abs()).radius(3.0).fill(TEXT().alpha(0.06)).border(1.0, TEXT().alpha(0.4)));
     let mut layers = vec![
-        canvas(shape(f, live.as_ref(), picked, s.filter_piano, a).view_box(w, h)).absolute(0.0, 0.0).size(w, h),
+        canvas(shape(f, live.as_ref(), picked, s.fx_ui.filter_piano, a).view_box(w, h)).absolute(0.0, 0.0).size(w, h),
         canvas(reach(f, owner, slot, a).view_box(w, h)).absolute(0.0, 0.0).size(w, h),
     ];
     layers.extend(sel.map(|i| readout(f, i, a)));
     layers.extend(rect);
-    layers.push(fx_kit::zoom_strip::<State>(owner, slot, [w, h - fx_kit::ZOOM_H - if s.filter_piano { fx_kit::PIANO_H } else { 0.0 }]));
+    layers.push(fx_kit::zoom_strip::<State>(owner, slot, [w, h - fx_kit::ZOOM_H - if s.fx_ui.filter_piano { fx_kit::PIANO_H } else { 0.0 }]));
     let shown = display_in(s, "fx-display", [w, h], a.v, a.db, (a.db / 2.0).min(12.0), layers)
         .help(HINT)
         .focusable(true)

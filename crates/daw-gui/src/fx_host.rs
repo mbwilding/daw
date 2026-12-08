@@ -66,9 +66,15 @@ pub trait FxHost: Sized + 'static {
     }
     /// Let modulation sources dropped on a display connect to the parameter `pick` finds where
     /// they land.
-    fn param_drops(el: El, owner: Option<TrackId>, slot: usize, pick: impl Fn(&Self, &PointerEvent) -> Option<usize> + 'static) -> El {
+    fn param_drops(el: El, owner: Option<TrackId>, slot: usize, pick: impl Fn(&mut Self, &PointerEvent) -> Option<usize> + 'static) -> El {
         let _ = (owner, slot, pick);
         el
+    }
+    /// Other effects' curves laid over the open one's display, `v` of the frequencies showing
+    /// ±`range` dB over `w` by `h`.
+    fn overlays(&self, open: (Option<TrackId>, usize), v: crate::fx_kit::FreqView, w: f32, h: f32, range: f32) -> Option<El> {
+        let _ = (open, v, w, h, range);
+        None
     }
     /// A button opening the presets of one part of the effect, such as a band.
     fn part_button(owner: Option<TrackId>, slot: usize, part: Part, index: usize) -> Option<El> {

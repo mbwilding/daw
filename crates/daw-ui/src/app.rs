@@ -120,8 +120,6 @@ pub struct State {
     /// A built-in effect's display handle being dragged, and the effect as it was before.
     /// What to put back when the mouse lets go of listening to part of an effect.
     pub fx_listen: Option<daw_core::Edit>,
-    /// Where the watched chorus, flanger or phaser's sweep is, for its display to move with it.
-    pub sweep_live: [f32; daw_dsp::SWEEP_READINGS],
     /// The modulation source shown in place of the effect's controls.
     pub mod_tab: Option<usize>,
     /// The LFO step selected in the step editor.
@@ -136,12 +134,6 @@ pub struct State {
     pub midi: crate::midi_learn::MidiLearn,
     /// The control surfaces that are on, and what they last showed.
     pub surfaces: crate::surfaces::Surfaces,
-    pub mb_band: Option<usize>,
-    pub mb_grab: Option<crate::views::multiband::MbGrab>,
-    pub sat_band: Option<usize>,
-    pub sat_grab: Option<crate::views::saturation::SatGrab>,
-    /// Which of the X-shaper's two curves the saturation editor draws.
-    pub sat_curve: usize,
     pub synth_tab: crate::views::synthesiser::SynthTab,
     /// Which part of the oscillator whose settings show in full the Synthesiser shows.
     pub synth_osc_page: crate::views::synth_oscillator::OscPage,
@@ -481,7 +473,6 @@ pub struct State {
     pub filter_picked: u8,
     pub filter_grab: Option<crate::views::filter::FilterGrab>,
     pub filter_rect: Option<[f32; 4]>,
-    pub filter_piano: bool,
     /// How far either side of 0 dB the filter's display shows.
     pub filter_range: f32,
 }
@@ -671,7 +662,6 @@ impl State {
             name_hover: None,
             context_at: None,
             fx_listen: None,
-            sweep_live: [0.0; daw_dsp::SWEEP_READINGS],
             mod_tab: None,
             mod_step: None,
             mod_more: Vec::new(),
@@ -679,10 +669,6 @@ impl State {
             midi: Default::default(),
             surfaces: Default::default(),
             mod_out: [0.0; 2 * daw_core::modulation::SOURCES],
-            mb_band: None,
-            mb_grab: None,
-            sat_band: None,
-            sat_curve: 0,
             reverb_band: None,
             reverb_post: false,
             synth_tab: Default::default(),
@@ -714,7 +700,6 @@ impl State {
             delay_filter: None,
             delay_grab: None,
             delay_tapped: std::collections::VecDeque::new(),
-            sat_grab: None,
             selected: None,
             master_picked: false,
             renaming: None,
@@ -883,7 +868,6 @@ impl State {
             filter_picked: 0,
             filter_grab: None,
             filter_rect: None,
-            filter_piano: false,
             filter_range: crate::views::filter::RANGE,
         };
         if let Some(path) = OPTIONS.get().and_then(|o| o.project.clone()) {
@@ -2113,8 +2097,8 @@ pub(crate) fn tick(s: &mut State, t: f64) -> bool {
     let watched_fx = watched.and_then(|f| f.builtin);
     engine.auto_reset_watch_loudness(matches!(watched_fx, Some(daw_core::fx::Builtin::Limiter(l)) if l.meter.auto_reset));
     let sweeping = matches!(watched_fx, Some(daw_core::fx::Builtin::Chorus(_) | daw_core::fx::Builtin::Flanger(_) | daw_core::fx::Builtin::Phaser(_)));
-    if sweeping && n_changes == daw_dsp::SWEEP_READINGS && changes[..n_changes].iter().zip(&s.sweep_live).any(|(a, b)| (a - b).abs() > 0.002) {
-        s.sweep_live.copy_from_slice(&changes[..n_changes]);
+    if sweeping && n_changes == daw_dsp::SWEEP_READINGS && changes[..n_changes].iter().zip(&s.fx_ui.sweep_live).any(|(a, b)| (a - b).abs() > 0.002) {
+        s.fx_ui.sweep_live.copy_from_slice(&changes[..n_changes]);
         rebuild = true;
     }
     let mod_out = if modulated { engine.mod_outputs() } else { [0.0; 2 * daw_core::modulation::SOURCES] };
@@ -2473,7 +2457,7 @@ fn sweep_scene(s: &mut State, kind: &str, set: fn(&mut daw_core::fx::Builtin), l
     builtin_scene(s, kind);
     let id = Some(s.project.tracks[1].id);
     s.change_builtin(id, 0, kind, crate::kit::Gesture::Step, set);
-    s.sweep_live = live;
+    s.fx_ui.sweep_live = live;
 }
 
 /// The filter shaped by `shape`, which returns the filter to select, with an LFO moving that
@@ -3062,7 +3046,7 @@ pub fn run(options: Options) {
                     m.bands[mid] = daw_core::fx::SatBand { style: SatStyle::WarmTube, drive_db: 14.0, dynamics: -0.3, ..m.bands[mid] };
                     let top = m.add(3500.0).unwrap();
                     m.bands[top] = daw_core::fx::SatBand { style: SatStyle::Tape, drive_db: 6.0, tone: 0.3, mix: 0.7, ..m.bands[top] };
-                    s.sat_band = Some(mid);
+                    s.fx_ui.sat_band = Some(mid);
                     let lfo = fx[0].modulation.add(daw_core::modulation::SourceKind::new("LFO").unwrap()).unwrap();
                     fx[0].modulation.connect(lfo, 0, daw_core::modulation::ModTarget::Param((5 + daw_core::fx::SAT_BAND_PARAMS * mid) as u16));
                     if let Some(sl) = fx[0].modulation.slots.last_mut() {
@@ -3351,7 +3335,7 @@ pub fn run(options: Options) {
                     if let Some(i) = m.bands.iter().position(|b| b.used) {
                         let b = &mut m.bands[i];
                         (b.free, b.trigger_low, b.trigger_high, b.link) = (true, 2000.0, 6000.0, 0.5);
-                        s.mb_band = Some(i);
+                        s.fx_ui.mb_band = Some(i);
                     }
                 }
                 s.edit("FX", daw_core::Edit::SetFx { owner: Some(id), fx });
@@ -3416,7 +3400,7 @@ pub fn run(options: Options) {
             ("fx-mb", |s| {
                 fx_scene(s);
                 s.fx_focus = Some(1);
-                s.mb_band = Some(1);
+                s.fx_ui.mb_band = Some(1);
             }),
             ("midi-tools", |s| {
                 crate::demo::midi(s);

@@ -16,9 +16,6 @@ pub fn full_screen_button(on: bool) -> El {
 }
 
 /// The dials, typed for the app until the editors move to daw-gui.
-pub fn knobs(owner: Option<TrackId>, slot: usize, b: &Builtin, indices: impl IntoIterator<Item = usize>) -> Vec<El> {
-    daw_gui::fx_kit::knobs::<State>(owner, slot, b, indices)
-}
 pub fn knobs_in(owner: Option<TrackId>, slot: usize, b: &Builtin, indices: impl IntoIterator<Item = usize>, color: Color) -> Vec<El> {
     daw_gui::fx_kit::knobs_in::<State>(owner, slot, b, indices, color)
 }
