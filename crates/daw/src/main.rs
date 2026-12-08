@@ -1,3 +1,6 @@
+// Release builds open no console window on Windows, as REAPER doesn't.
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
 mod bench;
 mod render;
 
@@ -184,7 +187,34 @@ const BUILD: daw_ui::about::Build = daw_ui::about::Build {
     target: env!("DAW_TARGET"),
 };
 
+/// Print to the terminal `daw` was started from, if any: a release build on Windows has no
+/// console of its own. Handles a caller already redirected, as MCP's pipes are, stay.
+#[cfg(all(windows, not(debug_assertions)))]
+fn use_parent_terminal() {
+    use windows_sys::Win32::Foundation::{GENERIC_READ, GENERIC_WRITE, INVALID_HANDLE_VALUE};
+    use windows_sys::Win32::Storage::FileSystem::{CreateFileW, FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING};
+    use windows_sys::Win32::System::Console::{ATTACH_PARENT_PROCESS, AttachConsole, GetStdHandle, STD_ERROR_HANDLE, STD_HANDLE, STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, SetStdHandle};
+    let unset = |which: STD_HANDLE| {
+        let h = unsafe { GetStdHandle(which) };
+        h.is_null() || h == INVALID_HANDLE_VALUE
+    };
+    let wanted: Vec<STD_HANDLE> = [STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, STD_ERROR_HANDLE].into_iter().filter(|&w| unset(w)).collect();
+    if wanted.is_empty() || unsafe { AttachConsole(ATTACH_PARENT_PROCESS) } == 0 {
+        return;
+    }
+    for which in wanted {
+        let (name, access) = if which == STD_INPUT_HANDLE { ("CONIN$", GENERIC_READ | GENERIC_WRITE) } else { ("CONOUT$", GENERIC_READ | GENERIC_WRITE) };
+        let wide: Vec<u16> = name.encode_utf16().chain([0]).collect();
+        let h = unsafe { CreateFileW(wide.as_ptr(), access, FILE_SHARE_READ | FILE_SHARE_WRITE, std::ptr::null(), OPEN_EXISTING, 0, std::ptr::null_mut()) };
+        if h != INVALID_HANDLE_VALUE {
+            unsafe { SetStdHandle(which, h) };
+        }
+    }
+}
+
 fn main() -> ExitCode {
+    #[cfg(all(windows, not(debug_assertions)))]
+    use_parent_terminal();
     daw_ui::about::set_build(BUILD);
     set_icon();
     daw_ui::file_type::set_icon_png(include_bytes!(concat!(env!("OUT_DIR"), "/icon.png")));

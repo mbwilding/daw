@@ -29,6 +29,9 @@ log.workspace = true
 rune-ui.workspace = true
 serde_json.workspace = true
 
+[target.'cfg(windows)'.dependencies]
+windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_Security", "Win32_Storage_FileSystem", "Win32_System_Console"] }
+
 [features]
 # Rune's snapshot, trace and frame timing flags in a release build, for measuring the UI:
 # `cargo build --release --features profile`, then `daw --snap out.png --scene items --frames 120`.
