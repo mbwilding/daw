@@ -42,7 +42,7 @@ pub fn fx_display(s: &mut State, a: FxDisplayArgs, _: &mut Ctx) -> Result<Value,
     }
     let range: Option<(&mut f32, &[f32])> = match b {
         Some(Builtin::Eq(_)) => Some((&mut s.eq_range, &eq::RANGES)),
-        Some(Builtin::Filter(_)) => Some((&mut s.filter_range, &filter::RANGES)),
+        Some(Builtin::Filter(_)) => Some((&mut s.fx_ui.filter_range, &filter::RANGES)),
         Some(Builtin::Multiband(_)) => Some((&mut s.fx_ui.fx_view.mb_range, &MB_RANGES)),
         _ => None,
     };

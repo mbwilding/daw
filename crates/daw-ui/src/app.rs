@@ -168,21 +168,6 @@ pub struct State {
     pub synth_step: Option<usize>,
     /// The Synthesiser effect shown: its rack and place.
     pub synth_fx: Option<(usize, usize)>,
-    pub reverb_band: Option<usize>,
-    /// The reverb editor shows the EQ after it rather than the decay EQ.
-    pub reverb_post: bool,
-    pub reverb_grab: Option<crate::views::reverb::ReverbGrab>,
-    /// The reverb post EQ layer's range, by its place in `reverb::RANGES`.
-    pub reverb_range: usize,
-    /// The reverb display shows a keyboard and moves bands from note to note.
-    pub reverb_piano: bool,
-    /// When the reverb's freeze button was let go of, and whether it had been held down.
-    pub reverb_freeze_held: Option<(std::time::Instant, bool)>,
-    pub delay_tap: Option<usize>,
-    pub delay_filter: Option<usize>,
-    pub delay_grab: Option<crate::views::delay::DelayGrab>,
-    /// When the delay's tap button was last pressed, for tap tempo.
-    pub delay_tapped: std::collections::VecDeque<std::time::Instant>,
     pub selected: Option<TrackId>,
     /// The master was clicked last, so it's selected while no track is: see
     /// [`State::master_selected`].
@@ -467,14 +452,6 @@ pub struct State {
     pub group_renaming: Option<daw_core::group::GroupId>,
     /// The routing cable whose plug the pointer is over, which lights it and its ends.
     pub route_lit: Option<views::chans::Plug>,
-    /// The filter effect's selected filter, every filter picked with it a bit each, a drag on
-    /// its display, the rectangle being dragged out to pick filters, and its keyboard.
-    pub filter_sel: Option<usize>,
-    pub filter_picked: u8,
-    pub filter_grab: Option<crate::views::filter::FilterGrab>,
-    pub filter_rect: Option<[f32; 4]>,
-    /// How far either side of 0 dB the filter's display shows.
-    pub filter_range: f32,
 }
 
 /// A time selection being dragged out in the arrange view.
@@ -669,8 +646,6 @@ impl State {
             midi: Default::default(),
             surfaces: Default::default(),
             mod_out: [0.0; 2 * daw_core::modulation::SOURCES],
-            reverb_band: None,
-            reverb_post: false,
             synth_tab: Default::default(),
             synth_osc_page: Default::default(),
             synth_osc_focus: None,
@@ -692,14 +667,6 @@ impl State {
             synth_source: daw_core::synthesiser::ModSource::Env(1),
             synth_step: None,
             synth_fx: None,
-            reverb_grab: None,
-            reverb_range: 1,
-            reverb_piano: false,
-            reverb_freeze_held: None,
-            delay_tap: None,
-            delay_filter: None,
-            delay_grab: None,
-            delay_tapped: std::collections::VecDeque::new(),
             selected: None,
             master_picked: false,
             renaming: None,
@@ -864,11 +831,6 @@ impl State {
             group_shown: None,
             group_renaming: None,
             route_lit: None,
-            filter_sel: None,
-            filter_picked: 0,
-            filter_grab: None,
-            filter_rect: None,
-            filter_range: crate::views::filter::RANGE,
         };
         if let Some(path) = OPTIONS.get().and_then(|o| o.project.clone()) {
             s.open_path(&path);
@@ -2475,8 +2437,8 @@ fn filter_scene(s: &mut State, shape: fn(&mut daw_core::fx::FilterFx) -> usize) 
         }
     });
     s.mod_out[0] = 0.6;
-    s.filter_sel = Some(sel);
-    s.filter_picked = 1 << sel;
+    s.fx_ui.filter_sel = Some(sel);
+    s.fx_ui.filter_picked = 1 << sel;
 }
 
 /// A guitar rig as blocks: a gate, an amp and a cab, with a delay and reverb on a path beside.
@@ -3132,19 +3094,19 @@ pub fn run(options: Options) {
                     d.drive = 0.3;
                     d.diffuse = 0.2;
                 });
-                s.delay_tap = Some(1);
-                s.delay_filter = Some(0);
+                s.fx_ui.delay_tap = Some(1);
+                s.fx_ui.delay_filter = Some(0);
             }),
             ("fx-reverb", |s| {
                 builtin_scene(s, "Reverb");
                 reverb_bands(s);
-                s.reverb_band = Some(1);
+                s.fx_ui.reverb_band = Some(1);
             }),
             ("fx-reverb-eq", |s| {
                 builtin_scene(s, "Reverb");
                 reverb_bands(s);
-                s.reverb_post = true;
-                s.reverb_band = Some(0);
+                s.fx_ui.reverb_post = true;
+                s.fx_ui.reverb_band = Some(0);
             }),
             ("synthesiser", |s| synth_scene(s, crate::views::synthesiser::SynthTab::Sound)),
             ("synthesiser-details", |s| {

@@ -8,7 +8,8 @@ use daw_core::TrackId;
 use daw_core::fx::Builtin;
 use daw_core::modulation::ModTarget;
 use daw_core::preset::Part;
-use rune_ui::{El, PointerEvent, PopupMenu, TextEdit, WheelEvent};
+use rune_ui::{El, PointerEvent, PopupMenu, TextEdit, Tx, WheelEvent};
+use std::path::Path;
 
 pub trait FxHost: Sized + 'static {
     /// What the editors keep while shown.
@@ -16,6 +17,8 @@ pub trait FxHost: Sized + 'static {
     fn ui_mut(&mut self) -> &mut FxUi<Self>;
     /// The built-in effect in slot `slot` of `owner`'s chain.
     fn builtin(&self, owner: Option<TrackId>, slot: usize) -> Option<&Builtin>;
+    /// The effect whose editor is open.
+    fn open_fx(&self) -> Option<(Option<TrackId>, usize)>;
     /// The effect's id in its chain, which outlives moving it.
     fn fx_id(&self, owner: Option<TrackId>, slot: usize) -> Option<u32>;
     /// Change it as part of gesture `g`, named `label` for undo.
@@ -34,6 +37,24 @@ pub trait FxHost: Sized + 'static {
     /// Hold the watched effect's loudness readings where they are, or let them go.
     fn pause_loudness(&mut self, on: bool) {
         let _ = on;
+    }
+    /// The tempo the effect plays at, in beats a minute.
+    fn bpm(&self) -> f32 {
+        120.0
+    }
+    /// Whether [`FxHost::pick_audio`] can ask for files here.
+    fn opens_files(&self) -> bool {
+        false
+    }
+    /// Ask for an audio file titled `title`, then hand its path to `then`, telling the user
+    /// what went wrong if that fails.
+    fn pick_audio(&mut self, tx: &mut Tx, title: &str, then: impl FnOnce(&mut Self, &Path) -> Result<(), String> + 'static) {
+        let _ = (tx, title, then);
+    }
+    /// The first `secs` of the audio in `path` at `rate`, as interleaved stereo frames.
+    fn decode(&self, path: &Path, rate: u32, secs: f32) -> Result<Vec<f32>, String> {
+        let _ = (rate, secs);
+        Err(format!("Couldn't read {}: files can't be opened here", path.display()))
     }
     /// The editor around an effect's display, its bar and its cards.
     fn frame(&self, owner: Option<TrackId>, slot: usize, display: El, bar: El, cards: El) -> El;

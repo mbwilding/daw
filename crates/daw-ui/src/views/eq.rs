@@ -13,7 +13,7 @@ use rune_ui::{Cursor, Drag, El, Key, KeyEvent, Phase, PointerEvent, PopupItem, P
 
 pub const RANGES: [f32; 5] = [3.0, 6.0, 12.0, 18.0, 30.0];
 const POINTS: usize = 260;
-pub(crate) use crate::views::fx_kit::{RATE, rate, show_rate};
+pub(crate) use crate::views::fx_kit::{rate, show_rate};
 const HIT: f32 = 12.0;
 
 /// A band being dragged, as it was when the drag began.
@@ -890,7 +890,7 @@ mod tests {
         };
         let x = freq_x(5000.0, r[2]);
         let mut curve = 0.0;
-        rt.update(|s, _| curve = read::<Eq>(s, id, 0).map_or(0.0, |e| daw_dsp::eq_response(&e, RATE, &[5000.0], |_| true)[0]));
+        rt.update(|s, _| curve = read::<Eq>(s, id, 0).map_or(0.0, |e| daw_dsp::eq_response(&e, daw_gui::fx_kit::RATE, &[5000.0], |_| true)[0]));
         let y = r[3] / 2.0 - curve / range * (r[3] / 2.0);
         let (x, y) = (r[0] + x, r[1] + y + 4.0);
         rt.pointer_down(x, y);

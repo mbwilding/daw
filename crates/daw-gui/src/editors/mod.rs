@@ -10,3 +10,6 @@ pub mod sweep;
 pub mod motion;
 pub mod multiband;
 pub mod multiband_level;
+pub mod delay;
+pub mod filter;
+pub mod reverb;

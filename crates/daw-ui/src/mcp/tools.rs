@@ -974,7 +974,7 @@ pub struct ReverbMatchArgs {
 
 fn reverb_match(s: &mut State, a: ReverbMatchArgs, _: &mut Ctx) -> Result<Value, String> {
     let owner = track(s, a.track)?;
-    s.match_impulse(owner, a.slot, std::path::Path::new(&a.path))?;
+    crate::views::reverb::match_impulse(s, owner, a.slot, std::path::Path::new(&a.path))?;
     Ok(json!({ "effect": builtin_json(s, owner, a.slot) }))
 }
 

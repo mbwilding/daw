@@ -451,7 +451,7 @@ mod tests {
             serde_json::from_str::<Value>(&text).unwrap()["range_db"].as_f64().unwrap()
         };
         assert_eq!(range(&mut s, 0, 40.0), 36.0);
-        assert_eq!(s.filter_range, 36.0);
+        assert_eq!(s.fx_ui.filter_range, 36.0);
         assert_eq!(range(&mut s, 1, 20.0), 18.0);
         assert_eq!(range(&mut s, 2, 40.0), 30.0);
         assert!(call(&mut s, "fx_display", json!({ "track": id, "slot": 3, "range_db": 12.0 })).0, "a compressor has no display range");

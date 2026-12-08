@@ -567,6 +567,10 @@ impl daw_gui::fx_host::FxHost for State {
         self.chain(owner).get(slot)?.builtin.as_ref()
     }
 
+    fn open_fx(&self) -> Option<(Option<TrackId>, usize)> {
+        super::fx_view::focused(self).map(|(owner, slot, _)| (owner, slot))
+    }
+
     fn fx_id(&self, owner: Option<TrackId>, slot: usize) -> Option<u32> {
         self.chain(owner).get(slot).map(|f| f.id)
     }
@@ -616,6 +620,31 @@ impl daw_gui::fx_host::FxHost for State {
         if let Some(e) = self.engine.as_ref() {
             e.pause_watch_loudness(on);
         }
+    }
+
+    fn bpm(&self) -> f32 {
+        self.project.tempo.bpm as f32
+    }
+
+    fn opens_files(&self) -> bool {
+        true
+    }
+
+    fn pick_audio(&mut self, tx: &mut rune_ui::Tx, title: &str, then: impl FnOnce(&mut State, &std::path::Path) -> Result<(), String> + 'static) {
+        let options = self.audio_file_options(title);
+        tx.open_file(options, move |s: &mut State, r, _| {
+            if let Some(path) = s.chosen(r)
+                && let Err(e) = then(s, &path)
+            {
+                s.notice = Some(e);
+            }
+        });
+    }
+
+    fn decode(&self, path: &std::path::Path, rate: u32, secs: f32) -> Result<Vec<f32>, String> {
+        let clip = daw_media::decode(path, rate).map_err(|e| format!("Couldn't read {}: {e}", path.display()))?;
+        let frames = clip.frames().min((secs * rate as f32) as usize);
+        Ok((0..frames).flat_map(|i| clip.frame(i).unwrap_or([0.0; 2])).collect())
     }
 
     fn frame(&self, owner: Option<TrackId>, slot: usize, display: rune_ui::El, bar: rune_ui::El, cards: rune_ui::El) -> rune_ui::El {

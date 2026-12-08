@@ -88,8 +88,8 @@ mod tests {
         let mut n = now(&State::new(), &b);
         assert!(n.at[0] == 0.0 && n.at[1] > 0.5, "at rest the right side runs ahead by the stereo offset");
         n.at = [1.0, 1.0];
-        let up = daw_dsp::phaser_notches(&p, n.at[0], crate::views::eq::RATE);
-        let rest = daw_dsp::phaser_notches(&p, 0.0, crate::views::eq::RATE);
+        let up = daw_dsp::phaser_notches(&p, n.at[0], daw_gui::fx_kit::RATE);
+        let rest = daw_dsp::phaser_notches(&p, 0.0, daw_gui::fx_kit::RATE);
         assert_eq!(up.len(), 4);
         assert!(up[0] > rest[0] * 1.9, "an octave up moves the notches up an octave");
         let curves = lfo_curves(&Builtin::Chorus(Chorus { voices: 6.0, ..Chorus::default() }), &now(&State::new(), &Builtin::new("Chorus").unwrap()));
