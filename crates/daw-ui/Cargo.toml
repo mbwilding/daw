@@ -11,6 +11,7 @@ blake3 = "1.8"
 daw-core.workspace = true
 daw-dsp.workspace = true
 daw-engine.workspace = true
+daw-gui.workspace = true
 daw-jsfx.workspace = true
 daw-media.workspace = true
 daw-midi.workspace = true

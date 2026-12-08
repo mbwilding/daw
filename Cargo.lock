@@ -1396,6 +1396,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "daw-gui"
+version = "0.1.0"
+dependencies = [
+ "daw-core",
+ "rune",
+]
+
+[[package]]
 name = "daw-host"
 version = "0.1.0"
 dependencies = [
@@ -1502,6 +1510,7 @@ dependencies = [
  "daw-core",
  "daw-dsp",
  "daw-engine",
+ "daw-gui",
  "daw-jsfx",
  "daw-media",
  "daw-midi",

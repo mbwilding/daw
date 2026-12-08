@@ -14,6 +14,7 @@ daw-core = { path = "crates/daw-core" }
 rhai = { version = "1.23", default-features = false, features = ["std", "serde"] }
 daw-dsp = { path = "crates/daw-dsp" }
 daw-engine = { path = "crates/daw-engine" }
+daw-gui = { path = "crates/daw-gui" }
 daw-host = { path = "crates/daw-host" }
 daw-jsfx = { path = "crates/daw-jsfx" }
 daw-media = { path = "crates/daw-media" }

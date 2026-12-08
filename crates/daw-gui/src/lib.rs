@@ -1,0 +1,8 @@
+//! What the app and the plugins draw alike: the kit of components in the studio glass style,
+//! the theme, and its shaders.
+
+extern crate rune_plugin as rune_ui;
+
+pub mod kit;
+pub mod shaders;
+pub mod theme;

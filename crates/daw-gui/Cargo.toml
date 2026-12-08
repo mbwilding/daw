@@ -1,0 +1,12 @@
+[package]
+name = "daw-gui"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "What the app and the plugins draw alike: the kit of components, the theme and the effect editors."
+publish = false
+
+[dependencies]
+daw-core.workspace = true
+rune-plugin.workspace = true

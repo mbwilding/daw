@@ -28,7 +28,8 @@ pub fn alone() -> bool {
     ALONE.get()
 }
 
-#[cfg(test)]
+/// Hold Shift for [`alone`], as tests do.
+#[doc(hidden)]
 pub fn hold_alone(on: bool) {
     ALONE.set(on);
 }
