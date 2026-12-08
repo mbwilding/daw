@@ -478,11 +478,7 @@ fn editor(s: &State, owner: Option<TrackId>, focus: Option<usize>) -> El {
             let page = col().gap(8.0).child(title).child(plugin_body(s, owner, k, f));
             if draws { page.min_h(s.js_gfx.page()) } else { page }
         }
-        Some(Builtin::Eq(e)) => super::eq::view(s, owner, k, e),
-        Some(Builtin::Convolution(c)) => super::convolution::view(s, owner, k, c),
-        Some(Builtin::Amp(a)) => super::amp::amp_view(s, owner, k, a),
-        Some(Builtin::Cab(c)) => super::amp::cab_view(s, owner, k, c),
-        Some(b) => daw_gui::editors::view(s, owner, k, b).unwrap_or_else(el),
+        Some(b) => daw_gui::editors::view(s, owner, k, b),
     });
     col().key("fx-editor").grow(1.0).min_w(0.0).min_h(0.0).scroll(rune_ui::ScrollSpec::default()).child(body).on_layout_tx(|s: &mut State, r, tx| {
         s.embedded.viewport = Some(r);
@@ -636,6 +632,60 @@ impl daw_gui::fx_host::FxHost for State {
         let clip = daw_media::decode(path, rate).map_err(|e| format!("Couldn't read {}: {e}", path.display()))?;
         let frames = clip.frames().min((secs * rate as f32) as usize);
         Ok((0..frames).flat_map(|i| clip.frame(i).unwrap_or([0.0; 2])).collect())
+    }
+
+    fn fx_file(&self, owner: Option<TrackId>, slot: usize) -> Option<&std::path::Path> {
+        let f = self.chain(owner).get(slot)?;
+        match f.builtin.as_ref()? {
+            Builtin::Amp(_) => f.model.as_deref(),
+            _ => f.impulse.as_deref(),
+        }
+    }
+
+    fn set_fx_file(&mut self, owner: Option<TrackId>, slot: usize, path: Option<&std::path::Path>) -> Result<(), String> {
+        match (self.chain(owner).get(slot).and_then(|f| f.builtin.as_ref()), path) {
+            (Some(Builtin::Amp(_)), Some(p)) => self.set_amp_model(owner, slot, p),
+            (Some(Builtin::Cab(_)), _) => self.set_cab_impulse(owner, slot, path),
+            (Some(Builtin::Convolution(_)), Some(p)) => self.set_impulse(owner, slot, p),
+            (Some(Builtin::Convolution(c)), None) => {
+                let kind = c.impulse;
+                self.use_builtin_impulse(owner, slot, kind);
+                Ok(())
+            }
+            _ => Err("that effect plays no such file".into()),
+        }
+    }
+
+    fn use_builtin_impulse(&mut self, owner: Option<TrackId>, slot: usize, kind: daw_core::fx::Impulse) {
+        State::use_builtin_impulse(self, owner, slot, kind)
+    }
+
+    fn about_capture(&self, path: &std::path::Path) -> Result<daw_dsp::nam::About, String> {
+        super::amp::about(path)
+    }
+
+    fn audio_secs(&self, path: &std::path::Path) -> Option<f32> {
+        self.media.get(path).map(|c| c.frames() as f32 / c.rate as f32)
+    }
+
+    fn audio_peaks(&self, path: &std::path::Path, secs: f32, cols: usize) -> Vec<[f32; 2]> {
+        self.media.get(path).map_or_else(Vec::new, |c| c.peaks.columns(0.0, (secs * c.rate as f32) as f64, cols))
+    }
+
+    fn capture_tools(&self, owner: Option<TrackId>, slot: usize, h: f32) -> Option<daw_gui::fx_host::CaptureTools> {
+        Some(super::amp::capture_tools(self, owner, slot, h))
+    }
+
+    fn match_button(&self, id: TrackId, slot: usize) -> Option<rune_ui::El> {
+        Some(super::eq::match_button(id, slot, self.matching.as_ref().is_some_and(|m| m.track == id)))
+    }
+
+    fn compare_button(&self) -> Option<rune_ui::El> {
+        Some(super::eq_compare::naming(self).unwrap_or_else(|| super::eq_compare::menu_button(self)))
+    }
+
+    fn compare_layers(&self, v: daw_gui::fx_kit::FreqView, size: [f32; 2]) -> Vec<rune_ui::El> {
+        super::eq_compare::layers(self, v, size)
     }
 
     fn frame(&self, owner: Option<TrackId>, slot: usize, display: rune_ui::El, bar: rune_ui::El, cards: rune_ui::El) -> rune_ui::El {

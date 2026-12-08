@@ -8,6 +8,7 @@ description = "What the app and the plugins draw alike: the kit of components, t
 publish = false
 
 [dependencies]
+daw-assets.workspace = true
 daw-core.workspace = true
 daw-dsp.workspace = true
 rune-kit.workspace = true

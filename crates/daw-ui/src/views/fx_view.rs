@@ -120,7 +120,7 @@ pub fn tick(s: &mut State, analysis: &Analysis, comparing: bool, dt: f32) -> boo
     if open {
         s.fx_ui.fx_view.last = analysis.watch;
     }
-    let over = open && s.fx_ui.analyser.post && s.fx_ui.hovered("eq").is_some() && s.eq_grab.is_none();
+    let over = open && s.fx_ui.analyser.post && s.fx_ui.hovered("eq").is_some() && s.fx_ui.eq_grab.is_none();
     s.fx_ui.fx_view.follow_hover(over, dt)
 }
 

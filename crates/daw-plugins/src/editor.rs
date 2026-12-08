@@ -6,9 +6,10 @@ pub(crate) mod pace;
 mod win32;
 
 pub(crate) use crate::effect::ParamEdit;
-use crate::effect::{Kind, Watch};
+use crate::effect::{Kind, Watch, What};
 use daw_core::TrackId;
 use daw_core::fx::Builtin;
+use daw_dsp::nam::About;
 use daw_gui::fx_host::FxHost;
 use daw_gui::fx_kit::{GAP, HEAD_H};
 use daw_gui::fx_ui::FxUi;
@@ -16,6 +17,7 @@ use daw_gui::kit::Gesture;
 use daw_gui::theme::{AMBER_TEXT, NAME, PANEL, SMALL, TEXT};
 use rune_plugin::{AppSpec, Cx, El, ScrollSpec, TextEdit, col, row, text};
 use std::cell::{Cell, RefCell};
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 pub(crate) use win32::Window;
@@ -68,6 +70,11 @@ pub(crate) struct View {
     /// Something shown is still moving: draw again.
     pub(crate) busy: bool,
     popup: Option<rune_plugin::PopupMenuRequest>,
+    /// Where the capture or impulse to play is among the parameters, the built-in one played
+    /// by its key, and what a capture says about itself.
+    asset: Option<usize>,
+    file: Option<PathBuf>,
+    capture: Option<Result<About, String>>,
 }
 
 impl View {
@@ -77,7 +84,35 @@ impl View {
         let builtin = kind.with_values(&params.template(), &values);
         let ui = FxUi::default();
         let meters = meters::Meters::new(params.rate(), ui.analyser);
-        View { params, kind, values, builtin, ui, spare: TextEdit::default(), notice: None, touched: Vec::new(), before: None, heard: None, meters, busy: false, popup: None }
+        let asset = kind.params.iter().position(|p| matches!(p.what, What::Asset { .. }));
+        let mut v = View { params, kind, values, builtin, ui, spare: TextEdit::default(), notice: None, touched: Vec::new(), before: None, heard: None, meters, busy: false, popup: None, asset, file: None, capture: None };
+        v.follow_file();
+        v
+    }
+
+    /// The built-in file the asset parameter picks, by its key: none for its first choice.
+    fn file_now(&self) -> Option<PathBuf> {
+        let pos = self.asset?;
+        let v = self.values[pos];
+        let name = (v >= 0.5).then(|| self.kind.params[pos].text(v))?;
+        Some(match self.builtin {
+            Builtin::Amp(_) => daw_assets::models::key(&name),
+            _ => daw_assets::impulses::key(&name),
+        })
+    }
+
+    /// Keep the file played, and what its capture says, in step with the parameters.
+    fn follow_file(&mut self) -> bool {
+        let file = self.file_now();
+        if file == self.file {
+            return false;
+        }
+        self.capture = file.as_deref().filter(|_| matches!(self.builtin, Builtin::Amp(_))).map(|p| {
+            let text = daw_assets::models::text(p).ok_or_else(|| format!("{} isn't built in", p.display()))?;
+            daw_dsp::nam::Model::parse(text).map(|m| About::of(&m)).map_err(|e| e.to_string())
+        });
+        self.file = file;
+        true
     }
 
     /// Bring the values up to date with the host's and the meters with the sound, saying
@@ -95,8 +130,10 @@ impl View {
         }
         if changed {
             self.builtin = self.kind.with_values(&self.params.template(), &self.values);
+            self.follow_file();
         }
-        changed
+        let grabbing = self.ui.analyser.freeze && self.ui.analyser.post && matches!(self.builtin, Builtin::Eq(_));
+        daw_gui::editors::eq::follow_peaks(&mut self.ui, self.meters.output(), grabbing) || changed
     }
 
     /// The values `b` makes, keeping those it doesn't hold.
@@ -125,6 +162,7 @@ impl View {
             }
             self.builtin = self.kind.with_values(&template, &before);
             self.values = before;
+            self.follow_file();
         }
         self.end_gesture();
     }
@@ -227,6 +265,51 @@ impl FxHost for View {
         self.notice = Some(text);
     }
 
+    fn fx_file(&self, _: Option<TrackId>, _: usize) -> Option<&Path> {
+        self.file.as_deref()
+    }
+
+    fn set_fx_file(&mut self, _: Option<TrackId>, _: usize, path: Option<&Path>) -> Result<(), String> {
+        let pos = self.asset.ok_or("this effect plays no file")?;
+        let What::Asset { names } = &self.kind.params[pos].what else { return Err("this effect plays no file".into()) };
+        let at = match path {
+            None => 0,
+            Some(p) => {
+                let name = daw_assets::models::name(p).or_else(|| daw_assets::impulses::name(p)).ok_or_else(|| format!("{} isn't built into the plugin", p.display()))?;
+                names.iter().position(|n| n == name).ok_or_else(|| format!("{name} isn't one this effect plays"))?
+            }
+        };
+        let v = at as f64;
+        if self.values[pos] != v {
+            for e in [ParamEdit::Begin(pos), ParamEdit::Set(pos, v), ParamEdit::End(pos)] {
+                self.params.edit(e);
+            }
+            self.values[pos] = v;
+        }
+        self.follow_file();
+        if let Some(Ok(about)) = &self.capture {
+            let mut starts = [None; daw_core::fx::AMP_KNOBS];
+            for (start, knob) in starts.iter_mut().zip(&about.knobs) {
+                *start = Some(knob.start);
+            }
+            self.change_builtin(None, 0, "Load capture", Gesture::Step, |b| {
+                if let Builtin::Amp(a) = b {
+                    for (k, start) in a.knobs.iter_mut().zip(starts) {
+                        *k = start.unwrap_or(*k);
+                    }
+                }
+            });
+        }
+        Ok(())
+    }
+
+    fn about_capture(&self, path: &Path) -> Result<About, String> {
+        match &self.capture {
+            Some(about) if self.file.as_deref() == Some(path) => about.clone(),
+            _ => Err(format!("{} isn't loaded", path.display())),
+        }
+    }
+
     fn frame(&self, _: Option<TrackId>, _: usize, display: El, bar: El, cards: El) -> El {
         let head = row().h(HEAD_H).gap(10.0).center_y().child(text(self.kind.name).font(NAME).color(TEXT())).child(bar);
         let notice = self.notice.as_deref().map(|n| text(n.to_string()).font(SMALL).color(AMBER_TEXT()));
@@ -253,7 +336,7 @@ fn view(v: &View, cx: &mut Cx<View>) -> El {
         v.ui.fx_lives.room.set(size);
     }
     v.ui.fx_lives.graph.set([0.0, -60.0, 0.0]);
-    let body = daw_gui::editors::view(v, None, 0, &v.builtin).unwrap_or_else(|| v.frame(None, 0, rune_plugin::el(), rune_plugin::el(), daw_gui::fx_kit::knob_row(v, &v.builtin, None, 0)));
+    let body = daw_gui::editors::view(v, None, 0, &v.builtin);
     let editor = col().key("fx-editor").w_full().h_full().padding(14.0).fill(PANEL()).scroll(ScrollSpec::default()).child(body);
     rune_plugin::el().w_full().h_full().child(editor).children(daw_gui::popup::layer(v))
 }
@@ -437,9 +520,30 @@ mod tests {
             rt.frame(1.0 / 60.0);
             let keys: Vec<String> = rt.elements().iter().filter_map(|e| e.key.clone()).collect();
             assert!(keys.iter().any(|k| k == "fx-editor"), "{}", kind.name);
-            let drawn_here = daw_gui::editors::view(&View::new(fake(kind.name)), None, 0, &kind.default).is_some();
-            assert_eq!(keys.iter().any(|k| k == "fx-display"), drawn_here, "{}", kind.name);
+            assert!(keys.iter().any(|k| k == "fx-display"), "{} draws the app's editor", kind.name);
         }
+    }
+
+    #[test]
+    fn picking_a_built_in_capture_or_impulse_sets_its_parameter() {
+        let p = fake("Amp");
+        let mut v = View::new(p.clone());
+        assert!(v.fx_file(None, 0).is_none(), "an amp starts with no capture");
+        let pos = p.kind.params.iter().position(|q| q.id == crate::effect::CAPTURE).unwrap();
+        v.set_fx_file(None, 0, Some(&daw_assets::models::key("Granophyre"))).unwrap();
+        assert!(p.sent.borrow().contains(&ParamEdit::End(pos)));
+        assert_eq!(p.kind.params[pos].text(p.get(pos)), "Granophyre");
+        let about = v.about_capture(&daw_assets::models::key("Granophyre")).unwrap();
+        assert_eq!(about.knobs.len(), 8, "its knobs show");
+        let Builtin::Amp(a) = v.builtin else { panic!() };
+        assert_eq!(a.knobs[0], about.knobs[0].start, "starting where the capture says");
+
+        let cab = fake("Cab");
+        let mut c = View::new(cab.clone());
+        assert!(c.fx_file(None, 0).is_some(), "a cab starts on the app's impulse");
+        c.set_fx_file(None, 0, None).unwrap();
+        assert!(c.fx_file(None, 0).is_none(), "and can make its own");
+        assert!(c.set_fx_file(None, 0, Some(Path::new("elsewhere.wav"))).is_err(), "files from disk aren't played here");
     }
 
     #[test]

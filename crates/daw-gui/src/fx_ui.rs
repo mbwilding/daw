@@ -51,11 +51,25 @@ pub struct FxUi<S> {
     pub reverb_piano: bool,
     /// When the reverb's freeze button was let go of, and whether it had been held down.
     pub reverb_freeze_held: Option<(std::time::Instant, bool)>,
+    pub eq_band: Option<usize>,
+    /// How far either side of 0 dB the EQ's display shows.
+    pub eq_range: f32,
+    pub eq_grab: Option<crate::editors::eq::EqGrab>,
+    /// Where the EQ curve would take a new band, while the pointer is over it.
+    pub eq_ghost: Option<[f32; 2]>,
+    /// The curve being drawn on the EQ, while sketching.
+    pub eq_sketch: Option<Vec<[f32; 2]>>,
+    /// An EQ band copied to paste into another band or another EQ.
+    pub eq_clipboard: Option<daw_core::fx::EqBand>,
+    /// The EQ shows a piano along the bottom of its display.
+    pub eq_piano: bool,
+    /// The frozen spectrum's peaks to grab on the EQ: frequency, height and Q.
+    pub grab_peaks: Vec<[f32; 3]>,
 }
 
 impl<S> Default for FxUi<S> {
     fn default() -> Self {
-        FxUi { fx_lives: FxLives::default(), fx_grab: None, typing: None, fx_view: FxView::default(), analyser: AnalyserSettings::default(), hover_cursor: None, limiter_compact: false, sat_band: None, sat_grab: None, sat_curve: 0, mb_band: None, mb_grab: None, sweep_live: [0.0; daw_dsp::SWEEP_READINGS], filter_piano: false, delay_tap: None, delay_filter: None, delay_grab: None, delay_tapped: std::collections::VecDeque::new(), filter_sel: None, filter_picked: 0, filter_grab: None, filter_rect: None, filter_range: crate::editors::filter::RANGE, reverb_band: None, reverb_post: false, reverb_grab: None, reverb_range: 1, reverb_piano: false, reverb_freeze_held: None }
+        FxUi { fx_lives: FxLives::default(), fx_grab: None, typing: None, fx_view: FxView::default(), analyser: AnalyserSettings::default(), hover_cursor: None, limiter_compact: false, sat_band: None, sat_grab: None, sat_curve: 0, mb_band: None, mb_grab: None, sweep_live: [0.0; daw_dsp::SWEEP_READINGS], filter_piano: false, delay_tap: None, delay_filter: None, delay_grab: None, delay_tapped: std::collections::VecDeque::new(), filter_sel: None, filter_picked: 0, filter_grab: None, filter_rect: None, filter_range: crate::editors::filter::RANGE, reverb_band: None, reverb_post: false, reverb_grab: None, reverb_range: 1, reverb_piano: false, reverb_freeze_held: None, eq_band: None, eq_range: 18.0, eq_grab: None, eq_ghost: None, eq_sketch: None, eq_clipboard: None, eq_piano: false, grab_peaks: Vec::new() }
     }
 }
 

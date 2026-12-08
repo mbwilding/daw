@@ -3,6 +3,7 @@
 //! (with slimming and a condition DSP), LSTM, Linear, ConvNet, SlimmableContainer and
 //! Sequential. Blocks are kept channel-major so the inner loops run along frames.
 
+mod about;
 mod act;
 mod conv;
 mod convnet;
@@ -13,6 +14,7 @@ mod stft;
 pub mod train;
 mod wavenet;
 
+pub use about::{About, KnobAbout, has_cab, reading_text};
 use serde_json::Value;
 use std::fmt;
 

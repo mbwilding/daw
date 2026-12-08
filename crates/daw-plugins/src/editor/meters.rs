@@ -92,6 +92,11 @@ impl Meters {
         moving || output.iter().any(|&p| p > 0.0)
     }
 
+    /// The effect's output spectrum as last shown, 0 to 1 a band.
+    pub(crate) fn output(&self) -> &[f32] {
+        &self.shown[0]
+    }
+
     /// Stop the audio thread sending, and leave the blocks for the next editor.
     pub(crate) fn close(&mut self, w: &Watch) {
         w.asked.store(0, Ordering::Relaxed);

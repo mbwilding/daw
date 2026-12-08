@@ -13,17 +13,23 @@ pub mod multiband_level;
 pub mod delay;
 pub mod filter;
 pub mod reverb;
+pub mod eq;
+pub mod eq_pick;
+pub mod convolution;
+pub mod amp;
 
 use crate::fx_host::FxHost;
 use daw_core::TrackId;
 use daw_core::fx::Builtin;
 use rune_ui::El;
 
-/// The editor for `b`, the built-in in slot `slot` of `owner`'s chain, or `None` for one not
-/// drawn here yet.
-pub fn view<S: FxHost>(s: &S, owner: Option<TrackId>, slot: usize, b: &Builtin) -> Option<El> {
-    Some(match b {
-        Builtin::Eq(_) | Builtin::Convolution(_) | Builtin::Amp(_) | Builtin::Cab(_) => return None,
+/// The editor for `b`, the built-in in slot `slot` of `owner`'s chain.
+pub fn view<S: FxHost>(s: &S, owner: Option<TrackId>, slot: usize, b: &Builtin) -> El {
+    match b {
+        Builtin::Eq(e) => eq::view(s, owner, slot, e),
+        Builtin::Convolution(c) => convolution::view(s, owner, slot, c),
+        Builtin::Amp(a) => amp::amp_view(s, owner, slot, a),
+        Builtin::Cab(c) => amp::cab_view(s, owner, slot, c),
         Builtin::Multiband(m) => multiband::view(s, owner, slot, m),
         Builtin::Compressor(_) | Builtin::Gate(_) | Builtin::Limiter(_) | Builtin::Clipper(_) => dynamics::view(s, owner, slot, b),
         Builtin::Transient(t) => transient::view(s, owner, slot, b, t),
@@ -34,5 +40,5 @@ pub fn view<S: FxHost>(s: &S, owner: Option<TrackId>, slot: usize, b: &Builtin) 
         Builtin::Filter(f) => filter::view(s, owner, slot, f),
         Builtin::Chorus(_) | Builtin::Flanger(_) | Builtin::Phaser(_) => sweep::view(s, owner, slot, b),
         _ => motion::view(s, owner, slot, b),
-    })
+    }
 }

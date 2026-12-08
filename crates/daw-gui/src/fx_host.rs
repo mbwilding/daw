@@ -5,11 +5,22 @@
 use crate::fx_ui::FxUi;
 use crate::kit::Gesture;
 use daw_core::TrackId;
-use daw_core::fx::Builtin;
+use daw_core::fx::{Builtin, Impulse};
 use daw_core::modulation::ModTarget;
+use daw_dsp::nam::About;
 use daw_core::preset::Part;
 use rune_ui::{El, PointerEvent, PopupMenu, TextEdit, Tx, WheelEvent};
 use std::path::Path;
+
+/// The amp's tools for captures beyond the built-in ones: browsing a library of them, loading
+/// one from a file, and more such as naming it and capturing gear; and the library, shown in
+/// place of the display while it's open.
+pub struct CaptureTools {
+    pub library: Option<El>,
+    pub browse: El,
+    pub load: El,
+    pub more: Vec<El>,
+}
 
 pub trait FxHost: Sized + 'static {
     /// What the editors keep while shown.
@@ -55,6 +66,64 @@ pub trait FxHost: Sized + 'static {
     fn decode(&self, path: &Path, rate: u32, secs: f32) -> Result<Vec<f32>, String> {
         let _ = (rate, secs);
         Err(format!("Couldn't read {}: files can't be opened here", path.display()))
+    }
+    /// The file the effect plays: an amp's capture or a cab's or convolution's impulse
+    /// response, the built-in ones by their keys.
+    fn fx_file(&self, owner: Option<TrackId>, slot: usize) -> Option<&Path> {
+        let _ = (owner, slot);
+        None
+    }
+    /// Play the file at `path` in the effect, or with `None` the sound it makes itself, as one
+    /// step.
+    fn set_fx_file(&mut self, owner: Option<TrackId>, slot: usize, path: Option<&Path>) -> Result<(), String> {
+        let _ = (owner, slot, path);
+        Err("files can't be played here".into())
+    }
+    /// Play a convolution through its built-in response `kind`, dropping any file, as one step.
+    fn use_builtin_impulse(&mut self, owner: Option<TrackId>, slot: usize, kind: Impulse) {
+        self.change_builtin(owner, slot, "Built-in impulse", Gesture::Step, |b| {
+            if let Builtin::Convolution(c) = b {
+                c.impulse = kind;
+            }
+        });
+    }
+    /// What the capture at `path` says about itself.
+    fn about_capture(&self, path: &Path) -> Result<About, String> {
+        Err(format!("Couldn't read {}", path.display()))
+    }
+    /// How long the audio file at `path` is, in seconds, once it's loaded.
+    fn audio_secs(&self, path: &Path) -> Option<f32> {
+        let _ = path;
+        None
+    }
+    /// The lowest and highest sample in each of `cols` columns across the first `secs` of the
+    /// audio file at `path`.
+    fn audio_peaks(&self, path: &Path, secs: f32, cols: usize) -> Vec<[f32; 2]> {
+        let _ = (path, secs, cols);
+        Vec::new()
+    }
+    /// The amp's tools for captures beyond the built-in ones, where the host has them, its
+    /// library `h` tall.
+    fn capture_tools(&self, owner: Option<TrackId>, slot: usize, h: f32) -> Option<CaptureTools> {
+        let _ = (owner, slot, h);
+        None
+    }
+    /// A button matching the EQ to another track's sound or an audio file, where the host has
+    /// them.
+    fn match_button(&self, id: TrackId, slot: usize) -> Option<El> {
+        let _ = (id, slot);
+        None
+    }
+    /// The button for the EQ's comparisons with other sounds and kept spectra, where the host
+    /// has them.
+    fn compare_button(&self) -> Option<El> {
+        None
+    }
+    /// What the EQ compares its sound with, behind its curve, `v` of the frequencies showing
+    /// over `size`.
+    fn compare_layers(&self, v: crate::fx_kit::FreqView, size: [f32; 2]) -> Vec<El> {
+        let _ = (v, size);
+        Vec::new()
     }
     /// The editor around an effect's display, its bar and its cards.
     fn frame(&self, owner: Option<TrackId>, slot: usize, display: El, bar: El, cards: El) -> El;

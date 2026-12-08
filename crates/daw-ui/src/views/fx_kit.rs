@@ -6,24 +6,12 @@
 pub use daw_gui::fx_kit::*;
 use crate::app::State;
 use crate::theme::*;
-use daw_core::fx::Builtin;
 use daw_core::TrackId;
-use rune_ui::{Color, El, PopupMenu, Tx, col, row, text};
+use rune_ui::{El, PopupMenu, Tx, col, row, text};
 
 pub fn full_screen_button(on: bool) -> El {
     let (icon, aria) = if on { (crate::kit::icon::EXIT_FULL_SCREEN, "Leave full screen (Escape)") } else { (crate::kit::icon::FULL_SCREEN, "Fill the screen with this editor") };
     crate::kit::ghost_button("fx-full", icon, 28.0, aria).on_press_tx(|s: &mut State, tx: &mut Tx| super::menus::pick(s, "fx-full", tx))
-}
-
-/// The dials, typed for the app until the editors move to daw-gui.
-pub fn knobs_in(owner: Option<TrackId>, slot: usize, b: &Builtin, indices: impl IntoIterator<Item = usize>, color: Color) -> Vec<El> {
-    daw_gui::fx_kit::knobs_in::<State>(owner, slot, b, indices, color)
-}
-pub fn knob_group(title: &str, owner: Option<TrackId>, slot: usize, b: &Builtin, indices: impl IntoIterator<Item = usize>) -> El {
-    daw_gui::fx_kit::knob_group::<State>(title, owner, slot, b, indices)
-}
-pub fn shown_dial(owner: Option<TrackId>, slot: usize, b: &Builtin, index: usize, color: Color, name: &'static str, shown: Option<&dyn Fn(f32) -> String>) -> El {
-    daw_gui::fx_kit::shown_dial::<State>(owner, slot, b, index, color, name, shown)
 }
 
 /// The app's editor around an effect: its name, presets and A/B, the modulation tabs and
