@@ -10,8 +10,7 @@ use std::time::Duration;
 pub const BANDS: usize = 64;
 /// Bands of the watched effect's spectrum, spaced evenly in log frequency over this range.
 pub const WATCH_BANDS: usize = 160;
-pub const WATCH_LOW: f32 = 10.0;
-pub const WATCH_HIGH: f32 = 24_000.0;
+pub use daw_core::fx::{WATCH_HIGH, WATCH_LOW};
 const FFT: usize = 8192;
 /// The quietest level the spectrum shows; its bands run from here to 0 dB.
 pub const FLOOR_DB: f32 = -72.0;

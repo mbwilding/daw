@@ -2,6 +2,10 @@
 
 use serde::{Deserialize, Serialize};
 
+/// The frequencies an effect's display and its watched spectrum span, in Hz.
+pub const WATCH_LOW: f32 = 10.0;
+pub const WATCH_HIGH: f32 = 24_000.0;
+
 mod amp;
 mod delay;
 mod filter;

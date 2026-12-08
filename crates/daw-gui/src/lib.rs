@@ -3,6 +3,7 @@
 
 extern crate rune_plugin as rune_ui;
 
+pub mod fx_kit;
 pub mod kit;
 pub mod shaders;
 pub mod theme;
