@@ -35,36 +35,67 @@ pub fn view(s: &State, w: &Watch) -> El {
     kit::scrim("render-progress-scrim", card, State::close_render_window)
 }
 
-/// The wave across the whole file, mirrored about its middle, as far as it has got.
+/// The wave across the whole file, a lane for each channel it writes, each mirrored about its
+/// middle, as far as it has got.
 fn wave(w: &Watch, running: bool) -> El {
-    let key = (w.file, w.filled, w.overs, running, w.bins.iter().take(w.filled).fold(0u32, |h, v| h.wrapping_mul(31).wrapping_add(v.to_bits())));
-    let picture = memo("render-progress-wave", key, || canvas(wave_shape(&w.bins[..w.filled], &w.over[..w.filled], running).view_box(WAVE_W, WAVE_H)).absolute(0.0, 0.0).size(WAVE_W, WAVE_H));
-    el().key("render-progress-wave").size(WAVE_W, WAVE_H).radius(10.0).fill(WELL()).border(1.0, fg(0.06)).child(picture)
+    let lanes = w.wave.lanes.max(1);
+    let h = wave_height(lanes);
+    let filled = &w.wave.peaks[..(w.filled * lanes).min(w.wave.peaks.len())];
+    let key = (w.file, w.filled, lanes, w.overs, running, filled.iter().fold(0u32, |h, v| h.wrapping_mul(31).wrapping_add(v.to_bits())));
+    let lane_h = h / lanes as f32;
+    let gutter = if lanes > 1 && lane_h >= 12.0 { 22.0 } else { 0.0 };
+    let ww = WAVE_W - gutter;
+    let picture = memo("render-progress-wave", key, || canvas(wave_shape(w, running, (ww, h)).view_box(ww, h)).absolute(gutter, 0.0).size(ww, h));
+    let names = (gutter > 0.0).then(|| (0..lanes).map(move |l| el().absolute(0.0, l as f32 * lane_h).size(gutter, lane_h).center().child(text(lane_name(l, lanes)).font(TINY).color(DIM()))));
+    el().key("render-progress-wave").size(WAVE_W, h).radius(10.0).fill(WELL()).border(1.0, fg(0.06)).child(picture).children(names.into_iter().flatten())
 }
 
-fn wave_shape(bins: &[f32], over: &[bool], running: bool) -> Shape {
-    let mid = WAVE_H / 2.0;
-    let reach = mid - 6.0;
-    let step = WAVE_W / BINS as f32;
+/// Stereo's lanes are L and R; wider files number theirs.
+fn lane_name(lane: usize, lanes: usize) -> String {
+    match (lanes, lane) {
+        (2, 0) => "L".into(),
+        (2, 1) => "R".into(),
+        _ => (lane + 1).to_string(),
+    }
+}
+
+/// Taller for more lanes, up to a limit past which they share it.
+fn wave_height(lanes: usize) -> f32 {
+    (lanes as f32 * 30.0).clamp(WAVE_H, 3.0 * WAVE_H)
+}
+
+fn wave_shape(w: &Watch, running: bool, (ww, h): (f32, f32)) -> Shape {
+    let lanes = w.wave.lanes.max(1);
+    let lane_h = h / lanes as f32;
+    let step = ww / BINS as f32;
     let x = |k: usize| k as f32 * step;
-    let mut sh = Shape::new().rect([0.0, mid - 0.5, WAVE_W, 1.0], fg(0.08));
-    for y in [mid - reach, mid + reach] {
-        sh = sh.rect([0.0, y - 0.5, WAVE_W, 1.0], fg(0.05));
-    }
-    for (k, _) in over.iter().enumerate().filter(|(_, o)| **o) {
-        sh = sh.rect([x(k), 0.0, step.max(1.0), WAVE_H], REC().alpha(0.22));
-    }
-    if !bins.is_empty() {
-        let top = bins.iter().enumerate().map(|(k, v)| [x(k) + step * 0.5, mid - v.min(1.0) * reach]);
-        let bottom = bins.iter().enumerate().rev().map(|(k, v)| [x(k) + step * 0.5, mid + v.min(1.0) * reach]);
-        let outline: Vec<[f32; 2]> = std::iter::once([0.0, mid]).chain(top).chain(std::iter::once([x(bins.len()), mid])).chain(bottom).collect();
-        sh = sh.fill(outline, CYAN().alpha(0.75));
-        for (k, _) in over.iter().enumerate().filter(|(_, o)| **o) {
-            sh = sh.rect([x(k), mid - reach, step.max(1.0), 2.0 * reach], REC());
+    let n = w.filled.min(BINS);
+    let mut sh = Shape::new();
+    for l in 0..lanes {
+        let mid = lane_h * (l as f32 + 0.5);
+        let reach = (lane_h / 2.0 - lane_h.min(132.0) * 0.05).max(1.0);
+        sh = sh.rect([0.0, mid - 0.5, ww, 1.0], fg(0.08));
+        if l > 0 {
+            sh = sh.rect([0.0, lane_h * l as f32 - 0.5, ww, 1.0], fg(0.1));
         }
-        if running {
-            sh = sh.rect([x(bins.len()) - 1.0, 0.0, 2.0, WAVE_H], TEXT().alpha(0.8));
+        let overs = (0..n).filter(|&k| w.wave.at(l, k).1);
+        for k in overs.clone() {
+            sh = sh.rect([x(k), mid - lane_h / 2.0, step.max(1.0), lane_h], REC().alpha(0.22));
         }
+        if n > 0 {
+            let v = |k: usize| w.wave.at(l, k).0.min(1.0) * reach;
+            for side in [-1.0f32, 1.0] {
+                let edge = (0..n).map(|k| [x(k) + step * 0.5, mid + side * v(k)]);
+                let half: Vec<[f32; 2]> = std::iter::once([0.0, mid]).chain(edge).chain(std::iter::once([x(n), mid])).collect();
+                sh = sh.fill(half, CYAN().alpha(0.75));
+            }
+            for k in overs {
+                sh = sh.rect([x(k), mid - reach, step.max(1.0), 2.0 * reach], REC());
+            }
+        }
+    }
+    if running && n > 0 {
+        sh = sh.rect([x(n) - 1.0, 0.0, 2.0, h], TEXT().alpha(0.8));
     }
     sh
 }

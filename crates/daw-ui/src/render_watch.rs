@@ -15,6 +15,32 @@ pub const BINS: usize = 1200;
 /// How often the render thread sends what it has made.
 const EVERY: Duration = Duration::from_millis(40);
 
+/// A file's wave across [`BINS`] columns, a lane for each of its channels: each column's
+/// loudest sample in each lane and whether it went over 0 dB, column by column.
+#[derive(Clone, Default)]
+pub struct Wave {
+    pub lanes: usize,
+    pub peaks: Vec<f32>,
+    pub over: Vec<bool>,
+}
+
+impl Wave {
+    /// Empty, with `lanes` lanes.
+    pub fn clear(&mut self, lanes: usize) {
+        self.lanes = lanes.max(1);
+        self.peaks.clear();
+        self.peaks.resize(self.lanes * BINS, 0.0);
+        self.over.clear();
+        self.over.resize(self.lanes * BINS, false);
+    }
+
+    /// Lane `lane` of column `bin`: its loudest sample, and whether it went over.
+    pub fn at(&self, lane: usize, bin: usize) -> (f32, bool) {
+        let k = bin * self.lanes + lane;
+        (self.peaks.get(k).copied().unwrap_or(0.0), self.over.get(k).copied().unwrap_or(false))
+    }
+}
+
 /// Pause and stop, set by the window and read by the render thread.
 #[derive(Default)]
 pub struct Control {
@@ -28,9 +54,7 @@ pub struct Watch {
     pub file: usize,
     pub files: usize,
     pub name: String,
-    /// The loudest sample in each column, and whether any went over 0 dB.
-    pub bins: Box<[f32]>,
-    pub over: Box<[bool]>,
+    pub wave: Wave,
     /// The columns made so far.
     pub filled: usize,
     pub peak: f32,
@@ -56,8 +80,7 @@ impl Watch {
             file: 0,
             files,
             name: String::new(),
-            bins: vec![0.0; BINS].into_boxed_slice(),
-            over: vec![false; BINS].into_boxed_slice(),
+            wave: Wave::default(),
             filled: 0,
             peak: 0.0,
             overs: 0,
@@ -118,18 +141,18 @@ impl Watch {
             RenderMsg::File { index, name } => {
                 self.file = *index;
                 self.name.clone_from(name);
-                self.bins.fill(0.0);
-                self.over.fill(false);
+                self.wave.clear(self.wave.lanes);
                 self.filled = 0;
             }
-            RenderMsg::Wave { from, bins, peak, overs } => {
-                for (k, &(v, o)) in bins.iter().enumerate() {
-                    if let Some(b) = self.bins.get_mut(from + k) {
-                        *b = v;
-                        self.over[from + k] = o;
-                    }
+            RenderMsg::Wave { from, lanes, peaks, over, peak, overs } => {
+                if self.wave.lanes != *lanes {
+                    self.wave.clear(*lanes);
                 }
-                self.filled = self.filled.max((from + bins.len()).min(BINS));
+                let at = from * lanes;
+                let n = peaks.len().min(self.wave.peaks.len().saturating_sub(at));
+                self.wave.peaks[at..at + n].copy_from_slice(&peaks[..n]);
+                self.wave.over[at..at + n].copy_from_slice(&over[..n]);
+                self.filled = self.filled.max((from + peaks.len() / lanes.max(&1)).min(BINS));
                 self.peak = self.peak.max(*peak);
                 self.overs = *overs;
             }
@@ -195,8 +218,9 @@ pub struct Watcher {
     files: f32,
     file: usize,
     shown: u32,
-    bins: Box<[f32]>,
-    over: Box<[bool]>,
+    wave: Wave,
+    /// The file is written in mono, so its channels fold into one lane.
+    mono: bool,
     /// The first column not yet sent in full, and the last one touched.
     sent: usize,
     upto: usize,
@@ -207,7 +231,7 @@ pub struct Watcher {
 
 impl Watcher {
     pub fn new(tx: Sender<RenderMsg>, wake: Option<Waker>, control: Arc<Control>, files: usize) -> Watcher {
-        Watcher { tx, wake, control, pace: Pace::new(None, 0.0), files: files.max(1) as f32, file: 0, shown: 0, bins: vec![0.0; BINS].into_boxed_slice(), over: vec![false; BINS].into_boxed_slice(), sent: 0, upto: 0, peak: 0.0, overs: 0, last: Instant::now() }
+        Watcher { tx, wake, control, pace: Pace::new(None, 0.0), files: files.max(1) as f32, file: 0, shown: 0, wave: Wave::default(), mono: false, sent: 0, upto: 0, peak: 0.0, overs: 0, last: Instant::now() }
     }
 
     pub fn tell(&self, m: RenderMsg) {
@@ -221,11 +245,11 @@ impl Watcher {
         self.control.stopped.load(Ordering::Relaxed)
     }
 
-    /// Start on file `index`, called `name`.
-    pub fn file(&mut self, index: usize, name: String) {
+    /// Start on file `index`, called `name`, written in mono or with every channel rendered.
+    pub fn file(&mut self, index: usize, name: String, mono: bool) {
         self.file = index;
-        self.bins.fill(0.0);
-        self.over.fill(false);
+        self.mono = mono;
+        self.wave.clear(self.wave.lanes);
         (self.sent, self.upto) = (0, 0);
         self.tell(RenderMsg::File { index, name });
     }
@@ -248,17 +272,26 @@ impl Watcher {
     /// Fold a chunk of the render into the wave, then [`Watcher::step`] to `p`.
     pub fn chunk(&mut self, c: &daw_engine::Chunk<'_>, p: f32) -> bool {
         let ch = c.channels.max(1);
+        let lanes = if self.mono { 1 } else { ch };
+        if self.wave.lanes != lanes {
+            self.wave.clear(lanes);
+        }
         let frames = c.frames.max(1) as u64;
         for (i, f) in c.audio.chunks_exact(ch).enumerate() {
             let bin = (((c.at + i) as u64 * BINS as u64) / frames) as usize;
-            let Some(b) = self.bins.get_mut(bin) else { break };
-            let v = f.iter().fold(0.0f32, |m, s| m.max(s.abs()));
-            *b = b.max(v);
-            if v > 1.0 {
-                self.over[bin] = true;
-                self.overs += 1;
+            if bin >= BINS {
+                break;
             }
-            self.peak = self.peak.max(v);
+            for lane in 0..lanes {
+                let v = if self.mono { f.iter().fold(0.0f32, |m, s| m.max(s.abs())) } else { f[lane].abs() };
+                let k = bin * lanes + lane;
+                self.wave.peaks[k] = self.wave.peaks[k].max(v);
+                if v > 1.0 {
+                    self.wave.over[k] = true;
+                    self.overs += 1;
+                }
+                self.peak = self.peak.max(v);
+            }
             self.upto = self.upto.max(bin);
         }
         if self.last.elapsed() >= EVERY {
@@ -272,8 +305,10 @@ impl Watcher {
         if self.upto < self.sent {
             return;
         }
-        let bins = (self.sent..=self.upto.min(BINS - 1)).map(|k| (self.bins[k], self.over[k])).collect();
-        self.tell(RenderMsg::Wave { from: self.sent, bins, peak: self.peak, overs: self.overs });
+        let lanes = self.wave.lanes.max(1);
+        let span = self.sent * lanes..(self.upto.min(BINS - 1) + 1) * lanes;
+        let (peaks, over) = (self.wave.peaks.get(span.clone()).unwrap_or_default().to_vec(), self.wave.over.get(span).unwrap_or_default().to_vec());
+        self.tell(RenderMsg::Wave { from: self.sent, lanes, peaks, over, peak: self.peak, overs: self.overs });
         self.sent = self.upto;
         self.last = Instant::now();
     }
@@ -313,9 +348,9 @@ mod tests {
         let (tx, rx) = std::sync::mpsc::channel();
         let mut w = Watcher::new(tx, None, Arc::default(), 1);
         let mut watch = Watch::new(1, 1.0);
-        w.file(0, "Song.wav".into());
+        w.file(0, "Song.wav".into(), false);
         let frames = BINS * 10;
-        let mut quiet = vec![0.25f32; frames];
+        let mut quiet: Vec<f32> = (0..frames).map(|k| if k % 2 == 0 { 0.25 } else { 0.5 }).collect();
         quiet[frames / 2 + 3] = 1.5;
         for (k, half) in quiet.chunks(frames / 2).enumerate() {
             assert!(w.chunk(&Chunk { done: 0.5 * (k + 1) as f32, audio: half, channels: 2, at: k * frames / 4, frames: frames / 2 }, 0.5 * (k + 1) as f32));
@@ -327,9 +362,26 @@ mod tests {
         assert_eq!((watch.name.as_str(), watch.filled, watch.overs), ("Song.wav", BINS, 1));
         assert!((watch.peak - 1.5).abs() < 1e-6);
         assert!((watch.done - 1.0).abs() < 1e-6);
-        let over: Vec<usize> = (0..BINS).filter(|&k| watch.over[k]).collect();
-        assert_eq!(over, [BINS / 2]);
-        assert!(watch.bins.iter().enumerate().all(|(k, &v)| if k == BINS / 2 { v == 1.5 } else { v == 0.25 }));
+        assert_eq!(watch.wave.lanes, 2, "a lane for each channel");
+        let over: Vec<(usize, usize)> = (0..BINS).flat_map(|k| [(k, 0), (k, 1)]).filter(|&(k, l)| watch.wave.at(l, k).1).collect();
+        assert_eq!(over, [(BINS / 2, 1)], "the right channel went over");
+        assert!((0..BINS).all(|k| watch.wave.at(0, k).0 == 0.25 && watch.wave.at(1, k).0 == if k == BINS / 2 { 1.5 } else { 0.5 }));
+    }
+
+    #[test]
+    fn a_mono_file_folds_its_channels_into_one_lane() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let mut w = Watcher::new(tx, None, Arc::default(), 1);
+        let mut watch = Watch::new(1, 1.0);
+        w.file(0, "Bass.wav".into(), true);
+        let audio: Vec<f32> = (0..BINS * 2).map(|k| if k % 2 == 0 { 0.25 } else { -0.5 }).collect();
+        w.chunk(&Chunk { done: 1.0, audio: &audio, channels: 2, at: 0, frames: BINS }, 1.0);
+        w.flush();
+        for m in rx.try_iter() {
+            watch.hear(&m);
+        }
+        assert_eq!((watch.wave.lanes, watch.filled), (1, BINS));
+        assert!((0..BINS).all(|k| watch.wave.at(0, k).0 == 0.5));
     }
 
     #[test]

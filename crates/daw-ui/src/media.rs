@@ -1226,9 +1226,10 @@ impl State {
                     let span = (job.start, job.end);
                     let passes = if job.sound == StemSound::Track { 1 } else { job.tracks.len().max(1) };
                     w.pace = crate::render_watch::Pace::new(spec.speed.limit(), (project.played_secs(job.start.max(0.0), job.end) + spec.tail.max(0.0)) * passes as f64);
-                    w.file(k, job.path.file_name().map_or(String::new(), |n| n.to_string_lossy().into_owned()));
-                    let fail = |e: String| RenderMsg::Done(Err(format!("{}: {e}", job.path.display())));
                     let want = spec.job_channels(job, &p);
+                    let mono = want == 1 || (job.tracks.is_empty() && job.channels.is_none() && job.mono_media(&project, &spec, channels_of));
+                    w.file(k, job.path.file_name().map_or(String::new(), |n| n.to_string_lossy().into_owned()), mono);
+                    let fail = |e: String| RenderMsg::Done(Err(format!("{}: {e}", job.path.display())));
                     let mut written: Vec<(usize, Vec<f32>, u16, daw_engine::finish::Shaped)> = Vec::new();
                     if one_pass(job) {
                         let group: Vec<usize> = (k..jobs.len()).filter(|&j| !finished[j] && one_pass(&jobs[j]) && (jobs[j].start, jobs[j].end) == span).collect();
@@ -1418,9 +1419,9 @@ pub enum RenderMsg {
     Progress(f32),
     /// It started on file `index`.
     File { index: usize, name: String },
-    /// The wave's columns from `from` on, each its loudest sample and whether it went over
-    /// 0 dB, with the loudest yet and how many samples went over.
-    Wave { from: usize, bins: Vec<(f32, bool)>, peak: f32, overs: u64 },
+    /// The wave's columns from `from` on, `lanes` to a column, each lane's loudest sample and
+    /// whether it went over 0 dB, with the loudest yet and how many samples went over.
+    Wave { from: usize, lanes: usize, peaks: Vec<f32>, over: Vec<bool>, peak: f32, overs: u64 },
     Done(Result<Finished, String>),
     /// It was stopped before it finished, and wrote nothing more.
     Stopped,

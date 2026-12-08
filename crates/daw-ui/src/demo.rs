@@ -272,7 +272,7 @@ pub fn render(s: &mut State) {
 
 /// The render window most of the way through a song that goes over 0 dB in its last chorus.
 pub fn render_progress(s: &mut State) {
-    s.render_watch = Some(watch_of_a_song(0.62));
+    s.render_watch = Some(watch_of_a_song(0.62, 2));
     let (_tx, rx) = std::sync::mpsc::channel();
     s.rendering = Some(rx);
 }
@@ -281,12 +281,12 @@ pub fn render_progress(s: &mut State) {
 pub fn render_done(s: &mut State) {
     render(s);
     s.render_dialog = None;
-    let mut w = watch_of_a_song(1.0);
+    let mut w = watch_of_a_song(1.0, 6);
     w.took = Some(std::time::Duration::from_secs_f64(9.4));
     s.render_watch = Some(w);
 }
 
-fn watch_of_a_song(done: f32) -> crate::render_watch::Watch {
+fn watch_of_a_song(done: f32, lanes: usize) -> crate::render_watch::Watch {
     use crate::render_watch::{BINS, Watch};
     let mut w = Watch::new(3, 3.0 * 64.0);
     w.started = std::time::Instant::now().checked_sub(std::time::Duration::from_secs_f64(5.8 * done as f64 / 0.62)).unwrap_or_else(std::time::Instant::now);
@@ -295,16 +295,20 @@ fn watch_of_a_song(done: f32) -> crate::render_watch::Watch {
     if done >= 1.0 {
         w.filled = BINS;
     }
+    w.wave.clear(lanes);
     for k in 0..BINS {
         let t = k as f32 / BINS as f32;
         let section = if t < 0.2 { 0.35 } else if t < 0.45 { 0.55 } else if t < 0.55 { 0.3 } else { 0.85 };
-        let beat = 0.75 + 0.25 * ((k as f32 * 0.9).sin() * (k as f32 * 0.13).cos()).abs();
-        let v = (section * beat).min(1.2) + if t > 0.8 && k % 37 < 2 { 0.3 } else { 0.0 };
-        w.bins[k] = v;
-        w.over[k] = v > 1.0;
+        for l in 0..lanes {
+            let beat = 0.75 + 0.25 * ((k as f32 * (0.9 + l as f32 * 0.07)).sin() * (k as f32 * 0.13).cos()).abs();
+            let v = (section * beat * (1.0 - l as f32 * 0.04)).min(1.2) + if t > 0.8 && (k + l * 11) % 37 < 2 { 0.3 } else { 0.0 };
+            w.wave.peaks[k * lanes + l] = v;
+            w.wave.over[k * lanes + l] = v > 1.0;
+        }
     }
-    w.overs = w.over[..w.filled].iter().filter(|&&o| o).count() as u64 * 7;
-    w.peak = w.bins[..w.filled].iter().copied().fold(0.0, f32::max);
+    let made = w.filled * lanes;
+    w.overs = w.wave.over[..made].iter().filter(|&&o| o).count() as u64 * 7;
+    w.peak = w.wave.peaks[..made].iter().copied().fold(0.0, f32::max);
     w
 }
 
