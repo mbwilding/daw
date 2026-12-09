@@ -61,7 +61,7 @@ pub fn playable(p: &Project) -> Cow<'_, Project> {
         }
         if input(t) {
             let mut c = inside(t, t.id.input_chain(), "input FX");
-            (c.armed, c.monitor, c.input, c.fx, c.fx_oversample, c.fx_pdc) = (true, true, t.input, std::mem::take(&mut t.input_fx), t.input_fx_oversample, t.input_fx_pdc);
+            (c.armed, c.monitor, c.input, c.fx, c.fx_oversample, c.fx_pdc) = (true, true, t.input.clone(), std::mem::take(&mut t.input_fx), t.input_fx_oversample, t.input_fx_pdc);
             c.mute = !t.monitor;
             t.monitor = false;
             extra.push(c);

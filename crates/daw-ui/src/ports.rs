@@ -54,10 +54,10 @@ impl State {
     }
 
     /// An input's name, such as "In 1 · Vocal".
-    pub fn input_label(&self, i: Input) -> String {
+    pub fn input_label(&self, i: &Input) -> String {
+        let Some((c, stereo)) = i.audio() else { return i.label() };
         let p = self.in_ports();
-        let c = i.channel as usize;
-        named(i.label(), if i.stereo { [p.name(c), p.name(c + 1)] } else { [p.name(c), None] })
+        named(i.label(), if stereo { [p.name(c), p.name(c + 1)] } else { [p.name(c), None] })
     }
 
     /// Where a track plays: its folder or the master, and the pairs it goes straight to.

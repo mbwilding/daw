@@ -2,7 +2,7 @@
 //! recordings into items and takes.
 
 use crate::app::State;
-use daw_core::{Edit, Item, Source, Take, TrackId};
+use daw_core::{Edit, Item, Note, Source, Take, TrackId};
 use daw_engine::{RecordPlan, RecordTarget, Recording};
 use std::path::PathBuf;
 
@@ -73,7 +73,7 @@ pub struct Rec {
     pub from: f64,
     pub looping: Option<(f64, f64)>,
     pub tracks: Vec<TrackId>,
-    /// Armed tracks with an instrument, recording MIDI.
+    /// Armed tracks with a MIDI input, recording MIDI.
     pub midi: Vec<TrackId>,
     /// Whether audio is being written, so the files have to be waited for.
     pub audio: bool,
@@ -82,12 +82,51 @@ pub struct Rec {
     pub stopping: bool,
     /// The playhead when recording stopped, in frames.
     pub stopped_at: i64,
-    pub events: Vec<(i64, [u8; 3])>,
+    /// The MIDI recorded: where, the port it came in on and the message.
+    pub events: Vec<(i64, u32, [u8; 3])>,
+    /// The same without their ports, for drawing.
+    pub heard: Vec<(i64, [u8; 3])>,
     /// The MIDI played so far, drawn while recording.
     pub notes: Vec<LiveNote>,
     pub reader: NoteReader,
     /// The one random colour this pass's takes get, when Preferences ask for it.
     pub colour: Option<daw_core::Rgb>,
+}
+
+/// MIDI recorded over `span` (seconds), as passes from `zero` quarter notes, played into the
+/// MIDI item on `t` where recording started (or the first it overlaps), lengthened to hold it,
+/// as `mode` says: added, or replacing the notes and controllers there across the whole span,
+/// while a recorded note is held, or from the first recorded note on. None when there's no
+/// such item, so a new one is made.
+fn played_into(t: &daw_core::Track, takes: &[daw_midi::Played], mode: daw_core::RecordMode, span: (f64, f64), zero: f64, tempo: &daw_core::Tempo) -> Option<Edit> {
+    use daw_core::RecordMode;
+    let overlaps = |i: &&Item| i.notes().is_some() && i.position < span.1 && i.end() > span.0;
+    let k = t.items.iter().position(|i| i.notes().is_some() && i.position <= span.0 && i.end() > span.0).or_else(|| t.items.iter().position(|i| overlaps(&i)))?;
+    let mut item = t.items[k].clone();
+    item.length = item.length.max(span.1 - item.position);
+    let clock = item.note_clock(tempo);
+    let at = |qn: f64| clock.qn(tempo.secs_at(zero + qn));
+    let pass = if mode == RecordMode::MidiOverdub { takes } else { &takes[takes.len() - 1..] };
+    let notes: Vec<Note> = pass.iter().flat_map(|p| &p.notes).map(|n| Note { start: at(n.start), length: at(n.start + n.length) - at(n.start), ..*n }).collect();
+    let cc: Vec<daw_core::Cc> = pass.iter().flat_map(|p| &p.cc).map(|c| daw_core::Cc { beat: at(c.beat), ..*c }).collect();
+    let whole = (clock.qn(span.0), clock.qn(span.1));
+    let replaced: Vec<(f64, f64)> = match mode {
+        RecordMode::MidiReplace => vec![whole],
+        RecordMode::MidiTouchReplace => notes.iter().map(|n| (n.start, n.start + n.length)).collect(),
+        RecordMode::MidiLatchReplace => notes.iter().map(|n| n.start).reduce(f64::min).map(|first| (first, whole.1)).into_iter().collect(),
+        _ => Vec::new(),
+    };
+    let gone = |at: f64| replaced.iter().any(|&(a, b)| at >= a && at < b);
+    let (old_notes, old_cc) = item.midi_mut()?;
+    old_notes.retain(|n| !gone(n.start));
+    old_cc.retain(|c| !gone(c.beat));
+    old_notes.extend(notes);
+    old_notes.sort_by(|a, b| a.start.total_cmp(&b.start));
+    old_cc.extend(cc);
+    old_cc.sort_by(|a, b| a.beat.total_cmp(&b.beat));
+    let mut items = t.items.clone();
+    items[k] = item;
+    Some(Edit::SetItems { track: t.id, items })
 }
 
 impl State {
@@ -121,17 +160,18 @@ impl State {
             self.edit("Arm", Edit::Arm { id, on: true });
         }
         let p = &self.project;
-        let midi: Vec<TrackId> = p.tracks.iter().filter(|t| t.armed && p.plays_midi(t.id)).map(|t| t.id).collect();
+        let recording = |t: &&daw_core::Track| t.armed && t.record_mode != daw_core::RecordMode::Disabled;
+        let midi: Vec<TrackId> = p.tracks.iter().filter(recording).filter(|t| t.input.is_midi()).map(|t| t.id).collect();
         let dir = self.record_dir();
         let mut targets = Vec::new();
-        for t in self.project.tracks.iter().filter(|t| t.armed && !midi.contains(&t.id)) {
+        for t in self.project.tracks.iter().filter(recording) {
+            let Some((left, stereo)) = t.input.audio() else { continue };
             let Some(input) = &input else {
                 self.notice = Some(input_error.clone().map_or("No audio input".into(), |e| format!("No audio input: {e}")));
                 continue;
             };
             let channels = input.channels as usize;
-            let left = t.input.channel as usize;
-            let right = t.input.stereo.then_some(left + 1);
+            let right = stereo.then_some(left + 1);
             if right.unwrap_or(left) >= channels {
                 self.notice = Some(format!("{} records {}, but the input has {channels} channels", t.name, t.input.label()));
                 continue;
@@ -229,9 +269,14 @@ impl State {
     }
 
     fn midi_edits(&self, rec: &Rec, rate: f64) -> Vec<Edit> {
-        if rec.midi.is_empty() {
-            return Vec::new();
-        }
+        rec.midi.iter().filter_map(|&track| self.midi_edit(rec, rate, track)).collect()
+    }
+
+    /// What `track` recorded of the MIDI its input hears: a new item, or played into the MIDI
+    /// item where recording started as its record mode says.
+    fn midi_edit(&self, rec: &Rec, rate: f64, track: TrackId) -> Option<Edit> {
+        let t = self.project.track(track)?;
+        let events: Vec<(i64, [u8; 3])> = rec.events.iter().filter(|(_, port, m)| t.input.hears_midi(*port, m[0])).map(|&(f, _, m)| (f, m)).collect();
         let frames = |secs: f64| (secs * rate).round() as i64;
         let from = frames(rec.from);
         let (origin, (position, length), loop_end) = match rec.looping {
@@ -240,9 +285,14 @@ impl State {
         };
         let tempo = &self.project.tempo;
         let zero = tempo.qn_at(origin as f64 / rate);
-        let takes = daw_midi::passes(&rec.events, from, rec.stopped_at, loop_end, |f| tempo.qn_at(f as f64 / rate) - zero);
+        let takes = daw_midi::passes(&events, from, rec.stopped_at, loop_end, |f| tempo.qn_at(f as f64 / rate) - zero);
         if takes.is_empty() || length <= 0.0 {
-            return Vec::new();
+            return None;
+        }
+        if t.record_mode.into_midi()
+            && let Some(edit) = played_into(t, &takes, t.record_mode, (position, position + length), zero, tempo)
+        {
+            return Some(edit);
         }
         let mut item = Item::midi(position, length, Vec::new());
         item.takes = takes.into_iter().map(|p| Take { name: "MIDI".into(), source: Source::Midi { notes: p.notes, cc: p.cc, pool: None, expression: p.expression, text: Vec::new(), tempo: None, length: 0.0 }, color: rec.colour, ..Take::midi(Vec::new()) }).collect();
@@ -254,18 +304,12 @@ impl State {
         }
         item.active_take = item.takes.len() - 1;
         item.looped = self.settings.loop_defaults.recorded;
-        let Some(item) = self.punched(item, rec) else { return Vec::new() };
-        rec.midi
-            .iter()
-            .filter_map(|&track| {
-                let mut item = item.clone();
-                let name = self.midi_take_name(track);
-                for take in &mut item.takes {
-                    take.name.clone_from(&name);
-                }
-                self.layered(track, item)
-            })
-            .collect()
+        let mut item = self.punched(item, rec)?;
+        let name = self.midi_take_name(track);
+        for take in &mut item.takes {
+            take.name.clone_from(&name);
+        }
+        self.layered(track, item)
     }
 
     /// The name REAPER gives a new in-project MIDI take, recorded or drawn: its default
@@ -387,8 +431,10 @@ impl State {
         let rate = e.sample_rate();
         let now = e.secs();
         if !r.midi.is_empty() {
+            let at = r.events.len();
             r.events.extend(e.take_midi());
-            r.reader.read(&mut r.notes, &r.events, now, rate);
+            r.heard.extend(r.events[at..].iter().map(|&(f, _, m)| (f, m)));
+            r.reader.read(&mut r.notes, &r.heard, now, rate);
         }
         if let Some((a, b)) = r.looping {
             return Some((r.from.max(a), b));
@@ -660,7 +706,8 @@ mod tests {
     fn recorded_midi_is_named_and_looped_as_reaper_does_and_items_rename() {
         let (mut s, id) = one_track();
         s.edit("Name", Edit::Rename { id, name: "Keys".into() });
-        let r = Rec { midi: vec![id], from: 0.0, stopped_at: 48_000, events: vec![(0, [0x90, 60, 100]), (24_000, [0x80, 60, 0])], ..Default::default() };
+        s.edit("Input", Edit::SetInput { id, input: daw_core::Input::Midi { device: None, channel: 0 } });
+        let r = Rec { midi: vec![id], from: 0.0, stopped_at: 48_000, events: vec![(0, 0, [0x90, 60, 100]), (24_000, 0, [0x80, 60, 0])], ..Default::default() };
         s.settings.loop_defaults.midi = true;
         s.settings.loop_defaults.recorded = false;
         let edits = s.midi_edits(&r, 48_000.0);
@@ -680,6 +727,37 @@ mod tests {
         assert_eq!(s.renaming_item, None);
         s.undo();
         assert_eq!(s.item(r).unwrap().take().unwrap().name, "01-Keys-MIDI", "a rename undoes");
+    }
+
+    #[test]
+    fn a_track_records_only_the_midi_its_input_hears_and_the_midi_modes_play_into_the_item_there() {
+        let (mut s, id) = one_track();
+        let keys = daw_core::midi_port_key("Keys");
+        s.edit("Input", Edit::SetInput { id, input: daw_core::Input::Midi { device: Some("Keys".into()), channel: 1 } });
+        let note = |at: i64, len: i64, port: u32, status: u8, pitch: u8| [(at, port, [status, pitch, 100]), (at + len, port, [status - 0x10, pitch, 0])];
+        let mut events: Vec<(i64, u32, [u8; 3])> = [note(0, 12_000, keys, 0x90, 60), note(0, 12_000, daw_core::midi_port_key("Pads"), 0x90, 61), note(0, 12_000, keys, 0x91, 62)].concat();
+        events.sort_by_key(|e| e.0);
+        let r = Rec { midi: vec![id], from: 1.0, stopped_at: 96_000, events: events.iter().map(|&(f, p, m)| (f + 48_000, p, m)).collect(), ..Default::default() };
+        s.edit("Record", Edit::Batch(s.midi_edits(&r, 48_000.0)));
+        let pitches = |s: &State| s.project.tracks[0].items.iter().flat_map(|i| i.notes().unwrap_or_default().iter().map(|n| n.pitch)).collect::<Vec<_>>();
+        assert_eq!(pitches(&s), [60], "another port and another channel aren't recorded");
+        let existing: Vec<Note> = [(0.25, 40), (1.5, 41), (2.2, 42), (2.7, 43)].map(|(start, pitch)| Note { start, length: 0.1, pitch, velocity: 90, id: 0, muted: false, channel: 0 }).into();
+        let late = Rec { events: note(24_000, 12_000, keys, 0x90, 72).iter().map(|&(f, p, m)| (f + 48_000, p, m)).collect(), ..r.clone() };
+        for (mode, want) in [
+            (daw_core::RecordMode::MidiOverdub, vec![40, 41, 42, 43, 72]),
+            (daw_core::RecordMode::MidiReplace, vec![40, 72]),
+            (daw_core::RecordMode::MidiTouchReplace, vec![40, 41, 43, 72]),
+            (daw_core::RecordMode::MidiLatchReplace, vec![40, 41, 72]),
+        ] {
+            s.edit("Items", Edit::SetItems { track: id, items: vec![Item::midi(0.5, 1.0, existing.clone())] });
+            s.edit("Mode", Edit::SetRecordMode { id, mode });
+            s.edit("Record", Edit::Batch(s.midi_edits(&late, 48_000.0)));
+            let mut got = pitches(&s);
+            got.sort();
+            assert_eq!(got, want, "{mode:?}");
+        }
+        let item = &s.project.tracks[0].items[0];
+        assert!((item.end() - 2.0).abs() < 1e-9, "the item grows to hold the take: {}", item.end());
     }
 
     #[test]

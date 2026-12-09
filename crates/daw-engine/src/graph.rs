@@ -187,8 +187,9 @@ pub struct Node {
     pub controllers: Vec<MidiEvent>,
     /// Where the graph this one replaces had the track, set by the engine.
     pub prev: Option<usize>,
-    /// Armed with an instrument, so it plays MIDI input.
-    pub live: bool,
+    /// Armed with an instrument and a MIDI input, so it plays what that input hears: the port
+    /// and channel, as [`daw_core::Input::midi_filter`].
+    pub live: Option<(u32, u8)>,
     /// The external port and channel the track's MIDI goes to, set by the engine.
     pub out: Option<(u8, u8)>,
     /// The track's effects, each with its slot in the chain.
@@ -1542,11 +1543,8 @@ pub fn compile(project: &Project, sample_rate: f64, generation: u64, clips: &dyn
                 midi.sort_by_key(MidiEvent::order);
             }
             let controllers = if instruments { midi.iter().filter(|e| e.is_controller()).copied().collect() } else { Vec::new() };
-            let live = t.armed && (plays || t.midi_out.is_some() || sends_midi);
-            let input = (t.armed && t.monitor && !plays).then(|| {
-                let c = t.input.channel as usize;
-                (c, t.input.stereo.then_some(c + 1))
-            });
+            let live = t.input.midi_filter().filter(|_| t.armed && (plays || t.midi_out.is_some() || sends_midi));
+            let input = t.input.audio().filter(|_| t.armed && t.monitor && !plays).map(|(c, stereo)| (c, stereo.then_some(c + 1)));
             let fx = chain(&t.fx, t.fx_oversample, t.pairs() as usize * 2, sample_rate, project.tempo.bpm, clips, plugins);
             let wet = wets(&t.fx, &fx);
             let quiet = quiets(&t.fx, &fx, sample_rate);

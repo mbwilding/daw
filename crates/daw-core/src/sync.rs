@@ -21,7 +21,7 @@ pub fn peer_of(id: u64) -> u64 {
 impl Track {
     /// Clear what belongs to one person or machine, for a track arriving from someone else.
     pub fn reset_personal(&mut self) {
-        let Track { solo, listen_mute, armed, lanes, midi_out, monitor, input, collapsed, show_automation, height, output, solo_plain, solo_defeat, hide_in_mixer, hide_in_arrange, mixer_collapsed, meter, .. } = self;
+        let Track { solo, listen_mute, armed, lanes, midi_out, monitor, input, record_mode, collapsed, show_automation, height, output, solo_plain, solo_defeat, hide_in_mixer, hide_in_arrange, mixer_collapsed, meter, .. } = self;
         *solo = false;
         *solo_plain = false;
         *solo_defeat = false;
@@ -34,6 +34,7 @@ impl Track {
         *midi_out = None;
         *monitor = false;
         *input = Default::default();
+        *record_mode = Default::default();
         *collapsed = false;
         *show_automation = false;
         *height = None;
@@ -49,7 +50,8 @@ impl Track {
         self.lanes = from.lanes;
         self.midi_out = from.midi_out.clone();
         self.monitor = from.monitor;
-        self.input = from.input;
+        self.input.clone_from(&from.input);
+        self.record_mode = from.record_mode;
         self.collapsed = from.collapsed;
         self.show_automation = from.show_automation;
         self.height = from.height;
@@ -239,6 +241,7 @@ fn track(a: &Track, b: &Track, out: &mut Vec<Edit>, counts: &mut Vec<Edit>) {
         midi_out: _,
         monitor: _,
         input: _,
+        record_mode: _,
         parent,
         collapsed: _,
         items,
@@ -552,7 +555,7 @@ mod tests {
             t.solo = true;
             t.armed = true;
             t.collapsed = true;
-            t.input.channel = 3;
+            t.input = crate::project::Input::Audio { channel: 3, stereo: false };
         }
         b.metronome = !a.metronome;
         assert!(diff(&a, &b).is_empty());

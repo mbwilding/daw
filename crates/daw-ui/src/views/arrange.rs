@@ -877,7 +877,7 @@ fn header(s: &State, t: &Track, info: RowInfo) -> El {
     let toggles = row()
         .gap(2.0)
         .child(
-            chip(&format!("arm-{}", id.0), "R", t.armed, REC(), format!("Arm {} for recording ({}); right click for inputs", t.name, s.input_label(t.input)), 24.0)
+            chip(&format!("arm-{}", id.0), "R", t.armed, REC(), format!("Arm {} for recording ({}); right click for inputs", t.name, s.input_label(&t.input)), 24.0)
                 .on_press(move |s: &mut State| toggle(s, id, "Arm"))
                 .on_secondary_press(move |s: &mut State, at, tx: &mut Tx| input_menu(s, id, at, tx)),
         )
@@ -1035,29 +1035,71 @@ fn embedded(t: &Track, h: f32, w: f32) -> Option<El> {
 }
 
 /// Choose which input channels a track records, and whether to hear them.
+/// REAPER's record modes, as its record arm menu lists them.
+const RECORD_MODES: [(daw_core::RecordMode, &str); 6] = [
+    (daw_core::RecordMode::Input, "Record: input (audio or MIDI)"),
+    (daw_core::RecordMode::MidiOverdub, "Record: MIDI overdub"),
+    (daw_core::RecordMode::MidiReplace, "Record: MIDI replace"),
+    (daw_core::RecordMode::MidiTouchReplace, "Record: MIDI touch-replace"),
+    (daw_core::RecordMode::MidiLatchReplace, "Record: MIDI latch-replace"),
+    (daw_core::RecordMode::Disabled, "Record: disable (input monitoring only)"),
+];
+
+/// The record arm button's menu, as REAPER's: the input (none, a mono or stereo device input,
+/// or MIDI from every port or one, on every channel or one), the record mode and monitoring.
 fn input_menu(s: &mut State, id: daw_core::TrackId, at: rune_ui::PointerPress, tx: &mut Tx) {
-    let Some((armed, monitor, input)) = s.project.track(id).map(|t| (t.armed, t.monitor, t.input)) else { return };
+    use daw_core::Input;
+    let Some((armed, monitor, input, mode)) = s.project.track(id).map(|t| (t.armed, t.monitor, t.input.clone(), t.record_mode)) else { return };
     let channels = s.in_channels();
-    let label = |input: daw_core::Input| s.input_label(input);
-    let mono = (0..channels).map(|c| daw_core::Input { channel: c as u16, stereo: false });
-    let stereo = (0..channels.saturating_sub(1)).step_by(2).map(|c| daw_core::Input { channel: c as u16, stereo: true });
-    let inputs: Vec<daw_core::Input> = mono.chain(stereo).collect();
-    let picks = inputs.iter().map(|i| (format!("in-{}-{}", i.channel, i.stereo), label(*i)));
-    let current = format!("in-{}-{}", input.channel, input.stereo);
+    let mono = (0..channels).map(|c| Input::Audio { channel: c as u16, stereo: false });
+    let stereo = (0..channels.saturating_sub(1)).step_by(2).map(|c| Input::Audio { channel: c as u16, stereo: true });
+    let mut devices: Vec<Option<String>> = std::iter::once(None).chain(s.engine.as_ref().map_or(&[][..], |e| e.midi_inputs()).iter().cloned().map(Some)).collect();
+    if let Input::Midi { device: Some(d), .. } = &input
+        && !devices.iter().flatten().any(|n| n == d)
+    {
+        devices.push(Some(d.clone()));
+    }
+    let midi = devices.iter().flat_map(|d| (0..=16).map(move |channel| Input::Midi { device: d.clone(), channel }));
+    let inputs: Vec<Input> = std::iter::once(Input::None).chain(mono).chain(stereo).chain(midi).collect();
+    let key = |k: usize| format!("in-{k}");
+    let pick = |i: &Input| PopupItem::new(key(inputs.iter().position(|x| x == i).unwrap_or(0)), s.input_label(i)).checked(*i == input);
+    let audio = |stereo: bool| inputs.iter().filter(|i| matches!(i, Input::Audio { stereo: s, .. } if *s == stereo)).fold(PopupMenu::new(), |m, i| m.item(pick(i)));
+    let channel = |i: &Input| match i {
+        Input::Midi { channel: 0, .. } => "All channels".to_string(),
+        Input::Midi { channel, .. } => format!("Channel {channel}"),
+        _ => String::new(),
+    };
+    let midi = devices.iter().fold(PopupMenu::new(), |m, d| {
+        let per = inputs.iter().filter(|i| matches!(i, Input::Midi { device, .. } if device == d));
+        let menu = per.fold(PopupMenu::new(), |m, i| m.item(PopupItem::new(key(inputs.iter().position(|x| x == i).unwrap_or(0)), channel(i)).checked(*i == input)));
+        m.submenu(d.clone().unwrap_or_else(|| "All MIDI inputs".into()), menu)
+    });
     let name = s.engine.as_ref().and_then(|e| e.info().input.as_ref().map(|i| i.name.clone())).unwrap_or_else(|| "No input device".into());
+    let modes = RECORD_MODES.iter().map(|(r, label)| PopupItem::new(format!("rec-{}", *r as u8), *label).checked(*r == mode));
     let menu = PopupMenu::new()
         .item(PopupItem::new("device", name).enabled(false))
         .separator()
         .item(PopupItem::new("arm", "Armed").checked(armed))
-        .item(PopupItem::new("monitor", "Monitor input").checked(monitor))
         .separator()
-        .submenu("Input", PopupMenu::picker(picks, &current));
+        .item(PopupItem::new(key(0), "Input: None").checked(input == Input::None))
+        .submenu_enabled("Input: Mono", audio(false), channels > 0)
+        .submenu_enabled("Input: Stereo", audio(true), channels > 1)
+        .submenu("Input: MIDI", midi)
+        .separator()
+        .items(modes)
+        .separator()
+        .item(PopupItem::new("monitor", "Monitor input").checked(monitor));
     tx.popup_menu(crate::keys::hint(&s.settings, menu), at, move |s: &mut State, picked, _| match picked {
         Some("arm") => toggle(s, id, "Arm"),
         Some("monitor") => toggle(s, id, "Monitor"),
+        Some(p) if p.starts_with("rec-") => {
+            if let Some((mode, _)) = RECORD_MODES.iter().find(|(r, _)| p == format!("rec-{}", *r as u8)) {
+                s.edit("Record mode", Edit::SetRecordMode { id, mode: *mode });
+            }
+        }
         Some(p) => {
-            if let Some(input) = inputs.iter().find(|i| format!("in-{}-{}", i.channel, i.stereo) == p) {
-                s.edit("Input", Edit::SetInput { id, input: *input });
+            if let Some(input) = p.strip_prefix("in-").and_then(|k| k.parse::<usize>().ok()).and_then(|k| inputs.get(k)) {
+                s.edit("Input", Edit::SetInput { id, input: input.clone() });
             }
         }
         None => {}

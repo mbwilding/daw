@@ -880,6 +880,7 @@ fn track(c: &Chunk, t: &mut Track, cx: &Cx, index: usize, recvs: &mut Vec<Recv>,
                 t.input = input;
             }
             t.monitor = int(v, 3).unwrap_or(0) != 0;
+            t.record_mode = rec_mode(int(v, 4).unwrap_or(0));
         }
         "TRACKID" => {
             if let Some(n) = v.get(1).and_then(|g| cx.track_notes.get(g)) {
@@ -977,13 +978,30 @@ fn midi_out(v: &[&str]) -> Option<crate::project::MidiOut> {
     Some(crate::project::MidiOut { port: format!("{PORT_BY_INDEX}{}", n >> 5), channel: ((n & 31) as u8).saturating_sub(1).min(15) })
 }
 
-/// A `REC` line's input: a device input from 0, a stereo pair from 1024, or something else
-/// (MIDI, from 4096, or none) that isn't an audio input.
+/// A `REC` line's input: a device input from 0, a stereo pair from 1024, MIDI from 4096 (the
+/// channel in the low five bits, 0 for all, and the device above, 63 for all; other devices
+/// are numbered on REAPER's machine, so they come in as all), or none at -1.
 fn rec_input(n: i64) -> Option<crate::project::Input> {
+    use crate::project::Input;
     match n {
-        0..1024 => Some(crate::project::Input { channel: n as u16, stereo: false }),
-        1024..2048 => Some(crate::project::Input { channel: (n - 1024) as u16, stereo: true }),
+        -1 => Some(Input::None),
+        0..1024 => Some(Input::Audio { channel: n as u16, stereo: false }),
+        1024..2048 => Some(Input::Audio { channel: (n - 1024) as u16, stereo: true }),
+        4096..8192 => Some(Input::Midi { device: None, channel: ((n & 31) as u8).min(16) }),
         _ => None,
+    }
+}
+
+/// A `REC` line's record mode, as REAPER numbers them; output recording comes in as input.
+fn rec_mode(n: i64) -> crate::project::RecordMode {
+    use crate::project::RecordMode;
+    match n {
+        2 => RecordMode::Disabled,
+        7 => RecordMode::MidiOverdub,
+        8 => RecordMode::MidiReplace,
+        9 => RecordMode::MidiTouchReplace,
+        16 => RecordMode::MidiLatchReplace,
+        _ => RecordMode::Input,
     }
 }
 
@@ -4881,7 +4899,7 @@ GROUP_FLAGS {}
         let hw = &t.output.pairs[0];
         assert_eq!((hw.pair, hw.from, (hw.level_db + 6.02).abs() < 0.01), (2, 1, true));
         assert_eq!(t.midi_out, Some(crate::project::MidiOut { port: format!("{PORT_BY_INDEX}2"), channel: 0 }));
-        assert_eq!((t.armed, t.input, t.monitor), (true, crate::project::Input { channel: 2, stereo: true }, true));
+        assert_eq!((t.armed, &t.input, t.monitor), (true, &crate::project::Input::Audio { channel: 2, stereo: true }, true));
         assert_eq!(p.tracks[1].play_offset, 0.0, "a bypassed offset doesn't apply");
     }
 

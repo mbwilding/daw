@@ -47,6 +47,8 @@ pub struct Lead {
 #[derive(Clone, Copy, Debug)]
 pub struct LiveMidi {
     pub track: u64,
+    /// The input port it came in on, as [`daw_core::midi_port_key`], or 0 from the app.
+    pub port: u32,
     pub message: [u8; 3],
 }
 
@@ -863,7 +865,7 @@ pub(crate) struct Ports {
     pub other_taps: rtrb::Producer<f32>,
     pub input: rtrb::Consumer<f32>,
     pub midi_in: rtrb::Consumer<LiveMidi>,
-    pub midi_rec: rtrb::Producer<(i64, [u8; 3])>,
+    pub midi_rec: rtrb::Producer<(i64, u32, [u8; 3])>,
     pub live_rec: rtrb::Producer<Captured>,
     pub midi_out: rtrb::Producer<OutMidi>,
     pub printed: rtrb::Producer<crate::record::Wet>,
@@ -919,7 +921,7 @@ pub struct Processor {
     primed: bool,
     rendered_from: i64,
     midi_in: rtrb::Consumer<LiveMidi>,
-    midi_rec: rtrb::Producer<(i64, [u8; 3])>,
+    midi_rec: rtrb::Producer<(i64, u32, [u8; 3])>,
     live_rec: rtrb::Producer<Captured>,
     midi_out: rtrb::Producer<OutMidi>,
     /// Frames processed since the stream started.
@@ -1183,11 +1185,11 @@ impl Processor {
                 let _ = self.live_rec.push(Captured { clock: self.clock, live: m.track == 0, message: m.message, beats: self.graph.tempo.qn_at(self.pos as f64 / self.graph.sample_rate), playing: self.playing });
             }
             if record && m.track == 0 && matches!(kind, 0x80 | 0x90 | 0xB0 | 0xD0 | 0xE0) {
-                let _ = self.midi_rec.push((self.pos, m.message));
+                let _ = self.midi_rec.push((self.pos, m.port, m.message));
             }
             for i in 0..self.graph.nodes.len() {
                 let node = &mut self.graph.nodes[i];
-                if !(if m.track == 0 { node.live } else { node.track.0 == m.track }) {
+                if !(if m.track == 0 { node.live.is_some_and(|f| daw_core::project::hears(f, m.port, m.message[0])) } else { node.track.0 == m.track }) {
                     continue;
                 }
                 if node.events.len() < node.events.capacity() {

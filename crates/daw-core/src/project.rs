@@ -1868,12 +1868,55 @@ pub struct MidiOut {
     pub channel: u8,
 }
 
-/// Which input channels a track records: `channel` alone, or it and the next as a pair.
-/// The default is input 1 alone: recording is mono unless a pair is chosen.
+/// What a track records and monitors, as REAPER's record input: device audio input `channel`
+/// alone or with the next as a pair, MIDI, or nothing. The default is audio input 1 alone.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum Input {
+    None,
+    Audio { channel: u16, stereo: bool },
+    /// MIDI from the input port named `device` (every port when none), on `channel` 1 to 16
+    /// (every channel at 0).
+    Midi {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        device: Option<String>,
+        #[serde(default)]
+        channel: u8,
+    },
+}
+
+impl Default for Input {
+    fn default() -> Self {
+        Input::Audio { channel: 0, stereo: false }
+    }
+}
+
+/// How an armed track records, as REAPER's record modes: what comes in as new items, MIDI into
+/// the MIDI items already there (added, or replacing what's there across the take, while notes
+/// are held, or from the first note on), or nothing, only monitoring.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize, schemars::JsonSchema)]
-pub struct Input {
-    pub channel: u16,
-    pub stereo: bool,
+#[serde(rename_all = "snake_case")]
+pub enum RecordMode {
+    #[default]
+    Input,
+    MidiOverdub,
+    MidiReplace,
+    MidiTouchReplace,
+    MidiLatchReplace,
+    Disabled,
+}
+
+impl RecordMode {
+    pub fn into_midi(self) -> bool {
+        matches!(self, RecordMode::MidiOverdub | RecordMode::MidiReplace | RecordMode::MidiTouchReplace | RecordMode::MidiLatchReplace)
+    }
+}
+
+/// A MIDI input port's key in live MIDI: a hash of its name, never 0, which stands for
+/// MIDI from the app itself.
+pub fn midi_port_key(name: &str) -> u32 {
+    let h = name.bytes().fold(0x811c_9dc5u32, |h, b| (h ^ b as u32).wrapping_mul(0x0100_0193));
+    h.max(1)
 }
 
 /// Where a track plays straight to on this machine: device output pairs, as many as it likes.
@@ -1887,8 +1930,48 @@ pub struct Output {
 
 impl Input {
     pub fn label(&self) -> String {
-        if self.stereo { format!("In {}/{}", self.channel + 1, self.channel + 2) } else { format!("In {}", self.channel + 1) }
+        match self {
+            Input::None => "No input".into(),
+            Input::Audio { channel, stereo: true } => format!("In {}/{}", channel + 1, channel + 2),
+            Input::Audio { channel, .. } => format!("In {}", channel + 1),
+            Input::Midi { device, channel } => {
+                let device = device.as_deref().unwrap_or("All MIDI inputs");
+                if *channel == 0 { format!("MIDI: {device}") } else { format!("MIDI: {device}, channel {channel}") }
+            }
+        }
     }
+
+    /// The first device input channel and whether its pair comes too, for an audio input.
+    pub fn audio(&self) -> Option<(usize, bool)> {
+        match *self {
+            Input::Audio { channel, stereo } => Some((channel as usize, stereo)),
+            _ => None,
+        }
+    }
+
+    pub fn is_midi(&self) -> bool {
+        matches!(self, Input::Midi { .. })
+    }
+
+    /// The port key (0 for every port) and channel (0 for every channel) a MIDI input hears.
+    pub fn midi_filter(&self) -> Option<(u32, u8)> {
+        match self {
+            Input::Midi { device, channel } => Some((device.as_deref().map_or(0, midi_port_key), *channel)),
+            _ => None,
+        }
+    }
+
+    /// Whether a MIDI input hears `status` from the port with `key` (0 from the app itself,
+    /// heard by every MIDI input).
+    pub fn hears_midi(&self, key: u32, status: u8) -> bool {
+        self.midi_filter().is_some_and(|f| hears(f, key, status))
+    }
+}
+
+/// Whether a MIDI input filter `(port, channel)` as [`Input::midi_filter`] gives hears `status`
+/// from the port with `key`.
+pub fn hears((port, channel): (u32, u8), key: u32, status: u8) -> bool {
+    (key == 0 || port == 0 || port == key) && (channel == 0 || status >= 0xF0 || (status & 0x0F) + 1 == channel)
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
@@ -1921,6 +2004,8 @@ pub struct Track {
     pub monitor: bool,
     #[serde(default)]
     pub input: Input,
+    #[serde(default, skip_serializing_if = "crate::serde_util::is_default")]
+    pub record_mode: RecordMode,
     pub parent: Option<TrackId>,
     pub collapsed: bool,
     pub items: Vec<Item>,
@@ -2287,7 +2372,7 @@ impl Track {
     /// A copy without its items, effects or automation, for building a changed track without
     /// cloning what's replaced.
     pub fn shell(&self) -> Track {
-        let Track { id, name, color, volume_db, pan, mono, mute, listen_mute, solo, armed, lanes, midi_out, monitor, input, parent, collapsed, items: _, fx: _, sends, automation: _, show_automation, height, output, plugin_out, auto_mode, frozen, groups, solo_plain, solo_defeat, hide_in_mixer, hide_in_arrange, mixer_collapsed, polarity, pan_mode, width, dual_pan, pan_law, parent_send, meter, channels, parent_chans, timebase, fixed_lanes, play_offset, notes, input_fx, fx_oversample, input_fx_oversample, fx_pdc, input_fx_pdc, spacer, note_names, note_order } = self;
+        let Track { id, name, color, volume_db, pan, mono, mute, listen_mute, solo, armed, lanes, midi_out, monitor, input, record_mode, parent, collapsed, items: _, fx: _, sends, automation: _, show_automation, height, output, plugin_out, auto_mode, frozen, groups, solo_plain, solo_defeat, hide_in_mixer, hide_in_arrange, mixer_collapsed, polarity, pan_mode, width, dual_pan, pan_law, parent_send, meter, channels, parent_chans, timebase, fixed_lanes, play_offset, notes, input_fx, fx_oversample, input_fx_oversample, fx_pdc, input_fx_pdc, spacer, note_names, note_order } = self;
         Track {
             id: *id,
             name: name.clone(),
@@ -2302,7 +2387,8 @@ impl Track {
             lanes: *lanes,
             midi_out: midi_out.clone(),
             monitor: *monitor,
-            input: *input,
+            input: input.clone(),
+            record_mode: *record_mode,
             parent: *parent,
             collapsed: *collapsed,
             items: Vec::new(),
@@ -2366,6 +2452,7 @@ impl Track {
             midi_out: None,
             monitor: false,
             input: Input::default(),
+            record_mode: RecordMode::default(),
             parent: None,
             collapsed: false,
             items: Vec::new(),

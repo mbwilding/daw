@@ -21,6 +21,8 @@ pub enum Edit {
     Lanes { id: TrackId, on: bool },
     SetMidiOut { id: TrackId, out: Option<crate::project::MidiOut> },
     SetInput { id: TrackId, input: Input },
+    /// How an armed track records, as REAPER's record modes.
+    SetRecordMode { id: TrackId, mode: crate::project::RecordMode },
     Rename { id: TrackId, name: String },
     /// A track's custom colour, or none to draw it in the theme's, as REAPER's track colour.
     Color { id: TrackId, color: Option<Rgb> },
@@ -254,7 +256,7 @@ impl Edit {
             Edit::Solo { .. } | Edit::ListenMute { .. } | Edit::Lanes { .. } | Edit::Collapse { .. } | Edit::Height { .. } | Edit::ShowAutomation { .. } | Edit::Meter { .. } | Edit::MasterMono { .. } | Edit::SoloCutsParent { .. } => Scope::Personal,
             Edit::SoloPlain { .. } | Edit::SoloDefeat { .. } | Edit::ShowInMixer { .. } | Edit::ShowInArrange { .. } | Edit::CollapseInMixer { .. } => Scope::Personal,
             Edit::PutGroup { .. } | Edit::DropGroup { .. } | Edit::SetMembership { .. } => Scope::Shared,
-            Edit::Arm { .. } | Edit::Monitor { .. } | Edit::SetMidiOut { .. } | Edit::SetInput { .. } | Edit::Output { .. } | Edit::MasterOutputs { .. } | Edit::MapMidi { .. } | Edit::UnmapMidi { .. } | Edit::SetMidiMaps { .. } => Scope::Machine,
+            Edit::Arm { .. } | Edit::Monitor { .. } | Edit::SetMidiOut { .. } | Edit::SetInput { .. } | Edit::SetRecordMode { .. } | Edit::Output { .. } | Edit::MasterOutputs { .. } | Edit::MapMidi { .. } | Edit::UnmapMidi { .. } | Edit::SetMidiMaps { .. } => Scope::Machine,
             Edit::InsertTrack { .. }
             | Edit::RemoveTrack { .. }
             | Edit::MoveTrack { .. }
@@ -888,6 +890,7 @@ impl Edit {
             Edit::Lanes { id, on } => swap(p, id, |t| &mut t.lanes, on, |id, on| Edit::Lanes { id, on })?,
             Edit::SetMidiOut { id, out } => swap(p, id, |t| &mut t.midi_out, out, |id, out| Edit::SetMidiOut { id, out })?,
             Edit::SetInput { id, input } => swap(p, id, |t| &mut t.input, input, |id, input| Edit::SetInput { id, input })?,
+            Edit::SetRecordMode { id, mode } => swap(p, id, |t| &mut t.record_mode, mode, |id, mode| Edit::SetRecordMode { id, mode })?,
             Edit::Rename { id, name } => swap(p, id, |t| &mut t.name, name, |id, name| Edit::Rename { id, name })?,
             Edit::Color { id, color } => swap(p, id, |t| &mut t.color, color, |id, color| Edit::Color { id, color })?,
             Edit::Collapse { id, on } => swap(p, id, |t| &mut t.collapsed, on, |id, on| Edit::Collapse { id, on })?,
@@ -983,7 +986,16 @@ impl Edit {
                     }
                 });
                 crate::FxSlot::number(&mut fx);
-                Edit::SetFx { owner, fx: std::mem::replace(chain, fx) }
+                let instrument = fx.iter().any(crate::FxSlot::plays_notes);
+                let was = std::mem::replace(chain, fx);
+                if instrument
+                    && !was.iter().any(crate::FxSlot::plays_notes)
+                    && let Some(t) = owner.and_then(|id| p.track_mut(id))
+                    && t.input == Input::default()
+                {
+                    t.input = Input::Midi { device: None, channel: 0 };
+                }
+                Edit::SetFx { owner, fx: was }
             }
             Edit::ChainOversample { owner, oversample } => {
                 let at = p.chain_oversample_mut(owner).ok_or(EditError::NoTrack(owner.unwrap_or(TrackId(0))))?;
@@ -1525,6 +1537,20 @@ mod tests {
             let json = serde_json::to_value(&e).unwrap();
             assert_eq!(json.as_object().and_then(|o| o.keys().next()).map(String::as_str), Some(e.name()));
         }
+    }
+
+    #[test]
+    fn an_instrument_turns_a_track_on_the_default_input_to_midi_as_reaper_does() {
+        use crate::project::{FxSlot, Input};
+        let mut p = with_tracks(2);
+        let (a, b) = (p.tracks[0].id, p.tracks[1].id);
+        p.tracks[1].input = Input::Audio { channel: 2, stereo: true };
+        let synth = || vec![FxSlot::instrument(crate::Instrument::Synthesiser(Default::default()))];
+        for owner in [a, b] {
+            Edit::SetFx { owner: Some(owner), fx: synth() }.apply(&mut p).unwrap();
+        }
+        assert_eq!(p.tracks[0].input, Input::Midi { device: None, channel: 0 });
+        assert_eq!(p.tracks[1].input, Input::Audio { channel: 2, stereo: true }, "an input someone chose stays");
     }
 
     #[test]

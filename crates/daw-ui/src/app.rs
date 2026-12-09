@@ -2055,8 +2055,8 @@ pub(crate) fn tick(s: &mut State, t: f64) -> bool {
     if s.project.tracks.iter().any(|t| t.armed) {
         let input = engine.input_peaks();
         for (i, t) in s.project.tracks.iter().enumerate().filter(|(_, t)| t.armed) {
-            let l = t.input.channel as usize;
-            let r = if t.input.stereo { l + 1 } else { l };
+            let Some((l, stereo)) = t.input.audio() else { continue };
+            let r = if stereo { l + 1 } else { l };
             if let (Some(&a), Some(&b)) = (input.get(l), input.get(r)) {
                 for slot in [feed.tracks.get_mut(i), feed.pre.get_mut(i)].into_iter().flatten() {
                     *slot = [slot[0].max(a), slot[1].max(b)];
@@ -3474,7 +3474,7 @@ pub fn run(options: Options) {
                 }
                 events.sort_by_key(|e| e.0);
                 let notes = crate::recording::live_notes(&events, 17.0, rate);
-                s.recording = Some(crate::recording::Rec { from: 12.0, tracks: vec![keys], midi: vec![keys], cursor: 12.0, events, notes, ..Default::default() });
+                s.recording = Some(crate::recording::Rec { from: 12.0, tracks: vec![keys], midi: vec![keys], cursor: 12.0, events: events.iter().map(|&(f, m)| (f, 0, m)).collect(), heard: events, notes, ..Default::default() });
                 s.rec_span = Some((12.0, 17.0));
                 s.playing = true;
             }),
