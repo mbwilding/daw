@@ -15,7 +15,7 @@ A modern, lightweight DAW for Windows, macOS and Linux.
 | Concern | Crate | Version |
 | --- | --- | --- |
 | Toolchain | rustc / cargo | 1.100.0, edition 2024 |
-| GUI | Rune UI from upstream `anomalyco/rune`, which took our plugin editor embedding (anomalyco/rune#4421), git dep pinned to a rev | `4a601966` |
+| GUI | Rune UI from upstream `anomalyco/rune`, which took our plugin editor embedding (anomalyco/rune#4421), git dep pinned to a rev | `0b5f8c4d` |
 | Audio I/O | `cpal` | 0.18.2 |
 | RT queues | `rtrb` | 0.4.1 |
 | RT shared state | `triple_buffer` | 9.0.1 |
