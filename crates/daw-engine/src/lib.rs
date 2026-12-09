@@ -52,6 +52,8 @@ const FALLBACK_RATE: u32 = 48_000;
 
 pub struct Engine {
     metronome: daw_core::settings::Metronome,
+    /// Seeks sent, for [`Engine::seeking`].
+    seeks: u64,
     commands: rtrb::Producer<Command>,
     queued: VecDeque<Command>,
     garbage: rtrb::Consumer<Garbage>,
@@ -227,6 +229,7 @@ fn parts(project: &Project, info: DeviceInfo) -> Parts {
         generation: 1,
         driver: None,
         streamer: None,
+        seeks: 0,
         threads: Vec::new(),
         input: None,
         capture,
@@ -538,6 +541,13 @@ impl Engine {
             s.seek(pos);
         }
         self.send(Command::Seek(pos));
+        self.seeks += 1;
+    }
+
+    /// Whether `feed`'s position is from before the latest seek, which the audio thread has
+    /// yet to take in.
+    pub fn seeking(&self, feed: &Feed) -> bool {
+        feed.seeks < self.seeks
     }
 
     /// Follow the mouse to `secs` with the stopped transport as `mode` says: at the mouse's

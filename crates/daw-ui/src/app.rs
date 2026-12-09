@@ -2021,6 +2021,7 @@ pub(crate) fn tick(s: &mut State, t: f64) -> bool {
     let rate = engine.sample_rate();
     let mut feed = s.feed.take().unwrap_or_default();
     copy_feed(&mut feed, engine.feed());
+    let seeking = engine.seeking(&feed);
     let analysis = engine.analysis().clone();
     engine.watch(watch);
     engine.set_analyser(wanted);
@@ -2087,7 +2088,7 @@ pub(crate) fn tick(s: &mut State, t: f64) -> bool {
             rebuild = true;
         }
     }
-    let shown = if !feed.playing && s.jog.is_some() { s.cursor } else { secs };
+    let shown = if !feed.playing && (s.jog.is_some() || seeking) { s.cursor } else { secs };
     s.lives.place_playhead(&s.project, s.clock_shown(), shown, s.bars);
     if s.video_shown() {
         rebuild |= s.video.follow(&s.project, if feed.playing { secs } else { s.cursor });
@@ -2120,13 +2121,13 @@ pub(crate) fn tick(s: &mut State, t: f64) -> bool {
 
 /// Copy the engine's levels into `to`, keeping its room for the tracks.
 fn copy_feed(to: &mut daw_engine::Feed, from: &daw_engine::Feed) {
-    let daw_engine::Feed { generation, pos, playing, tracks, master, master_wide, master_channels, load, previewing, misses, pre, power, frames } = from;
+    let daw_engine::Feed { generation, pos, seeks, playing, tracks, master, master_wide, master_channels, load, previewing, misses, pre, power, frames } = from;
     to.tracks.clone_from(tracks);
     to.pre.clone_from(pre);
     to.power.clone_from(power);
     to.frames = *frames;
     (to.master_wide, to.master_channels) = (*master_wide, *master_channels);
-    (to.generation, to.pos, to.playing, to.master, to.load, to.previewing, to.misses) = (*generation, *pos, *playing, *master, *load, *previewing, *misses);
+    (to.generation, to.pos, to.seeks, to.playing, to.master, to.load, to.previewing, to.misses) = (*generation, *pos, *seeks, *playing, *master, *load, *previewing, *misses);
 }
 
 /// Space plays and stops, and Enter pauses or presses the open dialog's default button, wherever focus is, ahead of a focused button that would otherwise

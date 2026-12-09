@@ -82,6 +82,8 @@ pub const MASTER_CHANNELS: usize = daw_core::chans::MAX_CHANNELS as usize;
 pub struct Feed {
     pub generation: u64,
     pub pos: i64,
+    /// How many seeks `pos` has taken in, to tell one from before the latest.
+    pub seeks: u64,
     pub playing: bool,
     pub tracks: Vec<[f32; 2]>,
     pub master: [f32; 2],
@@ -102,7 +104,7 @@ pub struct Feed {
 
 impl Default for Feed {
     fn default() -> Self {
-        Self { generation: 0, pos: 0, playing: false, tracks: Vec::new(), master: [0.0; 2], master_wide: [0.0; MASTER_CHANNELS], master_channels: 2, load: 0.0, previewing: false, misses: 0, pre: Vec::new(), power: Vec::new(), frames: 0 }
+        Self { generation: 0, pos: 0, seeks: 0, playing: false, tracks: Vec::new(), master: [0.0; 2], master_wide: [0.0; MASTER_CHANNELS], master_channels: 2, load: 0.0, previewing: false, misses: 0, pre: Vec::new(), power: Vec::new(), frames: 0 }
     }
 }
 
@@ -930,6 +932,7 @@ pub struct Processor {
     out_delay: u64,
     /// Counts transport moves, so audio worked out ahead can be thrown away.
     jumps: u64,
+    seeks: u64,
     /// Frames worked out ahead of what's playing, taken off the position the UI sees.
     lead: i64,
     pool: crate::pool::Pool,
@@ -1051,6 +1054,7 @@ impl Processor {
             clock: 0,
             out_delay: 0,
             jumps: 0,
+            seeks: 0,
             lead: 0,
             pool: crate::pool::Pool::new(crate::pool::workers()),
             direct: Box::new([[0.0; MAX_BLOCK * 2]; crate::graph::OUT_PAIRS]),
@@ -1526,6 +1530,7 @@ impl Processor {
                 }
                 Ok(Command::Seek(pos)) => {
                     self.jumps += 1;
+                    self.seeks += 1;
                     self.release_all(0);
                     self.pos = pos.max(0);
                     self.start_pos = self.pos;
@@ -1893,6 +1898,7 @@ impl Processor {
         let levels = &self.graph.meters;
         let count = levels.len().min(feed.tracks.len());
         feed.generation = self.graph.generation;
+        feed.seeks = self.seeks;
         feed.pos = match self.count_in {
             Some(clock) => clock - self.lead,
             None if self.playing => (self.pos - self.lead).max(self.start_pos.min(self.pos)),

@@ -614,5 +614,11 @@ fn a_stopped_drag_keeps_the_playhead_under_the_mouse_while_the_scrub_catches_up(
     let head = rt.state.lives.playhead.get()[0];
     assert!(rt.state.cursor > 0.5 && (head - at).abs() < 1.0, "one line, under the mouse: playhead {head}, cursor {at}");
     rt.pointer_up(x + 200.0, y);
-    settle(&mut rt, &mut clock);
+    for k in 0..3 {
+        settle(&mut rt, &mut clock);
+        crate::app::tick(&mut rt.state, clock);
+        let head = rt.state.lives.playhead.get()[0];
+        assert!((head - at).abs() < 1.0, "let go, it stays where it was let go ({k} blocks on): playhead {head}, cursor {at}");
+        proc.process(&mut out, 2);
+    }
 }
