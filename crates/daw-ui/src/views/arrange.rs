@@ -3769,7 +3769,7 @@ pub fn view(s: &State, height: f32) -> El {
         })
         .children(ghost)
         .child(col().key("rows-body").w_full().grow(1.0).child(tracks).child(tail));
-    let rows = rune_kit::ScrollBar::scroll_bar_styled(rows, rune_kit::ScrollBarStyle::native(fg(0.22), fg(0.4)).inside().always_visible());
+    let rows = kit::scroll_bar(rows);
 
     let tempo_lane = s.settings.show_tempo.then(|| tempo_track(s, width));
     let tempo_h = if tempo_lane.is_some() { TEMPO_H + 1.0 } else { 0.0 };

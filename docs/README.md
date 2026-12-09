@@ -377,9 +377,9 @@ Anyone can record. Their take's level, or the notes they play, grow on everyone'
 ## Measuring
 
 ```
-cargo run --release -- bench                      # a synthetic 63 track session
-cargo run --release -- bench song.daw --json out.json
-cargo build --release --features profile          # then: daw --snap out.png --scene big --frames 120
+cargo run --profile fast -- bench                   # a synthetic 63 track session
+cargo run --profile fast -- bench song.daw --json out.json
+cargo build --profile fast --features profile       # then: daw --snap out.png --scene big --frames 120
 ```
 
 `bench` plays a session block by block and reports each block's time against the buffer's budget, graph build times, every built-in effect's cost and how fast peaks and transients run, what an item stretched live costs, and how fast the whole session renders (`--dry` strips every effect, send and envelope to time plain summing), with a hash of its samples to show a change meant only for speed changes nothing. Tracks are worked out on the audio thread and up to 15 helpers, one fewer than the cores, and a render uses every core; set `DAW_THREADS=1` to compare with a single thread. The `profile` feature keeps Rune's snapshot and frame timing flags in a release build; `RUNE_FRAME_LOG=frames.jsonl` adds per-phase times, and `--script` replays input such as a drag. To time a view, add `--frames 60` to a `--snap` of its scene; the log gives the mean, p50 and p95 frame times.

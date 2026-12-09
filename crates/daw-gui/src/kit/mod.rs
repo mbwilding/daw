@@ -13,6 +13,14 @@ pub mod scale;
 pub mod surface;
 pub mod tabs;
 
+/// `viewport`, a vertical [`rune_ui::El::scroll`] viewport with a key, with a scroll bar always
+/// showing inside its right edge.
+#[track_caller]
+pub fn scroll_bar(viewport: rune_ui::El) -> rune_ui::El {
+    use crate::theme::fg;
+    rune_kit::ScrollBar::scroll_bar_styled(viewport, rune_kit::ScrollBarStyle::native(fg(0.22), fg(0.4)).inside().always_visible())
+}
+
 /// Whether a press is the second of a pair, as [`rune_ui::El::on_double_press`] counts them:
 /// a third quick press starts a new pair, so double-clicking again acts again.
 pub fn double(clicks: u32) -> bool {

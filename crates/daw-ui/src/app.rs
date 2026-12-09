@@ -2560,6 +2560,7 @@ pub fn run(options: Options) {
     let spec = AppSpec::<State> {
         scenes: &[
             ("tracks", demo_tracks),
+            ("about", |s| s.about = Some(0)),
             ("mixer", |s| {
                 demo_tracks(s);
                 s.big_mixer();

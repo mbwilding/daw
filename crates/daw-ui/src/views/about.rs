@@ -79,8 +79,8 @@ pub fn view(selected: usize) -> El {
                 .grow(1.0)
                 .min_h(0.0)
                 .gap(12.0)
-                .child(col().key("about-list").w(280.0).h_full().radius(10.0).fill(fg(0.03)).scroll(ScrollSpec::default()).child(list))
-                .child(col().key(format!("about-text-{selected}")).grow(1.0).min_w(0.0).h_full().radius(10.0).fill(fg(0.03)).scroll(ScrollSpec::default()).child(detail)),
+                .child(kit::scroll_bar(col().key("about-list").w(280.0).h_full().radius(10.0).fill(fg(0.03)).scroll(ScrollSpec::default()).child(list)))
+                .child(kit::scroll_bar(col().key(format!("about-text-{selected}")).grow(1.0).min_w(0.0).h_full().radius(10.0).fill(fg(0.03)).scroll(ScrollSpec::default()).child(detail))),
         );
     kit::scrim("about-scrim", card, |s: &mut State| s.about = None)
 }
