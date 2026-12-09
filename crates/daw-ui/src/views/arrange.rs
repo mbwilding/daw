@@ -1732,36 +1732,30 @@ fn fade_handle(r: ItemRef, mode: DragMode, shape: daw_core::Fade, at: f32, w: f3
     curve.chain(std::iter::once(grab(handle, rows))).collect()
 }
 
-/// The edit cursor handle being dragged to jog or scrub: whether the drag started playback,
-/// to stop it again on release.
+/// The edit cursor handle being dragged to jog or scrub.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Jog {
-    pub started: bool,
     /// How the stopped transport follows the mouse, for a scrub or a looped jog.
     pub scrub: Option<daw_engine::ScrubMode>,
 }
 
 /// Start, follow or end what a drag moving the edit cursor to `at` does with `act`, as
-/// REAPER's jog and scrub: a jog plays from where it's dragged, starting playback for the drag
-/// if it wasn't playing and stopping it after; a scrub plays at the mouse's speed, either way,
-/// and a looped jog or scrub repeats a short segment where the mouse is. Anything else just
-/// moves the cursor.
+/// REAPER's jog and scrub: while playing a jog moves playback to where it's dragged; stopped or
+/// paused, a jog or scrub plays at the mouse's speed, either way, and stays put when the mouse
+/// does, and a looped jog or scrub repeats a short segment where the mouse is. Anything else
+/// just moves the cursor.
 fn heard_drag(s: &mut State, act: Act, phase: Phase, at: f64) {
     use daw_engine::ScrubMode;
     match phase {
         Phase::Down => {
             let scrub = match act {
                 _ if s.playing => None,
-                Act::Scrub => Some(ScrubMode::Scrub),
+                Act::Jog | Act::Scrub => Some(ScrubMode::Scrub),
                 Act::JogLooped => Some(ScrubMode::JogLooped),
                 Act::ScrubLooped => Some(ScrubMode::ScrubLooped),
                 _ => None,
             };
-            let started = act == Act::Jog && !s.playing;
-            if started {
-                s.set_playing(true);
-            }
-            s.jog = matches!(act, Act::Jog | Act::Scrub | Act::JogLooped | Act::ScrubLooped).then_some(Jog { started, scrub });
+            s.jog = matches!(act, Act::Jog | Act::Scrub | Act::JogLooped | Act::ScrubLooped).then_some(Jog { scrub });
             heard_drag(s, act, Phase::Move, at);
         }
         Phase::Move => match s.jog.and_then(|j| j.scrub) {
@@ -1769,21 +1763,14 @@ fn heard_drag(s: &mut State, act: Act, phase: Phase, at: f64) {
             None => s.seek(at),
         },
         Phase::Up => {
-            let Some(j) = s.jog.take() else { return };
-            if j.scrub.is_some() {
+            if s.jog.take().is_some_and(|j| j.scrub.is_some()) {
                 s.scrub_to(None);
-            } else if j.started && s.playing {
-                let at = s.cursor;
-                s.set_playing(false);
-                s.seek(at);
             }
         }
     }
 }
 
-/// Dragging the edit cursor handle, as REAPER's edit cursor handle modifiers: jog and scrub
-/// play from where it's dragged to, starting playback for the drag if it wasn't playing and
-/// stopping it after. Anything else just moves the cursor.
+/// Dragging the edit cursor handle, as REAPER's edit cursor handle modifiers: see [`heard_drag`].
 fn cursor_handle_drag(s: &mut State, d: &mut Drag, tx: &mut Tx) {
     let act = mouse::act_for(&s.settings, "cursor-handle", tx.mods());
     match d.phase {

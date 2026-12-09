@@ -347,10 +347,15 @@ fn shift_up_and_down_zoom_the_peaks_and_the_cursor_handle_jogs() {
     settle(&mut rt, &mut clock);
     rt.pointer_move(x + 60.0, y);
     settle(&mut rt, &mut clock);
-    assert!(rt.state.playing && rt.state.jog.is_some(), "dragging the cursor handle plays from where it's dragged");
+    assert!(!rt.state.playing && rt.state.jog.is_some_and(|j| j.scrub.is_some()), "dragging the stopped cursor handle follows the mouse without playing on");
+    let held = rt.state.cursor;
+    for _ in 0..30 {
+        settle(&mut rt, &mut clock);
+    }
+    assert_eq!(rt.state.cursor, held, "holding still keeps it still");
     rt.pointer_up(x + 60.0, y);
     settle(&mut rt, &mut clock);
-    assert!(!rt.state.playing && rt.state.cursor > 0.0, "and stops where it was let go: {}", rt.state.cursor);
+    assert!(!rt.state.playing && rt.state.cursor > 0.0, "and leaves it where it was let go: {}", rt.state.cursor);
 }
 
 #[test]
@@ -543,10 +548,10 @@ fn a_middle_drag_jogs_shift_hand_scrolls_and_a_middle_click_moves_the_cursor() {
     settle(&mut rt, &mut clock);
     rt.pointer_move(x + 60.0, y);
     settle(&mut rt, &mut clock);
-    assert!(rt.state.playing && rt.state.jog.is_some(), "a middle drag jogs: playback follows it");
+    assert!(!rt.state.playing && rt.state.jog.is_some(), "a middle drag jogs, following the mouse");
     rt.button_up(x + 60.0, y, Middle);
     settle(&mut rt, &mut clock);
-    assert!(!rt.state.playing && rt.state.cursor > 10.0, "and stops where it's let go: {}", rt.state.cursor);
+    assert!(!rt.state.playing && rt.state.cursor > 10.0, "and leaves the cursor where it's let go: {}", rt.state.cursor);
     rt.physical_input(rune_ui::PhysicalInput::Modifiers(mods(true, false, false)));
     rt.pointer_move(x, y);
     rt.button_down(x, y, Middle);
