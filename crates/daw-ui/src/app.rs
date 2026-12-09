@@ -2087,7 +2087,8 @@ pub(crate) fn tick(s: &mut State, t: f64) -> bool {
             rebuild = true;
         }
     }
-    s.lives.place_playhead(&s.project, s.clock_shown(), secs, s.bars);
+    let shown = if !feed.playing && s.jog.is_some() { s.cursor } else { secs };
+    s.lives.place_playhead(&s.project, s.clock_shown(), shown, s.bars);
     if s.video_shown() {
         rebuild |= s.video.follow(&s.project, if feed.playing { secs } else { s.cursor });
         s.fit_video_window();

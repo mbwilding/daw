@@ -591,3 +591,28 @@ fn the_ruler_lanes_scroll_add_markers_and_draw_regions() {
     click_with(&mut rt, at, none(), &mut clock);
     assert!(near(rt.state.cursor, 15.0), "a click there still moves the cursor: {}", rt.state.cursor);
 }
+
+#[test]
+fn a_stopped_drag_keeps_the_playhead_under_the_mouse_while_the_scrub_catches_up() {
+    let (mut rt, _, _) = setup();
+    let (engine, mut proc) = daw_engine::Engine::offline(&rt.state.project, 48_000);
+    rt.state.engine = Some(engine);
+    let mut clock = 1.0;
+    let (x, y) = crate::cursor::middle(&rt, "playhead-handle");
+    rt.pointer_move(x, y);
+    rt.pointer_down(x, y);
+    settle(&mut rt, &mut clock);
+    rt.pointer_move(x + 200.0, y);
+    let mut out = vec![0.0; 480 * 2];
+    for _ in 0..5 {
+        proc.process(&mut out, 2);
+        settle(&mut rt, &mut clock);
+        crate::app::tick(&mut rt.state, clock);
+    }
+    let lane = rt.state.lives.lane_width.get();
+    let at = (rt.state.project.tempo.to_bars(rt.state.cursor) - rt.state.view) as f32 / rt.state.bars * lane;
+    let head = rt.state.lives.playhead.get()[0];
+    assert!(rt.state.cursor > 0.5 && (head - at).abs() < 1.0, "one line, under the mouse: playhead {head}, cursor {at}");
+    rt.pointer_up(x + 200.0, y);
+    settle(&mut rt, &mut clock);
+}
