@@ -3235,6 +3235,11 @@ pub fn run(options: Options) {
                 crate::views::fx_kit::change::<daw_core::fx::Transient>(s, id, 0, "Transient", crate::kit::Gesture::Step, |t| (t.attack, t.sustain, t.mojo, t.mode) = (0.6, -0.4, 0.3, daw_core::fx::TransientMode::Kick));
             }),
             ("fx-utility", |s| builtin_scene(s, "Utility")),
+            ("fx-tone", |s| {
+                builtin_scene(s, "Tone generator");
+                let id = s.selected;
+                crate::views::fx_kit::change::<daw_core::fx::Tone>(s, id, 0, "Tone", crate::kit::Gesture::Step, |t| (t.wave, t.freq, t.level_db) = (daw_core::fx::ToneWave::Saw, 220.0, -12.0));
+            }),
             ("fx-eq-dynamic", |s| {
                 fx_scene(s);
                 let id = s.project.tracks[1].id;

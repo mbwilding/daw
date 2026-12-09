@@ -55,6 +55,7 @@ fn sub_category(name: &str) -> &'static str {
         "Saturation" | "Amp" => "Fx|Distortion",
         "Chorus" | "Flanger" | "Phaser" | "Dimension" => "Fx|Modulation",
         "Frequency shifter" => "Fx|Pitch Shift",
+        "Tone generator" => "Fx|Generator",
         _ => "Fx|Tools",
     }
 }

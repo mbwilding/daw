@@ -340,6 +340,11 @@ fn walk(b: &mut Builtin, w: &mut Walk) {
             w.switch("Sync predelay", &mut c.predelay_sync);
             w.switch("Minimum phase", &mut c.min_phase);
         }
+        Builtin::Tone(t) => {
+            pick!(w, "Waveform", ToneWave, t.wave);
+            w.switch("Sweep", &mut t.sweep);
+            w.switch("Replace input", &mut t.replace);
+        }
         Builtin::Utility(u) => {
             w.switch("Mono", &mut u.mono);
             w.switch("Swap", &mut u.swap);

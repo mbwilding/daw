@@ -448,6 +448,74 @@ impl Default for Utility {
     }
 }
 
+/// What a tone generator plays.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ToneWave {
+    #[default]
+    Sine,
+    Triangle,
+    Saw,
+    Square,
+    WhiteNoise,
+    PinkNoise,
+}
+
+impl ToneWave {
+    pub const ALL: [ToneWave; 6] = [ToneWave::Sine, ToneWave::Triangle, ToneWave::Saw, ToneWave::Square, ToneWave::WhiteNoise, ToneWave::PinkNoise];
+
+    pub const fn name(self) -> &'static str {
+        match self {
+            ToneWave::Sine => "Sine",
+            ToneWave::Triangle => "Triangle",
+            ToneWave::Saw => "Saw",
+            ToneWave::Square => "Square",
+            ToneWave::WhiteNoise => "White noise",
+            ToneWave::PinkNoise => "Pink noise",
+        }
+    }
+
+    pub fn is_noise(self) -> bool {
+        matches!(self, ToneWave::WhiteNoise | ToneWave::PinkNoise)
+    }
+}
+
+/// A test signal: a wave at a frequency, or noise, at a level, added to what comes in or in
+/// its place. Sweeping glides the frequency up to another over a time, round and round.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(default)]
+pub struct Tone {
+    pub wave: ToneWave,
+    pub freq: f32,
+    pub level_db: f32,
+    pub sweep: bool,
+    pub sweep_to: f32,
+    pub sweep_secs: f32,
+    /// Play in place of what comes in rather than adding to it.
+    pub replace: bool,
+}
+
+impl Default for Tone {
+    fn default() -> Self {
+        Tone { wave: ToneWave::Sine, freq: 1000.0, level_db: -18.0, sweep: false, sweep_to: 20_000.0, sweep_secs: 10.0, replace: false }
+    }
+}
+
+pub const TONE: [Param; 4] = [
+    p("Freq", 1.0, 20_000.0, 1000.0, Unit::Hz, true),
+    p("Level", -60.0, 0.0, -18.0, Unit::Db, false),
+    p("Sweep to", 1.0, 20_000.0, 20_000.0, Unit::Hz, true),
+    p("Sweep time", 0.1, 60.0, 10.0, Unit::Secs, true),
+];
+
+impl Tone {
+    fields! { $
+        pub(super) fn (this, i) {
+            [r!(this.freq), r!(this.level_db), r!(this.sweep_to), r!(this.sweep_secs)].into_iter().nth(i)
+        }
+    }
+}
+
 /// An LFO's free rate, up to 20 Hz.
 const fn rate(default: f32) -> Param {
     p("Rate", 0.01, 20.0, default, Unit::Hz, true)

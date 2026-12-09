@@ -2,7 +2,7 @@
 
 use crate::biquad::{Biquad, Shape};
 use crate::sweep::{ChorusFx, FlangerFx, PhaserFx, SWEEP_READINGS};
-use daw_core::fx::{Builtin, Dimension, Shifter, Utility, lfo_hz};
+use daw_core::fx::{Builtin, Dimension, Shifter, Tone, ToneWave, Utility, lfo_hz};
 use std::f32::consts::{PI, TAU};
 
 /// A delay line read at a fractional delay.
@@ -313,6 +313,88 @@ impl UtilityFx {
     }
 }
 
+/// A tone generator's oscillator: saw and square smoothed at their jumps (polyBLEP) so they
+/// don't alias, and noise, white or filtered pink.
+pub struct ToneFx {
+    s: Tone,
+    rate: f32,
+    phase: f64,
+    /// Seconds into the sweep.
+    swept: f32,
+    seed: u32,
+    pink: [f32; 7],
+}
+
+/// The step a saw or square takes at phase 0, smoothed over the samples either side.
+fn blep(t: f64, dt: f64) -> f64 {
+    if t < dt {
+        let t = t / dt;
+        2.0 * t - t * t - 1.0
+    } else if t > 1.0 - dt {
+        let t = (t - 1.0) / dt;
+        t * t + 2.0 * t + 1.0
+    } else {
+        0.0
+    }
+}
+
+impl ToneFx {
+    fn new(s: &Tone, rate: f32) -> ToneFx {
+        ToneFx { s: *s, rate, phase: 0.0, swept: 0.0, seed: 0x1234_5678, pink: [0.0; 7] }
+    }
+
+    fn white(&mut self) -> f32 {
+        self.seed ^= self.seed << 13;
+        self.seed ^= self.seed >> 17;
+        self.seed ^= self.seed << 5;
+        self.seed as f32 / u32::MAX as f32 * 2.0 - 1.0
+    }
+
+    /// Paul Kellet's pink filter over white noise.
+    fn pink(&mut self) -> f32 {
+        let w = self.white();
+        let b = &mut self.pink;
+        b[0] = 0.99886 * b[0] + w * 0.0555179;
+        b[1] = 0.99332 * b[1] + w * 0.0750759;
+        b[2] = 0.96900 * b[2] + w * 0.153_852;
+        b[3] = 0.86650 * b[3] + w * 0.3104856;
+        b[4] = 0.55000 * b[4] + w * 0.5329522;
+        b[5] = -0.7616 * b[5] - w * 0.0168980;
+        let y = b.iter().sum::<f32>() + w * 0.5362;
+        b[6] = w * 0.115926;
+        y * 0.11
+    }
+
+    fn process(&mut self, buf: &mut [f32]) {
+        let s = self.s;
+        let gain = daw_core::mix::db_to_gain(s.level_db);
+        let step = 1.0 / self.rate;
+        let secs = s.sweep_secs.max(0.01);
+        for f in buf.as_chunks_mut::<2>().0 {
+            let hz = if s.sweep { s.freq * (s.sweep_to / s.freq.max(1e-3)).powf(self.swept / secs) } else { s.freq };
+            if s.sweep {
+                self.swept += step;
+                if self.swept >= secs {
+                    self.swept -= secs;
+                }
+            }
+            let dt = (hz as f64 / self.rate as f64).clamp(0.0, 0.5);
+            let p = self.phase;
+            let x = match s.wave {
+                ToneWave::Sine => (p * std::f64::consts::TAU).sin() as f32,
+                ToneWave::Triangle => (1.0 - 4.0 * (p - 0.5).abs()) as f32,
+                ToneWave::Saw => (2.0 * p - 1.0 - blep(p, dt)) as f32,
+                ToneWave::Square => ((if p < 0.5 { 1.0 } else { -1.0 }) + blep(p, dt) - blep((p + 0.5).fract(), dt)) as f32,
+                ToneWave::WhiteNoise => self.white(),
+                ToneWave::PinkNoise => self.pink(),
+            };
+            self.phase = (p + dt).fract();
+            let y = x * gain;
+            *f = if s.replace { [y, y] } else { [f[0] + y, f[1] + y] };
+        }
+    }
+}
+
 pub enum Motion {
     Chorus(Box<ChorusFx>),
     Flanger(Box<FlangerFx>),
@@ -320,6 +402,7 @@ pub enum Motion {
     Shifter(Box<ShifterFx>),
     Dimension(DimensionFx),
     Utility(UtilityFx),
+    Tone(ToneFx),
 }
 
 impl Motion {
@@ -331,6 +414,7 @@ impl Motion {
             Builtin::Shifter(_) => Motion::Shifter(Box::new(ShifterFx::new(rate))),
             Builtin::Dimension(_) => Motion::Dimension(DimensionFx::new(rate)),
             Builtin::Utility(s) => Motion::Utility(UtilityFx { s: *s, rate, side: OnePole::default(), low_pass: None, high_pass: None }),
+            Builtin::Tone(s) => Motion::Tone(ToneFx::new(s, rate)),
             _ => return None,
         })
     }
@@ -344,6 +428,10 @@ impl Motion {
             (Motion::Shifter(m), Builtin::Shifter(s)) => m.configure(s, bpm),
             (Motion::Dimension(m), Builtin::Dimension(s)) => (m.s, m.hz) = (*s, lfo_hz(s.sync, s.rate_hz, s.rate_beats, bpm)),
             (Motion::Utility(m), Builtin::Utility(s)) => m.configure(s),
+            (Motion::Tone(m), Builtin::Tone(s)) => {
+                m.s = *s;
+                m.swept = m.swept.min(s.sweep_secs);
+            }
             _ => return false,
         }
         true
@@ -388,6 +476,7 @@ impl Motion {
             Motion::Shifter(m) => m.process(buf),
             Motion::Dimension(m) => m.process(buf),
             Motion::Utility(m) => m.process(buf),
+            Motion::Tone(m) => m.process(buf),
         }
     }
 }
@@ -490,5 +579,28 @@ mod tests {
         assert!(cut[4800..].iter().all(|v| v.abs() < 0.02), "the utility's low pass");
         let half = run(Builtin::Utility(Utility { gain_db: -96.0, mix: 0.5, ..Utility::default() }), sine(440.0), 4800);
         assert!(half.iter().zip(&want).all(|(a, b)| (a - b * 0.5).abs() < 1e-4), "half mixed with silence");
+    }
+
+    #[test]
+    fn the_tone_generator_plays_each_wave_at_its_pitch_and_level_and_sweeps() {
+        let tone = |t: Tone| run(Builtin::Tone(t), |_| [0.25, 0.25], 48_000);
+        for wave in [ToneWave::Sine, ToneWave::Triangle, ToneWave::Saw, ToneWave::Square] {
+            let out = tone(Tone { wave, freq: 100.0, level_db: -6.0, replace: true, ..Tone::default() });
+            let n = crossings(&out);
+            assert!((99..=101).contains(&n), "{wave:?}: a hundred cycles a second: {n}");
+            let peak = out.iter().fold(0.0f32, |m, v| m.max(v.abs()));
+            assert!((peak - 0.501).abs() < 0.05, "{wave:?}: peaks at -6 dB: {peak}");
+        }
+        let added = tone(Tone { level_db: -60.0, ..Tone::default() });
+        assert!(added.iter().all(|v| (v - 0.25).abs() < 0.0011), "added to what comes in");
+        for wave in [ToneWave::WhiteNoise, ToneWave::PinkNoise] {
+            let out = tone(Tone { wave, level_db: 0.0, replace: true, ..Tone::default() });
+            let rms = (out.iter().map(|v| v * v).sum::<f32>() / out.len() as f32).sqrt();
+            assert!((0.1..0.8).contains(&rms) && out.iter().all(|v| v.abs() <= 1.5), "{wave:?}: noise at a sensible level: {rms}");
+        }
+        let swept = tone(Tone { sweep: true, freq: 100.0, sweep_to: 1600.0, sweep_secs: 1.0, replace: true, ..Tone::default() });
+        let l = channel(&swept, 0);
+        let (early, late) = (crossings_of(&l[..4800]), crossings_of(&l[43_200..]));
+        assert!((10..14).contains(&early) && (125..155).contains(&late), "a sweep rises from 100 Hz to 1600 Hz in a second: {early} then {late} in a tenth");
     }
 }

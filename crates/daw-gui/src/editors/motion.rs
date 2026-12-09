@@ -1,14 +1,14 @@
-//! Editors for the frequency shifter, dimension and utility. Each draws what it does to the
+//! Editors for the frequency shifter, dimension, utility and tone generator. Each draws what it does to the
 //! sound, and dragging across its display sets the two settings it draws most plainly. The
 //! chorus, flanger and phaser have their own in [`super::sweep`], sharing the tempo sync here.
 
-use crate::fx_kit::{bar, change, circle, controls, display_h, editor, freq_x, grab, knob_group, toggle, x_freq};
+use crate::fx_kit::{bar, change, circle, controls, display_h, editor, freq_x, grab, knob_group, picker, toggle, x_freq};
 use crate::fx_kit::ModDrops;
 use crate::fx_host::FxHost;
 use crate::kit::Gesture;
 use crate::theme::*;
 use daw_core::TrackId;
-use daw_core::fx::{Builtin, Dimension, Shifter, Utility};
+use daw_core::fx::{Builtin, Dimension, Shifter, Tone, ToneWave, Utility};
 use rune_ui::{Cursor, Drag, El, Shape, Tx, canvas, el, text};
 use std::f32::consts::PI;
 
@@ -18,6 +18,7 @@ pub fn axes(b: &Builtin) -> [Option<usize>; 2] {
         Builtin::Shifter(_) => [Some(0), Some(4)],
         Builtin::Dimension(_) => [Some(0), Some(3)],
         Builtin::Utility(_) => [Some(1), Some(2)],
+        Builtin::Tone(_) => [Some(0), Some(1)],
         _ => [None, None],
     }
 }
@@ -29,6 +30,7 @@ pub fn cards(b: &Builtin) -> &'static [(&'static str, &'static [usize])] {
         Builtin::Shifter(_) => &[("Shift", &[0, 1, 2, 3]), ("Delay", &[7, 4, 5, 6]), ("Out", &[9, 10])],
         Builtin::Dimension(_) => &[("Unison", &[1, 5, 2, 6]), ("Dimension", &[0, 3, 4]), ("Out", &[8])],
         Builtin::Utility(_) => &[("Level", &[0, 1]), ("Stereo", &[2, 3]), ("Tone", &[5, 4, 6])],
+        Builtin::Tone(_) => &[("Tone", &[0, 1]), ("Sweep", &[2, 3])],
         _ => &[],
     }
 }
@@ -142,8 +144,56 @@ pub fn utility_shape(u: &Utility, [w, h]: [f32; 2]) -> Shape {
     circle(sh, [c[0] + r * 0.6 * centre.cos(), c[1] - r * 0.6 * centre.sin()], 4.0, TEXT())
 }
 
+/// Two cycles of the wave at its level, or a stretch of noise, across the display; a sweep
+/// draws its glide from start to end, low to high.
+pub fn tone_shape(t: &Tone, [w, h]: [f32; 2]) -> Shape {
+    let mid = h / 2.0;
+    let amp = (h / 2.0 - 18.0).max(4.0) * daw_core::mix::db_to_gain(t.level_db);
+    let mut seed = 0x9E37_79B9u32;
+    let mut noise = move || {
+        seed ^= seed << 13;
+        seed ^= seed >> 17;
+        seed ^= seed << 5;
+        seed as f32 / u32::MAX as f32 * 2.0 - 1.0
+    };
+    let cycles = |x: f32| if t.sweep { 2.0 * x * (1.0 + (t.sweep_to / t.freq.max(1e-3)).log2().clamp(0.0, 4.0)) } else { 2.0 * x };
+    let points: Vec<[f32; 2]> = (0..=N)
+        .map(|i| {
+            let x = i as f32 / N as f32;
+            let p = cycles(x).fract();
+            let v = match t.wave {
+                ToneWave::Sine => (p * 2.0 * PI).sin(),
+                ToneWave::Triangle => 1.0 - 4.0 * (p - 0.5).abs(),
+                ToneWave::Saw => 2.0 * p - 1.0,
+                ToneWave::Square => {
+                    if p < 0.5 {
+                        1.0
+                    } else {
+                        -1.0
+                    }
+                }
+                ToneWave::WhiteNoise => noise(),
+                ToneWave::PinkNoise => noise() * 0.6,
+            };
+            [x * w, mid - v * amp]
+        })
+        .collect();
+    Shape::new().rect([0.0, mid, w, 1.0], fg(0.1)).stroke(points, 2.0, if t.wave.is_noise() { VIOLET() } else { TEAL() })
+}
+
 pub fn caption(b: &Builtin) -> String {
     match b {
+        Builtin::Tone(t) => {
+            let level = format!("{:.1} dB", t.level_db);
+            let what = if t.wave.is_noise() {
+                t.wave.name().to_string()
+            } else if t.sweep {
+                format!("{} {:.0} Hz to {:.0} Hz over {:.1} s", t.wave.name(), t.freq, t.sweep_to, t.sweep_secs)
+            } else {
+                format!("{} {:.0} Hz", t.wave.name(), t.freq)
+            };
+            format!("{what} · {level}{}", if t.replace { " · replacing the input" } else { "" })
+        }
         Builtin::Shifter(s) => {
             let [l, r] = side_shifts(s);
             format!("{l:+.1} Hz left, {r:+.1} Hz right · delay {}", b.params()[synced(b, 7)].format(b.get(synced(b, 7)).unwrap_or(0.0)))
@@ -167,6 +217,7 @@ pub fn shape(b: &Builtin, size: [f32; 2]) -> Shape {
         Builtin::Shifter(sh) => shifter_shape(sh, size),
         Builtin::Dimension(d) => dimension_shape(d, size),
         Builtin::Utility(u) => utility_shape(u, size),
+        Builtin::Tone(t) => tone_shape(t, size),
         _ => Shape::new(),
     }
 }
@@ -206,6 +257,17 @@ pub fn top_bar<S: FxHost>(owner: Option<TrackId>, slot: usize, b: &Builtin) -> E
                     flip("util-swap", "Swap", u.swap, "Swap left and right", |u| u.swap = !u.swap),
                     flip("util-inv-l", "Invert L", u.invert_left, "Turn the left side's polarity over", |u| u.invert_left = !u.invert_left),
                     flip("util-inv-r", "Invert R", u.invert_right, "Turn the right side's polarity over", |u| u.invert_right = !u.invert_right),
+                ],
+                [],
+            )
+        }
+        Builtin::Tone(t) => {
+            let flip = |key: &'static str, label: &'static str, on: bool, help: &'static str, f: fn(&mut Tone)| toggle(key, label, on, TEAL(), help, move |s: &mut S| change::<Tone>(s, owner, slot, label, Gesture::Step, f));
+            bar(
+                [
+                    picker("tone-wave", &ToneWave::ALL, ToneWave::name, t.wave, Some(TEAL()), move |s: &mut S, v| change::<Tone>(s, owner, slot, "Waveform", Gesture::Step, |t| t.wave = v)).help("What it plays"),
+                    flip("tone-sweep", "Sweep", t.sweep, "Glide from the frequency up to Sweep to over Sweep time, round and round", |t| t.sweep = !t.sweep),
+                    flip("tone-replace", "Replace input", t.replace, "Play in place of what comes in, rather than adding to it", |t| t.replace = !t.replace),
                 ],
                 [],
             )

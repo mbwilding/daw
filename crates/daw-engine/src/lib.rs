@@ -2280,6 +2280,21 @@ mod tests {
     }
 
     #[test]
+    fn a_tone_generator_on_an_empty_track_is_heard_stopped_and_playing() {
+        let mut p = Project { metronome: false, ..Default::default() };
+        let mut t = p.new_track();
+        t.fx.push(daw_core::FxSlot::builtin(daw_core::Builtin::Tone(daw_core::fx::Tone { level_db: -6.0, ..Default::default() })));
+        p.tracks.push(t);
+        let (mut engine, mut proc) = Engine::offline(&p, 48_000);
+        engine.sync(&p, |_| None);
+        run(&mut proc, 4800);
+        assert!(peak(&run(&mut proc, 4800)) > 0.2, "stopped, as a test tone runs");
+        engine.play();
+        run(&mut proc, 4800);
+        assert!(peak(&run(&mut proc, 4800)) > 0.2, "and playing");
+    }
+
+    #[test]
     fn a_watched_effect_reports_its_output_level() {
         let mut p = Project { metronome: false, ..Default::default() };
         let mut t = p.new_track();
