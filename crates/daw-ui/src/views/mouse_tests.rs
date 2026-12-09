@@ -622,3 +622,33 @@ fn a_stopped_drag_keeps_the_playhead_under_the_mouse_while_the_scrub_catches_up(
         proc.process(&mut out, 2);
     }
 }
+
+#[test]
+fn the_wheel_zooms_around_the_bar_under_the_mouse() {
+    let (mut rt, id, _) = setup();
+    let mut clock = 1.0;
+    rt.update(|s, _| s.show_bars(0.0, 32.0));
+    settle(&mut rt, &mut clock);
+    let ruler = rect(&rt, "ruler");
+    let below = rect(&rt, "arrange-empty");
+    for (what, y) in [("a lane", lane_at(&rt, id, 0.0).1), ("the ruler", ruler[1] + ruler[3] / 2.0), ("below the tracks", below[1] + 10.0)] {
+        rt.update(|s, _| s.show_bars(0.0, 32.0));
+        settle(&mut rt, &mut clock);
+        let (x, _) = lane_at(&rt, id, 2.0);
+        let bar = |rt: &Runtime<State>| rt.state.view + ((x - rect(rt, &format!("lane-{}", id.0))[0]) / rt.state.lives.lane_width.get() * rt.state.bars) as f64;
+        let before = bar(&rt);
+        for _ in 0..3 {
+            rt.wheel_event(rune_ui::WheelEvent::new(0.0, 120.0).at(x, y).ticks(Some(1.0)).notch(true));
+            settle(&mut rt, &mut clock);
+        }
+        assert!(rt.state.bars < 32.0, "{what}: it zoomed in: {}", rt.state.bars);
+        assert!((bar(&rt) - before).abs() < 0.01, "{what}: the bar under the mouse stays: {before} then {} (view {})", bar(&rt), rt.state.view);
+    }    let (x, y) = lane_at(&rt, id, 2.0);
+    rt.update(|s, _| s.show_bars(0.0, 8.0));
+    settle(&mut rt, &mut clock);
+    for dy in [-120.0, -120.0, 120.0, 120.0] {
+        rt.wheel_event(rune_ui::WheelEvent::new(0.0, dy).at(x, y).ticks(Some(1.0)).notch(true));
+        settle(&mut rt, &mut clock);
+    }
+    assert!(rt.state.view.abs() < 1e-6 && (rt.state.bars - 8.0).abs() < 1e-3, "zooming out at the start and back in returns to the start: view {} over {} bars", rt.state.view, rt.state.bars);
+}

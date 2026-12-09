@@ -324,6 +324,9 @@ pub struct State {
     pub loop_drag: Option<crate::views::arrange::LoopDrag>,
     /// Where in the lane the playhead was when its handle was grabbed.
     pub scrub: Option<f32>,
+    /// Where the last wheel zoom left the view's start before keeping it from going before bar 1,
+    /// and the mouse it zoomed around, so zooming back there returns to the same place.
+    pub zoom_lead: Option<(f32, f64)>,
     pub track_drag: Option<views::TrackDrag>,
     /// A dropped track gliding into its slot.
     pub settling: Option<views::Float>,
@@ -734,6 +737,7 @@ impl State {
             marks_picked: Vec::new(),
             loop_drag: None,
             scrub: None,
+            zoom_lead: None,
             track_drag: None,
             settling: None,
             slots: Default::default(),
@@ -1432,13 +1436,22 @@ impl State {
         self.sync();
     }
 
-    /// Zoom by `factor` keeping the bar at `anchor` points into the lane still.
+    /// Zoom by `factor` keeping the bar at `anchor` points into the lane still. Near the start
+    /// the view can't go before bar 1, so zooming out there leaves a later bar under the mouse;
+    /// zooming again at the same place carries on from where it would have been, so zooming
+    /// back in returns to the same view.
     pub fn zoom(&mut self, factor: f32, anchor: f32) {
         self.note_zoom();
         let lane = self.lives.lane_width.get().max(1.0);
-        let at = self.view + (anchor / lane * self.bars) as f64;
+        let start = match self.zoom_lead {
+            Some((x, lead)) if (x - anchor).abs() < 4.0 && lead.max(0.0) == self.view => lead,
+            _ => self.view,
+        };
+        let at = start + (anchor / lane * self.bars) as f64;
         self.bars = (self.bars * factor).clamp(0.5, 1024.0);
-        self.view = (at - (anchor / lane * self.bars) as f64).max(0.0);
+        let lead = at - (anchor / lane * self.bars) as f64;
+        self.zoom_lead = Some((anchor, lead));
+        self.view = lead.max(0.0);
         self.after_view();
     }
 
