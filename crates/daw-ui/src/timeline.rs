@@ -73,7 +73,7 @@ impl State {
 
     pub fn goto_marker(&mut self, index: usize) {
         if let Some(at) = self.project.markers.get(index).map(|m| m.position) {
-            self.seek(at);
+            self.seek_into_view(at);
         }
     }
 
@@ -83,7 +83,7 @@ impl State {
         let at = self.cursor;
         let marks = self.project.markers.iter().map(|m| m.position);
         let to = if next { marks.filter(|&p| p > at + 1e-9).reduce(f64::min).unwrap_or_else(|| self.project.end()) } else { marks.filter(|&p| p < at - 1e-9).reduce(f64::max).unwrap_or(0.0) };
-        self.seek(to);
+        self.seek_into_view(to);
     }
 
     /// Move the loop points a grid line right, or left with false, keeping their length.

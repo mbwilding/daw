@@ -1465,6 +1465,17 @@ impl State {
         self.after_view();
     }
 
+    /// Move the edit cursor to `secs`, scrolling the view to it when it's off screen, as
+    /// REAPER's go to start, end and marker actions do.
+    pub fn seek_into_view(&mut self, secs: f64) {
+        self.seek(secs);
+        let bar = self.project.tempo.to_bars(self.cursor);
+        if bar < self.view || bar > self.view + self.bars as f64 {
+            self.view = (bar - self.bars as f64 * 0.02).max(0.0);
+            self.after_view();
+        }
+    }
+
     pub fn scroll(&mut self, points: f32) {
         let lane = self.lives.lane_width.get().max(1.0);
         self.view = (self.view + (points / lane * self.bars) as f64).max(0.0);

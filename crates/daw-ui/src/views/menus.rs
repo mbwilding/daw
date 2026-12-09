@@ -1810,10 +1810,10 @@ pub fn run(s: &mut State, cmd: Cmd) -> Ran {
         Cmd::Surface(c) => c.run(s),
         Cmd::MarkerStep(next) => s.step_marker(next),
         Cmd::LoopShift(right) => s.shift_loop(right),
-        Cmd::GoStart => s.seek(0.0),
+        Cmd::GoStart => s.seek_into_view(0.0),
         Cmd::GoEnd => {
             let end = s.project.end();
-            s.seek(end);
+            s.seek_into_view(end);
         }
         Cmd::GotoMarker(k) => s.goto_marker(k),
         Cmd::DeleteSelected => {
@@ -2666,6 +2666,22 @@ pub fn cc_context(s: &mut State, at: rune_ui::PointerPress, tx: &mut Tx) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn going_to_the_start_a_marker_or_the_end_scrolls_the_view_there_when_it_is_off_screen() {
+        let mut s = State::new();
+        s.lives.lane_width.set(1000.0);
+        s.add_marker_at(100.0);
+        s.show_bars(20.0, 8.0);
+        run(&mut s, Cmd::parse("go-start").unwrap());
+        assert_eq!((s.cursor, s.view), (0.0, 0.0), "W goes to the start and shows it");
+        run(&mut s, Cmd::parse("goto-marker-1").unwrap());
+        let bar = s.project.tempo.to_bars(100.0);
+        assert!(s.view <= bar && bar <= s.view + s.bars as f64, "a marker off screen comes into view: view {} for bar {bar}", s.view);
+        s.show_bars(0.0, 8.0);
+        s.seek_into_view(2.0);
+        assert_eq!(s.view, 0.0, "a place already on screen leaves the view be");
+    }
 
     #[test]
     fn the_effect_editor_goes_full_screen_and_back() {
