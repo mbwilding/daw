@@ -112,8 +112,16 @@ impl PluginAuto {
             for f in lane_frames(lane, at, rate) {
                 let Some(v) = lane.value_in(secs_of(at, f, rate), (target.min, target.max)) else { continue };
                 if (v - *last).abs() > 1e-9 || last.is_nan() {
-                    *last = v;
-                    p.schedule(ParamPoint { frame: frame(f), id: target.id, value: target.audio(v) });
+                    // Pin the old value just before a step so interpolating hosts do
+                    // not turn a mute or switch into a ramp across the whole block.
+                    if f > 0 && last.is_finite()
+                        && lane.value_in(secs_of(at, f - 1, rate), (target.min, target.max)) == Some(*last)
+                    {
+                        p.schedule(ParamPoint { frame: frame(f) - 1, id: target.id, value: target.audio(*last) });
+                    }
+                    if p.schedule(ParamPoint { frame: frame(f), id: target.id, value: target.audio(v) }) {
+                        *last = v;
+                    }
                 }
             }
         }
@@ -128,9 +136,10 @@ impl PluginAuto {
             };
             let linked = m.link.as_ref().map(|c| f64::from_bits(c.load(Ordering::Relaxed))).filter(|v| !v.is_nan());
             let v = m.target.at(m.m.value(at.secs, at.qn, signal, linked));
-            if (v - m.last).abs() > 1e-9 || m.last.is_nan() {
+            if ((v - m.last).abs() > 1e-9 || m.last.is_nan())
+                && p.schedule(ParamPoint { frame: 0, id: m.target.id, value: m.target.audio(v) })
+            {
                 m.last = v;
-                p.schedule(ParamPoint { frame: 0, id: m.target.id, value: m.target.audio(v) });
             }
         }
     }
@@ -205,8 +214,18 @@ fn lane_frames<'a>(lane: &'a daw_core::Lane, at: At<'a>, rate: f64) -> impl Iter
         reads.partition_point(|&x| at.secs + x / rate < time).max(frame + 1)
     };
     let mut edge = next(0);
+    let mut last = at.frames.saturating_sub(1);
+    let mut reverse = 0;
     std::iter::from_fn(move || {
-        let frame = regular.peek().copied().unwrap_or(at.frames).min(edge);
+        // The forward point searches assume ascending reads. For reverse playback
+        // evaluate every frame, retaining only actual changes in the event queue.
+        if secs_of(at, at.frames, rate) < secs_of(at, 0, rate) {
+            if reverse == at.frames { return None }
+            reverse += 1;
+            return Some(reverse - 1);
+        }
+        let frame = regular.peek().copied().unwrap_or(at.frames).min(edge).min(last);
+        if frame == last { last = at.frames; }
         if frame >= at.frames { return None }
         if frame == edge { edge = next(frame); }
         if regular.peek() == Some(&frame) { regular.next(); }
@@ -267,6 +286,18 @@ mod tests {
         let later: Vec<usize> = frames_of(&points, At { secs: 0.5, ..at }, rate).collect();
         assert_eq!(later.len(), 256 / STEP, "no points in this block");
         assert!(PluginAuto::new(Vec::new(), Vec::new(), rate).is_none());
+    }
+
+    #[test]
+    fn automation_includes_the_last_sample_and_reverse_step() {
+        let mut lane = daw_core::Lane::new(daw_core::Target::Volume);
+        lane.curve.points = vec![Point::new(0.0, -10.0).shaped(Shape::Square), Point::new(13.0, 0.0)];
+        let mut reads: Vec<_> = (0..=26).map(f64::from).collect();
+        let at = At { secs: 0.0, qn: 0.0, frames: 26, reads: &reads, lead: 0.0 };
+        assert_eq!(lane_frames(&lane, at, 1.0).collect::<Vec<_>>(), [0, 13, 16, 25]);
+        reads.reverse();
+        let at = At { secs: 0.0, qn: 0.0, frames: 26, reads: &reads, lead: 0.0 };
+        assert_eq!(lane_frames(&lane, at, 1.0).find(|&i| lane.value_at(reads[i]) == Some(-10.0)), Some(14));
     }
 
     #[test]

@@ -365,6 +365,24 @@ mod tests {
     }
 
     #[test]
+    fn best_export_rejects_aliases_and_preserves_passband_and_alignment() {
+        let convert = |audio: &[f32]| daw_media::resample_stereo_with(audio, 96000, 48000, Default::default()).unwrap();
+        let tone = |i: usize, hz: f64| (std::f64::consts::TAU * hz * i as f64 / 96000.0).sin() as f32;
+        let audio: Vec<_> = (0..96001).flat_map(|i| [tone(i, 18000.0), tone(i, 30000.0)]).collect();
+        let out = convert(&audio);
+        assert_eq!(out.len(), 48001 * 2);
+        for i in 2048..46000 {
+            assert!((out[2 * i] - tone(i * 2, 18000.0)).abs() < 1e-6);
+            assert!(out[2 * i + 1].abs() < 1e-6);
+        }
+        let mut short = vec![0.0; 130];
+        short[64] = 1.0;
+        let impulse = convert(&short);
+        assert_eq!(impulse.len(), 66);
+        assert_eq!(impulse.iter().enumerate().max_by(|a, b| a.1.abs().total_cmp(&b.1.abs())).unwrap().0, 32);
+    }
+
+    #[test]
     fn each_resample_mode_keeps_a_tone_and_its_length() {
         use daw_core::render::Resample;
         for mode in Resample::ALL {

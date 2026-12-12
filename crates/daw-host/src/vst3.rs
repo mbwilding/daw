@@ -816,8 +816,14 @@ impl crate::Driver for Driver {
             unsafe { comp.activateBus(MediaTypes_::kEvent as MediaType, input, 0, 1) };
         }
         let mode = if self.offline { ProcessModes_::kOffline } else { ProcessModes_::kRealtime } as int32;
-        let mut setup = ProcessSetup { processMode: mode, symbolicSampleSize: SymbolicSampleSizes_::kSample32 as int32, maxSamplesPerBlock: max_frames as int32, sampleRate: rate };
-        if !ok(unsafe { self.inst.processor.setupProcessing(&mut setup) }) {
+        let single = SymbolicSampleSizes_::kSample32 as int32;
+        let double = SymbolicSampleSizes_::kSample64 as int32;
+        let setup = |size| {
+            let mut config = ProcessSetup { processMode: mode, symbolicSampleSize: size, maxSamplesPerBlock: max_frames as int32, sampleRate: rate };
+            ok(unsafe { self.inst.processor.setupProcessing(&mut config) })
+        };
+        let wide = self.offline && ok(unsafe { self.inst.processor.canProcessSampleSize(double) }) && setup(double);
+        if !wide && !setup(single) {
             return err("the plugin can't run at this sample rate and block size");
         }
         if !ok(unsafe { comp.setActive(1) }) {
@@ -825,7 +831,7 @@ impl crate::Driver for Driver {
         }
         self.inst.active.store(true, Ordering::Release);
         let counts = |list: &[(bool, SpeakerArrangement)]| list.iter().map(|&(m, a)| (a.count_ones(), m)).collect::<Vec<_>>();
-        let mut a = Vst3Audio::new(self.inst.clone(), queue, (&counts(&ins), &counts(&outs)), max_frames as usize, rate, channels);
+        let mut a = Vst3Audio::new(self.inst.clone(), queue, (&counts(&ins), &counts(&outs)), max_frames as usize, rate, channels, wide);
         if let Some(mapping) = self.controller().and_then(|c| c.cast::<IMidiMapping>()) {
             a.map_midi(&mapping);
         }
@@ -908,7 +914,8 @@ impl Editable for Driver {
 }
 
 const MAX_PARAMS: usize = 256;
-const MAX_POINTS: usize = 64;
+// One parameter may change on every frame in a 256-frame engine block.
+const MAX_POINTS: usize = 256;
 const MAX_EVENTS: usize = 512;
 
 /// One parameter's changes in a block.
@@ -946,14 +953,12 @@ impl IParamValueQueueTrait for PointQueue {
     unsafe fn addPoint(&self, offset: int32, value: ParamValue, index: *mut int32) -> tresult {
         let n = self.count.get();
         let points = unsafe { &mut *self.points.get() };
-        let at = match points[..n].iter().position(|p| p.0 == offset) {
-            Some(i) => i,
-            None if n < MAX_POINTS => {
-                self.count.set(n + 1);
-                n
-            }
-            None => return kResultFalse,
-        };
+        let at = if n == 0 || points[n - 1].0 < offset { n } else { points[..n].partition_point(|p| p.0 < offset) };
+        if at == n || points[at].0 != offset {
+            if n == MAX_POINTS { return kResultFalse }
+            points.copy_within(at..n, at + 1);
+            self.count.set(n + 1);
+        }
         points[at] = (offset, value);
         if !index.is_null() {
             unsafe { *index = at as int32 };
@@ -1072,6 +1077,39 @@ fn speakers(n: usize) -> SpeakerArrangement {
 struct Bus {
     bufs: Vec<Box<[f32]>>,
     ptrs: Vec<*mut f32>,
+    doubles: Vec<Box<[f64]>>,
+    ptrs64: Vec<*mut f64>,
+}
+
+impl Bus {
+    fn new(count: usize, frames: usize, wide: bool) -> Self {
+        let mut bufs: Vec<Box<[f32]>> = (0..count).map(|_| vec![0.0; frames].into_boxed_slice()).collect();
+        let ptrs = bufs.iter_mut().map(|b| b.as_mut_ptr()).collect();
+        let mut doubles: Vec<Box<[f64]>> = (0..if wide { count } else { 0 }).map(|_| vec![0.0; frames].into_boxed_slice()).collect();
+        let ptrs64 = doubles.iter_mut().map(|b| b.as_mut_ptr()).collect();
+        Self { bufs, ptrs, doubles, ptrs64 }
+    }
+
+    fn buffers(&mut self) -> AudioBusBuffers {
+        let pointers = if self.doubles.is_empty() {
+            AudioBusBuffers__type0 { channelBuffers32: self.ptrs.as_mut_ptr() }
+        } else {
+            AudioBusBuffers__type0 { channelBuffers64: self.ptrs64.as_mut_ptr() }
+        };
+        AudioBusBuffers { numChannels: self.bufs.len() as int32, silenceFlags: 0, __field0: pointers }
+    }
+
+    fn widen(&mut self, frames: usize) {
+        for (dst, src) in self.doubles.iter_mut().zip(&self.bufs) {
+            for (d, &s) in dst[..frames].iter_mut().zip(src.iter()) { *d = f64::from(s); }
+        }
+    }
+
+    fn narrow(&mut self, frames: usize) {
+        for (src, dst) in self.doubles.iter().zip(&mut self.bufs) {
+            for (d, &s) in dst[..frames].iter_mut().zip(src.iter()) { *d = s as f32; }
+        }
+    }
 }
 
 struct Vst3Audio {
@@ -1104,6 +1142,7 @@ struct Vst3Audio {
     next_note: int32,
     /// Realtime or offline, as processing was set up.
     mode: int32,
+    wide: bool,
 }
 
 unsafe impl Send for Vst3Audio {}
@@ -1118,17 +1157,12 @@ const MPE_BEND: f64 = 48.0;
 const TUNING_RANGE: f64 = 120.0;
 
 impl Vst3Audio {
-    fn new(inst: Arc<Instance>, queue: AudioEnd, (ins, outs): (Buses, Buses), frames: usize, rate: f64, channels: usize) -> Self {
-        let bus = |&(c, _): &(u32, bool)| {
-            let mut bufs: Vec<Box<[f32]>> = (0..c).map(|_| vec![0.0; frames].into_boxed_slice()).collect();
-            let ptrs = bufs.iter_mut().map(|b| b.as_mut_ptr()).collect();
-            Bus { bufs, ptrs }
-        };
+    fn new(inst: Arc<Instance>, queue: AudioEnd, (ins, outs): (Buses, Buses), frames: usize, rate: f64, channels: usize, wide: bool) -> Self {
+        let bus = |&(c, _): &(u32, bool)| Bus::new(c as usize, frames, wide);
         let mut in_list: Vec<Bus> = ins.iter().map(bus).collect();
         let mut out_list: Vec<Bus> = outs.iter().map(bus).collect();
-        let buffers = |b: &mut Bus| AudioBusBuffers { numChannels: b.ptrs.len() as int32, silenceFlags: 0, __field0: AudioBusBuffers__type0 { channelBuffers32: b.ptrs.as_mut_ptr() } };
-        let in_buses = in_list.iter_mut().map(buffers).collect();
-        let out_buses = out_list.iter_mut().map(buffers).collect();
+        let in_buses = in_list.iter_mut().map(Bus::buffers).collect();
+        let out_buses = out_list.iter_mut().map(Bus::buffers).collect();
         let main = |l: &[(u32, bool)]| l.iter().position(|b| b.1).or((!l.is_empty()).then_some(0));
         let mut context: Box<ProcessContext> = Box::new(unsafe { std::mem::zeroed() });
         context.sampleRate = rate;
@@ -1155,6 +1189,7 @@ impl Vst3Audio {
             voice: [-1; 16],
             next_note: 0,
             mode: ProcessModes_::kRealtime as int32,
+            wide,
         }
     }
 
@@ -1283,9 +1318,12 @@ impl Audio for Vst3Audio {
         let changes = self.changes.as_com_ref::<IParameterChanges>().map_or(std::ptr::null_mut(), |r| r.as_ptr());
         let out_changes = self.out_changes.as_com_ref::<IParameterChanges>().map_or(std::ptr::null_mut(), |r| r.as_ptr());
         let events_ptr = self.events.as_com_ref::<IEventList>().map_or(std::ptr::null_mut(), |r| r.as_ptr());
+        if self.wide {
+            for bus in &mut self.ins { bus.widen(frames); }
+        }
         let mut data = ProcessData {
             processMode: self.mode,
-            symbolicSampleSize: SymbolicSampleSizes_::kSample32 as int32,
+            symbolicSampleSize: if self.wide { SymbolicSampleSizes_::kSample64 } else { SymbolicSampleSizes_::kSample32 } as int32,
             numSamples: frames as int32,
             numInputs: self.in_buses.len() as int32,
             numOutputs: self.out_buses.len() as int32,
@@ -1298,6 +1336,9 @@ impl Audio for Vst3Audio {
             processContext: &mut *self.context,
         };
         let done = ok(crate::audio::foreign(|| unsafe { self.inst.processor.process(&mut data) }));
+        if self.wide && done {
+            for bus in &mut self.outs { bus.narrow(frames); }
+        }
         for (q, _) in &self.out_changes.queues[..self.out_changes.used.get()] {
             let n = q.count.get();
             if n > 0 {
@@ -1311,6 +1352,44 @@ impl Audio for Vst3Audio {
     fn stop(&mut self) {
         if std::mem::take(&mut self.started) {
             crate::audio::foreign(|| unsafe { self.inst.processor.setProcessing(0) });
+        }
+    }
+}
+
+#[cfg(test)]
+mod precision_tests {
+    use super::*;
+
+    #[test]
+    fn double_bus_exposes_stable_planar_buffers_for_partial_blocks() {
+        let mut bus = Bus::new(3, 256, true);
+        let buffers = bus.buffers();
+        bus.bufs[2][41] = 0.125;
+        bus.widen(42);
+        // SAFETY: the owning bus and all three channel allocations are alive.
+        unsafe {
+            let ch = *buffers.__field0.channelBuffers64.add(2);
+            assert_eq!(*ch.add(41), 0.125);
+            *ch.add(41) = -0.75;
+            *ch.add(42) = 0.5;
+        }
+        bus.narrow(42);
+        assert_eq!(&bus.bufs[2][41..43], &[-0.75, 0.0]);
+        assert!(Bus::new(2, 256, false).doubles.is_empty());
+    }
+
+    #[test]
+    fn midi_and_automation_merge_in_frame_order_without_losing_the_last_sample() {
+        let changes = Changes::new();
+        for i in (0..256).rev() { changes.add(17, i, i as f64 / 256.0); }
+        changes.add(17, 128, 0.25);
+        let q = &changes.queues[0].0;
+        assert_eq!(q.count.get(), 256);
+        for i in 0..256 {
+            let (mut frame, mut value) = (0, 0.0);
+            assert!(ok(unsafe { q.getPoint(i, &mut frame, &mut value) }));
+            assert_eq!(frame, i);
+            assert_eq!(value, if i == 128 { 0.25 } else { i as f64 / 256.0 });
         }
     }
 }

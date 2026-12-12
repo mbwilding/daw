@@ -389,15 +389,50 @@ pub fn resample_stereo(audio: &[f32], from: u32, to: u32) -> Result<Vec<f32>, Me
     Ok(out)
 }
 
+/// Export in double precision, widening one FFT block at a time. Keep pumping
+/// silence past the end until both the startup delay and the last sample are covered.
+fn best_stereo(audio: &[f32], from: u32, to: u32) -> Result<Vec<f32>, MediaError> {
+    use rubato::{Fft, FixedSync};
+    if from == 0 || to == 0 { return Err(MediaError::Decode("invalid resampling rate".into())) }
+    let err = |e: &dyn std::fmt::Display| MediaError::Decode(format!("resampling: {e}"));
+    let mut r = Fft::<f64>::new(from as usize, to as usize, 2048, 2, FixedSync::Input).map_err(|e| err(&e))?;
+    let mut delay = r.output_delay();
+    let frames = audio.len() / 2;
+    let expected = (frames as u64 * to as u64).div_ceil(from as u64) as usize;
+    let mut out = Vec::with_capacity(expected * 2);
+    let mut input = [vec![0.0; r.input_frames_max()], vec![0.0; r.input_frames_max()]];
+    let capacity = r.output_frames_max();
+    let mut output = [vec![0.0; capacity], vec![0.0; capacity]];
+    let mut offset = 0;
+    while out.len() < expected * 2 {
+        let n = r.input_frames_next();
+        let take = n.min(frames - offset);
+        for (ch, plane) in input.iter_mut().enumerate() {
+            for (dst, pair) in plane[..take].iter_mut().zip(audio[2 * offset..].as_chunks::<2>().0) {
+                *dst = f64::from(pair[ch]);
+            }
+            plane[take..n].fill(0.0);
+        }
+        offset += take;
+        let src = SequentialSliceOfVecs::new(&input[..], 2, n).map_err(|e| err(&e))?;
+        let mut dst = SequentialSliceOfVecs::new_mut(&mut output[..], 2, capacity).map_err(|e| err(&e))?;
+        let (_, produced) = r.process_into_buffer(&src, &mut dst, None).map_err(|e| err(&e))?;
+        let skip = delay.min(produced);
+        delay -= skip;
+        let count = (expected - out.len() / 2).min(produced - skip);
+        for i in skip..skip + count { out.extend([output[0][i] as f32, output[1][i] as f32]); }
+    }
+    Ok(out)
+}
+
 /// [`resample_stereo`] in one of REAPER's render resample modes: point sampling, linear (with
 /// an IIR filter against aliasing once or twice), a windowed sinc of a given length, or the
 /// band limited FFT resampler for `Best`.
 pub fn resample_stereo_with(audio: &[f32], from: u32, to: u32, quality: daw_core::render::Resample) -> Result<Vec<f32>, MediaError> {
     use daw_core::render::Resample;
     use rubato::{Async, FixedAsync, PolynomialDegree, SincInterpolationParameters, WindowFunction};
-    if from == to || audio.is_empty() || quality == Resample::Best {
-        return resample_stereo(audio, from, to);
-    }
+    if from == to || audio.is_empty() { return Ok(audio.to_vec()) }
+    if quality == Resample::Best { return best_stereo(audio, from, to) }
     let mut planes: [Vec<f32>; 2] = Default::default();
     deinterleave(audio, &mut planes);
     let frames = planes[0].len();
