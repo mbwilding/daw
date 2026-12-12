@@ -81,13 +81,15 @@ impl State {
         });
     }
 
-    /// Link `source` to parameter `target`, or select the link already there.
+    /// Link `source` to parameter `target`, or restore a disabled link with its original settings.
     pub fn synth_connect(&mut self, id: Inst, source: ModSource, target: u16) {
-        if self.synthesiser(id).is_none_or(|s| s.target(target).is_none() || s.matrix.iter().any(|r| r.source == source && r.target == target)) {
+        if self.synthesiser(id).is_none_or(|s| s.target(target).is_none() || s.matrix.iter().any(|r| r.on && r.source == source && r.target == target)) {
             return;
         }
         self.change_synth(id, "Modulate", Gesture::Step, |s| {
-            s.connect(source, target, DRAG_AMOUNT);
+            if let Some(i) = s.connect(source, target, DRAG_AMOUNT) {
+                s.matrix[i].on = true;
+            }
         });
     }
 }
@@ -1797,6 +1799,18 @@ mod tests {
         let m = &s.synthesiser(id).unwrap().matrix;
         assert_eq!(m.len(), before + 1);
         assert_eq!(m.last().unwrap().amount, DRAG_AMOUNT);
+        s.change_synth(id, "Disable", Gesture::Step, |x| {
+            x.matrix[before].on = false;
+            x.matrix[before].amount = -0.25;
+        });
+        s.synth_connect(id, ModSource::Lfo(2), (OSC_START + OSC_POSITION) as u16);
+        let m = &s.synthesiser(id).unwrap().matrix;
+        assert_eq!(m.len(), before + 1);
+        assert!(m[before].on);
+        assert_eq!(m[before].amount, -0.25);
+        s.undo();
+        assert!(!s.synthesiser(id).unwrap().matrix[before].on);
+        s.undo();
         s.undo();
         assert_eq!(s.synthesiser(id).unwrap().matrix.len(), before);
         let _ = view(&s, id, s.synthesiser(id).unwrap());

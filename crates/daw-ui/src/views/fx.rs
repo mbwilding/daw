@@ -533,9 +533,9 @@ pub fn panel(s: &State) -> El {
     let room = s.lives.fx_panel.get()[1];
     let tall = room <= 0.0 || room - super::blocks::tall_height(s.chain(owner)) >= EDITOR_H;
     let blocks = row().key("fx-blocks").grow(1.0).min_w(0.0).max_h(220.0).scroll(rune_ui::ScrollSpec::default()).child(super::blocks::view(s, owner, focus, tall));
-    // Stacked in a narrow window, so the chain keeps its width.
+    // Keep the header short when the dock has little vertical space.
     let width = s.lives.fx_panel.get()[0];
-    let buttons = if width > 0.0 && width < 1200.0 { col() } else { row() }.gap(6.0).child(add).children(parallel).child(rigs);
+    let buttons = if width > 0.0 && width < 1200.0 && (width < 600.0 || room >= 480.0) { col() } else { row() }.gap(6.0).child(add).children(parallel).child(rigs);
     let board = row().key("fx-header").w_full().gap(12.0).child(title).child(blocks).child(buttons);
     let board = if s.device_hover == Some(target) { board.radius(10.0).fill(CYAN().alpha(0.05)).border(1.5, CYAN().alpha(0.6)) } else { board };
     col().key("fx-panel").grow(1.0).min_h(0.0).gap(8.0).padding(12.0).child(super::devices::target(board, target)).children(super::capture_bar::bar(s)).children(super::pins::view(s, owner)).child(editor(s, owner, focus))

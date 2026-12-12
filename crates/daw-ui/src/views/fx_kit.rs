@@ -18,15 +18,23 @@ pub fn full_screen_button(on: bool) -> El {
 /// flow, the project's other instances, and full screen.
 pub fn frame(s: &State, owner: Option<TrackId>, slot: usize, display: El, bar: El, cards: El) -> El {
     let (name, bypass) = s.chain(owner).get(slot).map_or((String::new(), false), |f| (f.name.clone(), f.bypass));
+    let width = s.fx_ui.fx_lives.room.get()[0];
+    let narrow = width > 0.0 && width < 820.0;
+    let presets = super::fx_chrome::head(s, owner, slot);
     let head = row()
+        .w_full()
         .h(HEAD_H)
         .gap(10.0)
         .center_y()
         .child(text(name).font(NAME).color(if bypass { FAINT() } else { TEXT() }))
         .children(bypass.then(|| text("Bypassed").font(TINY).color(AMBER_TEXT())))
-        .child(super::fx_chrome::head(s, owner, slot))
-        .child(bar)
-        .child(full_screen_button(s.fx_full));
+        .child(if narrow { row().key("fx-presets-scroll").grow(1.0).min_w(0.0).scroll_x().child(presets) } else { presets });
+    let full = full_screen_button(s.fx_full);
+    let head = if narrow {
+        col().w_full().child(head.child(full)).child(row().w_full().h(HEAD_H).center_y().child(bar))
+    } else {
+        head.child(bar).child(full)
+    };
     let m = super::modulation::modulation(s, owner, slot);
     let cards = match super::modulation::selected(s, m) {
         _ if s.fx_chrome.instances => super::instances::panel(s, (owner, slot)),

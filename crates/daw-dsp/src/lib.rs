@@ -321,6 +321,7 @@ impl Fx {
     /// channel on each side of every pair, so no channel gets past it, and the rest hear pair
     /// 1/2 (or the key), so every pair moves together.
     pub fn run_wide<P: AsMut<[f32]>, E: IntoIterator<Item = (u32, [u8; 3])> + Clone>(&mut self, buf: &mut [f32], pairs: &mut [P], key: Option<&[f32]>, events: E, ctx: modulate::Ctx) {
+        let key = key.filter(|k| k.len() >= buf.len());
         let wide = pairs.len().min(self.more.len());
         for kind in std::iter::once(&mut self.kind).chain(self.more.iter_mut().take(wide).map(|p| &mut p.kind)) {
             cue(kind, events.clone(), ctx);
@@ -550,6 +551,8 @@ fn note(kind: &mut Kind, key: u8) {
 /// Run one instance over `buf` with the host's gains around it as `running` sets them,
 /// `key` driving its detector when it takes one.
 fn process(kind: &mut Kind, (input, output): (&mut [f32; 2], &mut [f32; 2]), running: &Builtin, buf: &mut [f32], key: Option<&[f32]>) {
+    // Fall back to internal detection for the whole block if a send is incomplete.
+    let key = key.and_then(|k| k.get(..buf.len()));
     let (to_in, to_out) = host_gains(running);
     ramp(buf, input, to_in);
     match (kind, key) {
@@ -632,6 +635,19 @@ mod tests {
         assert!(rms(&next) > 1e-4, "the tail carries on");
         let mut eq = Fx::new(&Builtin::new("Multiband").unwrap(), RATE, 120.0);
         assert!(!eq.adopt(&mut new));
+    }
+
+    #[test]
+    fn incomplete_sidechain_uses_internal_detection() {
+        for kind in ["Compressor", "Gate", "EQ", "Multiband", "Limiter", "De-esser"] {
+            let settings = Builtin::new(kind).unwrap_or_else(|| panic!("{kind}"));
+            let new = || Fx::new(&settings, RATE, 120.0);
+            let mut actual = [0.4; 512];
+            let mut expected = actual;
+            new().process_keyed(&mut actual, &[0.0; 256]);
+            new().process(&mut expected);
+            assert_eq!(actual, expected, "{kind}");
+        }
     }
 
     #[test]
