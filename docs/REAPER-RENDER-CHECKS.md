@@ -8,9 +8,15 @@ Run these from the repository root. They exercise import, native save and reopen
 cargo test --locked -p daw-engine imported_loop_passes
 cargo test --locked -p daw-engine reaper_envelopes_follow
 cargo test --locked -p daw-engine reaper_gain_ramps
+cargo test --locked -p daw-engine explicit_zero_fades
+cargo test --locked -p daw-engine master_preserves_quiet
+cargo test --locked -p daw-engine best_export
+cargo test --locked -p daw-engine stems_in_one_pass
+cargo test --locked -p daw-host precision_tests
 cargo test --locked -p daw-engine short_mutes_and_send_reopens
 cargo test --locked -p daw-engine imported_master_items
 cargo test --locked -p daw-core disabled_item_only_envelopes
+cargo test --locked -p daw-core pan_modes_width_and_trim
 ```
 
 ## Windows comparison with REAPER 7.86
@@ -26,21 +32,68 @@ The following residuals are RMS levels of the sample-by-sample difference. REAPE
 
 | Check | Residual in dBFS |
 | --- | ---: |
-| Two dry tracks with selected take and lane | −171.8 |
-| 36-frame level step | −175.2 |
+| Two dry tracks with selected take and lane | −177.0 |
+| 36-frame level step | −180.5 |
 | Gain ramp from 0.5 to 1 to 0.5 over two seconds | −152.4 |
 | Same points with fader scaling | −152.4 |
 | Gain ramp from silence to unity and back | −152.4 |
-| Track balance | −178.8 |
-| Send balance and level | −186.7 |
-| Master balance and level | −186.7 |
+| Track balance | −184.9 |
+| Send balance and level | −189.7 |
+| Master balance and level | −189.7 |
 
-For the three ramps, place linear points at 0, 1 and 2 seconds. Use `VOLTYPE 1` for the fader test only. Repeat with both hosts exporting 32-bit float to remove the 24-bit quantisation difference. The respective residuals were −175.6, −175.7 and −183.6 dBFS RMS. The original eight-segment approximation measured −109.7 dBFS against the 24-bit gain ramp. Reimport the RPP to use the new interpolation. Previously saved native projects retain their existing points. Other curved shapes still use subdivision.
+For the three ramps, place linear points at 0, 1 and 2 seconds. Use `VOLTYPE 1` for the fader test only. Repeat with both hosts exporting 32-bit float to remove the 24-bit quantisation difference. The respective residuals were −183.5, −184.0 and −188.0 dBFS RMS. The original eight-segment approximation measured −109.7 dBFS against the 24-bit gain ramp. Reimport the RPP to use the new interpolation. Previously saved native projects retain their existing points. Imported volume curves retain their authored points and tension. Processing interpolates gain between evaluations within each curved segment.
+
+## Repeatable float comparison
+
+On Windows with REAPER installed, build with `cargo build --locked --profile fast -p daw`. Use a disposable REAPER profile that has completed first-run setup. REAPER can write to the profile during the test. An uninitialised profile can open a first-run dialog and time out.
+
+```powershell
+python scripts/compare_reaper.py --config target/compare/test.ini
+```
+
+The script generates temporary RPP files. The volume tests use four seconds of stereo DC at 0.5. Explicit zero fades make unintended changes at either boundary visible. The track gain is 0.25. Each envelope runs from 0.5 to 1 and back to 0.5 over the first two seconds. Both hosts render 48 kHz stereo float. The check rejects invalid samples and compares all 192,000 frames with no shift, gain adjustment or edge exclusion. Each case has a regression threshold in the script.
+
+| Envelope | RMS difference from REAPER 7.86 in dBFS |
+| --- | ---: |
+| Linear gain | −161.77 |
+| Linear fader | −162.34 |
+| Step | −166.15 |
+| Slow start and end | −152.87 |
+| Fast start | −153.24 |
+| Fast end | −153.16 |
+| Bézier at zero tension | −143.07 |
+| Bézier at +0.6 | −133.44 |
+| Bézier at −0.6 | −134.14 |
+
+These checks cover the specified shapes, levels and timing. They do not establish identical interpolation at arbitrary knot spacing, for pooled automation or across third-party processors.
+
+## Panning, mute and summing
+
+New projects use stereo balance with a flat 0 dB pan law. Native files that omit their pan law still load with the original compensated law. Older stereo matrices remain selectable. Track PANMODE 0 applies an independent balance trim, mode 3 adds the pan envelope to static pan, mode 5 narrows the image as it moves and mode 6 places two independent channels. The tests use PANLAW 1, full scale at centre. They do not cover every pan-law flag combination.
+
+The channel tests use left-only and right-only audio in alternating seconds. At width 0.4 and pan +0.25, the modern balance and stereo pan cases both measured −174.60 dBFS RMS against REAPER. The dual pan and opposing balance trim cases matched exactly. The width envelope multiplies the static width. At 48 kHz the 36-frame track mute measured −174.58 dBFS RMS against REAPER with its default 5 ms transition. Imported track and master mute points use this fade. Native mute lanes, take mutes and pooled mute patterns retain their own switching behaviour.
+
+For the moving pan test the reference is the per-sample mathematical pan law with slow and fast-start segments. REAPER's default offline interpolation rounds off the centre crossing in this fixture. The script prints the inter-host residual alongside the two errors relative to the mathematical curve. The measured difference between hosts was −87.80 dBFS RMS. Against the authored shape daw measured −141.55 dBFS and REAPER measured −87.80 dBFS.
+
+The cancellation check sums +0.5, 2⁻²⁷ and −0.5 in that order. Both float exports preserved 2⁻²⁷ on every sample. The previous single-precision sum produced silence. Master pairs now accumulate in double precision before the master chain. Plug-in buses and track audio remain single precision at engine boundaries. Offline VST3 processing requests double precision when the plug-in supports and accepts it.
+
+## Performance and repeatability
+
+The local paired synthetic benchmark used three alternating runs per build, one second of audio at 48 kHz with four synths. The previous executable was built from 8a81156. All seven old-versus-new sample hash comparisons failed as expected after changing the default pan law and master summing. The benchmark still enforces hash equality, so this comparison exits with an error. No performance tolerance checks failed. Repeats on the same build were consistent. The 48-track hash was unchanged across 32, 64, 128 and 256-frame device blocks. The 128-track render produced the same hash with one, four and sixteen threads.
+
+| Audio tracks at 256 frames | Previous median (ms) | Current median (ms) |
+| --- | ---: | ---: |
+| 48 | 135.8 | 141.8 |
+| 128 | 187.7 | 187.3 |
+| 250 | 259.0 | 242.4 |
+| 500 | 387.1 | 439.8 |
+
+The 500-track run took 13.6% longer. These are short synthetic measurements with different output audio and should be repeated on representative projects before drawing general speed conclusions.
 
 ## VST3 comparison
 
 For the plug-in test, use two tracks with two takes each. Select the second take on the left and first on the right. Insert Neural DSP Archetype Plini 2.0.1 VST3 on each track in REAPER and save the RPP there. Check that both hosts load the plug-ins. Repeat with parameter index 0 set to 0.5, stepped down to 0.2 for seconds 2–3 and then restored to 0.5 on both instances.
 
-The automated section measured −36.09 dBFS in daw and −35.85 dBFS in REAPER. The full automated renders differed by −43.03 dBFS RMS. Two renders without automation in REAPER itself differed by −42.93 dBFS RMS. Repeat the same-host check before attributing differences to the importer.
+The automated section measured −36.09 dBFS in daw and −35.85 dBFS in REAPER. The full automated renders differed by −43.04 dBFS RMS in the latest run. Two renders without automation in REAPER itself differed by −42.93 dBFS RMS. Repeat the same-host check before attributing differences to the importer.
 
 For timing, extend both looping items to 24 seconds without parameter automation. Render to stereo 48 kHz 24-bit WAV, rotating the order of the three executables across three runs. Include process startup, plug-in loading, file output and exit. The median times on this machine were 2.189 seconds before export optimisation, 2.174 seconds afterwards and 3.454 seconds in REAPER. The daw files include a one-second tail, the REAPER files end at 24 seconds. Startup costs and plug-in variability limit how far these results generalise.
