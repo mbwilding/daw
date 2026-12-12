@@ -1419,6 +1419,7 @@ version = "0.1.0"
 dependencies = [
  "assert_no_alloc",
  "clap-sys",
+ "concurrent-queue",
  "daw-core",
  "daw-jsfx",
  "daw-vst2-sys",

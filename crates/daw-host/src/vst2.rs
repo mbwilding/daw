@@ -346,7 +346,7 @@ impl crate::Driver for Driver {
         }
         let edits = self.inst.shared.automated.take().map(|(id, v)| (id, v, v)).collect();
         let redraw = self.inst.shared.redraw.swap(false, Ordering::AcqRel);
-        Idle { edits, dirty: redraw, rescan: false, names: redraw }
+        Idle { edits, dirty: redraw, names: redraw, ..Idle::default() }
     }
 
     fn editor(&mut self) -> Option<&mut dyn Editable> {

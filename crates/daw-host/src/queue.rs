@@ -4,12 +4,12 @@ const SIZE: usize = 1024;
 
 pub(crate) struct MainEnd {
     to_audio: rtrb::Producer<(u32, f64)>,
-    from_audio: rtrb::Consumer<(u32, f64)>,
+    from_audio: rtrb::Consumer<(u32, f64, bool)>,
 }
 
 pub(crate) struct AudioEnd {
     from_main: rtrb::Consumer<(u32, f64)>,
-    to_main: rtrb::Producer<(u32, f64)>,
+    to_main: rtrb::Producer<(u32, f64, bool)>,
 }
 
 pub(crate) fn pair() -> (MainEnd, AudioEnd) {
@@ -23,7 +23,7 @@ impl MainEnd {
         let _ = self.to_audio.push((id, value));
     }
 
-    pub fn received(&mut self) -> impl Iterator<Item = (u32, f64)> + '_ {
+    pub fn received(&mut self) -> impl Iterator<Item = (u32, f64, bool)> + '_ {
         std::iter::from_fn(|| self.from_audio.pop().ok())
     }
 }
@@ -36,6 +36,11 @@ impl AudioEnd {
 
     /// A change the plugin made itself, for the main thread to show.
     pub fn report(&mut self, id: u32, value: f64) {
-        let _ = self.to_main.push((id, value));
+        self.report_change(id, value, false);
+    }
+
+    /// Only explicit, recordable control events may feed automation writing.
+    pub fn report_change(&mut self, id: u32, value: f64, live: bool) {
+        let _ = self.to_main.push((id, value, live));
     }
 }

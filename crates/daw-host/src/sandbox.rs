@@ -200,6 +200,14 @@ struct Ev {
 
 #[repr(C)]
 #[derive(Clone, Copy)]
+struct ParamReport {
+    id: u32,
+    live: u32,
+    v: f64,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
 struct Pv {
     id: u32,
     /// The frame it changes at, for a change worked out on the audio thread; main thread
@@ -223,7 +231,7 @@ struct Header {
     params_out: u32,
     event: [Ev; MAX_EVENTS],
     param_in: [Pv; MAX_PARAMS],
-    param_out: [Pv; MAX_PARAMS],
+    param_out: [ParamReport; MAX_PARAMS],
 }
 
 const WIDE: usize = crate::audio::MAX_WIDTH;
@@ -680,7 +688,7 @@ impl Driver for Remote {
             let mut r = R(&b);
             let n = r.u32()?;
             let edits = (0..n).map(|_| Ok((r.u32()?, r.f64()?, r.f64()?))).collect::<Result<_>>()?;
-            Ok((Idle { edits, dirty: r.bool()?, rescan: r.bool()?, names: r.bool()? }, r.bool()?))
+            Ok((Idle { edits, dirty: r.bool()?, rescan: r.bool()?, names: r.bool()?, latency_changed: r.bool()? }, r.bool()?))
         };
         let (idle, open) = read().unwrap_or_default();
         self.window_open = open;
@@ -810,7 +818,7 @@ impl Audio for RemoteAudio {
             }
             let hd = &*h;
             for pv in &hd.param_out[..(hd.params_out as usize).min(MAX_PARAMS)] {
-                self.queue.report(pv.id, pv.v);
+                self.queue.report_change(pv.id, pv.v, pv.live != 0);
             }
         }
     }
@@ -996,7 +1004,7 @@ impl Host {
                 for (id, show, audio) in idle.edits {
                     w = w.u32(id).f64(show).f64(audio);
                 }
-                w.bool(idle.dirty).bool(idle.rescan).bool(idle.names).bool(self.window.is_some())
+                w.bool(idle.dirty).bool(idle.rescan).bool(idle.names).bool(idle.latency_changed).bool(self.window.is_some())
             }
             op::HAS_EDITOR => w.bool(self.driver()?.editor().is_some()),
             op::OPEN_EDITOR => {
@@ -1077,8 +1085,8 @@ impl Host {
                         }
                     }
                     let mut n = 0;
-                    for (id, v) in main.received().take(MAX_PARAMS) {
-                        hd.param_out[n] = Pv { id, frame: 0, v };
+                    for (id, v, live) in main.received().take(MAX_PARAMS) {
+                        hd.param_out[n] = ParamReport { id, live: live.into(), v };
                         n += 1;
                     }
                     hd.params_out = n as u32;

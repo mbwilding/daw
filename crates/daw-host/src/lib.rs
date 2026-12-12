@@ -138,6 +138,7 @@ pub(crate) struct Idle {
     pub dirty: bool,
     /// Its parameter list changed.
     pub rescan: bool,
+    pub latency_changed: bool,
     /// The names it gives its notes changed.
     pub names: bool,
 }

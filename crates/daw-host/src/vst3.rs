@@ -333,12 +333,31 @@ impl IAttributeListTrait for Attributes {
 }
 
 /// Where the plugin's own window reports edits and changes.
-#[derive(Default)]
 struct Handler {
-    edits: Mutex<Vec<(u32, f64)>>,
+    edits: concurrent_queue::ConcurrentQueue<(u32, f64)>,
     restart: AtomicI32,
     /// Its programs or units changed, which may rename its notes.
     names: AtomicBool,
+}
+
+impl Default for Handler {
+    fn default() -> Self {
+        Self { edits: concurrent_queue::ConcurrentQueue::bounded(4096), restart: AtomicI32::new(0), names: AtomicBool::new(false) }
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn editor_queue_is_bounded_and_requests_refresh_on_overflow() {
+    let handler = Handler::default();
+    for id in 0..4096 {
+        assert_eq!(unsafe { handler.performEdit(id, 0.5) }, kResultOk);
+    }
+    assert_eq!(unsafe { handler.performEdit(4096, 0.75) }, kResultFalse);
+    assert_ne!(handler.restart.load(Ordering::Acquire) & RestartFlags_::kParamValuesChanged, 0);
+    for id in 0..4096 {
+        assert_eq!(handler.edits.pop(), Ok((id, 0.5)));
+    }
 }
 
 impl Class for Handler {
@@ -363,8 +382,9 @@ impl IComponentHandlerTrait for Handler {
     }
 
     unsafe fn performEdit(&self, id: ParamID, value: ParamValue) -> tresult {
-        if let Ok(mut e) = self.edits.lock() {
-            e.push((id, value));
+        if self.edits.push((id, value)).is_err() {
+            self.restart.fetch_or(RestartFlags_::kParamValuesChanged, Ordering::Release);
+            return kResultFalse;
         }
         kResultOk
     }
@@ -855,11 +875,12 @@ impl crate::Driver for Driver {
     }
 
     fn idle(&mut self) -> Idle {
-        let edits: Vec<(u32, f64)> = self.inst.handler.edits.lock().map(|mut e| std::mem::take(&mut *e)).unwrap_or_default();
+        let edits = &self.inst.handler.edits;
+        let edits = (0..edits.len()).filter_map(|_| edits.pop().ok()).map(|(id, n)| (id, self.to_plain(id, n), n)).collect::<Vec<_>>();
         let restart = self.inst.handler.restart.swap(0, Ordering::AcqRel);
         let changed = RestartFlags_::kParamValuesChanged | RestartFlags_::kParamTitlesChanged;
         let names = self.inst.handler.names.swap(false, Ordering::AcqRel) || restart != 0;
-        Idle { dirty: !edits.is_empty(), rescan: restart & changed != 0, names, edits: edits.into_iter().map(|(id, n)| (id, self.to_plain(id, n), n)).collect() }
+        Idle { dirty: !edits.is_empty(), rescan: restart & changed != 0, latency_changed: restart & RestartFlags_::kLatencyChanged != 0, names, edits }
     }
 
     fn editor(&mut self) -> Option<&mut dyn Editable> {

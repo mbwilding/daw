@@ -11,7 +11,7 @@ au = []
 clap = ["dep:clap-sys"]
 js = ["dep:daw-jsfx"]
 vst2 = ["dep:daw-vst2-sys"]
-vst3 = ["dep:vst3"]
+vst3 = ["dep:vst3", "dep:concurrent-queue"]
 
 [dependencies]
 assert_no_alloc.workspace = true
@@ -22,6 +22,7 @@ daw-vst2-sys = { workspace = true, optional = true }
 libloading = "0.9"
 log.workspace = true
 rtrb.workspace = true
+concurrent-queue = { version = "2.5", optional = true }
 serde.workspace = true
 serde_yaml_ng.workspace = true
 vst3 = { workspace = true, optional = true }

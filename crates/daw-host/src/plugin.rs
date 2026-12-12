@@ -41,6 +41,8 @@ pub struct Plugin {
     /// The names it gives its notes, as it last said, and whether they changed since asked.
     note_names: Vec<daw_core::note_names::NoteName>,
     names_changed: bool,
+    last_latency: Option<u32>,
+    latency_changed: bool,
 }
 
 /// How long an editor gets to draw itself before its picture is taken.
@@ -84,7 +86,7 @@ fn tidy(v: f64) -> f64 {
 
 impl Plugin {
     fn new(info: &PluginInfo, driver: Box<dyn Driver>) -> Plugin {
-        let mut p = Plugin { info: info.clone(), window: None, embed: None, queue: None, pending: Vec::new(), params: Vec::new(), names: Vec::new(), by_id: HashMap::new(), by_name: HashMap::new(), values: Vec::new(), dirty: false, known: Params::default(), driver, opened: None, pictured: false, keyed: false, extra_pairs: 0, channels: 2, width: 2, rate: 0.0, offline: false, running: std::sync::Weak::new(), note_names: Vec::new(), names_changed: false };
+        let mut p = Plugin { info: info.clone(), window: None, embed: None, queue: None, pending: Vec::new(), params: Vec::new(), names: Vec::new(), by_id: HashMap::new(), by_name: HashMap::new(), values: Vec::new(), dirty: false, known: Params::default(), driver, opened: None, pictured: false, keyed: false, extra_pairs: 0, channels: 2, width: 2, rate: 0.0, offline: false, running: std::sync::Weak::new(), note_names: Vec::new(), names_changed: false, last_latency: None, latency_changed: false };
         p.refresh();
         p.refresh_names();
         p
@@ -378,16 +380,33 @@ impl Plugin {
     }
 
     pub fn latency(&mut self) -> u32 {
-        self.driver.latency()
+        let frames = self.driver.latency();
+        self.last_latency = Some(frames);
+        frames
+    }
+
+    pub fn take_latency_changed(&mut self) -> bool {
+        std::mem::take(&mut self.latency_changed)
     }
 
     /// Run the plugin's main thread work and pick up changes it made. Returns whether any
     /// parameter changed. Call often, from the main thread.
     pub fn idle(&mut self) -> bool {
+        self.idle_with(|_, _| {})
+    }
+
+    /// Editor changes use plain parameter units. Host-scheduled automation
+    /// and processor meter reports must not feed back into recorded lanes.
+    pub fn idle_with(&mut self, mut edit: impl FnMut(u32, f64)) -> bool {
         #[cfg(all(unix, not(target_os = "macos")))]
         crate::editor::pump();
         crate::run_loop::run(std::time::Instant::now());
         let idle = self.driver.idle();
+        if idle.latency_changed {
+            let previous = self.last_latency;
+            let frames = self.latency();
+            self.latency_changed |= previous != Some(frames);
+        }
         if idle.rescan {
             self.refresh();
         }
@@ -396,14 +415,16 @@ impl Plugin {
         }
         let mut changed = idle.dirty || idle.rescan;
         for (id, v, audio) in idle.edits {
+            if v.is_finite() && self.by_id.contains_key(&id) { edit(id, v); }
             changed |= self.note(id, v);
             if let Some(q) = self.queue.as_mut() {
                 q.send(id, audio);
             }
         }
-        let reported: Vec<(u32, f64)> = self.queue.as_mut().map(|q| q.received().collect()).unwrap_or_default();
-        for (id, audio) in reported {
+        let reported: Vec<_> = self.queue.as_mut().map(|q| q.received().collect()).unwrap_or_default();
+        for (id, audio, live) in reported {
             let v = self.driver.plain(id, audio);
+            if live && v.is_finite() && self.by_id.contains_key(&id) { edit(id, v); }
             changed |= self.note(id, v);
         }
         if self.window.as_ref().is_some_and(|w| w.closed()) {

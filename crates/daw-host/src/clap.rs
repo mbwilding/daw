@@ -116,6 +116,7 @@ pub fn describe(path: &Path) -> Result<Vec<PluginInfo>> {
 #[derive(Default)]
 struct Requests {
     callback: AtomicBool,
+    latency: AtomicBool,
     flush: AtomicBool,
     rescan: AtomicBool,
     dirty: AtomicBool,
@@ -169,7 +170,9 @@ unsafe extern "C" fn get_extension(_: *const clap_host, id: *const c_char) -> *c
     }
 }
 
-unsafe extern "C" fn request_restart(_: *const clap_host) {}
+unsafe extern "C" fn request_restart(host: *const clap_host) {
+    if let Some(r) = requests(host) { r.latency.store(true, Ordering::Release); }
+}
 unsafe extern "C" fn request_process(_: *const clap_host) {}
 unsafe extern "C" fn request_callback(h: *const clap_host) {
     if let Some(r) = requests(h) {
@@ -219,7 +222,9 @@ unsafe extern "C" fn names_changed(h: *const clap_host) {
 }
 static NOTE_NAME: clap_host_note_name = clap_host_note_name { changed: Some(names_changed) };
 
-unsafe extern "C" fn latency_changed(_: *const clap_host) {}
+unsafe extern "C" fn latency_changed(host: *const clap_host) {
+    if let Some(r) = requests(host) { r.latency.store(true, Ordering::Release); }
+}
 static LATENCY: clap_host_latency = clap_host_latency { changed: Some(latency_changed) };
 
 unsafe extern "C" fn resize_hints_changed(_: *const clap_host) {}
@@ -365,10 +370,26 @@ unsafe extern "C" fn report(list: *const clap_output_events, e: *const clap_even
     unsafe {
         if (*e).space_id == CLAP_CORE_EVENT_SPACE_ID && (*e).type_ == CLAP_EVENT_PARAM_VALUE {
             let v = &*(e as *const clap_event_param_value);
-            (*((*list).ctx as *mut AudioEnd)).report(v.param_id, v.value);
+            let live = v.header.flags & (CLAP_EVENT_IS_LIVE | CLAP_EVENT_DONT_RECORD) == CLAP_EVENT_IS_LIVE
+                && v.note_id == -1 && v.channel == -1 && v.key == -1 && v.port_index == -1;
+            (*((*list).ctx as *mut AudioEnd)).report_change(v.param_id, v.value, live);
         }
     }
     true
+}
+
+#[cfg(test)]
+#[test]
+fn only_live_global_events_feed_the_automation_recorder() {
+    let (mut main, mut audio) = crate::queue::pair();
+    let out = clap_output_events { ctx: (&mut audio as *mut AudioEnd).cast(), try_push: Some(report) };
+    for (flags, channel) in [(0, -1), (CLAP_EVENT_IS_LIVE, -1), (CLAP_EVENT_IS_LIVE | CLAP_EVENT_DONT_RECORD, -1), (CLAP_EVENT_IS_LIVE, 1)] {
+        let mut event = param_event(12, 0.4, 0);
+        event.header.flags = flags;
+        event.channel = channel;
+        assert!(unsafe { report(&out, &event.header) });
+    }
+    assert_eq!(main.received().map(|(_, _, live)| live).collect::<Vec<_>>(), [false, true, false, false]);
 }
 
 fn param_event(id: u32, value: f64, time: u32) -> clap_event_param_value {
@@ -640,7 +661,7 @@ impl crate::Driver for Driver {
         {
             unsafe { f(self.inst.plugin) };
         }
-        let mut idle = Idle { dirty: r.dirty.swap(false, Ordering::AcqRel), rescan: r.rescan.swap(false, Ordering::AcqRel), names: r.names.swap(false, Ordering::AcqRel), ..Idle::default() };
+        let mut idle = Idle { latency_changed: r.latency.swap(false, Ordering::AcqRel), dirty: r.dirty.swap(false, Ordering::AcqRel), rescan: r.rescan.swap(false, Ordering::AcqRel), names: r.names.swap(false, Ordering::AcqRel), ..Idle::default() };
         if r.flush.swap(false, Ordering::AcqRel) && !self.inst.active.load(Ordering::Acquire) {
             idle.edits = self.flush(&[]).into_iter().map(|(id, v)| (id, v, v)).collect();
         }
