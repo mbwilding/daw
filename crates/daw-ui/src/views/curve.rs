@@ -346,12 +346,12 @@ fn draw(s: &State, f: &Frame, pts: &[Point], dots: usize, picked: &[usize]) -> S
         }
         match a.shape {
             Ease::Square => line.push([xb, ya]),
-            shape => {
+            _ => {
                 let n = ((xb - xa).abs() / 3.0).clamp(1.0, 64.0) as usize;
                 for k in 1..n {
                     let u = k as f64 / n as f64;
                     let at = a.at + (b.at - a.at) * u;
-                    line.push([f.x(t, at), f.y(a.value + (b.value - a.value) * shape.ease(a.tension, u))]);
+                    line.push([f.x(t, at), f.y(a.interpolate(*b, u))]);
                 }
             }
         }

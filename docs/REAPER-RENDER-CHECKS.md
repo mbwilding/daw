@@ -7,6 +7,7 @@ Run these from the repository root. They exercise import, native save and reopen
 ```sh
 cargo test --locked -p daw-engine imported_loop_passes
 cargo test --locked -p daw-engine reaper_envelopes_follow
+cargo test --locked -p daw-engine reaper_gain_ramps
 cargo test --locked -p daw-engine short_mutes_and_send_reopens
 cargo test --locked -p daw-engine imported_master_items
 cargo test --locked -p daw-core disabled_item_only_envelopes
@@ -27,10 +28,14 @@ The following residuals are RMS levels of the sample-by-sample difference. REAPE
 | --- | ---: |
 | Two dry tracks with selected take and lane | −171.8 |
 | 36-frame level step | −175.2 |
-| Gain ramp from 0.5 to 1 to 0.5 over two seconds | −109.7 |
+| Gain ramp from 0.5 to 1 to 0.5 over two seconds | −152.4 |
+| Same points with fader scaling | −152.4 |
+| Gain ramp from silence to unity and back | −152.4 |
 | Track balance | −178.8 |
 | Send balance and level | −186.7 |
 | Master balance and level | −186.7 |
+
+For the three ramps, place linear points at 0, 1 and 2 seconds. Use `VOLTYPE 1` for the fader test only. Repeat with both hosts exporting 32-bit float to remove the 24-bit quantisation difference. The respective residuals were −175.6, −175.7 and −183.6 dBFS RMS. The original eight-segment approximation measured −109.7 dBFS against the 24-bit gain ramp. Reimport the RPP to use the new interpolation. Previously saved native projects retain their existing points. Other curved shapes still use subdivision.
 
 ## VST3 comparison
 

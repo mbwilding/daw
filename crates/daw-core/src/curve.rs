@@ -20,9 +20,14 @@ pub enum Shape {
     FastEnd,
     /// Bend by the point's tension: towards a fast start below 0, a fast end above.
     Bezier,
+    /// Imported dB points connected in linear amplitude.
+    LinearGain,
+    /// Imported dB points connected in REAPER fader position.
+    LinearFader,
 }
 
 impl Shape {
+    // Only offer shapes that also make sense for tempo, MIDI and arbitrary parameters.
     pub const ALL: [Shape; 6] = [Shape::Linear, Shape::Square, Shape::Slow, Shape::FastStart, Shape::FastEnd, Shape::Bezier];
 
     pub fn label(self) -> &'static str {
@@ -33,6 +38,8 @@ impl Shape {
             Shape::FastStart => "Fast start",
             Shape::FastEnd => "Fast end",
             Shape::Bezier => "Bezier",
+            Shape::LinearGain => "Linear gain",
+            Shape::LinearFader => "Linear fader",
         }
     }
 
@@ -40,7 +47,7 @@ impl Shape {
     pub fn ease(self, tension: f64, u: f64) -> f64 {
         let u = u.clamp(0.0, 1.0);
         match self {
-            Shape::Linear => u,
+            Shape::Linear | Shape::LinearGain | Shape::LinearFader => u,
             Shape::Square => {
                 if u >= 1.0 {
                     1.0
@@ -72,9 +79,44 @@ pub struct Point {
     pub tension: f64,
 }
 
+/// REAPER's fader: gain is `FADER_K * x * (1 + x)` where `x` is the cube of the fader's place
+/// from 0 to 1, so the top is +12 dB and unity sits at 716.2 of 1000.
+const FADER_K: f64 = 1.990_535_852_767_486;
+
+/// The gain at a place on REAPER's fader, from 0 to 1000.
+pub(crate) fn fader_gain(pos: f64) -> f64 {
+    let x = (pos.max(0.0) / 1000.0).powi(3);
+    FADER_K * x * (1.0 + x)
+}
+
+/// Where on REAPER's fader a gain sits, from 0 to 1000.
+pub(crate) fn fader_pos(gain: f64) -> f64 {
+    let x = ((1.0 + 4.0 * gain.max(0.0) / FADER_K).sqrt() - 1.0) / 2.0;
+    1000.0 * x.cbrt()
+}
+
 impl Point {
     pub fn new(at: f64, value: f64) -> Point {
         Point { at, value, shape: Shape::Linear, tension: 0.0 }
+    }
+
+    /// Evaluate the stretch in its authored scale. Values exposed to the lane stay in dB
+    /// for volume, so editing, drawing and rendering all use the same endpoints.
+    pub fn interpolate(self, next: Point, u: f64) -> f64 {
+        let t = self.shape.ease(self.tension, u);
+        if !matches!(self.shape, Shape::LinearGain | Shape::LinearFader) {
+            return self.value + (next.value - self.value) * t;
+        }
+        if t == 0.0 || self.value == next.value { return self.value }
+        if t == 1.0 { return next.value }
+        let position = |db: f64| {
+            let gain = if db <= crate::automation::VOLUME_MIN { 0.0 } else { 10f64.powf(db / 20.0) };
+            if self.shape == Shape::LinearFader { fader_pos(gain) } else { gain }
+        };
+        let a = position(self.value);
+        let pos = a + (position(next.value) - a) * t;
+        let gain = if self.shape == Shape::LinearFader { fader_gain(pos) } else { pos };
+        (20.0 * gain.log10()).max(crate::automation::VOLUME_MIN)
     }
 
     pub fn shaped(self, shape: Shape) -> Point {
@@ -131,7 +173,7 @@ pub fn value_at(p: &[Point], at: f64) -> Option<f64> {
     if span <= 0.0 {
         return Some(b.value);
     }
-    Some(a.value + (b.value - a.value) * a.shape.ease(a.tension, (at - a.at) / span))
+    Some(a.interpolate(*b, (at - a.at) / span))
 }
 
 #[cfg(test)]

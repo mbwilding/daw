@@ -2,7 +2,7 @@
 //! one makes a .daw.
 
 use crate::automation::{AutoItem, Lane, Mode, Target, VOLUME_MIN};
-use crate::curve::{Curve, Point, Shape};
+use crate::curve::{Curve, Point, Shape, fader_gain, fader_pos};
 use crate::file::FileError;
 use crate::flow::{INPUT, Link};
 use crate::group::{Group, GroupId, Membership, Role, Vca};
@@ -1435,25 +1435,8 @@ impl Scale {
     }
 }
 
-/// The points put between two of a volume envelope's, so a lane moving in dB follows REAPER's
-/// line, which moves in gain or along its fader.
+/// Only curved segments still need subdivision.
 const GAIN_STEPS: usize = 8;
-
-/// REAPER's fader: gain is `FADER_K * x * (1 + x)` where `x` is the cube of the fader's place
-/// from 0 to 1, so the top is +12 dB and unity sits at 716.2 of 1000.
-const FADER_K: f64 = 1.990_535_852_767_486;
-
-/// The gain at a place on REAPER's fader, from 0 to 1000.
-fn fader_gain(pos: f64) -> f64 {
-    let x = (pos.max(0.0) / 1000.0).powi(3);
-    FADER_K * x * (1.0 + x)
-}
-
-/// Where on REAPER's fader a gain sits, from 0 to 1000.
-fn fader_pos(gain: f64) -> f64 {
-    let x = ((1.0 + 4.0 * gain.max(0.0) / FADER_K).sqrt() - 1.0) / 2.0;
-    1000.0 * x.cbrt()
-}
 
 /// An envelope chunk's points as a lane's line, and whether it's off.
 fn envelope(c: &Chunk, scale: Scale) -> (Option<Curve>, bool) {
@@ -1536,6 +1519,10 @@ fn gain_points(raw: &[Point], fader: bool) -> Vec<Point> {
         let next = raw.get(k + 1).filter(|n| p.shape != Shape::Square && n.at > p.at && (n.value - p.value).abs() > 1e-9);
         match next {
             None => out.push(Point { value: to_db(p.value), ..*p }),
+            Some(_) if p.shape == Shape::Linear => {
+                let shape = if fader { Shape::LinearFader } else { Shape::LinearGain };
+                out.push(Point::new(p.at, to_db(p.value)).shaped(shape));
+            }
             Some(n) => {
                 out.push(Point::new(p.at, to_db(p.value)));
                 let (a, b) = (place(p.value), place(n.value));
@@ -3697,10 +3684,10 @@ RENDER_1X {fields}"));
         assert_eq!(lanes.len(), 2);
         assert_eq!(lanes[0].target, Target::Volume);
         let pts = &lanes[0].curve.points;
-        assert_eq!(pts.len(), GAIN_STEPS + 1, "a line in gain is followed in dB");
-        assert_eq!((pts[0].at, pts[0].value, pts[0].shape), (0.0, 0.0, Shape::Linear));
-        let mid = &pts[GAIN_STEPS / 2];
-        assert!(close(mid.at, 1.0) && (mid.value - 20.0 * 0.75f64.log10()).abs() < 1e-3, "halfway in gain: {mid:?}");
+        assert_eq!(pts.len(), 2);
+        assert_eq!((pts[0].at, pts[0].value, pts[0].shape), (0.0, 0.0, Shape::LinearGain));
+        let mid = lanes[0].curve.value_at(1.0).unwrap();
+        assert!((mid - 20.0 * 0.75f64.log10()).abs() < 1e-6, "halfway in gain: {mid:?}");
         let last = pts.last().unwrap();
         assert!((last.value + 6.0206).abs() < 1e-3 && last.shape == Shape::Square);
         assert!(lanes[1].off && lanes[1].target == Target::Pan);
@@ -3732,10 +3719,11 @@ RENDER_1X {fields}"));
               >
             >",
         );
-        let pts = &p.tracks[0].automation[0].curve.points;
-        let mid = &pts[GAIN_STEPS / 2];
+        let curve = &p.tracks[0].automation[0].curve;
+        assert_eq!(curve.points.len(), 2);
+        let mid = curve.value_at(0.5).unwrap();
         let want = fader_gain((fader_pos(0.5) + fader_pos(2.0)) / 2.0);
-        assert!(close(mid.at, 0.5) && (mid.value - 20.0 * want.log10()).abs() < 1e-3, "{mid:?}");
+        assert!((mid - 20.0 * want.log10()).abs() < 1e-6, "{mid:?}");
         assert!(want < 1.25 - 1e-3, "halfway along the fader is below halfway in gain");
     }
 

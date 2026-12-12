@@ -211,6 +211,46 @@ mod tests {
     use super::*;
 
     #[test]
+    fn reaper_gain_ramps_follow_the_authored_scale_after_reopening() {
+        for fader in [0, 1] {
+            let text = format!("<REAPER_PROJECT
+              <TRACK
+                VOLPAN 0.25 0 -1 -1 1
+                <VOLENV2
+                  VOLTYPE {fader}
+                  PT 0 0.5 0
+                  PT 1 1 0
+                  PT 2 0.5 0
+                >
+                <ITEM
+                  POSITION 0
+                  LENGTH 3
+                  <SOURCE WAVE
+                    FILE signal.wav
+                  >
+                >
+              >
+            >");
+            let p = daw_core::rpp::read(&text, Path::new(".")).unwrap();
+            let p = daw_core::file::from_str(&daw_core::file::to_string(&p).unwrap()).unwrap();
+            let clip = Arc::new(Clip::from_planes("signal.wav", 48000, [vec![1.0; 144000], vec![1.0; 144000]]));
+            let out = render(&p, 48000, &Default::default(), |_| Some(clip.clone()), |_| {});
+            for i in 480..96000 {
+                let t = 1.0 - (i as f64 / 48000.0 - 1.0).abs();
+                let gain = if fader == 0 {
+                    0.5 + 0.5 * t
+                } else {
+                    let x = (0.5924487 + (0.71621785 - 0.5924487) * t).powi(3);
+                    1.99053585 * x * (1.0 + x)
+                };
+                for &sample in &out[2*i..2*i+2] {
+                    assert!((sample as f64 - gain * 0.25).abs() < 2e-7, "scale {fader}, frame {i}, sample {sample}, gain {gain}");
+                }
+            }
+        }
+    }
+
+    #[test]
     fn reaper_envelopes_follow_the_static_track_send_and_master_controls() {
         let text = "<REAPER_PROJECT
           MASTER_VOLUME 0.5 0.25 -1 -1 1

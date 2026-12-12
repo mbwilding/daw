@@ -2001,16 +2001,24 @@ impl GainClock<'_> {
         if self.span.backward() { return (start + 1, self.secs(start)) }
         let now = self.secs(start);
         let mut edge = f64::INFINITY;
+        let mut limit = n;
         for lane in lanes {
             let points = &lane.curve.points;
-            if let Some(p) = points.get(points.partition_point(|p| p.at <= now)) {
+            let i = points.partition_point(|p| p.at <= now);
+            if let Some(p) = points.get(i) {
                 edge = edge.min(p.at);
+                // Fader position is nonlinear in amplitude. Bound the length of each
+                // gain chord relative to the ramp, down to one sample for fast moves.
+                if i > 0 && points[i - 1].shape == daw_core::Shape::LinearFader {
+                    let frames = (p.at - points[i - 1].at) * self.rate;
+                    limit = limit.min(start.saturating_add(((frames / 4096.0) as usize).max(1)));
+                }
             }
             for item in &lane.items {
                 if let Some(t) = item.next_boundary(now) { edge = edge.min(t); }
             }
         }
-        if edge > self.secs(n) { return (n, self.secs(n)) }
+        if edge > self.secs(limit) { return (limit, self.secs(limit)) }
         let end = self.span.at[..n].partition_point(|x| (self.span.pos as f64 + x) / self.rate < edge).max(start + 1);
         // Approach a step from the left. The next slice starts with the new value.
         (end, edge.next_down().max(now))
