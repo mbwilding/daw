@@ -107,7 +107,9 @@ impl State {
         let dir = r.original.as_deref().and_then(|o| file::folder(o).ok()).or_else(|| file::folder(&project).ok()).unwrap_or_default();
         match file::read_in(&project, &dir) {
             Ok((p, _)) => {
+                let missing = daw_session::missing_files(&p);
                 self.replace_project(p, r.original);
+                self.missing = crate::views::missing::Missing::new(missing);
                 self.history.touch();
                 remove(kept());
                 self.notice = Some("Recovered unsaved changes. Save to keep them.".into());

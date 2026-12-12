@@ -179,6 +179,7 @@ pub struct State {
     /// The modulation source being renamed: the effect's owner, its slot and the source.
     pub renaming_source: Option<(Option<TrackId>, usize, usize)>,
     pub rename: TextEdit,
+    pub missing: Option<views::missing::Missing>,
     pub save_dialog: Option<views::save::SaveDialog>,
     pub render_dialog: Option<views::render::RenderDialog>,
     pub render_name: TextEdit,
@@ -656,6 +657,7 @@ impl State {
             renaming_take_marker: None,
             renaming_source: None,
             rename: TextEdit::new(""),
+            missing: None,
             save_dialog: None,
             render_dialog: None,
             render_name: TextEdit::new(""),
@@ -1624,6 +1626,7 @@ impl State {
             }
         }
         self.path = path;
+        self.missing = None;
         self.history = History::default();
         self.selected = self.project.tracks.first().map(|t| t.id);
         self.renaming = None;
@@ -1719,10 +1722,10 @@ impl State {
     /// yet, so saving asks where to keep it. Files that had moved and were found by name in
     /// the project's folder leave the project changed, so saving keeps where they were found.
     pub fn try_open(&mut self, path: &Path) -> Result<(), String> {
-        let (mut p, found) = file::open_found(path).map_err(|e| format!("Could not open {}: {e}", path.display()))?;
-        p.name = project_name(path);
-        let reaper = daw_core::rpp::is_rpp(path);
-        self.replace(p, (!reaper).then(|| path.to_path_buf()));
+        let opened = daw_session::open(path)?;
+        let found = opened.found;
+        self.replace(opened.project, opened.path);
+        self.missing = views::missing::Missing::new(opened.missing);
         if !found.is_empty() {
             self.history.touch();
             for (from, to) in &found {
@@ -1730,11 +1733,11 @@ impl State {
             }
         }
         let shown = crate::kit::shown(path);
-        self.notice = Some(match (reaper, found.len()) {
-            (true, _) => format!("Opened {shown} from REAPER: save to keep it as a daw project"),
-            (false, 0) => format!("Opened {shown}"),
-            (false, 1) => format!("Opened {shown}: found 1 moved file by name in its folder"),
-            (false, n) => format!("Opened {shown}: found {n} moved files by name in its folder"),
+        self.notice = Some(match (file::import_format(path), found.len()) {
+            (Some(f), _) => format!("Opened {shown} from {}: save to keep it as a daw project", f.name),
+            (None, 0) => format!("Opened {shown}"),
+            (None, 1) => format!("Opened {shown}: found 1 moved file by name in its folder"),
+            (None, n) => format!("Opened {shown}: found {n} moved files by name in its folder"),
         });
         log::info!("opened {}", path.display());
         self.remember_recent(path);
@@ -1817,18 +1820,16 @@ impl State {
     }
 
     pub fn try_save(&mut self, path: &Path) -> Result<(), String> {
-        if daw_core::rpp::is_rpp(path) {
-            return Err(format!("REAPER projects only open here: save as a .{} file", file::EXTENSION));
-        }
+        self.save_with_media(path, daw_core::gather::MediaMode::Leave).map(|_| ())
+    }
+
+    pub(crate) fn save_with_media(&mut self, path: &Path, mode: daw_core::gather::MediaMode) -> Result<daw_core::gather::Gathered, String> {
         self.capture_plugins();
-        self.project.name = project_name(path);
-        file::save(&self.project, path).map_err(|e| format!("Could not save: {e}"))?;
-        self.path = Some(path.to_path_buf());
-        self.history.mark_saved();
+        let report = daw_session::save(&mut self.project, &mut self.history, &mut self.path, path, mode)?;
         log::info!("saved {}", path.display());
         self.remember_recent(path);
         self.notice = Some(format!("Saved {}", crate::kit::shown(path)));
-        Ok(())
+        Ok(report)
     }
 
     pub fn device_summary(&self) -> (String, bool) {
@@ -1855,19 +1856,13 @@ impl State {
 /// How long a notice stays up, unless the pointer is on it.
 pub(crate) const NOTICE_SECS: f64 = 3.0;
 
-pub(crate) fn project_name(path: &Path) -> String {
-    path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "Untitled".into())
-}
-
 fn dialog(title: &str, near: Option<&Path>) -> FileDialogOptions {
     FileDialogOptions {
         title: title.into(),
         directory: near.and_then(|p| p.parent()).map(Path::to_path_buf).or_else(crate::views::browser::documents),
-        filters: vec![
-            ("Projects".into(), vec![file::EXTENSION.into(), daw_core::rpp::EXTENSION.into()]),
-            ("daw project".into(), vec![file::EXTENSION.into()]),
-            ("REAPER project".into(), vec![daw_core::rpp::EXTENSION.into()]),
-        ],
+        filters: std::iter::once(("Projects".into(), file::FORMATS.iter().map(|f| f.extension.into()).collect()))
+            .chain(file::FORMATS.iter().map(|f| (format!("{} project", f.name), vec![f.extension.into()])))
+            .collect(),
         ..FileDialogOptions::default()
     }
 }
@@ -1973,7 +1968,7 @@ pub(crate) fn tick(s: &mut State, t: f64) -> bool {
     let lane = s.lives.lane_width.get();
     s.autosave_tick();
     s.fit_piano();
-    let mut rebuild = s.notice_tick(t) | s.pace_effects(dt) | s.collab_tick(t);
+    let mut rebuild = s.poll_missing() | s.notice_tick(t) | s.pace_effects(dt) | s.collab_tick(t);
     rebuild |= s.surfaces_tick(t, dt) | s.colour_poll();
     rebuild |= s.media_poll() | s.render_poll() | s.freeze_poll() | s.glue_poll() | s.transients_poll() | s.split_preview_tick() | s.subproject_poll() | s.resolve_param_lanes() | s.eq_match_poll() | s.palette_poll() | s.panels_poll() | s.record_poll() | s.plugin_scan_poll() | s.code_poll() | s.capture_poll() | s.models_poll() | s.browser.poll() | s.pictures_poll() | s.thumbs.poll();
     let routing = s.ease_slots(dt);

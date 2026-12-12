@@ -1,0 +1,195 @@
+//! Project lifecycle shared by the desktop and headless sessions.
+
+pub mod recording;
+
+use daw_core::{History, Project, file, gather::{self, Gathered, MediaMode}};
+use std::path::{Path, PathBuf};
+
+pub fn project_name(path: &Path) -> String {
+    path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "Untitled".into())
+}
+
+pub struct Opened {
+    pub project: Project,
+    pub path: Option<PathBuf>,
+    pub found: file::Found,
+    pub missing: Vec<PathBuf>,
+}
+
+pub fn open(path: &Path) -> Result<Opened, String> {
+    let (mut project, found) = file::open_found(path).map_err(|e| format!("Could not open {}: {e}", path.display()))?;
+    project.name = project_name(path);
+    let missing = missing_files(&project);
+    Ok(Opened { project, path: file::import_format(path).is_none().then(|| path.to_owned()), found, missing })
+}
+
+pub fn destination(folder: &Path, name: &str, subfolder: bool) -> Result<PathBuf, String> {
+    let name = name.trim();
+    if matches!(name, "" | "." | "..") || name.contains(['/', '\\', ':', '*', '?', '"', '<', '>', '|']) {
+        return Err("Give the project a valid file name without directory separators".into());
+    }
+    let path = gather::project_path(folder, name, subfolder);
+    std::fs::create_dir_all(file::folder(&path).map_err(|e| e.to_string())?).map_err(|e| format!("Could not make the project folder: {e}"))?;
+    Ok(path)
+}
+
+/// Runs on the control side. A failed write leaves the active session and its sources intact.
+pub fn save(project: &mut Project, history: &mut History, current: &mut Option<PathBuf>, path: &Path, mode: MediaMode) -> Result<Gathered, String> {
+    if let Some(format) = file::import_format(path) {
+        return Err(format!("{} projects only open here: save as a .{} file", format.name, file::EXTENSION));
+    }
+    let dir = file::folder(path).map_err(|e| e.to_string())?;
+    let mut snapshot = project.clone();
+    let name = project_name(path);
+    snapshot.name.clone_from(&name);
+    let staged = gather::stage(&mut snapshot, &dir, mode).map_err(|e| format!("Could not gather media: {e}"))?;
+    file::save_snapshot(snapshot, path).map_err(|e| format!("Could not save: {e}"))?;
+    project.name = name;
+    *current = Some(path.to_owned());
+    let report = staged.commit(project, history);
+    history.mark_saved();
+    Ok(report)
+}
+
+/// Include artwork, instruments and effects, but skip built-ins and renderable subprojects.
+pub fn missing_files(project: &Project) -> Vec<PathBuf> {
+    let mut seen = std::collections::HashSet::new();
+    let mut missing = Vec::new();
+    daw_core::paths::each(project, &mut |_, path| {
+        if !path.as_os_str().is_empty() && seen.insert(path) && !daw_core::builtin::is_builtin(path)
+            && !path.is_file() && !daw_core::rpp::proxy_of(path).is_some_and(|p| p.is_file())
+        {
+            missing.push(path.clone());
+        }
+    });
+    missing
+}
+
+/// Build the bounded directory index once on a worker, without borrowing the session.
+pub fn search(dir: &Path, missing: &[PathBuf]) -> file::Found {
+    search_until(dir, missing, &std::sync::atomic::AtomicBool::new(false))
+}
+
+pub fn search_until(dir: &Path, missing: &[PathBuf], cancelled: &std::sync::atomic::AtomicBool) -> file::Found {
+    let finder = daw_core::paths::Finder::scan(dir, cancelled);
+    missing.iter().take_while(|_| !cancelled.load(std::sync::atomic::Ordering::Relaxed)).filter_map(|p| finder.find(p).map(|to| (p.clone(), to))).collect()
+}
+
+pub fn relink(project: &mut Project, history: &mut History, found: &file::Found) {
+    let paths: std::collections::HashMap<_, _> = found.iter().map(|(from, to)| (from.as_path(), to)).collect();
+    let mut changed = false;
+    let mut remap = |path: &mut PathBuf| {
+        if let Some(to) = paths.get(path.as_path()) && path != *to {
+            path.clone_from(to);
+            changed = true;
+        }
+    };
+    daw_core::paths::files_mut(project, &mut remap);
+    history.files_mut(&mut remap);
+    if changed {
+        history.touch();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use daw_core::{Edit, Item, FxSlot, instrument::{Instrument, Sampler, Zone}};
+    use std::fs;
+
+    fn song(path: &Path) -> Project {
+        let mut p = Project::default();
+        let mut t = p.new_track();
+        t.items.push(Item::audio(path, 0.0, 1.0));
+        p.tracks.push(t);
+        p
+    }
+
+    #[test]
+    fn failed_move_rolls_back_and_preserves_the_live_session() {
+        let root = tempfile::tempdir().unwrap();
+        let wav = root.path().join("kick.wav");
+        fs::write(&wav, b"kick").unwrap();
+        let mut p = song(&wav);
+        let mut current = Some(root.path().join("Old.daw"));
+        let mut history = History::default();
+        let original = p.name.clone();
+        let path = destination(root.path(), "Song", true).unwrap();
+        fs::create_dir(&path).unwrap();
+        assert!(save(&mut p, &mut history, &mut current, &path, MediaMode::Move).is_err());
+        assert_eq!(p.name, original);
+        assert_eq!(current.unwrap(), root.path().join("Old.daw"));
+        assert!(!history.dirty());
+        assert_eq!(p.media().next().unwrap(), wav);
+        assert_eq!(fs::read(wav).unwrap(), b"kick");
+        assert_eq!(fs::read_dir(path.parent().unwrap().join("Audio")).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn shared_sample_is_never_moved_and_unrelated_tmp_survives() {
+        let root = tempfile::tempdir().unwrap();
+        let wav = root.path().join("snare.wav");
+        fs::write(&wav, b"snare").unwrap();
+        let mut p = song(&wav);
+        let zone = Zone { path: wav.clone(), root: 60, low: 0, high: 127 };
+        p.tracks[0].fx.push(FxSlot::instrument(Instrument::Sampler(Sampler { zones: vec![zone], one_shot: false, attack: 0.0, release: 0.1, gain_db: 0.0 })));
+        let path = destination(root.path(), "Song", true).unwrap();
+        let tmp = path.with_extension("tmp");
+        fs::write(&tmp, b"unrelated").unwrap();
+        let report = save(&mut p, &mut History::default(), &mut None, &path, MediaMode::Move).unwrap();
+        assert_eq!((report.copied, report.samples_kept, report.moved), (1, 1, 0));
+        assert!(wav.exists());
+        assert_eq!(fs::read(tmp).unwrap(), b"unrelated");
+        let paths: Vec<_> = p.media().collect();
+        assert_eq!(paths[0], paths[1]);
+        assert!(paths[0].starts_with(path.parent().unwrap().join("Audio/Samples")));
+    }
+
+    #[test]
+    fn moving_keeps_undo_and_redo_playable() {
+        let root = tempfile::tempdir().unwrap();
+        let wav = root.path().join("bass.wav");
+        fs::write(&wav, b"bass").unwrap();
+        let mut p = song(&wav);
+        let track = p.tracks[0].id;
+        let mut h = History::default();
+        h.apply(&mut p, "replace", Edit::SetItems { track, items: vec![Item::audio(&wav, 1.0, 1.0)] }).unwrap();
+        let path = destination(root.path(), "Song", true).unwrap();
+        save(&mut p, &mut h, &mut None, &path, MediaMode::Move).unwrap();
+        assert!(!wav.exists());
+        h.undo(&mut p).unwrap();
+        assert!(p.media().next().unwrap().is_file());
+        h.redo(&mut p).unwrap();
+        assert!(p.media().next().unwrap().is_file());
+    }
+
+    #[test]
+    fn native_and_imported_projects_share_offline_recovery() {
+        let root = tempfile::tempdir().unwrap();
+        let native = root.path().join("Session.DAW");
+        let imported = root.path().join("Session.RPP");
+        file::save(&song(&root.path().join("lost.wav")), &native).unwrap();
+        let text = "<REAPER_PROJECT 0.1\n<TRACK\n<ITEM\nPOSITION 0\nLENGTH 1\n<SOURCE WAVE\nFILE lost.wav\n>\n>\n>\n>\n";
+        fs::write(&imported, text).unwrap();
+        let elsewhere = tempfile::tempdir().unwrap();
+        fs::create_dir(elsewhere.path().join("one")).unwrap();
+        let to = elsewhere.path().join("one/lost.wav");
+        fs::write(&to, b"source").unwrap();
+        for path in [&native, &imported] {
+            assert!(file::is_project(path));
+            let mut opened = open(path).unwrap();
+            assert_eq!(opened.path.is_some(), path == &native);
+            assert_eq!(opened.missing.len(), 1);
+            let found = search(elsewhere.path(), &opened.missing);
+            let mut h = History::default();
+            relink(&mut opened.project, &mut h, &found);
+            assert!(h.dirty());
+            assert_eq!(opened.project.media().next().unwrap(), to);
+            assert!(save(&mut opened.project, &mut h, &mut opened.path, &imported, MediaMode::Leave).is_err());
+            assert_eq!(fs::read_to_string(&imported).unwrap(), text);
+        }
+        fs::create_dir(elsewhere.path().join("two")).unwrap();
+        fs::write(elsewhere.path().join("two/lost.wav"), b"other").unwrap();
+        assert!(search(elsewhere.path(), &[root.path().join("lost.wav")]).is_empty());
+    }
+}

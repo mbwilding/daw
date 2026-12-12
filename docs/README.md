@@ -75,6 +75,16 @@ The render dialog can also add a render to the queue, which keeps the project as
 
 Settings, autosaves and crash reports live in `%APPDATA%\daw` on Windows, `~/Library/Application Support/daw` on macOS and `~/.local/share/daw` on Linux. Put an empty file named `portable` next to the program to keep them in a `data` folder beside it instead. If daw ever panics it writes a report with a backtrace and the latest log to the `crashes` folder there, says so on the next start, and Help > Show crash reports opens the folder. Reports stay on your machine.
 
+## Opening projects and locating missing media
+
+Open a native `.daw` file or import a REAPER `.rpp`. Imports open without a save destination so the original stays intact. The file picker, drag and drop, scripts and command-line readers use the formats registered in `daw_core::file::FORMATS`.
+
+When media has moved, the loader looks for matching filenames in the project folder and its subfolders. It favours matching parent folders, then shallower paths. Equally good matches stay offline for you to choose. In **Missing media**, use **Browse** to pick a replacement, including a renamed file, or **Search folder** to look for all remaining files. Searches examine up to 100,000 entries through eight levels of subfolders. **Skip** leaves one file offline. **Offline all** keeps all remaining paths for later. Use **File → Find missing media** to try again. Save to keep new links.
+
+Over MCP the `file` tool returns pending paths on open. Use `missing` to rescan, `locate` with a file for the first pending path or a directory for all pending paths, `skip` for one file or `offline` for all.
+
+Save As stages copies before writing the project. Move removes originals only after the project has been saved, so it needs space for the copies. Instrument samples stay in their original library even when a timeline item uses the same file.
+
 ## Item names
 
 Take markers show on items as REAPER draws them: Item > Take > Add take marker at cursor puts one on the selected items, drag one to move it, double click to rename it and right click to rename or delete it; Item > Take > Delete take markers clears them. A track's playback offset, which moves its items earlier or later in milliseconds, is set in its Routing window, where REAPER has it.

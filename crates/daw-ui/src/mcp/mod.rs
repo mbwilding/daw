@@ -521,6 +521,32 @@ mod tests {
     }
 
     #[test]
+    fn missing_media_can_be_skipped_rescanned_and_located() {
+        let root = daw_core::scratch::path("daw-mcp-missing");
+        std::fs::create_dir_all(&root).unwrap();
+        let file = root.join("Song.daw");
+        let mut p = daw_core::Project::default();
+        let mut t = p.new_track();
+        let original = root.join("lost.wav");
+        t.items.push(daw_core::Item::audio(&original, 0.0, 1.0));
+        p.tracks.push(t);
+        daw_core::file::save(&p, &file).unwrap();
+        let mut s = State::new();
+        assert!(!call(&mut s, "file", json!({"action":"open","path":file})).0);
+        assert_eq!(s.missing.as_ref().unwrap().paths[0], original);
+        assert!(!call(&mut s, "file", json!({"action":"skip"})).0);
+        assert!(s.missing.is_none() && !s.history.dirty());
+        assert!(!call(&mut s, "file", json!({"action":"missing"})).0);
+        let new = root.join("renamed.wav");
+        std::fs::write(&new, b"RIFF").unwrap();
+        assert!(!call(&mut s, "file", json!({"action":"locate","path":new})).0);
+        assert!(s.missing.is_none() && s.history.dirty());
+        assert_eq!(s.project.media().next().unwrap(), new);
+        drop(s);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
     fn save_as_gathers_the_media_into_a_folder_of_its_own() {
         let root = daw_core::scratch::path("daw-mcp-save-as");
         let _ = std::fs::remove_dir_all(&root);

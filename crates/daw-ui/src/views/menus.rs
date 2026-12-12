@@ -142,6 +142,7 @@ fn file_menu(s: &State) -> PopupMenu {
         .item(item("open", "Open project…"))
         .item(item("example", "Open the example song"))
         .submenu("Recent projects", recent_menu(s))
+        .item(item("find-missing", "Find missing media…"))
         .item(item("recover", "Recover unsaved changes").enabled(s.recovery.is_some()))
         .item(item("discard-recovery", "Discard unsaved changes from last time").enabled(s.recovery.is_some()))
         .separator()
@@ -590,6 +591,7 @@ pub enum Cmd {
     New,
     Open,
     Recover,
+    FindMissing,
     DiscardRecovery,
     Save,
     SaveAs,
@@ -1055,6 +1057,7 @@ impl Cmd {
             "new" => Cmd::New,
             "example" => Cmd::Example,
             "open" => Cmd::Open,
+            "find-missing" => Cmd::FindMissing,
             "recover" => Cmd::Recover,
             "discard-recovery" => Cmd::DiscardRecovery,
             "save" => Cmd::Save,
@@ -1734,6 +1737,7 @@ pub fn run(s: &mut State, cmd: Cmd) -> Ran {
         Cmd::TabTransient(forward) => s.tab_transient(forward),
         Cmd::MasterIo => s.io_window = Some(None),
         Cmd::FileType => s.toggle_file_type(),
+        Cmd::FindMissing => s.find_missing(),
         Cmd::Recover => s.recover(),
         Cmd::DiscardRecovery => s.discard_recovery(),
         Cmd::CountIn => s.metronome_with(|m| m.count_in.record = !m.count_in.record),

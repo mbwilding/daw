@@ -1364,6 +1364,7 @@ dependencies = [
  "serde",
  "serde_json",
  "serde_yaml_ng",
+ "tempfile",
  "thiserror 2.0.21",
 ]
 
@@ -1506,6 +1507,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "daw-session"
+version = "0.1.0"
+dependencies = [
+ "daw-core",
+ "tempfile",
+]
+
+[[package]]
 name = "daw-testplug"
 version = "0.1.0"
 dependencies = [
@@ -1528,6 +1537,7 @@ dependencies = [
  "daw-jsfx",
  "daw-media",
  "daw-midi",
+ "daw-session",
  "igd-next",
  "libc",
  "log",

@@ -48,14 +48,8 @@ impl State {
 
     /// Save as `name` in `folder`, bringing the media along as asked. Returns where it went.
     pub fn save_project_as(&mut self, folder: &Path, name: &str, subfolder: bool, media: MediaMode) -> Result<PathBuf, String> {
-        if name.trim().is_empty() || name.contains(['/', '\\', ':', '*', '?', '"', '<', '>', '|']) {
-            return Err("Give the project a name without / \\ : * ? \" < > |".into());
-        }
-        let path = gather::project_path(folder, name, subfolder);
-        let dir = path.parent().unwrap_or(folder).to_path_buf();
-        std::fs::create_dir_all(&dir).map_err(|e| format!("Could not make {}: {e}", dir.display()))?;
-        let g = gather::gather(&mut self.project, &dir, media);
-        self.try_save(&path)?;
+        let path = daw_session::destination(folder, name, subfolder)?;
+        let g = self.save_with_media(&path, media)?;
         self.sync();
         let mut said = format!("Saved {}", crate::kit::shown(&path));
         if g.copied > 0 {

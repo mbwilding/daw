@@ -1353,6 +1353,14 @@ pub enum FileAction {
     /// Open the project at `path`: a .daw, or a REAPER .rpp read into a new project with no
     /// file yet, so it's saved as a .daw.
     Open,
+    /// Rescan the open project for missing media.
+    Missing,
+    /// Locate the first missing file at path, or search a directory for all missing files.
+    Locate,
+    /// Keep the first missing file offline.
+    Skip,
+    /// Keep all remaining files offline.
+    Offline,
     /// Save, to `path` or the project's own file.
     Save,
     /// Save as Reaper's Save As does: `path` is the folder, `name` the project's name, with
@@ -1383,6 +1391,21 @@ fn file(s: &mut State, a: FileArgs, _: &mut Ctx) -> Result<Value, String> {
     match a.action {
         FileAction::New => s.new_project(),
         FileAction::Open => s.try_open(&a.path.ok_or("open needs a path")?)?,
+        FileAction::Missing => s.find_missing(),
+        FileAction::Skip => s.skip_missing(),
+        FileAction::Offline => s.missing = None,
+        FileAction::Locate => {
+            let path = std::path::absolute(a.path.ok_or("locate needs a file or directory")?).map_err(|e| e.to_string())?;
+            let d = s.missing.as_ref().ok_or("no pending missing files")?;
+            let found = if path.is_dir() {
+                daw_session::search(&path, &d.paths.iter().cloned().collect::<Vec<_>>())
+            } else if path.is_file() {
+                vec![(d.paths[0].clone(), path)]
+            } else {
+                return Err("file or directory does not exist".into());
+            };
+            s.resolve_missing(found);
+        }
         FileAction::Save => {
             let mut path = a.path.or(s.path.clone()).ok_or("the project has no file yet: pass a path")?;
             if path.extension().is_none() {
@@ -1406,7 +1429,7 @@ fn file(s: &mut State, a: FileArgs, _: &mut Ctx) -> Result<Value, String> {
             }
         }
     }
-    Ok(json!({ "file": s.path, "notice": s.notice }))
+    Ok(json!({ "file": s.path, "notice": s.notice, "missing": s.missing.as_ref().map(|d| &d.paths) }))
 }
 
 #[derive(Deserialize, JsonSchema)]

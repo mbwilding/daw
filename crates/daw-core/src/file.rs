@@ -26,8 +26,11 @@ pub fn to_string(project: &Project) -> Result<String, FileError> {
 /// it, is named from there with forward slashes, so the folder can move, or open on another
 /// system, and still find it. Media elsewhere keeps its absolute path, as REAPER does.
 pub fn to_string_at(project: &Project, path: &Path) -> Result<String, FileError> {
+    encode_at(project.clone(), path)
+}
+
+fn encode_at(mut named: Project, path: &Path) -> Result<String, FileError> {
     let dir = folder(path)?;
-    let mut named = project.clone();
     paths::files_mut(&mut named, &mut |f| {
         if let Some(r) = paths::relative(f, &dir) {
             *f = PathBuf::from(r);
@@ -47,15 +50,22 @@ pub fn folder(path: &Path) -> std::io::Result<PathBuf> {
 }
 
 fn write(text: &str, path: &Path) -> Result<(), FileError> {
-    let tmp = path.with_extension("tmp");
-    std::fs::write(&tmp, text)?;
-    std::fs::rename(&tmp, path)?;
+    use std::io::Write;
+    let mut tmp = tempfile::NamedTempFile::new_in(folder(path)?)?;
+    tmp.write_all(text.as_bytes())?;
+    tmp.as_file().sync_all()?;
+    tmp.persist(path).map_err(|e| e.error)?;
     Ok(())
 }
 
 /// Save the project as its own file, its media named from the file's folder.
 pub fn save(project: &Project, path: &Path) -> Result<(), FileError> {
-    write(&to_string_at(project, path)?, path)
+    save_snapshot(project.clone(), path)
+}
+
+/// Consume a staged copy so naming its media relative to the destination needs no second clone.
+pub fn save_snapshot(project: Project, path: &Path) -> Result<(), FileError> {
+    write(&encode_at(project, path)?, path)
 }
 
 /// Save a copy kept away from the project's folder, such as an autosave: every path stays
@@ -85,19 +95,40 @@ pub fn read_in(path: &Path, dir: &Path) -> Result<(Project, Found), FileError> {
     Ok((p, found))
 }
 
-/// A project file of ours, or a REAPER project read into one.
+/// Register a reader here to support a project format in the browser, scripts, CLI and UI.
+/// Imports have no writable project path until saved in the native format.
+pub struct Format {
+    pub name: &'static str,
+    pub extension: &'static str,
+    pub native: bool,
+    load: fn(&Path) -> Result<(Project, Found), FileError>,
+}
+
+pub const FORMATS: &[Format] = &[
+    Format { name: "daw", extension: EXTENSION, native: true, load: read },
+    Format { name: "REAPER", extension: crate::rpp::EXTENSION, native: false, load: |path| crate::rpp::load(path).map(|p| (p, Found::new())) },
+];
+
+pub fn format(path: &Path) -> Option<&'static Format> {
+    let ext = path.extension()?.to_str()?;
+    FORMATS.iter().find(|f| ext.eq_ignore_ascii_case(f.extension))
+}
+
+pub fn import_format(path: &Path) -> Option<&'static Format> {
+    format(path).filter(|f| !f.native)
+}
+
 pub fn open(path: &Path) -> Result<Project, FileError> {
     open_found(path).map(|(p, _)| p)
 }
 
-/// [`open`], with the files of ours that were found by name. REAPER's are found as it's read.
 pub fn open_found(path: &Path) -> Result<(Project, Found), FileError> {
-    if crate::rpp::is_rpp(path) { crate::rpp::load(path).map(|p| (p, Found::new())) } else { read(path) }
+    // Keep accepting native files saved without a recognised extension.
+    format(path).map_or_else(|| read(path), |f| (f.load)(path))
 }
 
-/// Whether `path` is a project this app opens: its own, or REAPER's.
 pub fn is_project(path: &Path) -> bool {
-    path.extension().is_some_and(|e| e == EXTENSION) || crate::rpp::is_rpp(path)
+    format(path).is_some()
 }
 
 #[cfg(test)]

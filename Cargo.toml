@@ -19,6 +19,7 @@ daw-host = { path = "crates/daw-host" }
 daw-jsfx = { path = "crates/daw-jsfx" }
 daw-media = { path = "crates/daw-media" }
 daw-midi = { path = "crates/daw-midi" }
+daw-session = { path = "crates/daw-session" }
 daw-ui = { path = "crates/daw-ui" }
 daw-vst2-sys = { path = "crates/daw-vst2-sys" }
 

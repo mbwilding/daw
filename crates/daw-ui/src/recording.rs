@@ -304,12 +304,12 @@ impl State {
         }
         item.active_take = item.takes.len() - 1;
         item.looped = self.settings.loop_defaults.recorded;
-        let mut item = self.punched(item, rec)?;
+        let mut item = daw_session::recording::punched(item, self.punch_range(rec))?;
         let name = self.midi_take_name(track);
         for take in &mut item.takes {
             take.name.clone_from(&name);
         }
-        self.layered(track, item)
+        daw_session::recording::layered(&self.project, track, item)
     }
 
     /// The name REAPER gives a new in-project MIDI take, recorded or drawn: its default
@@ -334,85 +334,23 @@ impl State {
             for f in &r.files {
                 self.media.request(f);
             }
-            let mut item = Item::audio(&r.files[0], r.position as f64 / rate, r.length as f64 / rate);
-            if r.real != r.length && r.real > 0 {
-                item.rate = r.real as f64 / r.length as f64;
-                item.preserve_pitch = self.project.preserve_pitch;
-                item.stretch = r.warp.iter().map(|&(at, frame)| daw_core::StretchMarker::new(at as f64 / rate, frame as f64 / rate)).collect();
-            }
-            item.takes = r.files.iter().map(|f| Take { color: rec.colour, ..Take::audio(f) }).collect();
-            item.active_take = item.takes.len() - 1;
-            item.looped = self.settings.loop_defaults.recorded;
-            let punched = self.punched(item, rec).map(|mut i| {
+            let track = r.track;
+            let Some(item) = r.into_item(rate, self.project.preserve_pitch, rec.colour, self.settings.loop_defaults.recorded) else { continue };
+            let punched = daw_session::recording::punched(item, self.punch_range(rec)).map(|mut i| {
                 if self.settings.loop_defaults.punch_section && self.settings.record.punch && rec.looping.is_none() && self.selection.is_some() && i.loop_section(f64::INFINITY) {
                     i.looped = true;
                 }
                 i
             });
-            if let Some(e) = punched.and_then(|i| self.layered(r.track, i)) {
+            if let Some(e) = punched.and_then(|i| daw_session::recording::layered(&self.project, track, i)) {
                 edits.push(e);
             }
         }
         edits
     }
 
-    /// With punch on and no loop, only what falls inside the time selection.
-    fn punched(&self, mut item: Item, rec: &Rec) -> Option<Item> {
-        if !self.settings.record.punch || rec.looping.is_some() {
-            return Some(item);
-        }
-        let Some((a, b)) = self.selection else { return Some(item) };
-        let (start, end) = (item.position.max(a), item.end().min(b));
-        if end <= start {
-            return None;
-        }
-        item.offset += start - item.position;
-        item.position = start;
-        item.length = end - start;
-        Some(item)
-    }
-
-    /// The track's items with `item` recorded over them: added as takes to an item it matches
-    /// exactly, as repeated loop recording does, otherwise replacing what it overlaps.
-    fn layered(&self, track: TrackId, item: Item) -> Option<Edit> {
-        let t = self.project.track(track)?;
-        if t.fixed_lanes.is_some() {
-            let (items, lanes) = t.record_lanes(item);
-            return Some(Edit::Batch(vec![Edit::SetItems { track, items }, Edit::FixedLanes { id: track, lanes: Some(lanes) }]));
-        }
-        let mut items = Vec::new();
-        let mut merged = false;
-        for existing in &t.items {
-            let same_kind = existing.notes().is_some() == item.notes().is_some();
-            if !merged && same_kind && (existing.position - item.position).abs() < 1e-3 && (existing.length - item.length).abs() < 1e-3 && (existing.offset - item.offset).abs() < 1e-3 {
-                let mut e = existing.clone();
-                e.takes.extend(item.takes.iter().cloned());
-                e.active_take = e.takes.len() - 1;
-                items.push(e);
-                merged = true;
-                continue;
-            }
-            let (start, end) = (item.position, item.end());
-            if existing.end() <= start || existing.position >= end {
-                items.push(existing.clone());
-                continue;
-            }
-            if existing.position < start
-                && let Some((left, _)) = existing.split(start)
-            {
-                items.push(left);
-            }
-            if existing.end() > end
-                && let Some((_, right)) = existing.split(end)
-            {
-                items.push(right);
-            }
-        }
-        if !merged {
-            items.push(item);
-        }
-        items.sort_by(|a, b| a.position.total_cmp(&b.position));
-        Some(Edit::SetItems { track, items })
+    fn punch_range(&self, rec: &Rec) -> Option<(f64, f64)> {
+        self.selection.filter(|_| self.settings.record.punch && rec.looping.is_none())
     }
 
     #[cfg(test)]

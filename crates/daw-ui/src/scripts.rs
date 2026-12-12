@@ -309,11 +309,10 @@ fn files_api(engine: &mut Engine, env: &Env, ctx: &Rc<RefCell<Ctx>>) {
     let (e, c) = (env.clone(), ctx.clone());
     engine.register_fn("open", move |p: &str| -> Result<(), Box<EvalAltResult>> {
         let path = e.resolve(p);
-        let (mut project, _) = daw_core::file::open_found(&path).map_err(|err| fail(format!("Could not open {}: {err}", path.display())))?;
-        project.name = crate::app::project_name(&path);
+        let opened = daw_session::open(&path).map_err(fail)?;
         let mut cx = c.borrow_mut();
-        cx.project = Rc::new(project);
-        cx.file = (!daw_core::rpp::is_rpp(&path)).then(|| path.clone());
+        cx.project = Rc::new(opened.project);
+        cx.file = opened.path;
         cx.out.edits.clear();
         cx.out.open = Some(path);
         Ok(())
@@ -332,8 +331,8 @@ fn files_api(engine: &mut Engine, env: &Env, ctx: &Rc<RefCell<Ctx>>) {
         if path.extension().is_none() {
             path.set_extension(daw_core::file::EXTENSION);
         }
-        if daw_core::rpp::is_rpp(&path) {
-            return Err(fail(format!("REAPER projects only open here: save as a .{} file", daw_core::file::EXTENSION)));
+        if let Some(f) = daw_core::file::import_format(&path) {
+            return Err(fail(format!("{} projects only open here: save as a .{} file", f.name, daw_core::file::EXTENSION)));
         }
         let mut cx = c.borrow_mut();
         cx.file = Some(path.clone());
@@ -742,7 +741,7 @@ impl State {
                 }
                 FileStep::Save { project: Some(p), path } => {
                     let mut p = unshare(p);
-                    p.name = crate::app::project_name(&path);
+                    p.name = daw_session::project_name(&path);
                     daw_core::file::save(&p, &path).map_err(|e| format!("Could not save {}: {e}", path.display()))?;
                     done.saved.push(path);
                 }

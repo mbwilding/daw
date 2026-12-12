@@ -23,6 +23,7 @@ The menu bar, left to right. In a narrow window they fold into one menu, so ever
 | Open the example song | `example` |
 | Recent projects > Each recent project | `recent-{n}` |
 | Recent projects > Clear recent projects | `recent-clear` |
+| Find missing media… | `find-missing` |
 | Recover unsaved changes | `recover` |
 | Discard unsaved changes from last time | `discard-recovery` |
 | Save project | `save` |
@@ -1178,6 +1179,7 @@ Every dialog is laid out the same way: a title, its controls, then a footer with
 | Transient detection | Item > Item processing (`transient-settings`) | Reset; Close |
 | Dynamic split | Item > Item processing (`dynamic-split`) | Transient settings…; Cancel, Split |
 | Render | File > Render… (`render`) | Cancel, Dry run, Add to queue, Render |
+| Missing media | Open a project with unresolved files or File > Find missing media… (`find-missing`) | Offline all, Skip, Search folder…, Browse…, Stop search |
 | Save project as | File > Save project as… (`save-as`) | Browse…; Cancel, Save (Replace when the file exists) |
 | Export project MIDI | File (`midi-export`) | Cancel, Export… |
 | Import MIDI file | Dropping or opening a MIDI file | Cancel, Import |

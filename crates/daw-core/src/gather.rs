@@ -51,98 +51,152 @@ pub struct Gathered {
     pub failed: Vec<(PathBuf, String)>,
 }
 
-/// A name in `dir` for `from` that no other file has taken.
-fn free_name(dir: &Path, from: &Path, taken: &mut Vec<PathBuf>) -> PathBuf {
-    let stem = from.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "media".into());
-    let ext = from.extension().map(|e| format!(".{}", e.to_string_lossy())).unwrap_or_default();
-    let mut n = 1;
-    loop {
-        let name = if n == 1 { format!("{stem}{ext}") } else { format!("{stem} ({n}){ext}") };
-        let to = dir.join(name);
-        if !to.exists() && !taken.contains(&to) {
-            taken.push(to.clone());
-            return to;
+/// Until commit the staged copies are ours to clean up on failure.
+#[derive(Default)]
+pub struct Staged {
+    paths: HashMap<PathBuf, PathBuf>,
+    remove: Vec<(PathBuf, std::fs::Metadata)>,
+    report: Gathered,
+    committed: bool,
+}
+
+impl Drop for Staged {
+    fn drop(&mut self) {
+        if !self.committed {
+            for path in self.paths.values() {
+                let _ = std::fs::remove_file(path);
+            }
         }
-        n += 1;
     }
 }
 
-/// Move a file, copying it across drives. `Ok(Some(why))` when it was copied but the original
-/// couldn't be removed, as when something still has it open.
-fn move_file(from: &Path, to: &Path) -> std::io::Result<Option<String>> {
-    if std::fs::rename(from, to).is_ok() {
-        return Ok(None);
+impl Staged {
+    pub fn commit(mut self, project: &mut Project, history: &mut crate::History) -> Gathered {
+        self.committed = true;
+        if !self.paths.is_empty() {
+            let mut remap = |path: &mut PathBuf| {
+                if let Some(to) = self.paths.get(path) {
+                    path.clone_from(to);
+                }
+            };
+            crate::paths::files_mut(project, &mut remap);
+            history.files_mut(&mut remap);
+        }
+        for (path, original) in self.remove.drain(..) {
+            // A recorder or external editor may have changed the source during a long save.
+            if !std::fs::metadata(&path).is_ok_and(|now| now.len() == original.len() && now.modified().ok() == original.modified().ok()) {
+                self.report.failed.push((path, "source changed during save, kept original".into()));
+                continue;
+            }
+            match std::fs::remove_file(&path) {
+                Ok(()) => {
+                    self.report.copied -= 1;
+                    self.report.moved += 1;
+                }
+                Err(e) => self.report.failed.push((path, format!("copied, but the original couldn't be removed: {e}"))),
+            }
+        }
+        std::mem::take(&mut self.report)
     }
-    std::fs::copy(from, to)?;
-    Ok(std::fs::remove_file(from).err().map(|e| format!("copied, but the original couldn't be removed: {e}")))
 }
 
-/// Copy or move every file the project plays into `dir`'s media folder and point the project
-/// at the new files. Files already in that folder stay put. A file used in several places is
-/// copied once. Instruments' samples go in [`SAMPLES_DIR`], a folder for each folder they came
-/// from, and are copied even when moving: a sample library is often shared with other projects.
-pub fn gather(p: &mut Project, dir: &Path, mode: MediaMode) -> Gathered {
-    let mut out = Gathered::default();
+fn copy_unique(folder: &Path, from: &Path) -> std::io::Result<PathBuf> {
+    std::fs::create_dir_all(folder)?;
+    let mut input = std::fs::File::open(from)?;
+    let mut tmp = tempfile::NamedTempFile::new_in(folder)?;
+    std::io::copy(&mut input, &mut tmp)?;
+    tmp.as_file().sync_all()?;
+    let stem = from.file_stem().unwrap_or_default();
+    for n in 1.. {
+        let mut name = stem.to_os_string();
+        if n > 1 {
+            name.push(format!(" ({n})"));
+        }
+        if let Some(ext) = from.extension() {
+            name.push(".");
+            name.push(ext);
+        }
+        let to = folder.join(name);
+        match tmp.persist_noclobber(&to) {
+            Ok(_) => return Ok(to),
+            Err(e) if e.error.kind() == std::io::ErrorKind::AlreadyExists => tmp = e.file,
+            Err(e) => return Err(e.error),
+        }
+    }
+    unreachable!()
+}
+
+/// Classify every use before moving anything. Only the disposable snapshot changes here.
+pub fn stage(snapshot: &mut Project, dir: &Path, mode: MediaMode) -> std::io::Result<Staged> {
+    let mut staged = Staged::default();
     if mode == MediaMode::Leave {
-        return out;
+        return Ok(staged);
     }
     let media = dir.join(MEDIA_DIR);
-    let mut done: HashMap<PathBuf, PathBuf> = HashMap::new();
-    let mut taken = Vec::new();
-    let mut paths = Vec::new();
-    crate::paths::kinds_mut(p, &mut |kind, path| paths.push((kind, path)));
-    for (kind, path) in paths {
-        if let Some(to) = done.get(path.as_path()) {
-            *path = to.clone();
-            continue;
+    let mut uses = HashMap::new();
+    let mut order = Vec::new();
+    crate::paths::each(snapshot, &mut |kind, path| {
+        if path.as_os_str().is_empty() || crate::builtin::is_builtin(path) {
+            return;
         }
+        let sample = uses.entry(path).or_insert_with(|| {
+            order.push(path);
+            false
+        });
+        *sample |= kind == crate::paths::Kind::Sample;
+    });
+    // A sample can also be referenced through a symlink, a different case or a path with "..".
+    let mut protected = std::collections::HashSet::new();
+    if mode == MediaMode::Move {
+        for (&path, &sample) in &uses {
+            if sample && let Ok(real) = path.canonicalize() {
+                protected.insert(real);
+            }
+        }
+    }
+    for path in order {
         if path.starts_with(&media) {
             continue;
         }
-        let sample = kind == crate::paths::Kind::Sample;
-        let folder = match path.parent().and_then(Path::file_name).filter(|_| sample) {
-            Some(name) => media.join(SAMPLES_DIR).join(name),
-            None if sample => media.join(SAMPLES_DIR),
-            None => media.clone(),
+        let metadata = match std::fs::metadata(path) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                staged.report.missing.push(path.clone());
+                continue;
+            }
+            result => result?,
         };
-        let mode = if sample && mode == MediaMode::Move {
-            out.samples_kept += 1;
-            MediaMode::Copy
+        let sample = uses[path] || (!protected.is_empty() && protected.contains(&path.canonicalize()?));
+        if !metadata.is_file() {
+            return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, format!("{} is not a media file", path.display())));
+        }
+        let folder = if sample {
+            media.join(SAMPLES_DIR).join(path.parent().and_then(Path::file_name).unwrap_or_default())
         } else {
-            mode
+            media.clone()
         };
-        if !path.is_file() {
-            if !out.missing.contains(path) {
-                out.missing.push(path.clone());
+        let to = copy_unique(&folder, path)
+            .map_err(|e| std::io::Error::new(e.kind(), format!("{}: {e}", path.display())))?;
+        staged.report.copied += 1;
+        if mode == MediaMode::Move {
+            if sample {
+                staged.report.samples_kept += 1;
+            } else {
+                staged.remove.push((path.clone(), metadata));
             }
-            continue;
         }
-        if let Err(e) = std::fs::create_dir_all(&folder) {
-            out.failed.push((path.clone(), e.to_string()));
-            continue;
-        }
-        let to = free_name(&folder, path, &mut taken);
-        let result = match mode {
-            MediaMode::Move => move_file(path, &to),
-            _ => std::fs::copy(path.as_path(), &to).map(|_| None),
-        };
-        match result {
-            Ok(kept) => {
-                match (mode, kept) {
-                    (MediaMode::Move, None) => out.moved += 1,
-                    (_, Some(why)) => {
-                        out.copied += 1;
-                        out.failed.push((path.clone(), why));
-                    }
-                    _ => out.copied += 1,
-                }
-                done.insert(path.clone(), to.clone());
-                *path = to;
-            }
-            Err(e) => out.failed.push((path.clone(), e.to_string())),
-        }
+        staged.paths.insert(path.clone(), to);
     }
-    out
+    crate::paths::files_mut(snapshot, &mut |path| {
+        if let Some(to) = staged.paths.get(path) {
+            path.clone_from(to);
+        }
+    });
+    Ok(staged)
+}
+
+#[cfg(test)]
+fn gather(p: &mut Project, dir: &Path, mode: MediaMode) -> Gathered {
+    stage(&mut p.clone(), dir, mode).unwrap().commit(p, &mut crate::History::default())
 }
 
 /// Where Save As puts a project called `name` in `folder`: in a folder of its own when
@@ -174,6 +228,19 @@ mod tests {
         }
         p.tracks.push(t);
         p
+    }
+
+    #[test]
+    fn a_source_changed_while_saving_is_kept() {
+        let root = scratch("changed");
+        let path = root.join("input.wav");
+        std::fs::write(&path, b"before").unwrap();
+        let mut p = project_with(&[&path]);
+        let staged = stage(&mut p.clone(), &root.join("Song"), MediaMode::Move).unwrap();
+        std::fs::write(&path, b"more audio").unwrap();
+        let report = staged.commit(&mut p, &mut crate::History::default());
+        assert_eq!((report.moved, report.copied, report.failed.len()), (0, 1, 1));
+        assert_eq!(std::fs::read(path).unwrap(), b"more audio");
     }
 
     #[test]

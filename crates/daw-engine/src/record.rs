@@ -104,6 +104,28 @@ pub struct Recording {
     pub warp: Vec<(i64, i64)>,
 }
 
+impl Recording {
+    /// Convert the writer's timing to a timeline item on the control thread. All loop
+    /// passes of an item share the same timeline and play-rate automation.
+    pub fn into_item(self, rate: f64, preserve_pitch: bool, color: Option<daw_core::Rgb>, looped: bool) -> Option<daw_core::Item> {
+        if self.length <= 0 || rate <= 0.0 {
+            return None;
+        }
+        let mut files = self.files.into_iter();
+        let mut item = daw_core::Item::audio(files.next()?, self.position as f64 / rate, self.length as f64 / rate);
+        if self.real > 0 && (self.real != self.length || !self.warp.is_empty()) {
+            item.rate = self.real as f64 / self.length as f64;
+            item.preserve_pitch = preserve_pitch;
+            item.stretch = self.warp.into_iter().map(|(at, frame)| daw_core::StretchMarker::new(at as f64 / rate, frame as f64 / rate)).collect();
+        }
+        item.takes[0].color = color;
+        item.takes.extend(files.map(|path| daw_core::Take { color, ..daw_core::Take::audio(path) }));
+        item.active_take = item.takes.len() - 1;
+        item.looped = looped;
+        Some(item)
+    }
+}
+
 /// Frames summed into each peak of a live take.
 pub const LIVE_FRAMES: i64 = 128;
 
@@ -399,6 +421,8 @@ struct Writer {
     written: i64,
     /// Where the file's frames fall on the timeline, from where it starts, while a lane moves.
     warp: Vec<(i64, i64)>,
+    /// A partial last pass must never replace a complete pass's timing map.
+    complete_warp: Vec<(i64, i64)>,
     /// Where the open file starts on the timeline.
     origin: i64,
     live: Live,
@@ -421,7 +445,7 @@ impl Writer {
     fn new(plan: RecordPlan, rate: u32, ch: usize, live: Live) -> Self {
         let lanes = plan.targets.iter().cloned().map(|target| Lane { wet: target.printed.then(Printed::default), target, peak: [0.0; 2], count: 0, fresh: Vec::new(), open: None, done: Vec::new() }).collect();
         *live.lock().unwrap_or_else(|e| e.into_inner()) = Vec::new();
-        Self { plan, rate, ch, lanes, pos: None, pass: 0, first: None, real: 0, written: 0, warp: Vec::new(), origin: 0, live, taken: 0 }
+        Self { plan, rate, ch, lanes, pos: None, pass: 0, first: None, real: 0, written: 0, warp: Vec::new(), complete_warp: Vec::new(), origin: 0, live, taken: 0 }
     }
 
     /// Keep a piece of a track's input FX output for when its input is written.
@@ -532,6 +556,10 @@ impl Writer {
                 && pos >= b
             {
                 at = a as f64 + (at - b as f64).min((b - a) as f64 - 1.0).max(0.0);
+                if !self.warp.is_empty() && (self.complete_warp.is_empty() || self.pass == 1) {
+                    self.end_warp(b);
+                    std::mem::swap(&mut self.warp, &mut self.complete_warp);
+                }
                 self.close()?;
                 self.pass += 1;
             }
@@ -575,23 +603,33 @@ impl Writer {
         Ok(())
     }
 
+    fn end_warp(&mut self, end: i64) {
+        if let Some(last) = self.warp.last_mut() {
+            if last.1 == self.written {
+                last.0 = end - self.origin;
+            } else {
+                self.warp.push((end - self.origin, self.written));
+            }
+        }
+    }
+
     fn finish(mut self) -> std::io::Result<Vec<Recording>> {
         let end = self.pos.map(|p| p.round() as i64);
-        if let Some(end) = end
-            && self.warp.last().is_some_and(|w| w.1 < self.written)
-        {
-            self.warp.push((end - self.origin, self.written));
+        if let Some(end) = end {
+            self.end_warp(self.plan.looping.map_or(end, |(_, b)| end.min(b)));
         }
         self.close()?;
         let Some(first) = self.first else { return Ok(Vec::new()) };
         let end = end.unwrap_or(first);
-        let warp = std::mem::take(&mut self.warp);
+        let warp = if self.complete_warp.is_empty() { std::mem::take(&mut self.warp) } else { std::mem::take(&mut self.complete_warp) };
         let pace = self.plan.looping.map_or(1.0, |(a, _)| self.speed_at(a as f64));
         let mut out = Vec::new();
         for lane in self.lanes {
             match self.plan.looping {
                 Some((a, b)) => {
-                    let len = b - a;
+                    // Before the first wrap the file only covers the elapsed part of the
+                    // loop, including silence padded from the loop start.
+                    let len = if self.pass == 0 { end.min(b) - a } else { b - a };
                     let keep_all = lane.done.len() == 1;
                     let (keep, drop): (Vec<_>, Vec<_>) = lane.done.into_iter().partition(|(_, real, _)| keep_all || *real as f64 * pace >= (len / 10).max(1) as f64);
                     for (p, ..) in drop {
@@ -649,6 +687,34 @@ mod tests {
         assert_eq!(take.start, 0, "the second pass starts at the loop start");
         assert_eq!(take.peaks.len(), 4);
         w.finish().unwrap();
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn stopping_inside_the_first_loop_keeps_the_recorded_speed() {
+        let (mut w, _, dir) = writer(Some((0, 48_000)));
+        w.samples(12_000, 0, std::iter::repeat_n(0.3f32, 12_000 * 2)).unwrap();
+        let r = w.finish().unwrap().pop().unwrap();
+        assert_eq!((r.position, r.length, r.real), (0, 24_000, 24_000));
+        let item = r.into_item(48_000.0, false, None, false).unwrap();
+        assert_eq!((item.length, item.rate), (0.5, 1.0));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_partial_last_pass_keeps_the_full_rate_map_even_with_unit_average_rate() {
+        let (mut w, _, dir) = writer(Some((0, 48_000)));
+        w.plan.from = 0;
+        let mut lane = daw_core::Lane::new(daw_core::Target::PlayRate);
+        lane.curve = daw_core::Curve::new(vec![daw_core::Point::new(0.0, 0.5), daw_core::Point::new(0.25, 1.5)]);
+        lane.curve.points[0].shape = daw_core::Shape::Square;
+        w.plan.speed = Some(Speed { rate: 1.0, lane: Some(lane) });
+        w.samples(0, 0, std::iter::repeat_n(0.3f32, 50_400 * 2)).unwrap();
+        let r = w.finish().unwrap().pop().unwrap();
+        assert_eq!((r.real, r.length), (48_000, 48_000));
+        assert_eq!(r.warp.last(), Some(&(48_000, 48_000)));
+        let item = r.into_item(48_000.0, false, None, false).unwrap();
+        assert!(item.stretch.iter().any(|m| m.pos == 0.25 && m.source == 0.5));
         let _ = std::fs::remove_dir_all(dir);
     }
 

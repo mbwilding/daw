@@ -253,6 +253,11 @@ impl Finder {
         Finder { dir: dir.into(), names: OnceCell::new() }
     }
 
+    /// Stop enumerating promptly when the dialog closes or switches projects.
+    pub fn scan(dir: &Path, cancelled: &std::sync::atomic::AtomicBool) -> Self {
+        Self { dir: dir.to_owned(), names: OnceCell::from(names(dir, || cancelled.load(std::sync::atomic::Ordering::Relaxed))) }
+    }
+
     /// Where the file `missing` names is now: of the files with its name, the one sharing the
     /// most folders with it nearest its end, then the shallowest.
     pub fn find(&self, missing: &Path) -> Option<PathBuf> {
@@ -260,22 +265,27 @@ impl Finder {
         let mut parts = text.rsplit(['/', '\\']).filter(|s| !s.is_empty()).map(str::to_lowercase);
         let name = parts.next()?;
         let folders: Vec<String> = parts.collect();
-        let found = self.names.get_or_init(|| names(&self.dir)).get(&name)?;
+        let found = self.names.get_or_init(|| names(&self.dir, || false)).get(&name)?;
         let shared = |f: &PathBuf| f.parent().into_iter().flat_map(Path::components).rev().zip(&folders).take_while(|(c, w)| c.as_os_str().to_string_lossy().to_lowercase() == **w).count();
-        found.iter().enumerate().max_by_key(|(k, f)| (shared(f), std::cmp::Reverse(*k))).map(|(_, f)| f.clone())
+        // Directory enumeration order must never decide between equally plausible takes.
+        let score = |f: &PathBuf| (shared(f), std::cmp::Reverse(f.components().count()));
+        let best = found.iter().max_by_key(|f| score(f))?;
+        let rank = score(best);
+        (!found.iter().any(|other| other != best && score(other) == rank)).then(|| best.clone())
     }
 }
 
 /// Every file under `dir` by its name in lower case, shallowest first.
-fn names(dir: &Path) -> HashMap<String, Vec<PathBuf>> {
+fn names(dir: &Path, cancelled: impl Fn() -> bool) -> HashMap<String, Vec<PathBuf>> {
     let mut out: HashMap<String, Vec<PathBuf>> = HashMap::new();
     let mut queue = VecDeque::from([(dir.to_path_buf(), 0)]);
     let mut read = 0;
     while let Some((at, depth)) = queue.pop_front() {
+        if cancelled() { break; }
         let Ok(entries) = std::fs::read_dir(&at) else { continue };
         for e in entries.flatten() {
             read += 1;
-            if read > MOST {
+            if read > MOST || cancelled() {
                 return out;
             }
             let Ok(kind) = e.file_type() else { continue };
@@ -294,19 +304,22 @@ fn names(dir: &Path) -> HashMap<String, Vec<PathBuf>> {
 /// Point each file in `p` that isn't there at the one `finder` finds by its name, as REAPER
 /// does as it opens a project. Returns each that was found, as where it was and where it is.
 pub fn relink(p: &mut Project, finder: &Finder) -> Vec<(PathBuf, PathBuf)> {
-    let mut found: Vec<(PathBuf, PathBuf)> = Vec::new();
-    let mut lost: Vec<PathBuf> = Vec::new();
+    let mut found = Vec::new();
+    let mut checked = HashMap::new();
     files_mut(p, &mut |path| {
-        if path.as_os_str().is_empty() || lost.contains(path) || path.exists() {
+        if path.as_os_str().is_empty() {
             return;
         }
-        if let Some((_, to)) = found.iter().find(|(from, _)| from == path) {
-            *path = to.clone();
-            return;
-        }
-        match finder.find(path) {
-            Some(to) => found.push((std::mem::replace(path, to.clone()), to)),
-            None => lost.push(path.clone()),
+        let replacement = checked.entry(path.clone()).or_insert_with(|| {
+            if path.is_file() {
+                return None;
+            }
+            let to = finder.find(path)?;
+            found.push((path.clone(), to.clone()));
+            Some(to)
+        });
+        if let Some(to) = replacement {
+            path.clone_from(to);
         }
     });
     found

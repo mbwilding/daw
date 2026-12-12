@@ -1,6 +1,10 @@
 //! The audio engine: a controller on the caller's thread, a real-time processor on the audio
 //! thread, and an analyser thread for the master bus.
 
+#[cfg(test)]
+#[global_allocator]
+static ALLOC: assert_no_alloc::AllocDisabler = assert_no_alloc::AllocDisabler;
+
 mod analyser;
 mod driver;
 pub mod finish;
@@ -2619,7 +2623,7 @@ mod stream_tests {
         armed(&engine);
         let ramp: Vec<f32> = (0..12_000).flat_map(|i| [i as f32, 0.5]).collect();
         for block in ramp.chunks(1024) {
-            capture.input(block, 2, || Some(2400));
+            assert_no_alloc::assert_no_alloc(|| capture.input(block, 2, || Some(2400)));
         }
         engine.stop_recording();
         capture.input(&[], 2, || None);

@@ -1443,6 +1443,12 @@ pub struct History {
 }
 
 impl History {
+    pub fn files_mut(&mut self, f: &mut dyn FnMut(&mut std::path::PathBuf)) {
+        for (_, edit) in self.undo.iter_mut().chain(&mut self.redo) {
+            crate::paths::edit_files_mut(edit, f);
+        }
+    }
+
     pub fn apply(&mut self, p: &mut Project, label: impl Into<String>, edit: Edit) -> Result<(), EditError> {
         let inverse = edit.apply(p)?;
         self.record(label, inverse);

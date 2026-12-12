@@ -80,6 +80,7 @@ pub mod synthesiser;
 #[cfg(test)]
 mod saturation;
 pub mod strip;
+pub mod missing;
 pub mod save;
 pub mod toolbar;
 pub mod wavetable_edit;
@@ -243,6 +244,7 @@ impl State {
             || self.io_window.is_some()
             || self.audio_dialog.is_some()
             || self.about.is_some()
+            || self.missing.is_some()
             || self.save_dialog.is_some()
             || self.render_dialog.is_some()
             || self.render_watch.as_ref().is_some_and(|w| w.shown)
@@ -465,6 +467,9 @@ pub fn root(s: &State, z: Sizes) -> El {
     }
     if let Some(i) = s.about {
         root = root.child(about::view(i));
+    }
+    if let Some(d) = &s.missing {
+        root = root.child(missing::view(d));
     }
     if let Some(d) = &s.save_dialog {
         root = root.child(save::view(s, d));
