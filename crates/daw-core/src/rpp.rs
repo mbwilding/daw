@@ -1082,11 +1082,8 @@ fn lanes(c: &Chunk, pools: &AutoPools, kinds: &[(&str, Target, Scale)]) -> Vec<L
 /// An envelope chunk's lane: its points and its automation items, if it has either.
 fn lane(e: &Chunk, scale: Scale, pools: &AutoPools, lane: Lane) -> Option<Lane> {
     let items = auto_items(e, scale, pools);
-    match envelope(e, scale) {
-        Some((curve, off)) => Some(Lane { curve, off, items, ..lane }),
-        None if !items.is_empty() => Some(Lane { items, ..lane }),
-        None => None,
-    }
+    let (curve, off) = envelope(e, scale);
+    (curve.is_some() || !items.is_empty()).then(|| Lane { curve: curve.unwrap_or_default(), off, items, ..lane })
 }
 
 /// An envelope's automation items: each `POOLEDENVINST` line places a pooled pattern with its
@@ -1445,7 +1442,7 @@ fn fader_pos(gain: f64) -> f64 {
 }
 
 /// An envelope chunk's points as a lane's line, and whether it's off.
-fn envelope(c: &Chunk, scale: Scale) -> Option<(Curve, bool)> {
+fn envelope(c: &Chunk, scale: Scale) -> (Option<Curve>, bool) {
     let (mut off, mut fader) = (false, false);
     let mut raw = Vec::new();
     each_line(c, |v| match v[0] {
@@ -1458,7 +1455,7 @@ fn envelope(c: &Chunk, scale: Scale) -> Option<(Curve, bool)> {
         }
         _ => {}
     });
-    Some((scaled(raw, scale, fader)?, off))
+    (scaled(raw, scale, fader), off)
 }
 
 /// The semitones either side a take pitch envelope's automation items span, REAPER's default
@@ -1469,7 +1466,7 @@ const PITCH_RANGE: f64 = 3.0;
 /// holds only points: each item's pattern, repeated over it, replaces the line across it.
 fn take_curve(e: &Chunk, scale: Scale, pools: &AutoPools) -> Option<(Curve, bool)> {
     let items = auto_items(e, scale, pools);
-    let (line, off) = envelope(e, scale).map_or((None, false), |(c, off)| (Some(c), off));
+    let (line, off) = envelope(e, scale);
     if items.is_empty() {
         return line.map(|c| (c, off));
     }
@@ -5048,6 +5045,28 @@ GROUP_FLAGS {}
         assert_eq!(t.sends[0].signal, SendSignal::Both);
         assert_eq!(t.automation[0].target, Target::SendPan { send: t.sends[0].id });
         assert_eq!(t.automation[0].items.len(), 1);
+    }
+
+    #[test]
+    fn disabled_item_only_envelopes_stay_off_after_reopening() {
+        let p = project("TEMPO 60 4 4 0
+            <POOLEDENV
+              ID 1
+              SRCLEN 4
+              PPT 0 0.75 0 0 0
+            >
+            <TRACK
+              <PANENV2
+                ACT 0 -1
+                POOLEDENVINST 1 2 4 0 1 0 0.5 1 1 0 0 1
+              >
+            >");
+        let mut q = crate::file::from_str(&crate::file::to_string(&p).unwrap()).unwrap();
+        let lane = &mut q.tracks[0].automation[0];
+        assert!(lane.off);
+        assert_eq!(lane.value_at(3.0), None);
+        lane.off = false;
+        assert_eq!(lane.value_at(3.0), Some(-0.5));
     }
 
     #[test]

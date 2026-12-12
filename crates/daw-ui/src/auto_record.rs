@@ -38,16 +38,27 @@ pub fn targets(p: &Project, edit: &Edit) -> Vec<(Owner, Target, f64)> {
         Edit::MasterPan { pan } => vec![(None, Target::Pan, *pan as f64)],
         Edit::MasterMute { on: v } => vec![(None, Target::Mute, on(*v))],
         Edit::Batch(edits) => edits.iter().flat_map(|e| targets(p, e)).collect(),
-        Edit::SetFx { owner: Some(id), fx } => {
-            let Some(old) = p.track(*id) else { return Vec::new() };
+        Edit::PutSend { id, send, .. } => {
+            let Some(old) = p.track(*id).and_then(|t| t.send(send.id)) else { return Vec::new() };
+            let mut out = Vec::new();
+            if old.level_db != send.level_db { out.push((Some(*id), Target::SendVolume { send: send.id }, db(send.level_db))); }
+            if old.pan != send.pan { out.push((Some(*id), Target::SendPan { send: send.id }, send.pan as f64)); }
+            if old.mute != send.mute { out.push((Some(*id), Target::SendMute { send: send.id }, on(send.mute))); }
+            out
+        }
+        Edit::SetFx { owner, fx } => {
+            let old = match owner {
+                Some(id) => match p.track(*id) { Some(t) => &t.fx, None => return Vec::new() },
+                None => &p.master.fx,
+            };
             let mut out = Vec::new();
             for slot in fx {
-                let (Some(new), Some(was)) = (slot.builtin.as_ref(), old.fx.iter().find(|o| o.id == slot.id).and_then(|o| o.builtin.as_ref())) else { continue };
+                let (Some(new), Some(was)) = (slot.builtin.as_ref(), old.iter().find(|o| o.id == slot.id).and_then(|o| o.builtin.as_ref())) else { continue };
                 for i in 0..new.params().len() {
                     if let (Some(v), Some(w)) = (new.get(i), was.get(i))
                         && v != w
                     {
-                        out.push((Some(*id), Target::Param { fx: slot.id, param: i as u32 }, v as f64));
+                        out.push((*owner, Target::Param { fx: slot.id, param: i as u32 }, v as f64));
                     }
                 }
             }
@@ -279,6 +290,30 @@ mod tests {
         assert_eq!(p.master.automation.len(), 2);
         assert_eq!(p.master.automation[1].value_at(0.5), Some(0.25));
         assert!(p.tracks[0].automation.is_empty(), "the track reads");
+    }
+
+    #[test]
+    fn send_and_master_moves_write_their_own_lanes_and_undo_together() {
+        let (mut p, id) = project(Mode::Touch);
+        p.master.auto_mode = Mode::Touch;
+        let bus = p.new_track();
+        let send = daw_core::TrackSend { id: p.alloc_send(), ..daw_core::TrackSend::new(bus.id) };
+        p.tracks.push(bus);
+        p.track_mut(id).unwrap().sends.push(send.clone());
+        p.master.fx.push(daw_core::FxSlot::builtin(daw_core::Builtin::new("Compressor").unwrap()));
+        daw_core::FxSlot::number(&mut p.master.fx);
+        let mut fx = p.master.fx.clone();
+        fx[0].builtin.as_mut().unwrap().set(0, -40.0);
+        let mut rec = Recorder::default();
+        let before = p.track(id).unwrap().automation.clone();
+        let change = daw_core::TrackSend { level_db: -7.0, pan: 0.5, mute: true, ..send };
+        assert!(rec.moved(&mut p, &Edit::PutSend { id, index: None, send: Box::new(change) }, true, 1.0));
+        assert!(rec.moved(&mut p, &Edit::SetFx { owner: None, fx }, true, 1.0));
+        assert_eq!(p.master.automation[0].value_at(1.0), Some(-40.0));
+        assert_eq!(p.track(id).unwrap().automation.len(), before.len() + 3);
+        rec.finish().unwrap().apply(&mut p).unwrap();
+        assert_eq!(p.track(id).unwrap().automation, before);
+        assert!(p.master.automation.is_empty());
     }
 
     #[test]

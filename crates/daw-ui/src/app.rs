@@ -912,20 +912,15 @@ impl State {
                 Some(t) => (&t.fx, &t.automation),
                 None => (&self.project.master.fx, &self.project.master.automation),
             };
-            let mut changed = lanes.clone();
-            let mut any = false;
-            for l in changed.iter_mut().filter(|l| l.normalised) {
+            let mut resolved = None;
+            for (index, l) in lanes.iter().enumerate().filter(|(_, l)| l.normalised) {
                 let daw_core::Target::Param { fx: slot, param } = l.target else { continue };
-                let Some(r) = fx.iter().find(|s| s.id == slot).and_then(|s| s.plugin.as_ref()) else { continue };
+                let Some(r) = daw_core::container::find(fx, slot).and_then(|s| s.plugin.as_ref()) else { continue };
                 let Some(info) = engine.plugin(r.instance).and_then(|p| p.params().get(param as usize)) else { continue };
-                l.target = daw_core::Target::Param { fx: slot, param: info.id };
-                for p in &mut l.curve.points {
-                    p.value = info.min + p.value.clamp(0.0, 1.0) * (info.max - info.min);
-                }
-                l.normalised = false;
-                any = true;
+                let changed = resolved.get_or_insert_with(|| lanes.clone());
+                info.resolve_lane(&mut changed[index]);
             }
-            if any {
+            if let Some(changed) = resolved {
                 edits.push(match owner {
                     Some(id) => Edit::SetAutomation { id, lanes: changed },
                     None => Edit::MasterAutomation { lanes: changed },

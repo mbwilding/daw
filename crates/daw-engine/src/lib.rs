@@ -731,15 +731,19 @@ impl Engine {
     /// keep up the linked parameters modulation reads. The audio thread moves them itself,
     /// stamped to the frame.
     pub fn automate_plugins(&mut self, project: &daw_core::Project, secs: f64) {
-        for t in &project.tracks {
-            for l in &t.automation {
+        let tracks = project.tracks.iter().map(|t| (&t.fx, &t.automation));
+        for (chain, lanes) in tracks.chain(std::iter::once((&project.master.fx, &project.master.automation))) {
+            for l in lanes {
                 let daw_core::Target::Param { fx, param } = l.target else { continue };
+                let Some(key) = daw_core::container::find(chain, fx).and_then(|s| s.plugin.as_ref()).map(|r| r.instance) else { continue };
+                let Some(p) = self.plugins.get_mut(&key) else { continue };
                 if l.normalised {
-                    continue;
+                    if let Some(v) = l.value_at(secs) { p.show_normalised(param as usize, v); }
+                } else if let Some(info) = p.param_by_id(param)
+                    && let Some(v) = l.value_in(secs, (info.min, info.max))
+                {
+                    p.show_id(param, v);
                 }
-                let Some(key) = daw_core::container::find(&t.fx, fx).and_then(|s| s.plugin.as_ref()).map(|r| r.instance) else { continue };
-                let (Some(v), Some(p)) = (l.value_at(secs), self.plugins.get_mut(&key)) else { continue };
-                p.show_id(param, v);
             }
         }
         for (key, param, cell) in &self.links {

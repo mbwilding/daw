@@ -733,6 +733,7 @@ pub struct Send {
     pub level_db: f32,
     pub pan: f32,
     pub polarity: bool,
+    pub muted: bool,
     /// Its volume, pan and mute lanes.
     pub auto: Vec<daw_core::Lane>,
     /// The pair it takes from its track and the pair it lands on in the receiving one.
@@ -745,22 +746,22 @@ impl Send {
         if self.auto.is_empty() {
             return self.gain;
         }
-        let (mut db, mut pan) = (self.level_db, self.pan);
+        let (mut db, mut pan, mut muted) = (self.level_db, self.pan, self.muted);
         for l in &self.auto {
             let Some(v) = l.value_at(secs) else { continue };
             match l.target {
                 daw_core::Target::SendVolume { .. } => db = if v <= daw_core::automation::VOLUME_MIN { mix::MIN_DB } else { v as f32 },
                 daw_core::Target::SendPan { .. } => pan = v as f32,
-                daw_core::Target::SendMute { .. } if v >= 0.5 => return [0.0; 2],
+                daw_core::Target::SendMute { .. } => muted = v >= 0.5,
                 _ => {}
             }
         }
-        mix::signed_gain(db, pan, self.polarity)
+        if muted { [0.0; 2] } else { mix::signed_gain(db, pan, self.polarity) }
     }
 
     /// Whether its mute lane silences it at `secs`.
     pub fn muted_at(&self, secs: f64) -> bool {
-        self.auto.iter().any(|l| matches!(l.target, daw_core::Target::SendMute { .. }) && l.value_at(secs).is_some_and(|v| v >= 0.5))
+        self.auto.iter().filter(|l| matches!(l.target, daw_core::Target::SendMute { .. })).find_map(|l| l.value_at(secs)).map_or(self.muted, |v| v >= 0.5)
     }
 }
 
@@ -808,18 +809,23 @@ impl Node {
 
     /// Set automated built-in parameters to their values at `secs`.
     pub fn automate_fx(&mut self, secs: f64) {
-        for a in &self.auto {
-            let (Some((stage, index)), Some(v)) = (a.param, a.lane.value_at(secs)) else { continue };
-            let Some((_, Stage::Builtin(fx))) = self.fx.get_mut(stage) else { continue };
-            let b = fx.settings();
-            let (Some(p), Some(now)) = (b.params().get(index), b.get(index)) else { continue };
-            if now == (v as f32).clamp(p.min, p.max) {
-                continue;
-            }
-            let mut new = *b;
-            new.set(index, v as f32);
-            fx.configure(&new);
+        automate_chain(&self.auto, &mut self.fx, secs);
+    }
+}
+
+pub fn automate_chain(lanes: &[Auto], stages: &mut [(usize, Stage)], secs: f64) {
+    for a in lanes {
+        let Some((stage, index)) = a.param else { continue };
+        let Some((_, Stage::Builtin(fx))) = stages.get_mut(stage) else { continue };
+        let b = fx.settings();
+        let (Some(p), Some(now)) = (b.params().get(index), b.get(index)) else { continue };
+        let Some(v) = a.lane.value_in(secs, (p.min as f64, p.max as f64)) else { continue };
+        if now == (v as f32).clamp(p.min, p.max) {
+            continue;
         }
+        let mut new = *b;
+        new.set(index, v as f32);
+        fx.configure(&new);
     }
 }
 
@@ -840,14 +846,17 @@ fn levels(volume_db: f32, pan: f32, auto: &[Auto], secs: f64) -> Option<(f32, f3
 
 /// The lanes of a track the audio thread plays, matched to the chain as compiled.
 fn autos(t: &daw_core::Track, fx: &[(usize, Stage)]) -> Vec<Auto> {
-    t.automation
-        .iter()
+    chain_autos(&t.automation, &t.fx, fx)
+}
+
+fn chain_autos(lanes: &[daw_core::Lane], slots: &[daw_core::FxSlot], fx: &[(usize, Stage)]) -> Vec<Auto> {
+    lanes.iter()
         .filter(|l| !l.off && !l.is_empty())
         .filter_map(|l| {
             let param = match l.target {
                 daw_core::Target::SendVolume { .. } | daw_core::Target::SendPan { .. } | daw_core::Target::SendMute { .. } => return None,
                 daw_core::Target::Param { fx: id, param } => {
-                    let slot = t.fx.iter().position(|s| s.id == id && s.builtin.is_some())?;
+                    let slot = slots.iter().position(|s| s.id == id && s.builtin.is_some())?;
                     let stage = fx.iter().position(|(k, s)| *k == slot && matches!(s, Stage::Builtin(_)))?;
                     Some((stage, param as usize))
                 }
@@ -1400,6 +1409,7 @@ pub struct Graph {
     pub master_stage: daw_core::strip::MasterStage,
     /// Lanes moving the master's volume, pan and mute.
     pub master_auto: Vec<daw_core::Lane>,
+    pub master_params: Vec<Auto>,
     /// The master's play rate lane, which sets how fast the timeline runs while it plays.
     pub rate: Option<Box<daw_core::Lane>>,
     pub tempo: daw_core::TempoMap,
@@ -1576,13 +1586,16 @@ pub fn compile(project: &Project, sample_rate: f64, generation: u64, clips: &dyn
     }
     let pairs: Vec<usize> = project.tracks[..count].iter().map(|t| t.pairs() as usize).collect();
     let master_pairs = project.master.pairs() as usize;
-    let hears_midi: std::collections::HashSet<TrackId> = project.tracks.iter().flat_map(|t| t.sends.iter()).filter(|s| !s.mute && s.signal.midi()).map(|s| s.to).collect();
+    // A muted send can open later. Keep its destination and MIDI storage in the graph.
+    let active = |t: &daw_core::Track, s: &daw_core::TrackSend| !s.mute || t.automation.iter().any(|l|
+        !l.off && !l.is_empty() && l.target == daw_core::Target::SendMute { send: s.id });
+    let hears_midi: std::collections::HashSet<TrackId> = project.tracks.iter().flat_map(|t| t.sends.iter().filter(move |s| active(t, s))).filter(|s| s.signal.midi()).map(|s| s.to).collect();
     let mut nodes: Vec<(usize, Node)> = project.tracks[..count]
         .iter()
         .enumerate()
         .map(|(slot, t)| {
             let hw: Vec<(usize, [f32; 2], usize)> = hw_outs(&t.output.pairs).filter(|o| o.2 < pairs[slot]).collect();
-            let sends_midi = t.sends.iter().any(|s| !s.mute && s.signal.midi());
+            let sends_midi = t.sends.iter().any(|s| active(t, s) && s.signal.midi());
             let hears = hears_midi.contains(&t.id);
             let pc = (t.parent_chans.from as usize, t.parent_chans.to as usize);
             let folder = t.parent.and_then(|p| routing.index(p)).filter(|&p| p < count);
@@ -1667,11 +1680,11 @@ pub fn compile(project: &Project, sample_rate: f64, generation: u64, clips: &dyn
             let sends = t
                 .sends
                 .iter()
-                .filter(|s| !s.mute)
+                .filter(|s| active(t, s))
                 .filter_map(|s| {
                     let to = routing.index(s.to).filter(|&j| j < count && rank[j] > rank[slot] && (s.chans.to as usize) < pairs[j] && (s.chans.from as usize) < pairs[slot])?;
                     let auto = t.automation.iter().filter(|l| l.target.send() == Some(s.id) && !l.off && !l.is_empty()).cloned().collect();
-                    Some(Send { id: s.id, slot: to, node: 0, gain: s.gain(), mode: s.mode, mono: s.mono, audio: s.signal.audio(), midi: s.signal.midi(), delay: None, level_db: s.level_db, pan: s.pan, polarity: s.polarity, auto, chans: (s.chans.from as usize, s.chans.to as usize) })
+                    Some(Send { id: s.id, muted: s.mute, slot: to, node: 0, gain: s.gain(), mode: s.mode, mono: s.mono, audio: s.signal.audio(), midi: s.signal.midi(), delay: None, level_db: s.level_db, pan: s.pan, polarity: s.polarity, auto, chans: (s.chans.from as usize, s.chans.to as usize) })
                 })
                 .collect();
             let vca = leads[slot].iter().filter(|&&j| j < count).map(|&j| {
@@ -1729,7 +1742,8 @@ pub fn compile(project: &Project, sample_rate: f64, generation: u64, clips: &dyn
         taps: project.tracks[..count].iter().zip(&pairs).map(|(t, &n)| (!routing.keyed_by(t.id).is_empty()).then(|| vec![[0.0; MAX_BLOCK * 2]; n].into_boxed_slice())).collect(),
         master: project.master.strip().gains_at([], 0.0),
         master_stage: project.master.strip(),
-        master_auto: project.master.automation.iter().filter(|l| !l.off && !l.is_empty() && l.target != daw_core::Target::PlayRate).cloned().collect(),
+        master_auto: project.master.automation.iter().filter(|l| !l.off && !l.is_empty() && !matches!(l.target, daw_core::Target::PlayRate | daw_core::Target::Param { .. })).cloned().collect(),
+        master_params: chain_autos(&project.master.automation, &project.master.fx, &master_fx).into_iter().filter(|a| a.param.is_some()).collect(),
         rate: project.rate_lane().cloned().map(Box::new),
         tempo,
         sample_rate,
@@ -1904,7 +1918,12 @@ mod tests {
             lane(Target::Param { fx, param: 0 }, vec![Point::new(0.0, -40.0)]),
         ];
         p.tracks.push(t);
+        p.master.fx = p.tracks[0].fx.clone();
+        p.master.automation.push(lane(Target::Param { fx, param: 0 }, vec![Point::new(0.0, -32.0)]));
         let mut g = compile(&p, 48_000.0, 1, &|_| None, &mut |_, _, _| None);
+        automate_chain(&g.master_params, &mut g.master_fx, 0.0);
+        let Stage::Builtin(master) = &g.master_fx[0].1 else { panic!() };
+        assert_eq!(master.settings().get(0), Some(-32.0));
         let n = &mut g.nodes[0];
         let centre = mix::pan_gains(0.0)[0];
         assert!((n.gain_at(0.0)[0][0] - centre).abs() < 1e-5);

@@ -107,6 +107,35 @@ fn a_pre_fx_send_lines_up_with_a_slower_path_through_plugin_latency() {
 }
 
 #[test]
+fn short_mutes_and_send_reopens_land_inside_one_block() {
+    use daw_core::curve::Shape;
+    let clip = dc(0.25, 0.25);
+    let mut p = Project { metronome: false, ..Default::default() };
+    let bus = track(&mut p, false);
+    let src = track(&mut p, true);
+    p.track_mut(src).unwrap().parent_send = false;
+    send(&mut p, src, TrackSend { mute: true, ..TrackSend::new(bus) });
+    let id = p.track(src).unwrap().sends[0].id;
+    let gate = |target, start, end, rest| {
+        let mut l = Lane::new(target);
+        l.curve = daw_core::Curve::new([(0.0, rest), (start, 1.0 - rest), (end, rest)].map(|(f, v)|
+            Point::new(f / RATE as f64, v).shaped(Shape::Square)).to_vec());
+        l
+    };
+    p.track_mut(src).unwrap().automation = vec![
+        gate(Target::SendMute { send: id }, 1100.5, 1140.5, 1.0),
+        gate(Target::Mute, 1110.5, 1115.5, 0.0),
+    ];
+    p.master.automation.push(gate(Target::Mute, 1120.5, 1127.5, 0.0));
+    let out = daw_engine::render(&p, RATE, &Default::default(), |_| Some(clip.clone()), |_| {});
+    for f in 1080..1160 {
+        let open = (1101..1141).contains(&f) && !(1111..1116).contains(&f) && !(1121..1128).contains(&f);
+        let v = if open { 0.25 } else { 0.0 };
+        assert!(near([out[2*f], out[2*f+1]], [v; 2]), "frame {f}: {}", out[2*f]);
+    }
+}
+
+#[test]
 fn send_automation_moves_its_level_and_mutes_it() {
     let clip = dc(0.25, 0.25);
     let mut p = Project { metronome: false, ..Default::default() };

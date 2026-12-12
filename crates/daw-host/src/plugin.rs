@@ -104,6 +104,10 @@ impl Plugin {
         &self.info
     }
 
+    pub fn param_by_id(&self, id: u32) -> Option<&ParamInfo> {
+        self.params.get(*self.by_id.get(&id)?)
+    }
+
     pub fn params(&self) -> &[ParamInfo] {
         &self.params
     }

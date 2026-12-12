@@ -1030,7 +1030,8 @@ fn item_menu(s: &mut State, lane: LaneId, at: rune_ui::PointerPress, tx: &mut Tx
                 "Stop repeating"
             }
             "glue" => {
-                l.glue(k);
+                let spec = s.auto_spec(id, i);
+                l.glue_in(k, (spec.min, spec.max));
                 "Glue automation item"
             }
             "remove" => {

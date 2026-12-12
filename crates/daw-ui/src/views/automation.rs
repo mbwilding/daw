@@ -62,8 +62,8 @@ struct ParamInfo {
 }
 
 impl State {
-    fn param_info(&self, t: &Track, fx: u32, param: u32) -> Option<ParamInfo> {
-        let slot = t.fx.iter().find(|s| s.id == fx)?;
+    fn param_info(&self, slots: &[daw_core::FxSlot], fx: u32, param: u32) -> Option<ParamInfo> {
+        let slot = daw_core::container::find(slots, fx)?;
         if let Some(b) = &slot.builtin {
             let p = *b.params().get(param as usize)?;
             let name = super::amp::capture_knob(slot, param as usize).map_or_else(|| p.name.into(), |k| k.name);
@@ -79,7 +79,7 @@ impl State {
     pub fn auto_name(&self, t: &Track, target: Target) -> String {
         match target {
             Target::Volume | Target::Pan | Target::Width | Target::Mute | Target::PlayRate => plain_name(target).unwrap_or_default().into(),
-            Target::Param { fx, param } => self.param_info(t, fx, param).map_or_else(|| format!("Parameter {param}"), |p| format!("{}: {}", p.fx, p.name)),
+            Target::Param { fx, param } => self.param_info(&t.fx, fx, param).map_or_else(|| format!("Parameter {param}"), |p| format!("{}: {}", p.fx, p.name)),
             Target::SendVolume { send } => format!("{}: Volume", self.send_name(t, send)),
             Target::SendPan { send } => format!("{}: Pan", self.send_name(t, send)),
             Target::SendMute { send } => format!("{}: Mute", self.send_name(t, send)),
@@ -98,7 +98,11 @@ impl State {
     pub fn lane_name(&self, owner: Owner, target: Target) -> String {
         match owner.and_then(|id| self.project.track(id)) {
             Some(t) => self.auto_name(t, target),
-            None => plain_name(target).unwrap_or("Parameter").into(),
+            None => match target {
+                Target::Param { fx, param } => self.param_info(&self.project.master.fx, fx, param)
+                    .map_or_else(|| format!("Parameter {param}"), |p| format!("{}: {}", p.fx, p.name)),
+                _ => plain_name(target).unwrap_or("Parameter").into(),
+            },
         }
     }
 
@@ -117,6 +121,8 @@ impl State {
                 Target::Volume => spec(daw_core::automation::VOLUME_MIN, daw_core::mix::MAX_DB as f64, m.volume_db as f64),
                 Target::Pan => spec(-1.0, 1.0, m.pan as f64),
                 Target::PlayRate => spec(daw_core::automation::RATE_MIN, daw_core::automation::RATE_MAX, self.play_rate as f64),
+                Target::Param { fx, param } => self.param_info(&m.fx, fx, param)
+                    .map_or_else(|| spec(0.0, 1.0, 0.0), |p| spec(p.min, p.max, p.value)),
                 _ => spec(0.0, 1.0, if m.mute { 1.0 } else { 0.0 }),
             };
         }
@@ -126,7 +132,7 @@ impl State {
             Target::Pan => spec(-1.0, 1.0, t.pan as f64),
             Target::Width => spec(-1.0, 1.0, t.width as f64),
             Target::Mute => spec(0.0, 1.0, if t.mute { 1.0 } else { 0.0 }),
-            Target::Param { fx, param } => match self.param_info(t, fx, param) {
+            Target::Param { fx, param } => match self.param_info(&t.fx, fx, param) {
                 Some(p) => spec(p.min, p.max, p.value),
                 None => spec(0.0, 1.0, 0.0),
             },
@@ -191,11 +197,11 @@ impl State {
             Some(Target::Width) => format!("{:.0}%", v * 100.0),
             Some(Target::PlayRate) => format!("{v:.2}x"),
             Some(Target::Param { fx, param }) => {
-                let track = id.and_then(|id| self.project.track(id));
-                if let Some(k) = track.and_then(|t| t.fx.iter().find(|s| s.id == fx)).and_then(|s| super::amp::capture_knob(s, param as usize)) {
+                let slots = id.and_then(|id| self.project.track(id)).map_or(&self.project.master.fx, |t| &t.fx);
+                if let Some(k) = daw_core::container::find(slots, fx).and_then(|s| super::amp::capture_knob(s, param as usize)) {
                     return k.text(v as f32);
                 }
-                match track.and_then(|t| self.param_info(t, fx, param)) {
+                match self.param_info(slots, fx, param) {
                     Some(ParamInfo { builtin: Some(p), .. }) => p.format(v as f32),
                     _ => format!("{v:.3}"),
                 }
@@ -284,10 +290,13 @@ fn add_menu(s: &State, t: &Track) -> PopupMenu {
             .fold(PopupMenu::new(), |sub, (target, what, name)| sub.item(PopupItem::new(format!("auto-send-{}-{what}", send.0), name).checked(has(target))));
         m = m.submenu(s.send_name(t, send), sub);
     }
-    if !t.fx.is_empty() {
-        m = m.separator();
-    }
-    for slot in &t.fx {
+    fx_menu(s, m, &t.fx, &t.automation)
+}
+
+fn fx_menu(s: &State, mut m: PopupMenu, slots: &[daw_core::FxSlot], lanes: &[Lane]) -> PopupMenu {
+    let has = |target| lanes.iter().any(|l| l.target == target);
+    if !slots.is_empty() { m = m.separator(); }
+    for slot in slots {
         let params: Vec<(u32, String)> = match (&slot.builtin, &slot.plugin) {
             (Some(b), _) => b.params().iter().enumerate().map(|(i, p)| (i as u32, p.name.to_string())).collect(),
             (None, Some(r)) => s.engine.as_ref().and_then(|e| e.plugin_ref(r.instance)).map(|p| p.params().iter().filter(|i| !i.hidden).take(MAX_PARAMS).map(|i| (i.id, i.name.clone())).collect()).unwrap_or_default(),
@@ -451,7 +460,10 @@ fn add_row(owner: Owner, panel: f32) -> El {
                     Some(t) => add_menu(s, t),
                     None => return,
                 },
-                None => plain_menu(&s.project.master.automation, true),
+                None => {
+                    let master = &s.project.master;
+                    fx_menu(s, plain_menu(&master.automation, true), &master.fx, &master.automation)
+                }
             };
             tx.popup_menu(crate::keys::hint(&s.settings, menu), anchor.clone(), move |s: &mut State, picked, _| {
                 if let Some(target) = picked.and_then(parse_pick) {
@@ -492,6 +504,19 @@ fn lane_row(s: &State, key: String, head: El, lane: LaneId, lane_key: &str, widt
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn master_parameter_edits_keep_the_effect_range_and_survive_other_lane_edits() {
+        let mut s = State::new();
+        s.add_fx(None, "Compressor");
+        let target = Target::Param { fx: s.project.master.fx[0].id, param: 0 };
+        s.add_lane(None, target);
+        s.add_lane(None, Target::Pan);
+        assert_eq!(s.project.master.automation[0].target, target);
+        assert!(s.lane_name(None, target).contains("Compressor"));
+        let spec = s.auto_spec(None, 0);
+        assert!(spec.min <= -40.0 && spec.max >= 0.0);
+    }
 
     #[test]
     fn menu_picks_name_their_targets() {

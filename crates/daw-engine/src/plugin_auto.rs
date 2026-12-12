@@ -109,8 +109,8 @@ impl PluginAuto {
         };
         let at = At { secs: at.secs - at.lead * pace / rate, ..at };
         for LaneRun { lane, target, last } in self.lanes.iter_mut() {
-            for f in frames_of(&lane.curve.points, at, rate) {
-                let Some(v) = lane.value_at(secs_of(at, f, rate)) else { continue };
+            for f in lane_frames(lane, at, rate) {
+                let Some(v) = lane.value_in(secs_of(at, f, rate), (target.min, target.max)) else { continue };
                 if (v - *last).abs() > 1e-9 || last.is_nan() {
                     *last = v;
                     p.schedule(ParamPoint { frame: frame(f), id: target.id, value: target.audio(v) });
@@ -155,9 +155,18 @@ pub fn fill(g: &mut crate::graph::Graph, project: &daw_core::Project, rate: f64,
             let target = |p: &mut daw_host::Plugin, id: u32| p.audio_target(id).map(|(_, i, to_audio)| Target { id, min: i.min, max: i.max, steps: i.steps, to_audio });
             let own: Vec<(daw_core::Lane, Target)> = lanes
                 .iter()
-                .filter(|l| !l.off && !l.normalised && !l.is_empty())
+                .filter(|l| !l.off && !l.is_empty())
                 .filter_map(|l| match l.target {
-                    daw_core::Target::Param { fx, param } if fx == slot.id => Some((l.clone(), target(p, param)?)),
+                    daw_core::Target::Param { fx, param } if fx == slot.id => {
+                        // Offline rendering and the first live block may precede UI resolution.
+                        let mut lane = l.clone();
+                        let id = if lane.normalised {
+                            let info = p.params().get(param as usize)?;
+                            info.resolve_lane(&mut lane);
+                            info.id
+                        } else { param };
+                        Some((lane, target(p, id)?))
+                    }
                     _ => None,
                 })
                 .collect();
@@ -181,6 +190,28 @@ pub fn fill(g: &mut crate::graph::Graph, project: &daw_core::Project, rate: f64,
 /// The timeline second output frame `f` of the block reads.
 fn secs_of(at: At, f: usize, rate: f64) -> f64 {
     at.secs + at.reads.get(f).copied().unwrap_or(f as f64) / rate
+}
+
+/// Merge item edges, repeats and pattern points with the ordinary envelope clock.
+/// Move past at least one frame per event even for sub-sample loops.
+fn lane_frames<'a>(lane: &'a daw_core::Lane, at: At<'a>, rate: f64) -> impl Iterator<Item = usize> + 'a {
+    let mut regular = frames_of(&lane.curve.points, at, rate).peekable();
+    let next = move |frame: usize| {
+        let now = secs_of(at, frame, rate);
+        let end = secs_of(at, at.frames, rate);
+        let time = lane.items.iter().filter_map(|i| i.next_boundary(now)).fold(end, f64::min);
+        if time >= end { return at.frames }
+        let reads = &at.reads[..at.frames.min(at.reads.len())];
+        reads.partition_point(|&x| at.secs + x / rate < time).max(frame + 1)
+    };
+    let mut edge = next(0);
+    std::iter::from_fn(move || {
+        let frame = regular.peek().copied().unwrap_or(at.frames).min(edge);
+        if frame >= at.frames { return None }
+        if frame == edge { edge = next(frame); }
+        if regular.peek() == Some(&frame) { regular.next(); }
+        Some(frame)
+    })
 }
 
 /// The frames of a block a lane is read at, in order: each of its points inside it, on the

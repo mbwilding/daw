@@ -1656,8 +1656,9 @@ impl Processor {
             self.misses += misses.into_inner();
         }
         let (t0, t1) = (pos as f64 / g.sample_rate, end as f64 / g.sample_rate);
+        let clock = GainClock { span: &span, rate: g.sample_rate };
         if g.midi_sends {
-            send_midi(&mut g.nodes, t0);
+            send_midi(&mut g.nodes, clock);
         }
         let watch = self.shared.watch.load(Ordering::Relaxed);
         let compared = self.shared.other.load(Ordering::Relaxed);
@@ -1670,7 +1671,7 @@ impl Processor {
         let mut from = 0;
         for (level, &to) in g.levels.iter().enumerate() {
             for node in &mut g.nodes[from..to] {
-                send_audio((&mut g.buffers, &mut g.extra), node, SendMode::PreFx, n, (t0, t1));
+                send_audio((&mut g.buffers, &mut g.extra), node, SendMode::PreFx, clock);
             }
             {
                 let nodes = Shards::new(&mut g.nodes[from..to]);
@@ -1709,7 +1710,7 @@ impl Processor {
                     node.events.clear();
                     let alone = taps[slot].is_none() && !node.sends.iter().any(|s| s.audio && s.mode == SendMode::PreFader) && !(printing.is_some() && node.track.input_track().is_some());
                     if alone {
-                        node.faded = Some(fader(node, buf, own, n, (t0, t1)));
+                        node.faded = Some(fader(node, buf, own, clock));
                     }
                     node.took.1 = began.elapsed().as_nanos() as u64;
                 });
@@ -1747,8 +1748,8 @@ impl Processor {
                 let m = match node.faded.take() {
                     Some(m) => m,
                     None => {
-                        send_audio((&mut g.buffers, &mut g.extra), node, SendMode::PreFader, n, (t0, t1));
-                        fader(node, &mut g.buffers[slot], &mut g.extra[slot], n, (t0, t1))
+                        send_audio((&mut g.buffers, &mut g.extra), node, SendMode::PreFader, clock);
+                        fader(node, &mut g.buffers[slot], &mut g.extra[slot], clock)
                     }
                 };
                 let held = &mut g.meters.tracks[slot];
@@ -1764,7 +1765,7 @@ impl Processor {
                     c.outs[c.tracks[at].1].extend_from_slice(&g.buffers[slot][..n * 2]);
                 }
                 let node = &mut g.nodes[k];
-                send_audio((&mut g.buffers, &mut g.extra), node, SendMode::PostFader, n, (t0, t1));
+                send_audio((&mut g.buffers, &mut g.extra), node, SendMode::PostFader, clock);
                 let parent = parent.filter(|&p| p != slot && node.feeding.is_none_or(|f| f));
                 let outward = node.feeding.is_none();
                 if parent.is_none() && !(outward && (node.to_master || !node.hw.is_empty())) {
@@ -1809,8 +1810,10 @@ impl Processor {
 
         let began = Instant::now();
         let cells = &g.costs[g.master_cost..=g.master_cost + g.master_fx.len()];
+        crate::graph::automate_chain(&g.master_params, &mut g.master_fx, t0);
         run_chain((&mut g.master_fx, &g.master_wet, &mut g.master_over, &mut g.master_quiet), g.master_flow.as_deref_mut(), &mut mix[..n * 2], (&[], &[], (usize::MAX, &mut g.master_extra)), (&[], ctx, transport, &reads[..=n]), watch, watch_code(None, 0), (Some(&mut self.watch_taps), Some(&mut self.other_taps)), &self.shared, &cells[1..], None);
         cells[0].fetch_add(began.elapsed().as_nanos() as u64, Ordering::Relaxed);
+        let gain_clock = clock;
         let clock = self.clock + offset as i64;
         for node in &g.nodes {
             let Some((port, channel)) = node.out else { continue };
@@ -1848,8 +1851,11 @@ impl Processor {
             });
         }
         self.power_frames += n as u32;
-        let (m0, m1) = if g.master_auto.is_empty() { (g.master, g.master) } else { (g.master_stage.gains_at(&g.master_auto, t0), g.master_stage.gains_at(&g.master_auto, t1)) };
-        through(mix, &m0, &m1);
+        let master = |buf: &mut [f32]| {
+            if g.master_auto.is_empty() { return through(buf, &g.master, &g.master) }
+            automated_gain(buf, &mut [], gain_clock, g.master_auto.iter(), |t| g.master_stage.gains_at(&g.master_auto, t))
+        };
+        master(mix);
         if self.scrub.on {
             let (g0, g1) = self.scrub.gains;
             let step = (g1 - g0) / n as f32;
@@ -1860,7 +1866,7 @@ impl Processor {
             }
         }
         for (p, e) in g.master_extra.iter_mut().enumerate() {
-            let m = through(&mut e[..n * 2], &m0, &m1);
+            let m = master(&mut e[..n * 2]);
             let peaks = &mut self.master_wide[2 * p + 2..2 * p + 4];
             peaks[0] = peaks[0].max(m.post[0]);
             peaks[1] = peaks[1].max(m.post[1]);
@@ -1963,20 +1969,68 @@ pub(crate) struct Measured {
     power: [f32; 4],
 }
 
-/// Put interleaved stereo `buf` through gains moving from `g0` to `g1` across it, measuring it
-/// before and after.
-/// Run a track's channels through its fader over the block, measuring its main pair.
-fn fader(node: &crate::graph::Node, buf: &mut [f32], extra: &mut [crate::graph::Buffer], n: usize, (t0, t1): (f64, f64)) -> Measured {
-    let (g0, g1) = if !node.automated() {
-        let gain = if node.audible { node.gain } else { daw_core::strip::SILENT };
-        (gain, gain)
-    } else {
-        (node.gain_at(t0), node.gain_at(t1))
-    };
-    for e in extra.iter_mut() {
-        through(&mut e[..n * 2], &g0, &g1);
+/// Split gain ramps at envelope points and item boundaries. Only the mixer
+/// splits here, so hosted effects still process their usual blocks.
+#[derive(Clone, Copy)]
+struct GainClock<'a> {
+    span: &'a Span<'a>,
+    rate: f64,
+}
+
+impl GainClock<'_> {
+    fn secs(self, i: usize) -> f64 { self.span.time(i) / self.rate }
+
+    fn end<'a>(self, start: usize, lanes: impl Iterator<Item = &'a daw_core::Lane>) -> (usize, f64) {
+        let n = self.span.frames();
+        if self.span.backward() { return (start + 1, self.secs(start)) }
+        let now = self.secs(start);
+        let mut edge = f64::INFINITY;
+        for lane in lanes {
+            let points = &lane.curve.points;
+            if let Some(p) = points.get(points.partition_point(|p| p.at <= now)) {
+                edge = edge.min(p.at);
+            }
+            for item in &lane.items {
+                if let Some(t) = item.next_boundary(now) { edge = edge.min(t); }
+            }
+        }
+        if edge > self.secs(n) { return (n, self.secs(n)) }
+        let end = self.span.at[..n].partition_point(|x| (self.span.pos as f64 + x) / self.rate < edge).max(start + 1);
+        // Approach a step from the left. The next slice starts with the new value.
+        (end, edge.next_down().max(now))
     }
-    through(&mut buf[..n * 2], &g0, &g1)
+}
+
+fn automated_gain<'a>(buf: &mut [f32], extra: &mut [crate::graph::Buffer], clock: GainClock,
+    lanes: impl Iterator<Item = &'a daw_core::Lane> + Clone, gain: impl Fn(f64) -> daw_core::strip::Gains) -> Measured {
+    let mut total = Measured { pre: [0.0; 2], post: [0.0; 2], power: [0.0; 4] };
+    let mut a = 0;
+    while a < clock.span.frames() {
+        let (b, until) = clock.end(a, lanes.clone());
+        let (g0, g1) = (gain(clock.secs(a)), gain(until));
+        for e in extra.iter_mut() { through(&mut e[2*a..2*b], &g0, &g1); }
+        let m = through(&mut buf[2*a..2*b], &g0, &g1);
+        if a == 0 && b == clock.span.frames() { return m }
+        for i in 0..2 {
+            total.pre[i] = total.pre[i].max(m.pre[i]);
+            total.post[i] = total.post[i].max(m.post[i]);
+        }
+        for i in 0..4 { total.power[i] += m.power[i]; }
+        a = b;
+    }
+    total
+}
+
+fn fader(node: &crate::graph::Node, buf: &mut [f32], extra: &mut [crate::graph::Buffer], clock: GainClock) -> Measured {
+    if node.automated() {
+        let lanes = node.auto.iter().chain(node.vca.iter().filter(|v| !v.pre_fx).flat_map(|v| &v.auto))
+            .filter(|a| a.param.is_none()).map(|a| &a.lane);
+        return automated_gain(buf, extra, clock, lanes, |t| node.gain_at(t))
+    }
+    let gain = if node.audible { node.gain } else { daw_core::strip::SILENT };
+    let n = clock.span.frames();
+    for e in extra.iter_mut() { through(&mut e[..n * 2], &gain, &gain); }
+    through(&mut buf[..n * 2], &gain, &gain)
 }
 
 fn through(buf: &mut [f32], g0: &daw_core::strip::Gains, g1: &daw_core::strip::Gains) -> Measured {
@@ -2024,19 +2078,29 @@ fn route<'a>((buffers, extra): Chans<'a>, (a, pa): (usize, usize), (b, pb): (usi
 }
 
 /// Mix `node`'s sends taken at `mode` into their tracks for the block from `t0` to `t1`.
-fn send_audio((buffers, extra): Chans, node: &mut crate::graph::Node, mode: SendMode, n: usize, (t0, t1): (f64, f64)) {
+fn send_audio((buffers, extra): Chans, node: &mut crate::graph::Node, mode: SendMode, clock: GainClock) {
     let (audible, slot) = (node.audible, node.slot);
     for s in node.sends.iter_mut().filter(|s| s.audio && s.mode == mode && (audible || s.delay.is_some())) {
-        let gains = if audible { (s.gain_at(t0), s.gain_at(t1)) } else { ([0.0; 2], [0.0; 2]) };
-        if let Some((src, dst)) = route((buffers, extra), (slot, s.chans.0), (s.slot, s.chans.1)) {
-            mix_into(src, dst, n, gains, s.mono, s.delay.as_mut());
+        let Some((src, dst)) = route((buffers, extra), (slot, s.chans.0), (s.slot, s.chans.1)) else { continue };
+        let n = clock.span.frames();
+        if !audible || s.auto.is_empty() {
+            let gain = if audible { s.gain } else { [0.0; 2] };
+            mix_into(&src[..2*n], &mut dst[..2*n], (gain, gain), s.mono, s.delay.as_mut());
+            continue;
+        }
+        let mut a = 0;
+        while a < n {
+            let (b, until) = clock.end(a, s.auto.iter());
+            let gains = (s.gain_at(clock.secs(a)), s.gain_at(until));
+            mix_into(&src[2*a..2*b], &mut dst[2*a..2*b], gains, s.mono, s.delay.as_mut());
+            a = b;
         }
     }
 }
 
 /// Copy each audible track's MIDI for the block into the tracks it sends it to, in time order.
 /// Nodes come before the tracks they send to, so MIDI passed on carries on.
-fn send_midi(nodes: &mut [crate::graph::Node], t0: f64) {
+fn send_midi(nodes: &mut [crate::graph::Node], clock: GainClock) {
     for k in 0..nodes.len() {
         if !nodes[k].audible {
             continue;
@@ -2044,12 +2108,14 @@ fn send_midi(nodes: &mut [crate::graph::Node], t0: f64) {
         for i in 0..nodes[k].sends.len() {
             let s = &nodes[k].sends[i];
             let j = s.node;
-            if !s.midi || j <= k || j >= nodes.len() || s.muted_at(t0) {
+            if !s.midi || j <= k || j >= nodes.len() {
                 continue;
             }
             let (lo, hi) = nodes.split_at_mut(j);
             let (src, dst) = (&lo[k].events, &mut hi[0].events);
+            let send = &lo[k].sends[i];
             for e in src {
+                if !send.auto.is_empty() && send.muted_at(clock.secs((e.frame as usize).min(clock.span.frames()))) { continue }
                 if dst.len() == dst.capacity() {
                     break;
                 }
@@ -2062,7 +2128,8 @@ fn send_midi(nodes: &mut [crate::graph::Node], t0: f64) {
 
 /// Add `src`'s first `n` frames into `dst`, mixed to mono first when `mono`, scaled by a gain
 /// moving from `g0` to `g1` across them and through `delay` when there is one.
-fn mix_into(src: &crate::graph::Buffer, dst: &mut crate::graph::Buffer, n: usize, (g0, g1): ([f32; 2], [f32; 2]), mono: bool, delay: Option<&mut crate::graph::Delay>) {
+fn mix_into(src: &[f32], dst: &mut [f32], (g0, g1): ([f32; 2], [f32; 2]), mono: bool, delay: Option<&mut crate::graph::Delay>) {
+    let n = src.len() / 2;
     let step = 1.0 / n.max(1) as f32;
     let gain = |i: usize, s: &[f32; 2]| {
         let u = i as f32 * step;

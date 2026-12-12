@@ -179,6 +179,18 @@ impl AutoItem {
         if self.once { x.clamp(0.0, self.span) } else { x.rem_euclid(self.span) }
     }
 
+    /// The next item edge, loop wrap or point, without expanding repeats.
+    pub fn next_boundary(&self, secs: f64) -> Option<f64> {
+        if self.span <= 0.0 || self.pattern.is_empty() || secs >= self.end() { return None }
+        if secs < self.position { return Some(self.position) }
+        let x = self.place(secs);
+        if x >= self.span { return Some(self.end()) }
+        let points = &self.pattern.points;
+        let k = points.partition_point(|q| q.at <= x);
+        let next = points.get(k).map_or(self.span, |q| q.at.min(self.span));
+        Some((secs + (next - x) / self.rate()).min(self.end()))
+    }
+
     /// Its pattern's value at `secs`, before its baseline and amplitude.
     pub fn value_at(&self, secs: f64) -> Option<f64> {
         if secs < self.position || secs >= self.end() || self.span <= 0.0 {
@@ -217,10 +229,15 @@ impl Lane {
     /// The value at `secs`, when the lane is on and has points: an automation item's where
     /// one sits, the line's elsewhere.
     pub fn value_at(&self, secs: f64) -> Option<f64> {
+        self.value_in(secs, self.range())
+    }
+
+    /// Parameter lanes need the owning effect's range to scale item depth and baseline.
+    pub fn value_in(&self, secs: f64, range: (f64, f64)) -> Option<f64> {
         if self.off {
             return None;
         }
-        self.items.iter().rev().find_map(|i| Some(i.shape(i.value_at(secs)?, self.range()))).or_else(|| self.curve.value_at(secs))
+        self.items.iter().rev().find_map(|i| Some(i.shape(i.value_at(secs)?, range))).or_else(|| self.curve.value_at(secs))
     }
 
     /// The values it runs over, as far as it knows them: a built-in or plugin parameter's
@@ -236,11 +253,14 @@ impl Lane {
 
     /// Write item `k` into the line and remove it, so the line plays what it did.
     pub fn glue(&mut self, k: usize) {
+        self.glue_in(k, self.range());
+    }
+
+    pub fn glue_in(&mut self, k: usize, range: (f64, f64)) {
         if k >= self.items.len() {
             return;
         }
         let item = self.items.remove(k);
-        let range = self.range();
         let (a, b) = (item.position, item.end());
         let edge = 1e-4;
         let base = std::mem::take(&mut self.curve);
@@ -299,12 +319,14 @@ impl crate::project::Project {
         }
     }
 
-    /// Whether the owner can have a lane for `target`: the master moves only its volume, pan,
-    /// mute and the play rate, which only it has.
+    /// Both owners accept effect parameters. Only the master has a play rate lane.
     pub fn automates(&self, owner: Owner, target: Target) -> bool {
         match owner {
             Some(_) => target != Target::PlayRate,
-            None => matches!(target, Target::Volume | Target::Pan | Target::Mute | Target::PlayRate),
+            None => match target {
+                Target::Param { fx, .. } => crate::container::find(&self.master.fx, fx).is_some(),
+                _ => matches!(target, Target::Volume | Target::Pan | Target::Mute | Target::PlayRate),
+            },
         }
     }
 

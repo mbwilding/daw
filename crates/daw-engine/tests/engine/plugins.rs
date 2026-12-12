@@ -553,6 +553,47 @@ fn plugin_automation_lands_on_its_frame_inside_a_block() {
     }
 }
 
+#[test]
+fn imported_master_items_run_before_the_ui_resolves_the_plugin() {
+    use daw_core::{automation::AutoItem, curve::Shape};
+    let info = daw_host::describe(Format::Clap, &installed()).unwrap().remove(0);
+    let catalog = Catalog { plugins: vec![info.clone()], ..Default::default() };
+    let mut project = Project { metronome: false, ..Default::default() };
+    let mut t = project.new_track();
+    t.items.push(Item::audio("dc.wav", 0.0, 1.0));
+    project.tracks.push(t);
+    project.master.fx.push(FxSlot::plugin(&info.name, PluginFormat::Clap, info.reference()));
+    FxSlot::number(&mut project.master.fx);
+    let mut lane = Lane::new(Target::Param { fx: project.master.fx[0].id, param: 0 });
+    lane.normalised = true;
+    lane.curve = Curve::new(vec![Point::new(0.0, 60.0 / 72.0)]);
+    let time = |frame: f64| frame / 48000.0;
+    let pattern = Curve::new(vec![Point::new(0.0, 0.0).shaped(Shape::Square), Point::new(time(5.0), 1.0)]);
+    let mut item = AutoItem::new(time(1000.5), time(23.0), time(13.0), pattern);
+    item.amplitude = 0.5;
+    lane.items.push(item);
+    project.master.automation.push(lane);
+    let clip = Arc::new(Clip::from_planes("dc.wav", 48000, [vec![1.0; 48000], vec![1.0; 48000]]));
+    let render = |p: &Project| daw_engine::render_range(p, 48000, &catalog, |_| Some(clip.clone()), (0.0, 0.05), 0.0, |_| {});
+    let out = render(&project);
+    for (frame, db) in [(1000, 0.0), (1001, -42.0), (1005, -42.0), (1006, -6.0), (1014, -42.0), (1019, -6.0), (1024, 0.0)] {
+        assert!((out[2 * frame] - daw_core::mix::db_to_gain(db)).abs() < 0.0001, "frame {frame}: {}", out[2 * frame]);
+    }
+    let mut resolved = project.clone();
+    let (mut engine, mut proc) = Engine::offline(&project, 48000);
+    engine.set_catalog(catalog.clone());
+    engine.sync(&project, |_| Some(clip.clone()));
+    let key = project.master.fx[0].plugin.as_ref().unwrap().instance;
+    engine.automate_plugins(&project, time(1001.0));
+    let plugin = engine.plugin_ref(key).unwrap();
+    assert!((plugin.values()[0] + 42.0).abs() < 1e-6);
+    plugin.params()[0].resolve_lane(&mut resolved.master.automation[0]);
+    engine.play();
+    let mut block = [0.0; 512];
+    for _ in 0..6 { assert_no_alloc::assert_no_alloc(|| proc.process(&mut block, 2)); }
+    assert_eq!(render(&resolved), out);
+}
+
 /// At twice the speed, a step at timeline frame 1000.5 is reached on output frame 501, inside
 /// the block, for a CLAP and for a JS effect, which cuts its block there.
 #[test]

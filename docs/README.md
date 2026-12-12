@@ -274,6 +274,12 @@ Items with expression play as MPE: each note gets a channel of its own from 2 to
 
 ## Automation items
 
+Show master automation and open the add lane menu to choose an effect and parameter. Track and master effects use the parameter's own range. During playback, Touch, Latch and Write can record moves on built-in master effects and on the level, pan and mute controls of existing sends. Stop playback to finish the pass. Undo the recorded lanes together with **Record automation**.
+
+On REAPER import, disabled envelopes stay disabled even if all their points live inside automation items. Track and master plug-in lanes can resolve when the plug-in loads for an offline render. A missing plug-in leaves its lane waiting. Check the result when using a different plug-in version, as the saved parameter index may refer to a different control.
+
+The mixer splits gain ramps at envelope points and item boundaries so a brief square mute inside a block is audible. Hosted plug-in automation follows points and item repeats inside the block, with intermediate values sampled every 16 frames. Built-in effect parameters update once per block.
+
 Right click an automation lane for Insert automation item: it covers the time selection, or a bar from where you clicked, and starts as a copy of the line there. Where an item sits, its pattern plays in place of the lane's line. Edit its points like the lane's, drag its tab to move it and its right edge to make it longer, which repeats the pattern. Its tab's menu duplicates it, makes a pooled copy whose pattern follows every edit to the original, stops it repeating, glues it into the line or removes it. Over MCP, items are part of a lane in the `SetAutomation` edit.
 
 ## Mouse modifiers

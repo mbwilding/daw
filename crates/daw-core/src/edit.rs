@@ -2127,7 +2127,7 @@ mod tests {
         }
         let t = &p.tracks[0];
         assert_eq!((t.width, t.dual_pan, t.parent_send), (1.0, [-1.0, 0.5], false), "kept in range");
-        assert_eq!(p.master.automation.len(), 1, "the master automates volume, pan and mute only");
+        assert_eq!(p.master.automation.len(), 1, "a parameter with no matching master effect is rejected");
         assert_eq!(p.master.auto_mode, crate::automation::Mode::Latch);
         while h.undo(&mut p).is_some() {}
         assert_eq!(p, before);
