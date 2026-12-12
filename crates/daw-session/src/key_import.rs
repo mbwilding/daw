@@ -15,6 +15,10 @@ pub fn reaper(text: &str) -> Vec<(&'static str, String)> {
             "40029" => "undo", "40030" => "redo", "40032" => "item-group",
             "40033" => "item-ungroup", "40042" => "go-start", "40043" => "go-end",
             "40044" => "play-stop", "1013" => "record", "40058" => "item-paste",
+            "40057" => "item-copy", "40155" => "zoom-peaks-in",
+            "40175" => "item-mute", "40279" => "toggle-dock", "40295" => "zoom-fit",
+            "40605" => "actions", "40638" => "item-take-fx", "40687" => "item-lock",
+            "40759" => "split",
             "40111" => "zoom-taller", "40112" => "zoom-shorter",
             "40157" => "add-marker", "40174" => "add-region",
             "40222" => "loop-set-start", "40223" => "loop-set-end",
@@ -37,6 +41,10 @@ fn chord(flags: u16, code: u16) -> Option<String> {
     }
     let name = match code {
         48..=57 | 65..=90 => char::from_u32(code.into())?.to_ascii_lowercase().to_string(),
+        96..=105 if flags & 4 == 0 => format!("num{}", code - 96),
+        107 if flags & 4 == 0 => "num+".into(),
+        109 if flags & 4 == 0 => "num-".into(),
+        189 => "minus".into(),
         112..=123 => format!("f{}", code - 111),
         8 => "backspace".into(), 9 => "tab".into(), 13 => "enter".into(), 32 => "space".into(),
         32801 => "pageup".into(), 32802 => "pagedown".into(), 32803 => "end".into(), 32804 => "home".into(),
@@ -46,4 +54,10 @@ fn chord(flags: u16, code: u16) -> Option<String> {
     };
     key.push_str(&name);
     Some(key)
+}
+
+#[test]
+fn imports_main_pad_shortcuts_and_respects_unassignments() {
+    let keys = reaper("KEY 1 100 40175 0\nKEY 1 100 40029 32060\nKEY 9 107 40295 0\nKEY 5 100 40605 0\nKEY 1 70 40687 0\nKEY 1 70 0 0");
+    assert_eq!(keys, [("zoom-fit", "mod+num+".to_string()), ("item-mute", "num4".to_string())]);
 }

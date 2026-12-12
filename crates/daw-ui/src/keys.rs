@@ -383,10 +383,19 @@ pub fn import_key(settings: &mut Settings, id: &str, key: &str) -> Vec<String> {
 }
 
 pub fn conflicts(settings: &Settings, id: &str, key: &str) -> Vec<String> {
+    if is_pad(key) {
+        return ids(settings).filter(|other| *other != id && midi_section(other) == midi_section(id)
+            && bound(settings, other).contains(&key)).map(str::to_string).collect();
+    }
     let Ok(chord) = key.parse::<Chord>() else { return Vec::new() };
     with_bindings(settings, |all| all.iter()
         .filter(|(other, keys)| other != id && midi_section(other) == midi_section(id) && keys.contains(&chord))
         .map(|(other, _)| other.clone()).collect())
+}
+
+#[test]
+fn pad_conflicts_stay_in_the_active_section() {
+    assert_eq!(conflicts(&Settings::default(), "item-mute", "num4"), ["item-nudge-left"]);
 }
 
 fn assign(settings: &mut Settings, id: &str, key: Option<String>, append: bool) -> Vec<String> {
