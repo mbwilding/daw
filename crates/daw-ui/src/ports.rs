@@ -19,7 +19,7 @@ pub fn keys(info: &DeviceInfo) -> (String, Option<String>) {
     (out_key(info), in_key(info))
 }
 
-const NO_PORTS: &Ports = &Ports { count: None, names: Vec::new() };
+const NO_PORTS: &Ports = &Ports { first: 0, count: None, names: Vec::new() };
 
 impl State {
     fn out_ports(&self) -> &Ports {
@@ -33,7 +33,7 @@ impl State {
     /// The output channels offered: the device's, or fewer when chosen.
     pub fn out_channels(&self) -> usize {
         let total = self.engine.as_ref().map_or(2, |e| e.info().channels as usize).max(1);
-        self.out_ports().count.map_or(total, |c| (c as usize).min(total)).max(1)
+        self.out_ports().range(total).len()
     }
 
     /// The output pairs offered.
@@ -44,33 +44,36 @@ impl State {
     /// The input channels offered: the device's, or fewer when chosen.
     pub fn in_channels(&self) -> usize {
         let total = self.engine.as_ref().and_then(|e| e.info().input.as_ref()).map_or(2, |i| i.channels as usize).max(1);
-        self.in_ports().count.map_or(total, |c| (c as usize).min(total)).max(1)
+        self.in_ports().range(total).len()
     }
 
     /// An output pair's name, such as "Out 3/4 · Monitors L / Monitors R".
     pub fn pair_name(&self, k: u16) -> String {
         let p = self.out_ports();
-        named(short(k), [p.name(2 * k as usize), p.name(2 * k as usize + 1)])
+        let c = p.first as usize + 2 * k as usize;
+        named(self.short(k), [p.name(c), p.name(c + 1)])
     }
 
     /// An input's name, such as "In 1 · Vocal".
     pub fn input_label(&self, i: &Input) -> String {
         let Some((c, stereo)) = i.audio() else { return i.label() };
         let p = self.in_ports();
-        named(i.label(), if stereo { [p.name(c), p.name(c + 1)] } else { [p.name(c), None] })
+        let c = c + p.first as usize;
+        let label = if stereo { format!("In {}/{}", c + 1, c + 2) } else { format!("In {}", c + 1) };
+        named(label, if stereo { [p.name(c), p.name(c + 1)] } else { [p.name(c), None] })
     }
 
     /// Where a track plays: its folder or the master, and the pairs it goes straight to.
     pub fn output_summary(&self, t: &Track) -> String {
         let up = t.parent_send.then(|| t.parent.and_then(|p| self.project.track(p)).map_or("Master".to_string(), |f| f.name.clone()));
-        let parts: Vec<String> = up.into_iter().chain(t.output.pairs.iter().map(|o| short(o.pair))).collect();
+        let parts: Vec<String> = up.into_iter().chain(t.output.pairs.iter().map(|o| self.short(o.pair))).collect();
         if parts.is_empty() { "No output".into() } else { parts.join(", ") }
     }
 
     /// The pairs the master plays to.
     pub fn master_summary(&self) -> String {
         let outs = &self.project.master.outputs;
-        if outs.is_empty() { "No output".into() } else { outs.iter().map(|o| short(o.pair)).collect::<Vec<_>>().join(", ") }
+        if outs.is_empty() { "No output".into() } else { outs.iter().map(|o| self.short(o.pair)).collect::<Vec<_>>().join(", ") }
     }
 
     /// Turn a track's send to its folder or the master on or off with `None`, and every
@@ -173,8 +176,15 @@ fn toggle(pairs: &mut Vec<HwOut>, k: u16) {
     }
 }
 
-fn short(k: u16) -> String {
-    format!("Out {}/{}", 2 * k + 1, 2 * k + 2)
+impl State {
+    fn short(&self, k: u16) -> String {
+        let c = self.out_ports().first as usize + 2 * k as usize;
+        if c + 1 == self.out_ports().first as usize + self.out_channels() {
+            format!("Out {}", c + 1)
+        } else {
+            format!("Out {}/{}", c + 1, c + 2)
+        }
+    }
 }
 
 fn named(base: String, names: [Option<&str>; 2]) -> String {

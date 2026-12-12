@@ -195,6 +195,7 @@ pub(crate) struct Probe {
     device: cpal::Device,
     config: cpal::SupportedStreamConfig,
     buffer: Option<u32>,
+    pub outputs: std::ops::Range<usize>,
     pub info: DeviceInfo,
     /// Set when the chosen device or rate wasn't available and a default stood in.
     pub fallback: Option<String>,
@@ -236,7 +237,7 @@ pub(crate) fn probe(want: &daw_core::AudioSettings) -> Result<Probe, String> {
     };
     let name = device.description().map(|d| d.name().to_string()).unwrap_or_else(|_| "Default output".into());
     let info = DeviceInfo { host: host.id().name().to_string(), name, sample_rate: config.sample_rate(), channels: config.channels(), error: None, note: None, input: None, input_error: None };
-    Ok(Probe { host: host.id(), device, config, buffer: want.buffer.or_else(|| (host.id().name() != "ASIO").then_some(PREFERRED_FRAMES)), info, fallback })
+    Ok(Probe { outputs: 0..info.channels as usize, host: host.id(), device, config, buffer: want.buffer.or_else(|| (host.id().name() != "ASIO").then_some(PREFERRED_FRAMES)), info, fallback })
 }
 
 /// Only the thread holding the single box may render. The callback and render-ahead
@@ -293,7 +294,7 @@ pub(crate) fn open(probe: &Probe, slot: &Slot, shared: Arc<Shared>, ahead_ms: u3
 
 fn build_any(probe: &Probe, config: cpal::StreamConfig, slot: &Slot, shared: Arc<Shared>, ahead: Option<AheadReader>) -> Result<cpal::Stream, String> {
     let channels = probe.config.channels() as usize;
-    by_format!(probe.config.sample_format(), "sample format", build(&probe.device, config, channels, slot.clone(), shared, ahead))
+    by_format!(probe.config.sample_format(), "sample format", build(&probe.device, config, channels, probe.outputs.clone(), slot.clone(), shared, ahead))
 }
 
 impl AheadReader {
@@ -327,7 +328,7 @@ impl AheadReader {
 }
 
 /// Open the input device the settings name, at the output's rate, on the same audio system.
-pub(crate) fn open_input(probe: &Probe, want: &daw_core::AudioSettings, capture: Capture, shared: Arc<Shared>) -> Result<(cpal::Stream, InputInfo), String> {
+pub(crate) fn open_input(probe: &Probe, want: &daw_core::AudioSettings, settings: Option<&daw_core::Settings>, capture: Capture, shared: Arc<Shared>) -> Result<(cpal::Stream, InputInfo), String> {
     if want.input.as_deref() == Some("") {
         return Err("input is off".into());
     }
@@ -356,13 +357,14 @@ pub(crate) fn open_input(probe: &Probe, want: &daw_core::AudioSettings, capture:
         stream_config.buffer_size = cpal::BufferSize::Fixed(buffer.clamp(*min, *max));
     }
     let channels = config.channels() as usize;
-    let stream = by_format!(config.sample_format(), "input sample format", build_input(&device, stream_config, channels, capture, shared, rate))?;
-    stream.play().map_err(|e| e.to_string())?;
     let name = device.description().map(|d| d.name().to_string()).unwrap_or_else(|_| "Default input".into());
+    let inputs = settings.and_then(|s| s.input_ports.get(&format!("{}/{}", probe.info.host, name))).map_or(0..channels, |p| p.range(channels));
+    let stream = by_format!(config.sample_format(), "input sample format", build_input(&device, stream_config, channels, inputs, capture, shared, rate))?;
+    stream.play().map_err(|e| e.to_string())?;
     Ok((stream, InputInfo { name, channels: config.channels(), note }))
 }
 
-fn build_input<T>(device: &cpal::Device, config: cpal::StreamConfig, channels: usize, mut capture: Capture, shared: Arc<Shared>, rate: u32) -> Result<cpal::Stream, String>
+fn build_input<T>(device: &cpal::Device, config: cpal::StreamConfig, channels: usize, inputs: std::ops::Range<usize>, mut capture: Capture, shared: Arc<Shared>, rate: u32) -> Result<cpal::Stream, String>
 where
     T: SizedSample,
     f32: FromSample<T>,
@@ -379,6 +381,7 @@ where
                     for chunk in data.chunks(scratch.len()) {
                         let buf = &mut scratch[..chunk.len()];
                         convert(buf, chunk);
+                        map_channels(buf, channels, &inputs, true, 0.0);
                         let at = captured + (done as f64 * 1e9 / rate as f64) as i64;
                         let moving = f32::from_bits(shared.moving.load(std::sync::atomic::Ordering::Relaxed)) as f64;
                         let place = |(pos, played): (i64, u64)| pos + ((at - played as i64) as f64 * 1e-9 * rate as f64 * moving).round() as i64;
@@ -484,7 +487,24 @@ impl Feeder {
     }
 }
 
-fn build<T>(device: &cpal::Device, config: cpal::StreamConfig, channels: usize, slot: Slot, shared: Arc<Shared>, ahead: Option<AheadReader>) -> Result<cpal::Stream, String>
+// Preserve the hardware stride for monitoring, recording, and render-ahead.
+// Project channels always start at zero. Unmapped ports must never leak audio.
+fn map_channels<T: Copy>(buf: &mut [T], channels: usize, range: &std::ops::Range<usize>, input: bool, silence: T) {
+    let width = range.len();
+    if width == channels { return }
+    for frame in buf.chunks_exact_mut(channels) {
+        if input {
+            frame.copy_within(range.clone(), 0);
+            frame[width..].fill(silence);
+        } else {
+            frame.copy_within(..width, range.start);
+            frame[..range.start].fill(silence);
+            frame[range.end..].fill(silence);
+        }
+    }
+}
+
+fn build<T>(device: &cpal::Device, config: cpal::StreamConfig, channels: usize, outputs: std::ops::Range<usize>, slot: Slot, shared: Arc<Shared>, ahead: Option<AheadReader>) -> Result<cpal::Stream, String>
 where
     T: SizedSample + FromSample<f32>,
 {
@@ -496,6 +516,7 @@ where
             move |out: &mut [T], info: &cpal::OutputCallbackInfo| {
                 let ts = info.timestamp();
                 feeder.fill(out, ts.playback.duration_since(ts.callback).as_nanos() as u64, ts.playback.as_nanos() as u64);
+                map_channels(out, channels, &outputs, false, T::EQUILIBRIUM);
             },
             move |err: cpal::Error| {
                 if err.kind() == cpal::ErrorKind::Xrun {
@@ -564,6 +585,19 @@ mod tests {
     use daw_media::Clip;
 
     const RATE: u32 = 48_000;
+
+    #[test]
+    fn port_ranges_shift_both_directions_without_crosstalk() {
+        let mut data = [1,2,3,4,5,6,7,8,9,10];
+        assert_no_alloc::assert_no_alloc(|| {
+            map_channels(&mut data, 5, &(1..4), true, 0);
+            assert_eq!(data, [2,3,4,0,0,7,8,9,0,0]);
+            map_channels(&mut data, 5, &(2..5), false, 0);
+            assert_eq!(data, [0,0,2,3,4,0,0,7,8,9]);
+            map_channels(&mut data, 5, &(5..5), false, 0);
+            assert_eq!(data, [0;10]);
+        });
+    }
 
     /// Opt in with a driver name. Use the current clock, never open an input,
     /// never fall back to a different device, and only play digital silence.

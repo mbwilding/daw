@@ -201,15 +201,19 @@ thread_local! {
     static PARSED: std::cell::RefCell<Option<Parsed>> = const { std::cell::RefCell::new(None) };
 }
 
-/// The action a key press runs.
-/// The action a key press runs: the MIDI editor's own while `midi`, as REAPER's sections.
-pub fn find(settings: &Settings, e: &KeyEvent, tx: &Tx, midi: bool) -> Option<String> {
+fn with_bindings<R>(settings: &Settings, read: impl FnOnce(&[(String, Vec<Chord>)]) -> R) -> R {
     PARSED.with_borrow_mut(|parsed| {
         if parsed.as_ref().is_none_or(|(keys, _)| *keys != settings.keys) {
             let all = ids(settings).map(|id| (id.to_string(), chords(settings, id))).collect();
             *parsed = Some((settings.keys.clone(), all));
         }
-        let (_, all) = parsed.as_ref()?;
+        read(&parsed.as_ref().expect("bindings populated above").1)
+    })
+}
+
+/// The MIDI editor's actions take priority in its own section.
+pub fn find(settings: &Settings, e: &KeyEvent, tx: &Tx, midi: bool) -> Option<String> {
+    with_bindings(settings, |all| {
         let mut hits = all.iter().filter(|(_, chords)| chords.iter().any(|c| c.matches_tx(e, tx))).map(|(id, _)| id);
         let first = hits.next()?;
         Some(std::iter::once(first).chain(hits).find(|id| midi_section(id) == midi).unwrap_or(first).clone())
@@ -371,6 +375,21 @@ pub fn bind(settings: &mut Settings, id: &str, chord: Option<Chord>) -> Vec<Stri
 /// [`bind`] for any key as written, number pad keys among them. Only actions in the same
 /// section as `id` lose it, as REAPER keeps the MIDI editor's keys apart.
 pub fn bind_key(settings: &mut Settings, id: &str, key: Option<String>) -> Vec<String> {
+    assign(settings, id, key, false)
+}
+
+pub fn import_key(settings: &mut Settings, id: &str, key: &str) -> Vec<String> {
+    assign(settings, id, Some(key.into()), true)
+}
+
+pub fn conflicts(settings: &Settings, id: &str, key: &str) -> Vec<String> {
+    let Ok(chord) = key.parse::<Chord>() else { return Vec::new() };
+    with_bindings(settings, |all| all.iter()
+        .filter(|(other, keys)| other != id && midi_section(other) == midi_section(id) && keys.contains(&chord))
+        .map(|(other, _)| other.clone()).collect())
+}
+
+fn assign(settings: &mut Settings, id: &str, key: Option<String>, append: bool) -> Vec<String> {
     let same = |a: &str, b: &str| if is_pad(a) || is_pad(b) { a == b } else { a.parse::<Chord>().ok().is_some_and(|x| b.parse::<Chord>().ok() == Some(x)) };
     let mut taken = Vec::new();
     if let Some(k) = &key {
@@ -384,7 +403,8 @@ pub fn bind_key(settings: &mut Settings, id: &str, key: Option<String>) -> Vec<S
             }
         }
     }
-    let keys: Vec<String> = key.into_iter().collect();
+    let mut keys: Vec<String> = if append { bound(settings, id).into_iter().map(str::to_string).collect() } else { Vec::new() };
+    if let Some(k) = key && !keys.iter().any(|s| same(s, &k)) { keys.push(k); }
     if DEFAULTS.iter().any(|(d, k)| *d == id && k.iter().copied().eq(keys.iter().map(String::as_str))) {
         settings.keys.remove(id);
     } else {

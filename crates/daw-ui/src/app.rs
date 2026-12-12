@@ -1566,10 +1566,8 @@ impl State {
 
     pub fn apply_audio(&mut self) {
         let Some(d) = self.audio_dialog.take() else { return };
-        if let Some(c) = &d.channels {
-            c.apply(&mut self.settings);
-        }
-        let reopen = d.draft != self.settings.audio || self.engine.as_ref().is_none_or(|e| e.info().error.is_some());
+        let ranges_changed = d.channels.as_ref().is_some_and(|c| c.apply(&mut self.settings));
+        let reopen = ranges_changed || d.draft != self.settings.audio || self.engine.as_ref().is_none_or(|e| e.info().error.is_some());
         self.settings.audio = d.draft;
         self.save_settings();
         if reopen {
@@ -1590,7 +1588,7 @@ impl State {
         self.playing = false;
         self.capture_plugins();
         self.engine = None;
-        let mut engine = Engine::start(&self.project, &self.settings.audio, wake.clone());
+        let mut engine = Engine::start_with_settings(&self.project, &self.settings, wake.clone());
         self.live = engine.live();
         engine.set_catalog(self.catalog.clone());
         let rate = engine.info().sample_rate;
@@ -1913,7 +1911,7 @@ pub(crate) fn boot(s: &mut State, wake: Waker) {
         s.settings_loaded = true;
     }
     s.fx_chrome.store = crate::presets::Chrome::find_store();
-    let mut engine = Engine::start(&s.project, &s.settings.audio, wake.clone());
+    let mut engine = Engine::start_with_settings(&s.project, &s.settings, wake.clone());
     s.live = engine.live();
     crate::plugins::init();
     if let Some(path) = crate::plugins::catalog_path() {

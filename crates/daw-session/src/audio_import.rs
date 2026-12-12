@@ -8,7 +8,7 @@ pub enum Audio {
     Device { host: &'static str, output: String, input: String },
     Rate(Option<u32>),
     Buffer(Option<u32>),
-    Count { device: String, input: bool, count: u16 },
+    Range { device: String, input: bool, first: u16, count: u16 },
     Alias { device: String, input: bool, channel: usize, name: String },
 }
 
@@ -22,7 +22,7 @@ impl Audio {
             Self::Buffer(Some(v)) => format!("Buffer • {v} frames"),
             Self::Rate(None) => "Sample rate • Device default".into(),
             Self::Buffer(None) => "Buffer • Device default".into(),
-            Self::Count { input, count, device } => format!("{}s 1–{count} • {device}", direction(*input)),
+            Self::Range { input, first, count, device } => format!("{}s {}–{} • {device}", direction(*input), first + 1, first + count),
             Self::Alias { input, channel, name, .. } => format!("{} {} • {name}", direction(*input), channel + 1),
         }
     }
@@ -40,9 +40,10 @@ impl Audio {
             }
             Self::Rate(rate) => set(&mut s.audio.sample_rate, *rate),
             Self::Buffer(size) => set(&mut s.audio.buffer, *size),
-            Self::Count { device, input, count } => {
+            Self::Range { device, input, first, count } => {
                 let ports = if *input { &mut s.input_ports } else { &mut s.output_ports };
-                set(&mut ports.entry(device.clone()).or_default().count, Some(*count))
+                let port = ports.entry(device.clone()).or_default();
+                set(&mut port.first, *first) | set(&mut port.count, Some(*count))
             }
             Self::Alias { device, input, channel, name } => {
                 let ports = if *input { &mut s.input_ports } else { &mut s.output_ports };
@@ -85,15 +86,16 @@ pub fn reaper(text: &str) -> Vec<Audio> {
     else if (!asio || get("asio_bsize_use") == "1") && buffer.is_some() { choices.push(Audio::Buffer(buffer)); }
     for (is_in, side, name) in [(true, "in", input), (false, "out", output)] {
         let device = format!("{host}/{name}");
-        let count = if asio {
-            // Our port counts start at channel one. Never shift a non-zero base.
-            if number(&format!("asio_{side}put0")) != Some(0) { continue }
+        let first = if asio { number(&format!("asio_{side}put0")) } else { Some(0) };
+        let Some(first) = first.filter(|n| *n < 256) else { continue };
+        let end = if asio {
             number(&format!("asio_{side}put1")).and_then(|n| n.checked_add(1))
         } else {
             number(&format!("wasapi_nch_{side}"))
         };
-        let Some(count) = count.filter(|v| (1..=256).contains(v)) else { continue };
-        choices.push(Audio::Count { device: device.clone(), input: is_in, count: count as u16 });
+        let Some(end) = end.filter(|v| *v > first && *v <= 256) else { continue };
+        let count = end - first;
+        choices.push(Audio::Range { device: device.clone(), input: is_in, first: first as u16, count: count as u16 });
         let key = format!("alias_{side}_{}", name.to_ascii_lowercase().replace(' ', "_"));
         if let Some(map) = sections.get(&key) {
             let size = map.get("map_size").and_then(|v| v.parse::<usize>().ok()).unwrap_or(0).min(256);
@@ -104,7 +106,7 @@ pub fn reaper(text: &str) -> Vec<Audio> {
                     None => i,
                 };
                 if channel < count as usize {
-                    choices.push(Audio::Alias { device: device.clone(), input: is_in, channel, name: alias.into() });
+                    choices.push(Audio::Alias { device: device.clone(), input: is_in, channel: channel + first as usize, name: alias.into() });
                 }
             }
         }
@@ -127,7 +129,11 @@ mod tests {
         assert_eq!(s.input_ports["ASIO/Studio USB"].count, Some(4));
         assert_eq!(s.input_ports["ASIO/Studio USB"].names, ["", "", "Guitar"]);
         assert_eq!(s.output_ports["ASIO/Studio USB"].names, ["Main L"]);
-        assert!(!reaper(&text.replace("input0=0", "input0=1")).iter().any(|c| matches!(c, Audio::Count { input: true, .. })));
+        let mut shifted = Settings::default();
+        for entry in reaper(&text.replace("input0=0", "input0=1")) { entry.apply(&mut shifted, |_, _, _| Some(("o".into(), "i".into()))).unwrap(); }
+        let port = &shifted.input_ports["ASIO/Studio USB"];
+        assert_eq!(port.range(8), 1..4);
+        assert_eq!(port.name(3), Some("Guitar"));
     }
 
     #[test]

@@ -328,10 +328,23 @@ impl Engine {
     /// if there is none. `wake` is called from a background thread whenever new meters or
     /// analysis are ready.
     pub fn start(project: &Project, audio: &daw_core::AudioSettings, wake: Wake) -> Engine {
-        let (probe, error) = match driver::probe(audio) {
+        Self::start_configured(project, audio, None, wake)
+    }
+
+    pub fn start_with_settings(project: &Project, settings: &daw_core::Settings, wake: Wake) -> Engine {
+        Self::start_configured(project, &settings.audio, Some(settings), wake)
+    }
+
+    fn start_configured(project: &Project, audio: &daw_core::AudioSettings, settings: Option<&daw_core::Settings>, wake: Wake) -> Engine {
+        let (mut probe, error) = match driver::probe(audio) {
             Ok(p) => (Some(p), None),
             Err(e) => (None, Some(e)),
         };
+        if let (Some(p), Some(s)) = (&mut probe, settings)
+            && let Some(ports) = s.output_ports.get(&format!("{}/{}", p.info.host, p.info.name))
+        {
+            p.outputs = ports.range(p.info.channels as usize);
+        }
         let fallback = probe.as_ref().and_then(|p| p.fallback.clone());
         let info = probe.as_ref().map(|p| p.info.clone()).unwrap_or(DeviceInfo {
             host: "None".into(),
@@ -359,7 +372,7 @@ impl Engine {
         engine.info.note = fallback;
         if let (Some(p), Some(driver::Driver::Device(..))) = (probe.as_ref(), engine.driver.as_ref()) {
             let capture = engine.capture.take().expect("capture is unused before the input opens");
-            match driver::open_input(p, audio, capture, engine.shared.clone()) {
+            match driver::open_input(p, audio, settings, capture, engine.shared.clone()) {
                 Ok((stream, info)) => {
                     engine.input = Some(stream);
                     engine.info.input = Some(info);

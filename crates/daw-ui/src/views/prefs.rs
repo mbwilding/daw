@@ -407,6 +407,7 @@ impl State {
                 was.audio = std::mem::take(&mut self.settings.audio);
                 was.input_ports = std::mem::take(&mut self.settings.input_ports);
                 was.output_ports = std::mem::take(&mut self.settings.output_ports);
+                was.keys = std::mem::take(&mut self.settings.keys);
                 was.recent = std::mem::take(&mut self.settings.recent);
                 was.plugin_folders = std::mem::take(&mut self.settings.plugin_folders);
                 was.frames = std::mem::take(&mut self.settings.frames);

@@ -25,7 +25,10 @@ pub struct AudioSettings {
 /// How many of a device's channels to offer, and what they're called.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct Ports {
-    /// Offer only the first this many channels; `None` offers them all.
+    /// Zero-based physical channel mapped to project channel one.
+    #[serde(default)]
+    pub first: u16,
+    /// Number of consecutive channels. None uses the rest of the device.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub count: Option<u16>,
     /// Names by channel, from the first; an empty one has none.
@@ -34,6 +37,11 @@ pub struct Ports {
 }
 
 impl Ports {
+    pub fn range(&self, total: usize) -> std::ops::Range<usize> {
+        let start = usize::from(self.first).min(total);
+        start..self.count.map_or(total, |n| (start + usize::from(n)).min(total))
+    }
+
     pub fn name(&self, channel: usize) -> Option<&str> {
         self.names.get(channel).map(|n| n.trim()).filter(|n| !n.is_empty())
     }

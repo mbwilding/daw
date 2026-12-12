@@ -3013,10 +3013,10 @@ fn import_settings(s: &mut State, a: ImportSettingsArgs, _: &mut Ctx) -> Result<
         for (i, item) in dialog.choices.iter_mut().enumerate() {
             item.selected = indices.contains(&i);
         }
-        let (folders, projects, audio) = s.apply_import(&dialog)?;
-        return Ok(json!({ "folders_added": folders, "projects_added": projects, "audio_settings_changed": audio }));
+        let (folders, projects, audio, shortcuts) = s.apply_import(&dialog)?;
+        return Ok(json!({ "folders_added": folders, "projects_added": projects, "audio_settings_changed": audio, "shortcuts_changed": shortcuts }));
     }
-    let choices: Vec<_> = dialog.choices.iter().enumerate().map(|(index, c)| json!({ "index":index, "category":c.kind.label(), "path":c.path(), "label":crate::views::import_settings::label(c) })).collect();
+    let choices: Vec<_> = dialog.choices.iter().enumerate().map(|(index, c)| json!({ "index":index, "category":c.kind.label(), "path":c.path(), "label":crate::views::import_settings::label(s, c) })).collect();
     Ok(json!({ "source":dialog.source.name, "path":dialog.path, "choices":choices }))
 }
 

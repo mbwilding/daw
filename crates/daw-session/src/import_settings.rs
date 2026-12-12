@@ -17,6 +17,7 @@ pub enum Kind {
     Clap,
     Recent,
     Audio,
+    Shortcut,
 }
 
 impl Kind {
@@ -26,6 +27,7 @@ impl Kind {
             Self::Clap => "CLAP folders",
             Self::Recent => "Recent projects",
             Self::Audio => "Audio setup",
+            Self::Shortcut => "Keyboard shortcuts",
         }
     }
 }
@@ -39,6 +41,7 @@ pub struct Choice {
 pub enum Value {
     Path(PathBuf),
     Audio(crate::audio_import::Audio),
+    Shortcut(&'static str, String),
 }
 
 impl Choice {
@@ -53,7 +56,7 @@ impl Choice {
             Kind::Vst => &mut settings.plugin_folders.vst,
             Kind::Clap => &mut settings.plugin_folders.clap,
             Kind::Recent if settings.recent.len() < limit => &mut settings.recent,
-            Kind::Recent | Kind::Audio => return false,
+            Kind::Recent | Kind::Audio | Kind::Shortcut => return false,
         };
         if !self.selected || list.iter().any(|p| same_file(p, path)) {
             return false;
@@ -137,6 +140,11 @@ fn reaper(path: &Path) -> Result<Vec<Choice>, String> {
     }
     if cfg!(windows) {
         choices.extend(crate::audio_import::reaper(&text).into_iter().map(|a| Choice { kind: Kind::Audio, value: Value::Audio(a), selected: true }));
+    }
+    if let Ok(data) = std::fs::read(path.with_file_name("reaper-kb.ini")) {
+        choices.extend(crate::key_import::reaper(&String::from_utf8_lossy(&data)).into_iter().map(|(id, key)| Choice {
+            kind: Kind::Shortcut, value: Value::Shortcut(id, key), selected: true,
+        }));
     }
     Ok(choices)
 }

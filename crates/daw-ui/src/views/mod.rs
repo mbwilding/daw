@@ -532,7 +532,7 @@ pub fn root(s: &State, z: Sizes) -> El {
     }
     if s.report_open { root = root.child(import_report::view(s)); }
     if let Some(d) = &s.settings_import {
-        root = root.child(import_settings::view(d));
+        root = root.child(import_settings::view(s, d));
     }
     if let Some(notice) = &s.notice {
         let bar = el().key(format!("notice-bar-{}", s.notice_id)).h(2.0).radius(1.0).fill(CYAN().alpha(0.75));

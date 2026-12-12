@@ -11,10 +11,16 @@ pub struct Dialog {
     error: Option<String>,
 }
 
-pub fn label(c: &Choice) -> String {
+pub fn label(s: &State, c: &Choice) -> String {
     match &c.value {
         Value::Path(p) => kit::shown(p),
         Value::Audio(a) => a.label(),
+        Value::Shortcut(id, key) => {
+            let conflicts = crate::keys::conflicts(&s.settings, id, key);
+            let mut text = format!("{} → {}", key.replace("mod+", if cfg!(target_os = "macos") { "Cmd+" } else { "Ctrl+" }), id.replace('-', " "));
+            if !conflicts.is_empty() { text.push_str(&format!(" • replaces {}", conflicts.join(", "))); }
+            text
+        }
     }
 }
 
@@ -25,7 +31,10 @@ impl Dialog {
             None => SOURCES.iter().find_map(|s| (s.detect)().map(|p| (s, Some(p)))).unwrap_or((&SOURCES[0], None)),
         };
         let (choices, error) = match path.as_deref().map(source.read) {
-            Some(Ok(items)) if !items.is_empty() => (items, None),
+            Some(Ok(items)) if !items.is_empty() => (items.into_iter().filter(|c| match &c.value {
+                Value::Shortcut(_, key) => crate::keys::is_key(key),
+                _ => true,
+            }).collect(), None),
             Some(Ok(_)) => (Vec::new(), Some("No compatible settings found in this file.".into())),
             Some(Err(e)) => (Vec::new(), Some(e)),
             None => (Vec::new(), Some("No settings detected. Browse for a portable installation’s reaper.ini.".into())),
@@ -46,10 +55,16 @@ impl State {
         }
     }
 
-    pub fn apply_import(&mut self, dialog: &Dialog) -> Result<(usize, usize, usize), String> {
+    pub fn apply_import(&mut self, dialog: &Dialog) -> Result<(usize, usize, usize, usize), String> {
         let mut audio = 0;
+        let mut shortcuts = 0;
         let mut draft = self.settings.clone();
         for item in dialog.choices.iter().filter(|c| c.selected) {
+            if let Value::Shortcut(id, key) = &item.value {
+                let before = crate::keys::bound(&draft, id).len();
+                let moved = crate::keys::import_key(&mut draft, id, key);
+                shortcuts += usize::from(!moved.is_empty() || crate::keys::bound(&draft, id).len() != before);
+            }
             if let Value::Audio(a) = &item.value {
                 if self.is_recording() || self.playing {
                     return Err("Stop playback and recording before importing audio settings.".into());
@@ -57,7 +72,7 @@ impl State {
                 audio += usize::from(a.apply(&mut draft, daw_engine::imported_devices)?);
             }
         }
-        let reopen = draft.audio != self.settings.audio;
+        let reopen = draft.audio != self.settings.audio || draft.input_ports != self.settings.input_ports || draft.output_ports != self.settings.output_ports;
         self.settings = draft;
         let (mut folders, mut projects) = (0, 0);
         for choice in &dialog.choices {
@@ -68,13 +83,13 @@ impl State {
                 }
             }
         }
-        self.notice = Some(format!("Added {folders} plug-in folders and {projects} recent projects. Changed {audio} audio settings."));
+        self.notice = Some(format!("Added {folders} plug-in folders and {projects} recent projects. Changed {audio} audio settings and {shortcuts} shortcuts."));
         self.save_settings();
         if folders > 0 {
             self.plugin_folders_changed();
         }
         if reopen { self.restart_audio(); }
-        Ok((folders, projects, audio))
+        Ok((folders, projects, audio, shortcuts))
     }
 }
 
@@ -103,7 +118,7 @@ fn select(s: &mut State, selected: bool) {
     }
 }
 
-pub fn view(d: &Dialog) -> El {
+pub fn view(s: &State, d: &Dialog) -> El {
     let title = format!("Import settings from {}", d.source.name);
     let selected = d.choices.iter().filter(|c| c.selected).count();
     let mut card = kit::dialog::<State>("import-settings-dialog", &title, 620.0, 20.0)
@@ -113,12 +128,12 @@ pub fn view(d: &Dialog) -> El {
         .children(d.error.as_ref().map(|e| text(e.clone()).font(BODY).color(AMBER_TEXT()).wrap().max_w(580.0)));
     if !d.choices.is_empty() {
         let mut list = col().key("import-settings-list").max_h(320.0).w_full().gap(5.0).scroll(ScrollSpec::default());
-        for kind in [Kind::Audio, Kind::Vst, Kind::Clap, Kind::Recent] {
+        for kind in [Kind::Audio, Kind::Shortcut, Kind::Vst, Kind::Clap, Kind::Recent] {
             let count = d.choices.iter().filter(|c| c.kind == kind).count();
             if count == 0 { continue }
             list = list.child(text(format!("{} ({count})", kind.label())).font(BODY).color(TEXT()));
             for (i, choice) in d.choices.iter().enumerate().filter(|(_, c)| c.kind == kind) {
-                let path = label(choice);
+                let path = label(s, choice);
                 let key = format!("import-choice-{i}");
                 list = list.child(kit::field::tick_face(&key, choice.selected, false, "", true)
                     .label(path.clone()).child(text(path).font(SMALL).color(TEXT_2()).wrap().max_w(530.0))
@@ -153,6 +168,7 @@ pub fn view(d: &Dialog) -> El {
 mod tests {
     use super::*;
 
+    #[cfg(windows)]
     #[test]
     fn audio_choices_are_selective_and_blocked_during_playback() {
         let file = daw_core::scratch::path("reaper.ini");
@@ -167,10 +183,30 @@ mod tests {
         assert!(s.apply_import(&dialog).is_err());
         assert!(s.settings.input_ports.is_empty());
         s.playing = false;
-        assert_eq!(s.apply_import(&dialog).unwrap(), (0, 0, 2));
+        assert_eq!(s.apply_import(&dialog).unwrap(), (0, 0, 2, 0));
         assert_eq!(s.settings.input_ports["ASIO/Test"].names, ["Mic"]);
         assert_eq!(s.settings.audio, original);
-        assert_eq!(s.apply_import(&dialog).unwrap(), (0, 0, 0));
+        assert_eq!(s.apply_import(&dialog).unwrap(), (0, 0, 0, 0));
+    }
+
+    #[test]
+    fn shortcuts_preview_conflicts_and_preserve_alternate_keys() {
+        let dir = daw_core::scratch::path("key-import");
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("reaper.ini");
+        std::fs::write(&file, "").unwrap();
+        std::fs::write(file.with_file_name("reaper-kb.ini"), "KEY 9 83 40029 0 # Ctrl+S\nKEY 13 85 40029 0\nKEY 1 89 40029 32060\nKEY 9 65 _script 0\nKEY 1 82 0 0").unwrap();
+        let dialog = Dialog::load(Some(file));
+        let mut s = State::new();
+        assert_eq!(dialog.choices.len(), 2);
+        assert!(dialog.choices.iter().any(|c| label(&s, c).contains("replaces save")));
+        assert_eq!(s.apply_import(&dialog).unwrap().3, 2);
+        assert_eq!(crate::keys::bound(&s.settings, "undo"), ["mod+z", "mod+s", "mod+shift+u"]);
+        assert!(crate::keys::bound(&s.settings, "save").is_empty());
+        assert_eq!(s.apply_import(&dialog).unwrap().3, 0);
+        std::fs::remove_file(dir.join("reaper-kb.ini")).unwrap();
+        std::fs::remove_file(dir.join("reaper.ini")).unwrap();
+        std::fs::remove_dir(dir).unwrap();
     }
 
     #[test]

@@ -20,6 +20,8 @@ pub struct Channels {
     in_key: Option<String>,
     out_total: usize,
     in_total: usize,
+    out_first: u16,
+    in_first: u16,
     out_count: Option<u16>,
     in_count: Option<u16>,
     outs: Vec<TextEdit>,
@@ -37,27 +39,31 @@ impl Channels {
         let out_total = info.channels as usize;
         let in_total = info.input.as_ref().map_or(0, |i| i.channels as usize);
         let edits = |p: &Ports, n: usize| (0..n).map(|k| TextEdit::new(p.names.get(k).cloned().unwrap_or_default())).collect();
-        Channels { device: info.name.clone(), out_count: outs.count, in_count: ins.count, outs: edits(outs, out_total), ins: edits(ins, in_total), out_key, in_key, out_total, in_total, naming: false }
+        Channels { device: info.name.clone(), out_first: outs.first, in_first: ins.first, out_count: outs.count, in_count: ins.count, outs: edits(outs, out_total), ins: edits(ins, in_total), out_key, in_key, out_total, in_total, naming: false }
     }
 
     /// Keep the counts and names in `settings`.
-    pub fn apply(&self, settings: &mut Settings) {
-        fn put(map: &mut std::collections::BTreeMap<String, Ports>, key: &str, count: Option<u16>, edits: &[TextEdit]) {
+    pub fn apply(&self, settings: &mut Settings) -> bool {
+        fn put(map: &mut std::collections::BTreeMap<String, Ports>, key: &str, first: u16, count: Option<u16>, edits: &[TextEdit]) -> bool {
             let mut names: Vec<String> = edits.iter().map(|e| e.text.trim().to_string()).collect();
             while names.last().is_some_and(String::is_empty) {
                 names.pop();
             }
-            let ports = Ports { count, names };
+            let ports = Ports { first, count, names };
+            let old = map.get(key).cloned().unwrap_or_default();
+            let changed = (first, count) != (old.first, old.count);
             if ports == Ports::default() {
                 map.remove(key);
             } else {
                 map.insert(key.to_string(), ports);
             }
+            changed
         }
-        put(&mut settings.output_ports, &self.out_key, self.out_count, &self.outs);
+        let mut changed = put(&mut settings.output_ports, &self.out_key, self.out_first, self.out_count, &self.outs);
         if let Some(k) = &self.in_key {
-            put(&mut settings.input_ports, k, self.in_count, &self.ins);
+            changed |= put(&mut settings.input_ports, k, self.in_first, self.in_count, &self.ins);
         }
+        changed
     }
 }
 
@@ -181,7 +187,7 @@ fn buffer_sizes(lo: u32, hi: u32) -> Vec<u32> {
 /// How many channels to offer, all of them or the first few.
 fn count_picker(key: &str, total: usize, count: Option<u16>, input: bool, pick: fn(&mut AudioDialog, &str)) -> El {
     let shown = count.map_or(format!("All ({total})"), |c| (c as usize).min(total).to_string());
-    let options: Options = if input { |_, d| counts(d.channels.as_ref().map_or(0, |c| c.in_total)) } else { |_, d| counts(d.channels.as_ref().map_or(0, |c| c.out_total)) };
+    let options: Options = if input { |_, d| counts(d.channels.as_ref().map_or(0, |c| c.in_total.saturating_sub(c.in_first as usize))) } else { |_, d| counts(d.channels.as_ref().map_or(0, |c| c.out_total.saturating_sub(c.out_first as usize))) };
     picker(key, &shown, total, count.map_or("all".into(), |c| c.to_string()), options, pick)
 }
 
@@ -191,8 +197,11 @@ fn counts(total: usize) -> Vec<(String, String)> {
 
 /// The running device's channels: how many to offer, and a name for each.
 fn channels(c: &Channels) -> El {
+    let available_in = c.in_total.saturating_sub(c.in_first as usize);
+    let available_out = c.out_total.saturating_sub(c.out_first as usize);
     let names = |input: bool, n: usize| {
-        (0..n).map(move |k| {
+        let first = usize::from(if input { c.in_first } else { c.out_first });
+        (first..first+n).map(move |k| {
             let edit = if input { &c.ins[k] } else { &c.outs[k] };
             let (prefix, kind) = if input { ("In", "input") } else { ("Out", "output") };
             row()
@@ -217,7 +226,7 @@ fn channels(c: &Channels) -> El {
                 )
         })
     };
-    let (ins, outs) = (c.in_count.map_or(c.in_total, |n| (n as usize).min(c.in_total)), c.out_count.map_or(c.out_total, |n| (n as usize).min(c.out_total)));
+    let (ins, outs) = (c.in_count.map_or(available_in, |n| (n as usize).min(available_in)), c.out_count.map_or(available_out, |n| (n as usize).min(available_out)));
     let toggle = kit::text_button("audio-naming", if c.naming { "Done naming" } else { "Name channels" }, None).on_press(|s: &mut State| {
         if let Some(c) = s.audio_dialog.as_mut().and_then(|d| d.channels.as_mut()) {
             c.naming = !c.naming;
@@ -226,16 +235,22 @@ fn channels(c: &Channels) -> El {
     let mut out = col()
         .gap(10.0)
         .child(row().justify_between().center_y().child(label(&format!("Channels of {}", c.device))).child(toggle))
-        .children((c.in_total > 0).then(|| field("Inputs", count_picker("audio-in-count", c.in_total, c.in_count, true, |d, id| {
+        .children((c.in_total > 0).then(|| col().gap(6.0).child(field("First input", picker("audio-in-first", &(u32::from(c.in_first)+1).to_string(), c.in_total, c.in_first.to_string(),
+            |_, d| (0..d.channels.as_ref().map_or(0, |c| c.in_total)).map(|i| (i.to_string(), (i+1).to_string())).collect(),
+            |d, id| if let Some(c) = &mut d.channels { c.in_first = id.parse().unwrap_or(0); }
+        ))).child(field("Inputs", count_picker("audio-in-count", available_in, c.in_count, true, |d, id| {
             if let Some(c) = d.channels.as_mut() {
                 c.in_count = id.parse().ok();
             }
-        }))))
-        .child(field("Outputs", count_picker("audio-out-count", c.out_total, c.out_count, false, |d, id| {
+        })))))
+        .child(col().gap(6.0).child(field("First output", picker("audio-out-first", &(u32::from(c.out_first)+1).to_string(), c.out_total, c.out_first.to_string(),
+            |_, d| (0..d.channels.as_ref().map_or(0, |c| c.out_total)).map(|i| (i.to_string(), (i+1).to_string())).collect(),
+            |d, id| if let Some(c) = &mut d.channels { c.out_first = id.parse().unwrap_or(0); }
+        ))).child(field("Outputs", count_picker("audio-out-count", available_out, c.out_count, false, |d, id| {
             if let Some(c) = d.channels.as_mut() {
                 c.out_count = id.parse().ok();
             }
-        })));
+        }))));
     if c.naming {
         out = out.child(
             col()
@@ -291,6 +306,8 @@ pub fn view(s: &State, d: &AudioDialog) -> El {
     let card = kit::dialog::<State>("audio-dialog", "Audio device", 480.0, 20.0)
         .gap(14.0)
         .child(text("Audio device").font(TITLE).color(TEXT()))
+        .child(col().key("audio-options").w_full().gap(14.0)
+        .max_h((s.lives.work_h.get() - 104.0).clamp(170.0, 1000.0)).scroll(rune_ui::ScrollSpec::default())
         .child(label("Output"))
         .child(field("Audio system", picker("audio-host", &host_name, d.hosts.len() + 1, d.draft.host.clone().unwrap_or(DEFAULT.into()), hosts, |d, id| {
             d.draft.host = (id != DEFAULT).then(|| id.to_string());
@@ -305,7 +322,7 @@ pub fn view(s: &State, d: &AudioDialog) -> El {
         .children(note.map(|n| text(format!("Note: {n}")).font(SMALL).color(AMBER_TEXT())))
         .children(fixed.map(|f| text(f).font(SMALL).color(DIM()).wrap().max_w(440.0)))
         .children(panel.then(|| row().child(kit::text_button("audio-driver-panel", "Driver settings", None).on_press(|s: &mut State| s.open_driver_panel()))))
-        .child(text("Smaller buffers lower latency but need more CPU headroom. Working ahead plays heavy sessions without dropouts while nothing is armed, at the cost of controls taking that long to be heard. Changing the sample rate reloads audio files.").font(SMALL).color(GHOST()).wrap().max_w(440.0))
+        .child(text("Smaller buffers lower latency but need more CPU headroom. Working ahead plays heavy sessions without dropouts while nothing is armed, at the cost of controls taking that long to be heard. Changing the sample rate reloads audio files.").font(SMALL).color(GHOST()).wrap().max_w(440.0)))
         .child(kit::dialog_actions([kit::cancel("audio-cancel", close), kit::text_button("audio-apply", "Apply", Some(CYAN())).on_press(|s: &mut State| s.apply_audio())]));
     kit::scrim("audio-scrim", card, close)
 }
@@ -326,20 +343,36 @@ mod tests {
         c.outs[2].text = "Mon L".into();
         c.outs[3].text = "Mon R".into();
         c.ins[0].text = " Vocal ".into();
+        c.in_first = 1;
         c.in_count = Some(2);
         c.apply(&mut settings);
         let outs = &settings.output_ports["ASIO/Fireface"];
         assert_eq!((outs.count, outs.names.len(), outs.name(2)), (None, 4, Some("Mon L")));
         let ins = &settings.input_ports["ASIO/Fireface"];
+        assert_eq!(ins.range(4), 1..3);
         assert_eq!((ins.count, ins.names.clone()), (Some(2), vec!["Vocal".to_string()]));
         let again = super::Channels::new(&settings, &info);
         assert_eq!((again.outs[3].text.as_str(), again.in_count), ("Mon R", Some(2)));
         for e in c.outs.iter_mut().chain(c.ins.iter_mut()) {
             e.text.clear();
         }
+        c.in_first = 0;
         c.in_count = None;
         c.apply(&mut settings);
         assert!(settings.output_ports.is_empty() && settings.input_ports.is_empty(), "nothing set leaves nothing behind");
+    }
+
+    #[test]
+    fn channel_setup_keeps_apply_visible_on_small_displays() {
+        let info = daw_engine::DeviceInfo { host: "ASIO".into(), name: "Test".into(), sample_rate: 48_000, channels: 8, error: None, note: None, input: Some(daw_engine::InputInfo { name: "Test".into(), channels: 8, note: None }), input_error: None };
+        let mut s = crate::app::State::new();
+        let mut channels = super::Channels::new(&s.settings, &info);
+        channels.naming = true;
+        s.audio_dialog = Some(super::AudioDialog { hosts: Vec::new(), draft: s.settings.audio.clone(), channels: Some(channels) });
+        let mut rt = rune_ui::Runtime::new(s, crate::app::view, (900.0, 600.0), rune_ui::Env::new(true, 1.0));
+        for i in 0..3 { rt.frame(i as f64); }
+        let [_, y, _, h] = crate::cursor::rect(&rt, "audio-apply");
+        assert!(y > 0.0 && y + h <= 600.0, "Apply at {y} + {h}");
     }
 
     #[test]
