@@ -144,7 +144,7 @@ fn send_automation_moves_its_level_and_mutes_it() {
     p.track_mut(src).unwrap().parent_send = false;
     send(&mut p, src, TrackSend::new(bus));
     let id = p.track(src).unwrap().sends[0].id;
-    let lane = |target, v| Lane { target, curve: daw_core::Curve::new(vec![Point::new(0.0, v), Point::new(1.0, v)]), off: false, items: Vec::new(), normalised: false };
+    let lane = |target, v| Lane { target, curve: daw_core::Curve::new(vec![Point::new(0.0, v), Point::new(1.0, v)]), off: false, items: Vec::new(), trim: false, normalised: false };
     p.track_mut(src).unwrap().automation = vec![lane(Target::SendVolume { send: id }, -6.0)];
     let got = middle(&p, &clip);
     assert!(near(got, [0.25 * daw_core::mix::db_to_gain(-6.0); 2]), "{got:?}");

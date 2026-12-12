@@ -305,7 +305,7 @@ pub fn view(s: &State, props: &ItemProps) -> El {
     let active = format!("props-take-{}", item.active_take);
     let take_picker = kit::picker("props-take", take.map_or("", |t| t.name.as_str()), 160.0, move |_: &State| PopupMenu::picker(takes.clone(), &active), |s: &mut State, id| {
         if let Some(k) = id.strip_prefix("props-take-").and_then(|k| k.parse::<usize>().ok()) {
-            s.change_props("Switch take", Gesture::Step, |i| i.active_take = k.min(i.takes.len().saturating_sub(1)));
+            s.change_props("Switch take", Gesture::Step, |i| i.select_take(k.min(i.takes.len().saturating_sub(1))));
             s.reset_props_name();
         }
     });

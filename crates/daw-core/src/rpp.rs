@@ -80,7 +80,8 @@ fn convert(text: &str, dir: &Path, warnings: &mut Vec<String>) -> Result<Project
         let v = v.to_ascii_lowercase();
         ["osx", "macos", "linux"].iter().any(|k| v.contains(k))
     });
-    let mut p = Project { tempo: tempo(proj), ..Project::default() };
+    let mut p = Project { tempo: tempo(proj), pan_law: crate::strip::PanLaw::Flat, ..Project::default() };
+    p.master.pan_law = crate::strip::PanLaw::Flat;
     let mut pools = HashMap::new();
     pooled_events(proj, &mut pools, 0);
     let mut rate = 44100.0;
@@ -116,7 +117,9 @@ fn convert(text: &str, dir: &Path, warnings: &mut Vec<String>) -> Result<Project
         "SELECTION" => selection = num(v, 1).zip(num(v, 2)),
         "SELECTION2" => loop_points = num(v, 1).zip(num(v, 2)),
         "TIMELOCKMODE" => p.timebase = timebase(num(v, 1)).unwrap_or_default(),
+        "PANLAW" => p.pan_law = pan_law(num(v, 1)).unwrap_or(crate::strip::PanLaw::Flat),
         "MASTER_VOLUME" => {
+            p.master.pan_law = pan_law(num(v, 3)).unwrap_or(crate::strip::PanLaw::Flat);
             p.master.volume_db = db(num(v, 1).unwrap_or(1.0));
             p.master.pan = pan(num(v, 2));
         }
@@ -515,6 +518,14 @@ fn db(gain: f64) -> f32 {
     crate::mix::clamp_db(crate::mix::gain_to_db(gain.abs() as f32))
 }
 
+/// A negative coefficient inherits the project law. Match supported centre gains.
+fn pan_law(gain: Option<f64>) -> Option<crate::strip::PanLaw> {
+    use crate::strip::PanLaw;
+    let gain = gain.filter(|g| *g > 0.0)?;
+    [(1.0, PanLaw::Flat), (0.707946, PanLaw::Minus3), (0.595662, PanLaw::Minus4_5), (0.501187, PanLaw::Minus6)]
+        .into_iter().find_map(|(g, law)| ((gain - g).abs() < 0.01).then_some(law))
+}
+
 fn pan(v: Option<f64>) -> f32 {
     crate::mix::clamp_pan(v.unwrap_or(0.0) as f32)
 }
@@ -867,6 +878,7 @@ fn track(c: &Chunk, t: &mut Track, cx: &Cx, index: usize, recvs: &mut Vec<Recv>,
         }
         "PEAKCOL" => t.color = colour(v.get(1).copied(), cx.bgr),
         "VOLPAN" => {
+            t.pan_law = pan_law(num(v, 3));
             t.volume_db = db(num(v, 1).unwrap_or(1.0));
             t.pan = pan(num(v, 2));
         }
@@ -1053,6 +1065,7 @@ fn recv_line(v: &[&str], to: usize) -> Option<Recv> {
     let dst = int(v, 9).unwrap_or(0).max(0);
     let pair = |ch: i64| ((ch & 1023) / 2).min(crate::chans::MAX_PAIRS as i64 - 1) as u8;
     let send = TrackSend {
+        flat_pan: true,
         level_db: db(num(v, 3).unwrap_or(1.0)),
         pan: pan(num(v, 4)),
         mute: flag(v, 5),
@@ -1083,7 +1096,8 @@ fn lanes(c: &Chunk, pools: &AutoPools, kinds: &[(&str, Target, Scale)]) -> Vec<L
 fn lane(e: &Chunk, scale: Scale, pools: &AutoPools, lane: Lane) -> Option<Lane> {
     let items = auto_items(e, scale, pools);
     let (curve, off) = envelope(e, scale);
-    (curve.is_some() || !items.is_empty()).then(|| Lane { curve: curve.unwrap_or_default(), off, items, ..lane })
+    let trim = matches!(lane.target, Target::Volume | Target::Pan | Target::SendVolume { .. } | Target::SendPan { .. });
+    (curve.is_some() || !items.is_empty()).then(|| Lane { curve: curve.unwrap_or_default(), off, items, trim, ..lane })
 }
 
 /// An envelope's automation items: each `POOLEDENVINST` line places a pooled pattern with its
@@ -2369,7 +2383,7 @@ fn item(c: &Chunk, cx: &Cx) -> Option<Item> {
     }
     item.looped = looped;
     let origin = cx.tempo.qn_at(position - offset);
-    let (item_offset, item_rate) = (item.offset, item.rate);
+    let multiple = takes.len() > 1;
     item.takes = takes
         .into_iter()
         .filter_map(|t| {
@@ -2387,9 +2401,17 @@ fn item(c: &Chunk, cx: &Cx) -> Option<Item> {
                 s => Take { source: s, ..Take::midi(Vec::new()) },
             };
             if matches!(take.source, Source::Audio { .. } | Source::Click(_)) {
+                let start = if t.reversed.is_some() || t.section.is_some() { 0.0 } else { start };
+                let origin = (t.offset + start) / t.rate;
+                if multiple {
+                    take.playback = Some(Box::new(crate::project::TakePlayback {
+                        origin, channels: t.channels, rate: t.rate, pitch: t.pitch, preserve: t.preserve,
+                        mode: t.mode.unwrap_or(cx.pitch_mode), reversed: t.reversed,
+                        stretch: t.stretch.iter().map(|m| StretchMarker { pos: origin + m.pos / t.rate, source: m.source + start, slope: m.slope }).collect(),
+                    }));
+                }
                 for (kind, curve) in t.envelopes {
-                    let scale = item_rate / t.rate.max(1e-6);
-                    *kind.of_mut(&mut take) = Some(Curve { points: curve.points.into_iter().map(|p| Point { at: item_offset + p.at * scale, ..p }).collect() });
+                    *kind.of_mut(&mut take) = Some(Curve { points: curve.points.into_iter().map(|p| Point { at: origin + p.at, ..p }).collect() });
                 }
             }
             (take.fx, take.fx_oversample) = (t.fx, t.fx_oversample);

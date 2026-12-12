@@ -346,6 +346,8 @@ impl SendSignal {
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct TrackSend {
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub flat_pan: bool,
     pub to: TrackId,
     pub level_db: f32,
     #[serde(default, skip_serializing_if = "crate::serde_util::is_default")]
@@ -372,11 +374,15 @@ pub struct TrackSend {
 
 impl TrackSend {
     pub fn new(to: TrackId) -> Self {
-        TrackSend { to, level_db: 0.0, mode: SendMode::PostFader, pan: 0.0, mute: false, id: SendId(0), polarity: false, mono: false, signal: SendSignal::Audio, chans: Default::default() }
+        TrackSend { flat_pan: false, to, level_db: 0.0, mode: SendMode::PostFader, pan: 0.0, mute: false, id: SendId(0), polarity: false, mono: false, signal: SendSignal::Audio, chans: Default::default() }
     }
 
     /// The left and right gain of its level and pan, negated when its polarity is flipped.
     pub fn gain(&self) -> [f32; 2] {
+        if self.flat_pan {
+            let gain = crate::mix::db_to_gain(self.level_db) * if self.polarity { -1.0 } else { 1.0 };
+            return crate::strip::PanLaw::Flat.gains(self.pan).map(|g| g * gain)
+        }
         crate::mix::signed_gain(self.level_db, self.pan, self.polarity)
     }
 
@@ -741,7 +747,22 @@ pub enum Source {
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct TakePlayback {
+    /// Source position at the untrimmed start, in timeline seconds.
+    pub origin: f64,
+    pub channels: ChannelMode,
+    pub rate: f64,
+    pub pitch: f64,
+    pub preserve: bool,
+    pub mode: crate::StretchMode,
+    pub reversed: Option<f64>,
+    pub stretch: Vec<crate::StretchMarker>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct Take {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub playback: Option<Box<TakePlayback>>,
     pub name: String,
     pub source: Source,
     /// The take's volume envelope in dB, by seconds of its source, so it stays with the sound
@@ -861,7 +882,7 @@ impl TakeEnv {
 
 impl Take {
     pub fn midi(notes: Vec<Note>) -> Self {
-        Take { name: "MIDI".into(), source: Source::Midi { notes, cc: Vec::new(), pool: None, expression: Vec::new(), text: Vec::new(), tempo: None, length: 0.0 }, volume: None, pan: None, mute: None, pitch: None, fx: Vec::new(), fx_oversample: Default::default(), fx_pdc: Default::default(), markers: Vec::new(), gain_db: 0.0, balance: 0.0, polarity: false, guides: Vec::new(), color: None }
+        Take { playback: None, name: "MIDI".into(), source: Source::Midi { notes, cc: Vec::new(), pool: None, expression: Vec::new(), text: Vec::new(), tempo: None, length: 0.0 }, volume: None, pan: None, mute: None, pitch: None, fx: Vec::new(), fx_oversample: Default::default(), fx_pdc: Default::default(), markers: Vec::new(), gain_db: 0.0, balance: 0.0, polarity: false, guides: Vec::new(), color: None }
     }
 
     pub fn audio(path: impl Into<PathBuf>) -> Self {
@@ -880,7 +901,7 @@ impl Take {
     /// A take of the file at `path`, named after it.
     fn named(path: PathBuf, source: impl FnOnce(PathBuf) -> Source) -> Self {
         let name = path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
-        Take { name, source: source(path), volume: None, pan: None, mute: None, pitch: None, fx: Vec::new(), fx_oversample: Default::default(), fx_pdc: Default::default(), markers: Vec::new(), gain_db: 0.0, balance: 0.0, polarity: false, guides: Vec::new(), color: None }
+        Take { playback: None, name, source: source(path), volume: None, pan: None, mute: None, pitch: None, fx: Vec::new(), fx_oversample: Default::default(), fx_pdc: Default::default(), markers: Vec::new(), gain_db: 0.0, balance: 0.0, polarity: false, guides: Vec::new(), color: None }
     }
 }
 
@@ -1664,6 +1685,52 @@ impl Item {
         }
     }
 
+    /// Switch passes without losing the trim shared by the pieces of a comp.
+    /// Older projects without per-take playback settings keep the item settings.
+    pub fn select_take(&mut self, index: usize) {
+        if index == self.active_take || index >= self.takes.len() { return }
+        let trim = self.take().and_then(|t| t.playback.as_ref()).map_or(0.0, |p| self.offset - p.origin);
+        if let Some(old) = self.takes.get_mut(self.active_take).and_then(|t| t.playback.as_mut()) {
+            old.channels = self.channels;
+            old.rate = self.rate;
+            old.pitch = self.pitch;
+            old.preserve = self.preserve_pitch;
+            old.mode = self.stretch_mode;
+            old.reversed = self.reversed;
+            old.stretch.clone_from(&self.stretch);
+        }
+        self.active_take = index;
+        if let Some(p) = &self.takes[index].playback {
+            self.offset = p.origin + trim;
+            self.channels = p.channels;
+            self.rate = p.rate;
+            self.pitch = p.pitch;
+            self.preserve_pitch = p.preserve;
+            self.stretch_mode = p.mode;
+            self.reversed = p.reversed;
+            self.stretch.clone_from(&p.stretch);
+        }
+    }
+
+    /// Offset, channel choice and time map for the take lane being drawn.
+    pub fn take_view(&self, index: usize) -> (f64, ChannelMode, Option<crate::Warp>) {
+        if index != self.active_take && let Some(t) = self.takes.get(index) && let Some(p) = &t.playback {
+            let trim = self.take().and_then(|t| t.playback.as_ref()).map_or(0.0, |p| self.offset - p.origin);
+            let bend = t.pitch.as_ref().filter(|c| !c.is_empty());
+            let warp = if p.stretch.is_empty() && p.rate == 1.0 && p.pitch == 0.0 && bend.is_none() {
+                None
+            } else {
+                let mut w = crate::Warp { mode: p.mode, ..crate::Warp::new(&p.stretch, p.rate, p.pitch, p.preserve) };
+                if let Some(c) = bend {
+                    w.bend = crate::Curve { points: c.points.iter().map(|q| crate::Point { at: q.at / p.rate.max(1e-6), ..*q }).collect() };
+                }
+                (!w.is_identity()).then_some(w)
+            };
+            return (p.origin + trim, p.channels, warp)
+        }
+        (self.offset, self.channels, self.warp())
+    }
+
     pub fn take(&self) -> Option<&Take> {
         self.takes.get(self.active_take)
     }
@@ -2433,7 +2500,7 @@ impl Track {
 
     /// The track's gain stage, with `law` when it has none of its own.
     pub fn stage(&self, law: crate::strip::PanLaw) -> crate::strip::Stage {
-        crate::strip::Stage { db: self.volume_db, pan: self.pan, width: self.width, dual: self.dual_pan, mode: self.pan_mode, law: self.pan_law.unwrap_or(law), polarity: self.polarity }
+        crate::strip::Stage { db: self.volume_db, pan: self.pan, balance_trim: 0.0, width: self.width, dual: self.dual_pan, mode: self.pan_mode, law: self.pan_law.unwrap_or(law), polarity: self.polarity }
     }
 
     pub fn new(id: TrackId, name: impl Into<String>, color: Option<Rgb>) -> Self {
@@ -2509,6 +2576,8 @@ pub(crate) fn fit_fades(length: f64, (fi, fo): (f64, f64)) -> (f64, f64) {
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct Master {
+    #[serde(default, skip_serializing_if = "crate::serde_util::is_default")]
+    pub pan_law: crate::strip::PanLaw,
     pub volume_db: f32,
     pub pan: f32,
     pub fx: Vec<FxSlot>,
@@ -2555,7 +2624,7 @@ impl Master {
     /// The master's gain stage, balanced with the centre at unity whatever the tracks' law,
     /// then its mono mode and mute.
     pub fn strip(&self) -> crate::strip::MasterStage {
-        let stage = crate::strip::Stage { db: self.volume_db, pan: self.pan, polarity: self.polarity, ..Default::default() };
+        let stage = crate::strip::Stage { law: self.pan_law, db: self.volume_db, pan: self.pan, polarity: self.polarity, ..Default::default() };
         crate::strip::MasterStage { stage, mono: self.mono, mute: self.mute }
     }
 
@@ -2571,7 +2640,7 @@ fn first_pair() -> Vec<HwOut> {
 
 impl Default for Master {
     fn default() -> Self {
-        Master { volume_db: 0.0, pan: 0.0, fx: Vec::new(), outputs: first_pair(), mute: false, mono: Default::default(), polarity: false, automation: Vec::new(), auto_mode: Default::default(), show_automation: false, hide_in_arrange: false, hide_in_mixer: false, channels: crate::chans::STEREO, fx_oversample: Default::default(), fx_pdc: Default::default() }
+        Master { pan_law: Default::default(), volume_db: 0.0, pan: 0.0, fx: Vec::new(), outputs: first_pair(), mute: false, mono: Default::default(), polarity: false, automation: Vec::new(), auto_mode: Default::default(), show_automation: false, hide_in_arrange: false, hide_in_mixer: false, channels: crate::chans::STEREO, fx_oversample: Default::default(), fx_pdc: Default::default() }
     }
 }
 

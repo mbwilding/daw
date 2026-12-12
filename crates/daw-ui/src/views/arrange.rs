@@ -1256,12 +1256,12 @@ pub use crate::kit::strip;
 /// The waveform for the part of `item` between `from` and `to`, as fractions of its length.
 /// What each lane of an item's waveform draws, top to bottom, as REAPER does: a stereo file's
 /// left over its right, one lane for a mono file or an item playing one channel.
-fn wave_lanes(item: &Item, channels: usize) -> Vec<fn(&daw_media::Column) -> [f32; 2]> {
+fn wave_lanes(mode: daw_core::ChannelMode, channels: usize) -> Vec<fn(&daw_media::Column) -> [f32; 2]> {
     use daw_core::ChannelMode as M;
     let left: fn(&daw_media::Column) -> [f32; 2] = |c| c.sides[0];
     let right: fn(&daw_media::Column) -> [f32; 2] = |c| c.sides[1];
     let both: fn(&daw_media::Column) -> [f32; 2] = |c| [c.lo, c.hi];
-    match item.channels {
+    match mode {
         _ if channels < 2 => vec![both],
         M::Normal | M::Pair(_) => vec![left, right],
         M::Reverse => vec![right, left],
@@ -1273,15 +1273,15 @@ fn wave_lanes(item: &Item, channels: usize) -> Vec<fn(&daw_media::Column) -> [f3
 
 /// `warp` is how the item's audio take plays, as `Item::warp` gives it.
 #[allow(clippy::too_many_arguments)]
-fn waveform(peaks: &daw_media::Peaks, rate: u32, channels: usize, item: &Item, warp: Option<&daw_core::Warp>, (from, to): (f64, f64), (w, h): (f32, f32), color: Color, period: Option<f64>, zoom: f32) -> Shape {
+fn waveform(peaks: &daw_media::Peaks, rate: u32, channels: usize, (offset, length, mode): (f64, f64, daw_core::ChannelMode), warp: Option<&daw_core::Warp>, (from, to): (f64, f64), (w, h): (f32, f32), color: Color, period: Option<f64>, zoom: f32) -> Shape {
     let cols = (w.round() as usize).clamp(2, 4096);
     let rate = rate as f64;
     let peaks = match (warp, period) {
-        (None, None) => peaks.detail((item.offset + item.length * from) * rate, item.length * (to - from) * rate, cols),
+        (None, None) => peaks.detail((offset + length * from) * rate, length * (to - from) * rate, cols),
         (warp, _) => {
             let wrap = |pos: f64| period.map_or(pos, |p| pos.rem_euclid(p));
             let source = |pos: f64| warp.map_or(pos, |w| w.source_at(pos));
-            let at = |c: usize| source(wrap(item.offset + item.length * (from + (to - from) * c as f64 / cols as f64))) * rate;
+            let at = |c: usize| source(wrap(offset + length * (from + (to - from) * c as f64 / cols as f64))) * rate;
             let mut prev = at(0);
             (0..cols)
                 .map(|c| {
@@ -1293,7 +1293,7 @@ fn waveform(peaks: &daw_media::Peaks, rate: u32, channels: usize, item: &Item, w
                 .collect()
         }
     };
-    let lanes = wave_lanes(item, channels);
+    let lanes = wave_lanes(mode, channels);
     let lane_h = h / lanes.len() as f32;
     let step = w / (cols - 1) as f32;
     let mut shape = Shape::new();
@@ -1454,7 +1454,7 @@ fn item_el(s: &State, t: &Track, index: usize, info: &RowInfo, rows: &Rc<[TrackI
             let key = ((vw as i32, wave_h as i32, item.offset.to_bits(), item.length.to_bits(), span.0.to_bits(), span.1.to_bits(), tint, live, clip.frames(), warp.as_ref().map_or(0, |w| w.key())), item.channels.label(), clip.source_channels, period.map(f64::to_bits), zoom.to_bits());
             let tone = if live { peak_tone.mix(fg(1.0), 0.2) } else { peak_tone.alpha(0.5) };
             let thumbs = item.audio_path().filter(|p| daw_media::is_video(p)).and_then(|p| s.thumbs.get(p)).map(|strip| thumbnails(&strip, item, w, (a, b), wave_h, if live { 0.55 } else { 0.25 }));
-            el().w_full().h(wave_h).children(thumbs).child(memo(format!("wave-{id}"), key, || canvas(waveform(&clip.peaks, clip.rate, clip.source_channels, item, warp.as_ref(), span, (vw, wave_h), tone, period, zoom)).absolute(a, 0.0).size(vw, wave_h)))
+            el().w_full().h(wave_h).children(thumbs).child(memo(format!("wave-{id}"), key, || canvas(waveform(&clip.peaks, clip.rate, clip.source_channels, (item.offset, item.length, item.channels), warp.as_ref(), span, (vw, wave_h), tone, period, zoom)).absolute(a, 0.0).size(vw, wave_h)))
         }
         Some(Status::Failed(e)) => row().grow(1.0).px(8.0).center_y().child(text(format!("Missing: {e}")).font(TINY).color(REC()).truncate()),
         _ => match live_wave(s, t.id, Some((item.position, item.end())), x, wave_h, if live { peak_tone.mix(fg(1.0), 0.2) } else { peak_tone.alpha(0.5) }) {
@@ -1466,7 +1466,7 @@ fn item_el(s: &State, t: &Track, index: usize, info: &RowInfo, rows: &Rc<[TrackI
                 let (a, b) = visible;
                 let wave = path.and_then(|p| s.media.partial(p)).filter(|_| b - a >= 1.0).map(|(peaks, rate)| {
                     let span = (a as f64 / w as f64, b as f64 / w as f64);
-                    canvas(waveform(&peaks, rate, 1, item, item.warp().as_ref(), span, (b - a, wave_h), if live { peak_tone.mix(fg(1.0), 0.2) } else { peak_tone.alpha(0.5) }, None, s.peaks_zoom)).absolute(a, 0.0).size(b - a, wave_h)
+                    canvas(waveform(&peaks, rate, 1, (item.offset, item.length, item.channels), item.warp().as_ref(), span, (b - a, wave_h), if live { peak_tone.mix(fg(1.0), 0.2) } else { peak_tone.alpha(0.5) }, None, s.peaks_zoom)).absolute(a, 0.0).size(b - a, wave_h)
                 });
                 el().w_full().h(wave_h).children(wave).child(loading_badge(pct, a))
             }
@@ -1554,7 +1554,6 @@ fn take_lanes(s: &State, r: ItemRef, item: &Item, x: f32, w: f32, lane_h: f32, c
     let (a, b) = ((-x).clamp(0.0, w), (lane - x).clamp(0.0, w));
     let vw = (b - a).max(1.0);
     let span = (a as f64 / w as f64, b as f64 / w as f64);
-    let warp = take_warp(item);
     col().w_full().children(item.takes.iter().enumerate().map(|(k, take)| {
         let active = k == item.active_take;
         let tone = if active && live { color.mix(fg(1.0), 0.25) } else { color.alpha(0.3) };
@@ -1563,10 +1562,11 @@ fn take_lanes(s: &State, r: ItemRef, item: &Item, x: f32, w: f32, lane_h: f32, c
             && let Some(Status::Ready(clip)) = s.media.status(path)
             && lane_h >= 6.0
         {
-            let period = item.loop_period(clip.secs());
+            let (offset, mode, warp) = item.take_view(k);
+            let period = item.looped.then(|| warp.as_ref().map_or(clip.secs(), |w| w.pos_at(clip.secs()))).filter(|p| *p > 1e-6);
             let zoom = s.peaks_zoom;
-            let key = ((vw as i32, lane_h as i32, item.offset.to_bits(), item.length.to_bits(), span.0.to_bits(), span.1.to_bits(), active, live, clip.frames(), warp.as_ref().map_or(0, |w| w.key())), item.channels.label(), clip.source_channels, period.map(f64::to_bits), zoom.to_bits());
-            strip = strip.child(memo(format!("lane-{}-{k}", item.id.0), key, || canvas(waveform(&clip.peaks, clip.rate, clip.source_channels, item, warp.as_ref(), span, (vw, lane_h), tone, period, zoom)).absolute(a, 0.0).size(vw, lane_h)));
+            let key = ((vw as i32, lane_h as i32, offset.to_bits(), item.length.to_bits(), span.0.to_bits(), span.1.to_bits(), active, live, clip.frames(), warp.as_ref().map_or(0, |w| w.key())), mode.label(), clip.source_channels, period.map(f64::to_bits), zoom.to_bits());
+            strip = strip.child(memo(format!("lane-{}-{k}", item.id.0), key, || canvas(waveform(&clip.peaks, clip.rate, clip.source_channels, (offset, item.length, mode), warp.as_ref(), span, (vw, lane_h), tone, period, zoom)).absolute(a, 0.0).size(vw, lane_h)));
         }
         strip = strip.child(text(format!("{}", k + 1)).font(TINY).color(if active { TEXT() } else { FAINT() }).absolute(a + 4.0, 0.0));
         strip
@@ -1577,16 +1577,6 @@ fn take_lanes(s: &State, r: ItemRef, item: &Item, x: f32, w: f32, lane_h: f32, c
     }))
 }
 
-/// How an audio take of the item plays, whichever take is active.
-fn take_warp(item: &Item) -> Option<daw_core::Warp> {
-    if item.audio_path().is_some() {
-        return item.warp();
-    }
-    let k = item.takes.iter().position(|t| matches!(t.source, daw_core::Source::Audio { .. }))?;
-    let mut one = item.clone();
-    one.active_take = k;
-    one.warp()
-}
 
 /// Swiping across take `take`'s lane from an item at `x` in the lane.
 fn swipe(s: &mut State, r: ItemRef, take: usize, x: f32, d: &mut Drag) {
@@ -2964,7 +2954,7 @@ fn drop_ghost(s: &State, key: &str, path: &std::path::Path, at: f64, x_offset: f
     let peaks = clip.as_ref().map(|c| (&c.peaks, c.rate)).or(partial.as_ref().map(|(p, rate)| (&**p, *rate))).filter(|_| !image && b - a >= 1.0);
     let wave = peaks.map(|(peaks, rate)| {
         let span = (a as f64 / w as f64, b as f64 / w as f64);
-        canvas(waveform(peaks, rate, channels, &item, None, span, (b - a, wave_h), CYAN().alpha(0.8), None, 1.0)).absolute(a, 0.0).size(b - a, wave_h)
+        canvas(waveform(peaks, rate, channels, (item.offset, item.length, item.channels), None, span, (b - a, wave_h), CYAN().alpha(0.8), None, 1.0)).absolute(a, 0.0).size(b - a, wave_h)
     });
     let name = path.file_stem().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
     exact(
@@ -3958,7 +3948,7 @@ mod snap_tests {
         use daw_core::ChannelMode as M;
         let c = daw_media::Column { lo: -0.8, hi: 0.8, sides: [[-0.8, 0.8], [-0.2, 0.2]], bright: 0.0 };
         let mut item = Item::audio("a.wav", 0.0, 1.0);
-        let drawn = |item: &Item, channels| wave_lanes(item, channels).iter().map(|f| f(&c)).collect::<Vec<_>>();
+        let drawn = |item: &Item, channels| wave_lanes(item.channels, channels).iter().map(|f| f(&c)).collect::<Vec<_>>();
         assert_eq!(drawn(&item, 2), [[-0.8, 0.8], [-0.2, 0.2]]);
         assert_eq!(drawn(&item, 1), [[-0.8, 0.8]], "a mono file is one lane");
         item.channels = M::Reverse;

@@ -1772,7 +1772,7 @@ mod tests {
         engine.sync(&p, |_| Some(dc.clone()));
         assert_eq!(level(&mut proc), 0.0, "muting the lead mutes its followers");
         p.tracks[0].mute = false;
-        p.tracks[0].automation.push(daw_core::Lane { target: daw_core::Target::Volume, curve: daw_core::Curve::new(vec![daw_core::Point::new(0.0, -20.0)]), off: false, items: Vec::new(), normalised: false });
+        p.tracks[0].automation.push(daw_core::Lane { target: daw_core::Target::Volume, curve: daw_core::Curve::new(vec![daw_core::Point::new(0.0, -20.0)]), off: false, items: Vec::new(), trim: false, normalised: false });
         engine.sync(&p, |_| Some(dc.clone()));
         assert!((level(&mut proc) - daw_core::mix::db_to_gain(-20.0) * 0.25).abs() < 1e-4, "the lead's volume lane reaches its followers");
         p.groups[0].on = false;
@@ -1786,7 +1786,7 @@ mod tests {
         p.tracks[1].width = 0.0;
         engine.sync(&p, |_| Some(dc.clone()));
         assert!((level(&mut proc) + g6).abs() < 1e-4, "a lead scales a follower's own pan mode and flipped polarity");
-        p.tracks[1].automation.push(daw_core::Lane { target: daw_core::Target::Width, curve: daw_core::Curve::new(vec![daw_core::Point::new(0.0, 1.0)]), off: false, items: Vec::new(), normalised: false });
+        p.tracks[1].automation.push(daw_core::Lane { target: daw_core::Target::Width, curve: daw_core::Curve::new(vec![daw_core::Point::new(0.0, 1.0)]), off: false, items: Vec::new(), trim: false, normalised: false });
         engine.sync(&p, |_| Some(dc.clone()));
         assert!((level(&mut proc) + g6).abs() < 1e-4, "and while the follower's lanes move it");
     }

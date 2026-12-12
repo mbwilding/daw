@@ -450,7 +450,7 @@ fn comp_pieces(item: &Item, take: usize, (a, b): (f64, f64)) -> Vec<Item> {
     let mut pieces = Vec::new();
     if b <= a {
         let mut whole = item.clone();
-        whole.active_take = take;
+        whole.select_take(take);
         pieces.push(whole);
         return pieces;
     }
@@ -463,7 +463,7 @@ fn comp_pieces(item: &Item, take: usize, (a, b): (f64, f64)) -> Vec<Item> {
         Some((m, r)) => (m, Some(r)),
         None => (rest, None),
     };
-    mid.active_take = take;
+    mid.select_take(take);
     pieces.push(mid);
     pieces.extend(right);
     pieces

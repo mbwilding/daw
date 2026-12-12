@@ -99,6 +99,9 @@ pub struct Lane {
     /// Automation items, each playing its own pattern in place of the line where it sits.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub items: Vec<AutoItem>,
+    /// Imported level and balance envelopes follow the owner's static controls.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub trim: bool,
     /// A plugin parameter lane as REAPER keeps it, waiting for its plugin to load: the target's
     /// `param` is the parameter's place in the plugin's list and the values run from 0 to 1.
     /// It doesn't play until the plugin names the parameter's id and range.
@@ -223,7 +226,18 @@ impl AutoItem {
 
 impl Lane {
     pub fn new(target: Target) -> Lane {
-        Lane { target, curve: Curve::default(), off: false, items: Vec::new(), normalised: false }
+        Lane { target, curve: Curve::default(), off: false, items: Vec::new(), trim: false, normalised: false }
+    }
+
+    /// A gain envelope in dB. Keep true silence silent under positive trim.
+    pub fn level(&self, base: f32, value: f64) -> f32 {
+        if value <= VOLUME_MIN || (self.trim && base <= crate::mix::MIN_DB) {
+            crate::mix::MIN_DB
+        } else if self.trim {
+            base + value as f32
+        } else {
+            value as f32
+        }
     }
 
     /// The value at `secs`, when the lane is on and has points: an automation item's where

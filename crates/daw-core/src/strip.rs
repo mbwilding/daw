@@ -2,8 +2,8 @@
 //! mode and law, then polarity, all folded into one matrix the engine multiplies by. Also the
 //! master's mono modes and how a strip's meter reads.
 
-use crate::automation::{Lane, Target, VOLUME_MIN};
-use crate::mix::{MIN_DB, clamp_pan, db_to_gain};
+use crate::automation::{Lane, Target};
+use crate::mix::{clamp_pan, db_to_gain};
 use serde::{Deserialize, Serialize};
 
 /// What each output side takes from each input side: `[[left from left, left from right],
@@ -121,6 +121,7 @@ impl PanLaw {
 pub struct Stage {
     pub db: f32,
     pub pan: f32,
+    pub balance_trim: f32,
     pub width: f32,
     pub dual: [f32; 2],
     pub mode: PanMode,
@@ -130,7 +131,7 @@ pub struct Stage {
 
 impl Default for Stage {
     fn default() -> Self {
-        Stage { db: 0.0, pan: 0.0, width: 1.0, dual: [-1.0, 1.0], mode: PanMode::Balance, law: PanLaw::default(), polarity: false }
+        Stage { db: 0.0, pan: 0.0, balance_trim: 0.0, width: 1.0, dual: [-1.0, 1.0], mode: PanMode::Balance, law: PanLaw::default(), polarity: false }
     }
 }
 
@@ -156,7 +157,13 @@ impl Stage {
             }
             PanMode::Dual => place(self.law, self.dual[0], self.dual[1]),
         };
-        scaled(&pan, db_to_gain(self.db) * if self.polarity { -1.0 } else { 1.0 })
+        let mut gains = scaled(&pan, db_to_gain(self.db) * if self.polarity { -1.0 } else { 1.0 });
+        if self.balance_trim != 0.0 {
+            for (row, gain) in gains.iter_mut().zip(PanLaw::Flat.gains(self.balance_trim)) {
+                *row = row.map(|v| v * gain);
+            }
+        }
+        gains
     }
 
     /// The gains at `secs` with `lanes` moving volume, pan, width and mute.
@@ -169,7 +176,8 @@ impl Stage {
         for l in lanes {
             let Some(v) = l.value_at(secs) else { continue };
             match l.target {
-                Target::Volume => self.db = if v <= VOLUME_MIN { MIN_DB } else { v as f32 },
+                Target::Volume => self.db = l.level(self.db, v),
+                Target::Pan if l.trim => self.balance_trim = v as f32,
                 Target::Pan => self.pan = v as f32,
                 Target::Width => self.width = v as f32,
                 Target::Mute if v >= 0.5 => return None,
@@ -309,7 +317,7 @@ mod tests {
     #[test]
     fn automation_moves_width_and_mute_silences() {
         use crate::curve::{Curve, Point};
-        let lane = |target, v| Lane { target, curve: Curve::new(vec![Point::new(0.0, v)]), off: false, items: Vec::new(), normalised: false };
+        let lane = |target, v| Lane { target, curve: Curve::new(vec![Point::new(0.0, v)]), off: false, items: Vec::new(), trim: false, normalised: false };
         let s = Stage { mode: PanMode::Stereo, ..Stage::default() };
         assert!(near(s.gains_at(&[lane(Target::Width, 0.0)], 1.0), [[0.5, 0.5], [0.5, 0.5]]));
         assert_eq!(s.gains_at(&[lane(Target::Mute, 1.0)], 1.0), SILENT);

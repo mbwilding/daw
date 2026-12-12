@@ -537,7 +537,7 @@ pub fn mix_only(a: &Project, b: &Project) -> bool {
             && x.fx_oversample == y.fx_oversample
             && x.fx_pdc == y.fx_pdc
             && x.sends.len() == y.sends.len()
-            && x.sends.iter().zip(&y.sends).all(|(s, t)| s.id == t.id && s.to == t.to && s.mode == t.mode && s.mute == t.mute && s.mono == t.mono && s.signal == t.signal && s.chans == t.chans)
+            && x.sends.iter().zip(&y.sends).all(|(s, t)| s.id == t.id && s.to == t.to && s.flat_pan == t.flat_pan && s.mode == t.mode && s.mute == t.mute && s.mono == t.mono && s.signal == t.signal && s.chans == t.chans)
             && x.groups == y.groups
     };
     a.tempo == b.tempo
@@ -575,6 +575,7 @@ pub fn copy_mix(to: &mut Project, from: &Project) {
     };
     to.master.volume_db = from.master.volume_db;
     to.master.pan = from.master.pan;
+    to.master.pan_law = from.master.pan_law;
     (to.master.mute, to.master.mono, to.master.polarity, to.pan_law) = (from.master.mute, from.master.mono, from.master.polarity, from.pan_law);
     to.master.outputs.clone_from(&from.master.outputs);
     chain(&mut to.master.fx, &from.master.fx);
@@ -734,6 +735,7 @@ pub struct Send {
     pub pan: f32,
     pub polarity: bool,
     pub muted: bool,
+    pub flat_pan: bool,
     /// Its volume, pan and mute lanes.
     pub auto: Vec<daw_core::Lane>,
     /// The pair it takes from its track and the pair it lands on in the receiving one.
@@ -746,17 +748,28 @@ impl Send {
         if self.auto.is_empty() {
             return self.gain;
         }
+        let mut trim = None;
         let (mut db, mut pan, mut muted) = (self.level_db, self.pan, self.muted);
         for l in &self.auto {
             let Some(v) = l.value_at(secs) else { continue };
             match l.target {
-                daw_core::Target::SendVolume { .. } => db = if v <= daw_core::automation::VOLUME_MIN { mix::MIN_DB } else { v as f32 },
+                daw_core::Target::SendVolume { .. } => db = l.level(db, v),
+                daw_core::Target::SendPan { .. } if l.trim => trim = Some(v as f32),
                 daw_core::Target::SendPan { .. } => pan = v as f32,
                 daw_core::Target::SendMute { .. } => muted = v >= 0.5,
                 _ => {}
             }
         }
-        if muted { [0.0; 2] } else { mix::signed_gain(db, pan, self.polarity) }
+        if muted { return [0.0; 2] }
+        if self.flat_pan || trim.is_some() {
+            let balance = trim.unwrap_or(0.0);
+            let law = daw_core::strip::PanLaw::Flat;
+            let [a, b] = law.gains(pan);
+            let [c, d] = law.gains(balance);
+            let g = mix::db_to_gain(db) * if self.polarity { -1.0 } else { 1.0 };
+            return [a*c*g, b*d*g]
+        }
+        mix::signed_gain(db, pan, self.polarity)
     }
 
     /// Whether its mute lane silences it at `secs`.
@@ -835,7 +848,7 @@ fn levels(volume_db: f32, pan: f32, auto: &[Auto], secs: f64) -> Option<(f32, f3
     for a in auto.iter().filter(|a| a.param.is_none()) {
         let Some(v) = a.lane.value_at(secs) else { continue };
         match a.lane.target {
-            daw_core::Target::Volume => db = if v <= daw_core::automation::VOLUME_MIN { mix::MIN_DB } else { v as f32 },
+            daw_core::Target::Volume => db = a.lane.level(db, v),
             daw_core::Target::Pan => pan = v as f32,
             daw_core::Target::Mute if v >= 0.5 => return None,
             _ => {}
@@ -1684,7 +1697,7 @@ pub fn compile(project: &Project, sample_rate: f64, generation: u64, clips: &dyn
                 .filter_map(|s| {
                     let to = routing.index(s.to).filter(|&j| j < count && rank[j] > rank[slot] && (s.chans.to as usize) < pairs[j] && (s.chans.from as usize) < pairs[slot])?;
                     let auto = t.automation.iter().filter(|l| l.target.send() == Some(s.id) && !l.off && !l.is_empty()).cloned().collect();
-                    Some(Send { id: s.id, muted: s.mute, slot: to, node: 0, gain: s.gain(), mode: s.mode, mono: s.mono, audio: s.signal.audio(), midi: s.signal.midi(), delay: None, level_db: s.level_db, pan: s.pan, polarity: s.polarity, auto, chans: (s.chans.from as usize, s.chans.to as usize) })
+                    Some(Send { id: s.id, flat_pan: s.flat_pan, muted: s.mute, slot: to, node: 0, gain: s.gain(), mode: s.mode, mono: s.mono, audio: s.signal.audio(), midi: s.signal.midi(), delay: None, level_db: s.level_db, pan: s.pan, polarity: s.polarity, auto, chans: (s.chans.from as usize, s.chans.to as usize) })
                 })
                 .collect();
             let vca = leads[slot].iter().filter(|&&j| j < count).map(|&j| {
@@ -1911,7 +1924,7 @@ mod tests {
         t.fx = vec![daw_core::FxSlot::builtin(daw_core::Builtin::new("Compressor").unwrap())];
         daw_core::FxSlot::number(&mut t.fx);
         let fx = t.fx[0].id;
-        let lane = |target, points| Lane { target, curve: daw_core::Curve::new(points), off: false, items: Vec::new(), normalised: false };
+        let lane = |target, points| Lane { target, curve: daw_core::Curve::new(points), off: false, items: Vec::new(), trim: false, normalised: false };
         t.automation = vec![
             lane(Target::Volume, vec![Point::new(0.0, 0.0), Point::new(1.0, -6.0)]),
             lane(Target::Mute, vec![Point::new(0.0, 0.0).shaped(Shape::Square), Point::new(2.0, 1.0)]),

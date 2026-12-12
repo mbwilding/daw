@@ -2699,7 +2699,7 @@ pub fn run(options: Options) {
                 let id = s.project.tracks[1].id;
                 s.edit("FX", daw_core::Edit::SetFx { owner: Some(id), fx: vec![daw_core::FxSlot::builtin(daw_core::Builtin::new("Saturation").unwrap())] });
                 let fx = s.project.tracks[1].fx[0].id;
-                let lane = |target, points| Lane { target, curve: Curve::new(points), off: false, items: Vec::new(), normalised: false };
+                let lane = |target, points| Lane { target, curve: Curve::new(points), off: false, items: Vec::new(), trim: false, normalised: false };
                 let lanes = vec![
                     lane(Target::Volume, vec![Point::new(0.0, -12.0).shaped(Shape::Slow), Point::new(4.0, 0.0), Point::new(10.0, 0.0).shaped(Shape::FastEnd), Point::new(16.0, -40.0)]),
                     lane(Target::Pan, Vec::new()),

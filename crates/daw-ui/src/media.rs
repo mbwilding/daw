@@ -609,7 +609,7 @@ impl State {
     }
 
     pub fn set_take(&mut self, r: ItemRef, take: usize) {
-        self.change_item("Switch take", r, |i| i.active_take = take.min(i.takes.len().saturating_sub(1)));
+        self.change_item("Switch take", r, |i| i.select_take(take.min(i.takes.len().saturating_sub(1))));
     }
 
     /// Add an audio file as a new take on an item and play it.
@@ -624,8 +624,10 @@ impl State {
     pub fn delete_take(&mut self, r: ItemRef) {
         self.change_item("Delete take", r, |i| {
             if i.takes.len() > 1 {
-                i.takes.remove(i.active_take);
-                i.active_take = i.active_take.min(i.takes.len() - 1);
+                let old = i.active_take;
+                i.select_take(if old + 1 < i.takes.len() { old + 1 } else { old - 1 });
+                i.takes.remove(old);
+                i.active_take = old.min(i.takes.len() - 1);
             }
         });
     }

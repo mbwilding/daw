@@ -1079,7 +1079,7 @@ impl SynthEngine {
     /// Bus `k`'s level, pan and width, by the pan law, with its polarity and gate `gate`.
     fn bus_gains(&self, k: usize, gate: f32) -> Gains {
         let b = &self.base;
-        let stage = StripStage { db: b[MIX_START + MIX_BUS1 + k], pan: b[MIX_START + MIX_PAN + k], width: b[MIX_START + MIX_WIDTH + k], dual: [-1.0, 1.0], mode: PanMode::Stereo, law: self.s.pan_law, polarity: false };
+        let stage = StripStage { balance_trim: 0.0, db: b[MIX_START + MIX_BUS1 + k], pan: b[MIX_START + MIX_PAN + k], width: b[MIX_START + MIX_WIDTH + k], dual: [-1.0, 1.0], mode: PanMode::Stereo, law: self.s.pan_law, polarity: false };
         scaled(&stage.gains(), gate)
     }
 

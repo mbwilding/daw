@@ -106,7 +106,7 @@ fn session(tracks: usize, synths: usize, secs: f64, rate: u32) -> (Project, Hash
         }
         if k % 3 == 0 {
             let points = (0..=(secs as usize)).map(|s| daw_core::Point::new(s as f64, if s % 2 == 0 { -6.0 } else { 0.0 })).collect();
-            t.automation.push(daw_core::Lane { target: daw_core::Target::Volume, curve: daw_core::Curve::new(points), off: false, items: Vec::new(), normalised: false });
+            t.automation.push(daw_core::Lane { target: daw_core::Target::Volume, curve: daw_core::Curve::new(points), off: false, items: Vec::new(), trim: false, normalised: false });
         }
         p.tracks.push(t);
     }
