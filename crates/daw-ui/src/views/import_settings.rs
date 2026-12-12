@@ -1,6 +1,6 @@
 //! First-run offer and the same review dialog opened later from File or Preferences.
 use crate::{app::State, kit::{self, text_button}, theme::*};
-use daw_session::import_settings::{Choice, Kind, Source, SOURCES};
+use daw_session::import_settings::{Choice, Kind, Source, SOURCES, Value};
 use rune_ui::{El, FileDialogOptions, ScrollSpec, Tx, col, row, text};
 use std::path::PathBuf;
 
@@ -9,6 +9,13 @@ pub struct Dialog {
     pub path: Option<PathBuf>,
     pub choices: Vec<Choice>,
     error: Option<String>,
+}
+
+pub fn label(c: &Choice) -> String {
+    match &c.value {
+        Value::Path(p) => kit::shown(p),
+        Value::Audio(a) => a.label(),
+    }
 }
 
 impl Dialog {
@@ -39,7 +46,19 @@ impl State {
         }
     }
 
-    pub fn apply_import(&mut self, dialog: &Dialog) -> (usize, usize) {
+    pub fn apply_import(&mut self, dialog: &Dialog) -> Result<(usize, usize, usize), String> {
+        let mut audio = 0;
+        let mut draft = self.settings.clone();
+        for item in dialog.choices.iter().filter(|c| c.selected) {
+            if let Value::Audio(a) = &item.value {
+                if self.is_recording() || self.playing {
+                    return Err("Stop playback and recording before importing audio settings.".into());
+                }
+                audio += usize::from(a.apply(&mut draft, daw_engine::imported_devices)?);
+            }
+        }
+        let reopen = draft.audio != self.settings.audio;
+        self.settings = draft;
         let (mut folders, mut projects) = (0, 0);
         for choice in &dialog.choices {
             if choice.apply(&mut self.settings) {
@@ -49,12 +68,13 @@ impl State {
                 }
             }
         }
-        self.notice = Some(format!("Added {folders} plug-in folders and {projects} recent projects."));
+        self.notice = Some(format!("Added {folders} plug-in folders and {projects} recent projects. Changed {audio} audio settings."));
         self.save_settings();
         if folders > 0 {
             self.plugin_folders_changed();
         }
-        (folders, projects)
+        if reopen { self.restart_audio(); }
+        Ok((folders, projects, audio))
     }
 }
 
@@ -93,12 +113,12 @@ pub fn view(d: &Dialog) -> El {
         .children(d.error.as_ref().map(|e| text(e.clone()).font(BODY).color(AMBER_TEXT()).wrap().max_w(580.0)));
     if !d.choices.is_empty() {
         let mut list = col().key("import-settings-list").max_h(320.0).w_full().gap(5.0).scroll(ScrollSpec::default());
-        for kind in [Kind::Vst, Kind::Clap, Kind::Recent] {
+        for kind in [Kind::Audio, Kind::Vst, Kind::Clap, Kind::Recent] {
             let count = d.choices.iter().filter(|c| c.kind == kind).count();
             if count == 0 { continue }
             list = list.child(text(format!("{} ({count})", kind.label())).font(BODY).color(TEXT()));
             for (i, choice) in d.choices.iter().enumerate().filter(|(_, c)| c.kind == kind) {
-                let path = kit::shown(&choice.path);
+                let path = label(choice);
                 let key = format!("import-choice-{i}");
                 list = list.child(kit::field::tick_face(&key, choice.selected, false, "", true)
                     .label(path.clone()).child(text(path).font(SMALL).color(TEXT_2()).wrap().max_w(530.0))
@@ -109,7 +129,7 @@ pub fn view(d: &Dialog) -> El {
                     }));
             }
         }
-        card = card.child(text("Existing settings stay in place. New plug-in folders are scanned in the background. Recent projects are appended up to your limit.").font(BODY).color(DIM()).wrap().max_w(580.0))
+        card = card.child(text("Selected audio settings replace current values and may restart audio. Folders and recent projects are added to existing lists.").font(BODY).color(DIM()).wrap().max_w(580.0))
             .child(row().gap(8.0).center_y()
                 .child(text_button("import-select-all", "Select all", None).on_press(|s: &mut State| select(s, true)))
                 .child(text_button("import-clear-all", "Clear all", None).on_press(|s: &mut State| select(s, false)))
@@ -120,8 +140,9 @@ pub fn view(d: &Dialog) -> El {
         text_button("import-browse", "Browse…", None).on_press_tx(browse),
         text_button("import-dismiss", "Not now", None).on_press(dismiss),
         text_button("import-apply", "Import selected", Some(CYAN())).on_press(|s: &mut State| {
-            if let Some(dialog) = s.settings_import.take() {
-                s.apply_import(&dialog);
+            if let Some(mut dialog) = s.settings_import.take() && let Err(e) = s.apply_import(&dialog) {
+                dialog.error = Some(e);
+                s.settings_import = Some(dialog);
             }
         }).disabled(selected == 0).opacity(if selected == 0 { 0.4 } else { 1.0 }),
     ]));
@@ -131,6 +152,26 @@ pub fn view(d: &Dialog) -> El {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn audio_choices_are_selective_and_blocked_during_playback() {
+        let file = daw_core::scratch::path("reaper.ini");
+        std::fs::write(&file, "[audioconfig]\nmode=3\nasio_driver_name=Test\nasio_input0=0\nasio_input1=3\n[alias_in_Test]\nmap_size=1\nname0=Mic").unwrap();
+        let mut dialog = Dialog::load(Some(file));
+        assert_eq!(dialog.choices.len(), 3);
+        assert!(dialog.choices.iter().all(|c| c.kind == Kind::Audio && c.selected));
+        dialog.choices[0].selected = false;
+        let mut s = State::new();
+        let original = s.settings.audio.clone();
+        s.playing = true;
+        assert!(s.apply_import(&dialog).is_err());
+        assert!(s.settings.input_ports.is_empty());
+        s.playing = false;
+        assert_eq!(s.apply_import(&dialog).unwrap(), (0, 0, 2));
+        assert_eq!(s.settings.input_ports["ASIO/Test"].names, ["Mic"]);
+        assert_eq!(s.settings.audio, original);
+        assert_eq!(s.apply_import(&dialog).unwrap(), (0, 0, 0));
+    }
 
     #[test]
     fn every_option_starts_checked_and_only_selected_entries_are_added() {

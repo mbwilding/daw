@@ -31,7 +31,7 @@ mod click_tests;
 mod strip_tests;
 
 pub use analyser::{AnalyserSettings, Analysis, BANDS, average_spectrum, collisions, FLOOR_DB as SPECTRUM_FLOOR_DB, WATCH_BANDS, WATCH_HIGH, WATCH_LOW};
-pub use driver::{DeviceInfo, HostDevices, InputInfo, OutputDevice, devices};
+pub use driver::{DeviceInfo, HostDevices, InputInfo, OutputDevice, devices, imported_devices};
 pub use graph::{MAX_BLOCK, OUT_PAIRS};
 pub use processor::{FLOW_SLOTS, MASTER_CHANNELS, MAX_RATE, MIN_RATE};
 pub use instrument::source_audio;

@@ -104,6 +104,24 @@ pub fn devices() -> Vec<HostDevices> {
         .collect()
 }
 
+/// Resolve both endpoints together. Never use a device's position in another
+/// host's enumeration, or silently substitute the default for a missing name.
+pub fn imported_devices(host: &str, output: &str, input: &str) -> Option<(String, String)> {
+    let id = cpal::available_hosts().into_iter().find(|id| id.name().eq_ignore_ascii_case(host))?;
+    let backend = cpal::host_from_id(id).ok()?;
+    let find = |name: &str, input: bool| {
+        let devices = if input { backend.input_devices().ok()? } else { backend.output_devices().ok()? };
+        let mut matches = devices.filter_map(|device| {
+            let id = device.id().ok()?;
+            let desc = device.description().ok()?;
+            (desc.name() == name || id.id() == name).then(|| id.to_string())
+        });
+        let first = matches.next()?;
+        matches.next().is_none().then_some(first)
+    };
+    Some((find(output, false)?, find(input, true)?))
+}
+
 pub(crate) enum Driver {
     Device(cpal::Stream, Option<std::thread::JoinHandle<()>>),
     Null(Option<std::thread::JoinHandle<()>>),
@@ -176,7 +194,7 @@ pub(crate) struct Probe {
     host: cpal::HostId,
     device: cpal::Device,
     config: cpal::SupportedStreamConfig,
-    buffer: u32,
+    buffer: Option<u32>,
     pub info: DeviceInfo,
     /// Set when the chosen device or rate wasn't available and a default stood in.
     pub fallback: Option<String>,
@@ -218,7 +236,7 @@ pub(crate) fn probe(want: &daw_core::AudioSettings) -> Result<Probe, String> {
     };
     let name = device.description().map(|d| d.name().to_string()).unwrap_or_else(|_| "Default output".into());
     let info = DeviceInfo { host: host.id().name().to_string(), name, sample_rate: config.sample_rate(), channels: config.channels(), error: None, note: None, input: None, input_error: None };
-    Ok(Probe { host: host.id(), device, config, buffer: want.buffer.unwrap_or(PREFERRED_FRAMES), info, fallback })
+    Ok(Probe { host: host.id(), device, config, buffer: want.buffer.or_else(|| (host.id().name() != "ASIO").then_some(PREFERRED_FRAMES)), info, fallback })
 }
 
 /// Only the thread holding the single box may render. The callback and render-ahead
@@ -254,8 +272,8 @@ pub(crate) struct AheadReader {
 
 pub(crate) fn open(probe: &Probe, slot: &Slot, shared: Arc<Shared>, ahead_ms: u32) -> Result<Driver, String> {
     let mut config: cpal::StreamConfig = probe.config.config();
-    if let cpal::SupportedBufferSize::Range { min, max } = probe.config.buffer_size() {
-        config.buffer_size = cpal::BufferSize::Fixed(probe.buffer.clamp(*min, *max));
+    if let Some(buffer) = probe.buffer && let cpal::SupportedBufferSize::Range { min, max } = probe.config.buffer_size() {
+        config.buffer_size = cpal::BufferSize::Fixed(buffer.clamp(*min, *max));
     }
     let channels = probe.config.channels() as usize;
     let rate = probe.config.sample_rate();
@@ -334,8 +352,8 @@ pub(crate) fn open_input(probe: &Probe, want: &daw_core::AudioSettings, capture:
             .ok_or_else(|| format!("the input can't run at {rate} Hz"))?
     };
     let mut stream_config: cpal::StreamConfig = config.config();
-    if let cpal::SupportedBufferSize::Range { min, max } = config.buffer_size() {
-        stream_config.buffer_size = cpal::BufferSize::Fixed(probe.buffer.clamp(*min, *max));
+    if let Some(buffer) = probe.buffer && let cpal::SupportedBufferSize::Range { min, max } = config.buffer_size() {
+        stream_config.buffer_size = cpal::BufferSize::Fixed(buffer.clamp(*min, *max));
     }
     let channels = config.channels() as usize;
     let stream = by_format!(config.sample_format(), "input sample format", build_input(&device, stream_config, channels, capture, shared, rate))?;
@@ -560,6 +578,9 @@ mod tests {
             device: Some(cpal::DeviceId::new(cpal::HostId::Asio, &name).to_string()),
             buffer: Some(frames), input: Some(String::new()), ..Default::default()
         };
+        let ids = imported_devices("ASIO", &name, &name).unwrap();
+        assert_eq!(ids.0, ids.1);
+        assert_eq!(settings.device.as_deref(), Some(ids.0.as_str()));
         let probe = probe(&settings).unwrap();
         assert_eq!(probe.fallback, None);
         assert_eq!(probe.host, cpal::HostId::Asio);

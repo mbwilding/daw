@@ -83,7 +83,9 @@ Settings, autosaves and crash reports live in `%APPDATA%\daw` on Windows, `~/Lib
 
 On first launch, daw offers to import compatible settings if it finds a REAPER configuration in the standard user folder. Open **File → Import settings** or **Preferences → Plug-ins → Import settings from another DAW** to do this later. **Browse** also accepts a portable installation’s `reaper.ini`.
 
-Each VST2/VST3 folder, CLAP folder and recent project has its own checkbox, selected by default. Choose **Clear all** to start with none. **Import selected** adds the checked entries, skips duplicates and keeps your current settings. New folders supplement the system locations and are scanned in the background. Recent projects are appended up to your configured limit. **Not now** leaves everything unchanged. The source file is only read.
+Each compatible setting starts checked. Choose **Clear all** to start with none. **Import selected** replaces checked audio settings and may restart audio. Stop playback and recording first. REAPER's ASIO driver or named WASAPI input and output must match available devices. If a device is unavailable, reconnect it or uncheck the device and any unwanted timing settings. Disabled ASIO timing overrides use the driver defaults. Channel counts are supported for ranges starting at channel one. Custom names follow physical channels, without changing channel order.
+
+VST2/VST3 folders, CLAP folders and recent projects are added individually, skipping duplicates. New folders supplement the system locations and are scanned in the background. Recent projects are appended up to your configured limit. **Not now** leaves everything unchanged. The source file is only read.
 
 Over MCP, call `import_settings` with an optional `path` to preview, then supply the chosen zero-based indices in `selected` with the same path to import.
 

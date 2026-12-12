@@ -1,5 +1,5 @@
 //! Importers describe only settings with a direct equivalent. Reading never changes
-//! either application, and applying a selection only appends to existing lists.
+//! either application. Path lists are additive, audio settings replace selected fields.
 use daw_core::{Settings, settings::same_file};
 use std::path::{Path, PathBuf};
 
@@ -16,6 +16,7 @@ pub enum Kind {
     Vst,
     Clap,
     Recent,
+    Audio,
 }
 
 impl Kind {
@@ -24,29 +25,40 @@ impl Kind {
             Self::Vst => "VST2 and VST3 folders",
             Self::Clap => "CLAP folders",
             Self::Recent => "Recent projects",
+            Self::Audio => "Audio setup",
         }
     }
 }
 
 pub struct Choice {
     pub kind: Kind,
-    pub path: PathBuf,
+    pub value: Value,
     pub selected: bool,
 }
 
+pub enum Value {
+    Path(PathBuf),
+    Audio(crate::audio_import::Audio),
+}
+
 impl Choice {
+    pub fn path(&self) -> Option<&Path> {
+        match &self.value { Value::Path(p) => Some(p), _ => None }
+    }
+
     pub fn apply(&self, settings: &mut Settings) -> bool {
+        let Some(path) = self.path() else { return false };
         let limit = settings.recent_max();
         let list = match self.kind {
             Kind::Vst => &mut settings.plugin_folders.vst,
             Kind::Clap => &mut settings.plugin_folders.clap,
             Kind::Recent if settings.recent.len() < limit => &mut settings.recent,
-            Kind::Recent => return false,
+            Kind::Recent | Kind::Audio => return false,
         };
-        if !self.selected || list.iter().any(|p| same_file(p, &self.path)) {
+        if !self.selected || list.iter().any(|p| same_file(p, path)) {
             return false;
         }
-        list.push(self.path.clone());
+        list.push(path.to_owned());
         true
     }
 }
@@ -119,9 +131,12 @@ fn reaper(path: &Path) -> Result<Vec<Choice>, String> {
     projects.sort_by_key(|(index, _)| *index);
     let mut choices: Vec<Choice> = Vec::new();
     for (kind, path) in folders.into_iter().chain(projects.into_iter().map(|(_, path)| (Kind::Recent, path))) {
-        if !choices.iter().any(|item| item.kind == kind && same_file(&item.path, &path)) {
-            choices.push(Choice { kind, path, selected: true });
+        if !choices.iter().any(|item| item.kind == kind && item.path().is_some_and(|p| same_file(p, &path))) {
+            choices.push(Choice { kind, value: Value::Path(path), selected: true });
         }
+    }
+    if cfg!(windows) {
+        choices.extend(crate::audio_import::reaper(&text).into_iter().map(|a| Choice { kind: Kind::Audio, value: Value::Audio(a), selected: true }));
     }
     Ok(choices)
 }

@@ -1,6 +1,7 @@
 //! Project lifecycle shared by the desktop and headless sessions.
 
 pub mod import_settings;
+pub mod audio_import;
 pub mod recording;
 pub mod edit;
 pub mod transport;
