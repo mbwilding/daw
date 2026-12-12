@@ -436,7 +436,7 @@ fn silent(buf: &[f32], own: &[crate::graph::Buffer], frames: usize) -> bool {
 }
 
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
-fn run_chain((chain, wet, overs, quiet): (&mut [(usize, crate::graph::Stage)], &[f32], &mut crate::over::Overs, &mut [crate::graph::Quiet]), mut flow: Option<&mut crate::flow::Flow>, buf: &mut [f32], (keys, keyed, (slot, own)): Keys, (events, ctx, transport, reads): (&[daw_host::Event], daw_dsp::modulate::Ctx, &daw_host::Transport, &[f64]), watch: u64, node: u64, (mut taps, mut other): (Option<&mut rtrb::Producer<f32>>, Option<&mut rtrb::Producer<f32>>), shared: &Shared, spent: &[AtomicU64], sent: Sent) -> bool {
+fn run_chain((chain, wet, overs, quiet): (&mut [(usize, crate::graph::Stage)], &[f32], &mut crate::over::Overs, &mut [crate::graph::Quiet]), mut flow: Option<&mut crate::flow::Flow>, buf: &mut [f32], (keys, keyed, (slot, own)): Keys, (events, ctx, transport, reads): (&[daw_host::Event], daw_dsp::modulate::Ctx, &daw_host::Transport, &[f64]), watch: u64, node: u64, (mut taps, mut other): (Option<&mut rtrb::Producer<f32>>, Option<&mut rtrb::Producer<f32>>), shared: &Shared, spent: Option<&[AtomicU64]>, sent: Sent) -> bool {
     let compared = if other.is_some() { shared.other.load(Ordering::Relaxed) } else { 0 };
     let flowing = watch >> 32 == node >> 32;
     if let Some(f) = flow.as_deref_mut() {
@@ -452,7 +452,7 @@ fn run_chain((chain, wet, overs, quiet): (&mut [(usize, crate::graph::Stage)], &
     }
     let frames = buf.len() / 2;
     let mut owed = None;
-    for (i, ((((k, stage), spent), over), dry)) in chain.iter_mut().zip(spent).zip(each.iter_mut()).zip(dry.iter_mut()).enumerate() {
+    for (i, (((k, stage), over), dry)) in chain.iter_mut().zip(each.iter_mut()).zip(dry.iter_mut()).enumerate() {
         let span = spans.iter().position(|s| (s.first..=s.last).contains(&i));
         let first = span.is_none_or(|j| spans[j].first == i);
         if first && let Some(f) = flow.as_deref_mut() {
@@ -505,7 +505,9 @@ fn run_chain((chain, wet, overs, quiet): (&mut [(usize, crate::graph::Stage)], &
             }
             break 'stage;
         }
-        let began = Instant::now();
+        // Only the live performance display consumes per-effect timings.
+        // Track totals still drive the worker scheduler in both modes.
+        let began = spent.map(|cells| (&cells[i], Instant::now()));
         let meters;
         let power;
         let share = wet.get(i).copied().unwrap_or(1.0);
@@ -582,7 +584,9 @@ fn run_chain((chain, wet, overs, quiet): (&mut [(usize, crate::graph::Stage)], &
         if let (Some(heard), Some(q)) = (still, quiet.get_mut(i)) {
             q.heard = if heard && silent(buf, own, frames) { q.heard.saturating_add(frames as u32) } else { 0 };
         }
-        spent.fetch_add(began.elapsed().as_nanos() as u64, Ordering::Relaxed);
+        if let Some((cell, start)) = began {
+            cell.fetch_add(start.elapsed().as_nanos() as u64, Ordering::Relaxed);
+        }
         let last = span.is_none_or(|j| spans[j].last == i);
         if last {
             heard_out(buf, (compared == node | *k as u64, other.as_deref_mut()), (watch == node | *k as u64, taps.as_deref_mut()));
@@ -1735,7 +1739,7 @@ impl Processor {
                     let other = (compared >> 32 == code >> 32).then(|| unsafe { compare.get() });
                     let cells = &costs[node.cost..=node.cost + node.fx.len()];
                     let sent = node.out.is_some().then_some((&mut node.sent, &mut node.sent_sysex));
-                    node.passes_midi = run_chain((&mut node.fx, &node.wet, &mut node.over, &mut node.quiet), node.flow.as_deref_mut(), buf, (&node.keys, taps, (slot, own)), (&node.events, ctx, transport, span.at), watch, code, (out, other), shared, &cells[1..], sent);
+                    node.passes_midi = run_chain((&mut node.fx, &node.wet, &mut node.over, &mut node.quiet), node.flow.as_deref_mut(), buf, (&node.keys, taps, (slot, own)), (&node.events, ctx, transport, span.at), watch, code, (out, other), shared, clock.meter.then_some(&cells[1..]), sent);
                     node.events.clear();
                     let alone = taps[slot].is_none() && !node.sends.iter().any(|s| s.audio && s.mode == SendMode::PreFader) && !(printing.is_some() && node.track.input_track().is_some());
                     if alone {
@@ -1781,12 +1785,14 @@ impl Processor {
                         fader(node, &mut g.buffers[slot], &mut g.extra[slot], clock)
                     }
                 };
-                let held = &mut g.meters.tracks[slot];
-                *held = [held[0].max(m.post[0]), held[1].max(m.post[1])];
-                let pre = &mut g.meters.pre[slot];
-                *pre = [pre[0].max(m.pre[0]), pre[1].max(m.pre[1])];
-                for (sum, add) in g.meters.power[slot].iter_mut().zip(m.power) {
-                    *sum += add;
+                if clock.meter {
+                    let held = &mut g.meters.tracks[slot];
+                    *held = [held[0].max(m.post[0]), held[1].max(m.post[1])];
+                    let pre = &mut g.meters.pre[slot];
+                    *pre = [pre[0].max(m.pre[0]), pre[1].max(m.pre[1])];
+                    for (sum, add) in g.meters.power[slot].iter_mut().zip(m.power) {
+                        *sum += add;
+                    }
                 }
                 if let Some(c) = self.capture.as_mut()
                     && let Ok(at) = c.tracks.binary_search_by_key(&g.nodes[k].track, |t| t.0)
@@ -1831,15 +1837,17 @@ impl Processor {
             from = to;
         }
 
-        let began = Instant::now();
+        let began = (!self.exporting).then(Instant::now);
         let outputs = std::iter::once(&mut *mix).chain(g.master_extra.iter_mut().map(|b| &mut b[..n * 2]));
         for (out, sum) in outputs.zip(&g.master_sum) {
             for (d, &x) in out.iter_mut().zip(sum) { *d = x as f32; }
         }
         let cells = &g.costs[g.master_cost..=g.master_cost + g.master_fx.len()];
         crate::graph::automate_chain(&g.master_params, &mut g.master_fx, t0);
-        run_chain((&mut g.master_fx, &g.master_wet, &mut g.master_over, &mut g.master_quiet), g.master_flow.as_deref_mut(), &mut mix[..n * 2], (&[], &[], (usize::MAX, &mut g.master_extra)), (&[], ctx, transport, &reads[..=n]), watch, watch_code(None, 0), (Some(&mut self.watch_taps), Some(&mut self.other_taps)), &self.shared, &cells[1..], None);
-        cells[0].fetch_add(began.elapsed().as_nanos() as u64, Ordering::Relaxed);
+        run_chain((&mut g.master_fx, &g.master_wet, &mut g.master_over, &mut g.master_quiet), g.master_flow.as_deref_mut(), &mut mix[..n * 2], (&[], &[], (usize::MAX, &mut g.master_extra)), (&[], ctx, transport, &reads[..=n]), watch, watch_code(None, 0), (Some(&mut self.watch_taps), Some(&mut self.other_taps)), &self.shared, (!self.exporting).then_some(&cells[1..]), None);
+        if let Some(start) = began {
+            cells[0].fetch_add(start.elapsed().as_nanos() as u64, Ordering::Relaxed);
+        }
         let gain_clock = clock;
         let clock = self.clock + offset as i64;
         for node in &g.nodes {
