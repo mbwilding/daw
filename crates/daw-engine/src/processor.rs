@@ -24,6 +24,8 @@ pub enum Command {
     /// it was taken from. The box goes back empty, to be freed off the audio thread.
     Install(u64, Box<Option<daw_host::Processor>>),
     Mix(Box<crate::graph::Mix>),
+    Strip { generation: u64, node: usize, stage: daw_core::strip::Stage, gain: daw_core::strip::Gains },
+    ItemGain { generation: u64, node: usize, region: usize, gain: f32 },
     Play(Lead),
     Pause,
     Stop,
@@ -938,7 +940,7 @@ pub struct Processor {
     pool: crate::pool::Pool,
     /// What tracks play straight to each device output pair in the block.
     direct: Box<[[f32; MAX_BLOCK * 2]; crate::graph::OUT_PAIRS]>,
-    /// How many of `direct` the block plays to or reads: the rest are left alone.
+    /// Highest output pair addressed by the graph. Recalculate only on routing changes.
     direct_used: usize,
     /// Offline only: tracks whose output, after their fader and pan, is kept, and what was.
     capture: Option<Box<Capture>>,
@@ -1012,6 +1014,7 @@ struct Scrub {
 impl Processor {
     pub(crate) fn new(graph: Box<Graph>, ports: Ports, shared: Arc<Shared>, sample_rate: f32) -> Self {
         let Ports { commands, garbage, feed, taps, watch_taps, other_taps, input, midi_in, midi_rec, live_rec, midi_out, printed } = ports;
+        let direct_used = out_used(&graph);
         Self {
             graph,
             spare: None,
@@ -1058,7 +1061,7 @@ impl Processor {
             lead: 0,
             pool: crate::pool::Pool::new(crate::pool::workers()),
             direct: Box::new([[0.0; MAX_BLOCK * 2]; crate::graph::OUT_PAIRS]),
-            direct_used: crate::graph::OUT_PAIRS,
+            direct_used,
             capture: None,
             reamp: None,
             rate_carry: 0.0,
@@ -1269,7 +1272,7 @@ impl Processor {
             self.power_frames /= 2;
         }
         let pairs = (channels / 2).clamp(1, crate::graph::OUT_PAIRS);
-        self.direct_used = out_used(&self.graph).max(pairs);
+        let direct_used = self.direct_used.max(pairs);
         let rate = f32::from_bits(self.shared.rate.load(Ordering::Relaxed)).clamp(MIN_RATE, MAX_RATE) as f64;
         let enveloped = self.graph.rate.is_some() && self.playing;
         let scrubbing = self.scrub_follow();
@@ -1283,7 +1286,7 @@ impl Processor {
         let mut done = 0;
         while done < frames {
             let n = (frames - done).min(MAX_BLOCK);
-            for d in self.direct.iter_mut().take(self.direct_used) {
+            for d in self.direct.iter_mut().take(direct_used) {
                 d[..n * 2].fill(0.0);
             }
             if scrubbing {
@@ -1449,7 +1452,7 @@ impl Processor {
             self.spare = Some(old);
         }
         while let Ok(command) = self.commands.peek() {
-            if matches!(command, Command::Graph(_) | Command::Mix(_) | Command::Preview(_) | Command::Reamp(_) | Command::Voices(_)) && self.spare.is_some() {
+            if self.spare.is_some() && !matches!(command, Command::Play(_) | Command::Pause | Command::Stop | Command::Seek(_) | Command::Strip { .. } | Command::ItemGain { .. }) {
                 break;
             }
             match self.commands.pop() {
@@ -1466,11 +1469,23 @@ impl Processor {
                     }
                     crate::graph::adopt_chain((&mut graph.master_fx, &mut graph.master_over), (&mut self.graph.master_fx, &mut self.graph.master_over));
                     graph.adopt_plugins(&mut self.graph);
+                    self.direct_used = out_used(&graph);
                     let old = std::mem::replace(&mut self.graph, graph);
                     self.discard(Garbage::Graph(old));
                 }
+                Ok(Command::Strip { generation, node, stage, gain }) => {
+                    self.graph.generation = generation;
+                    let n = &mut self.graph.nodes[node];
+                    n.stage = stage;
+                    n.gain = gain;
+                }
+                Ok(Command::ItemGain { generation, node, region, gain }) => {
+                    self.graph.generation = generation;
+                    self.graph.nodes[node].items[region].gain = gain;
+                }
                 Ok(Command::Mix(mut m)) => {
                     m.apply(&mut self.graph);
+                    self.direct_used = out_used(&self.graph);
                     self.discard(Garbage::Mix(m));
                 }
                 Ok(Command::Install(key, mut p)) => {
@@ -2078,5 +2093,25 @@ fn pair<T>(buffers: &mut [T], from: usize, to: usize) -> Option<(&T, &mut T)> {
 fn add_into(dst: &mut [f32], src: &[f32]) {
     for (d, s) in dst.iter_mut().zip(src) {
         *d += s;
+    }
+}
+
+#[cfg(test)]
+mod retirement_tests {
+    use super::*;
+
+    #[test]
+    fn plugin_installs_wait_while_retired_objects_have_nowhere_to_go() {
+        let (mut engine, mut processor) = crate::Engine::offline(&Default::default(), 48_000);
+        for _ in 0..processor.garbage.slots() + 2 {
+            assert!(engine.commands.push(Command::Install(123, Box::new(None))).is_ok());
+        }
+        assert_no_alloc::assert_no_alloc(|| processor.commands());
+        assert!(processor.spare.is_some());
+        assert_eq!(processor.commands.slots(), 1);
+        engine.poll();
+        assert_no_alloc::assert_no_alloc(|| processor.commands());
+        assert!(processor.spare.is_none());
+        assert_eq!(processor.commands.slots(), 0);
     }
 }

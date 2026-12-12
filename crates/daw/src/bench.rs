@@ -21,6 +21,9 @@ pub struct Options {
 }
 
 pub fn run(o: &Options) -> Result<(), String> {
+    if o.block == 0 || o.rate == 0 || !o.seconds.is_finite() || o.seconds <= 0.0 {
+        return Err("Block size, sample rate and duration must be positive".into());
+    }
     let (project, clips, what) = match &o.project {
         Some(path) => {
             let p = daw_core::file::open(path).map_err(|e| format!("{}: {e}", path.display()))?;
@@ -112,9 +115,10 @@ fn session(tracks: usize, synths: usize, secs: f64, rate: u32) -> (Project, Hash
         t.name = format!("Synth {}", k + 1);
         t.fx.push(daw_core::FxSlot::instrument(daw_core::Instrument::Synthesiser(Default::default())));
         let beats = secs * p.tempo.bpm / 60.0;
-        let notes = (0..(beats * 2.0) as usize).flat_map(|n| [0u8, 4, 7, 11].map(|i| Note { start: n as f64 * 0.5, length: 0.45, pitch: 48 + (k as u8 * 5) % 24 + i, velocity: 100, id: 0, muted: false, channel: 0 })).collect();
+        let notes = (0..(beats * 2.0) as usize).flat_map(|n| [0u8, 4, 7, 11].map(|i| Note { start: n as f64 * 0.5, length: 0.45, pitch: 48 + ((k % 24) * 5 % 24) as u8 + i, velocity: 100, id: 0, muted: false, channel: 0 })).collect();
         t.items.push(Item::midi(0.0, secs, notes));
-        t.fx = fx(&["EQ", "Delay"]);
+        t.fx.extend(fx(&["EQ", "Delay"]));
+        FxSlot::number(&mut t.fx);
         t.sends.push(TrackSend { level_db: -9.0, ..TrackSend::new(bus_id) });
         p.tracks.push(t);
     }
@@ -189,10 +193,11 @@ fn engine(p: &Project, clips: &HashMap<PathBuf, Arc<Clip>>, rate: u32, block: us
             engine.poll();
         }
         let t = Instant::now();
-        proc.process(&mut out, 2);
+        assert_no_alloc::assert_no_alloc(|| proc.process(&mut out, 2));
         times.push(t.elapsed().as_secs_f64() * 1000.0);
     }
     let total = all.elapsed().as_secs_f64();
+    let budget = block as f64 * 1000.0 / rate as f64;
     times.sort_by(f64::total_cmp);
     let at = |q: f64| times[((times.len() - 1) as f64 * q).round() as usize];
     let mean = times.iter().sum::<f64>() / times.len().max(1) as f64;
@@ -201,6 +206,8 @@ fn engine(p: &Project, clips: &HashMap<PathBuf, Arc<Clip>>, rate: u32, block: us
         "recompile_ms": recompile,
         "fader_ms": fader,
         "blocks": blocks,
+        "budget_ms": budget,
+        "over_budget": times.iter().filter(|&&ms| ms > budget).count(),
         "block_ms": { "mean": mean, "p50": at(0.5), "p99": at(0.99), "max": at(1.0) },
         "realtime": secs / total.max(1e-9),
         "plugin_latency_frames": engine.latency(),
@@ -309,4 +316,23 @@ fn media(p: &Project, clips: &HashMap<PathBuf, Arc<Clip>>, rate: u32) -> Value {
         out["decode"] = decode;
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn synthetic_bench_exercises_instruments_routing_automation_and_live_blocks() {
+        let (p, clips) = session(4, 1, 1.0, 48_000);
+        let synth = p.tracks.last().unwrap();
+        assert!(synth.fx[0].instrument.is_some());
+        assert_eq!(synth.fx.len(), 3);
+        assert!(p.tracks.iter().any(|t| !t.automation.is_empty() && !t.sends.is_empty()));
+        for block in [32, 64, 128, 256] {
+            let result = engine(&p, &clips, 48_000, block, 0.02);
+            assert_eq!(result["blocks"], 960usize.div_ceil(block));
+            assert_eq!(result["budget_ms"], block as f64 / 48.0);
+        }
+    }
 }

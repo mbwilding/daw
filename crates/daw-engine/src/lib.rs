@@ -103,6 +103,7 @@ pub struct Engine {
     /// What the running graph was built from, so a change to the mix alone can skip building
     /// it again: the project, the clips it found and the metronome.
     built: Option<Built>,
+    clip_ids: Vec<usize>,
     builds: u64,
     /// Where the graph last sent put each track and plugin.
     places: graph::Places,
@@ -136,14 +137,58 @@ struct Built {
     metronome: daw_core::settings::Metronome,
 }
 
+impl Built {
+    /// Try one scalar change. Verify the entire candidate before keeping it, so combined
+    /// edits, changed routing and future fields always take the normal sync path.
+    fn scalar(&mut self, next: &Project, places: &graph::Places, generation: u64) -> Option<Command> {
+        let before = &mut self.project;
+        let k = before.tracks.iter().zip(&next.tracks).position(|(x, y)| x != y)?;
+        let t = &next.tracks[k];
+        let node = places.node(t.id)?;
+        if next.tracks.iter().filter(|x| x.id == t.id).nth(1).is_some() {
+            return None;
+        }
+        let old = &mut before.tracks[k];
+        if (old.volume_db, old.pan) != (t.volume_db, t.pan) {
+            if daw_core::group::any_vca(&next.tracks, &next.groups) {
+                return None;
+            }
+            let previous = (old.volume_db, old.pan);
+            (old.volume_db, old.pan) = (t.volume_db, t.pan);
+            if before == next {
+                let stage = t.stage(next.pan_law);
+                return Some(Command::Strip { generation, node, stage, gain: stage.gains() });
+            }
+            (before.tracks[k].volume_db, before.tracks[k].pan) = previous;
+        } else if t.fixed_lanes.is_none() {
+            let j = old.items.iter().zip(&t.items).position(|(a, b)| a.gain_db != b.gain_db)?;
+            let item = &t.items[j];
+            item.audio_path()?;
+            // Unnumbered items are only unambiguous on a single-item track. Skip
+            // unavailable clips and comp lanes, which can split one item into regions.
+            if t.items.iter().filter(|i| i.id == item.id).nth(1).is_some() {
+                return None;
+            }
+            let region = self.staged.region(k, item.id)?;
+            let previous = std::mem::replace(&mut old.items[j].gain_db, item.gain_db);
+            if before == next {
+                return Some(Command::ItemGain { generation, node, region, gain: item.play_gain() });
+            }
+            before.tracks[k].items[j].gain_db = previous;
+        }
+        None
+    }
+}
+
 /// Which clip each item, sampler zone, click source sound and metronome sound found, by
 /// address, to tell when one arrives or changes.
-fn found(project: &Project, metronome: &daw_core::settings::Metronome, clips: &dyn Fn(&Path) -> Option<Arc<Clip>>) -> Vec<usize> {
+fn found(project: &Project, metronome: &daw_core::settings::Metronome, clips: &dyn Fn(&Path) -> Option<Arc<Clip>>, ids: &mut Vec<usize>) {
     let at = |p: &Path| clips(p).map_or(0, |c| Arc::as_ptr(&c) as usize);
     let items = project.tracks.iter().flat_map(|t| &t.items).filter_map(|i| i.source_key()).map(|k| at(&k));
     let zones = project.tracks.iter().flat_map(|t| daw_core::container::walk(&t.fx)).filter_map(|f| f.instrument.as_ref()).flat_map(|i| i.files()).map(at);
     let clicks = project.tracks.iter().flat_map(|t| &t.items).filter_map(daw_core::Item::click_source).flat_map(daw_core::click::ClickSource::samples).map(at);
-    items.chain(zones).chain(clicks).chain(metronome.samples().map(at)).collect()
+    ids.clear();
+    ids.extend(items.chain(zones).chain(clicks).chain(metronome.samples().map(at)));
 }
 
 /// Call `f` on every effect chain of the project: each track's, its input effects' and its
@@ -261,6 +306,7 @@ fn parts(project: &Project, info: DeviceInfo) -> Parts {
         track_latency: HashMap::new(),
         costs: perf::Costs::default(),
         built: None,
+        clip_ids: Vec::new(),
         builds: 0,
         places,
         stale: HashSet::new(),
@@ -298,7 +344,7 @@ impl Engine {
             input_error: None,
         });
         let Parts { mut engine, processor, taps, watch_taps, other_taps, analysis_in } = parts(project, info);
-        let slot: driver::Slot = Arc::new(Mutex::new(Some(processor)));
+        let slot = driver::processor_slot(processor);
         let opened = probe.as_ref().map(|p| driver::open(p, &slot, engine.shared.clone(), audio.ahead_ms.unwrap_or(0)));
         engine.driver = match opened {
             Some(Ok(d)) => Some(d),
@@ -307,7 +353,7 @@ impl Engine {
                     engine.info.error = Some(e);
                     engine.info.name = "No audio device".into();
                 }
-                slot.lock().unwrap().take().map(|p| driver::null(p, engine.info.sample_rate, engine.shared.clone()))
+                slot.take().map(|p| driver::null(*p, engine.info.sample_rate, engine.shared.clone()))
             }
         };
         engine.info.note = fallback;
@@ -419,17 +465,22 @@ impl Engine {
         let playable = daw_core::play::playable(project);
         let project: &Project = &playable;
         self.generation += 1;
-        let found = found(project, &self.metronome, &clips);
+        found(project, &self.metronome, &clips, &mut self.clip_ids);
         let rate = self.sample_rate();
         if let Some(b) = &mut self.built
-            && b.found == found
+            && b.found == self.clip_ids
             && b.metronome == self.metronome
-            && graph::mix_only(&b.project, project)
         {
-            let m = graph::Mix::new(project, &b.project, self.generation, rate as f32, &b.staged);
-            graph::copy_mix(&mut b.project, project);
-            self.send(Command::Mix(Box::new(m)));
-            return;
+            if let Some(command) = b.scalar(project, &self.places, self.generation) {
+                self.send(command);
+                return;
+            }
+            if graph::mix_only(&b.project, project) {
+                let m = graph::Mix::new(project, &b.project, self.generation, rate as f32, &b.staged);
+                graph::copy_mix(&mut b.project, project);
+                self.send(Command::Mix(Box::new(m)));
+                return;
+            }
         }
         self.builds += 1;
         let offline = self.info.host == "Offline";
@@ -505,6 +556,8 @@ impl Engine {
             g.room = (0..3).map(|_| processor::Levels::new(self.room)).collect();
         }
         let staged = graph::Staged::of(&g, playable.tracks.len());
+        let spare = self.built.take().map(|b| b.found).unwrap_or_default();
+        let found = std::mem::replace(&mut self.clip_ids, spare);
         self.built = Some(Built { project: playable.into_owned(), staged, found, metronome: self.metronome.clone() });
         self.send(Command::Graph(Box::new(g)));
     }
@@ -1536,9 +1589,38 @@ mod tests {
         assert_eq!(engine.builds(), 1, "only the first sync built the graph");
         p.tracks[0].items[0].gain_db = -3.0;
         engine.sync(&p, |_| Some(dc.clone()));
-        assert_eq!(engine.builds(), 2, "a change to an item builds it again");
+        assert_eq!(engine.builds(), 1, "item gain changes in place");
+        p.tracks[0].items[0].position = 0.25;
+        engine.sync(&p, |_| Some(dc.clone()));
+        assert_eq!(engine.builds(), 2, "moving an item rebuilds the graph");
         engine.sync(&p, |_| None);
         assert_eq!(engine.builds(), 3, "so does a clip going missing");
+    }
+
+    #[test]
+    fn isolated_gain_updates_the_correct_region_and_combined_edits_rebuild() {
+        let mut p = Project { metronome: false, ..Default::default() };
+        let mut t = p.new_track();
+        t.items.push(daw_core::Item::audio("dc.wav", 2.0, 1.0));
+        t.items.push(daw_core::Item::audio("dc.wav", 0.0, 1.0));
+        p.tracks.push(t);
+        p.assign_item_ids();
+        let dc = Arc::new(Clip::from_planes("dc.wav", 48_000, [vec![0.25; 48_000], vec![0.25; 48_000]]));
+        let (mut engine, mut proc) = Engine::offline(&p, 48_000);
+        engine.sync(&p, |_| Some(dc.clone()));
+        engine.play();
+        let before = run(&mut proc, 4800)[9000];
+        p.tracks[0].items[1].gain_db = -6.0;
+        engine.sync(&p, |_| Some(dc.clone()));
+        let mut audio = [0.0; 9600];
+        assert_no_alloc::assert_no_alloc(|| proc.process(&mut audio, 2));
+        assert!((audio[9000] / before - daw_core::mix::db_to_gain(-6.0)).abs() < 1e-4);
+        assert_eq!(engine.builds(), 1);
+        p.tracks[0].items[1].gain_db = -3.0;
+        p.tracks[0].items[1].position = 0.8;
+        engine.sync(&p, |_| Some(dc.clone()));
+        assert_eq!(engine.builds(), 2);
+        assert_eq!(run(&mut proc, 4800)[9000], 0.0);
     }
 
     #[test]

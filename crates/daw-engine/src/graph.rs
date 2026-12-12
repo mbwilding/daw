@@ -331,15 +331,24 @@ pub type MasterOuts = [Option<([f32; 2], usize)>; OUT_PAIRS];
 #[derive(Clone, Default)]
 pub struct Staged {
     pub tracks: Vec<Vec<usize>>,
+    regions: Vec<Vec<daw_core::ItemId>>,
     pub master: Vec<usize>,
 }
 
 impl Staged {
+    pub fn region(&self, slot: usize, id: daw_core::ItemId) -> Option<usize> {
+        let ids = self.regions.get(slot)?;
+        let mut matches = ids.iter().enumerate().filter(|(_, i)| **i == id);
+        let (index, _) = matches.next()?;
+        matches.next().is_none().then_some(index)
+    }
+
     pub fn of(g: &Graph, tracks: usize) -> Staged {
-        let mut s = Staged { tracks: vec![Vec::new(); tracks], master: crate::flow::staged(&g.master_fx) };
+        let mut s = Staged { tracks: vec![Vec::new(); tracks], regions: vec![Vec::new(); tracks], master: crate::flow::staged(&g.master_fx) };
         for n in &g.nodes {
             if let Some(t) = s.tracks.get_mut(n.slot) {
                 *t = crate::flow::staged(&n.fx);
+                s.regions[n.slot] = n.items.iter().map(|r| r.live.item).collect();
             }
         }
         s
@@ -521,6 +530,7 @@ pub fn mix_only(a: &Project, b: &Project) -> bool {
             && x.parent_send == y.parent_send
             && x.channels == y.channels
             && x.parent_chans == y.parent_chans
+            && x.fixed_lanes == y.fixed_lanes
             && x.items == y.items
             && x.automation == y.automation
             && chain(&x.fx, &y.fx)
@@ -1065,6 +1075,11 @@ pub struct Places {
 }
 
 impl Places {
+    /// Resolve indices here so a live fader or item edit never scans the graph in a callback.
+    pub fn node(&self, track: TrackId) -> Option<usize> {
+        self.nodes.get(&track).copied()
+    }
+
     pub fn of(g: &Graph) -> Places {
         let mut p = Places::default();
         for (k, n) in g.nodes.iter().enumerate() {

@@ -11,6 +11,7 @@ x86_64-pc-windows-msvc = { triplet = "x64-windows-static-md", dependencies = ["a
 
 [dependencies]
 assert_no_alloc.workspace = true
+crossbeam-utils = "0.8"
 cpal = "0.18"
 daw-core.workspace = true
 daw-dsp.workspace = true

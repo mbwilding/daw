@@ -2,7 +2,8 @@ use crate::processor::{Processor, Shared};
 use crate::record::Capture;
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{FromSample, SampleFormat, SizedSample};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
+use crossbeam_utils::atomic::AtomicCell;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
@@ -128,7 +129,7 @@ pub(crate) struct Ahead {
 /// Work the sound out ahead into `ring`, `lead` frames deep, while nothing needs it live. Hands
 /// the processor back through `slot` once something does, after the frames it made already.
 fn render_ahead(a: Arc<Ahead>, slot: Slot, mut ring: rtrb::Producer<f32>, channels: usize, rate: u32, shared: Arc<Shared>) {
-    let mut held: Option<Processor> = None;
+    let mut held: Option<Box<Processor>> = None;
     let mut buf = vec![0.0f32; AHEAD_BLOCK * channels];
     let mut written = 0u64;
     let capacity = ring.buffer().capacity() / channels;
@@ -139,7 +140,7 @@ fn render_ahead(a: Arc<Ahead>, slot: Slot, mut ring: rtrb::Producer<f32>, channe
             continue;
         }
         if held.is_none() {
-            held = slot.lock().ok().and_then(|mut s| s.take());
+            held = slot.take();
         }
         let Some(p) = held.as_mut() else {
             std::thread::park_timeout(block_time);
@@ -147,9 +148,7 @@ fn render_ahead(a: Arc<Ahead>, slot: Slot, mut ring: rtrb::Producer<f32>, channe
         };
         if !p.can_anticipate() {
             p.set_lead(0);
-            if let Ok(mut s) = slot.lock() {
-                *s = held.take();
-            }
+            slot.store(held.take());
             a.on.store(false, Ordering::Release);
             continue;
         }
@@ -161,7 +160,7 @@ fn render_ahead(a: Arc<Ahead>, slot: Slot, mut ring: rtrb::Producer<f32>, channe
         p.set_lead(have);
         p.set_output_delay(a.device_delay.load(Ordering::Relaxed) + (have as f64 * 1e9 / rate as f64) as u64);
         let jumps = p.jumps();
-        p.process(&mut buf, channels);
+        assert_no_alloc::assert_no_alloc(|| p.process(&mut buf, channels));
         if p.jumps() != jumps {
             a.flush_to.store(written, Ordering::Release);
         }
@@ -222,7 +221,14 @@ pub(crate) fn probe(want: &daw_core::AudioSettings) -> Result<Probe, String> {
     Ok(Probe { host: host.id(), device, config, buffer: want.buffer.unwrap_or(PREFERRED_FRAMES), info, fallback })
 }
 
-pub(crate) type Slot = Arc<Mutex<Option<Processor>>>;
+/// Only the thread holding the single box may render. The callback and render-ahead
+/// thread exchange one pointer, never a mutex or a freshly allocated processor.
+pub(crate) type Slot = Arc<AtomicCell<Option<Box<Processor>>>>;
+const _: () = assert!(AtomicCell::<Option<Box<Processor>>>::is_lock_free());
+
+pub(crate) fn processor_slot(processor: Processor) -> Slot {
+    Arc::new(AtomicCell::new(Some(Box::new(processor))))
+}
 
 /// Open the probed device. The processor waits in `slot` until the first callback takes it, so
 /// on failure it is still there for the null driver.
@@ -378,7 +384,7 @@ where
 /// The output callback's work: the sound worked out ahead when there is some, then the rest
 /// worked out now, handing the processor to the render-ahead thread when it can take over.
 pub(crate) struct Feeder {
-    held: Option<Processor>,
+    held: Option<Box<Processor>>,
     scratch: Vec<f32>,
     ahead: Option<AheadReader>,
     slot: Slot,
@@ -419,7 +425,7 @@ impl Feeder {
             return;
         }
         if self.held.is_none() {
-            self.held = self.slot.try_lock().ok().and_then(|mut s| s.take());
+            self.held = self.slot.take();
         }
         let Some(p) = self.held.as_mut() else {
             out.iter_mut().for_each(|s| *s = T::EQUILIBRIUM);
@@ -446,9 +452,8 @@ impl Feeder {
             && done == 0
             && !p.transport().0
             && p.can_anticipate()
-            && let Ok(mut s) = self.slot.try_lock()
         {
-            *s = self.held.take();
+            self.slot.store(self.held.take());
             r.a.on.store(true, Ordering::Release);
             r.thread.unpark();
         }
@@ -563,7 +568,7 @@ mod tests {
             std::thread::yield_now();
         }
         let mut out = vec![0.0f32; frames * 2];
-        f.fill(&mut out, 0, 0);
+        assert_no_alloc::assert_no_alloc(|| f.fill(&mut out, 0, 0));
         out
     }
 
@@ -583,7 +588,7 @@ mod tests {
 
         let (mut engine, processor) = Engine::offline(&p, RATE);
         engine.sync(&p, |_| Some(clip.clone()));
-        let slot: Slot = Arc::new(Mutex::new(Some(processor)));
+        let slot = processor_slot(processor);
         let (reader, handle) = ahead(&slot, &engine.shared, 2, RATE, 2048).unwrap();
         let mut f = Feeder::new(slot, engine.shared.clone(), 2, RATE, Some(reader));
         callback(&mut f, 128);
