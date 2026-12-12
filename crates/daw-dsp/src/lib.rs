@@ -651,6 +651,27 @@ mod tests {
     }
 
     #[test]
+    fn default_effects_are_stable_across_callback_sizes() {
+        let mut failures = Vec::new();
+        for kind in Builtin::KINDS {
+            let render = |frames: usize| {
+                let mut fx = Fx::new(&Builtin::new(kind).unwrap(), RATE, 120.0);
+                let mut buf = sine(997.0, 0.5, 8192);
+                for (i, pair) in buf.as_chunks_mut::<2>().0.iter_mut().enumerate() {
+                    pair[1] *= -0.35;
+                    if i > 4000 { pair.fill(0.0); }
+                }
+                for chunk in buf.chunks_mut(2 * frames) { fx.process(chunk); }
+                buf
+            };
+            let reference = render(256);
+            let peak = render(31).iter().zip(&reference).map(|(a,b)| (a-b).abs()).fold(0.0_f32, f32::max);
+            if peak > 1e-5 { failures.push((kind, peak)); }
+        }
+        assert!(failures.is_empty(), "{failures:?}");
+    }
+
+    #[test]
     fn every_builtin_stays_finite_on_loud_noise() {
         for kind in Builtin::KINDS {
             let mut fx = Fx::new(&Builtin::new(kind).unwrap(), RATE, 120.0);
