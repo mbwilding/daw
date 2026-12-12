@@ -948,6 +948,8 @@ pub struct Processor {
     direct: Box<[[f32; MAX_BLOCK * 2]; crate::graph::OUT_PAIRS]>,
     /// Highest output pair addressed by the graph. Recalculate only on routing changes.
     direct_used: usize,
+    /// Set only for file exports, never for the live driver or meter consumers.
+    exporting: bool,
     /// Offline only: tracks whose output, after their fader and pan, is kept, and what was.
     capture: Option<Box<Capture>>,
     /// A signal playing out of one channel into gear on a loop.
@@ -1068,6 +1070,7 @@ impl Processor {
             pool: crate::pool::Pool::new(crate::pool::workers()),
             direct: Box::new([[0.0; MAX_BLOCK * 2]; crate::graph::OUT_PAIRS]),
             direct_used,
+            exporting: false,
             capture: None,
             reamp: None,
             rate_carry: 0.0,
@@ -1080,10 +1083,14 @@ impl Processor {
     /// Keep what each of `tracks` sends on after its fader and pan, as interleaved stereo. For
     /// offline rendering: keeping it allocates.
     pub fn capture(&mut self, tracks: Vec<daw_core::TrackId>) {
+        self.capture_sized(tracks, 0);
+    }
+
+    pub(crate) fn capture_sized(&mut self, tracks: Vec<daw_core::TrackId>, frames: usize) {
         let n = tracks.len();
         let mut tracks: Vec<_> = tracks.into_iter().enumerate().map(|(k, t)| (t, k)).collect();
         tracks.sort_unstable();
-        self.capture = Some(Box::new(Capture { tracks, outs: vec![Vec::new(); n] }));
+        self.capture = Some(Box::new(Capture { tracks, outs: (0..n).map(|_| Vec::with_capacity(frames * 2)).collect() }));
     }
 
     /// What [`Processor::capture`] has kept, in its order of tracks.
@@ -1238,11 +1245,12 @@ impl Processor {
 
     /// What the graph plays from disk, once the commands sent so far are in: where each item
     /// reads its clip, and the samples its clicks play.
-    pub(crate) fn sources(&mut self) -> (Vec<crate::stream::Span>, Vec<Arc<daw_media::Clip>>) {
+    pub(crate) fn prepare_export(&mut self) -> (Vec<crate::stream::Span>, Vec<Arc<daw_media::Clip>>) {
+        self.exporting = true;
         self.commands();
         let nodes = &self.graph.nodes;
-        let spans = nodes.iter().flat_map(|n| &n.items).map(crate::stream::Span::of).collect();
-        let samples = nodes.iter().flat_map(|n| &n.clicks).flat_map(|c| &c.sounds).filter_map(|s| s.sample.clone()).collect();
+        let spans = nodes.iter().flat_map(|n| &n.items).filter(|r| r.clip.is_streamed()).map(crate::stream::Span::of).collect();
+        let samples = nodes.iter().flat_map(|n| &n.clicks).flat_map(|c| &c.sounds).filter_map(|s| s.sample.as_ref()).filter(|s| s.is_streamed()).cloned().collect();
         (spans, samples)
     }
 
@@ -1292,7 +1300,9 @@ impl Processor {
         let mut done = 0;
         while done < frames {
             let n = (frames - done).min(MAX_BLOCK);
-            for d in self.direct.iter_mut().take(direct_used) {
+            // Stereo exports map the master straight to the file with no hardware sends.
+            let direct_master = self.exporting && channels == 2 && self.graph.master_outs[0] == Some(([1.0, 1.0], 0));
+            for d in self.direct.iter_mut().take(if direct_master { 0 } else { direct_used }) {
                 d[..n * 2].fill(0.0);
             }
             if scrubbing {
@@ -1307,6 +1317,11 @@ impl Processor {
             }
             self.clock += n as i64;
             let dst = &mut out[done * channels..(done + n) * channels];
+            if direct_master {
+                dst.copy_from_slice(&self.mix[..n * 2]);
+                done += n;
+                continue;
+            }
             let outs = &self.graph.master_outs;
             for (i, frame) in dst.chunks_exact_mut(channels).enumerate() {
                 let pair = |k: usize| {
@@ -1656,7 +1671,7 @@ impl Processor {
             self.misses += misses.into_inner();
         }
         let (t0, t1) = (pos as f64 / g.sample_rate, end as f64 / g.sample_rate);
-        let clock = GainClock { span: &span, rate: g.sample_rate };
+        let clock = GainClock { span: &span, rate: g.sample_rate, meter: !self.exporting };
         if g.midi_sends {
             send_midi(&mut g.nodes, clock);
         }
@@ -1852,7 +1867,7 @@ impl Processor {
         }
         self.power_frames += n as u32;
         let master = |buf: &mut [f32]| {
-            if g.master_auto.is_empty() { return through(buf, &g.master, &g.master) }
+            if g.master_auto.is_empty() { return through(buf, &g.master, &g.master, gain_clock.meter) }
             automated_gain(buf, &mut [], gain_clock, g.master_auto.iter(), |t| g.master_stage.gains_at(&g.master_auto, t))
         };
         master(mix);
@@ -1975,6 +1990,7 @@ pub(crate) struct Measured {
 struct GainClock<'a> {
     span: &'a Span<'a>,
     rate: f64,
+    meter: bool,
 }
 
 impl GainClock<'_> {
@@ -2008,8 +2024,8 @@ fn automated_gain<'a>(buf: &mut [f32], extra: &mut [crate::graph::Buffer], clock
     while a < clock.span.frames() {
         let (b, until) = clock.end(a, lanes.clone());
         let (g0, g1) = (gain(clock.secs(a)), gain(until));
-        for e in extra.iter_mut() { through(&mut e[2*a..2*b], &g0, &g1); }
-        let m = through(&mut buf[2*a..2*b], &g0, &g1);
+        for e in extra.iter_mut() { through(&mut e[2*a..2*b], &g0, &g1, false); }
+        let m = through(&mut buf[2*a..2*b], &g0, &g1, clock.meter);
         if a == 0 && b == clock.span.frames() { return m }
         for i in 0..2 {
             total.pre[i] = total.pre[i].max(m.pre[i]);
@@ -2029,19 +2045,28 @@ fn fader(node: &crate::graph::Node, buf: &mut [f32], extra: &mut [crate::graph::
     }
     let gain = if node.audible { node.gain } else { daw_core::strip::SILENT };
     let n = clock.span.frames();
-    for e in extra.iter_mut() { through(&mut e[..n * 2], &gain, &gain); }
-    through(&mut buf[..n * 2], &gain, &gain)
+    for e in extra.iter_mut() { through(&mut e[..n * 2], &gain, &gain, false); }
+    through(&mut buf[..n * 2], &gain, &gain, clock.meter)
 }
 
-fn through(buf: &mut [f32], g0: &daw_core::strip::Gains, g1: &daw_core::strip::Gains) -> Measured {
+fn through(buf: &mut [f32], g0: &daw_core::strip::Gains, g1: &daw_core::strip::Gains, meter: bool) -> Measured {
     let mut m = Measured { pre: [0.0; 2], post: [0.0; 2], power: [0.0; 4] };
     let frames = buf.len() / 2;
     let step = 1.0 / frames.max(1) as f32;
     let still = g0 == g1;
+    if !meter && still {
+        if *g0 != daw_core::strip::UNITY {
+            for frame in buf.as_chunks_mut::<2>().0 {
+                *frame = daw_core::strip::apply(g0, *frame);
+            }
+        }
+        return m;
+    }
     for (i, frame) in buf.as_chunks_mut::<2>().0.iter_mut().enumerate() {
         let [l, r] = *frame;
         let g = if still { *g0 } else { daw_core::strip::lerp(g0, g1, i as f32 * step) };
         *frame = daw_core::strip::apply(&g, [l, r]);
+        if !meter { continue }
         m.pre = [m.pre[0].max(l.abs()), m.pre[1].max(r.abs())];
         m.post = [m.post[0].max(frame[0].abs()), m.post[1].max(frame[1].abs())];
         m.power[0] += frame[0] * frame[0];

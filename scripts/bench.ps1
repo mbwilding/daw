@@ -33,12 +33,12 @@ function Measure-AudioRun($Exe, $tracks, $block) {
     if ($data.debug) { throw "Use an optimised build" }
     $e = $data.engine
     [pscustomobject]@{ p50=$e.block_ms.p50; p99=$e.block_ms.p99; fader=$e.fader_ms; edit=$e.recompile_ms
-        compile=$e.compile_ms; peakMiB=$peak / 1MB; missed=$e.over_budget; blocks=$e.blocks; threads=$e.threads; hash=$data.render.hash }
+        compile=$e.compile_ms; renderMs=1000 * $data.render.seconds; speed=$data.render.realtime; peakMiB=$peak / 1MB; missed=$e.over_budget; blocks=$e.blocks; threads=$e.threads; hash=$data.render.hash }
     Remove-Item -LiteralPath $json, $log
 }
 function Get-AudioRow($samples, $tracks, $block) {
     $row = [ordered]@{ tracks=$tracks; block=$block; seconds=$Seconds; threads=@($samples)[0].threads; hash=@($samples)[0].hash }
-    foreach ($key in 'p50','p99','fader','edit','compile','peakMiB','missed','blocks') {
+    foreach ($key in 'p50','p99','fader','edit','compile','renderMs','speed','peakMiB','missed','blocks') {
         $row[$key] = Get-MedianValue $samples.$key
     }
     if (@($samples | Where-Object { $_.hash -ne $row.hash }).Count) { throw "Inconsistent render hash at $tracks tracks / $block frames" }
@@ -72,7 +72,9 @@ foreach ($tracks in $sizes) {
             $ref = $old | Where-Object { $_.tracks -eq $tracks -and $_.block -eq $block -and $_.seconds -eq $Seconds -and $_.threads -eq $row.threads }
             if (!$ref) { throw "Missing comparable baseline for $tracks tracks at $block frames" }
             if ($ref.hash -ne $row.hash) { $failures += "$tracks tracks / $block frames rendered different samples" }
-            foreach ($key in 'p50','p99','fader','edit','peakMiB') {
+            $metrics = @('p50','p99','fader','edit','peakMiB')
+            if ($ref.renderMs -gt 0) { $metrics += 'renderMs' }
+            foreach ($key in $metrics) {
                 if ($row[$key] -gt $ref.$key * (1 + $Tolerance / 100)) {
                     $failures += "$tracks tracks / $block frames / $key increased from $($ref.$key) to $($row[$key])"
                 }
@@ -82,5 +84,5 @@ foreach ($tracks in $sizes) {
 }
 if ($CompareExe) { $references | ConvertTo-Json | Set-Content -LiteralPath "$Output.baseline.json" }
 $results | ConvertTo-Json | Set-Content -LiteralPath $Output
-$results | Format-Table tracks, block, threads, p50, p99, fader, edit, peakMiB, missed, blocks
+$results | Format-Table tracks, block, threads, p50, p99, fader, edit, renderMs, speed, peakMiB, missed, blocks
 if ($failures.Count) { throw ($failures -join [Environment]::NewLine) }

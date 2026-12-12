@@ -113,6 +113,8 @@ An item shows the name of the take it plays. Recorded audio is named after its f
 
 ## Mono and stereo
 
+REAPER's **Mono (left)** plays channel 1 on both sides. **Mono (right)** does the same with channel 2. The mixed mono mode combines the two. Each imported audio take keeps its own channel choice, source offset, rate, pitch and stretch settings. When a loop recording shares one file across passes, switching takes or comping a selection follows that pass's part of the file. Fixed item lanes use the saved lane playback selection.
+
 A track is stereo unless its Mono switch (beside the pan in the mixer, or Mono in the track menu) is on. A mono track mixes its items and input to one channel before its effects, so its pan places that one channel; a stereo track's pan balances its two sides. Effects and instruments on a mono track can still make stereo, as a reverb would. Each audio item can also choose its channels from its right-click menu: stereo, stereo swapped, both mixed to mono, or the left or right alone, and for a file with more channels, any one of them or any pair. A multichannel file, such as a field recorder's, comes in as one item playing its first two channels; Explode multichannel audio to new one-channel items (in its right-click menu and the Item menu) does what REAPER's action of that name does, putting each channel on a new mono track in a folder under its own and muting the original. A mono file plays the same on both sides either way. A track can also carry more than two channels, 2 to 16 in even numbers, from its Routing window: its fader, pan and polarity act on every pair, its meter reads 1/2, and its sends, parent send and hardware outputs each pick which pair they take and which they land on, so a kick sent to a bass track's 3/4 can key a compressor there without being heard. Sending to a pair a track lacks widens it in the same undo step. Plugins take a key from any pair, and a plugin's main inputs and outputs are as wide as the track where it takes that many: each format is asked for the track's channels (CLAP through configurable audio ports or audio ports configs, VST3 through its bus arrangements, VST2 through its speaker arrangement), then each even count below down to stereo, and the channels past the widest it takes pass through untouched, as in REAPER. Changing a track's channels stops its plugins and starts them again at the new width, passing the sound through dry for the moment it takes. Audio Units stay stereo for now. As in REAPER, a stereo item draws its left channel over its right in the lane, a mono file draws one waveform, and an item set to play one channel draws only that one. Over MCP, the `Mono` edit sets a track and an item's `channels` field sets its channels; get_state reports both.
 
 ## Sidechains
@@ -276,6 +278,8 @@ Items with expression play as MPE: each note gets a channel of its own from 2 to
 
 Show master automation and open the add lane menu to choose an effect and parameter. Track and master effects use the parameter's own range. During playback, Touch, Latch and Write can record moves on built-in master effects and on the level, pan and mute controls of existing sends. Stop playback to finish the pass. Undo the recorded lanes together with **Record automation**.
 
+Imported REAPER volume and pan envelopes apply alongside the static track, master and send controls. For example, a −6 dB volume envelope on a track trimmed to −3 dB plays at −9 dB. Native absolute lanes still set the level directly.
+
 On REAPER import, disabled envelopes stay disabled even if all their points live inside automation items. Track and master plug-in lanes can resolve when the plug-in loads for an offline render. A missing plug-in leaves its lane waiting. Check the result when using a different plug-in version, as the saved parameter index may refer to a different control.
 
 The mixer splits gain ramps at envelope points and item boundaries so a brief square mute inside a block is audible. Hosted plug-in automation follows points and item repeats inside the block, with intermediate values sampled every 16 frames. Built-in effect parameters update once per block.
@@ -424,7 +428,7 @@ Anyone can record. Their take's level, or the notes they play, grow on everyone'
 
 ## Measuring
 
-On Windows, run `./scripts/bench.ps1 -CompareExe target/base.exe -Large -Runs 3` after building the fast executable. Use a compatible baseline executable. The script alternates run order and saves the reference measurements beside the results. Compare audio hashes, deadline misses, processing and edit times, and memory together.
+On Windows, run `./scripts/bench.ps1 -CompareExe target/base.exe -Large -Runs 3` after building the fast executable. Use a compatible baseline executable. The script alternates run order and saves the reference measurements beside the results. Compare audio hashes, deadline misses, processing and edit times, and memory together. The `renderMs` column measures the offline mix in milliseconds. `speed` is the duration of the audio divided by the render time. These timings exclude launching the application and writing the file.
 
 ```
 cargo run --profile fast -- bench                   # a synthetic 63 track session

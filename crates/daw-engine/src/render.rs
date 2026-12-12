@@ -151,7 +151,7 @@ fn run<K: Keep>(project: &Project, rate: u32, catalog: &daw_host::Catalog, clips
     engine.sync(&project, clips);
     engine.seek(start.max(0.0));
     engine.play();
-    let (spans, samples) = processor.sources();
+    let (spans, samples) = processor.prepare_export();
     let _pins: Vec<_> = spans.iter().map(|s| s.clip.pin()).chain(samples.iter().map(|c| c.pin())).collect();
     for c in &samples {
         let _ = c.ensure(0..c.frames());
@@ -160,12 +160,16 @@ fn run<K: Keep>(project: &Project, rate: u32, catalog: &daw_host::Catalog, clips
     let lead = engine.latency();
     let skip = latencies.iter().copied().fold(lead, usize::max);
     if !tracks.is_empty() {
-        processor.capture(tracks.to_vec());
+        processor.capture_sized(tracks.to_vec(), frames + skip);
     }
-    let mut out = vec![0.0f32; (frames + skip) * channels];
-    let chunks = out.len().div_ceil(CHUNK * channels).max(1);
+    // Keep only the requested audio. For stems the master is just a progress
+    // preview, so long exports need only one reusable master block.
+    let mut out = if tracks.is_empty() { Vec::with_capacity(frames * channels) } else { Vec::new() };
+    let chunks = (frames + skip).div_ceil(CHUNK);
+    let mut scratch = vec![0.0f32; CHUNK.min(frames + skip) * channels];
     let mut at = first;
-    for (k, chunk) in out.chunks_mut(CHUNK * channels).enumerate() {
+    for k in 0..chunks {
+        let chunk = &mut scratch[..(frames + skip - k * CHUNK).min(CHUNK) * channels];
         if k > 0 {
             at = processor.position();
         }
@@ -182,6 +186,7 @@ fn run<K: Keep>(project: &Project, rate: u32, catalog: &daw_host::Catalog, clips
         let from = k * CHUNK;
         let (a, b) = (from.max(lead).min(lead + frames), (from + chunk.len() / channels).min(lead + frames));
         let audio = &chunk[(a.max(from) - from) * channels..(b.max(a) - from) * channels];
+        if tracks.is_empty() { out.extend_from_slice(audio); }
         if !progress(&Chunk { done: (k + 1) as f32 / chunks as f32, audio, channels, at: a - lead, frames }).keep() {
             break;
         }
@@ -197,14 +202,126 @@ fn run<K: Keep>(project: &Project, rate: u32, catalog: &daw_host::Catalog, clips
             s
         })
         .collect();
-    out.drain(..lead * channels);
-    out.truncate(frames * channels);
+    if tracks.is_empty() { out.resize(frames * channels, 0.0); }
     (out, stems)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reaper_envelopes_follow_the_static_track_send_and_master_controls() {
+        let text = "<REAPER_PROJECT
+          MASTER_VOLUME 0.5 0.25 -1 -1 1
+          <MASTERVOLENV2
+            PT 0 1 1
+          >
+          <MASTERPANENV2
+            PT 0 0.25 1
+          >
+          <TRACK
+            VOLPAN 0.5 0.25 -1 -1 1
+            MAINSEND 0 0
+            <VOLENV2
+              PT 0 0.5 1
+            >
+            <PANENV2
+              PT 0 0.25 1
+            >
+            <ITEM
+              POSITION 0
+              LENGTH 1
+              <SOURCE WAVE
+                FILE signal.wav
+              >
+            >
+          >
+          <TRACK
+            AUXRECV 0 0 0.5 0.25 0 0 0 0 0 -1:U 0 -1 ''
+            <AUXVOLENV
+              PT 0 1 1
+            >
+            <AUXPANENV
+              PT 0 0.25 1
+            >
+          >
+        >";
+        let p = daw_core::rpp::read(text, Path::new(".")).unwrap();
+        let p = daw_core::file::from_str(&daw_core::file::to_string(&p).unwrap()).unwrap();
+        let clip = Arc::new(Clip::from_planes("signal.wav", 48000, [vec![1.0; 48000], vec![1.0; 48000]]));
+        let out = render(&p, 48000, &Default::default(), |_| Some(clip.clone()), |_| {});
+        // Opposite 25% balances attenuate both channels by 0.75 at each stage.
+        let expected = 0.5f32.powi(4) * 0.75f32.powi(3);
+        for &sample in &out[48000..48002] { assert!((sample - expected).abs() < 1e-6, "{sample} vs {expected}"); }
+    }
+
+    #[test]
+    fn imported_loop_passes_keep_channels_offsets_and_lane_solos_through_comping() {
+        let text = "<REAPER_PROJECT
+          <TRACK
+            <ITEM
+              POSITION 0
+              LENGTH 1
+              SOFFS 0
+              CHANMODE 4
+              <SOURCE WAVE
+                FILE pass.wav
+              >
+              TAKE SEL
+              SOFFS 1
+              CHANMODE 3
+              <SOURCE WAVE
+                FILE pass.wav
+              >
+            >
+          >
+          <TRACK
+            FREEMODE 2
+            ITEMLANES 2
+            LANESOLO 2 0 0 0
+            <ITEM
+              POSITION 0
+              LENGTH 1
+              YPOS 0 0.5 2
+              CHANMODE 3
+              <SOURCE WAVE
+                FILE pass.wav
+              >
+            >
+            <ITEM
+              POSITION 0
+              LENGTH 1
+              YPOS 0.5 0.5 2
+              CHANMODE 4
+              SOFFS 1
+              <SOURCE WAVE
+                FILE pass.wav
+              >
+            >
+          >
+        >";
+        let p = daw_core::rpp::read(text, Path::new(".")).unwrap();
+        let mut p = daw_core::file::from_str(&daw_core::file::to_string(&p).unwrap()).unwrap();
+        let ids = [p.tracks[0].id, p.tracks[1].id];
+        let i = &p.tracks[0].items[0];
+        assert_eq!((i.active_take, i.offset, i.channels), (1, 1.0, daw_core::ChannelMode::Left));
+        assert_eq!(i.take_view(0).0, 0.0);
+        let plane = |a, b| [vec![a; 48000], vec![b; 48000]].concat();
+        let clip = Arc::new(Clip::from_planes("pass.wav", 48000, [plane(0.1, 0.3), plane(0.2, 0.4)]));
+        let edit = daw_core::Edit::comp(&p, ids[0], 0, 0, (0.25, 0.75)).unwrap();
+        let undo = edit.apply(&mut p).unwrap();
+        assert_eq!(p.tracks[0].items[1].offset, 0.25);
+        let stems = render_stems(&p, 48000, &Default::default(), |_| Some(clip.clone()), (0.0, 1.0), 0.0, &ids, |_| {});
+        for (frame, level) in [(6000, 0.3), (24000, 0.2), (42000, 0.3)] {
+            for side in 0..2 {
+                assert!((stems[0][2*frame + side] - level).abs() < 1e-5);
+                assert!((stems[1][2*frame + side] - 0.4).abs() < 1e-5);
+            }
+        }
+        undo.apply(&mut p).unwrap();
+        assert_eq!(p.tracks[0].items[0].active_take, 1);
+    }
 
     /// An offline render decodes what each item plays, a section of a file as well as the file.
     #[test]
