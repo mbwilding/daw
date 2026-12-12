@@ -43,7 +43,6 @@ jobs:
       - name: Check audio, latency and memory
         shell: pwsh
         run: |
-          ./scripts/bench.ps1 -Exe target/base.exe -Output target/base.json
-          ./scripts/bench.ps1 -Baseline target/base.json -Output target/current.json
+          ./scripts/bench.ps1 -CompareExe target/base.exe -Output target/current.json
       - name: Exercise ten minutes of simulated recording
         run: cargo test --profile fast --locked -p daw-engine --lib sustained_recording_and_edits -- --ignored

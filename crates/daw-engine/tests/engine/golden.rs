@@ -129,6 +129,32 @@ fn plugin_latency_is_compensated_across_tracks() {
 }
 
 #[test]
+fn parallel_limiter_and_two_folder_levels_align_with_the_dry_track() {
+    let mut samples = vec![0.0; RATE as usize];
+    samples[1000] = 0.1;
+    let click = Arc::new(Clip::from_planes("click", RATE, [samples.clone(), samples]));
+    let mut p = Project::default();
+    let root = track(&mut p, Vec::new());
+    let inner = track(&mut p, Vec::new());
+    let nested = track(&mut p, vec![Item::audio("click", 0.0, 1.0)]);
+    track(&mut p, vec![Item::audio("click", 0.0, 1.0)]);
+    let fx = |name| daw_core::FxSlot::builtin(daw_core::Builtin::new(name).unwrap());
+    p.track_mut(root).unwrap().fx.push(fx("Limiter"));
+    let folder = p.track_mut(inner).unwrap();
+    folder.parent = Some(root);
+    folder.fx.push(fx("Limiter"));
+    let child = p.track_mut(nested).unwrap();
+    child.parent = Some(inner);
+    child.fx.push(fx("Utility"));
+    daw_core::FxSlot::number(&mut child.fx);
+    daw_core::flow::beside(&mut child.fx, 0, fx("Limiter"));
+    let out = daw_engine::render(&p, RATE, &Default::default(), |_| Some(click.clone()), |_| {});
+    let hits: Vec<_> = out.as_chunks::<2>().0.iter().enumerate().filter(|(_, f)| f[0].abs() > 1e-4).map(|(i, _)| i).collect();
+    assert_eq!(hits, [1000]);
+    assert!((out[2000] - 0.3).abs() < 1e-4, "three aligned paths: {}", out[2000]);
+}
+
+#[test]
 fn a_range_matches_the_same_stretch_of_the_whole() {
     let clips: HashMap<PathBuf, Arc<Clip>> = [tone("a", 2.0, 220.0, 0.5)].into_iter().map(|c| (c.path.clone(), c)).collect();
     let mut p = Project::default();

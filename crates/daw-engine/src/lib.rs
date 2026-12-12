@@ -1648,6 +1648,15 @@ mod tests {
     }
 
     #[test]
+    fn traversing_nested_chains_needs_no_heap_stack() {
+        let eq = || daw_core::FxSlot::builtin(daw_core::Builtin::new("EQ").unwrap());
+        let fx = [daw_core::FxSlot::container(vec![eq(), daw_core::FxSlot::container(vec![eq()])]), eq()];
+        assert_no_alloc::assert_no_alloc(|| {
+            assert_eq!(daw_core::container::walk(&fx).count(), 5);
+        });
+    }
+
+    #[test]
     fn isolated_gain_updates_the_correct_region_and_combined_edits_rebuild() {
         let mut p = Project { metronome: false, ..Default::default() };
         let mut t = p.new_track();

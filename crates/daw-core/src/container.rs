@@ -109,29 +109,30 @@ impl FxSlot {
 
 /// Every slot of `chain` and of the containers in it, each container before what it holds.
 pub fn walk(chain: &[FxSlot]) -> Walk<'_> {
-    Walk { stack: vec![chain.iter()] }
+    Walk { remaining: chain, parents: [&[]; MAX_DEPTH], depth: 0 }
 }
 
 pub struct Walk<'a> {
-    stack: Vec<std::slice::Iter<'a, FxSlot>>,
+    remaining: &'a [FxSlot],
+    parents: [&'a [FxSlot]; MAX_DEPTH],
+    depth: usize,
 }
 
 impl<'a> Iterator for Walk<'a> {
     type Item = &'a FxSlot;
     fn next(&mut self) -> Option<&'a FxSlot> {
         loop {
-            let top = self.stack.last_mut()?;
-            match top.next() {
-                Some(s) => {
-                    if let Some(c) = s.container.as_ref().filter(|_| self.stack.len() <= MAX_DEPTH) {
-                        self.stack.push(c.fx.iter());
-                    }
-                    return Some(s);
+            if let Some((slot, rest)) = self.remaining.split_first() {
+                self.remaining = rest;
+                if self.depth < MAX_DEPTH && let Some(c) = &slot.container {
+                    self.parents[self.depth] = rest;
+                    self.depth += 1;
+                    self.remaining = &c.fx;
                 }
-                None => {
-                    self.stack.pop();
-                }
+                return Some(slot);
             }
+            self.depth = self.depth.checked_sub(1)?;
+            self.remaining = self.parents[self.depth];
         }
     }
 }
