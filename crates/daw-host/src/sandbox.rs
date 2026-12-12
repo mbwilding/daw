@@ -223,7 +223,10 @@ struct Header {
     done: AtomicU64,
     quit: AtomicU32,
     frames: u32,
-    transport: [f64; 6],
+    transport: [f64; 8],
+    recording: u32,
+    looping: u32,
+    cycle: crate::TransportLoop,
     keyed: u32,
     events: u32,
     params_in: u32,
@@ -776,7 +779,10 @@ impl Audio for RemoteAudio {
             let hd = &mut *h;
             hd.frames = frames as u32;
             let t = self.transport;
-            hd.transport = [t.seconds, t.beats, t.tempo, t.ts_num, t.ts_denom, f64::from(t.playing)];
+            hd.recording = t.recording.into();
+            hd.looping = t.cycle.is_some().into();
+            hd.cycle = t.cycle.unwrap_or_default();
+            hd.transport = [t.seconds, t.beats, t.tempo, t.ts_num, t.ts_denom, f64::from(t.playing), f64::from(t.bar), t.bar_start];
             for (c, i) in input.iter().enumerate().take(self.wide) {
                 std::ptr::copy_nonoverlapping(i.as_ptr(), self.shm.channel(c, self.max), frames);
             }
@@ -1084,8 +1090,11 @@ impl Host {
                     let ins: [&[f32]; WIDE] = std::array::from_fn(|c| if c < width { &*ch(c) } else { &[] });
                     let mut outs: [&mut [f32]; WIDE] = std::array::from_fn(|c| if c < width { ch(out_at(wide) + c) } else { Default::default() });
                     let io = Io { input: &ins[..width], output: &mut outs[..width], key: (hd.keyed != 0).then(|| [&*ch(key_at(wide)), &*ch(key_at(wide) + 1)]), frames, params: &points };
-                    let [seconds, beats, tempo, ts_num, ts_denom, playing] = hd.transport;
-                    audio.transport(&crate::Transport { seconds, beats, tempo, ts_num, ts_denom, playing: playing != 0.0 });
+                    let [seconds, beats, tempo, ts_num, ts_denom, playing, bar, bar_start] = hd.transport;
+                    audio.transport(&crate::Transport {
+                        seconds, beats, tempo, ts_num, ts_denom, playing: playing != 0.0, bar: bar as i32, bar_start,
+                        recording: hd.recording != 0, cycle: (hd.looping != 0).then_some(hd.cycle),
+                    });
                     audio.process(io, &events);
                     for k in 0..pairs {
                         for c in 0..2 {

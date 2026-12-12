@@ -66,9 +66,6 @@ pub struct At<'a> {
     /// Timeline frames past `secs` each output frame reads, with one more for where the next
     /// block starts: `i` for frame `i` at a play rate of 1, further apart or closer as it moves.
     pub reads: &'a [f64],
-    /// How many frames late the plugin hears its sound, as when oversampled: its lanes are read
-    /// that much earlier, so a change meets the sound it was set against.
-    pub lead: f64,
 }
 
 /// A linked parameter's value, as the main thread last set it.
@@ -103,11 +100,6 @@ impl PluginAuto {
     pub fn run(&mut self, p: &mut Processor, at: At, factor: usize, heard: impl Fn(usize) -> f64) {
         let rate = self.rate.max(1.0);
         let frame = |f: usize| (f * factor) as u32;
-        let pace = match at.reads {
-            [first, .., last] if at.frames > 0 => (last - first) / at.frames as f64,
-            _ => 1.0,
-        };
-        let at = At { secs: at.secs - at.lead * pace / rate, ..at };
         for LaneRun { lane, target, last } in self.lanes.iter_mut() {
             for f in lane_frames(lane, at, rate) {
                 let Some(v) = lane.value_in(secs_of(at, f, rate), (target.min, target.max)) else { continue };
@@ -282,7 +274,7 @@ mod tests {
         let rate = 48_000.0;
         let points = [Point::new(0.0, -10.0).shaped(Shape::Square), Point::new(100.5 / rate, 0.0).shaped(Shape::Linear), Point::new(1.0, 12.0)];
         let reads: Vec<f64> = (0..=256).map(|i| i as f64).collect();
-        let at = At { secs: 0.0, qn: 0.0, frames: 256, reads: &reads, lead: 0.0 };
+        let at = At { secs: 0.0, qn: 0.0, frames: 256, reads: &reads };
         let seen: Vec<usize> = frames_of(&points, at, rate).collect();
         assert!(seen.contains(&101), "the point at frame 100.5 is read at 101: {seen:?}");
         assert_eq!(seen.len(), 256 / STEP + 1);
@@ -297,10 +289,10 @@ mod tests {
         let mut lane = daw_core::Lane::new(daw_core::Target::Volume);
         lane.curve.points = vec![Point::new(0.0, -10.0).shaped(Shape::Square), Point::new(13.0, 0.0)];
         let mut reads: Vec<_> = (0..=26).map(f64::from).collect();
-        let at = At { secs: 0.0, qn: 0.0, frames: 26, reads: &reads, lead: 0.0 };
+        let at = At { secs: 0.0, qn: 0.0, frames: 26, reads: &reads };
         assert_eq!(lane_frames(&lane, at, 1.0).collect::<Vec<_>>(), [0, 13, 16, 25]);
         reads.reverse();
-        let at = At { secs: 0.0, qn: 0.0, frames: 26, reads: &reads, lead: 0.0 };
+        let at = At { secs: 0.0, qn: 0.0, frames: 26, reads: &reads };
         assert_eq!(lane_frames(&lane, at, 1.0).find(|&i| lane.value_at(reads[i]) == Some(-10.0)), Some(14));
     }
 
@@ -309,7 +301,7 @@ mod tests {
         let rate = 48_000.0;
         let points = [Point::new(0.0, 0.0), Point::new(200.0 / rate, 1.0), Point::new(1.0, 1.0)];
         let fast: Vec<f64> = (0..=256).map(|i| 0.5 + i as f64 * 2.0).collect();
-        let at = At { secs: 0.0, qn: 0.0, frames: 256, reads: &fast, lead: 0.0 };
+        let at = At { secs: 0.0, qn: 0.0, frames: 256, reads: &fast };
         let seen: Vec<usize> = frames_of(&points, at, rate).collect();
         assert!(seen.contains(&100), "at twice the speed frame 100 reads timeline frame 200.5: {seen:?}");
         assert!(!seen.contains(&200));

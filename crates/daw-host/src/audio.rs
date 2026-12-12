@@ -90,21 +90,34 @@ impl AudioValue {
     }
 }
 
+/// Active repeat range, ending just before the return to the start.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct TransportLoop {
+    pub seconds: [f64; 2],
+    pub beats: [f64; 2],
+}
+
 /// Where the project is in time at a block's first frame, for plugins that follow it.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Transport {
     pub tempo: f64,
     pub playing: bool,
+    pub recording: bool,
+    pub cycle: Option<TransportLoop>,
     pub seconds: f64,
     /// Quarter notes from the start.
     pub beats: f64,
+    /// Zero-based measure index and the quarter note at its beginning.
+    pub bar: i32,
+    pub bar_start: f64,
     pub ts_num: f64,
     pub ts_denom: f64,
 }
 
 impl Default for Transport {
     fn default() -> Self {
-        Transport { tempo: 120.0, playing: false, seconds: 0.0, beats: 0.0, ts_num: 4.0, ts_denom: 4.0 }
+        Transport { tempo: 120.0, playing: false, recording: false, cycle: None, seconds: 0.0, beats: 0.0, bar: 0, bar_start: 0.0, ts_num: 4.0, ts_denom: 4.0 }
     }
 }
 
@@ -340,6 +353,12 @@ impl Processor {
     /// [`Self::process_wide`] with the SysEx bytes `events` point into. A plugin that doesn't
     /// take SysEx hears the rest.
     pub fn process_with_sysex<P: AsMut<[f32]> + AsRef<[f32]>>(&mut self, buf: &mut [f32], pairs: &mut [P], events: &[Event], sysex: &[u8], key: Key) {
+        self.process_timed(buf, pairs, events, sysex, key, None);
+    }
+
+    /// Use the caller's timeline at the start of each processing call, including
+    /// internal splits. Offsets are in frames at the plug-in's sample rate.
+    pub fn process_timed<P: AsMut<[f32]> + AsRef<[f32]>>(&mut self, buf: &mut [f32], pairs: &mut [P], events: &[Event], sysex: &[u8], key: Key, clock: Option<&dyn Fn(usize) -> Transport>) {
         crate::threads::mark_audio();
         let points = std::mem::replace(&mut self.scheduled, 0);
         if self.stopped {
@@ -375,6 +394,8 @@ impl Processor {
         let mut next_point = 0;
         let mut offset = 0;
         let mut cuts = self.step_frames.iter().copied().peekable();
+        // A dense step lane should not rescan the entire MIDI block per step.
+        let ordered = !self.step_frames.is_empty() && events.is_sorted_by_key(|e| e.frame);
         while offset < buf.len() / 2 {
             let start = offset as u32;
             let limit = (offset / max + 1) * max;
@@ -386,7 +407,9 @@ impl Processor {
             let frames = end - offset;
             let at = offset * 2..end * 2;
             let chunk = &mut buf[at.clone()];
-            if offset != 0 && let Some(mut t) = self.transport {
+            if let Some(at) = clock {
+                self.audio.transport(&at(offset));
+            } else if offset != 0 && let Some(mut t) = self.transport {
                 if t.playing {
                     let elapsed = offset as f64 / self.rate;
                     t.seconds += elapsed;
@@ -427,8 +450,16 @@ impl Processor {
             } else if self.step_frames.is_empty() {
                 events
             } else {
+                let pending = if ordered {
+                    let take = events.partition_point(|e| e.frame < end as u32);
+                    let (current, rest) = events.split_at(take);
+                    events = rest;
+                    current
+                } else {
+                    events
+                };
                 let mut used = 0;
-                for e in events.iter().filter(|e| e.frame >= start && e.frame < end as u32).take(self.split_events.len()) {
+                for e in pending.iter().filter(|e| e.frame >= start && e.frame < end as u32).take(self.split_events.len()) {
                     self.split_events[used] = Event { frame: e.frame - start, ..*e };
                     used += 1;
                 }

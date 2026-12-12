@@ -15,6 +15,8 @@ use std::sync::Arc;
 thread_local! {
     /// The shell plugin being created, which a shell asks for while it starts.
     static LOADING: Cell<i32> = const { Cell::new(0) };
+    // Callbacks on another thread or outside processing have no current block.
+    static PROCESSING: Cell<(*mut AEffect, *const v::TimeInfo)> = const { Cell::new((std::ptr::null_mut(), std::ptr::null())) };
 }
 
 /// Changes the plugin made to its own parameters, written from any thread without locking:
@@ -74,6 +76,10 @@ unsafe extern "C" fn callback(effect: *mut AEffect, opcode: i32, index: i32, val
     let s = shared(effect);
     match opcode {
         h::VERSION => 2400,
+        h::GET_TIME => {
+            let (owner, info) = PROCESSING.get();
+            if owner == effect { info as isize } else { 0 }
+        }
         h::CURRENT_ID => LOADING.get() as isize,
         h::AUTOMATE => {
             if let (Some(s), Ok(id)) = (s, usize::try_from(index)) {
@@ -97,7 +103,7 @@ unsafe extern "C" fn callback(effect: *mut AEffect, opcode: i32, index: i32, val
         h::CAN_DO => {
             let what = if ptr.is_null() { &b""[..] } else { unsafe { CStr::from_ptr(ptr as *const c_char) }.to_bytes() };
             match what {
-                b"sendVstEvents" | b"sendVstMidiEvent" | b"sizeWindow" | b"startStopProcess" | b"supportShell" | b"shellCategory" => 1,
+                b"sendVstTimeInfo" | b"sendVstEvents" | b"sendVstMidiEvent" | b"sizeWindow" | b"startStopProcess" | b"supportShell" | b"shellCategory" => 1,
                 _ => -1,
             }
         }
@@ -392,7 +398,49 @@ struct EventList {
     events: [*mut v::MidiEvent; MAX_EVENTS],
 }
 
+// Restore the caller's context on return, including nested processing.
+struct TimeScope((*mut AEffect, *const v::TimeInfo));
+
+impl Drop for TimeScope {
+    fn drop(&mut self) {
+        PROCESSING.set(self.0);
+    }
+}
+
+fn time_info(t: crate::Transport, rate: f64, offset: usize) -> v::TimeInfo {
+    use v::TimeInfo;
+    let elapsed = if t.playing { offset as f64 / rate } else { 0.0 };
+    let ppq = t.beats + elapsed * t.tempo / 60.0;
+    let len = t.ts_num.max(1.0) * 4.0 / t.ts_denom.max(1.0);
+    let [cycle_start, cycle_end] = t.cycle.unwrap_or_default().beats;
+    TimeInfo {
+        cycle_start, cycle_end,
+        sample_pos: (t.seconds + elapsed) * rate, sample_rate: rate,
+        ppq, tempo: t.tempo, bar_start: t.bar_start + ((ppq - t.bar_start) / len).floor() * len,
+        numerator: t.ts_num as i32, denominator: t.ts_denom as i32,
+        flags: TimeInfo::PPQ | TimeInfo::TEMPO | TimeInfo::BAR | TimeInfo::SIGNATURE
+            | if t.recording { TimeInfo::RECORDING } else { 0 }
+            | if t.cycle.is_some() { TimeInfo::LOOPING | TimeInfo::CYCLE } else { 0 }
+            | if t.playing { TimeInfo::PLAYING } else { 0 },
+        ..Default::default()
+    }
+}
+
+#[test]
+fn vst2_split_time_crosses_a_bar_and_stays_put_when_stopped() {
+    let mut t = crate::Transport { playing: true, seconds: 2.0, beats: 3.75, ..Default::default() };
+    let info = time_info(t, 1024.0, 128);
+    assert_eq!((info.sample_pos, info.ppq, info.bar_start), (2176.0, 4.0, 4.0));
+    assert_ne!(info.flags & v::TimeInfo::PLAYING, 0);
+    t.playing = false;
+    let info = time_info(t, 1024.0, 128);
+    assert_eq!((info.sample_pos, info.ppq, info.bar_start), (2048.0, 3.75, 0.0));
+    assert_eq!(info.flags & v::TimeInfo::PLAYING, 0);
+}
+
 struct Vst2Audio {
+    transport: crate::Transport,
+    time: Box<v::TimeInfo>,
     inst: Arc<Instance>,
     queue: AudioEnd,
     started: bool,
@@ -425,11 +473,15 @@ impl Vst2Audio {
             *slot = e;
         }
         let (part_in, part_out) = (vec![std::ptr::null(); ins.len()], vec![std::ptr::null_mut(); outs.len()]);
-        Vst2Audio { inst, queue, started: false, ins, outs, in_ptrs, out_ptrs, part_in, part_out, midi, list, width }
+        Vst2Audio { transport: Default::default(), time: Box::default(), inst, queue, started: false, ins, outs, in_ptrs, out_ptrs, part_in, part_out, midi, list, width }
     }
 }
 
 impl Audio for Vst2Audio {
+    fn transport(&mut self, t: &crate::Transport) {
+        self.transport = *t;
+    }
+
     /// Stereo plugins with four inputs or more take a sidechain on the third and fourth.
     fn keyed(&self) -> bool {
         self.width == 2 && self.ins.len() >= 4
@@ -455,6 +507,9 @@ impl Audio for Vst2Audio {
         if self.keyed() {
             crate::audio::fill(&mut self.ins[2..4], key.as_ref().map(|k| &k[..]), frames);
         }
+        let rate = f64::from_bits(self.inst.shared.rate.load(Ordering::Relaxed));
+        *self.time = time_info(self.transport, rate, 0);
+        let _scope = TimeScope(PROCESSING.replace((self.inst.effect, std::ptr::from_ref(&*self.time))));
         if !self.started {
             self.inst.call(op::START_PROCESS, 0, 0, std::ptr::null_mut(), 0.0);
             self.started = true;
@@ -471,6 +526,10 @@ impl Audio for Vst2Audio {
         let events = &events[..events.len().min(MAX_EVENTS)];
         let (mut start, mut p, mut sent) = (0usize, 0usize, 0usize);
         while start < frames {
+            if start > 0 {
+                *self.time = time_info(self.transport, rate, start);
+                PROCESSING.set((self.inst.effect, std::ptr::from_ref(&*self.time)));
+            }
             while let Some(c) = params.get(p).filter(|c| (c.frame as usize) <= start) {
                 unsafe { (e.set_parameter)(self.inst.effect, c.id as i32, c.value as f32) };
                 p += 1;

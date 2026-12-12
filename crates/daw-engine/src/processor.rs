@@ -436,7 +436,7 @@ fn silent(buf: &[f32], own: &[crate::graph::Buffer], frames: usize) -> bool {
 }
 
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
-fn run_chain((chain, wet, overs, quiet): (&mut [(usize, crate::graph::Stage)], &[f32], &mut crate::over::Overs, &mut [crate::graph::Quiet]), mut flow: Option<&mut crate::flow::Flow>, buf: &mut [f32], (keys, keyed, (slot, own)): Keys, (events, ctx, transport, clock, inputs): (&[daw_host::Event], daw_dsp::modulate::Ctx, &daw_host::Transport, GainClock, &[usize]), watch: u64, node: u64, (mut taps, mut other): (Option<&mut rtrb::Producer<f32>>, Option<&mut rtrb::Producer<f32>>), shared: &Shared, spent: Option<&[AtomicU64]>, sent: Sent) -> bool {
+fn run_chain((chain, wet, overs, quiet): (&mut [(usize, crate::graph::Stage)], &[f32], &mut crate::over::Overs, &mut [crate::graph::Quiet]), mut flow: Option<&mut crate::flow::Flow>, buf: &mut [f32], (keys, keyed, (slot, own)): Keys, (events, tempo, transport, clock, inputs): (&[daw_host::Event], &daw_core::TempoMap, &daw_host::Transport, GainClock, &[usize]), watch: u64, node: u64, (mut taps, mut other): (Option<&mut rtrb::Producer<f32>>, Option<&mut rtrb::Producer<f32>>), shared: &Shared, spent: Option<&[AtomicU64]>, sent: Sent) -> bool {
     let compared = if other.is_some() { shared.other.load(Ordering::Relaxed) } else { 0 };
     let flowing = watch >> 32 == node >> 32;
     if let Some(f) = flow.as_deref_mut() {
@@ -513,9 +513,16 @@ fn run_chain((chain, wet, overs, quiet): (&mut [(usize, crate::graph::Stage)], &
         let share = wet.get(i).copied().unwrap_or(1.0);
         let over = over.as_deref_mut();
         let factor = over.as_ref().map_or(1, |o| o.factor());
+        // The initial graph has no compensation until the first engine sync.
+        let delay = inputs.get(i).copied().unwrap_or_default();
+        let input = clock.delayed(delay);
+        let lead = over.as_ref().map_or(0.0, |o| o.lead());
+        let time = StageClock { input, tempo, factor, lead, state: transport };
+        let first = if delay == 0 && lead == 0.0 { *transport } else { time.at(0) };
+        let ctx = daw_dsp::modulate::Ctx { bpm: first.tempo as f32, beats: first.beats, playing: first.playing };
+        let at_frame = |i| if i == 0 { first } else { time.at(i) };
         if let crate::graph::Stage::Plugin { run: Some(p), auto: Some(a), .. } = stage {
-            let input = clock.delayed(inputs[i]);
-            let at = crate::plugin_auto::At { secs: input.span.pos as f64 / clock.rate, qn: ctx.beats, frames, reads: input.span.at, lead: over.as_ref().map_or(0.0, |o| o.lead()) };
+            let at = crate::plugin_auto::At { secs: time.origin(), qn: first.beats, frames, reads: input.span.at };
             a.run(p, at, factor, |pair| crate::plugin_auto::pair_db(buf, own, pair));
         }
         let mut dry = dry.as_deref_mut().filter(|_| share < 1.0);
@@ -527,7 +534,7 @@ fn run_chain((chain, wet, overs, quiet): (&mut [(usize, crate::graph::Stage)], &
                 }
                 let h = o.up_inside(hb, hp, key, events);
                 let from = h.key.map_or(daw_host::Key::None, daw_host::Key::Stereo);
-                (meters, power) = play(stage, (h.buf, h.pairs), (h.key, from), (h.events, sysex), (ctx, transport));
+                (meters, power) = play(stage, (h.buf, h.pairs), (h.key, from), (h.events, sysex), (ctx, &at_frame));
                 let (hb, hp) = spans[j].high(frames);
                 o.down(hb, hp);
                 lower_extras(stage, o, frames);
@@ -542,7 +549,7 @@ fn run_chain((chain, wet, overs, quiet): (&mut [(usize, crate::graph::Stage)], &
                 }
                 let h = o.up(buf, own, key, events);
                 let from = h.key.map_or(daw_host::Key::None, daw_host::Key::Stereo);
-                (meters, power) = play(stage, (h.buf, h.pairs), (h.key, from), (h.events, sysex), (ctx, transport));
+                (meters, power) = play(stage, (h.buf, h.pairs), (h.key, from), (h.events, sysex), (ctx, &at_frame));
                 o.down(buf, own);
                 lower_extras(stage, o, frames);
                 if let Some(d) = dry {
@@ -555,8 +562,8 @@ fn run_chain((chain, wet, overs, quiet): (&mut [(usize, crate::graph::Stage)], &
                 }
                 let plugin = matches!(stage, crate::graph::Stage::Plugin { .. });
                 (meters, power) = match plugin {
-                    true => play(stage, (buf, own), (None, from.unwrap_or(daw_host::Key::None)), (events, sysex), (ctx, transport)),
-                    false => play(stage, (buf, own), (key, daw_host::Key::None), (events, sysex), (ctx, transport)),
+                    true => play(stage, (buf, own), (None, from.unwrap_or(daw_host::Key::None)), (events, sysex), (ctx, &at_frame)),
+                    false => play(stage, (buf, own), (key, daw_host::Key::None), (events, sysex), (ctx, &at_frame)),
                 };
                 if let Some(d) = dry {
                     d.mix(share, buf, own);
@@ -684,15 +691,14 @@ type Measures = (Option<[[f32; 2]; daw_core::synthesiser::STRIPS]>, Option<[[f32
 
 /// Run one stage over a block in place: pair 1/2 in `buf` and the pairs past it in `pairs`,
 /// the key as a slice for a built-in and as a plugin takes it, and the block's MIDI.
-fn play<P: AsMut<[f32]> + AsRef<[f32]>>(stage: &mut crate::graph::Stage, (buf, pairs): (&mut [f32], &mut [P]), (key, from): (Option<&[f32]>, daw_host::Key), (events, sysex): (&[daw_host::Event], &[u8]), (ctx, transport): (daw_dsp::modulate::Ctx, &daw_host::Transport)) -> Measures {
+fn play<P: AsMut<[f32]> + AsRef<[f32]>>(stage: &mut crate::graph::Stage, (buf, pairs): (&mut [f32], &mut [P]), (key, from): (Option<&[f32]>, daw_host::Key), (events, sysex): (&[daw_host::Event], &[u8]), (ctx, at_frame): (daw_dsp::modulate::Ctx, &dyn Fn(usize) -> daw_host::Transport)) -> Measures {
     match stage {
         crate::graph::Stage::Builtin(fx) => {
             fx.run_wide(buf, pairs, key, events.iter().map(|e| (e.frame, e.data)), ctx);
             (None, None)
         }
         crate::graph::Stage::Plugin { bypass: false, run: Some(p), .. } => {
-            p.set_transport(transport);
-            p.process_with_sysex(buf, pairs, events, sysex, from);
+            p.process_timed(buf, pairs, events, sysex, from, Some(at_frame));
             (None, None)
         }
         crate::graph::Stage::Instrument(v) => {
@@ -1508,6 +1514,11 @@ impl Processor {
                         crate::stretch::adopt(&mut node.items, &mut old.items);
                         new.meters.carry(node.slot, &was.meters, old.slot);
                     }
+                    // A rebuild can retain a lookahead processor and its buffered
+                    // audio. Preserve the positions that audio was read from too.
+                    if new.timeline.delay == was.timeline.delay {
+                        std::mem::swap(&mut new.timeline, &mut was.timeline);
+                    }
                     if new.room.is_empty() {
                         std::mem::swap(&mut new.room, &mut was.room);
                     }
@@ -1694,7 +1705,6 @@ impl Processor {
             });
             self.misses += misses.into_inner();
         }
-        let t0 = pos as f64 / g.sample_rate;
         g.reorder();
         let clock = GainClock { span, history: g.timeline.push(span), rate: g.sample_rate, meter: !self.exporting };
         if g.midi_sends {
@@ -1702,11 +1712,15 @@ impl Processor {
         }
         let watch = self.shared.watch.load(Ordering::Relaxed);
         let compared = self.shared.other.load(Ordering::Relaxed);
-        let bpm = g.tempo.bpm_at(t0) * span.rate().abs();
-        let ctx = daw_dsp::modulate::Ctx { bpm: bpm as f32, beats: g.tempo.qn_at(t0), playing };
-        let (num, den) = g.tempo.signature(g.tempo.bar_at_qn(ctx.beats));
-        let transport = daw_host::Transport { tempo: bpm, playing, seconds: t0, beats: ctx.beats, ts_num: num as f64, ts_denom: den as f64 };
-        let transport = &transport;
+        let tempo = &g.tempo;
+        let recording = self.shared.recording.load(Ordering::Relaxed);
+        let cycle = (g.looping && !(g.loop_whole && recording)).then(|| {
+            let (a, b) = g.loop_range;
+            let seconds = [a as f64 / g.sample_rate, b as f64 / g.sample_rate];
+            daw_host::TransportLoop { seconds, beats: seconds.map(|s| tempo.qn_at(s)) }
+        });
+        let state = daw_host::Transport { playing, recording: playing && recording, cycle, ..Default::default() };
+        let transport = &StageClock { input: clock, tempo, factor: 1, lead: 0.0, state: &state }.at(0);
         let mut from = 0;
         for (level, &to) in g.levels.iter().enumerate() {
             for node in &mut g.nodes[from..to] {
@@ -1766,7 +1780,7 @@ impl Processor {
                     let other = (compared >> 32 == code >> 32).then(|| unsafe { compare.get() });
                     let cells = &costs[node.cost..=node.cost + node.fx.len()];
                     let sent = node.out.is_some().then_some((&mut node.sent, &mut node.sent_sysex));
-                    node.passes_midi = run_chain((&mut node.fx, &node.wet, &mut node.over, &mut node.quiet), node.flow.as_deref_mut(), buf, (&node.keys, taps, (slot, own)), (&node.events, ctx, transport, clock, &node.stage_inputs), watch, code, (out, other), shared, clock.meter.then_some(&cells[1..]), sent);
+                    node.passes_midi = run_chain((&mut node.fx, &node.wet, &mut node.over, &mut node.quiet), node.flow.as_deref_mut(), buf, (&node.keys, taps, (slot, own)), (&node.events, tempo, transport, clock, &node.stage_inputs), watch, code, (out, other), shared, clock.meter.then_some(&cells[1..]), sent);
                     node.events.clear();
                     let alone = taps[slot].is_none() && !node.sends.iter().any(|s| s.audio && s.mode == SendMode::PreFader) && !(printing.is_some() && node.track.input_track().is_some());
                     if alone {
@@ -1871,7 +1885,7 @@ impl Processor {
         }
         let cells = &g.costs[g.master_cost..=g.master_cost + g.master_fx.len()];
         crate::graph::automate_chain(&g.master_params, &mut g.master_fx, |i| clock.delayed(g.master_inputs[i]).secs(0));
-        run_chain((&mut g.master_fx, &g.master_wet, &mut g.master_over, &mut g.master_quiet), g.master_flow.as_deref_mut(), &mut mix[..n * 2], (&[], &[], (usize::MAX, &mut g.master_extra)), (&[], ctx, transport, clock, &g.master_inputs), watch, watch_code(None, 0), (Some(&mut self.watch_taps), Some(&mut self.other_taps)), &self.shared, (!self.exporting).then_some(&cells[1..]), None);
+        run_chain((&mut g.master_fx, &g.master_wet, &mut g.master_over, &mut g.master_quiet), g.master_flow.as_deref_mut(), &mut mix[..n * 2], (&[], &[], (usize::MAX, &mut g.master_extra)), (&[], tempo, transport, clock, &g.master_inputs), watch, watch_code(None, 0), (Some(&mut self.watch_taps), Some(&mut self.other_taps)), &self.shared, (!self.exporting).then_some(&cells[1..]), None);
         if let Some(start) = began {
             cells[0].fetch_add(start.elapsed().as_nanos() as u64, Ordering::Relaxed);
         }
@@ -2100,6 +2114,68 @@ struct GainClock<'a> {
     history: &'a [f64],
     rate: f64,
     meter: bool,
+}
+
+/// Resolve the position heard at this insert, including fractional play rate,
+/// upstream delay compensation and the upsampling filter's group delay.
+#[derive(Clone, Copy)]
+struct StageClock<'a> {
+    input: GainClock<'a>,
+    tempo: &'a daw_core::TempoMap,
+    factor: usize,
+    lead: f64,
+    state: &'a daw_host::Transport,
+}
+
+#[test]
+fn delayed_insert_and_oversampled_steps_follow_the_same_musical_clock() {
+    let mut map = daw_core::Tempo::new(120.0, 4, 4);
+    map.set_signature(2.0, Some((7, 8)));
+    let tempo = daw_core::TempoMap::new(map);
+    let mut history = Timeline::new(2);
+    let previous = Span { pos: 4, at: &[0.0, 1.0, 2.0, 3.0, 4.0], unit: true, keep: false };
+    history.push(previous);
+    let span = Span { pos: 8, at: &[0.0, 0.5, 1.0, 2.0, 3.0], unit: false, keep: false };
+    let clock = GainClock { span, history: history.push(span), rate: 8.0, meter: false };
+    let state = daw_host::Transport { playing: true, ..Default::default() };
+    let time = StageClock { input: clock.delayed(2), tempo: &tempo, factor: 2, lead: 0.0, state: &state };
+    assert_no_alloc::assert_no_alloc(|| {
+        let before = time.at(0);
+        assert_eq!((before.seconds, before.beats, before.tempo, before.ts_num), (0.75, 1.5, 120.0, 4.0));
+        let change = time.at(4);
+        assert_eq!((change.seconds, change.beats, change.tempo, change.ts_num, change.ts_denom), (1.0, 2.0, 60.0, 7.0, 8.0));
+        assert_eq!((change.bar, change.bar_start), (1, 2.0));
+        assert_eq!((before.bar, before.bar_start), (0, 0.0));
+        assert_eq!(time.at(5).seconds, 1.03125);
+        let up = StageClock { lead: 0.5, ..time };
+        assert_eq!(up.at(1).seconds, before.seconds);
+    });
+}
+
+impl StageClock<'_> {
+    fn origin(self) -> f64 {
+        let span = self.input.span;
+        (span.pos as f64 - self.lead * self.pace(0)) / self.input.rate
+    }
+
+    fn pace(self, frame: usize) -> f64 {
+        let span = self.input.span;
+        if span.unit { return 1.0 }
+        let delta = span.at[frame + 1] - span.at[frame];
+        // A held position during preroll or a jump at a loop edge is not a tempo.
+        if delta == 0.0 || delta.abs() > MAX_RATE as f64 + 1e-6 { 1.0 } else { delta }
+    }
+
+    fn at(self, offset: usize) -> daw_host::Transport {
+        let frame = offset / self.factor;
+        let fraction = (offset % self.factor) as f64 / self.factor as f64;
+        let pace = self.pace(frame);
+        let seconds = self.origin() + (self.input.span.at[frame] + fraction * pace) / self.input.rate;
+        let beats = self.tempo.qn_at(seconds);
+        let tempo = self.tempo.bpm_at_qn(beats) * pace.abs();
+        let (bar, bar_start, num, den) = self.tempo.measure_at(beats);
+        daw_host::Transport { tempo, seconds, beats, bar, bar_start, ts_num: num as f64, ts_denom: den as f64, ..*self.state }
+    }
 }
 
 impl GainClock<'_> {

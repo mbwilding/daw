@@ -421,6 +421,35 @@ fn late() -> (daw_host::PluginInfo, Catalog) {
 }
 
 #[test]
+fn the_next_insert_reads_the_delayed_audio_position_on_track_and_master() {
+    let (late, mut catalog) = late();
+    let dir = daw_core::scratch::path("daw-insert-clock");
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("clock");
+    std::fs::write(&path, "desc:Clock\n@sample\nspl0 = play_position; spl1 = beat_position;\n").unwrap();
+    let clock = daw_host::describe(Format::Js, &path).unwrap().remove(0);
+    catalog.plugins.push(clock.clone());
+    for master in [false, true] {
+        let mut project = Project { metronome: false, tempo: daw_core::Tempo::new(120.0, 4, 4), ..Default::default() };
+        let mut t = project.new_track();
+        t.items.push(Item::midi(0.0, 1.0, Vec::new()));
+        t.fx.push(FxSlot::plugin(&late.name, PluginFormat::Clap, PluginRef::new(&late.id, &late.vendor, Some(installed()))));
+        let chain = if master { &mut project.master.fx } else { &mut t.fx };
+        chain.push(FxSlot::plugin(&clock.name, PluginFormat::Js, clock.reference()));
+        project.tracks.push(t);
+        let output = daw_engine::render(&project, 48_000, &catalog, |_| None, |_| {});
+        let gains = daw_core::mix::pan_gains(0.0);
+        // After the renderer trims 48 frames, this is the first frame of call five.
+        let frame = 4 * 256 - 48;
+        let seconds = frame as f32 / 48_000.0;
+        let heard = &output[2 * frame..2 * frame + 2];
+        let gain = if master { [1.0, 1.0] } else { gains };
+        assert!((heard[0] - seconds * gain[0]).abs() < 1e-6, "master={master}, {heard:?}");
+        assert!((heard[1] - 2.0 * seconds * gain[1]).abs() < 1e-6, "master={master}, {heard:?}");
+    }
+}
+
+#[test]
 fn an_oversampled_plugin_runs_at_the_higher_rate_and_its_delay_is_made_up_for() {
     use daw_core::fx::Oversampling;
     let (info, catalog) = late();

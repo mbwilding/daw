@@ -94,6 +94,37 @@ pub mod effect {
     pub const SET_PROCESS_PRECISION: i32 = 77;
 }
 
+/// VST 2.4 host time query. Positions in the musical timeline are quarter notes.
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+pub struct TimeInfo {
+    pub sample_pos: f64,
+    pub sample_rate: f64,
+    pub nanos: f64,
+    pub ppq: f64,
+    pub tempo: f64,
+    pub bar_start: f64,
+    pub cycle_start: f64,
+    pub cycle_end: f64,
+    pub numerator: i32,
+    pub denominator: i32,
+    pub smpte_offset: i32,
+    pub smpte_rate: i32,
+    pub next_clock: i32,
+    pub flags: i32,
+}
+
+impl TimeInfo {
+    pub const PLAYING: i32 = 1 << 1;
+    pub const LOOPING: i32 = 1 << 2;
+    pub const RECORDING: i32 = 1 << 3;
+    pub const CYCLE: i32 = 1 << 12;
+    pub const PPQ: i32 = 1 << 9;
+    pub const TEMPO: i32 = 1 << 10;
+    pub const BAR: i32 = 1 << 11;
+    pub const SIGNATURE: i32 = 1 << 13;
+}
+
 /// What an effect asks of its host.
 pub mod host {
     pub const AUTOMATE: i32 = 0;

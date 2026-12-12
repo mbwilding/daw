@@ -778,6 +778,7 @@ struct ClapAudio {
     expressions: Vec<clap_event_note_expression>,
     events: Events,
     steady: i64,
+    transport: Option<clap_event_transport>,
 }
 
 unsafe impl Send for ClapAudio {}
@@ -860,11 +861,56 @@ impl ClapAudio {
             expressions: Vec::with_capacity(MAX_EVENTS),
             events: Events { list: Vec::with_capacity(MAX_EVENTS * 2) },
             steady: 0,
+            transport: None,
         }
     }
 }
 
+fn transport_event(t: &crate::Transport) -> clap_event_transport {
+    use clap_sys::fixedpoint::{CLAP_BEATTIME_FACTOR, CLAP_SECTIME_FACTOR};
+    let beats = |qn: f64| (qn * CLAP_BEATTIME_FACTOR as f64).round() as i64;
+    let cycle = t.cycle.unwrap_or_default();
+    let seconds = |s: f64| (s * CLAP_SECTIME_FACTOR as f64).round() as i64;
+    clap_event_transport {
+        header: clap_event_header { size: size_of::<clap_event_transport>() as u32, time: 0, space_id: CLAP_CORE_EVENT_SPACE_ID, type_: CLAP_EVENT_TRANSPORT, flags: 0 },
+        flags: CLAP_TRANSPORT_HAS_TEMPO | CLAP_TRANSPORT_HAS_BEATS_TIMELINE | CLAP_TRANSPORT_HAS_SECONDS_TIMELINE
+            | CLAP_TRANSPORT_HAS_TIME_SIGNATURE
+            | if t.recording { CLAP_TRANSPORT_IS_RECORDING } else { 0 }
+            | if t.cycle.is_some() { CLAP_TRANSPORT_IS_LOOP_ACTIVE } else { 0 }
+            | if t.playing { CLAP_TRANSPORT_IS_PLAYING } else { 0 },
+        song_pos_beats: beats(t.beats),
+        song_pos_seconds: seconds(t.seconds),
+        tempo: t.tempo, tempo_inc: 0.0,
+        loop_start_beats: beats(cycle.beats[0]), loop_end_beats: beats(cycle.beats[1]),
+        loop_start_seconds: seconds(cycle.seconds[0]), loop_end_seconds: seconds(cycle.seconds[1]),
+        bar_start: beats(t.bar_start), bar_number: t.bar,
+        tsig_num: t.ts_num as u16, tsig_denom: t.ts_denom as u16,
+    }
+}
+
+#[test]
+fn clap_transport_keeps_fractional_beats_and_partial_bars() {
+    use clap_sys::fixedpoint::{CLAP_BEATTIME_FACTOR, CLAP_SECTIME_FACTOR};
+    let t = crate::Transport { playing: true, tempo: 90.0, seconds: 1.25, beats: 2.75, bar: 1, bar_start: 2.0, ts_num: 7.0, ts_denom: 8.0,
+        recording: true, cycle: Some(crate::TransportLoop { seconds: [1.0, 3.0], beats: [2.0, 5.0] }) };
+    let event = transport_event(&t);
+    assert_ne!(event.flags & CLAP_TRANSPORT_IS_LOOP_ACTIVE, 0);
+    assert_ne!(event.flags & CLAP_TRANSPORT_IS_RECORDING, 0);
+    assert_eq!(event.loop_end_seconds, 3 * CLAP_SECTIME_FACTOR);
+    assert_eq!(event.loop_start_beats, 2 * CLAP_BEATTIME_FACTOR);
+    assert_eq!(event.song_pos_beats, 11 * CLAP_BEATTIME_FACTOR / 4);
+    assert_eq!(event.song_pos_seconds, 5 * CLAP_SECTIME_FACTOR / 4);
+    assert_eq!((event.bar_number, event.bar_start), (1, 2 * CLAP_BEATTIME_FACTOR));
+    assert_eq!((event.tempo, event.tsig_num, event.tsig_denom), (90.0, 7, 8));
+    assert_ne!(event.flags & CLAP_TRANSPORT_IS_PLAYING, 0);
+    assert_eq!(transport_event(&Default::default()).flags & CLAP_TRANSPORT_IS_PLAYING, 0);
+}
+
 impl Audio for ClapAudio {
+    fn transport(&mut self, t: &crate::Transport) {
+        self.transport = Some(transport_event(t));
+    }
+
     fn keyed(&self) -> bool {
         self.key_port.is_some()
     }
@@ -938,7 +984,7 @@ impl Audio for ClapAudio {
             let process = clap_process {
                 steady_time: self.steady,
                 frames_count: frames as u32,
-                transport: std::ptr::null(),
+                transport: self.transport.as_ref().map_or(std::ptr::null(), std::ptr::from_ref),
                 audio_inputs: self.in_bufs.as_ptr(),
                 audio_outputs: self.out_bufs.as_mut_ptr(),
                 audio_inputs_count: self.in_bufs.len() as u32,

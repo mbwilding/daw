@@ -138,6 +138,7 @@ struct Piece {
 pub struct TempoMap {
     tempo: Tempo,
     pieces: Box<[Piece]>,
+    bars: Box<[Span]>,
 }
 
 impl TempoMap {
@@ -151,7 +152,19 @@ impl TempoMap {
                 Piece { x0, x1, c0, c1, s0, s1: s }
             })
             .collect();
-        TempoMap { tempo, pieces }
+        let bars = tempo.spans().skip(1).collect();
+        TempoMap { tempo, pieces, bars }
+    }
+
+    /// Zero-based bar, its starting quarter note and the active time signature.
+    /// Signature changes start new bars, including at partial measures.
+    pub fn measure_at(&self, qn: f64) -> (i32, f64, u32, u32) {
+        let n = self.bars.partition_point(|s| s.qn <= qn);
+        let s = self.bars[..n].last().copied().unwrap_or_else(|| Span {
+            len: Tempo::bar_len(self.num, self.den), num: self.num, den: self.den, ..Span::default()
+        });
+        let whole = ((qn - s.qn) / s.len).floor();
+        ((s.bar + whole) as i32, s.qn + whole * s.len, s.num, s.den)
     }
 
     pub fn tempo(&self) -> &Tempo {
@@ -519,6 +532,21 @@ mod tests {
 
     fn close(a: f64, b: f64) -> bool {
         (a - b).abs() < 1e-6
+    }
+
+    #[test]
+    fn plugin_measures_follow_signature_changes_and_partial_bars() {
+        let mut tempo = Tempo::new(120.0, 4, 4);
+        tempo.set_signature(6.0, Some((7, 8)));
+        tempo.set_signature(12.0, Some((3, 4)));
+        let map = TempoMap::new(tempo.clone());
+        for qn in [0.0, 3.99, 4.0, 5.99, 6.0, 8.0, 9.5, 11.99, 12.0, 15.0, 12345.0] {
+            let (bar, start, num, den) = map.measure_at(qn);
+            let expected = tempo.bar_at_qn(qn).floor();
+            assert_eq!(bar as f64, expected);
+            assert_eq!(start, tempo.qn_at_bar(expected));
+            assert_eq!((num, den), tempo.signature(expected));
+        }
     }
 
     #[test]

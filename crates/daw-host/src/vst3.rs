@@ -1294,9 +1294,15 @@ impl Vst3Audio {
 
 fn set_context(ctx: &mut ProcessContext, t: &crate::Transport) {
     use ProcessContext_::StatesAndFlags_::*;
-    ctx.state = (kProjectTimeMusicValid | kTempoValid | kTimeSigValid | if t.playing { kPlaying } else { 0 }) as u32;
+    ctx.state = (kProjectTimeMusicValid | kBarPositionValid | kTempoValid | kTimeSigValid | if t.playing { kPlaying } else { 0 }) as u32;
+    if t.recording { ctx.state |= kRecording as u32; }
+    if let Some(cycle) = t.cycle {
+        ctx.state |= (kCycleActive | kCycleValid) as u32;
+        [ctx.cycleStartMusic, ctx.cycleEndMusic] = cycle.beats;
+    }
     ctx.projectTimeSamples = (t.seconds * ctx.sampleRate).round() as i64;
     ctx.projectTimeMusic = t.beats;
+    ctx.barPositionMusic = t.bar_start;
     ctx.tempo = t.tempo;
     ctx.timeSigNumerator = t.ts_num as i32;
     ctx.timeSigDenominator = t.ts_denom as i32;
@@ -1308,14 +1314,21 @@ fn vst3_transport_reports_timeline_and_play_state() {
     use ProcessContext_::StatesAndFlags_::*;
     let mut ctx: ProcessContext = unsafe { std::mem::zeroed() };
     ctx.sampleRate = 96_000.0;
-    let mut t = crate::Transport { playing: true, tempo: 90.0, seconds: 1.25, beats: 2.75, ts_num: 7.0, ts_denom: 8.0 };
+    let mut t = crate::Transport { playing: true, tempo: 90.0, seconds: 1.25, beats: 2.75, bar: 1, bar_start: 2.0, ts_num: 7.0, ts_denom: 8.0,
+        recording: true, cycle: Some(crate::TransportLoop { seconds: [1.0, 3.0], beats: [2.0, 5.0] }) };
     set_context(&mut ctx, &t);
     assert_eq!(ctx.projectTimeSamples, 120_000);
+    assert_eq!(ctx.barPositionMusic, 2.0);
     assert_eq!((ctx.projectTimeMusic, ctx.tempo, ctx.timeSigNumerator, ctx.timeSigDenominator), (2.75, 90.0, 7, 8));
     assert_ne!(ctx.state & kPlaying as u32, 0);
+    assert_eq!((ctx.cycleStartMusic, ctx.cycleEndMusic), (2.0, 5.0));
+    assert_ne!(ctx.state & kRecording as u32, 0);
+    assert_ne!(ctx.state & kCycleActive as u32, 0);
     t.playing = false;
+    t.recording = false;
+    t.cycle = None;
     set_context(&mut ctx, &t);
-    assert_eq!(ctx.state & kPlaying as u32, 0);
+    assert_eq!(ctx.state & (kPlaying | kRecording | kCycleActive | kCycleValid) as u32, 0);
 }
 
 impl Audio for Vst3Audio {

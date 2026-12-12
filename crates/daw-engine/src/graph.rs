@@ -970,6 +970,7 @@ pub struct ChainPatch {
     generation: u64,
     fx: Vec<(usize, Stage)>,
     keep: Vec<Option<usize>>,
+    stage_inputs: Vec<usize>,
     wet: Box<[f32]>,
     quiet: Box<[Quiet]>,
     over: Overs,
@@ -1000,15 +1001,16 @@ impl ChainPatch {
         let fx = chain(&t.fx, (t.fx_oversample, t.fx_bypass), pairs * 2, rate, next.tempo.bpm, &|_| None, &mut |_, _, _| None);
         let mut over = crate::over::overs(&t.fx, t.fx_oversample, &fx, pairs);
         let mut flow = crate::flow::build(&t.fx, &fx, pairs);
+        let (latency, stage_inputs) = chain_latency(&fx, &mut over, flow.as_deref_mut(), &mut |_| 0, 0, true);
         if !fx.iter().all(|(_, s)| matches!(s, Stage::Builtin(f) if f.latency() == 0))
-            || chain_latency(&fx, &mut over, flow.as_deref_mut(), &mut |_| 0, 0, true).0 != 0 || !costs.patch(node, &fx) {
+            || latency != 0 || !costs.patch(node, &fx) {
             before.tracks[k].fx = old;
             return None;
         }
         let keep = fx.iter().map(|(slot, _)| staged.tracks[k].iter().position(|&i| old[i] == t.fx[*slot])).collect();
         staged.tracks[k] = crate::flow::staged(&fx);
         Some(Box::new(Self {
-            node, generation, keep, wet: wets(&t.fx, &fx), quiet: quiets(&t.fx, &fx, rate),
+            node, generation, keep, stage_inputs, wet: wets(&t.fx, &fx), quiet: quiets(&t.fx, &fx, rate),
             over, flow, auto: autos(t, &fx), fx,
         }))
     }
@@ -1022,6 +1024,10 @@ impl ChainPatch {
                 swap(&mut self.quiet[i], &mut n.quiet[j]);
             }
         }
+        // Native patches have no internal delay. All stages hear the arrival
+        // time of the existing route, even when the slot count changes.
+        self.stage_inputs.fill(n.input_latency);
+        swap(&mut self.stage_inputs, &mut n.stage_inputs);
         swap(&mut self.fx, &mut n.fx);
         swap(&mut self.wet, &mut n.wet);
         swap(&mut self.quiet, &mut n.quiet);
