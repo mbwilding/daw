@@ -349,6 +349,7 @@ impl Limiter {
         c.link = l.link.clamp(0.0, 1.0);
         c.release_link = l.release_link.clamp(0.0, 1.0);
         c.audition = l.audition;
+        let mode_changed = c.true_peak != l.true_peak;
         c.true_peak = l.true_peak;
         let lookahead = l.lookahead_ms.clamp(0.1, crate::detect::MAX_LOOKAHEAD_MS);
         let mut len = ((lookahead * 0.001 * rate) as usize).clamp(1, c.delay.len() - 2);
@@ -357,7 +358,19 @@ impl Limiter {
             let held = len + if c.true_peak { TruePeak::LATENCY } else { 0 };
             len += (factor - held % factor) % factor;
         }
-        if len != c.len {
+        if len != c.len || mode_changed {
+            // All three delays must restart together. Otherwise a dormant
+            // true-peak stage can replay samples from before it was bypassed.
+            c.peaks = TruePeak::default();
+            c.fifo.fill([0.0; 2]);
+            c.fifo_at = 0;
+            let safety = &mut self.safety;
+            safety.peaks = TruePeak::default();
+            safety.delay.fill([0.0; 2]);
+            safety.at = 0;
+            safety.gain = 1.0;
+            safety.last = 1.0;
+            safety.ramp.clear(safety.delay.len() - TruePeak::LATENCY + 1);
             c.delay.fill(([0.0; 2], [1.0; 2], [1.0; 2]));
             c.at = 0;
             c.len = len;
@@ -539,6 +552,21 @@ mod tests {
         let mut l = Limiter::new(RATE, s.oversampling);
         l.configure(&s, RATE);
         l
+    }
+
+    #[test]
+    fn switching_true_peak_cannot_replay_old_audio() {
+        let mut settings = fx::Limiter { true_peak: true, ..Default::default() };
+        let mut l = limiter(|p| *p = settings);
+        l.process(&mut [0.5; 2048]);
+        settings.true_peak = false;
+        l.configure(&settings, RATE);
+        l.process(&mut [0.0; 2048]);
+        settings.true_peak = true;
+        l.configure(&settings, RATE);
+        let mut silence = [0.0; 2048];
+        l.process(&mut silence);
+        assert!(silence.iter().all(|v| v.abs() < 1e-6));
     }
 
     #[test]

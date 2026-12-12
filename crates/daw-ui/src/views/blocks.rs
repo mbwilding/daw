@@ -252,6 +252,12 @@ fn level(s: &State, f: From) -> &rune_ui::Live<f32> {
     }
 }
 
+pub(super) fn toggle_bypass(s: &mut State, owner: Option<TrackId>, k: usize) {
+    s.change_chain(owner, "Bypass", Gesture::Step, |fx| {
+        if let Some(x) = fx.get_mut(k) { x.bypass = !x.bypass; }
+    })
+}
+
 fn block(s: &State, g: &Grid, owner: Option<TrackId>, k: usize, f: &FxSlot, focused: bool) -> El {
     let color = tint(f);
     let on = !f.bypass;
@@ -263,13 +269,7 @@ fn block(s: &State, g: &Grid, owner: Option<TrackId>, k: usize, f: &FxSlot, focu
         .role("switch")
         .label(format!("{} on", f.name))
         .help(if on { "Bypass this block" } else { "Turn this block on" })
-        .on_press(move |s: &mut State| {
-            s.change_chain(owner, "Bypass", Gesture::Step, |fx| {
-                if let Some(x) = fx.get_mut(k) {
-                    x.bypass = !x.bypass;
-                }
-            })
-        });
+        .on_press(move |s: &mut State| toggle_bypass(s, owner, k));
     let bw = block_wide(g, k);
     let meter = el().h(3.0).w_full().radius(1.5).fill(fg(0.06)).child(el().h_full().w_full().radius(1.5).fill(color.alpha(if on { 0.9 } else { 0.25 })).live_w_frac(level(s, From::Slot(k))));
     let face = col()

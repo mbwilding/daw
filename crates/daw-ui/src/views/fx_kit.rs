@@ -26,8 +26,10 @@ pub fn frame(s: &State, owner: Option<TrackId>, slot: usize, display: El, bar: E
         .h(HEAD_H)
         .gap(10.0)
         .center_y()
-        .child(text(name).font(NAME).color(if bypass { FAINT() } else { TEXT() }))
-        .children(bypass.then(|| text("Bypassed").font(TINY).color(AMBER_TEXT())))
+        .child(crate::kit::text_button("fx-editor-bypass", if bypass { "Bypassed" } else { "On" }, Some(if bypass { AMBER() } else { TEAL() }))
+            .help(if bypass { "Enable this effect" } else { "Bypass this effect" })
+            .on_press(move |s: &mut State| super::blocks::toggle_bypass(s, owner, slot)))
+        .child(text(name).font(NAME).max_w(135.0).truncate().color(if bypass { FAINT() } else { TEXT() }))
         .child(if narrow { row().key("fx-presets-scroll").grow(1.0).min_w(0.0).scroll_x().child(presets) } else { presets });
     let full = full_screen_button(s.fx_full);
     let head = if narrow {
