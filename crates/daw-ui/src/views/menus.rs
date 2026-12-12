@@ -229,6 +229,7 @@ fn view_menu(s: &State) -> PopupMenu {
         .item(item("toggle-tempo", "Tempo track").checked(s.settings.show_tempo))
         .submenu("MIDI editor", midi_view_menu(s))
         .separator()
+        .item(item("toggle-track-colours", "Track colours").checked(!s.settings.hide_track_colours))
         .item(item("toggle-browser", "Browser").checked(!s.settings.hide_browser))
         .item(item("toggle-dock", "Bottom panel").checked(!s.settings.hide_dock))
         .submenu("Bottom panel shows", panels)
@@ -633,6 +634,7 @@ pub enum Cmd {
     NewMidi,
     InsertClick,
     ToggleBrowser,
+    ToggleTrackColours,
     ToggleDock,
     ToggleTempo,
     Automation,
@@ -1124,6 +1126,7 @@ impl Cmd {
             "mixer-routing" => Cmd::MixerRouting,
             "show-all-tracks" => Cmd::ShowAllTracks,
             "group-new" => Cmd::NewGroup,
+            "toggle-track-colours" => Cmd::ToggleTrackColours,
             "toggle-browser" => Cmd::ToggleBrowser,
             "toggle-dock" => Cmd::ToggleDock,
             "toggle-tempo" => Cmd::ToggleTempo,
@@ -1660,6 +1663,10 @@ pub fn run(s: &mut State, cmd: Cmd) -> Ran {
         Cmd::NewMidi => s.new_midi_item(),
         Cmd::InsertClick => s.insert_click_source(),
         Cmd::Dock(d) => s.show_dock(d),
+        Cmd::ToggleTrackColours => {
+            s.settings.hide_track_colours = !s.settings.hide_track_colours;
+            s.save_settings();
+        }
         Cmd::ToggleBrowser => s.toggle_browser(),
         Cmd::ToggleDock => s.toggle_dock(),
         Cmd::ToggleTempo => s.toggle_tempo(),

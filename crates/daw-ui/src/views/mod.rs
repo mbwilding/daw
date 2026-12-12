@@ -83,6 +83,7 @@ pub mod strip;
 pub mod missing;
 pub mod import_settings;
 pub mod import_report;
+pub mod track_colours;
 pub mod save;
 pub mod toolbar;
 pub mod wavetable_edit;
@@ -370,7 +371,7 @@ pub struct Sizes {
 impl State {
     /// How tall the bottom panel can be: until the arrange is down to its ruler and a track.
     pub fn dock_most(&self) -> f32 {
-        (self.lives.work_h.get() - arrange::LEAST_H).max(daw_core::layout::DOCK_MIN)
+        (self.lives.work_h.get() - arrange::minimum_height(self)).max(daw_core::layout::DOCK_MIN)
     }
 
     pub fn dock_h(&self) -> f32 {
@@ -379,7 +380,7 @@ impl State {
 
     /// How wide the browser can be: until the arrange is down to its track panel and some lanes.
     pub fn browser_most(&self) -> f32 {
-        (self.lives.screen_w.get() - arrange::LEAST_W).max(daw_core::layout::BROWSER_MIN)
+        (self.lives.screen_w.get() - arrange::LEAST_W - if self.settings.hide_track_colours { 0.0 } else { track_colours::WIDTH }).max(daw_core::layout::BROWSER_MIN)
     }
 
     pub fn browser_w(&self) -> f32 {
@@ -429,7 +430,8 @@ pub fn root(s: &State, z: Sizes) -> El {
         .min_h(0.0)
         .child(browser::view(s))
         .child(browser_edge(s.settings.hide_browser))
-        .child(col().key("work").grow(1.0).min_w(0.0).child(arrange::view(s, z.arrange_h)).child(dock::view(s, mixer::Geo::docked(z.dock, z.dock_fader_h, s.project.tracks.len()))));
+        .child(col().key("work").grow(1.0).min_w(0.0).child(arrange::view(s, z.arrange_h)).child(dock::view(s, mixer::Geo::docked(z.dock, z.dock_fader_h, s.project.tracks.len()))))
+        .children((!s.settings.hide_track_colours).then(|| track_colours::view(s)));
     let mut root = el()
         .key("root")
         .w_full()

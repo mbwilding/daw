@@ -195,6 +195,12 @@ fn header_h(s: &State) -> f32 {
     HEADER_H + lanes_extra(s)
 }
 
+pub(super) fn minimum_height(s: &State) -> f32 {
+    let master = if s.project.master.hide_in_arrange { 0.0 } else { super::master_row::height(s, ROW_H) };
+    let tempo = if s.settings.show_tempo { TEMPO_H + 1.0 } else { 0.0 };
+    header_h(s) + 1.0 + master + tempo + ROW_H + ACROSS_H
+}
+
 fn tempo_y(s: &State) -> f32 {
     TEMPO_Y + lanes_extra(s)
 }

@@ -363,7 +363,7 @@ mod tests {
         drag(&mut rt, (800.0, edge[1]), (800.0, 0.0));
         let work = crate::cursor::rect(&rt, "work");
         let dock = rt.state.dock_h();
-        assert!(dock > 1000.0 && (dock - (work[3] - super::super::arrange::LEAST_H)).abs() < 1.0, "the panel went up until the arrange kept its ruler and a track: {dock} in {}", work[3]);
+        assert!(dock > 1000.0 && (dock - (work[3] - super::super::arrange::minimum_height(&rt.state))).abs() < 1.0, "the panel went up until the arrange kept its ruler and a track: {dock} in {}", work[3]);
         let browser = crate::cursor::rect(&rt, "browser");
         drag(&mut rt, (browser[0] + browser[2], 400.0), (2560.0, 400.0));
         let shown = crate::cursor::rect(&rt, "browser")[2];

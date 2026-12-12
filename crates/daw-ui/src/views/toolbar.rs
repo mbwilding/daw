@@ -54,17 +54,18 @@ fn menu_bar(full: bool) -> El {
     }))
 }
 
-fn transport(s: &State) -> El {
+fn transport(s: &State, compact: bool) -> El {
+    let size = if compact { [34.0, 36.0] } else { [40.0, 40.0] };
     let playing = s.playing;
     row()
         .gap(6.0)
-        .child(icon_button("to-start", icon::TO_START, [40.0, 40.0], None, "Go to start").on_press(|s: &mut State| s.seek(0.0)).on_secondary_press(transport_context))
-        .child(icon_button("stop", icon::STOP, [40.0, 40.0], None, "Stop").on_press(|s: &mut State| s.stop()).on_secondary_press(transport_context))
-        .child(icon_button("play", if playing { icon::PAUSE } else { icon::PLAY }, [52.0, 40.0], playing.then_some(CYAN()), if playing { "Pause" } else { "Play" }).on_press(|s: &mut State| s.play_pause()).on_secondary_press(transport_context))
-        .child(icon_button("record", icon::RECORD, [40.0, 40.0], s.is_recording().then_some(REC()), if s.is_recording() { "Stop recording (Ctrl+R)" } else { "Record (Ctrl+R)" }).on_press(|s: &mut State| s.toggle_record()).on_secondary_press(transport_context))
-        .child(icon_button("loop", icon::LOOP, [40.0, 40.0], s.project.looping.then_some(AMBER()), "Loop").on_press(|s: &mut State| s.toggle_loop()).on_secondary_press(transport_context))
-        .child(ripple_button(s))
-        .child(icon_button("metronome", icon::METRONOME, [40.0, 40.0], s.project.metronome.then_some(VIOLET()), "Metronome").help("Metronome: right click for its sound").on_press(|s: &mut State| s.toggle_metronome()).on_secondary_press(|s: &mut State, _, _| s.metronome_open = !s.metronome_open))
+        .child(icon_button("to-start", icon::TO_START, size, None, "Go to start").on_press(|s: &mut State| s.seek(0.0)).on_secondary_press(transport_context))
+        .child(icon_button("stop", icon::STOP, size, None, "Stop").on_press(|s: &mut State| s.stop()).on_secondary_press(transport_context))
+        .child(icon_button("play", if playing { icon::PAUSE } else { icon::PLAY }, if compact { [42.0, 36.0] } else { [52.0, 40.0] }, playing.then_some(CYAN()), if playing { "Pause" } else { "Play" }).on_press(|s: &mut State| s.play_pause()).on_secondary_press(transport_context))
+        .child(icon_button("record", icon::RECORD, size, s.is_recording().then_some(REC()), if s.is_recording() { "Stop recording (Ctrl+R)" } else { "Record (Ctrl+R)" }).on_press(|s: &mut State| s.toggle_record()).on_secondary_press(transport_context))
+        .child(icon_button("loop", icon::LOOP, size, s.project.looping.then_some(AMBER()), "Loop").on_press(|s: &mut State| s.toggle_loop()).on_secondary_press(transport_context))
+        .child(ripple_button(s, size))
+        .child(icon_button("metronome", icon::METRONOME, size, s.project.metronome.then_some(VIOLET()), "Metronome").help("Metronome: right click for its sound").on_press(|s: &mut State| s.toggle_metronome()).on_secondary_press(|s: &mut State, _, _| s.metronome_open = !s.metronome_open))
 }
 
 /// The transport buttons' right click menu, as REAPER's: the Transport menu.
@@ -74,7 +75,7 @@ fn transport_context(s: &mut State, at: rune_ui::PointerPress, tx: &mut Tx) {
 
 /// Ripple editing, as REAPER's toolbar button: click to step off, per track and all tracks
 /// (Alt+P), right click for what it moves.
-fn ripple_button(s: &State) -> El {
+fn ripple_button(s: &State, size: [f32; 2]) -> El {
     use daw_core::ripple::Mode;
     let mode = s.project.ripple.mode;
     let (face, tint) = match mode {
@@ -82,7 +83,7 @@ fn ripple_button(s: &State) -> El {
         Mode::PerTrack => (icon::RIPPLE_ONE, Some(TEAL())),
         Mode::AllTracks => (icon::RIPPLE_ALL, Some(TEAL())),
     };
-    icon_button("ripple", face, [40.0, 40.0], tint, mode.label())
+    icon_button("ripple", face, size, tint, mode.label())
         .help(format!("{}: click to change (Alt+P), right click for options", mode.label()))
         .on_press(|s: &mut State| s.set_ripple(None))
         .on_secondary_press(|s: &mut State, at, tx: &mut Tx| {
@@ -94,7 +95,7 @@ fn ripple_button(s: &State) -> El {
         })
 }
 
-fn time(s: &State) -> El {
+fn time(s: &State, compact: bool) -> El {
     let t = &s.project.tempo;
     let qn = t.qn_at(s.cursor);
     let index = t.points().take_while(|p| p.at <= qn).count().saturating_sub(1);
@@ -112,9 +113,9 @@ fn time(s: &State) -> El {
     let tempo_face = col().gap(4.0).child(text("120.00").key("bpm").font(MONO_MID).color(TEXT()).live_text(&s.lives.bpm)).child(text("BPM · 4/4").font(TINY).color(FAINT()).live_text(&s.lives.bpm_unit));
     let bpm = t.points().nth(index).map_or(t.bpm, |p| p.value);
     row()
-        .gap(16.0)
+        .gap(if compact { 7.0 } else { 16.0 })
         .py(7.0)
-        .px(16.0)
+        .px(if compact { 8.0 } else { 16.0 })
         .radius(11.0)
         .fill(WELL())
         .border(1.0, fg(0.07))
@@ -192,7 +193,7 @@ fn fits(s: &State, width: f32) -> (bool, bool) {
     (full, width >= room + summary)
 }
 
-fn status(s: &State, summarise: bool) -> El {
+fn status(s: &State, summarise: bool, compact: bool) -> El {
     let (summary, ok) = s.device_summary();
     let cpu = row()
         .key("cpu-meter")
@@ -203,10 +204,12 @@ fn status(s: &State, summarise: bool) -> El {
         .help("Where the audio engine's time goes, track by track")
         .on_press(|s: &mut State| s.show_dock(crate::app::Dock::Performance))
         .child(text("CPU").font(MONO).color(DIM()))
-        .child(kit::meter::horizontal(&s.lives.cpu_bar, 44.0, 5.0, TEAL()))
+        .children((!compact).then(|| kit::meter::horizontal(&s.lives.cpu_bar, 44.0, 5.0, TEAL())))
         .child(text("0%").key("cpu").font(MONO).color(DIM()).w(32.0).live_text(&s.lives.cpu));
     let mut p = pill().key("status").role("button").label("Audio device settings").hover_fill(fg(0.06)).on_press(|s: &mut State| s.open_audio_settings());
-    if summarise || !ok {
+    if compact || !summarise {
+        p = p.help(summary).child(crate::kit::dot(if ok { TEAL() } else { AMBER() }, 8.0));
+    } else {
         p = p.child(text(summary).font(MONO).color(if ok { DIM() } else { AMBER_TEXT() }));
     }
     p.child(cpu)
@@ -215,21 +218,45 @@ fn status(s: &State, summarise: bool) -> El {
 pub fn view(s: &State, width: f32) -> El {
     let (full, summarise) = fits(s, width);
     let dirty = if s.history.dirty() { " •" } else { "" };
-    row()
-        .key("toolbar")
-        .w_full()
-        .px(16.0)
-        .py(9.0)
-        .gap(12.0)
-        .center_y()
-        .fill(PANEL().alpha(0.78))
-        .backdrop_blur(crate::theme::blur(18.0))
-        .child(row().gap(10.0).center_y().child(logo()).child(text("daw").font(TITLE).color(TEXT())).child(text("/").font(BODY).color(SUBTLE())).child(text(format!("{}{dirty}", s.project.name)).font(BODY).color(TEXT_2()).max_w(200.0).truncate()))
-        .child(menu_bar(full))
-        .child(el().grow(1.0))
-        .child(transport(s))
-        .child(time(s))
-        .child(el().grow(1.0))
-        .children(crate::views::collab::pill(s))
-        .child(status(s, summarise))
+    let available = width - if s.collab.is_some() { 120.0 } else { 0.0 };
+    let compact = available < 1300.0;
+    let stacked = available < 860.0;
+    let title = format!("{}{dirty}", s.project.name);
+    let brand = if compact {
+        row().gap(6.0).center_y().help(title.clone()).child(logo())
+            .children((available >= 920.0 || stacked).then(|| text(title).font(BODY).color(TEXT_2()).max_w((available - 870.0).clamp(70.0, 160.0)).truncate()))
+            .children((available < 920.0 && !stacked && !dirty.is_empty()).then(|| crate::kit::dot(AMBER(), 6.0)))
+    } else {
+        row().gap(10.0).center_y().child(logo()).child(text("daw").font(TITLE).color(TEXT())).child(text("/").font(BODY).color(SUBTLE())).child(text(title).font(BODY).color(TEXT_2()).max_w(200.0).truncate())
+    };
+    let head = row().w_full().center_y().gap(if compact { 7.0 } else { 12.0 })
+        .child(brand).child(menu_bar(full)).child(el().grow(1.0))
+        .children((!stacked).then(|| transport(s, compact)))
+        .children((!stacked).then(|| time(s, compact)))
+        .child(el().grow(1.0)).children(crate::views::collab::pill(s)).child(status(s, summarise, compact));
+    col().key("toolbar").w_full().px(if compact { 8.0 } else { 16.0 }).py(if compact { 5.0 } else { 9.0 })
+        .gap(4.0).fill(PANEL().alpha(0.78)).backdrop_blur(crate::theme::blur(18.0)).child(head)
+        .children(stacked.then(|| row().key("transport-row").w_full().center_y().gap(8.0).scroll_x()
+            .child(transport(s, true)).child(el().grow(1.0)).child(time(s, true))))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn transport_and_status_fit_laptop_windows() {
+        for width in [720.0, 800.0, 900.0, 1024.0, 1280.0, 1366.0] {
+            let mut s = State::new();
+            crate::demo::items(&mut s);
+            s.project.name = "A very long project name with a lot of detail".into();
+            let mut rt = rune_ui::Runtime::new(s, crate::app::view, (width, 720.0), rune_ui::Env::new(true, 1.0));
+            for i in 0..3 { rt.frame(i as f64); }
+            for key in ["status", "record", "play-rate", "tap-tempo", "track-swatch-0"] {
+                let [x, _, w, _] = crate::cursor::rect(&rt, key);
+                assert!(x >= 0.0 && x + w <= width + 1.0, "{key} outside {width} at {x} + {w}");
+            }
+            assert!(crate::cursor::rect(&rt, "rows")[3] >= 70.0);
+        }
+    }
 }

@@ -775,9 +775,8 @@ fn tracks(proj: &Chunk, cx: &Cx, p: &mut Project) -> Vec<GroupFlags> {
         match bus {
             1 => folders.push(t.id),
             2 => {
-                for _ in 0..close.unsigned_abs().max(1) {
-                    folders.pop();
-                }
+                let levels = usize::try_from(close.unsigned_abs()).unwrap_or(usize::MAX).max(1);
+                folders.truncate(folders.len().saturating_sub(levels));
             }
             _ => {}
         }
@@ -2955,6 +2954,8 @@ mod tests {
             >
             <TRACK
               NAME Kicks
+              PEAKCOL 16842751
+              BUSCOMP 2 1
               ISBUS 1 1
             >
             <TRACK
@@ -2976,6 +2977,11 @@ mod tests {
         assert_eq!(p.tracks[1].parent, Some(id(0)));
         assert_eq!(p.tracks[2].parent, Some(id(1)));
         assert_eq!(p.tracks[3].parent, None);
+        assert_eq!(p.tracks[1].color, Some(Rgb(0xFFFF00)));
+        assert!(p.tracks[1].collapsed && p.tracks[1].mixer_collapsed);
+        let saved = crate::file::to_string(&p).unwrap();
+        let reopened = crate::file::from_str(&saved).unwrap();
+        assert_eq!(reopened.tracks, p.tracks);
     }
 
     #[test]

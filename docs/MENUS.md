@@ -124,6 +124,7 @@ The menu bar, left to right. In a narrow window they fold into one menu, so ever
 | --- | --- |
 | Master track (Ctrl+Alt+M) | `toggle-master-track` |
 | Tempo track | `toggle-tempo` |
+| Track colours | `toggle-track-colours` |
 | Browser | `toggle-browser` |
 | Bottom panel | `toggle-dock` |
 | Bottom panel shows > Mixer | `dock-mixer` |

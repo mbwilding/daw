@@ -98,6 +98,9 @@ pub struct Settings {
     /// The file browser beside the arrange view is folded away.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub hide_browser: bool,
+    /// Hide the quick colour palette alongside the track view.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub hide_track_colours: bool,
     /// The panel under the arrange view shows only its tabs.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub hide_dock: bool,
