@@ -114,10 +114,12 @@ pub(super) fn dial(syn: &Synthesiser, id: Inst, index: usize, label: &'static st
 fn link_dial(syn: &Synthesiser, id: Inst, target: u16, p: Param, value: f32, label: &'static str, color: Color, put: impl Fn(&mut Synthesiser, f32) + Clone + 'static) -> El {
     let norm = p.normalise(value);
     let bipolar = p.min < 0.0 && p.max > 0.0;
-    let rings: Vec<&Route> = syn.matrix.iter().filter(|r| r.on && r.target == target).collect();
-    let mut sh = arc_in(norm, bipolar, color, if rings.is_empty() { 13.0 } else { 10.5 });
-    for r in &rings {
-        sh = mod_ring(sh, norm, r.amount, 0.0, r.source.bipolar() || r.bipolar, 14.6, source_color(r.source));
+    let routes = syn.matrix.iter().filter(|r| r.target == target);
+    let active = routes.clone().filter(|r| r.on);
+    let count = active.clone().count();
+    let mut sh = arc_in(norm, bipolar, color, match count { 0 => 13.0, 1 => 10.5, _ => 8.5 });
+    for (index, r) in active.take(2).enumerate() {
+        sh = mod_ring(sh, norm, r.amount, 0.0, r.source.bipolar() || r.bipolar, 14.6 - 3.0 * index as f32, source_color(r.source));
     }
     let range = NumberRange { per_point: 0.004, min: 0.0, max: 1.0, reset: p.normalise(p.default) as f64 };
     let param = match syn.target(target) {
@@ -143,6 +145,13 @@ fn link_dial(syn: &Synthesiser, id: Inst, target: u16, p: Param, value: f32, lab
         })
         .on_payload_drop_as(move |s: &mut State, d: &SourceDrag, _, _| s.synth_connect(id, d.0, target));
     let dial = super::typing::typable(dial, &key, p, value, typed);
+    let mut hint = String::new();
+    for r in routes {
+        use std::fmt::Write;
+        if !hint.is_empty() { hint.push_str("  •  "); }
+        let _ = write!(hint, "{} {:+.1}%{}", r.source.label(), r.amount * 100.0, if r.on { "" } else { " (off)" });
+    }
+    let dial = if hint.is_empty() { dial } else { dial.help(format!("{label}  •  {hint}")) };
     match param {
         Some(i) => crate::midi_learn::on_dial(dial, Some(id.track), id.slot, i),
         None => dial,
@@ -1721,7 +1730,11 @@ pub fn view(s: &State, id: Inst, syn: &Synthesiser) -> El {
             None => (Vec::new(), None),
         }
     });
-    let tabs = row().gap(4.0).children(SynthTab::ALL.map(|t| chip(&format!("syn-tab-{}", t.name()), t.name(), s.synth_tab == t, CYAN(), t.name(), 76.0).on_press(move |s: &mut State| s.synth_tab = t)));
+    let tabs = row().key("syn-tabs").min_w(0.0).w_full().gap(4.0).flex_wrap().children(SynthTab::ALL.map(|t| {
+        let name = if t == SynthTab::Matrix && !syn.matrix.is_empty() { format!("Matrix ({})", syn.matrix.len()) } else { t.name().to_string() };
+        chip(&format!("syn-tab-{}", t.name()), &name, s.synth_tab == t, CYAN(), t.name(), if t == SynthTab::Matrix { 94.0 } else { 76.0 })
+            .on_press(move |s: &mut State| s.synth_tab = t)
+    }));
     let body = match s.synth_tab {
         SynthTab::Sound => col()
             .gap(10.0)
