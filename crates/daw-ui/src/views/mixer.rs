@@ -649,9 +649,20 @@ fn routing_folded() -> El {
     row().w_full().child(routing_toggle("Routing ▸"))
 }
 
+/// Mixer inserts always address the outer chain, even with a container open in the FX tab.
+fn toggle_insert(s: &mut State, owner: Option<TrackId>, k: usize, slot: u32) {
+    let Some(chain) = s.project.chain_of(owner) else { return };
+    if chain.get(k).is_none_or(|f| f.id != slot) { return }
+    let mut fx = chain.to_vec();
+    fx[k].bypass = !fx[k].bypass;
+    s.edit("Toggle FX bypass", Edit::SetFx { owner, fx });
+}
+
 fn insert_list(s: &State, fx: &[FxSlot], owner: &str, id: Option<TrackId>, g: Geo) -> El {
     let slots = fx.iter().enumerate().map(|(k, f)| {
-        let c = if s.plugin_problem(f).is_some() { GHOST() } else { format_color(f.format) };
+        let slot = f.id;
+        let power = super::blocks::power_switch(g.key(&format!("insert-on-{}-{k}", id.map_or(0, |t| t.0))), f, 20.0)
+            .on_press(move |s: &mut State| toggle_insert(s, id, k, slot));
         let plugin = f.plugin.is_some();
         row()
             .key(g.key(&format!("insert-{}-{k}", id.map_or(0, |t| t.0))))
@@ -665,15 +676,14 @@ fn insert_list(s: &State, fx: &[FxSlot], owner: &str, id: Option<TrackId>, g: Ge
                     s.open_plugin_editor(id, k);
                 }
             })
-            .px(7.0)
-            .gap(7.0)
+            .px(2.0)
+            .gap(4.0)
             .center_y()
             .radius(6.0)
             .fill(fg(0.035))
             .border(1.0, fg(0.07))
-            .opacity(if f.bypass { 0.5 } else { 1.0 })
-            .child(kit::dot(c, 6.0))
-            .child(text(f.name.clone()).font(SMALL).color(TEXT_2()).truncate().grow(1.0).min_w(0.0))
+            .child(power)
+            .child(text(f.name.clone()).font(SMALL).color(if f.bypass || s.plugin_problem(f).is_some() { FAINT() } else { TEXT_2() }).truncate().grow(1.0).min_w(0.0))
             .children(super::blocks::oversample_badge(f))
             .children(f.offline.then(|| text("off").font(TINY).color(GHOST()).help("Offline: its plugin is unloaded")))
     });
@@ -1076,6 +1086,66 @@ pub fn compact(s: &State, g: Geo) -> El {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn mixer_bypass_stays_on_the_outer_chain_when_editing_a_container() {
+        let mut s = State::new();
+        let mut t = s.project.new_track();
+        let id = t.id;
+        t.fx.push(FxSlot::container(vec![FxSlot::builtin(daw_core::Builtin::new("Delay").unwrap())]));
+        FxSlot::number(&mut t.fx);
+        let slot = t.fx[0].id;
+        s.project.tracks.push(t);
+        s.fx_inside = Some((Some(id), vec![slot]));
+        toggle_insert(&mut s, Some(id), 0, slot);
+        assert!(s.project.track(id).unwrap().fx[0].bypass);
+        assert!(!s.chain(Some(id))[0].bypass);
+        toggle_insert(&mut s, Some(id), 0, slot);
+        assert!(!s.project.track(id).unwrap().fx[0].bypass);
+    }
+
+    #[test]
+    fn mixer_switches_follow_reaper_slots_without_opening_or_removing_them() {
+        let mut s = State::new();
+        s.project = daw_core::rpp::read(r#"<REAPER_PROJECT
+<MASTERFXLIST
+BYPASS 1 0 0
+<JS utility/volume ""
+-3
+>
+>
+<TRACK
+FX 1
+<FXCHAIN
+BYPASS 1 0 0
+<JS utility/volume ""
+-6
+>
+BYPASS 0 0 0
+<JS utility/volume ""
+-12
+>
+>
+>
+>"#, std::path::Path::new(".")).unwrap();
+        let track = &s.project.tracks[0];
+        let key = format!("dock-insert-on-{}-0", track.id.0);
+        let original = track.fx.clone();
+        assert!(original[0].bypass && !original[1].bypass && s.project.master.fx[0].bypass);
+        s.big_mixer();
+        let mut rt = crate::cursor::window(s);
+        let mut time = 0.0;
+        crate::cursor::click_with(&mut rt, key.as_str(), Default::default(), &mut time);
+        let mut expected = original.clone();
+        expected[0].bypass = false;
+        assert_eq!(rt.state.project.tracks[0].fx, expected);
+        assert!(rt.state.project.master.fx[0].bypass);
+        crate::cursor::click_with(&mut rt, "dock-insert-on-0-0", Default::default(), &mut time);
+        assert!(!rt.state.project.master.fx[0].bypass);
+        rt.update(|s, _| { s.undo(); s.undo(); });
+        assert_eq!(rt.state.project.tracks[0].fx, original);
+        assert!(rt.state.project.master.fx[0].bypass);
+    }
 
     #[test]
     fn side_chain_keys_and_plugin_outputs_get_their_own_cables_labelled_where_they_land() {

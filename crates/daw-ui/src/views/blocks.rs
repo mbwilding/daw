@@ -260,17 +260,25 @@ pub(super) fn toggle_bypass(s: &mut State, owner: Option<TrackId>, k: usize) {
     })
 }
 
+/// The same on/bypass switch on the chain and each mixer insert.
+pub(super) fn power_switch(key: String, f: &FxSlot, size: f32) -> El {
+    let (ink, state, action) = if f.bypass {
+        (AMBER_TEXT(), "bypassed", "Enable")
+    } else {
+        (TEAL(), "on", "Bypass")
+    };
+    el().key(key).size(size, size).center().radius(5.0)
+        .fill(ink.alpha(0.12)).border(1.0, ink.alpha(0.38)).hover_fill(ink.alpha(0.26))
+        .child(crate::kit::icon::POWER.el(13.0, ink))
+        .role("switch")
+        .label(format!("{} {state}", f.name))
+        .help(format!("{action} {} without removing it", f.name))
+}
+
 fn block(s: &State, g: &Grid, owner: Option<TrackId>, k: usize, f: &FxSlot, focused: bool) -> El {
     let color = tint(f);
     let on = !f.bypass;
-    let power = el()
-        .key(format!("block-on-{k}"))
-        .size(14.0, 14.0)
-        .center()
-        .child(crate::kit::icon::POWER.el(13.0, if on { color } else { GHOST() }))
-        .role("switch")
-        .label(format!("{} on", f.name))
-        .help(if on { "Bypass this block" } else { "Turn this block on" })
+    let power = power_switch(format!("block-on-{k}"), f, if g.tall { 20.0 } else { 16.0 })
         .on_press(move |s: &mut State| toggle_bypass(s, owner, k));
     let bw = block_wide(g, k);
     let meter = el().h(3.0).w_full().radius(1.5).fill(fg(0.06)).child(el().h_full().w_full().radius(1.5).fill(color.alpha(if on { 0.9 } else { 0.25 })).live_w_frac(level(s, From::Slot(k))));

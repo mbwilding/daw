@@ -123,6 +123,12 @@ python scripts/compare_project.py session.rpp reference.wav --daw target/fast/da
 
 By default, frame counts must match. `--tail 1` accepts up to one second of extra audio at the end of the daw output and reports how many frames were excluded. Use `--limit -135` to enforce a maximum RMS difference for a deterministic fixture. The reader handles RIFF PCM16/24/32 and float32/64 WAVs. Silent or truncated renders fail. For effects with random variation, compare repeated reference renders before picking a limit.
 
+## Insert bypass
+
+The power switch in the FX chain and mixer reflects the imported slot's bypass flag. Teal means active and amber means bypassed. A bypassed hosted plug-in stays loaded. Offline is a separate setting. Import reads the saved RPP once. When REAPER disables the entire chain, the importer marks each slot bypassed.
+
+To test, make two copies of the two-instance Plini fixture below. In REAPER, uncheck the first effect in one copy and both effects in the other. Save and render each copy, then compare its RPP with its own WAV using `compare_project.py`. With both bypassed the residual measured −177.04 dBFS RMS. With only the first bypassed it measured −52.23 dBFS RMS. In the mixer, enable an imported bypassed effect, undo, and verify the other inserts and their settings stay unchanged.
+
 ## VST3 comparison
 
 For the plug-in test, use two tracks with two takes each. Select the second take on the left and first on the right. Insert Neural DSP Archetype Plini 2.0.1 VST3 on each track in REAPER and save the RPP there. Check that both hosts load the plug-ins. Repeat with parameter index 0 set to 0.5, stepped down to 0.2 for seconds 2–3 and then restored to 0.5 on both instances.
