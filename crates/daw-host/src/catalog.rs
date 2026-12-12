@@ -59,14 +59,23 @@ impl Catalog {
     /// JS effects match their path whatever its case, as REAPER on Windows and macOS does, and
     /// one missing from the catalog is looked for under each Effects folder.
     pub fn resolve(&self, format: Format, r: &daw_core::PluginRef) -> Option<PluginInfo> {
+        // A project may still reference a library which crashed the isolated scanner.
+        // Never retry that library in-process via the saved path.
+        let allowed = |path: &Path| !self.failed.iter().any(|f| daw_core::settings::same_file(&f.path, path));
         let same = |p: &PluginInfo| p.id == r.id || (format == Format::Js && p.id.eq_ignore_ascii_case(&r.id));
-        if let Some(p) = self.of(format).find(|p| same(p)) {
+        if let Some(p) = self.of(format).find(|p| same(p) && allowed(&p.path)) {
             return Some(p.clone());
         }
-        if let Some(path) = r.path.as_ref().filter(|p| p.exists())
-            && let Some(found) = describe(format, path).ok().and_then(|d| d.into_iter().find(|p| same(p)))
+        if let Some(path) = r.path.as_ref().filter(|p| allowed(p) && p.exists())
         {
-            return Some(found);
+            // A sandboxed slot must never probe its saved library in this process.
+            if r.sandboxed && format != Format::Js {
+                return Some(PluginInfo { format, path: path.clone(), id: r.id.clone(), vendor: r.vendor.clone(), name: r.id.clone(), instrument: r.instrument, version: String::new() });
+            }
+            if let Some(found) = describe(format, path).ok().and_then(|d| d.into_iter().find(|p| same(p)))
+            {
+                return Some(found);
+            }
         }
         #[cfg(feature = "js")]
         if format == Format::Js {
@@ -284,6 +293,17 @@ pub fn update_in<'a>(known: &Catalog, extra: impl Fn(Format) -> &'a [PathBuf], m
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn quarantined_libraries_cannot_be_revived_by_a_project_reference() {
+        let path = PathBuf::from("bad.clap");
+        let plugin = PluginInfo { format: Format::Clap, id: "bad".into(), path: path.clone(), name: "Broken".into(), vendor: String::new(), version: String::new(), instrument: false };
+        let r = plugin.reference();
+        let mut catalog = Catalog { plugins: vec![plugin], ..Default::default() };
+        assert!(catalog.resolve(Format::Clap, &r).is_some());
+        catalog.failed.push(Failed { format: Format::Clap, path, reason: "scanner crashed".into() });
+        assert!(catalog.resolve(Format::Clap, &r).is_none());
+    }
 
     #[test]
     fn every_format_has_somewhere_to_look() {

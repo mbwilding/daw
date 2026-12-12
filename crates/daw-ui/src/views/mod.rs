@@ -82,6 +82,7 @@ mod saturation;
 pub mod strip;
 pub mod missing;
 pub mod import_settings;
+pub mod import_report;
 pub mod save;
 pub mod toolbar;
 pub mod wavetable_edit;
@@ -236,6 +237,7 @@ impl State {
     pub fn dialog_open(&self) -> bool {
         self.metronome_open
             || self.transient_dialog
+            || self.report_open
             || self.settings_import.is_some()
             || self.prefs.is_some()
             || self.split_dialog
@@ -526,6 +528,7 @@ pub fn root(s: &State, z: Sizes) -> El {
     if let Some(m) = s.midi_imports.front() {
         root = root.child(midi_import::view(m));
     }
+    if s.report_open { root = root.child(import_report::view(s)); }
     if let Some(d) = &s.settings_import {
         root = root.child(import_settings::view(d));
     }

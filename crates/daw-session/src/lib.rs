@@ -4,6 +4,17 @@ pub mod import_settings;
 pub mod recording;
 pub mod edit;
 pub mod transport;
+pub mod report;
+pub mod live_notes;
+
+/// Queue media needed for the next engine sync, including selected channel
+/// views and custom clicks. The session does not own a device or decoder.
+pub fn request_media(p: &Project, click: &daw_core::settings::Metronome, mut request: impl FnMut(&Path)) {
+    for path in p.media().chain(click.samples()) { request(path); }
+    for key in p.tracks.iter().flat_map(|t| &t.items).filter(|i| i.channels.picks().is_some()).filter_map(daw_core::Item::source_key) {
+        request(&key);
+    }
+}
 
 use daw_core::{History, Project, file, gather::{self, Gathered, MediaMode}};
 use std::path::{Path, PathBuf};
@@ -17,13 +28,15 @@ pub struct Opened {
     pub path: Option<PathBuf>,
     pub found: file::Found,
     pub missing: Vec<PathBuf>,
+    pub report: Option<Vec<String>>,
 }
 
 pub fn open(path: &Path) -> Result<Opened, String> {
-    let (mut project, found) = file::open_found(path).map_err(|e| format!("Could not open {}: {e}", path.display()))?;
+    let file::Loaded { mut project, found, warnings } = file::open_report(path).map_err(|e| format!("Could not open {}: {e}", path.display()))?;
     project.name = project_name(path);
     let missing = missing_files(&project);
-    Ok(Opened { project, path: file::import_format(path).is_none().then(|| path.to_owned()), found, missing })
+    let report = file::import_format(path).map(|f| report::summary(f.name, &project, &missing, warnings));
+    Ok(Opened { project, report, path: file::import_format(path).is_none().then(|| path.to_owned()), found, missing })
 }
 
 pub fn destination(folder: &Path, name: &str, subfolder: bool) -> Result<PathBuf, String> {

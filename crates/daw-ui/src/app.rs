@@ -403,6 +403,8 @@ pub struct State {
     pub plugin_scan: Option<std::sync::mpsc::Receiver<daw_engine::daw_host::Catalog>>,
     pub plugin_scan_quiet: bool,
     pub plugin_scan_again: bool,
+    pub import_report: Option<Vec<String>>,
+    pub report_open: bool,
     pub settings_import: Option<views::import_settings::Dialog>,
     pub plugin_panel: Option<views::fx::PluginPanel>,
     /// The focused plugin's own editor, inside the FX panel.
@@ -797,6 +799,8 @@ impl State {
             plugin_scan: None,
             plugin_scan_quiet: false,
             plugin_scan_again: false,
+            import_report: None,
+            report_open: false,
             settings_import: None,
             plugin_panel: None,
             embedded: Default::default(),
@@ -832,12 +836,7 @@ impl State {
     pub fn sync(&mut self) {
         self.changes += 1;
         let view = crate::collab::engine_view(&self.project, self.collab.as_ref());
-        for path in view.media().chain(self.settings.metronome.samples()) {
-            self.media.request(path);
-        }
-        for key in view.tracks.iter().flat_map(|t| &t.items).filter(|i| i.channels.picks().is_some()).filter_map(daw_core::Item::source_key) {
-            self.media.request(&key);
-        }
+        daw_session::request_media(&view, &self.settings.metronome, |p| self.media.request(p));
         if let Some(e) = self.engine.as_mut() {
             e.set_metronome(&self.settings.metronome);
             let media = &self.media;
@@ -1630,8 +1629,11 @@ impl State {
             }
         }
         self.path = path;
+        self.import_report = None;
+        self.report_open = false;
         self.missing = None;
         self.project_io.replaced();
+        self.autosave.replaced();
         self.history = History::default();
         self.selected = self.project.tracks.first().map(|t| t.id);
         self.renaming = None;
@@ -1737,6 +1739,7 @@ impl State {
     pub(crate) fn accept_open(&mut self, path: &Path, opened: daw_session::Opened) {
         let found = opened.found;
         self.replace(opened.project, opened.path);
+        self.import_report = opened.report;
         self.missing = views::missing::Missing::new(opened.missing);
         if !found.is_empty() {
             self.history.touch();
@@ -1746,7 +1749,7 @@ impl State {
         }
         let shown = crate::kit::shown(path);
         self.notice = Some(match (file::import_format(path), found.len()) {
-            (Some(f), _) => format!("Opened {shown} from {}: save to keep it as a daw project", f.name),
+            (Some(f), _) => format!("Opened {shown} from {}: see File > Import report and save as a daw project", f.name),
             (None, 0) => format!("Opened {shown}"),
             (None, 1) => format!("Opened {shown}: found 1 moved file by name in its folder"),
             (None, n) => format!("Opened {shown}: found {n} moved files by name in its folder"),

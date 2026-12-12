@@ -110,6 +110,7 @@ fn make() -> Vec<Tool> {
         tool("about", "How this daw was built, as Help > About shows it: the version, the git commit (commit_label ends in -dirty when the tree had changes), the build date and profile (debug, fast or release), the Rust compiler, the target, and a report to paste into a bug report.", about),
         tool("headless", "Run the daw without its window, with the same project, engine and tools. Only call this when the user asks to work without the window: when no window is open the other tools say so, and the user should usually open daw instead. Optionally open a project.", headless),
         tool("settings", "Read the app settings (audio device, recording), or replace them, which reopens the audio device.", settings),
+        tool("import_report", "Show the last project import inventory, warnings and current plug-in status.", import_report),
         tool("import_settings", "Preview settings from a detected DAW or a portable reaper.ini. Pass the selected indices from the preview to import only those entries.", import_settings),
         tool("midi_learn", "This machine's MIDI controllers mapped to built-in effect and instrument parameters, as right-clicking a dial and choosing Learn MIDI does: list them, set one (a controller to a parameter, each kept to one mapping, with the part of the parameter's range it covers and whether it's inverted), remove one, or learn (the next controller moved maps to the parameter). Mapped controllers move their parameters as dragging the dial does: shared with collaborators and written by automation, one undo step per movement. The mappings stay on this machine.", midi_learn),
     ]
@@ -2994,6 +2995,10 @@ pub struct ImportSettingsArgs {
     /// Omit to preview. Pass zero-based indices to import.
     #[serde(default)]
     selected: Option<Vec<usize>>,
+}
+
+fn import_report(s: &mut State, _: Nothing, _: &mut Ctx) -> Result<Value, String> {
+    Ok(json!({"entries": crate::views::import_report::rows(s)}))
 }
 
 fn import_settings(s: &mut State, a: ImportSettingsArgs, _: &mut Ctx) -> Result<Value, String> {

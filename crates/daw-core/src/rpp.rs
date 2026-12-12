@@ -53,18 +53,27 @@ pub fn is_rpp(path: &Path) -> bool {
 
 /// Read the REAPER project at `path`, named after it, with its media found from its folder.
 pub fn load(path: &Path) -> Result<Project, FileError> {
+    load_report(path).map(|(project, _)| project)
+}
+
+pub(crate) fn load_report(path: &Path) -> Result<(Project, Vec<String>), FileError> {
     let bytes = std::fs::read(path)?;
     let dir = crate::file::folder(path)?;
-    let mut p = read(&String::from_utf8_lossy(&bytes), &dir).map_err(FileError::Decode)?;
+    let mut warnings = Vec::new();
+    let mut p = convert(&String::from_utf8_lossy(&bytes), &dir, &mut warnings).map_err(FileError::Decode)?;
     if let Some(stem) = path.file_stem() {
         p.name = stem.to_string_lossy().into_owned();
     }
-    Ok(p)
+    Ok((p, warnings))
 }
 
 /// Convert a REAPER project's text, with relative media paths found from `dir`. Anything it
 /// doesn't know is left out.
 pub fn read(text: &str, dir: &Path) -> Result<Project, String> {
+    convert(text, dir, &mut Vec::new())
+}
+
+fn convert(text: &str, dir: &Path, warnings: &mut Vec<String>) -> Result<Project, String> {
     let root = parse(text)?;
     let proj = root.chunks("REAPER_PROJECT").next().ok_or("not a REAPER project")?;
     let bgr = !proj.arg(1).is_some_and(|v| {
@@ -208,6 +217,32 @@ pub fn read(text: &str, dir: &Path) -> Result<Project, String> {
     item_groups(&mut p);
     p.assign_item_ids();
     share_pools(&mut p);
+    for (i, (chunk, track)) in proj.chunks("TRACK").zip(&p.tracks).enumerate() {
+        let name = format!("Track {} ({})", i + 1, track.name);
+        let lost = chunk.chunks("ITEM").count().saturating_sub(track.items.len());
+        if lost > 0 { warnings.push(format!("{name} skipped {lost} media items")); }
+        for l in chunk.lines().filter(|l| l.starts_with("AUXRECV ")) {
+            let fields = tokens(l).collect::<Vec<_>>();
+            if !recv_line(&fields, i).is_some_and(|r| r.from != i && r.from < p.tracks.len() && (r.audio || r.midi)) {
+                warnings.push(format!("{name} skipped receive {l}"));
+            }
+        }
+    }
+    fn inspect(c: &Chunk, warnings: &mut Vec<String>, depth: usize) {
+        if depth > 64 { return }
+        for child in c.nodes.iter().filter_map(|n| match n { Node::Chunk(x) => Some(x), _ => None }) {
+            match child.name() {
+                "VIDEO_EFFECT" | "DX" | "LV2" | "ARA" => warnings.push(format!("Unsupported {} {}", child.name(), child.arg(0).unwrap_or_default())),
+                "VST" | "CLAP" | "AU" | "JS" if matches!(c.name(), "FXCHAIN" | "FXCHAIN_REC" | "TAKEFX" | "MASTERFXLIST" | "CONTAINER") => {
+                    if child.name() != "JS" && !child.arg(0).is_some_and(|s| s.contains(':')) {
+                        warnings.push(format!("Unrecognised {} header {}", child.name(), child.arg(0).unwrap_or_default()));
+                    }
+                }
+                _ => inspect(child, warnings, depth + 1),
+            }
+        }
+    }
+    inspect(proj, warnings, 0);
     Ok(p)
 }
 
@@ -705,7 +740,7 @@ struct Recv {
     send: TrackSend,
     audio: bool,
     midi: bool,
-    lanes: Vec<(SendEnv, Curve, bool)>,
+    lanes: Vec<(SendEnv, Lane)>,
 }
 
 /// Which of a send's controls an envelope moves.
@@ -756,16 +791,16 @@ fn tracks(proj: &Chunk, cx: &Cx, p: &mut Project) -> Vec<GroupFlags> {
         let to = p.tracks[r.to].id;
         let id = SendId(p.alloc_id().0);
         let Some(src) = p.tracks.get_mut(r.from) else { continue };
-        let midi_items = src.items.iter().any(|i| i.notes().is_some());
         let signal = match (r.audio, r.midi) {
-            (true, true) if midi_items => SendSignal::Both,
-            (true, _) => SendSignal::Audio,
+            (true, true) => SendSignal::Both,
+            (true, false) => SendSignal::Audio,
             (false, true) => SendSignal::Midi,
             (false, false) => continue,
         };
         src.sends.push(TrackSend { to, signal, id, ..r.send });
-        for (kind, curve, off) in r.lanes {
-            src.automation.push(Lane { curve, off, ..Lane::new(kind.target(id)) });
+        for (kind, mut lane) in r.lanes {
+            lane.target = kind.target(id);
+            src.automation.push(lane);
         }
     }
     flags
@@ -799,8 +834,10 @@ fn track(c: &Chunk, t: &mut Track, cx: &Cx, index: usize, recvs: &mut Vec<Recv>,
                     "AUXMUTEENV" => (SendEnv::Mute, Scale::Unmute),
                     _ => continue,
                 };
-                if let (true, Some(r), Some((curve, off))) = (open, recvs.last_mut(), envelope(e, kind.1)) {
-                    r.lanes.push((kind.0, curve, off));
+                if open && let Some(r) = recvs.last_mut()
+                    && let Some(lane) = lane(e, kind.1, &cx.auto_pools, Lane::new(kind.0.target(SendId(0))))
+                {
+                    r.lanes.push((kind.0, lane));
                 }
             }
             _ => {}
@@ -1908,6 +1945,7 @@ fn plugin(c: &Chunk) -> Option<FxSlot> {
     };
     let (name, vendor) = name_vendor(rest.trim());
     let mut state = BTreeMap::new();
+    let wrapped = (format != PluginFormat::Clap).then(|| decode(c)).flatten();
     let mut params = Params::default();
     let mut put = |key: &str, bytes: &[u8]| {
         if !bytes.is_empty() {
@@ -1916,7 +1954,7 @@ fn plugin(c: &Chunk) -> Option<FxSlot> {
     };
     let id = match format {
         PluginFormat::Vst3 => {
-            if let Some((body, _)) = decode(c).as_deref().and_then(|d| unwrap_vst(d, true)) {
+            if let Some((body, _)) = wrapped.as_deref().and_then(|d| unwrap_vst(d, true)) {
                 let (processor, controller) = split_vst3(body);
                 put("processor", processor);
                 put("controller", controller);
@@ -1924,7 +1962,7 @@ fn plugin(c: &Chunk) -> Option<FxSlot> {
             c.head.iter().skip(2).find_map(|a| a.split_once('{')).map(|(_, h)| h.trim_end_matches('}').to_ascii_uppercase()).unwrap_or_default()
         }
         PluginFormat::Vst2 => {
-            match decode(c).as_deref().and_then(|d| unwrap_vst(d, true)) {
+            match wrapped.as_deref().and_then(|d| unwrap_vst(d, true)) {
                 Some((body, true)) => put("chunk", body),
                 Some((body, false)) => params = vst2_params(body),
                 None => {}
@@ -1940,7 +1978,7 @@ fn plugin(c: &Chunk) -> Option<FxSlot> {
             c.arg(1).unwrap_or_default().to_string()
         }
         _ => {
-            if let Some((body, _)) = decode(c).as_deref().and_then(|d| unwrap_vst(d, false)) {
+            if let Some((body, _)) = wrapped.as_deref().and_then(|d| unwrap_vst(d, false)) {
                 put("class-info", body);
             }
             let code = |i: usize| c.arg(i).and_then(|n| n.parse::<i64>().ok()).filter(|&n| n > 0).map(|n| String::from_utf8_lossy(&(n as u32).to_be_bytes()).into_owned());
@@ -1950,13 +1988,17 @@ fn plugin(c: &Chunk) -> Option<FxSlot> {
             }
         }
     };
+    // Keep opaque payloads even if this version cannot interpret the wrapper.
+    if state.is_empty() && params.is_empty() && let Some(bytes) = wrapped.as_deref().filter(|d| !d.is_empty()) {
+        state.insert("reaper-raw".into(), Blob::from_bytes(bytes));
+    }
     let mut r = PluginRef::new(id, vendor, None);
     r.instrument = instrument;
     r.state = state;
     r.params = params;
     let pins = match format {
         PluginFormat::Clap => clap_pins(c),
-        _ => decode(c).as_deref().and_then(header_pins),
+        _ => wrapped.as_deref().and_then(header_pins),
     };
     let shown = match format {
         PluginFormat::Vst2 | PluginFormat::Vst3 => c.arg(3),
@@ -4979,6 +5021,29 @@ GROUP_FLAGS {}
     /// scaling, -6 dB then +6 dB a second apart; on pan and width, 0.5 then -0.5. Then the
     /// second item of a pool placed with an offset, rate, baseline and amplitude and not
     /// looping.
+    #[test]
+    fn live_midi_and_pooled_send_automation_survive_without_source_items() {
+        let p = project("TEMPO 60 4 4 0
+            <POOLEDENV
+              ID 1
+              SRCLEN 4
+              PPT 0 0.75 0 0 0
+              PPT 1 0.25 0 0 0
+            >
+            <TRACK
+            >
+            <TRACK
+              AUXRECV 0 0 1 0 0 0 0 0 0 -1:U 0 -1 ''
+              <AUXPANENV
+                POOLEDENVINST 1 2 4 0 1 0 0.5 1 1 0 0 1 0 0 0.012 0 1
+              >
+            >");
+        let t = &p.tracks[0];
+        assert_eq!(t.sends[0].signal, SendSignal::Both);
+        assert_eq!(t.automation[0].target, Target::SendPan { send: t.sends[0].id });
+        assert_eq!(t.automation[0].items.len(), 1);
+    }
+
     #[test]
     fn automation_items_place_their_pooled_patterns() {
         let p = project(

@@ -245,7 +245,7 @@ impl Plugin {
     /// Bring back what the project saved: the plugin's own state first, then any parameter
     /// whose saved value differs from what that state gave, so edits to the file take effect.
     pub fn restore(&mut self, r: &PluginRef) -> Result<()> {
-        let parts = r.state.iter().map(|(k, b)| Ok((k.clone(), b.to_bytes().map_err(Error)?))).collect::<Result<Vec<_>>>()?;
+        let parts = r.state.iter().filter(|(k, _)| k.as_str() != "reaper-raw").map(|(k, b)| Ok((k.clone(), b.to_bytes().map_err(Error)?))).collect::<Result<Vec<_>>>()?;
         if !parts.is_empty() {
             self.driver.load(&parts)?;
         }
@@ -290,7 +290,9 @@ impl Plugin {
                 self.values[i] = v;
             }
         }
+        let raw = r.state.remove("reaper-raw");
         r.state = parts.into_iter().map(|(k, b)| (k, Blob::from_bytes(&b))).collect();
+        if let Some(raw) = raw { r.state.insert("reaper-raw".into(), raw); }
         r.params = Params(self.params.iter().zip(&self.names).zip(&self.values).filter(|((p, _), _)| !p.hidden).map(|((_, n), &v)| (n.clone(), tidy(v))).collect());
         self.known = r.params.clone();
         self.dirty = false;

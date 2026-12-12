@@ -143,6 +143,7 @@ fn file_menu(s: &State) -> PopupMenu {
         .item(item("example", "Open the example song"))
         .submenu("Recent projects", recent_menu(s))
         .item(item("find-missing", "Find missing media…"))
+        .item(item("import-report", "Import report…").enabled(s.import_report.is_some()))
         .item(item("import-settings", "Import settings…"))
         .item(item("recover", "Recover unsaved changes").enabled(s.recovery.is_some()))
         .item(item("discard-recovery", "Discard unsaved changes from last time").enabled(s.recovery.is_some()))
@@ -616,6 +617,7 @@ pub enum Cmd {
     InsertMedia,
     RescanPlugins,
     ImportSettings,
+    ImportReport,
     PluginPictures,
     Split,
     ItemCopy,
@@ -1079,6 +1081,7 @@ impl Cmd {
             "crash-reports" => Cmd::CrashReports,
             "actions" => Cmd::Actions,
             "rescan-plugins" => Cmd::RescanPlugins,
+            "import-report" => Cmd::ImportReport,
             "import-settings" => Cmd::ImportSettings,
             "js-new" => Cmd::JsNew,
             "js-edit" => Cmd::JsEdit,
@@ -1626,6 +1629,7 @@ pub fn run(s: &mut State, cmd: Cmd) -> Ran {
             return Ran::Ui(Ui::CrashReports);
         }
         Cmd::RescanPlugins => s.rescan_plugins(),
+        Cmd::ImportReport => s.report_open = s.import_report.is_some(),
         Cmd::ImportSettings => s.offer_settings_import(false),
         Cmd::JsNew => {
             if let Err(e) = s.new_js_effect() {

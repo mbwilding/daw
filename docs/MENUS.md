@@ -24,6 +24,7 @@ The menu bar, left to right. In a narrow window they fold into one menu, so ever
 | Recent projects > Each recent project | `recent-{n}` |
 | Recent projects > Clear recent projects | `recent-clear` |
 | Find missing media… | `find-missing` |
+| Import report… | `import-report` |
 | Import settings… | `import-settings` |
 | Recover unsaved changes | `recover` |
 | Discard unsaved changes from last time | `discard-recovery` |

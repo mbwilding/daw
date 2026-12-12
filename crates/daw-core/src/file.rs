@@ -74,6 +74,23 @@ pub fn save_copy(project: &Project, path: &Path) -> Result<(), FileError> {
     write(&to_string(project)?, path)
 }
 
+/// Keep the recovery destination and the snapshot in the same atomic write.
+/// A YAML comment keeps this readable by older versions as an ordinary project.
+pub fn save_recovery(project: &Project, path: &Path, original: Option<&Path>) -> Result<(), FileError> {
+    let original = serde_json::to_string(&original.map(|p| p.to_string_lossy())).map_err(|e| FileError::Decode(e.to_string()))?;
+    let text = format!("# daw-original {original}\n{}", to_string(project)?);
+    write(&text, path)
+}
+
+pub fn recovery_original(path: &Path, legacy: &Path) -> Option<PathBuf> {
+    use std::io::{BufRead, BufReader};
+    let line = BufReader::new(std::fs::File::open(path).ok()?).lines().next()?.ok()?;
+    if let Some(json) = line.strip_prefix("# daw-original ") {
+        return serde_json::from_str::<Option<PathBuf>>(json).ok().flatten();
+    }
+    std::fs::read_to_string(legacy).ok().filter(|s| !s.is_empty()).map(PathBuf::from)
+}
+
 pub fn load(path: &Path) -> Result<Project, FileError> {
     read(path).map(|(p, _)| p)
 }
@@ -101,12 +118,22 @@ pub struct Format {
     pub name: &'static str,
     pub extension: &'static str,
     pub native: bool,
-    load: fn(&Path) -> Result<(Project, Found), FileError>,
+    load: fn(&Path) -> Result<Loaded, FileError>,
+}
+
+pub struct Loaded {
+    pub project: Project,
+    pub found: Found,
+    pub warnings: Vec<String>,
+}
+
+fn native(path: &Path) -> Result<Loaded, FileError> {
+    read(path).map(|(project, found)| Loaded { project, found, warnings: Vec::new() })
 }
 
 pub const FORMATS: &[Format] = &[
-    Format { name: "daw", extension: EXTENSION, native: true, load: read },
-    Format { name: "REAPER", extension: crate::rpp::EXTENSION, native: false, load: |path| crate::rpp::load(path).map(|p| (p, Found::new())) },
+    Format { name: "daw", extension: EXTENSION, native: true, load: native },
+    Format { name: "REAPER", extension: crate::rpp::EXTENSION, native: false, load: |path| crate::rpp::load_report(path).map(|(project, warnings)| Loaded { project, found: Found::new(), warnings }) },
 ];
 
 pub fn format(path: &Path) -> Option<&'static Format> {
@@ -123,8 +150,11 @@ pub fn open(path: &Path) -> Result<Project, FileError> {
 }
 
 pub fn open_found(path: &Path) -> Result<(Project, Found), FileError> {
-    // Keep accepting native files saved without a recognised extension.
-    format(path).map_or_else(|| read(path), |f| (f.load)(path))
+    open_report(path).map(|r| (r.project, r.found))
+}
+
+pub fn open_report(path: &Path) -> Result<Loaded, FileError> {
+    format(path).map_or_else(|| native(path), |f| (f.load)(path))
 }
 
 pub fn is_project(path: &Path) -> bool {

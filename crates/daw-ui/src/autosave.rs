@@ -37,22 +37,44 @@ fn remove(files: Option<(PathBuf, PathBuf)>) {
     }
 }
 
+/// Never overwrite a previous unanswered recovery. Keep a standalone native
+/// project beside it before promoting the next snapshot.
+fn promote(auto: &std::path::Path, legacy: &std::path::Path, project: &std::path::Path, sidecar: &std::path::Path) -> std::io::Result<()> {
+    if project.exists() {
+        let stamp = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).unwrap_or_default().as_nanos();
+        let archive = project.with_file_name(format!("recovery-{stamp}.{}", file::EXTENSION));
+        let mut out = std::fs::OpenOptions::new().create_new(true).write(true).open(&archive)?;
+        std::io::copy(&mut std::fs::File::open(project)?, &mut out)?;
+        out.sync_all()?;
+        log::info!("Kept earlier recovery in {}", archive.display());
+    }
+    std::fs::rename(auto, project)?;
+    if legacy.exists() { std::fs::rename(legacy, sidecar)?; }
+    Ok(())
+}
+
 impl State {
     /// Write the project aside if it has changed and isn't saved. Clears the autosave once the
     /// project is saved.
     pub fn autosave_tick(&mut self) {
-        if let Some((revision, done)) = &self.autosave.saving
-            && let Ok(saved) = done.try_recv()
-        {
-            if saved {
-                self.autosave.revision = Some(*revision);
+        if let Some((revision, done)) = &self.autosave.saving {
+            match done.try_recv() {
+                Err(std::sync::mpsc::TryRecvError::Empty) => return,
+                Ok(true) if self.autosave.stale => remove(files()),
+                Ok(true) => {
+                    self.autosave.revision = Some(*revision);
+                    self.autosave.release_recovered();
+                }
+                _ => self.notice = Some("Autosave failed. Save manually while daw retries.".into()),
             }
+            self.autosave.stale = false;
             self.autosave.saving = None;
         }
-        if !self.autosave.enabled {
+        if !self.autosave.enabled || self.autosave.paused {
             return;
         }
         if !self.history.dirty() {
+            self.autosave.release_recovered();
             if self.autosave.revision.take().is_some() {
                 remove(files());
             }
@@ -64,25 +86,29 @@ impl State {
         }
         self.autosave.at = Some(Instant::now());
         self.capture_plugins();
-        let Some((file, path)) = files() else { return };
-        let original = self.path.as_ref().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
+        let Some((file, _)) = files() else { return };
+        let original = self.path.clone();
         let project = self.project.clone();
         let done = self.on_thread("autosave", move || {
             let _ = file.parent().map(std::fs::create_dir_all);
-            file::save_copy(&project, &file).is_ok() && std::fs::write(&path, original).is_ok()
+            file::save_recovery(&project, &file, original.as_deref()).is_ok()
         });
-        self.autosave.saving = done.ok().map(|done| (revision, done));
+        match done {
+            Ok(done) => self.autosave.saving = Some((revision, done)),
+            Err(e) => self.notice = Some(format!("Could not start autosave. {e}")),
+        }
     }
 
     /// Look for an autosave left behind by a session that ended with unsaved changes, or one
     /// still unanswered from an earlier start, and offer it back.
     pub fn check_recovery(&mut self) {
         let (Some((auto, auto_path)), Some((project, path))) = (files(), kept()) else { return };
-        if auto.exists() && std::fs::rename(&auto, &project).is_ok() {
-            let _ = std::fs::rename(&auto_path, &path);
+        if auto.exists() && let Err(e) = promote(&auto, &auto_path, &project, &path) {
+            self.autosave.paused = true;
+            self.notice = Some(format!("Autosave paused to preserve previous work. {e}"));
         }
         let Ok(meta) = std::fs::metadata(&project) else { return };
-        let original = std::fs::read_to_string(&path).ok().filter(|p| !p.is_empty()).map(PathBuf::from);
+        let original = file::recovery_original(&project, &path);
         let name = file::load(&project).map(|p| p.name).unwrap_or_else(|_| "Untitled".into());
         self.offer_recovery(Recovery { name, original, saved: meta.modified().unwrap_or(SystemTime::now()) });
     }
@@ -111,7 +137,8 @@ impl State {
                 self.replace_project(p, r.original);
                 self.missing = crate::views::missing::Missing::new(missing);
                 self.history.touch();
-                remove(kept());
+                // Another crash before the next save must still be recoverable.
+                self.autosave.recovered = true;
                 self.notice = Some("Recovered unsaved changes. Save to keep them.".into());
             }
             Err(e) => {
@@ -131,10 +158,27 @@ impl State {
 #[derive(Debug, Default)]
 pub struct Autosave {
     pub enabled: bool,
+    paused: bool,
+    stale: bool,
+    recovered: bool,
     revision: Option<u64>,
     at: Option<Instant>,
     /// The revision being written on a thread, which says whether it was.
     saving: Option<(u64, std::sync::mpsc::Receiver<bool>)>,
+}
+
+impl Autosave {
+    fn release_recovered(&mut self) {
+        if std::mem::take(&mut self.recovered) { remove(kept()); }
+    }
+
+    pub(crate) fn replaced(&mut self) {
+        // Revisions restart at zero in every project.
+        self.stale = self.saving.is_some();
+        self.at = None;
+        if self.revision.take().is_some() { remove(files()); }
+        self.recovered = false;
+    }
 }
 
 /// "3 minutes ago" and the like.
@@ -147,5 +191,42 @@ pub fn ago(t: SystemTime) -> String {
         3600..7200 => "an hour ago".into(),
         7200..86_400 => format!("{} hours ago", secs / 3600),
         _ => format!("{} days ago", secs / 86_400),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn disconnected_workers_allow_another_autosave() {
+        let mut state = State::new();
+        let (tx, rx) = std::sync::mpsc::channel();
+        state.autosave.saving = Some((1, rx));
+        drop(tx);
+        state.autosave_tick();
+        assert!(state.autosave.saving.is_none());
+        assert!(state.autosave.revision.is_none());
+    }
+
+    #[test]
+    fn another_crash_keeps_the_previous_unanswered_project() {
+        let dir = daw_core::scratch::path("recover");
+        std::fs::create_dir_all(&dir).unwrap();
+        let (auto, keep) = (dir.join("auto.daw"), dir.join("recovery.daw"));
+        let (old, path) = (dir.join("auto.path"), dir.join("recovery.path"));
+        let mut p = daw_core::Project { name: "First".into(), ..Default::default() };
+        file::save_copy(&p, &auto).unwrap();
+        std::fs::write(&old, "prior.daw").unwrap();
+        promote(&auto, &old, &keep, &path).unwrap();
+        assert_eq!(file::recovery_original(&keep, &path), Some("prior.daw".into()));
+        p.name = "Second".into();
+        file::save_recovery(&p, &auto, None).unwrap();
+        promote(&auto, &old, &keep, &path).unwrap();
+        assert_eq!(file::recovery_original(&keep, &path), None);
+        assert_eq!(file::load(&keep).unwrap().name, "Second");
+        let archive = std::fs::read_dir(&dir).unwrap().flatten().find(|f| f.file_name().to_string_lossy().starts_with("recovery-")).unwrap();
+        assert_eq!(file::load(&archive.path()).unwrap().name, "First");
+        std::fs::remove_dir_all(dir).unwrap();
     }
 }

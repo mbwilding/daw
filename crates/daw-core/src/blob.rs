@@ -24,7 +24,8 @@ pub enum Blob {
     Text(String),
     /// JUCE XML that doesn't map onto keys, as written.
     JuceText(String),
-    Base64(String),
+    /// Unstructured chunks are often megabytes. Snapshots and undo share their immutable bytes.
+    Base64(#[schemars(with = "String")] std::sync::Arc<str>),
 }
 
 const JUCE_MAGIC: &[u8; 4] = b"VC2!";
@@ -52,7 +53,7 @@ impl Blob {
                 None => Blob::JuceText(xml.to_string()),
             };
         }
-        let Some(text) = std::str::from_utf8(bytes).ok().filter(|s| readable(s)) else { return Blob::Base64(base64(bytes)) };
+        let Some(text) = std::str::from_utf8(bytes).ok().filter(|s| readable(s)) else { return Blob::Base64(base64(bytes).into()) };
         let start = text.trim_start();
         let structured = if start.starts_with('<') {
             plist(text).map(Blob::Plist).or_else(|| structured_xml(text).map(Blob::Xml))
@@ -470,6 +471,8 @@ mod tests {
             assert_eq!(matches!(b, Blob::Text(_)), text, "{b:?}");
         }
         let big: Vec<u8> = (0..1000u32).map(|i| (i * 7) as u8).collect();
-        assert!(matches!(round_trip(&big), Blob::Base64(_)));
+        let blob = round_trip(&big);
+        let (Blob::Base64(a), Blob::Base64(b)) = (&blob, blob.clone()) else { panic!() };
+        assert!(std::sync::Arc::ptr_eq(a, &b));
     }
 }
