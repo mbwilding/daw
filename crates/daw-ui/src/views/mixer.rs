@@ -704,7 +704,9 @@ fn insert_list(s: &State, fx: &[FxSlot], owner: &str, id: Option<TrackId>, g: Ge
             .child(text("+").font(SMALL).color(GHOST()))
             .on_press_tx(move |s: &mut State, tx: &mut rune_ui::Tx| s.open_fx_picker(id, tx));
     let list = col().key(g.key(&format!("inserts-{}", id.map_or(0, |t| t.0)))).gap(4.0).grow(1.0).min_h(0.0).scroll(rune_ui::ScrollSpec::default()).children(slots).child(add);
-    col().gap(4.0).h(g.inserts as f32 * 28.0 + 14.0).child(caption("Inserts")).child(list)
+    let power = super::fx_chain::chain_switch(s, id, &g.key(&format!("inserts-power-{}", id.map_or(0, |t| t.0))));
+    let title = row().h(22.0).center_y().justify_between().child(caption("Inserts")).children(power);
+    col().gap(4.0).h(g.inserts as f32 * 28.0 + 22.0).child(title).child(list)
 }
 
 /// The strip's sends: drag one for its level, right click it for the rest, + for another.
@@ -1145,6 +1147,13 @@ BYPASS 0 0 0
         rt.update(|s, _| { s.undo(); s.undo(); });
         assert_eq!(rt.state.project.tracks[0].fx, original);
         assert!(rt.state.project.master.fx[0].bypass);
+        let chain_key = format!("dock-inserts-power-{}", rt.state.project.tracks[0].id.0);
+        crate::cursor::click_with(&mut rt, chain_key.as_str(), Default::default(), &mut time);
+        assert!(rt.state.project.tracks[0].fx_bypass);
+        assert_eq!(rt.state.project.tracks[0].fx, original);
+        crate::cursor::click_with(&mut rt, chain_key.as_str(), Default::default(), &mut time);
+        assert!(!rt.state.project.tracks[0].fx_bypass);
+        assert_eq!(rt.state.project.tracks[0].fx, original);
     }
 
     #[test]

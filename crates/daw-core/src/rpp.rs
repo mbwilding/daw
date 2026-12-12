@@ -103,7 +103,6 @@ fn convert(text: &str, dir: &Path, warnings: &mut Vec<String>) -> Result<Project
     let auto_pools = AutoPools { chunks, tempo: TempoMap::new(p.tempo.clone()) };
     let cx = Cx { dir, pan_mode, finder: crate::paths::Finder::new(dir), tempo: TempoMap::new(p.tempo.clone()), bgr, pools, rate, track_notes, auto_pools, pitch_mode };
     let (mut selection, mut loop_points) = (None, None);
-    let mut master_fx = true;
     let mut opened = crate::project::Opened::default();
     let mut render = RenderLines::default();
     let mut master_outs = Vec::new();
@@ -132,7 +131,7 @@ fn convert(text: &str, dir: &Path, warnings: &mut Vec<String>) -> Result<Project
         "MASTERMUTESOLO" => p.master.mute = int(v, 1).unwrap_or(0) & 1 != 0,
         "MASTERTRACKVIEW" => p.master.hide_in_arrange = int(v, 1) == Some(0),
         "MIXERUIFLAGS" => p.master.hide_in_mixer = int(v, 2).unwrap_or(0) & 256 != 0,
-        "MASTER_FX" => master_fx = flag(v, 1),
+        "MASTER_FX" => p.master.fx_bypass = !flag(v, 1),
         "MASTER_NCH" => p.master.channels = crate::chans::clamp_channels(int(v, 1).unwrap_or(2).clamp(2, crate::chans::MAX_CHANNELS as i64) as u8),
         "MARKER" => marker(v, &cx, &mut p, &mut open),
         "MASTERHWOUT" => master_outs.extend(hw_out(v)),
@@ -202,7 +201,7 @@ fn convert(text: &str, dir: &Path, warnings: &mut Vec<String>) -> Result<Project
     p.master.automation = lanes(proj, &cx.auto_pools, &[("MASTERVOLENV2", Target::Volume, Scale::Gain), ("MASTERVOLENV", Target::Volume, Scale::Gain), ("MASTERPANENV2", Target::Pan, Scale::Flip), ("MASTERPANENV", Target::Pan, Scale::Flip), ("MASTERMUTEENV", Target::Mute, Scale::Unmute), ("MASTERPLAYSPEEDENV", Target::PlayRate, Scale::Rate)]);
     p.master.automation.retain(|l| l.target != Target::PlayRate || !(l.off && l.items.is_empty() && l.curve.points.iter().all(|q| (q.value - 1.0).abs() < 1e-9)));
     if let Some(c) = proj.chunk("MASTERFXLIST") {
-        let chain = fx_chain(c, master_fx, p.master.channels as usize, &cx.auto_pools);
+        let chain = fx_chain(c, p.master.channels as usize, &cx.auto_pools);
         (p.master.fx, p.master.fx_oversample, p.master.fx_pdc) = (chain.slots, chain.oversample, chain.pdc);
         p.master.automation.extend(chain.lanes);
         learned(&mut p, None, chain.learned);
@@ -850,7 +849,6 @@ fn tracks(proj: &Chunk, cx: &Cx, p: &mut Project) -> Vec<GroupFlags> {
 /// second number says) and its group flags.
 fn track(c: &Chunk, t: &mut Track, cx: &Cx, index: usize, recvs: &mut Vec<Recv>, maps: &mut Vec<crate::midi_map::MidiMap>) -> (i64, i64, GroupFlags) {
     let mut bus = (0, 0);
-    let mut fx_on = true;
     let mut flags = [0u64; GROUP_FIELDS];
     let (mut fixed, mut lane_count, mut solo, mut lane_names) = (false, 0usize, None::<Vec<u64>>, Vec::new());
     let (mut lane_flags, mut lane_rec, mut comp) = ((9, 0), (-1, -1), Vec::new());
@@ -931,7 +929,7 @@ fn track(c: &Chunk, t: &mut Track, cx: &Cx, index: usize, recvs: &mut Vec<Recv>,
             t.parent_chans.to = (int(v, 2).unwrap_or(0).max(0) / 2).min(crate::chans::MAX_PAIRS as i64 - 1) as u8;
         }
         "NCHAN" => t.channels = crate::chans::clamp_channels(int(v, 1).unwrap_or(2).clamp(2, crate::chans::MAX_CHANNELS as i64) as u8),
-        "FX" => fx_on = flag(v, 1),
+        "FX" => t.fx_bypass = !flag(v, 1),
         "BEAT" => t.timebase = timebase(num(v, 1)),
         "AUTOMODE" => t.auto_mode = automation_mode(int(v, 1)),
         "SHOWINMIX" => {
@@ -966,14 +964,14 @@ fn track(c: &Chunk, t: &mut Track, cx: &Cx, index: usize, recvs: &mut Vec<Recv>,
     t.automation = lanes(c, &cx.auto_pools, &[("VOLENV2", Target::Volume, Scale::Gain), ("PANENV2", Target::Pan, Scale::Flip), ("WIDTHENV2", Target::Width, Scale::Width), ("MUTEENV", Target::Mute, Scale::Unmute)]);
     let freeze = c.chunk("FREEZE");
     if let Some(fx) = freeze.and_then(|f| f.chunk("FXCHAIN")).or(c.chunk("FXCHAIN")) {
-        let chain = fx_chain(fx, fx_on, t.channels as usize, &cx.auto_pools);
+        let chain = fx_chain(fx, t.channels as usize, &cx.auto_pools);
         t.channels = crate::chans::clamp_channels(chain.width as u8);
         (t.fx, t.fx_oversample, t.fx_pdc) = (chain.slots, chain.oversample, chain.pdc);
         t.automation.extend(chain.lanes);
         maps.extend(chain.learned.into_iter().map(|(fx, param, control)| crate::midi_map::MidiMap::new(crate::midi_map::MidiTarget { owner: Some(t.id), fx, param }, control)));
     }
     if let Some(fx) = c.chunk("FXCHAIN_REC") {
-        let chain = fx_chain(fx, true, t.channels as usize, &cx.auto_pools);
+        let chain = fx_chain(fx, t.channels as usize, &cx.auto_pools);
         (t.input_fx, t.input_fx_oversample, t.input_fx_pdc) = (chain.slots, chain.oversample, chain.pdc);
     }
     t.items = c.chunks("ITEM").filter_map(|i| item(i, cx)).collect();
@@ -1563,15 +1561,15 @@ struct Chain {
     next: u32,
 }
 
-/// A chain's plugins in order, each bypassed as the `BYPASS` line before it says, and all of
-/// them when the chain is off, with the lanes of their parameter envelopes, on a track of
+/// A chain's plugins in order, each bypassed as the `BYPASS` line before it says,
+/// with the lanes of their parameter envelopes, on a track of
 /// `channels`. Effects REAPER runs in parallel hear what the one before heard and play beside
 /// it; containers become slots holding chains of their own.
-fn fx_chain(c: &Chunk, on: bool, channels: usize, pools: &AutoPools) -> Chain {
+fn fx_chain(c: &Chunk, channels: usize, pools: &AutoPools) -> Chain {
     let width = container_width(c, 0).max(channels).min(crate::chans::MAX_CHANNELS as usize);
     let mut chain = Chain { width, next: 1, ..Chain::default() };
     let mut slots = Vec::new();
-    chain_into(c, on, &mut chain, &mut slots, Reach { width, depth: 0, pools });
+    chain_into(c, &mut chain, &mut slots, Reach { width, depth: 0, pools });
     let count = chain.next.saturating_sub(1);
     crate::container::visit_mut(&mut slots, &mut |s| {
         for m in &mut s.mods {
@@ -1586,7 +1584,7 @@ fn fx_chain(c: &Chunk, on: bool, channels: usize, pools: &AutoPools) -> Chain {
 /// read as a project's chain is.
 pub fn fx_chain_file(text: &str) -> Result<Vec<FxSlot>, String> {
     let root = parse(text)?;
-    Ok(fx_chain(&root, true, 2, &AutoPools::new()).slots)
+    Ok(fx_chain(&root, 2, &AutoPools::new()).slots)
 }
 
 /// MIDI controls learned to plugin parameters, as this machine's mappings for the chain of
@@ -1699,7 +1697,7 @@ fn hear(list: &mut Vec<Link>, link: Link, width: usize) {
 /// doubling count, and the oversampling of a whole chain as `FX_OVERSAMPLE` ahead of its
 /// effects. A container's (`NEXT_FX_OVERSAMPLE` before it, or `FX_OVERSAMPLE` inside) is the
 /// container slot's, which its effects run at together.
-fn chain_into(c: &Chunk, on: bool, chain: &mut Chain, out: &mut Vec<FxSlot>, at: Reach) -> Oversampling {
+fn chain_into(c: &Chunk, chain: &mut Chain, out: &mut Vec<FxSlot>, at: Reach) -> Oversampling {
     let (mut bypass, mut parallel, mut offline, mut auto) = (false, false, false, false);
     let mut next = Oversampling::Off;
     let mut own = Oversampling::Off;
@@ -1777,13 +1775,13 @@ fn chain_into(c: &Chunk, on: bool, chain: &mut Chain, out: &mut Vec<FxSlot>, at:
                 first = false;
                 last = None;
                 let slot = if x.name() == "CONTAINER" {
-                    (at.depth < MAX_DEPTH).then(|| container(x, on, chain, at))
+                    (at.depth < MAX_DEPTH).then(|| container(x, chain, at))
                 } else {
                     plugin(x)
                 };
                 let plays = match slot {
                     Some(mut slot) => {
-                        slot.bypass = bypass || !on;
+                        slot.bypass = bypass;
                         (slot.offline, slot.auto_bypass) = (offline, auto);
                         slot.oversample = slot.oversample.max(next).min(Oversampling::X16);
                         if !slot.is_container() {
@@ -1818,14 +1816,14 @@ fn chain_into(c: &Chunk, on: bool, chain: &mut Chain, out: &mut Vec<FxSlot>, at:
 /// input pins (`IN_PINS`) take the channels it hears into its own, counted from 1 as the
 /// track's are, and its output pins (`OUT_PINS`) play its channels back to the track's, a
 /// channel no output pin plays to passing it by.
-fn container(x: &Chunk, on: bool, chain: &mut Chain, at: Reach) -> FxSlot {
+fn container(x: &Chunk, chain: &mut Chain, at: Reach) -> FxSlot {
     let cfg: Vec<i64> = x.lines().find(|l| l.starts_with("CONTAINER_CFG")).map(|l| tokens(l).skip(1).filter_map(|t| t.parse().ok()).collect()).unwrap_or_default();
     let count = |i: usize| cfg.get(i).map_or(at.width, |&n| (n.max(0) as usize).min(at.width));
     let (channels, ins, outs) = (count(0), count(1), count(2));
     let id = chain.next;
     chain.next += 1;
     let mut inner = Vec::new();
-    let os = chain_into(x, on, chain, &mut inner, Reach { depth: at.depth + 1, ..at });
+    let os = chain_into(x, chain, &mut inner, Reach { depth: at.depth + 1, ..at });
     let mut slot = FxSlot::container(inner);
     slot.id = id;
     slot.name = renamed(x.arg(1)).unwrap_or("Container").to_string();
@@ -2276,7 +2274,7 @@ fn item(c: &Chunk, cx: &Cx) -> Option<Item> {
                         None => t.source.as_ref().and_then(|(_, start)| reversed_end(s, *start)),
                     };
                 } else if s.name() == "TAKEFX" {
-                    let chain = fx_chain(s, true, 2, &cx.auto_pools);
+                    let chain = fx_chain(s, 2, &cx.auto_pools);
                     (t.fx, t.fx_oversample) = (chain.slots, chain.oversample);
                 } else if s.name() == "NOTES" {
                     item_notes = notes(s);
@@ -3546,6 +3544,23 @@ RENDER_1X {fields}"));
         assert!(close(i.offset, 0.25), "the offset counts from the section's start");
         assert!(i.source_key().unwrap().to_string_lossy().ends_with("a.wav#sec-0.5-1.5-0.02"));
         assert_eq!(i.loop_points(&p.tempo, Some(1.5)), [1.25, 2.75, 4.25]);
+    }
+
+    #[test]
+    fn disabled_track_and_master_chains_keep_individual_switches() {
+        let slots = "BYPASS 1 0 0\n<JS utility/volume \"\"\n-3\n>\nBYPASS 0 0 0\n<JS utility/volume \"\"\n-6\n>";
+        let p = project(&format!("MASTER_FX 0\n<MASTERFXLIST\n{slots}\n>\n<TRACK\nFX 0\n<FXCHAIN\n{slots}\n>\n>"));
+        let mut q = crate::file::from_str(&crate::file::to_string(&p).unwrap()).unwrap();
+        assert!(q.master.fx_bypass && q.tracks[0].fx_bypass);
+        let before = q.clone();
+        for owner in [None, Some(q.tracks[0].id)] {
+            let undo = crate::Edit::ChainBypass { owner, bypass: false }.apply(&mut q).unwrap();
+            let fx = q.chain_of(owner).unwrap();
+            assert!(fx[0].bypass && !fx[1].bypass);
+            assert!(matches!(crate::sync::diff(&before, &q).as_slice(), [crate::Edit::ChainBypass { bypass: false, .. }]));
+            undo.apply(&mut q).unwrap();
+            assert_eq!(q, before);
+        }
     }
 
     #[test]

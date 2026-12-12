@@ -56,6 +56,8 @@ pub enum Edit {
     /// How a chain's plugin delay is made up for, as REAPER's "Chain PDC mode". The owner is
     /// as [`Edit::SetFx`] names it.
     ChainPdc { owner: Option<TrackId>, mode: crate::container::PdcMode },
+    /// Bypass a track or master chain while retaining the individual insert switches.
+    ChainBypass { owner: Option<TrackId>, bypass: bool },
     MasterVolume { db: f32 },
     MasterPan { pan: f32 },
     Tempo { bpm: f64 },
@@ -273,6 +275,7 @@ impl Edit {
             | Edit::SetSends { .. }
             | Edit::SetFx { .. }
             | Edit::ChainOversample { .. }
+            | Edit::ChainBypass { .. }
             | Edit::ChainPdc { .. }
             | Edit::MasterVolume { .. }
             | Edit::MasterPan { .. }
@@ -1025,6 +1028,13 @@ impl Edit {
             Edit::ChainOversample { owner, oversample } => {
                 let at = p.chain_oversample_mut(owner).ok_or(EditError::NoTrack(owner.unwrap_or(TrackId(0))))?;
                 Edit::ChainOversample { owner, oversample: std::mem::replace(at, oversample.min(crate::fx::Oversampling::X16)) }
+            }
+            Edit::ChainBypass { owner, bypass } => {
+                let at = match owner {
+                    Some(id) => &mut p.track_mut(id).ok_or(EditError::NoTrack(id))?.fx_bypass,
+                    None => &mut p.master.fx_bypass,
+                };
+                Edit::ChainBypass { owner, bypass: std::mem::replace(at, bypass) }
             }
             Edit::ChainPdc { owner, mode } => {
                 let at = p.chain_pdc_mut(owner).ok_or(EditError::NoTrack(owner.unwrap_or(TrackId(0))))?;

@@ -36,6 +36,7 @@ pub enum FxCmd {
     Remove,
     RemoveAll,
     Bypass,
+    BypassChain,
     Offline,
     Rename,
     Float,
@@ -75,6 +76,7 @@ const IDS: &[(&str, FxCmd)] = &[
     ("fx-remove", FxCmd::Remove),
     ("fx-remove-all", FxCmd::RemoveAll),
     ("fx-bypass", FxCmd::Bypass),
+    ("fx-chain-bypass", FxCmd::BypassChain),
     ("fx-offline", FxCmd::Offline),
     ("fx-rename", FxCmd::Rename),
     ("fx-float", FxCmd::Float),
@@ -139,7 +141,10 @@ pub fn menu(s: &State, owner: Option<TrackId>, k: Option<usize>, block: bool, ex
     let has = f.is_some();
     let is_container = f.is_some_and(FxSlot::is_container);
     let pdc = s.project.chain_pdc(owner).unwrap_or_default();
+    let bypass = chain_bypass(s, owner);
     let chains = PopupMenu::new()
+        .item(item(FxCmd::BypassChain, "Bypass entire FX chain").enabled(bypass.is_some()).checked(bypass == Some(true)))
+        .separator()
         .item(item(FxCmd::Load, "Load FX chain…"))
         .item(item(FxCmd::LoadDefault, "Load default track FX chain").enabled(!s.settings.default_track_fx.is_empty()))
         .item(item(FxCmd::Folder, "Show FX chain path in explorer/finder"))
@@ -274,6 +279,7 @@ impl State {
                 self.change_chain(owner, "Remove all FX", Gesture::Step, Vec::clear);
                 self.fx_focus = None;
             }
+            FxCmd::BypassChain => toggle_chain(self, owner),
             FxCmd::Bypass => self.change_slot(owner, k?, "FX bypass", |f| f.bypass = !f.bypass),
             FxCmd::Offline => {
                 self.capture_plugins();
@@ -365,6 +371,30 @@ impl State {
         FxSlot::number(&mut fx);
         fx
     }
+}
+
+fn chain_bypass(s: &State, owner: Option<TrackId>) -> Option<bool> {
+    match owner {
+        Some(id) => Some(s.project.track(id)?.fx_bypass),
+        None => Some(s.project.master.fx_bypass),
+    }
+}
+
+fn toggle_chain(s: &mut State, owner: Option<TrackId>) {
+    if let Some(bypass) = chain_bypass(s, owner) {
+        s.edit("Toggle chain bypass", daw_core::Edit::ChainBypass { owner, bypass: !bypass });
+    }
+}
+
+pub fn chain_switch(s: &State, owner: Option<TrackId>, key: &str) -> Option<El> {
+    let bypass = chain_bypass(s, owner)?;
+    if !bypass && s.project.chain_of(owner)?.is_empty() { return None }
+    let (label, help, ink) = if bypass {
+        ("FX off", "Enable the chain using the individual insert switches", AMBER())
+    } else {
+        ("FX on", "Bypass the entire chain without changing individual inserts", TEAL())
+    };
+    Some(crate::kit::chip(key, label, true, ink, help, 48.0).on_press(move |s: &mut State| toggle_chain(s, owner)))
 }
 
 /// The containers the FX tab is inside, each a button back out to it, none at the top.

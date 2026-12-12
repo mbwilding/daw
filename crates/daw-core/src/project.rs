@@ -2167,6 +2167,9 @@ pub struct Track {
     /// The oversampling of its whole input effect chain.
     #[serde(default, skip_serializing_if = "crate::serde_util::is_default")]
     pub input_fx_oversample: crate::fx::Oversampling,
+    /// Bypass the whole chain independently of each insert's bypass switch.
+    #[serde(default, skip_serializing_if = "crate::serde_util::is_default")]
+    pub fx_bypass: bool,
     /// How the chain's plugin delay is made up for, as REAPER's "Chain PDC mode".
     #[serde(default, skip_serializing_if = "crate::serde_util::is_default")]
     pub fx_pdc: crate::container::PdcMode,
@@ -2442,7 +2445,7 @@ impl Track {
     /// A copy without its items, effects or automation, for building a changed track without
     /// cloning what's replaced.
     pub fn shell(&self) -> Track {
-        let Track { id, name, color, volume_db, pan, mono, mute, listen_mute, solo, armed, lanes, midi_out, monitor, input, record_mode, parent, collapsed, items: _, fx: _, sends, automation: _, show_automation, height, output, plugin_out, auto_mode, frozen, groups, solo_plain, solo_defeat, hide_in_mixer, hide_in_arrange, mixer_collapsed, polarity, pan_mode, width, dual_pan, pan_law, parent_send, meter, channels, parent_chans, timebase, fixed_lanes, play_offset, notes, input_fx, fx_oversample, input_fx_oversample, fx_pdc, input_fx_pdc, spacer, note_names, note_order } = self;
+        let Track { id, name, color, volume_db, pan, mono, mute, listen_mute, solo, armed, lanes, midi_out, monitor, input, record_mode, parent, collapsed, items: _, fx: _, sends, automation: _, show_automation, height, output, plugin_out, auto_mode, frozen, groups, solo_plain, solo_defeat, hide_in_mixer, hide_in_arrange, mixer_collapsed, polarity, pan_mode, width, dual_pan, pan_law, parent_send, meter, channels, parent_chans, timebase, fixed_lanes, play_offset, notes, input_fx, fx_oversample, input_fx_oversample, fx_bypass, fx_pdc, input_fx_pdc, spacer, note_names, note_order } = self;
         Track {
             id: *id,
             name: name.clone(),
@@ -2493,6 +2496,7 @@ impl Track {
             input_fx: input_fx.clone(),
             fx_oversample: *fx_oversample,
             input_fx_oversample: *input_fx_oversample,
+            fx_bypass: *fx_bypass,
             fx_pdc: *fx_pdc,
             input_fx_pdc: *input_fx_pdc,
             spacer: *spacer,
@@ -2557,6 +2561,7 @@ impl Track {
             input_fx: Vec::new(),
             fx_oversample: Default::default(),
             input_fx_oversample: Default::default(),
+            fx_bypass: false,
             fx_pdc: Default::default(),
             input_fx_pdc: Default::default(),
             spacer: None,
@@ -2620,6 +2625,9 @@ pub struct Master {
     /// The oversampling of its whole effect chain, as REAPER 7's chain oversampling.
     #[serde(default, skip_serializing_if = "crate::serde_util::is_default")]
     pub fx_oversample: crate::fx::Oversampling,
+    /// Bypass the whole chain independently of each insert's bypass switch.
+    #[serde(default, skip_serializing_if = "crate::serde_util::is_default")]
+    pub fx_bypass: bool,
     /// How the chain's plugin delay is made up for, as REAPER's "Chain PDC mode".
     #[serde(default, skip_serializing_if = "crate::serde_util::is_default")]
     pub fx_pdc: crate::container::PdcMode,
@@ -2645,7 +2653,7 @@ fn first_pair() -> Vec<HwOut> {
 
 impl Default for Master {
     fn default() -> Self {
-        Master { pan_mode: Default::default(), pan_law: Default::default(), volume_db: 0.0, pan: 0.0, fx: Vec::new(), outputs: first_pair(), mute: false, mono: Default::default(), polarity: false, automation: Vec::new(), auto_mode: Default::default(), show_automation: false, hide_in_arrange: false, hide_in_mixer: false, channels: crate::chans::STEREO, fx_oversample: Default::default(), fx_pdc: Default::default() }
+        Master { pan_mode: Default::default(), pan_law: Default::default(), volume_db: 0.0, pan: 0.0, fx: Vec::new(), outputs: first_pair(), mute: false, mono: Default::default(), polarity: false, automation: Vec::new(), auto_mode: Default::default(), show_automation: false, hide_in_arrange: false, hide_in_mixer: false, channels: crate::chans::STEREO, fx_oversample: Default::default(), fx_bypass: false, fx_pdc: Default::default() }
     }
 }
 

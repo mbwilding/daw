@@ -537,6 +537,7 @@ pub fn mix_only(a: &Project, b: &Project) -> bool {
             && x.automation == y.automation
             && chain(&x.fx, &y.fx)
             && x.fx_oversample == y.fx_oversample
+            && x.fx_bypass == y.fx_bypass
             && x.fx_pdc == y.fx_pdc
             && x.sends.len() == y.sends.len()
             && x.sends.iter().zip(&y.sends).all(|(s, t)| s.id == t.id && s.to == t.to && s.flat_pan == t.flat_pan && s.mode == t.mode && s.mute == t.mute && s.mono == t.mono && s.signal == t.signal && s.chans == t.chans)
@@ -549,6 +550,7 @@ pub fn mix_only(a: &Project, b: &Project) -> bool {
         && a.metronome == b.metronome
         && chain(&a.master.fx, &b.master.fx)
         && a.master.fx_oversample == b.master.fx_oversample
+        && a.master.fx_bypass == b.master.fx_bypass
         && a.master.fx_pdc == b.master.fx_pdc
         && a.master.fx.iter().zip(&b.master.fx).all(|(x, y)| x.instrument == y.instrument)
         && same_pairs(&a.master.outputs, &b.master.outputs)
@@ -926,13 +928,13 @@ pub type Plugins<'a> = dyn FnMut(&daw_core::FxSlot, usize, usize) -> Option<Opti
 
 /// A chain's effects ready to run on a track of `channels`: built-ins that aren't bypassed,
 /// and every plugin.
-pub fn chain(slots: &[daw_core::FxSlot], os: daw_core::fx::Oversampling, channels: usize, rate: f64, bpm: f64, clips: &dyn Fn(&Path) -> Option<Arc<Clip>>, plugins: &mut Plugins) -> Vec<(usize, Stage)> {
+pub fn chain(slots: &[daw_core::FxSlot], (os, bypass): (daw_core::fx::Oversampling, bool), channels: usize, rate: f64, bpm: f64, clips: &dyn Fn(&Path) -> Option<Arc<Clip>>, plugins: &mut Plugins) -> Vec<(usize, Stage)> {
     slots
         .iter()
         .enumerate()
         .filter_map(|(k, s)| match &s.plugin {
-            Some(p) => Some((k, Stage::Plugin { key: p.instance, bypass: s.bypass, run: plugins(s, channels, s.rate_factor(os))?, from: None, auto: None })),
-            None if s.bypass => None,
+            Some(p) => Some((k, Stage::Plugin { key: p.instance, bypass: bypass || s.bypass, run: plugins(s, channels, s.rate_factor(os))?, from: None, auto: None })),
+            None if bypass || s.bypass => None,
             None if s.instrument.is_some() => {
                 let v = Voices::new(s.instrument.as_ref()?, (rate * s.rate_factor(os) as f64) as f32, clips);
                 for c in v.clips().filter(|c| c.is_streamed()) {
@@ -983,7 +985,7 @@ impl ChainPatch {
         let t = &next.tracks[k];
         let node = places.node(t.id)?;
         let old = &before.tracks[k].fx;
-        if t.fx.len().max(old.len()) > PATCH_SLOTS || next.tracks.iter().filter(|x| x.id == t.id).nth(1).is_some()
+        if t.fx_bypass || t.fx.len().max(old.len()) > PATCH_SLOTS || next.tracks.iter().filter(|x| x.id == t.id).nth(1).is_some()
             || old.iter().chain(&t.fx).any(|s| s.builtin.is_none() || s.plugin.is_some() || s.instrument.is_some()
                 || s.container.is_some() || s.sidechain.is_some() || s.key_pair != 0 || s.impulse.is_some() || s.model.is_some()
                 || s.modulation.hears_notes() || s.modulation.hears_key() || s.rate_factor(t.fx_oversample) != 1
@@ -995,7 +997,7 @@ impl ChainPatch {
             return None;
         }
         let pairs = t.pairs() as usize;
-        let fx = chain(&t.fx, t.fx_oversample, pairs * 2, rate, next.tempo.bpm, &|_| None, &mut |_, _, _| None);
+        let fx = chain(&t.fx, (t.fx_oversample, t.fx_bypass), pairs * 2, rate, next.tempo.bpm, &|_| None, &mut |_, _, _| None);
         let mut over = crate::over::overs(&t.fx, t.fx_oversample, &fx, pairs);
         let mut flow = crate::flow::build(&t.fx, &fx, pairs);
         if !fx.iter().all(|(_, s)| matches!(s, Stage::Builtin(f) if f.latency() == 0))
@@ -1664,8 +1666,8 @@ pub fn compile(project: &Project, sample_rate: f64, generation: u64, clips: &dyn
             let clicks = if heard.iter().any(|h| h.item.click_source().is_some()) { heard.iter().filter_map(|h| click_region(&h.item, h.fades, &tempo, sample_rate, clips)).collect() } else { Vec::new() };
             let mut midi = Vec::new();
             let has_plugins = t.fx.iter().any(|s| s.plugin.is_some());
-            let instruments = t.fx.iter().any(|s| !s.bypass && s.instrument.is_some());
-            let plays = t.fx.iter().any(|s| !s.bypass && s.plays_notes());
+            let instruments = !t.fx_bypass && t.fx.iter().any(|s| !s.bypass && s.instrument.is_some());
+            let plays = !t.fx_bypass && t.fx.iter().any(|s| !s.bypass && s.plays_notes());
             if plays || t.midi_out.is_some() || has_plugins || sends_midi {
                 for i in heard.iter().map(|h| h.item.as_ref()) {
                     if i.notes().is_none() {
@@ -1693,12 +1695,12 @@ pub fn compile(project: &Project, sample_rate: f64, generation: u64, clips: &dyn
             let controllers = if instruments { midi.iter().filter(|e| e.is_controller()).copied().collect() } else { Vec::new() };
             let live = t.input.midi_filter().filter(|_| t.armed && (plays || t.midi_out.is_some() || sends_midi));
             let input = t.input.audio().filter(|_| t.armed && t.monitor && !plays).map(|(c, stereo)| (c, stereo.then_some(c + 1)));
-            let fx = chain(&t.fx, t.fx_oversample, t.pairs() as usize * 2, sample_rate, project.tempo.bpm, clips, plugins);
+            let fx = chain(&t.fx, (t.fx_oversample, t.fx_bypass), t.pairs() as usize * 2, sample_rate, project.tempo.bpm, clips, plugins);
             let wet = wets(&t.fx, &fx);
             let quiet = quiets(&t.fx, &fx, sample_rate);
             let compensates = t.fx_pdc.compensates(false);
             let over = crate::over::overs(&t.fx, t.fx_oversample, &fx, t.pairs() as usize);
-            let flow = crate::flow::build(&t.fx, &fx, t.pairs() as usize);
+            let flow = if t.fx_bypass { None } else { crate::flow::build(&t.fx, &fx, t.pairs() as usize) };
             let auto = autos(t, &fx);
             let keys = t
                 .fx
@@ -1752,11 +1754,11 @@ pub fn compile(project: &Project, sample_rate: f64, generation: u64, clips: &dyn
     if midi_sends {
         carry_controllers(&mut nodes);
     }
-    let master_fx = chain(&project.master.fx, project.master.fx_oversample, master_pairs * 2, sample_rate, project.tempo.bpm, clips, plugins);
+    let master_fx = chain(&project.master.fx, (project.master.fx_oversample, project.master.fx_bypass), master_pairs * 2, sample_rate, project.tempo.bpm, clips, plugins);
     let master_wet = wets(&project.master.fx, &master_fx);
     let master_quiet = quiets(&project.master.fx, &master_fx, sample_rate);
     let master_over = crate::over::overs(&project.master.fx, project.master.fx_oversample, &master_fx, master_pairs);
-    let master_flow = crate::flow::build(&project.master.fx, &master_fx, master_pairs);
+    let master_flow = if project.master.fx_bypass { None } else { crate::flow::build(&project.master.fx, &master_fx, master_pairs) };
     let mut cells = 0;
     for n in &mut nodes {
         n.cost = cells;
@@ -1873,7 +1875,7 @@ mod tests {
         planes[0][2000] = 1.0;
         planes[1][2000] = 1.0;
         let clip = Arc::new(Clip::from_planes("room.wav", 48_000, planes));
-        let stages = chain(std::slice::from_ref(&slot), daw_core::fx::Oversampling::Off, 2, 48_000.0, 120.0, &|p: &Path| (p == Path::new("room.wav")).then(|| clip.clone()), &mut |_, _, _| None);
+        let stages = chain(std::slice::from_ref(&slot), (daw_core::fx::Oversampling::Off, false), 2, 48_000.0, 120.0, &|p: &Path| (p == Path::new("room.wav")).then(|| clip.clone()), &mut |_, _, _| None);
         let Some((_, Stage::Builtin(mut fx))) = stages.into_iter().next() else { panic!("a built-in stage") };
         let mut buf = vec![0.0f32; 2 * 4000];
         buf[0] = 1.0;

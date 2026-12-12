@@ -125,9 +125,11 @@ By default, frame counts must match. `--tail 1` accepts up to one second of extr
 
 ## Insert bypass
 
-The power switch in the FX chain and mixer reflects the imported slot's bypass flag. Teal means active and amber means bypassed. A bypassed hosted plug-in stays loaded. Offline is a separate setting. Import reads the saved RPP once. When REAPER disables the entire chain, the importer marks each slot bypassed.
+The power switch in the FX chain and mixer reflects the imported slot's bypass flag. Teal means active and amber means bypassed. A bypassed hosted plug-in stays loaded. Offline is a separate setting. Import reads the saved RPP once. The track and master **FX on** / **FX off** buttons bypass the entire chain independently of each insert. REAPER's `FX` and `MASTER_FX` flags control these buttons. The individual switches still show the saved choices while the chain is off. Re-enabling the chain restores those choices. Projects saved in the native format before this change keep their existing slot flags. Reopen the original RPP to recover the chain setting if an older import flattened it.
 
 To test, make two copies of the two-instance Plini fixture below. In REAPER, uncheck the first effect in one copy and both effects in the other. Save and render each copy, then compare its RPP with its own WAV using `compare_project.py`. With both bypassed the residual measured −177.04 dBFS RMS. With only the first bypassed it measured −52.23 dBFS RMS. In the mixer, enable an imported bypassed effect, undo, and verify the other inserts and their settings stay unchanged.
+
+With the two track chains switched off through `FX 0`, the difference was −177.04 dBFS RMS. Moving one Plini instance to the master, disabling that chain through `MASTER_FX 0` and bypassing the remaining track instance gave the same residual. Enabling only the master chain measured −39.07 dBFS RMS difference. Treat the active plug-in results as measurements for this run because the effect varies between renders.
 
 ## VST3 comparison
 

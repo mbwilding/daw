@@ -77,6 +77,14 @@ fn plugins_run_in_chains_and_keep_their_instance_across_edits() {
     let quieter = level(&mut proc);
     assert!((quieter / dry - 0.1).abs() < 0.005, "a change reaches the running plugin: {}", quieter / dry);
 
+    project.tracks[0].fx_bypass = true;
+    engine.sync(&project, |_| Some(source.clone()));
+    assert!((level(&mut proc) - dry).abs() < 0.001);
+    assert!(engine.plugin(key).is_some());
+    project.tracks[0].fx_bypass = false;
+    engine.sync(&project, |_| Some(source.clone()));
+    assert!((level(&mut proc) - quieter).abs() < 0.001, "the same instance resumes at its edited gain");
+
     let moved = project.tracks[0].fx.remove(0);
     project.tracks[1].fx.push(moved);
     project.tracks[1].volume_db = 0.0;

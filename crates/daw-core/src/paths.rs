@@ -38,14 +38,14 @@ macro_rules! walkers {
             for t in tracks {
                 $track(t, f);
             }
-            let Master { fx, pan_mode: _, pan_law: _, volume_db: _, pan: _, outputs: _, mute: _, mono: _, polarity: _, automation: _, auto_mode: _, show_automation: _, hide_in_arrange: _, hide_in_mixer: _, channels: _, fx_oversample: _, fx_pdc: _ } = master;
+            let Master { fx, pan_mode: _, pan_law: _, volume_db: _, pan: _, outputs: _, mute: _, mono: _, polarity: _, automation: _, auto_mode: _, show_automation: _, hide_in_arrange: _, hide_in_mixer: _, channels: _, fx_oversample: _, fx_bypass: _, fx_pdc: _ } = master;
             for s in fx {
                 $slot(s, f);
             }
         }
 
         pub fn $track<'a>(t: &'a $($m)? Track, f: &mut dyn FnMut(Kind, &'a $($m)? PathBuf)) {
-            let Track { items, fx, input_fx, frozen, id: _, name: _, color: _, volume_db: _, pan: _, mono: _, mute: _, listen_mute: _, solo: _, armed: _, lanes: _, midi_out: _, monitor: _, input: _, record_mode: _, parent: _, collapsed: _, sends: _, automation: _, show_automation: _, height: _, output: _, plugin_out: _, auto_mode: _, groups: _, solo_plain: _, solo_defeat: _, hide_in_mixer: _, hide_in_arrange: _, mixer_collapsed: _, polarity: _, pan_mode: _, width: _, dual_pan: _, pan_law: _, parent_send: _, meter: _, channels: _, parent_chans: _, timebase: _, fixed_lanes: _, play_offset: _, notes: _, fx_oversample: _, input_fx_oversample: _, fx_pdc: _, input_fx_pdc: _, spacer: _, note_names: _, note_order: _ } = t;
+            let Track { items, fx, input_fx, frozen, id: _, name: _, color: _, volume_db: _, pan: _, mono: _, mute: _, listen_mute: _, solo: _, armed: _, lanes: _, midi_out: _, monitor: _, input: _, record_mode: _, parent: _, collapsed: _, sends: _, automation: _, show_automation: _, height: _, output: _, plugin_out: _, auto_mode: _, groups: _, solo_plain: _, solo_defeat: _, hide_in_mixer: _, hide_in_arrange: _, mixer_collapsed: _, polarity: _, pan_mode: _, width: _, dual_pan: _, pan_law: _, parent_send: _, meter: _, channels: _, parent_chans: _, timebase: _, fixed_lanes: _, play_offset: _, notes: _, fx_oversample: _, input_fx_oversample: _, fx_bypass: _, fx_pdc: _, input_fx_pdc: _, spacer: _, note_names: _, note_order: _ } = t;
             for i in items {
                 $item(i, f);
             }

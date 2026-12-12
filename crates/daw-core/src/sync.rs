@@ -162,6 +162,9 @@ pub fn diff(a: &Project, b: &Project) -> Vec<Edit> {
     if a.master.fx_oversample != master.fx_oversample {
         out.push(Edit::ChainOversample { owner: None, oversample: master.fx_oversample });
     }
+    if a.master.fx_bypass != master.fx_bypass {
+        out.push(Edit::ChainBypass { owner: None, bypass: master.fx_bypass });
+    }
     if a.master.fx_pdc != master.fx_pdc {
         out.push(Edit::ChainPdc { owner: None, mode: master.fx_pdc });
     }
@@ -276,6 +279,7 @@ fn track(a: &Track, b: &Track, out: &mut Vec<Edit>, counts: &mut Vec<Edit>) {
         input_fx,
         fx_oversample,
         input_fx_oversample,
+        fx_bypass,
         fx_pdc,
         input_fx_pdc,
         spacer,
@@ -375,6 +379,9 @@ fn track(a: &Track, b: &Track, out: &mut Vec<Edit>, counts: &mut Vec<Edit>) {
     }
     if &a.input_fx_oversample != input_fx_oversample {
         out.push(Edit::ChainOversample { owner: Some(id.input_chain()), oversample: *input_fx_oversample });
+    }
+    if &a.fx_bypass != fx_bypass {
+        out.push(Edit::ChainBypass { owner: Some(id), bypass: *fx_bypass });
     }
     if &a.fx_pdc != fx_pdc {
         out.push(Edit::ChainPdc { owner: Some(id), mode: *fx_pdc });

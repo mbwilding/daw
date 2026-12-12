@@ -535,7 +535,8 @@ pub fn panel(s: &State) -> El {
                 .gap(2.0)
                 .center_y()
                 .child(chip("fx-track", "Track", !s.fx_master, CYAN(), "Edit the selected track's FX", 52.0).on_press(|s: &mut State| s.fx_master = false))
-                .child(chip("fx-master", "Master", s.fx_master, AMBER(), "Edit the master's FX", 58.0).on_press(|s: &mut State| s.fx_master = true)),
+                .child(chip("fx-master", "Master", s.fx_master, AMBER(), "Edit the master's FX", 58.0).on_press(|s: &mut State| s.fx_master = true))
+                .children(super::fx_chain::chain_switch(s, owner, "fx-chain-power")),
         )
         .children((what != "FX chain").then(|| crate::kit::caption(what)))
         .children(super::fx_chain::breadcrumb(s, owner))
