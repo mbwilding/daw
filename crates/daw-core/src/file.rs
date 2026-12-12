@@ -49,7 +49,7 @@ pub fn folder(path: &Path) -> std::io::Result<PathBuf> {
     Ok(path.parent().map(Path::to_path_buf).unwrap_or(path))
 }
 
-fn write(text: &str, path: &Path) -> Result<(), FileError> {
+pub(crate) fn write(text: &str, path: &Path) -> Result<(), FileError> {
     use std::io::Write;
     let mut tmp = tempfile::NamedTempFile::new_in(folder(path)?)?;
     tmp.write_all(text.as_bytes())?;

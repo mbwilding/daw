@@ -75,6 +75,14 @@ The render dialog can also add a render to the queue, which keeps the project as
 
 Settings, autosaves and crash reports live in `%APPDATA%\daw` on Windows, `~/Library/Application Support/daw` on macOS and `~/.local/share/daw` on Linux. Put an empty file named `portable` next to the program to keep them in a `data` folder beside it instead. If daw ever panics it writes a report with a backtrace and the latest log to the `crashes` folder there, says so on the next start, and Help > Show crash reports opens the folder. Reports stay on your machine.
 
+## Importing settings
+
+On first launch, daw offers to import compatible settings if it finds a REAPER configuration in the standard user folder. Open **File → Import settings** or **Preferences → Plug-ins → Import settings from another DAW** to do this later. **Browse** also accepts a portable installation’s `reaper.ini`.
+
+Each VST2/VST3 folder, CLAP folder and recent project has its own checkbox, selected by default. Choose **Clear all** to start with none. **Import selected** adds the checked entries, skips duplicates and keeps your current settings. New folders supplement the system locations and are scanned in the background. Recent projects are appended up to your configured limit. **Not now** leaves everything unchanged. The source file is only read.
+
+Over MCP, call `import_settings` with an optional `path` to preview, then supply the chosen zero-based indices in `selected` with the same path to import.
+
 ## Opening projects and locating missing media
 
 Open a native `.daw` file or import a REAPER `.rpp`. Imports open without a save destination so the original stays intact. The file picker, drag and drop, scripts and command-line readers use the formats registered in `daw_core::file::FORMATS`.
@@ -82,6 +90,8 @@ Open a native `.daw` file or import a REAPER `.rpp`. Imports open without a save
 When media has moved, the loader looks for matching filenames in the project folder and its subfolders. It favours matching parent folders, then shallower paths. Equally good matches stay offline for you to choose. In **Missing media**, use **Browse** to pick a replacement, including a renamed file, or **Search folder** to look for all remaining files. Searches examine up to 100,000 entries through eight levels of subfolders. **Skip** leaves one file offline. **Offline all** keeps all remaining paths for later. Use **File → Find missing media** to try again. Save to keep new links.
 
 Over MCP the `file` tool returns pending paths on open. Use `missing` to rescan, `locate` with a file for the first pending path or a directory for all pending paths, `skip` for one file or `offline` for all.
+
+Desktop file loading, media gathering and project writes run in the background. A pending open is cancelled if you edit the current project. Edits made during saving remain unsaved and Move keeps the original media in that case. Scripts and MCP wait for file operations to finish before returning.
 
 Save As stages copies before writing the project. Move removes originals only after the project has been saved, so it needs space for the copies. Instrument samples stay in their original library even when a timeline item uses the same file.
 
@@ -397,6 +407,16 @@ cargo build --profile fast --features profile       # then: daw --snap out.png -
 ```
 
 `bench` plays a session block by block and reports each block's time against the buffer's budget, graph build times, every built-in effect's cost and how fast peaks and transients run, what an item stretched live costs, and how fast the whole session renders (`--dry` strips every effect, send and envelope to time plain summing), with a hash of its samples to show a change meant only for speed changes nothing. Tracks are worked out on the audio thread and up to 15 helpers, one fewer than the cores, and a render uses every core; set `DAW_THREADS=1` to compare with a single thread. The `profile` feature keeps Rune's snapshot and frame timing flags in a release build; `RUNE_FRAME_LOG=frames.jsonl` adds per-phase times, and `--script` replays input such as a drag. To time a view, add `--frames 60` to a `--snap` of its scene; the log gives the mean, p50 and p95 frame times.
+
+Run the repeatable performance checks from the repository root with PowerShell 7 after building the fast profile.
+
+```powershell
+./scripts/bench.ps1 -Output target/baseline.json
+# After rebuilding the same profile with your changes
+./scripts/bench.ps1 -Baseline target/baseline.json -Output target/current.json
+```
+
+The script takes the median of three runs at 48 kHz with 48 audio tracks, four synths, effects, sends and automation at 32, 64, 128 and 256 frames. It also tests 128 audio tracks at 256 frames. The report includes callback times in milliseconds, blocks over budget, peak process working set, graph compile and edit times and the offline render hash. Comparisons fail if samples change or p50, p99, fader time, item gain edit time or peak memory regress by more than 25% (adjust with `-Tolerance`). Use the same machine, duration and worker count without other heavy workloads. Offline block timings exclude device and driver latency.
 
 Preferences > Audio > Audio device settings… > Work ahead (50, 100 or 200 ms, off by default) works the sound out ahead of the device on a thread of its own while nothing is armed or monitoring input, so a block that runs long is absorbed instead of dropping out. Play, stop, seeks and previews throw away what was ready and are heard straight away; other changes take up to that long. Arming a track hands back to working the sound out live once what was ready has played, with nothing skipped. The Console counts any callbacks that found nothing ready as late blocks. Over MCP it's `ahead_ms` in the `settings` tool's audio settings.
 

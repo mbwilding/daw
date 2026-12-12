@@ -8,6 +8,7 @@ use daw_core::gather::{self, MediaMode};
 use rune_ui::{El, FileDialogOptions, Tx, row, text};
 use std::path::{Path, PathBuf};
 
+#[derive(Clone)]
 pub struct SaveDialog {
     pub folder: PathBuf,
     pub subfolder: bool,
@@ -36,14 +37,11 @@ impl State {
 
     pub fn confirm_save_dialog(&mut self) {
         let Some(d) = self.save_dialog.take() else { return };
-        let name = self.save_name.text.trim().to_string();
-        if let Err(e) = self.save_project_as(&d.folder, &name, d.subfolder, d.media) {
+        let path = d.path(self.save_name.text.trim());
+        if let Err(e) = self.begin_save(path, Some(&d)) {
             self.notice = Some(e);
             self.save_dialog = Some(d);
-            return;
         }
-        self.settings.save_as = daw_core::settings::SaveAsSettings { subfolder: d.subfolder, media: d.media };
-        self.save_settings();
     }
 
     /// Save as `name` in `folder`, bringing the media along as asked. Returns where it went.
@@ -51,7 +49,12 @@ impl State {
         let path = daw_session::destination(folder, name, subfolder)?;
         let g = self.save_with_media(&path, media)?;
         self.sync();
-        let mut said = format!("Saved {}", crate::kit::shown(&path));
+        self.saved_notice(&path, &g);
+        Ok(path)
+    }
+
+    pub(crate) fn saved_notice(&mut self, path: &Path, g: &gather::Gathered) {
+        let mut said = format!("Saved {}", crate::kit::shown(path));
         if g.copied > 0 {
             said += &format!(", copied {} file{}", g.copied, if g.copied == 1 { "" } else { "s" });
         }
@@ -68,7 +71,6 @@ impl State {
             said += &format!(". {}: {why}", p.display());
         }
         self.notice = Some(said);
-        Ok(path)
     }
 }
 

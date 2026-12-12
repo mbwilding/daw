@@ -5,6 +5,7 @@ pub mod about;
 mod app;
 mod auto_record;
 mod autosave;
+mod project_io;
 mod capture;
 mod clicks;
 mod colour;

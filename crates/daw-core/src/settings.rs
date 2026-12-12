@@ -42,8 +42,29 @@ impl Ports {
 /// The interface sizes on offer, in percent.
 pub const UI_SCALES: [u16; 9] = [75, 90, 100, 110, 125, 150, 175, 200, 250];
 
+/// Custom native plug-in roots supplement the platform defaults. VST2 and VST3 share
+/// REAPER's path list. Never treat these folders as JS effect roots.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(default)]
+pub struct PluginFolders {
+    pub vst: Vec<std::path::PathBuf>,
+    pub clap: Vec<std::path::PathBuf>,
+}
+
+impl PluginFolders {
+    pub fn for_format(&self, format: crate::PluginFormat) -> &[std::path::PathBuf] {
+        match format {
+            crate::PluginFormat::Vst2 | crate::PluginFormat::Vst3 => &self.vst,
+            crate::PluginFormat::Clap => &self.clap,
+            _ => &[],
+        }
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct Settings {
+    #[serde(default, skip_serializing_if = "crate::serde_util::is_default")]
+    pub plugin_folders: PluginFolders,
     #[serde(default)]
     pub audio: AudioSettings,
     /// Each input device's channels as this machine uses them, by `host/device name`.
@@ -708,7 +729,7 @@ pub const RECENT_MAX: usize = 50;
 /// The most the list may be set to keep.
 pub const RECENT_LIMIT: usize = 500;
 
-fn same_file(a: &Path, b: &Path) -> bool {
+pub fn same_file(a: &Path, b: &Path) -> bool {
     if cfg!(windows) {
         a.to_string_lossy().replace('/', "\\").eq_ignore_ascii_case(&b.to_string_lossy().replace('/', "\\"))
     } else {
@@ -777,10 +798,7 @@ impl Settings {
             std::fs::create_dir_all(dir)?;
         }
         let text = crate::yaml::to_string(self).map_err(crate::file::FileError::Encode)?;
-        let tmp = path.with_extension("tmp");
-        std::fs::write(&tmp, text)?;
-        std::fs::rename(&tmp, path)?;
-        Ok(())
+        crate::file::write(&text, path)
     }
 }
 

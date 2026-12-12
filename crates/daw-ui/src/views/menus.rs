@@ -143,6 +143,7 @@ fn file_menu(s: &State) -> PopupMenu {
         .item(item("example", "Open the example song"))
         .submenu("Recent projects", recent_menu(s))
         .item(item("find-missing", "Find missing media…"))
+        .item(item("import-settings", "Import settings…"))
         .item(item("recover", "Recover unsaved changes").enabled(s.recovery.is_some()))
         .item(item("discard-recovery", "Discard unsaved changes from last time").enabled(s.recovery.is_some()))
         .separator()
@@ -614,6 +615,7 @@ pub enum Cmd {
     Actions,
     InsertMedia,
     RescanPlugins,
+    ImportSettings,
     PluginPictures,
     Split,
     ItemCopy,
@@ -1077,6 +1079,7 @@ impl Cmd {
             "crash-reports" => Cmd::CrashReports,
             "actions" => Cmd::Actions,
             "rescan-plugins" => Cmd::RescanPlugins,
+            "import-settings" => Cmd::ImportSettings,
             "js-new" => Cmd::JsNew,
             "js-edit" => Cmd::JsEdit,
             "js-save" => Cmd::JsSave,
@@ -1467,6 +1470,7 @@ fn recent_menu(s: &State) -> PopupMenu {
 #[derive(Clone, Debug, PartialEq)]
 pub enum Ui {
     Open,
+    Recent(usize),
     Save,
     SaveAs,
     Render,
@@ -1553,11 +1557,7 @@ pub fn run(s: &mut State, cmd: Cmd) -> Ran {
         Cmd::RenderQueue => s.run_render_queue(),
         Cmd::RenderQueueClear => s.clear_render_queue(),
         Cmd::Quit => return Ran::Ui(Ui::Quit),
-        Cmd::Recent(i) => {
-            if let Err(e) = s.open_recent(i) {
-                s.notice = Some(e);
-            }
-        }
+        Cmd::Recent(i) => return Ran::Ui(Ui::Recent(i)),
         Cmd::RecentClear => s.clear_recent(),
         Cmd::Colour(a) => s.colour_action(a),
         Cmd::NewTrackColour(c) => {
@@ -1626,6 +1626,7 @@ pub fn run(s: &mut State, cmd: Cmd) -> Ran {
             return Ran::Ui(Ui::CrashReports);
         }
         Cmd::RescanPlugins => s.rescan_plugins(),
+        Cmd::ImportSettings => s.offer_settings_import(false),
         Cmd::JsNew => {
             if let Err(e) = s.new_js_effect() {
                 s.notice = Some(e);
@@ -2289,6 +2290,11 @@ pub fn pick(s: &mut State, id: &str, tx: &mut Tx) {
 pub fn finish(s: &mut State, ui: Ui, tx: &mut Tx) {
     match ui {
         Ui::Open => s.open(tx),
+        Ui::Recent(i) => {
+            if let Some(path) = s.settings.recent.get(i).cloned() {
+                s.open_path(&path);
+            }
+        }
         Ui::Save => s.save(tx),
         Ui::SaveAs => s.save_as(tx),
         Ui::Render => s.render(tx),

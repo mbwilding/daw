@@ -86,16 +86,13 @@ fn describe_apart(format: PluginFormat, path: &Path) -> daw_host::Result<Vec<Plu
 
 /// Scan every format's usual folders off the main thread: only files that are new or changed
 /// since `known`, or every file without it.
-pub fn scan(known: Option<Catalog>) -> Receiver<Catalog> {
+fn scan(known: Option<Catalog>, folders: daw_core::settings::PluginFolders) -> Receiver<Catalog> {
     let (done, rx) = std::sync::mpsc::channel();
     std::thread::Builder::new()
         .name("plugin-scan".into())
         .spawn(move || {
             init();
-            let _ = done.send(match known {
-                Some(k) => daw_host::update(&k, &[], describe_apart),
-                None => daw_host::scan(&[], describe_apart),
-            });
+            let _ = done.send(daw_host::update_in(&known.unwrap_or_default(), |format| folders.for_format(format), describe_apart));
         })
         .expect("spawn plugin scan");
     rx
@@ -105,7 +102,7 @@ impl State {
     /// Check every plugin file again, and say what was found.
     pub fn rescan_plugins(&mut self) {
         if self.plugin_scan.is_none() {
-            self.plugin_scan = Some(scan(None));
+            self.plugin_scan = Some(scan(None, self.settings.plugin_folders.clone()));
             self.plugin_scan_quiet = false;
             self.notice = Some("Looking for plugins…".into());
         }
@@ -115,15 +112,39 @@ impl State {
     /// that finds something.
     pub fn refresh_plugins(&mut self) {
         if self.plugin_scan.is_none() {
-            self.plugin_scan = Some(scan(Some(self.catalog.clone())));
+            self.plugin_scan = Some(scan(Some(self.catalog.clone()), self.settings.plugin_folders.clone()));
             self.plugin_scan_quiet = true;
+        }
+    }
+
+    /// Coalesce changes while the startup scan is still running.
+    pub(crate) fn plugin_folders_changed(&mut self) {
+        if self.plugin_scan.is_some() {
+            self.plugin_scan_again = true;
+        } else {
+            self.refresh_plugins();
         }
     }
 
     /// Take a finished scan. Returns whether one finished.
     pub fn plugin_scan_poll(&mut self) -> bool {
-        let Some(Ok(catalog)) = self.plugin_scan.as_ref().map(|rx| rx.try_recv()) else { return false };
+        let catalog = match self.plugin_scan.as_ref().map(|rx| rx.try_recv()) {
+            Some(Ok(c)) => c,
+            Some(Err(std::sync::mpsc::TryRecvError::Disconnected)) => {
+                self.plugin_scan = None;
+                self.notice = Some("The plug-in scan stopped unexpectedly.".into());
+                if std::mem::take(&mut self.plugin_scan_again) {
+                    self.refresh_plugins();
+                }
+                return true;
+            }
+            _ => return false,
+        };
         self.plugin_scan = None;
+        if std::mem::take(&mut self.plugin_scan_again) {
+            self.plugin_scan = Some(scan(Some(catalog), self.settings.plugin_folders.clone()));
+            return true;
+        }
         if catalog == self.catalog {
             return false;
         }

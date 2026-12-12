@@ -276,6 +276,7 @@ fn appearance(s: &State) -> Vec<Row> {
 fn plugins(s: &State) -> Vec<Row> {
     let mut rows = vec![
         Row::Group("Plug-ins"),
+        button("import-settings", "Import settings from another DAW…"),
         button("rescan-plugins", if s.plugin_scan.is_some() { "Looking for plug-ins…" } else { "Rescan plug-ins" }).enabled(s.plugin_scan.is_none()),
         button("plugin-pictures", if s.picture_run.is_some() { "Taking plug-in pictures…" } else { "Take plug-in pictures" }).enabled(s.picture_run.is_none()),
         Row::Group("Effect editors"),
@@ -407,6 +408,7 @@ impl State {
                 was.input_ports = std::mem::take(&mut self.settings.input_ports);
                 was.output_ports = std::mem::take(&mut self.settings.output_ports);
                 was.recent = std::mem::take(&mut self.settings.recent);
+                was.plugin_folders = std::mem::take(&mut self.settings.plugin_folders);
                 was.frames = std::mem::take(&mut self.settings.frames);
                 was.floating = std::mem::take(&mut self.settings.floating);
                 was.sizes = std::mem::take(&mut self.settings.sizes);

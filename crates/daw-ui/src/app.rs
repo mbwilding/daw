@@ -37,6 +37,7 @@ pub struct Swipe {
 pub struct State {
     pub project: Project,
     pub history: History,
+    pub(crate) project_io: crate::project_io::ProjectIo,
     pub path: Option<PathBuf>,
     pub engine: Option<Engine>,
     pub lives: Lives,
@@ -401,6 +402,8 @@ pub struct State {
     pub catalog: daw_engine::daw_host::Catalog,
     pub plugin_scan: Option<std::sync::mpsc::Receiver<daw_engine::daw_host::Catalog>>,
     pub plugin_scan_quiet: bool,
+    pub plugin_scan_again: bool,
+    pub settings_import: Option<views::import_settings::Dialog>,
     pub plugin_panel: Option<views::fx::PluginPanel>,
     /// The focused plugin's own editor, inside the FX panel.
     pub embedded: crate::plugin_embed::Embedded,
@@ -577,6 +580,7 @@ impl State {
         let mut s = Self {
             project: Project::default(),
             history: History::default(),
+            project_io: Default::default(),
             path: None,
             engine: None,
             lives: Lives::new(),
@@ -792,6 +796,8 @@ impl State {
             catalog: Default::default(),
             plugin_scan: None,
             plugin_scan_quiet: false,
+            plugin_scan_again: false,
+            settings_import: None,
             plugin_panel: None,
             embedded: Default::default(),
             js_gfx: Default::default(),
@@ -817,8 +823,8 @@ impl State {
             group_renaming: None,
             route_lit: None,
         };
-        if let Some(path) = OPTIONS.get().and_then(|o| o.project.clone()) {
-            s.open_path(&path);
+        if !windowed() && let Some(path) = OPTIONS.get().and_then(|o| o.project.as_deref()) {
+            s.open_path(path);
         }
         s
     }
@@ -886,13 +892,7 @@ impl State {
     pub fn try_edit(&mut self, label: &str, edit: Edit) -> Result<(), daw_core::EditError> {
         self.capture_plugins();
         self.automate(&edit, false);
-        let filled = self.lanes_filled();
-        let depth = self.history.depth();
-        self.history.apply(&mut self.project, label, edit)?;
-        let emptied = self.emptied_lanes(&filled);
-        if !emptied.is_empty() && self.history.apply(&mut self.project, label, Edit::Batch(emptied)).is_ok() {
-            self.history.squash(depth, label);
-        }
+        daw_session::edit::apply(&mut self.project, &mut self.history, label, edit)?;
         self.sync();
         Ok(())
     }
@@ -1189,13 +1189,21 @@ impl State {
 
     /// REAPER's Space: stop back at where playing began, or play.
     pub fn play_stop(&mut self) {
-        if self.playing || self.is_recording() { self.stop() } else { self.play_pause() }
+        self.toggle_transport(true);
     }
 
     /// What the play button does: pause, or play after any pre-roll and count-in.
     pub fn play_pause(&mut self) {
-        if self.playing {
-            return self.set_playing(false);
+        self.toggle_transport(false);
+    }
+
+    fn toggle_transport(&mut self, return_to_start: bool) {
+        use daw_session::transport::Action;
+        match daw_session::transport::toggle(self.playing, self.is_recording(), return_to_start) {
+            Action::StopRecording => return self.stop_record(),
+            Action::Stop => return self.stop(),
+            Action::Pause => return self.set_playing(false),
+            Action::Play => {}
         }
         let Some(e) = self.engine.as_mut() else { return self.set_playing(true) };
         let from = e.feed().pos as f64 / e.sample_rate();
@@ -1209,13 +1217,9 @@ impl State {
     /// The pre-roll and count-in the metronome settings ask for before playing or recording
     /// from `from` seconds, each a whole number of bars.
     pub fn lead(&self, from: f64, recording: bool) -> daw_engine::Lead {
-        let m = &self.settings.metronome;
-        let t = &self.project.tempo;
         let rate = self.engine.as_ref().map_or(48_000.0, |e| e.sample_rate());
-        let back = |secs: f64, bars: u32| if bars == 0 { 0.0 } else { secs - t.bar_start(t.to_bars(secs) - bars as f64) };
-        let pre = back(from, m.pre_roll.bars(recording)).min(from);
-        let count = back(from - pre, m.count_in.bars(recording));
-        daw_engine::Lead { pre_roll: (pre * rate).round() as i64, count_in: (count * rate).round() as i64 }
+        let (pre_roll, count_in) = daw_session::transport::lead(&self.project.tempo, &self.settings.metronome, from, rate, recording);
+        daw_engine::Lead { pre_roll, count_in }
     }
 
     pub fn stop(&mut self) {
@@ -1627,6 +1631,7 @@ impl State {
         }
         self.path = path;
         self.missing = None;
+        self.project_io.replaced();
         self.history = History::default();
         self.selected = self.project.tracks.first().map(|t| t.id);
         self.renaming = None;
@@ -1713,7 +1718,8 @@ impl State {
     }
 
     pub fn open_path(&mut self, path: &Path) {
-        if let Err(e) = self.try_open(path) {
+        let result = if self.waker.is_some() { self.begin_open(path.to_owned()) } else { self.try_open(path) };
+        if let Err(e) = result {
             self.notice = Some(e);
         }
     }
@@ -1722,7 +1728,13 @@ impl State {
     /// yet, so saving asks where to keep it. Files that had moved and were found by name in
     /// the project's folder leave the project changed, so saving keeps where they were found.
     pub fn try_open(&mut self, path: &Path) -> Result<(), String> {
+        self.project_io.ready()?;
         let opened = daw_session::open(path)?;
+        self.accept_open(path, opened);
+        Ok(())
+    }
+
+    pub(crate) fn accept_open(&mut self, path: &Path, opened: daw_session::Opened) {
         let found = opened.found;
         self.replace(opened.project, opened.path);
         self.missing = views::missing::Missing::new(opened.missing);
@@ -1741,10 +1753,9 @@ impl State {
         });
         log::info!("opened {}", path.display());
         self.remember_recent(path);
-        Ok(())
     }
 
-    fn remember_recent(&mut self, path: &Path) {
+    pub(crate) fn remember_recent(&mut self, path: &Path) {
         self.settings.add_recent(path);
         self.save_settings();
     }
@@ -1814,7 +1825,7 @@ impl State {
     }
 
     fn save_to(&mut self, path: &Path) {
-        if let Err(e) = self.try_save(path) {
+        if let Err(e) = self.begin_save(path.to_owned(), None) {
             self.notice = Some(e);
         }
     }
@@ -1825,6 +1836,7 @@ impl State {
 
     pub(crate) fn save_with_media(&mut self, path: &Path, mode: daw_core::gather::MediaMode) -> Result<daw_core::gather::Gathered, String> {
         self.capture_plugins();
+        self.project_io.ready()?;
         let report = daw_session::save(&mut self.project, &mut self.history, &mut self.path, path, mode)?;
         log::info!("saved {}", path.display());
         self.remember_recent(path);
@@ -1880,7 +1892,14 @@ fn setup(s: &mut State, wake: Waker) {
     if !windowed() {
         return;
     }
+    let first_run = crate::dirs::settings().is_some_and(|p| !p.exists());
     boot(s, wake.clone());
+    if first_run {
+        s.offer_settings_import(true);
+    }
+    if let Some(path) = OPTIONS.get().and_then(|o| o.project.as_deref()) {
+        s.open_path(path);
+    }
     s.mcp = crate::mcp::listen(wake);
 }
 
@@ -1968,7 +1987,7 @@ pub(crate) fn tick(s: &mut State, t: f64) -> bool {
     let lane = s.lives.lane_width.get();
     s.autosave_tick();
     s.fit_piano();
-    let mut rebuild = s.poll_missing() | s.notice_tick(t) | s.pace_effects(dt) | s.collab_tick(t);
+    let mut rebuild = s.poll_project_io() | s.poll_missing() | s.notice_tick(t) | s.pace_effects(dt) | s.collab_tick(t);
     rebuild |= s.surfaces_tick(t, dt) | s.colour_poll();
     rebuild |= s.media_poll() | s.render_poll() | s.freeze_poll() | s.glue_poll() | s.transients_poll() | s.split_preview_tick() | s.subproject_poll() | s.resolve_param_lanes() | s.eq_match_poll() | s.palette_poll() | s.panels_poll() | s.record_poll() | s.plugin_scan_poll() | s.code_poll() | s.capture_poll() | s.models_poll() | s.browser.poll() | s.pictures_poll() | s.thumbs.poll();
     let routing = s.ease_slots(dt);

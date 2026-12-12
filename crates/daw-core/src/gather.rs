@@ -71,8 +71,14 @@ impl Drop for Staged {
 }
 
 impl Staged {
-    pub fn commit(mut self, project: &mut Project, history: &mut crate::History) -> Gathered {
+    /// The destination project is durable. Its media must survive even when the UI closes
+    /// before accepting the result. Only the live session can authorise source removal.
+    pub fn published(mut self) -> Self {
         self.committed = true;
+        self
+    }
+
+    pub fn apply(&self, project: &mut Project, history: &mut crate::History) {
         if !self.paths.is_empty() {
             let mut remap = |path: &mut PathBuf| {
                 if let Some(to) = self.paths.get(path) {
@@ -81,6 +87,14 @@ impl Staged {
             };
             crate::paths::files_mut(project, &mut remap);
             history.files_mut(&mut remap);
+        }
+    }
+
+    /// File deletion can run on a worker after the live session points at the new media.
+    pub fn finish(mut self, allow_move: bool) -> Gathered {
+        assert!(self.committed, "publish the project before removing originals");
+        if !allow_move {
+            self.remove.clear();
         }
         for (path, original) in self.remove.drain(..) {
             // A recorder or external editor may have changed the source during a long save.
@@ -196,7 +210,9 @@ pub fn stage(snapshot: &mut Project, dir: &Path, mode: MediaMode) -> std::io::Re
 
 #[cfg(test)]
 fn gather(p: &mut Project, dir: &Path, mode: MediaMode) -> Gathered {
-    stage(&mut p.clone(), dir, mode).unwrap().commit(p, &mut crate::History::default())
+    let staged = stage(&mut p.clone(), dir, mode).unwrap().published();
+    staged.apply(p, &mut crate::History::default());
+    staged.finish(true)
 }
 
 /// Where Save As puts a project called `name` in `folder`: in a folder of its own when
@@ -238,7 +254,9 @@ mod tests {
         let mut p = project_with(&[&path]);
         let staged = stage(&mut p.clone(), &root.join("Song"), MediaMode::Move).unwrap();
         std::fs::write(&path, b"more audio").unwrap();
-        let report = staged.commit(&mut p, &mut crate::History::default());
+        let staged = staged.published();
+        staged.apply(&mut p, &mut crate::History::default());
+        let report = staged.finish(true);
         assert_eq!((report.moved, report.copied, report.failed.len()), (0, 1, 1));
         assert_eq!(std::fs::read(path).unwrap(), b"more audio");
     }

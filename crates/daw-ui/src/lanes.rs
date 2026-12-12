@@ -109,32 +109,6 @@ impl State {
         });
     }
 
-    /// How far down its lanes each track that removes empty lanes has items, to compare with
-    /// after an edit.
-    pub(crate) fn lanes_filled(&self) -> Vec<(TrackId, usize)> {
-        self.project.tracks.iter().filter(|t| t.fixed_lanes.as_ref().is_some_and(|f| f.auto_remove)).map(|t| (t.id, FixedLanes::filled(&t.items))).collect()
-    }
-
-    /// The edits that take away the lanes at the bottom of each track that items filled down to
-    /// where `before` says and the project now leaves empty, where the track removes empty lanes.
-    pub(crate) fn emptied_lanes(&self, before: &[(TrackId, usize)]) -> Vec<Edit> {
-        before
-            .iter()
-            .filter_map(|&(id, was)| {
-                let t = self.project.track(id)?;
-                let f = t.fixed_lanes.as_ref()?;
-                let keep = f.emptied(was, &t.items)?;
-                let mut lanes = f.clone();
-                lanes.lanes.truncate(keep);
-                lanes.comp.retain(|c| (c.lane as usize) < keep);
-                if !lanes.lanes.iter().any(|l| l.plays) {
-                    lanes.lanes[0].plays = true;
-                }
-                Some(Edit::FixedLanes { id, lanes: Some(lanes) })
-            })
-            .collect()
-    }
-
     /// Record new lanes at the bottom of track `id`, or in the first lane with room.
     pub fn toggle_lanes_at_bottom(&mut self, id: TrackId) {
         self.change_lanes("Record new lanes at the bottom", id, |f| f.at_bottom = !f.at_bottom);

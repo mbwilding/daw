@@ -235,11 +235,20 @@ pub fn scan(extra: &[PathBuf], describe: impl FnMut(Format, &Path) -> Result<Vec
 
 /// Bring a catalog up to date: files unchanged since `known` keep what was found in them, and
 /// only new or changed files are checked. Files no longer there drop out.
-pub fn update(known: &Catalog, extra: &[PathBuf], mut describe: impl FnMut(Format, &Path) -> Result<Vec<PluginInfo>>) -> Catalog {
+pub fn update(known: &Catalog, extra: &[PathBuf], describe: impl FnMut(Format, &Path) -> Result<Vec<PluginInfo>>) -> Catalog {
+    update_in(known, |_| extra, describe)
+}
+
+/// Scan custom folders only for the formats they were configured for.
+pub fn update_in<'a>(known: &Catalog, extra: impl Fn(Format) -> &'a [PathBuf], mut describe: impl FnMut(Format, &Path) -> Result<Vec<PluginInfo>>) -> Catalog {
     let mut catalog = Catalog::default();
     for format in crate::formats() {
         let mut dirs = search_paths(format);
-        dirs.extend(extra.iter().cloned());
+        for dir in extra(format) {
+            if !dirs.iter().any(|p| daw_core::settings::same_file(p, dir)) {
+                dirs.push(dir.clone());
+            }
+        }
         for path in candidates(format, &dirs) {
             let now = (format != Format::Au).then(|| stamp(&path)).flatten();
             let unchanged = now.is_some_and(|(size, modified)| known.seen.iter().any(|s| s.format == format && s.path == path && s.size == size && s.modified == modified));

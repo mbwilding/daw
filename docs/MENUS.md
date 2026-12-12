@@ -24,6 +24,7 @@ The menu bar, left to right. In a narrow window they fold into one menu, so ever
 | Recent projects > Each recent project | `recent-{n}` |
 | Recent projects > Clear recent projects | `recent-clear` |
 | Find missing media… | `find-missing` |
+| Import settings… | `import-settings` |
 | Recover unsaved changes | `recover` |
 | Discard unsaved changes from last time | `discard-recovery` |
 | Save project | `save` |
@@ -637,6 +638,7 @@ Control surfaces, kept in this machine's settings. Each surface added gets its o
 | Option | Cmd |
 | --- | --- |
 | Rescan plug-ins | `rescan-plugins` |
+| Import settings from another DAW… | `import-settings` |
 | Take plug-in pictures | `plugin-pictures` |
 | Show modulation flow | `mod-flow` |
 | Open one modulation source at a time | `mod-auto-collapse` |

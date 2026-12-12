@@ -1,6 +1,9 @@
 //! Project lifecycle shared by the desktop and headless sessions.
 
+pub mod import_settings;
 pub mod recording;
+pub mod edit;
+pub mod transport;
 
 use daw_core::{History, Project, file, gather::{self, Gathered, MediaMode}};
 use std::path::{Path, PathBuf};
@@ -33,22 +36,39 @@ pub fn destination(folder: &Path, name: &str, subfolder: bool) -> Result<PathBuf
     Ok(path)
 }
 
-/// Runs on the control side. A failed write leaves the active session and its sources intact.
-pub fn save(project: &mut Project, history: &mut History, current: &mut Option<PathBuf>, path: &Path, mode: MediaMode) -> Result<Gathered, String> {
-    if let Some(format) = file::import_format(path) {
+/// An immutable snapshot crosses to the file worker. Only a successful write may change
+/// the live session, which can have newer edits by the time the worker returns.
+pub struct Saved {
+    pub path: PathBuf,
+    staged: gather::Staged,
+}
+
+pub fn write(mut snapshot: Project, path: PathBuf, mode: MediaMode) -> Result<Saved, String> {
+    if let Some(format) = file::import_format(&path) {
         return Err(format!("{} projects only open here: save as a .{} file", format.name, file::EXTENSION));
     }
-    let dir = file::folder(path).map_err(|e| e.to_string())?;
-    let mut snapshot = project.clone();
-    let name = project_name(path);
-    snapshot.name.clone_from(&name);
+    let dir = file::folder(&path).map_err(|e| e.to_string())?;
+    snapshot.name = project_name(&path);
     let staged = gather::stage(&mut snapshot, &dir, mode).map_err(|e| format!("Could not gather media: {e}"))?;
-    file::save_snapshot(snapshot, path).map_err(|e| format!("Could not save: {e}"))?;
-    project.name = name;
-    *current = Some(path.to_owned());
-    let report = staged.commit(project, history);
-    history.mark_saved();
-    Ok(report)
+    file::save_snapshot(snapshot, &path).map_err(|e| format!("Could not save: {e}"))?;
+    Ok(Saved { path, staged: staged.published() })
+}
+
+impl Saved {
+    pub fn apply(self, project: &mut Project, history: &mut History, current: &mut Option<PathBuf>, revision: u64) -> gather::Staged {
+        project.name = project_name(&self.path);
+        *current = Some(self.path);
+        self.staged.apply(project, history);
+        if history.revision() == revision {
+            history.mark_saved();
+        }
+        self.staged
+    }
+}
+
+pub fn save(project: &mut Project, history: &mut History, current: &mut Option<PathBuf>, path: &Path, mode: MediaMode) -> Result<Gathered, String> {
+    let saved = write(project.clone(), path.to_owned(), mode)?;
+    Ok(saved.apply(project, history, current, history.revision()).finish(true))
 }
 
 /// Include artwork, instruments and effects, but skip built-ins and renderable subprojects.
