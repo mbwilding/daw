@@ -107,6 +107,42 @@ fn a_pre_fx_send_lines_up_with_a_slower_path_through_plugin_latency() {
 }
 
 #[test]
+fn latency_keeps_short_envelopes_on_their_source_frames() {
+    use daw_core::curve::Shape;
+    let clip = dc(0.1, 0.1);
+    for mode in [SendMode::PreFx, SendMode::PreFader, SendMode::PostFader] {
+        let mut p = Project { metronome: false, ..Default::default() };
+        let bus = track(&mut p, false);
+        let src = track(&mut p, true);
+        let limiter = || FxSlot::builtin(Builtin::new("Limiter").unwrap());
+        let t = p.track_mut(src).unwrap();
+        t.parent_send = false;
+        t.fx.push(limiter());
+        send(&mut p, src, TrackSend { mode, ..TrackSend::new(bus) });
+        let id = p.track(src).unwrap().sends[0].id;
+        let gate = |target, start: usize| {
+            let mut l = Lane::new(target);
+            for (f, v) in [(0, 0.0), (start, 1.0), (start + 9, 0.0)] {
+                l.curve.insert(Point::new(f as f64 / RATE as f64, v).shaped(Shape::Square));
+            }
+            l
+        };
+        p.track_mut(src).unwrap().automation = vec![gate(Target::SendMute { send: id }, 4001), gate(Target::Mute, 4101)];
+        let t = p.track_mut(bus).unwrap();
+        t.fx.push(limiter());
+        t.automation.push(gate(Target::Mute, 4201));
+        p.master.fx.push(limiter());
+        p.master.automation.push(gate(Target::Mute, 4301));
+        let out = daw_engine::render(&p, RATE, &Default::default(), |_| Some(clip.clone()), |_| {});
+        for f in 3900..4400 {
+            let closed = (4001..4010).contains(&f) || (mode == SendMode::PostFader && (4101..4110).contains(&f))
+                || (4201..4210).contains(&f) || (4301..4310).contains(&f);
+            assert_eq!(out[2*f].abs() < 0.001, closed, "{mode:?} frame {f}: {}", out[2*f]);
+        }
+    }
+}
+
+#[test]
 fn short_mutes_and_send_reopens_land_inside_one_block() {
     use daw_core::curve::Shape;
     let clip = dc(0.25, 0.25);

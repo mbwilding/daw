@@ -135,7 +135,7 @@ impl PluginAuto {
                 None => 0.0,
             };
             let linked = m.link.as_ref().map(|c| f64::from_bits(c.load(Ordering::Relaxed))).filter(|v| !v.is_nan());
-            let v = m.target.at(m.m.value(at.secs, at.qn, signal, linked));
+            let v = m.target.at(m.m.value(secs_of(at, 0, rate), at.qn, signal, linked));
             if ((v - m.last).abs() > 1e-9 || m.last.is_nan())
                 && p.schedule(ParamPoint { frame: 0, id: m.target.id, value: m.target.audio(v) })
             {

@@ -436,7 +436,7 @@ fn silent(buf: &[f32], own: &[crate::graph::Buffer], frames: usize) -> bool {
 }
 
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
-fn run_chain((chain, wet, overs, quiet): (&mut [(usize, crate::graph::Stage)], &[f32], &mut crate::over::Overs, &mut [crate::graph::Quiet]), mut flow: Option<&mut crate::flow::Flow>, buf: &mut [f32], (keys, keyed, (slot, own)): Keys, (events, ctx, transport, reads): (&[daw_host::Event], daw_dsp::modulate::Ctx, &daw_host::Transport, &[f64]), watch: u64, node: u64, (mut taps, mut other): (Option<&mut rtrb::Producer<f32>>, Option<&mut rtrb::Producer<f32>>), shared: &Shared, spent: Option<&[AtomicU64]>, sent: Sent) -> bool {
+fn run_chain((chain, wet, overs, quiet): (&mut [(usize, crate::graph::Stage)], &[f32], &mut crate::over::Overs, &mut [crate::graph::Quiet]), mut flow: Option<&mut crate::flow::Flow>, buf: &mut [f32], (keys, keyed, (slot, own)): Keys, (events, ctx, transport, clock, inputs): (&[daw_host::Event], daw_dsp::modulate::Ctx, &daw_host::Transport, GainClock, &[usize]), watch: u64, node: u64, (mut taps, mut other): (Option<&mut rtrb::Producer<f32>>, Option<&mut rtrb::Producer<f32>>), shared: &Shared, spent: Option<&[AtomicU64]>, sent: Sent) -> bool {
     let compared = if other.is_some() { shared.other.load(Ordering::Relaxed) } else { 0 };
     let flowing = watch >> 32 == node >> 32;
     if let Some(f) = flow.as_deref_mut() {
@@ -514,7 +514,8 @@ fn run_chain((chain, wet, overs, quiet): (&mut [(usize, crate::graph::Stage)], &
         let over = over.as_deref_mut();
         let factor = over.as_ref().map_or(1, |o| o.factor());
         if let crate::graph::Stage::Plugin { run: Some(p), auto: Some(a), .. } = stage {
-            let at = crate::plugin_auto::At { secs: transport.seconds, qn: ctx.beats, frames, reads, lead: over.as_ref().map_or(0.0, |o| o.lead()) };
+            let input = clock.delayed(inputs[i]);
+            let at = crate::plugin_auto::At { secs: input.span.pos as f64 / clock.rate, qn: ctx.beats, frames, reads: input.span.at, lead: over.as_ref().map_or(0.0, |o| o.lead()) };
             a.run(p, at, factor, |pair| crate::plugin_auto::pair_db(buf, own, pair));
         }
         let mut dry = dry.as_deref_mut().filter(|_| share < 1.0);
@@ -1688,8 +1689,9 @@ impl Processor {
             });
             self.misses += misses.into_inner();
         }
-        let (t0, t1) = (pos as f64 / g.sample_rate, end as f64 / g.sample_rate);
-        let clock = GainClock { span: &span, rate: g.sample_rate, meter: !self.exporting };
+        let t0 = pos as f64 / g.sample_rate;
+        g.reorder();
+        let clock = GainClock { span, history: g.timeline.push(span), rate: g.sample_rate, meter: !self.exporting };
         if g.midi_sends {
             send_midi(&mut g.nodes, clock);
         }
@@ -1700,7 +1702,6 @@ impl Processor {
         let (num, den) = g.tempo.signature(g.tempo.bar_at_qn(ctx.beats));
         let transport = daw_host::Transport { tempo: bpm, playing, seconds: t0, beats: ctx.beats, ts_num: num as f64, ts_denom: den as f64 };
         let transport = &transport;
-        g.reorder();
         let mut from = 0;
         for (level, &to) in g.levels.iter().enumerate() {
             for node in &mut g.nodes[from..to] {
@@ -1723,9 +1724,10 @@ impl Processor {
                     // SAFETY: as the buffers; each node has its own slot.
                     let own = unsafe { &mut extra.get(slot)[..] };
                     if !node.auto.is_empty() {
-                        node.automate_fx(t0);
+                        crate::graph::automate_chain(&node.auto, &mut node.fx, |i| clock.delayed(node.stage_inputs.get(i).copied().unwrap_or(node.input_latency)).secs(0));
                     }
-                    if let (Some(a), Some(b)) = (node.pre_fx_gain(t0), node.pre_fx_gain(t1)) {
+                    let input = clock.delayed(node.input_latency);
+                    if let (Some(a), Some(b)) = (node.pre_fx_gain(input.secs(0)), node.pre_fx_gain(input.secs(n))) {
                         let step = (b - a) / n as f32;
                         for (k, f) in buf.as_chunks_mut::<2>().0.iter_mut().enumerate() {
                             let g = a + step * k as f32;
@@ -1739,7 +1741,7 @@ impl Processor {
                     let other = (compared >> 32 == code >> 32).then(|| unsafe { compare.get() });
                     let cells = &costs[node.cost..=node.cost + node.fx.len()];
                     let sent = node.out.is_some().then_some((&mut node.sent, &mut node.sent_sysex));
-                    node.passes_midi = run_chain((&mut node.fx, &node.wet, &mut node.over, &mut node.quiet), node.flow.as_deref_mut(), buf, (&node.keys, taps, (slot, own)), (&node.events, ctx, transport, span.at), watch, code, (out, other), shared, clock.meter.then_some(&cells[1..]), sent);
+                    node.passes_midi = run_chain((&mut node.fx, &node.wet, &mut node.over, &mut node.quiet), node.flow.as_deref_mut(), buf, (&node.keys, taps, (slot, own)), (&node.events, ctx, transport, clock, &node.stage_inputs), watch, code, (out, other), shared, clock.meter.then_some(&cells[1..]), sent);
                     node.events.clear();
                     let alone = taps[slot].is_none() && !node.sends.iter().any(|s| s.audio && s.mode == SendMode::PreFader) && !(printing.is_some() && node.track.input_track().is_some());
                     if alone {
@@ -1843,12 +1845,12 @@ impl Processor {
             for (d, &x) in out.iter_mut().zip(sum) { *d = x as f32; }
         }
         let cells = &g.costs[g.master_cost..=g.master_cost + g.master_fx.len()];
-        crate::graph::automate_chain(&g.master_params, &mut g.master_fx, t0);
-        run_chain((&mut g.master_fx, &g.master_wet, &mut g.master_over, &mut g.master_quiet), g.master_flow.as_deref_mut(), &mut mix[..n * 2], (&[], &[], (usize::MAX, &mut g.master_extra)), (&[], ctx, transport, &reads[..=n]), watch, watch_code(None, 0), (Some(&mut self.watch_taps), Some(&mut self.other_taps)), &self.shared, (!self.exporting).then_some(&cells[1..]), None);
+        crate::graph::automate_chain(&g.master_params, &mut g.master_fx, |i| clock.delayed(g.master_inputs[i]).secs(0));
+        run_chain((&mut g.master_fx, &g.master_wet, &mut g.master_over, &mut g.master_quiet), g.master_flow.as_deref_mut(), &mut mix[..n * 2], (&[], &[], (usize::MAX, &mut g.master_extra)), (&[], ctx, transport, clock, &g.master_inputs), watch, watch_code(None, 0), (Some(&mut self.watch_taps), Some(&mut self.other_taps)), &self.shared, (!self.exporting).then_some(&cells[1..]), None);
         if let Some(start) = began {
             cells[0].fetch_add(start.elapsed().as_nanos() as u64, Ordering::Relaxed);
         }
-        let gain_clock = clock;
+        let gain_clock = clock.delayed(g.latency);
         let clock = self.clock + offset as i64;
         for node in &g.nodes {
             let Some((port, channel)) = node.out else { continue };
@@ -2011,14 +2013,79 @@ pub(crate) struct Measured {
 
 /// Split gain ramps at envelope points and item boundaries. Only the mixer
 /// splits here, so hosted effects still process their usual blocks.
+/// Mirrored circular buffer of timeline positions. Each compensated stage can
+/// borrow its input's exact read positions, including across rate changes.
+#[derive(Default)]
+pub struct Timeline {
+    data: Vec<f64>,
+    cursor: usize,
+    delay: usize,
+}
+
+impl Timeline {
+    pub fn new(delay: usize) -> Self {
+        if delay == 0 { return Self::default() }
+        Self { data: vec![0.0; 2 * (delay + MAX_BLOCK + 1)], cursor: delay, delay }
+    }
+
+    fn push(&mut self, span: Span<'_>) -> &[f64] {
+        if self.delay == 0 { return &[] }
+        let len = self.data.len() / 2;
+        let start = (self.cursor + len - self.delay) % len;
+        let (a, b) = self.data.split_at_mut(len);
+        let mut i = self.cursor;
+        for j in 0..=span.frames() {
+            let t = span.time(j);
+            a[i] = t;
+            b[i] = t;
+            if j < span.frames() {
+                i += 1;
+                if i == len { i = 0; }
+            }
+        }
+        self.cursor = i;
+        &self.data[start..=start + self.delay + span.frames()]
+    }
+}
+
+#[test]
+fn delayed_automation_keeps_timeline_reads_across_block_and_rate_changes() {
+    let mut history = Timeline::new(13);
+    let mut pos = 0i64;
+    let mut expected = std::collections::VecDeque::from([0.0; 13]);
+    for k in 0..MAX_BLOCK {
+        let at = if k % 2 == 0 { [0.0, 0.25, 1.0, 2.0] } else { [0.0, 2.0, 3.5, 4.0] };
+        let span = Span { pos, at: &at, unit: false, keep: false };
+        expected.extend(at.map(|v| pos as f64 + v));
+        assert_no_alloc::assert_no_alloc(|| {
+            let clock = GainClock { span, history: history.push(span), rate: 1.0, meter: true };
+            for delay in [0, 1, 7, 13] {
+                for i in 0..=3 { assert_eq!(clock.delayed(delay).secs(i), expected[13 - delay + i]); }
+            }
+        });
+        expected.pop_back();
+        expected.drain(..3);
+        pos += span.moved();
+    }
+}
+
 #[derive(Clone, Copy)]
 struct GainClock<'a> {
-    span: &'a Span<'a>,
+    span: Span<'a>,
+    history: &'a [f64],
     rate: f64,
     meter: bool,
 }
 
 impl GainClock<'_> {
+    fn delayed(self, frames: usize) -> Self {
+        if frames == 0 { return self }
+        let len = self.span.at.len();
+        let start = self.history.len() - len - frames;
+        let at = &self.history[start..start + len];
+        Self { span: Span { pos: 0, at, unit: false, keep: self.span.keep }, ..self }
+    }
+
     fn secs(self, i: usize) -> f64 { self.span.time(i) / self.rate }
 
     fn end<'a>(self, start: usize, lanes: impl Iterator<Item = &'a daw_core::Lane>) -> (usize, f64) {
@@ -2079,6 +2146,7 @@ fn automated_gain<'a>(buf: &mut [f32], extra: &mut [crate::graph::Buffer], clock
 
 fn fader(node: &crate::graph::Node, buf: &mut [f32], extra: &mut [crate::graph::Buffer], clock: GainClock) -> Measured {
     if node.automated() {
+        let clock = clock.delayed(node.latency);
         let lanes = node.auto.iter().chain(node.vca.iter().filter(|v| !v.pre_fx).flat_map(|v| &v.auto))
             .filter(|a| a.param.is_none()).map(|a| &a.lane);
         return automated_gain(buf, extra, clock, lanes, |t| node.gain_at(t, clock.rate))
@@ -2145,6 +2213,7 @@ fn route<'a>((buffers, extra): Chans<'a>, (a, pa): (usize, usize), (b, pb): (usi
 /// Mix `node`'s sends taken at `mode` into their tracks for the block from `t0` to `t1`.
 fn send_audio((buffers, extra): Chans, node: &mut crate::graph::Node, mode: SendMode, clock: GainClock) {
     let (audible, slot) = (node.audible, node.slot);
+    let clock = clock.delayed(if mode == SendMode::PreFx { node.input_latency } else { node.latency });
     for s in node.sends.iter_mut().filter(|s| s.audio && s.mode == mode && (audible || s.delay.is_some())) {
         let Some((src, dst)) = route((buffers, extra), (slot, s.chans.0), (s.slot, s.chans.1)) else { continue };
         let n = clock.span.frames();

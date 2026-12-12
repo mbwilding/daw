@@ -592,6 +592,17 @@ fn imported_master_items_run_before_the_ui_resolves_the_plugin() {
     let mut block = [0.0; 512];
     for _ in 0..6 { assert_no_alloc::assert_no_alloc(|| proc.process(&mut block, 2)); }
     assert_eq!(render(&resolved), out);
+
+    // The same pattern must still land on the same frames after a delayed
+    // track and a second latency-producing stage upstream in the master.
+    project.master.fx.insert(0, FxSlot::plugin(&info.name, PluginFormat::Clap, info.reference()));
+    FxSlot::number(&mut project.master.fx);
+    project.tracks[0].fx.push(FxSlot::plugin(&info.name, PluginFormat::Clap, info.reference()));
+    FxSlot::number(&mut project.tracks[0].fx);
+    let delayed = render(&project);
+    for f in 950..1100 {
+        assert!((delayed[2*f] - out[2*f]).abs() < 0.0001, "frame {f}: {}", delayed[2*f]);
+    }
 }
 
 /// At twice the speed, a step at timeline frame 1000.5 is reached on output frame 501, inside

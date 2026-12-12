@@ -234,6 +234,8 @@ pub struct Node {
     pub cost: usize,
     /// Frames its sound is held back so it lines up with later plugins elsewhere.
     pub compensation: usize,
+    pub input_latency: usize,
+    pub stage_inputs: Vec<usize>,
     pub latency: usize,
     /// Effects driven by another track's sound.
     pub keys: Vec<Key>,
@@ -638,8 +640,9 @@ pub fn compensate(g: &mut Graph, latency: &mut dyn FnMut(&Stage) -> usize) {
     let mut master = 0usize;
     let mut out = vec![0usize; g.nodes.len()];
     for (k, node) in g.nodes.iter_mut().enumerate() {
-        let own = chain_latency(&node.fx, &mut node.over, node.flow.as_deref_mut(), latency) * usize::from(node.compensates);
-        node.latency = own;
+        node.input_latency = arrive[node.slot];
+        let (own, inputs) = chain_latency(&node.fx, &mut node.over, node.flow.as_deref_mut(), latency, node.input_latency, node.compensates);
+        node.stage_inputs = inputs;
         out[k] = arrive[node.slot] + own;
         match node.parent.filter(|&p| p != node.slot) {
             Some(p) => arrive[p] = arrive[p].max(out[k]),
@@ -667,19 +670,29 @@ pub fn compensate(g: &mut Graph, latency: &mut dyn FnMut(&Stage) -> usize) {
         }
         node.latency = out[k];
     }
-    g.latency = master + chain_latency(&g.master_fx, &mut g.master_over, g.master_flow.as_deref_mut(), latency) * usize::from(g.master_compensates);
+    let (own, inputs) = chain_latency(&g.master_fx, &mut g.master_over, g.master_flow.as_deref_mut(), latency, master, g.master_compensates);
+    g.master_inputs = inputs;
+    g.latency = master + own;
+    // Include disconnected outputs and branches tapped before the last effect.
+    let longest = g.nodes.iter().flat_map(|n| n.stage_inputs.iter().copied().chain([n.latency]))
+        .chain(g.master_inputs.iter().copied()).fold(g.latency, usize::max);
+    g.timeline = crate::processor::Timeline::new(longest);
 }
 
 /// The latency through a chain: the sum of its stages', or the slowest path through its graph,
 /// lining the paths up on the way. An oversampled stage's or span's whole delay is made whole
 /// frames, and each stage's dry sound held back to match it.
-fn chain_latency(fx: &[(usize, Stage)], over: &mut Overs, flow: Option<&mut crate::flow::Flow>, latency: &mut dyn FnMut(&Stage) -> usize) -> usize {
+fn chain_latency(fx: &[(usize, Stage)], over: &mut Overs, flow: Option<&mut crate::flow::Flow>, latency: &mut dyn FnMut(&Stage) -> usize, arrival: usize, compensate: bool) -> (usize, Vec<usize>) {
     let raw: Vec<usize> = fx.iter().map(|(_, s)| latency(s)).collect();
-    let each = over.latencies(&raw);
-    match flow {
-        Some(f) => f.align(&each),
-        None => each.iter().sum(),
+    let mut inputs = over.latencies(&raw);
+    let total = match flow {
+        Some(f) => f.align(&mut inputs),
+        None => crate::flow::serial_offsets(&mut inputs),
+    };
+    for input in &mut inputs {
+        *input = arrival + if compensate { *input } else { 0 };
     }
+    (if compensate { total } else { 0 }, inputs)
 }
 
 /// Make room in each oversampled plugin's stage to bring down its extra output pairs, as many
@@ -826,17 +839,17 @@ impl Node {
 
     /// Set automated built-in parameters to their values at `secs`.
     pub fn automate_fx(&mut self, secs: f64) {
-        automate_chain(&self.auto, &mut self.fx, secs);
+        automate_chain(&self.auto, &mut self.fx, |_| secs);
     }
 }
 
-pub fn automate_chain(lanes: &[Auto], stages: &mut [(usize, Stage)], secs: f64) {
+pub fn automate_chain(lanes: &[Auto], stages: &mut [(usize, Stage)], secs: impl Fn(usize) -> f64) {
     for a in lanes {
         let Some((stage, index)) = a.param else { continue };
         let Some((_, Stage::Builtin(fx))) = stages.get_mut(stage) else { continue };
         let b = fx.settings();
         let (Some(p), Some(now)) = (b.params().get(index), b.get(index)) else { continue };
-        let Some(v) = a.lane.value_in(secs, (p.min as f64, p.max as f64)) else { continue };
+        let Some(v) = a.lane.value_in(secs(stage), (p.min as f64, p.max as f64)) else { continue };
         if now == (v as f32).clamp(p.min, p.max) {
             continue;
         }
@@ -986,7 +999,7 @@ impl ChainPatch {
         let mut over = crate::over::overs(&t.fx, t.fx_oversample, &fx, pairs);
         let mut flow = crate::flow::build(&t.fx, &fx, pairs);
         if !fx.iter().all(|(_, s)| matches!(s, Stage::Builtin(f) if f.latency() == 0))
-            || chain_latency(&fx, &mut over, flow.as_deref_mut(), &mut |_| 0) != 0 || !costs.patch(node, &fx) {
+            || chain_latency(&fx, &mut over, flow.as_deref_mut(), &mut |_| 0, 0, true).0 != 0 || !costs.patch(node, &fx) {
             before.tracks[k].fx = old;
             return None;
         }
@@ -1452,6 +1465,8 @@ pub struct Graph {
     pub master_wet: Box<[f32]>,
     pub master_quiet: Box<[Quiet]>,
     pub master_compensates: bool,
+    pub master_inputs: Vec<usize>,
+    pub timeline: crate::processor::Timeline,
     pub master_flow: Option<Box<crate::flow::Flow>>,
     pub master_over: Overs,
     pub master_outs: MasterOuts,
@@ -1721,7 +1736,7 @@ pub fn compile(project: &Project, sample_rate: f64, generation: u64, clips: &dyn
                 VcaLead { volume_db: l.volume_db, pan: l.pan, auto: autos(l, &[]), pre_fx: daw_core::group::vca_pre_fx(&project.tracks, &project.groups, slot, j) }
             }).collect();
             let stage = t.stage(project.pan_law);
-            (rank[slot], Node { track: t.id, slot, gain: vca_stage(stage, &leads[slot], &project.tracks, &project.groups, slot).gains(), feeding: feeding[slot], vca, parent, to_master, audible: audible[slot], items, clicks, input, mono: t.mono, midi, controllers, prev: None, live, out: None, fx, wet, quiet, compensates, over, flow, stage, auto, sends, events: Vec::with_capacity(if has_plugins || instruments || sends_midi || hears || t.fx.iter().any(|s| s.modulation.hears_notes()) { EVENTS } else { 0 }), sent: Vec::new(), sent_sysex: Vec::new(), passes_midi: false, faded: None, took: (0, 0), source_delay: None, out_delay: None, cost: 0, compensation: 0, latency: 0, keys, hw, outs, parent_chans, voices: Vec::new() })
+            (rank[slot], Node { track: t.id, slot, gain: vca_stage(stage, &leads[slot], &project.tracks, &project.groups, slot).gains(), feeding: feeding[slot], vca, parent, to_master, audible: audible[slot], items, clicks, input, mono: t.mono, midi, controllers, prev: None, live, out: None, fx, wet, quiet, compensates, over, flow, stage, auto, sends, events: Vec::with_capacity(if has_plugins || instruments || sends_midi || hears || t.fx.iter().any(|s| s.modulation.hears_notes()) { EVENTS } else { 0 }), sent: Vec::new(), sent_sysex: Vec::new(), passes_midi: false, faded: None, took: (0, 0), source_delay: None, out_delay: None, cost: 0, compensation: 0, input_latency: 0, stage_inputs: Vec::new(), latency: 0, keys, hw, outs, parent_chans, voices: Vec::new() })
         })
         .collect();
     nodes.sort_by_key(|n| n.0);
@@ -1784,6 +1799,8 @@ pub fn compile(project: &Project, sample_rate: f64, generation: u64, clips: &dyn
         master_wet,
         master_quiet,
         master_compensates: project.master.fx_pdc.compensates(true),
+        master_inputs: Vec::new(),
+        timeline: Default::default(),
         master_flow,
         master_over,
         master_outs: master_outs(&project.master.outputs, master_pairs),
@@ -1951,7 +1968,7 @@ mod tests {
         p.master.fx = p.tracks[0].fx.clone();
         p.master.automation.push(lane(Target::Param { fx, param: 0 }, vec![Point::new(0.0, -32.0)]));
         let mut g = compile(&p, 48_000.0, 1, &|_| None, &mut |_, _, _| None);
-        automate_chain(&g.master_params, &mut g.master_fx, 0.0);
+        automate_chain(&g.master_params, &mut g.master_fx, |_| 0.0);
         let Stage::Builtin(master) = &g.master_fx[0].1 else { panic!() };
         assert_eq!(master.settings().get(0), Some(-32.0));
         let n = &mut g.nodes[0];

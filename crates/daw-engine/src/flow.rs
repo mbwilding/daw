@@ -186,6 +186,15 @@ fn bits(bits: ChanBits, width: usize) -> impl Iterator<Item = usize> {
     channels(bits & first(width))
 }
 
+/// Replace each stage's latency with the arrival time of its input.
+pub fn serial_offsets(latency: &mut [usize]) -> usize {
+    let mut at = 0;
+    for delay in latency {
+        at += std::mem::replace(delay, at);
+    }
+    at
+}
+
 impl Flow {
     /// Take new levels for every tap, as [`gains`] lists them.
     pub fn set_gains(&mut self, gains: &[f32]) {
@@ -196,14 +205,15 @@ impl Flow {
 
     /// Delay the paths that reach each stage and the output sooner, given each stage's
     /// latency, and return the latency from the chain's input to its output.
-    pub fn align(&mut self, latency: &[usize]) -> usize {
+    pub fn align(&mut self, latency: &mut [usize]) -> usize {
         if !self.graph {
-            return latency.iter().sum();
+            return serial_offsets(latency);
         }
         let n = self.inputs.len();
         let mut ready = vec![0usize; n + 1];
         for i in 0..n {
-            ready[i] = line_up(&mut self.inputs[i], &ready, self.pairs) + latency.get(i).copied().unwrap_or(0);
+            let input = line_up(&mut self.inputs[i], &ready, self.pairs);
+            ready[i] = input + latency.get_mut(i).map_or(0, |delay| std::mem::replace(delay, input));
         }
         line_up(&mut self.outs, &ready, self.pairs)
     }
@@ -369,7 +379,7 @@ mod tests {
         branch(&mut slots, From::Input, utility(0.0));
         let chain: Vec<(usize, Stage)> = vec![(0, Stage::Builtin(daw_dsp::Fx::new(slots[0].builtin.as_ref().unwrap(), 48_000.0, 120.0)))];
         let mut f = build(&slots, &chain, 1).unwrap();
-        assert_eq!(f.align(&[0]), 0);
+        assert_eq!(f.align(&mut [0]), 0);
         let mut buf = [0.5f32; 8];
         f.start(&buf, &[]);
         f.gather(Some(0), &mut buf, &mut []);
@@ -383,7 +393,7 @@ mod tests {
         let mut slots = vec![utility(0.0)];
         branch(&mut slots, From::Input, utility(0.0));
         let mut f = build(&slots, &stages(&slots), 2).unwrap();
-        assert_eq!(f.align(&[3, 0]), 3);
+        assert_eq!(f.align(&mut [3, 0]), 3);
         assert!(f.outs.iter().any(|t| t.from == 1 && t.delay.as_ref().is_some_and(|d| d.len() == 2 && d[0].latency() == 3)), "each pair waits");
         assert!(f.outs.iter().any(|t| t.from == 0 && t.delay.is_none()));
     }
@@ -411,7 +421,7 @@ mod tests {
         }
         set_chans(&mut slots, From::Slot(0), 1, Some(swap));
         let mut f = build(&slots, &stages(&slots), 2).unwrap();
-        f.align(&[0, 0, 0]);
+        f.align(&mut [0, 0, 0]);
         let (mut buf, mut own) = four([1.0, 2.0, 3.0, 4.0]);
         f.start(&buf, &own);
         f.gather(Some(0), &mut buf, &mut own);
@@ -464,7 +474,7 @@ mod tests {
         m.put(30, 1 << 39);
         set_chans(&mut slots, From::Slot(0), 1, Some(m));
         let mut f = build(&slots, &stages(&slots), pairs).unwrap();
-        f.align(&[0, 0, 0]);
+        f.align(&mut [0, 0, 0]);
         let mut buf = [0.0f32; 8];
         let mut own = vec![[0.0f32; MAX_BLOCK * 2]; pairs - 1];
         let fill = |buf: &mut [f32; 8], own: &mut [Buffer]| {
@@ -498,7 +508,7 @@ mod tests {
         m.set(3, 1, true);
         slots[0].out_chans = Some(m);
         let mut f = build(&slots, &stages(&slots), 2).unwrap();
-        f.align(&[0]);
+        f.align(&mut [0]);
         let (mut buf, mut own) = four([1.0, 2.0, 3.0, 4.0]);
         f.start(&buf, &own);
         f.gather(Some(0), &mut buf, &mut own);
