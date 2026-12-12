@@ -1,4 +1,4 @@
-"""Compare synthetic volume envelopes with isolated REAPER float renders on Windows."""
+"""Compare synthetic automation, routing and cancellation with isolated REAPER float renders on Windows."""
 import argparse
 import array
 import math
@@ -138,6 +138,49 @@ MAINSEND 1 0
 {item}""", -135 if name == "pan_curve" else -145
 
 
+def routing_projects(folder):
+    """Isolate each send tap and both folder levels with unequal static gains."""
+    for tap, mode in [("post", 0), ("pre_fx", 1), ("pre_fader", 3)]:
+        name = "send_" + tap
+        header, track = project(folder, name, 0, 0, 0).split("<TRACK", 1)
+        item = track[track.index("<ITEM"):].rsplit(">", 2)[0]
+        yield name, header + f"""PANLAW 1
+PANMODE 3
+<TRACK
+MAINSEND 0 0
+VOLPAN 0.75 0 -1 -1 1
+{item}>
+<TRACK
+MAINSEND 1 0
+AUXRECV 0 {mode} 0.5 0 0 0 0 0 0 -1:U 0 -1 ''
+<AUXVOLENV
+ACT 1 -1
+VOLTYPE 0
+PT 0 1 1
+PT 1.25075 0.5 1
+PT 2.125 1 1
+>
+>
+>
+""", -135
+    header, track = project(folder, "folders", 0, 0, 0).split("<TRACK", 1)
+    item = track[track.index("<ITEM"):]
+    yield "folders", header + f"""PANLAW 1
+PANMODE 3
+<TRACK
+ISBUS 1 1
+VOLPAN 0.5 0 -1 -1 1
+>
+<TRACK
+ISBUS 1 1
+VOLPAN 0.75 0 -1 -1 1
+>
+<TRACK
+ISBUS 2 -2
+VOLPAN 1 0 -1 -1 1
+{item}""", -135
+
+
 def ideal_pan():
     """Evaluate both channels at every frame, including the balance law's centre corner."""
     for frame in range(4 * RATE):
@@ -165,6 +208,7 @@ def compare(folder, daw, reaper, config):
                 for name, shape, tension, fader, limit in CASES]
     projects.append(("cancellation", cancellation(folder), -310))
     projects.extend(pan_projects(folder))
+    projects.extend(routing_projects(folder))
     for name, text, limit in projects:
         rpp = folder / f"{name}.rpp"
         rpp.write_text(text, encoding="utf-8")

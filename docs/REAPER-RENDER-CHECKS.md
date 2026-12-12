@@ -4,7 +4,9 @@
 
 RPP track and master modes 0 through 5 map to Trim/Read, Read, Touch, Write, Latch and Latch Preview. Native projects retain their existing mode. In Trim/Read, new volume, pan, width, send level and send pan lanes trim the static controls. Existing lanes retain their saved scaling.
 
-During playback, Latch Preview auditions track level, pan, width, mute, master level, pan, mute and existing send level, pan and mute. Stop playback to discard the preview. Check that saving and offline rendering still use the saved mix. For a mixed selection, move a preview track and a Read track together, then stop and undo. Only the Read track should have a change to undo. Plug-in parameter previews and writing a preview back to envelopes are still unsupported.
+During playback, Latch Preview auditions track level, pan, width, mute, master level, pan, mute and existing send level, pan and mute. Stop playback to discard the preview. Check that saving and offline rendering still use the saved mix. For a mixed selection, move a preview track and a Read track together, then stop and undo. Only the Read track should have a change to undo. For hosted plug-ins, use the DAW's parameter controls or a mapped MIDI knob with an enabled, resolved parameter envelope containing at least one point. Direct edits in a third-party editor bypass this preview path.
+
+Select **Track automation mode → Write all previews at edit cursor** or use the master's context menu. This inserts or replaces a point on every previewed envelope in one undo step. An empty lane gets a starting point at time zero when the cursor is later. Existing curves retain their other points, so the result can interpolate from the preceding point. Disabled lanes, overlapping automation items and unsupported trim conversions block the entire operation. **Clear all previews** drops the audition without stopping playback.
 
 ## Automated checks
 
@@ -23,6 +25,8 @@ cargo test --locked -p daw-engine best_export
 cargo test --locked -p daw-engine stems_in_one_pass
 cargo test --locked -p daw-host precision_tests
 cargo test --locked -p daw-engine short_mutes_and_send_reopens
+cargo test --locked -p daw-engine latency_keeps_short
+cargo test --locked -p daw-engine delayed_automation_keeps
 cargo test --locked -p daw-engine imported_master_items
 cargo test --locked -p daw-core disabled_item_only_envelopes
 cargo test --locked -p daw-core pan_modes_width_and_trim
@@ -102,6 +106,22 @@ The 500-track run took 13.6% longer. These are short synthetic measurements with
 ## Offline timing overhead
 
 Compared with `b6725bc`, skipping per-effect timing and display meter updates during export preserved all seven sample hashes. The updated build missed zero playback blocks. The paired benchmark used 16 workers and three runs of each one-second fixture with `scripts/bench.ps1 -Large -Seconds 1 -Runs 3 -CompareExe <baseline>`. At 256 frames, 250 tracks took 200.5 ms before and 201.8 ms after. The 500-track fixture took 334.0 ms before and 329.5 ms after. Changes across the seven cases ranged from 2.3% faster to 1.3% slower. These short runs do not establish a general speedup.
+
+## Delay compensation and routing
+
+The engine test sends nine-frame mute windows through a source, bus and master with lookahead limiters. Before compensation, the bus mute in the pre-FX case started 72 samples early. Check the first and last frame of each gate for each send mode. The hosted CLAP test also places two delayed stages before a looping parameter envelope. The engine retains timeline positions in a preallocated circular buffer so automation follows the audio through a rate change.
+
+The REAPER float comparisons include three send taps with stepped volume and two nested folders. All three sends measured −157.31 dBFS RMS difference and the folders measured −156.54 dBFS. These fixtures test routing separately from the lookahead tests.
+
+## Compare a saved project
+
+Export a matching WAV from REAPER with the same start, sample rate, channels and render range. The comparison renders the RPP with daw into temporary storage. Verify media and plug-in availability first. The script does no alignment, resampling or gain matching.
+
+```sh
+python scripts/compare_project.py session.rpp reference.wav --daw target/fast/daw.exe --tail 1
+```
+
+By default, frame counts must match. `--tail 1` accepts up to one second of extra audio at the end of the daw output and reports how many frames were excluded. Use `--limit -135` to enforce a maximum RMS difference for a deterministic fixture. The reader handles RIFF PCM16/24/32 and float32/64 WAVs. Silent or truncated renders fail. For effects with random variation, compare repeated reference renders before picking a limit.
 
 ## VST3 comparison
 
