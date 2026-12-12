@@ -137,6 +137,14 @@ To test, make two copies of the two-instance Plini fixture below. In REAPER, unc
 
 With the two track chains switched off through `FX 0`, the difference was −177.04 dBFS RMS. Moving one Plini instance to the master, disabling that chain through `MASTER_FX 0` and bypassing the remaining track instance gave the same residual. Enabling only the master chain measured −39.07 dBFS RMS difference. Treat the active plug-in results as measurements for this run because the effect varies between renders.
 
+## Plug-in timing
+
+Each insert reads the timeline position of its input after upstream delay compensation. Tempo, beat position, time signature and the start of the current bar come from the same timeline. A signature change starts a new bar even if the preceding bar is short. The host sends this information to VST3 and CLAP processors and answers VST2 time queries during processing. Sandboxed processors receive the same transport fields.
+
+The engine test `the_next_insert_reads_the_delayed_audio_position_on_track_and_master` places a clock-reporting JS effect after a CLAP plug-in with 48 frames of latency at 48 kHz. The renderer trims those frames, so the fifth 256-frame processing call must report frame 976 in the file. The test checks both seconds and quarter notes on the track and on the master. The oversampling test also crosses a partial measure and a rate change inside a processing block.
+
+These checks cover the start of each host call. A plug-in that only reads tempo once per call can still miss a tempo change inside that call. VST2 parameter splits advance from the call's initial tempo. VST3, CLAP and VST2 also receive the active repeat range and recording flag. CLAP receives both beat and second positions for the loop. The VST formats use quarter notes.
+
 ## VST3 comparison
 
 For the plug-in test, use two tracks with two takes each. Select the second take on the left and first on the right. Insert Neural DSP Archetype Plini 2.0.1 VST3 on each track in REAPER and save the RPP there. Check that both hosts load the plug-ins. Repeat with parameter index 0 set to 0.5, stepped down to 0.2 for seconds 2–3 and then restored to 0.5 on both instances.
@@ -156,5 +164,25 @@ Use a copy of the two-track Plini project with only the reverb module turned off
 Move both steps later by 1, 127, 255, 256, 383 and 384 frames in separate copies. Compare the transition regions to the original in each host. In REAPER the first transition changed at +256 frames and the second at +384. These are the next 1,024-frame boundaries in this fixture. Moving the steps to the preceding boundaries in daw reduced the differences around those transitions to roughly −97 and −101 dBFS RMS. Keep this shift diagnostic only. The original project should play at the authored times.
 
 Some VST3s apply the last parameter value in a block to every sample. The host now starts a new call to that plug-in at an abrupt envelope change. Moving the step at frame 96,000 by one frame now changes the rendered signal. Previously offsets through +127 frames yielded identical audio there. Continuous automation still uses the plug-in's timed parameter queue.
+
+### REAPER repeatability control
+
+Use the same saved project path for each pass. Start a fresh REAPER process with the same configuration for each export, retain the WAV under a new name and leave the project untouched. Repeat for three variants of the four-second project above. Compare each set independently.
+
+```powershell
+python scripts/compare_repeats.py pass1.wav pass2.wav pass3.wav pass4.wav pass5.wav
+```
+
+The tool compares decoded samples and reports the RMS difference for each pair as a distribution, plus the median for each second. It requires matching sample rates, channel counts and durations. Frame indices start at zero.
+
+One set of 15 renders in REAPER 7.86 at 48 kHz, using two instances of Plini 2.0.1, produced the following results. Each row includes all ten pairs from five renders.
+
+| REAPER project | Sample-identical pairs | Median difference, dBFS RMS | Last difference |
+| --- | ---: | ---: | --- |
+| Both inserts bypassed | 10/10 | −∞ | None |
+| Both inserts active, reverb disabled | 0/10 | −87.17 | 0.827 s |
+| Both inserts active, reverb enabled | 0/10 | −48.08 | Final frame |
+
+The reverb-enabled differences ranged from −51.19 to −42.13 dBFS RMS. A separate earlier batch with reverb enabled showed much less variation, with a median of −86.67 dBFS RMS. This is consistent with different initial states or modulation inside the effect. The measurements cannot establish the plug-in's internal mechanism. Keep the bypass and reverb-off controls when evaluating host changes. A single wet render is an unreliable target for a null test.
 
 For timing, extend both looping items to 24 seconds without parameter automation. Render to stereo 48 kHz 24-bit WAV, rotating the order of the three executables across three runs. Include process startup, plug-in loading, file output and exit. The median times on this machine were 2.189 seconds before export optimisation, 2.174 seconds afterwards and 3.454 seconds in REAPER. The daw files include a one-second tail, the REAPER files end at 24 seconds. Startup costs and plug-in variability limit how far these results generalise.
