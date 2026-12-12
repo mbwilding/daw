@@ -24,6 +24,7 @@ pub enum Command {
     /// it was taken from. The box goes back empty, to be freed off the audio thread.
     Install(u64, Box<Option<daw_host::Processor>>),
     Mix(Box<crate::graph::Mix>),
+    Chain(Box<crate::graph::ChainPatch>),
     Strip { generation: u64, node: usize, stage: daw_core::strip::Stage, gain: daw_core::strip::Gains },
     ItemGain { generation: u64, node: usize, region: usize, gain: f32 },
     Play(Lead),
@@ -70,6 +71,7 @@ pub struct Captured {
 pub enum Garbage {
     Graph(Box<Graph>),
     Plugin(#[allow(dead_code)] Box<Option<daw_host::Processor>>),
+    Chain(#[allow(dead_code)] Box<crate::graph::ChainPatch>),
     Mix(#[allow(dead_code)] Box<crate::graph::Mix>),
     Clip(#[allow(dead_code)] Arc<Clip>),
     Reamp(#[allow(dead_code)] Box<crate::reamp::Out>),
@@ -209,6 +211,8 @@ pub(crate) struct Shared {
     pub overruns: AtomicU64,
     /// Times the input device dropped samples while recording.
     pub dropouts: AtomicU64,
+    pub input_errors: AtomicU64,
+    pub output_errors: AtomicU64,
     /// The device asked to be opened again, as ASIO drivers do after their settings change.
     pub reopen: AtomicBool,
     /// Callbacks that found the audio worked out ahead had run dry.
@@ -302,6 +306,8 @@ impl Shared {
             printing: AtomicBool::new(false),
             overruns: AtomicU64::new(0),
             dropouts: AtomicU64::new(0),
+            input_errors: AtomicU64::new(0),
+            output_errors: AtomicU64::new(0),
             reopen: AtomicBool::new(false),
             starved: AtomicU64::new(0),
             midi_recording: AtomicBool::new(false),
@@ -1483,6 +1489,10 @@ impl Processor {
                     self.graph.generation = generation;
                     self.graph.nodes[node].items[region].gain = gain;
                 }
+                Ok(Command::Chain(mut patch)) => {
+                    patch.apply(&mut self.graph);
+                    self.discard(Garbage::Chain(patch));
+                }
                 Ok(Command::Mix(mut m)) => {
                     m.apply(&mut self.graph);
                     self.direct_used = out_used(&self.graph);
@@ -1631,7 +1641,8 @@ impl Processor {
             let misses = AtomicU64::new(0);
             let nodes = Shards::new(&mut g.nodes);
             let buffers = Shards::new(&mut g.buffers);
-            self.pool.run(nodes.len, g.source_helpers, &|i| {
+            self.pool.run(nodes.len, g.source_helpers, &|index| {
+                let i = g.source_order[index];
                 let began = Instant::now();
                 // SAFETY: each index is one node, and each node has a buffer of its own.
                 let node = unsafe { nodes.get(i) };
@@ -1708,6 +1719,7 @@ impl Processor {
                 let (source, chain) = std::mem::take(&mut node.took);
                 g.costs[node.cost].fetch_add(source + chain, Ordering::Relaxed);
                 g.source_ns += source;
+                g.source_cost[k] += source;
                 g.level_ns[level] += chain;
                 let (slot, parent) = (node.slot, node.parent);
                 if let Some(tap) = g.taps[slot].as_mut() {

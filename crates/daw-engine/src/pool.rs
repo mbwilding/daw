@@ -17,8 +17,8 @@ struct Job<'a> {
 struct Shared {
     job: AtomicPtr<Job<'static>>,
     epoch: AtomicU64,
-    next: AtomicUsize,
-    done: AtomicUsize,
+    next: crossbeam_utils::CachePadded<AtomicUsize>,
+    done: crossbeam_utils::CachePadded<AtomicUsize>,
     inside: AtomicUsize,
     /// How many workers the job wants: the rest keep heading for sleep.
     helpers: AtomicUsize,

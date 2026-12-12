@@ -1,0 +1,49 @@
+name: Audio performance
+on:
+  pull_request:
+    paths:
+      - 'crates/daw-engine/**'
+      - 'crates/daw-dsp/**'
+      - 'crates/daw-media/**'
+      - 'crates/daw/src/bench.rs'
+      - 'scripts/bench.ps1'
+      - '.github/workflows/performance.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: audio-performance-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  compare:
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 2
+      - uses: ./.github/actions/setup
+        with:
+          cache-key: performance
+          save-cache: 'false'
+      - name: Build the merge base and the proposed merge on the same runner
+        shell: pwsh
+        run: |
+          $merge = git rev-parse HEAD
+          git checkout --detach HEAD^1
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          cargo build --locked --profile fast -p daw
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          Copy-Item target/fast/daw.exe target/base.exe
+          git checkout --detach $merge
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          cargo build --locked --profile fast -p daw
+      - name: Check audio, latency and memory
+        shell: pwsh
+        run: |
+          ./scripts/bench.ps1 -Exe target/base.exe -Output target/base.json
+          ./scripts/bench.ps1 -Baseline target/base.json -Output target/current.json
+      - name: Exercise ten minutes of simulated recording
+        run: cargo test --profile fast --locked -p daw-engine --lib sustained_recording_and_edits -- --ignored

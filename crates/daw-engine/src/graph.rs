@@ -911,6 +911,76 @@ pub fn chain(slots: &[daw_core::FxSlot], os: daw_core::fx::Oversampling, channel
         .collect()
 }
 
+// Keep a small fixed number of counters available for live insertions.
+const PATCH_SLOTS: usize = 8;
+
+pub struct ChainPatch {
+    node: usize,
+    generation: u64,
+    fx: Vec<(usize, Stage)>,
+    keep: Vec<Option<usize>>,
+    wet: Box<[f32]>,
+    quiet: Box<[Quiet]>,
+    over: Overs,
+    flow: Option<Box<crate::flow::Flow>>,
+    auto: Vec<Auto>,
+}
+
+impl ChainPatch {
+    /// Only an isolated change to a latency-free native chain can reuse the route,
+    /// MIDI buffers and delay compensation of the running graph.
+    pub fn prepare(before: &mut Project, next: &Project, places: &Places, staged: &mut Staged, costs: &mut crate::perf::Costs, generation: u64, rate: f64) -> Option<Box<Self>> {
+        let k = before.tracks.iter().zip(&next.tracks).position(|(a, b)| a.fx != b.fx)?;
+        let t = &next.tracks[k];
+        let node = places.node(t.id)?;
+        let old = &before.tracks[k].fx;
+        if t.fx.len().max(old.len()) > PATCH_SLOTS || next.tracks.iter().filter(|x| x.id == t.id).nth(1).is_some()
+            || old.iter().chain(&t.fx).any(|s| s.builtin.is_none() || s.plugin.is_some() || s.instrument.is_some()
+                || s.container.is_some() || s.sidechain.is_some() || s.key_pair != 0 || s.impulse.is_some() || s.model.is_some()
+                || s.modulation.hears_notes() || s.modulation.hears_key() || s.rate_factor(t.fx_oversample) != 1
+                || s.span_factor(t.fx_oversample) != 1 || !s.mods.is_empty())
+        { return None }
+        let old = std::mem::replace(&mut before.tracks[k].fx, t.fx.clone());
+        if before != next {
+            before.tracks[k].fx = old;
+            return None;
+        }
+        let pairs = t.pairs() as usize;
+        let fx = chain(&t.fx, t.fx_oversample, pairs * 2, rate, next.tempo.bpm, &|_| None, &mut |_, _, _| None);
+        let mut over = crate::over::overs(&t.fx, t.fx_oversample, &fx, pairs);
+        let mut flow = crate::flow::build(&t.fx, &fx, pairs);
+        if !fx.iter().all(|(_, s)| matches!(s, Stage::Builtin(f) if f.latency() == 0))
+            || chain_latency(&fx, &mut over, flow.as_deref_mut(), &mut |_| 0) != 0 || !costs.patch(node, &fx) {
+            before.tracks[k].fx = old;
+            return None;
+        }
+        let keep = fx.iter().map(|(slot, _)| staged.tracks[k].iter().position(|&i| old[i] == t.fx[*slot])).collect();
+        staged.tracks[k] = crate::flow::staged(&fx);
+        Some(Box::new(Self {
+            node, generation, keep, wet: wets(&t.fx, &fx), quiet: quiets(&t.fx, &fx, rate),
+            over, flow, auto: autos(t, &fx), fx,
+        }))
+    }
+
+    pub fn apply(&mut self, g: &mut Graph) {
+        use std::mem::swap;
+        let n = &mut g.nodes[self.node];
+        for (i, prev) in self.keep.iter().enumerate() {
+            if let Some(j) = *prev {
+                swap(&mut self.fx[i].1, &mut n.fx[j].1);
+                swap(&mut self.quiet[i], &mut n.quiet[j]);
+            }
+        }
+        swap(&mut self.fx, &mut n.fx);
+        swap(&mut self.wet, &mut n.wet);
+        swap(&mut self.quiet, &mut n.quiet);
+        swap(&mut self.over, &mut n.over);
+        swap(&mut self.flow, &mut n.flow);
+        swap(&mut self.auto, &mut n.auto);
+        g.generation = self.generation;
+    }
+}
+
 /// How long an effect set to auto-bypass waits through silence before it stops.
 pub const QUIET_SECS: f64 = 1.0;
 
@@ -1009,6 +1079,10 @@ impl Graph {
             let total = self.costs[n.cost].load(std::sync::atomic::Ordering::Relaxed);
             *s = (total, total.saturating_sub(s.0));
         }
+        // Source rendering is independent of the routing levels. A stretched clip
+        // can be expensive even when its track has no effects.
+        self.source_order.sort_unstable_by_key(|&i| std::cmp::Reverse(self.source_cost[i]));
+        self.source_cost.fill(0);
         self.source_helpers = helpers_for(std::mem::take(&mut self.source_ns));
         let mut from = 0;
         for (l, &to) in self.levels.iter().enumerate() {
@@ -1373,6 +1447,8 @@ pub struct Graph {
     /// last worked out.
     pub level_ns: Box<[u64]>,
     pub source_ns: u64,
+    pub source_order: Box<[usize]>,
+    pub source_cost: Box<[u64]>,
     /// Some track sends its MIDI to another.
     pub midi_sends: bool,
     /// Each track's channel pairs past 1/2, by slot: none for a stereo track.
@@ -1627,7 +1703,7 @@ pub fn compile(project: &Project, sample_rate: f64, generation: u64, clips: &dyn
     let mut cells = 0;
     for n in &mut nodes {
         n.cost = cells;
-        cells += 1 + n.fx.len();
+        cells += 1 + n.fx.len().max(PATCH_SLOTS);
     }
     let master_cost = cells;
     cells += 1 + master_fx.len();
@@ -1645,6 +1721,8 @@ pub fn compile(project: &Project, sample_rate: f64, generation: u64, clips: &dyn
         source_helpers: usize::MAX,
         level_ns: vec![0; levels.len()].into_boxed_slice(),
         source_ns: 0,
+        source_order: (0..nodes.len()).collect(),
+        source_cost: vec![0; nodes.len()].into_boxed_slice(),
         nodes,
         levels,
         buffers: vec![[0.0; MAX_BLOCK * 2]; count],
@@ -1696,9 +1774,12 @@ mod tests {
                 g.costs[n.cost].fetch_add(ns, std::sync::atomic::Ordering::Relaxed);
             }
         };
+        g.source_cost.copy_from_slice(&[20, 10, 40, 30]);
         spend(&g, [10, 40, 20, 30]);
         (0..REORDER).for_each(|_| g.reorder());
         assert_eq!(*g.order, [1, 3, 2, 0]);
+        assert_eq!(*g.source_order, [2, 3, 0, 1]);
+        assert_eq!(*g.source_cost, [0; 4]);
         spend(&g, [50, 0, 0, 0]);
         (0..REORDER - 1).for_each(|_| g.reorder());
         assert_eq!(*g.order, [1, 3, 2, 0], "only every so often");

@@ -89,6 +89,18 @@ impl Costs {
         Costs { cells: g.costs.clone(), seen: vec![0; g.costs.len()], rows, at: Instant::now() }
     }
 
+    pub fn patch(&mut self, node: usize, fx: &[(usize, Stage)]) -> bool {
+        let row = &mut self.rows[node];
+        if row.latency != 0 { return false }
+        row.fx.clear();
+        for (i, (slot, _)) in fx.iter().enumerate() {
+            let cell = row.cell + 1 + i;
+            self.seen[cell] = self.cells[cell].load(Ordering::Relaxed);
+            row.fx.push((*slot, 0));
+        }
+        true
+    }
+
     /// Each track's and effect's share of a core since the last reading.
     pub fn read(&mut self) -> Vec<TrackCost> {
         let now = Instant::now();

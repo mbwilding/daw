@@ -371,7 +371,7 @@ where
             },
             move |err: cpal::Error| {
                 if err.kind() != cpal::ErrorKind::Xrun {
-                    log::warn!("audio input error: {err}");
+                    watch.input_errors.fetch_add(1, Ordering::Relaxed);
                 } else if watch.recording.load(Ordering::Relaxed) {
                     watch.dropouts.fetch_add(1, Ordering::Relaxed);
                 }
@@ -480,7 +480,11 @@ where
                 feeder.fill(out, ts.playback.duration_since(ts.callback).as_nanos() as u64, ts.playback.as_nanos() as u64);
             },
             move |err: cpal::Error| {
-                log::error!("audio stream error: {err}");
+                if err.kind() == cpal::ErrorKind::Xrun {
+                    watch.dropouts.fetch_add(1, Ordering::Relaxed);
+                } else {
+                    watch.output_errors.fetch_add(1, Ordering::Relaxed);
+                }
                 if err.kind() == cpal::ErrorKind::StreamInvalidated {
                     watch.reopen.store(true, Ordering::Relaxed);
                     watch.fresh.store(true, Ordering::Release);
@@ -542,6 +546,54 @@ mod tests {
     use daw_media::Clip;
 
     const RATE: u32 = 48_000;
+
+    /// Opt in with a driver name. Use the current clock, never open an input,
+    /// never fall back to a different device, and only play digital silence.
+    #[cfg(windows)]
+    #[test]
+    #[ignore = "requires DAW_ASIO_DEVICE and an idle ASIO interface"]
+    fn asio_silent_edit_stress() {
+        let name = std::env::var("DAW_ASIO_DEVICE").unwrap();
+        let frames: u32 = std::env::var("DAW_ASIO_FRAMES").unwrap().parse().unwrap();
+        let settings = daw_core::AudioSettings {
+            host: Some("ASIO".into()),
+            device: Some(cpal::DeviceId::new(cpal::HostId::Asio, &name).to_string()),
+            buffer: Some(frames), input: Some(String::new()), ..Default::default()
+        };
+        let probe = probe(&settings).unwrap();
+        assert_eq!(probe.fallback, None);
+        assert_eq!(probe.host, cpal::HostId::Asio);
+        let rate = probe.info.sample_rate;
+        let mut p = Project { metronome: false, ..Default::default() };
+        let samples = vec![0.0; rate as usize * 6];
+        let clip = Arc::new(Clip::from_planes("silent.wav", rate, [samples.clone(), samples]));
+        for _ in 0..48 {
+            let mut t = p.new_track();
+            t.items.push(Item::audio("silent.wav", 0.0, 6.0));
+            t.fx = ["EQ", "Compressor"].into_iter().filter_map(daw_core::Builtin::new).map(daw_core::FxSlot::builtin).collect();
+            daw_core::FxSlot::number(&mut t.fx);
+            p.tracks.push(t);
+        }
+        let crate::Parts { mut engine, processor, .. } = crate::parts(&p, probe.info.clone());
+        engine.sync(&p, |_| Some(clip.clone()));
+        let slot = processor_slot(processor);
+        engine.driver = Some(open(&probe, &slot, engine.shared.clone(), 0).unwrap());
+        engine.play();
+        std::thread::sleep(Duration::from_millis(400));
+        let start = engine.performance();
+        for i in 0..200 {
+            p.tracks[i % 48].volume_db -= 0.1;
+            engine.sync(&p, |_| Some(clip.clone()));
+            engine.poll();
+            std::thread::sleep(Duration::from_millis(15));
+        }
+        let perf = engine.performance();
+        engine.stop();
+        println!("{} requested={frames} actual={:?} rate={rate} worst={} dropouts={}", probe.info.name, perf.buffer, perf.worst, perf.dropouts - start.dropouts);
+        assert!(perf.worst > 0.0);
+        assert_eq!(perf.buffer, Some(frames), "driver chose another size");
+        assert_eq!(perf.dropouts, start.dropouts);
+    }
 
     fn ramp() -> Arc<Clip> {
         let v: Vec<f32> = (0..RATE as usize * 4).map(|i| 0.01 + i as f32 * 1e-6).collect();

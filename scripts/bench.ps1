@@ -3,6 +3,7 @@ param(
     [string]$Exe = "target/fast/daw.exe",
     [string]$Output = "target/bench.json",
     [string]$Baseline,
+    [switch]$Large,
     [ValidateRange(1, 20)][int]$Runs = 3,
     [ValidateRange(1, 60)][int]$Seconds = 3,
     [ValidateRange(0, 500)][double]$Tolerance = 25
@@ -15,9 +16,11 @@ function Get-MedianValue($values) {
 $old = if ($Baseline) { Get-Content -Raw -LiteralPath $Baseline | ConvertFrom-Json }
 $results = @()
 $failures = @()
-foreach ($tracks in 48, 128) {
+$sizes = @(48, 128)
+if ($Large) { $sizes += 250, 500 }
+foreach ($tracks in $sizes) {
     foreach ($block in 32, 64, 128, 256) {
-        if ($tracks -eq 128 -and $block -ne 256) { continue }
+        if ($tracks -ge 128 -and $block -ne 256) { continue }
         $samples = foreach ($i in 1..$Runs) {
             $json = "target/bench-$PID.json"
             $log = "target/bench-$PID.log"

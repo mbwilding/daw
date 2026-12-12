@@ -1,7 +1,7 @@
 //! The audio engine: a controller on the caller's thread, a real-time processor on the audio
 //! thread, and an analyser thread for the master bus.
 
-#[cfg(test)]
+#[cfg(all(test, debug_assertions))]
 #[global_allocator]
 static ALLOC: assert_no_alloc::AllocDisabler = assert_no_alloc::AllocDisabler;
 
@@ -481,6 +481,10 @@ impl Engine {
                 self.send(Command::Mix(Box::new(m)));
                 return;
             }
+            if let Some(patch) = graph::ChainPatch::prepare(&mut b.project, project, &self.places, &mut b.staged, &mut self.costs, self.generation, rate) {
+                self.send(Command::Chain(patch));
+                return;
+            }
         }
         self.builds += 1;
         let offline = self.info.host == "Offline";
@@ -649,6 +653,12 @@ impl Engine {
     pub fn poll(&mut self) -> bool {
         self.flush();
         self.drain_midi();
+        // Driver error callbacks can run on the real-time thread.
+        for (direction, errors) in [("input", &self.shared.input_errors), ("output", &self.shared.output_errors)] {
+            if errors.load(Ordering::Relaxed) != 0 {
+                log::warn!("{} audio {direction} stream errors", errors.swap(0, Ordering::Relaxed));
+            }
+        }
         self.renegotiated();
         for (&key, p) in self.plugins.iter_mut() {
             p.idle();
@@ -691,7 +701,7 @@ impl Engine {
     /// Use a new list of installed plugins. Slots that failed to load try again on the next sync.
     pub fn set_catalog(&mut self, catalog: daw_host::Catalog) {
         self.catalog = catalog;
-        self.failed.clear();
+        self.failed.retain(|_, reason| reason == CRASHED);
         self.built = None;
     }
 
@@ -815,8 +825,12 @@ impl Engine {
             daw_core::container::visit_mut(chain, &mut |s| {
                 let Some(r) = s.plugin.as_mut() else { return };
                 let Some(p) = self.plugins.get_mut(&r.instance) else { return };
-                if (self.stale.remove(&r.instance) | p.take_dirty()) && p.capture(r).is_ok() {
+                if p.crashed() || !(self.stale.contains(&r.instance) | p.take_dirty()) { return }
+                if p.capture(r).is_ok() {
+                    self.stale.remove(&r.instance);
                     any = true;
+                } else {
+                    self.stale.insert(r.instance);
                 }
             })
         });
@@ -830,7 +844,7 @@ impl Engine {
         each_chain(project, &mut |chain| {
             daw_core::container::visit_mut(chain, &mut |s| {
                 let Some(r) = s.plugin.as_mut().filter(|r| keys.contains(&r.instance)) else { return };
-                if let Some(mut p) = self.plugins.remove(&r.instance) {
+                if let Some(mut p) = self.plugins.remove(&r.instance) && !p.crashed() {
                     let _ = p.capture(r);
                 }
                 self.stale.remove(&r.instance);
@@ -1595,6 +1609,29 @@ mod tests {
         assert_eq!(engine.builds(), 2, "moving an item rebuilds the graph");
         engine.sync(&p, |_| None);
         assert_eq!(engine.builds(), 3, "so does a clip going missing");
+    }
+
+    #[test]
+    fn native_inserts_moves_and_removals_keep_the_running_graph() {
+        let mut p = Project::default();
+        let t = p.new_track();
+        p.tracks.push(t);
+        let (mut engine, mut processor) = Engine::offline(&p, 48_000);
+        engine.sync(&p, |_| None);
+        engine.play();
+        for step in 0..5 {
+            let chain = &mut p.tracks[0].fx;
+            match step {
+                0 | 1 => chain.push(daw_core::FxSlot::builtin(daw_core::Builtin::new(if step == 0 { "EQ" } else { "Compressor" }).unwrap())),
+                2 => chain.swap(0, 1),
+                _ => { chain.pop(); }
+            }
+            daw_core::FxSlot::number(chain);
+            engine.sync(&p, |_| None);
+            assert_no_alloc::assert_no_alloc(|| processor.process(&mut [0.0; 128], 2));
+            assert_eq!(engine.performance().tracks[0].fx.len(), p.tracks[0].fx.len());
+            assert_eq!(engine.builds(), 1);
+        }
     }
 
     #[test]
@@ -2660,6 +2697,75 @@ mod stream_tests {
 
     fn target(dir: &Path, track: daw_core::TrackId, stereo: bool) -> RecordTarget {
         RecordTarget { track, left: 0, right: stereo.then_some(1), dir: dir.to_path_buf(), name: "Vox".into(), printed: false }
+    }
+
+    #[test]
+    fn playback_recording_edits_and_snapshots() {
+        exercise_transport(1);
+    }
+
+    #[test]
+    #[ignore = "ten minutes of simulated playback and recording"]
+    fn sustained_recording_and_edits() {
+        exercise_transport(600);
+    }
+
+    fn exercise_transport(seconds: usize) {
+        let dir = daw_core::scratch::path("transport-soak");
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut p = Project { metronome: false, ..Default::default() };
+        let mut t = p.new_track();
+        let id = t.id;
+        t.items.push(daw_core::Item::audio("tone.wav", 0.0, seconds as f64));
+        p.tracks.push(t);
+        let clip = Arc::new(daw_media::Clip::from_planes("tone.wav", 48_000, [vec![0.1; 48000], vec![0.2; 48000]]));
+        let (mut engine, mut proc) = Engine::offline(&p, 48_000);
+        let mut capture = engine.capture.take().unwrap();
+        capture.input(&[0.0; 2], 2, || None);
+        engine.sync(&p, |_| Some(clip.clone()));
+        engine.record(RecordPlan { targets: vec![target(&dir, id, false)], from: 0, looping: None, speed: None }).unwrap();
+        armed(&engine);
+        engine.play();
+        let mut frame = 0;
+        let mut blocks = 0;
+        let mut out = [0.0; 256];
+        let mut saver = None;
+        while frame < seconds * 48000 {
+            let n = [32, 64, 128][blocks % 3].min(seconds * 48000 - frame);
+            if blocks % 128 == 0 {
+                p.tracks[0].volume_db = -((blocks / 128 % 12) as f32);
+                engine.sync(&p, |_| Some(clip.clone()));
+                engine.poll();
+            }
+            if blocks % 512 == 0 {
+                let fx = &mut p.tracks[0].fx;
+                if fx.is_empty() { fx.push(daw_core::FxSlot::builtin(daw_core::Builtin::new("EQ").unwrap())); } else { fx.clear(); }
+                engine.sync(&p, |_| Some(clip.clone()));
+                engine.seek(0.0);
+            }
+            if blocks % 4096 == 0 {
+                if let Some(thread) = saver.take() { std::thread::JoinHandle::join(thread).unwrap(); }
+                let snapshot = p.clone();
+                let file = dir.join("snapshot.daw");
+                saver = Some(std::thread::spawn(move || daw_core::file::save_snapshot(snapshot, &file).unwrap()));
+            }
+            assert_no_alloc::assert_no_alloc(|| {
+                capture.input(&[0.25; 256][..2*n], 2, || Some(frame as i64));
+                proc.process(&mut out[..2*n], 2);
+            });
+            assert!(out[..2*n].iter().all(|x| x.is_finite()));
+            frame += n;
+            blocks += 1;
+            if blocks % 256 == 0 { std::thread::sleep(Duration::from_millis(1)); }
+        }
+        engine.stop_recording();
+        capture.input(&[], 2, || None);
+        let r = recording(&mut engine);
+        saver.unwrap().join().unwrap();
+        assert_eq!(r[0].length, frame as i64);
+        assert_eq!(hound::WavReader::open(&r[0].files[0]).unwrap().duration() as usize, frame);
+        assert_eq!(daw_core::file::load(&dir.join("snapshot.daw")).unwrap().tracks.len(), 1);
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

@@ -33,6 +33,7 @@ struct Inner {
     clips: Mutex<HashMap<PathBuf, Status>>,
     loading: Mutex<HashMap<PathBuf, Loading>>,
     revision: AtomicU64,
+    closing: std::sync::atomic::AtomicBool,
     rate: u32,
     cache: Option<PathBuf>,
     wake: Wake,
@@ -51,7 +52,7 @@ impl Pool {
         if let Some(dir) = cache.clone() {
             let _ = std::thread::Builder::new().name("media-prune".into()).spawn(move || prune_cache(&dir, 30));
         }
-        let inner = Arc::new(Inner { clips: Mutex::new(HashMap::new()), loading: Mutex::default(), revision: AtomicU64::new(0), rate, cache, wake });
+        let inner = Arc::new(Inner { clips: Mutex::new(HashMap::new()), loading: Mutex::default(), revision: AtomicU64::new(0), closing: Default::default(), rate, cache, wake });
         let (tx, rx) = channel::<Job>();
         let rx = Arc::new(Mutex::new(rx));
         let workers = (0..workers.max(1))
@@ -116,16 +117,6 @@ impl Pool {
         if let Some(tx) = &self.jobs {
             let _ = tx.send(Job::Load(path.to_path_buf()));
         }
-        let (inner, path) = (self.inner.clone(), path.to_path_buf());
-        let _ = std::thread::Builder::new().name("media-probe".into()).spawn(move || {
-            let Some(secs) = crate::probe_secs(&daw_core::project::split_channel_key(&path).0) else { return };
-            let clips = inner.clips.lock().unwrap();
-            if matches!(clips.get(&path), Some(Status::Loading)) {
-                inner.loading.lock().unwrap().entry(path).or_default().secs = Some(secs);
-                drop(clips);
-                bump(&inner);
-            }
-        });
     }
 
     /// Add a clip decoded elsewhere.
@@ -154,6 +145,12 @@ fn work(inner: &Inner, rx: &Mutex<Receiver<Job>>) {
     loop {
         let job = rx.lock().unwrap().recv();
         let Ok(Job::Load(path)) = job else { return };
+        if inner.closing.load(Ordering::Acquire) { return }
+        // Bound probes with the same pool as decoding, even on a 500-track open.
+        if let Some(secs) = crate::probe_secs(&daw_core::project::split_channel_key(&path).0) {
+            inner.loading.lock().unwrap().entry(path.clone()).or_default().secs = Some(secs);
+            bump(inner);
+        }
         let shown = std::sync::atomic::AtomicU32::new(0);
         let start = std::time::Instant::now();
         let drawn_at = std::cell::Cell::new(start.checked_sub(PEAKS_EVERY).unwrap_or(start));
@@ -193,6 +190,7 @@ fn work(inner: &Inner, rx: &Mutex<Receiver<Job>>) {
 
 impl Drop for Pool {
     fn drop(&mut self) {
+        self.inner.closing.store(true, Ordering::Release);
         self.jobs.take();
         for w in self.workers.drain(..) {
             let _ = w.join();
