@@ -24,7 +24,8 @@ pub enum MatchReference {
 }
 
 pub struct Matching {
-    pub track: TrackId,
+    pub track: Option<TrackId>,
+    revision: u64,
     slot: usize,
     reference: String,
     done: Receiver<Result<Vec<EqBand>, String>>,
@@ -33,20 +34,36 @@ pub struct Matching {
 impl State {
     /// Start matching the EQ in `slot` of track `id` to the sound of `reference`, adding up to
     /// `bands` bands ([`MOST`] when not given).
-    pub fn eq_match(&mut self, id: TrackId, slot: usize, reference: MatchReference, bands: Option<usize>) -> Result<(), String> {
+    pub fn eq_match(&mut self, id: Option<TrackId>, slot: usize, reference: MatchReference, bands: Option<usize>) -> Result<(), String> {
+        if !self.fx_path(id).is_empty() {
+            return Err("Match a top-level EQ outside the container".into());
+        }
         if self.matching.is_some() {
             return Err("An EQ is already matching".into());
         }
-        if matches!(reference, MatchReference::Track(r) if r == id) {
+        if matches!(reference, MatchReference::Track(r) if Some(r) == id) {
             return Err("Pick another track to match".into());
         }
-        let Some(Builtin::Eq(eq)) = self.chain(Some(id)).get(slot).and_then(|f| f.builtin) else { return Err("That effect isn't an EQ".into()) };
+        let Some(Builtin::Eq(eq)) = self.chain(id).get(slot).and_then(|f| f.builtin) else { return Err("That effect isn't an EQ".into()) };
         let free = eq.bands.iter().filter(|b| !b.used).count().min(bands.unwrap_or(MOST).max(1));
         if free == 0 {
             return Err(format!("The EQ has all {EQ_BANDS} bands in use"));
         }
         self.capture_plugins();
-        let mine = crate::freeze::alone_upto(&self.project, id, slot)?;
+        let mine = if let Some(id) = id {
+            crate::freeze::alone_upto(&self.project, id, slot)?
+        } else {
+            let mut mix = self.project.clone();
+            mix.master.fx.truncate(slot);
+            let fx = &mix.master.fx;
+            mix.master.automation.retain(|l| matches!(l.target, daw_core::Target::Param { fx: id, .. } if fx.iter().any(|f| f.id == id)));
+            mix.master.volume_db = 0.0;
+            mix.master.pan = 0.0;
+            mix.master.mute = false;
+            let start = mix.tracks.iter().flat_map(|t| &t.items).map(|i| i.position).reduce(f64::min).ok_or("No audio to match")?;
+            let end = mix.end();
+            (mix, start, end)
+        };
         let (theirs, name) = match &reference {
             MatchReference::Track(r) => (Some(daw_core::freeze::alone(&self.project, *r)?), self.project.track(*r).map_or(String::new(), |t| t.name.clone())),
             MatchReference::File(path) => (None, path.file_name().map_or(String::new(), |n| n.to_string_lossy().into_owned())),
@@ -74,13 +91,13 @@ impl State {
                 }
                 (None, None) => return Err("Nothing to match".to_string()),
             };
-            if from.iter().chain(&to).all(|v| *v < -150.0) {
+            if [&from, &to].iter().any(|s| !s.iter().any(|v| v.is_finite() && *v >= -150.0)) {
                 Err("There's no sound to match".to_string())
             } else {
                 Ok(daw_dsp::eq_match::fit(&eq, &from, &to, rate as f32, free))
             }
         })?;
-        self.matching = Some(Matching { track: id, slot, reference: name, done });
+        self.matching = Some(Matching { track: id, revision: self.history.revision(), slot, reference: name, done });
         self.notice = Some("Matching the EQ…".into());
         Ok(())
     }
@@ -95,14 +112,19 @@ impl State {
     /// Put a finished match's bands into the EQ. Returns whether one finished.
     pub fn eq_match_poll(&mut self) -> bool {
         let Some(m) = &self.matching else { return false };
-        let Ok(result) = m.done.try_recv() else { return false };
+        let result = match m.done.try_recv() {
+            Ok(_) if m.revision != self.history.revision() || !self.fx_path(m.track).is_empty() => Err("Project changed during analysis. Match again.".into()),
+            Ok(result) => result,
+            Err(std::sync::mpsc::TryRecvError::Empty) => return false,
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => Err("Analysis worker stopped".into()),
+        };
         let (id, slot, reference) = (m.track, m.slot, m.reference.clone());
         self.matching = None;
         match result {
             Ok(bands) if bands.is_empty() => self.notice = Some(format!("Already sounds like {reference}")),
             Ok(bands) => {
                 let n = bands.len();
-                crate::views::fx_kit::change::<Eq>(self, Some(id), slot, "EQ match", Gesture::Step, |e| {
+                crate::views::fx_kit::change::<Eq>(self, id, slot, "EQ match", Gesture::Step, |e| {
                     for b in bands {
                         e.add(b);
                     }
@@ -120,14 +142,31 @@ mod tests {
     use super::*;
 
     #[test]
+    fn master_match_runs_offline_and_undo_preserves_the_chain() {
+        let mut s = State::new();
+        crate::demo::items(&mut s);
+        s.mastering_chain();
+        let before = s.project.master.fx.clone();
+        s.eq_match(None, 0, MatchReference::Track(s.project.tracks[1].id), Some(4)).unwrap();
+        let start = std::time::Instant::now();
+        while !s.eq_match_poll() {
+            assert!(start.elapsed().as_secs() < 60);
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert_ne!(s.project.master.fx, before, "{:?}", s.notice);
+        s.undo();
+        assert_eq!(s.project.master.fx, before);
+    }
+
+    #[test]
     fn matching_adds_bands_that_shape_one_track_like_another() {
         let mut s = State::new();
         crate::demo::items(&mut s);
         let (bass, drums) = (s.project.tracks[1].id, s.project.tracks[0].id);
         s.add_fx(Some(bass), "EQ");
-        assert!(s.eq_match(bass, 0, MatchReference::Track(bass), None).is_err(), "not with itself");
-        s.eq_match(bass, 0, MatchReference::Track(drums), Some(4)).unwrap();
-        assert!(s.eq_match(bass, 0, MatchReference::Track(drums), None).is_err(), "one at a time");
+        assert!(s.eq_match(Some(bass), 0, MatchReference::Track(bass), None).is_err(), "not with itself");
+        s.eq_match(Some(bass), 0, MatchReference::Track(drums), Some(4)).unwrap();
+        assert!(s.eq_match(Some(bass), 0, MatchReference::Track(drums), None).is_err(), "one at a time");
         let started = std::time::Instant::now();
         while !s.eq_match_poll() {
             assert!(started.elapsed().as_secs() < 60, "the match finishes");

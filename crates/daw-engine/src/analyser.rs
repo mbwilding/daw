@@ -326,22 +326,26 @@ pub fn average_spectrum(stereo: &[f32], rate: u32, freqs: &[f32]) -> Vec<f32> {
     const N: usize = 8192;
     let fft = rustfft::FftPlanner::<f32>::new().plan_fft_forward(N);
     let window = daw_dsp::hann(N);
-    let mono: Vec<f32> = stereo.as_chunks::<2>().0.iter().map(|f| 0.5 * (f[0] + f[1])).collect();
+    let audio = stereo.as_chunks::<2>().0;
+    let mut scratch = vec![Complex::default(); fft.get_inplace_scratch_len()];
     let mut power = vec![0.0f64; N / 2];
     let mut frames = 0;
     let mut buf = vec![Complex::default(); N];
-    for start in (0..mono.len().saturating_sub(N - 1)).step_by(N / 2) {
-        let part = &mono[start..start + N];
-        let rms = (part.iter().map(|x| x * x).sum::<f32>() / N as f32).sqrt();
+    for start in (0..audio.len().saturating_sub(N - 1).max(1)).step_by(N / 2) {
+        let part = &audio[start..(start + N).min(audio.len())];
+        let rms = (part.iter().map(|[a, b]| a*a + b*b).sum::<f32>() / (2 * part.len().max(1)) as f32).sqrt();
         if rms < 1e-3 {
             continue;
         }
-        for ((b, x), w) in buf.iter_mut().zip(part).zip(&window) {
-            *b = Complex::new(x * w, 0.0);
+        // One complex FFT packs L and R. Averaging the two mirrored bins
+        // cancels the cross term, retaining even completely out-of-phase audio.
+        let offset = (N - part.len()) / 2;
+        for ((b, [l, r]), w) in buf[offset..].iter_mut().zip(part).zip(&window[offset..]) {
+            *b = Complex::new(l * w, r * w);
         }
-        fft.process(&mut buf);
-        for (p, b) in power.iter_mut().zip(&buf) {
-            *p += b.norm_sqr() as f64;
+        fft.process_with_scratch(&mut buf, &mut scratch);
+        for (k, p) in power.iter_mut().enumerate().skip(1) {
+            *p += 0.25 * (buf[k].norm_sqr() + buf[N-k].norm_sqr()) as f64;
         }
         frames += 1;
     }
@@ -359,6 +363,15 @@ pub fn average_spectrum(stereo: &[f32], rate: u32, freqs: &[f32]) -> Vec<f32> {
 
 #[cfg(test)]
 mod spectrum_tests {
+    #[test]
+    fn stereo_phase_cannot_hide_a_short_reference() {
+        let mut tone: Vec<_> = (0..4096).flat_map(|i| [(i as f32 * std::f32::consts::TAU / 48.0).sin(); 2]).collect();
+        let level = |buf: &[f32]| super::average_spectrum(buf, 48000, &[1000.0])[0];
+        let a = level(&tone);
+        for r in tone.iter_mut().skip(1).step_by(2) { *r = -*r; }
+        assert!(a > 0.0 && (level(&tone) - a).abs() < 0.01);
+    }
+
     #[test]
     fn a_tone_stands_out_where_it_is() {
         let rate = 48_000;

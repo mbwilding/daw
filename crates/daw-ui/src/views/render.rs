@@ -510,7 +510,13 @@ pub(super) fn stats(s: &State) -> Option<El> {
             .child(cell(level(l.rms), 56.0))
     });
     let more = (s.render_stats.len() > 12).then(|| text(format!("and {} more", s.render_stats.len() - 12)).font(SMALL).color(DIM()));
-    Some(col().w_full().gap(4.0).child(section("Last render")).child(header).children(rows).children(more))
+    let l = &s.render_stats[0].levels;
+    let [bass, mid, treble] = l.bands.map(level);
+    let balance = format!("First file  •  Bass {bass}   Mid {mid}   Treble {treble} dBFS  •  PLR {} LU", level(l.true_peak - l.lufs));
+    let overs: usize = s.render_stats.iter().map(|r| r.levels.overs).sum();
+    let warning = (overs > 0).then(|| text(format!("{overs} frames over 0 dBFS before encoding. Check the render ceiling.")).font(SMALL).color(AMBER_TEXT()));
+    Some(col().w_full().gap(4.0).child(section("Last render")).child(header).children(rows).children(more)
+        .child(text(balance).font(SMALL).color(TEXT_2()).wrap()).children(warning))
 }
 
 /// Where the sound comes from: the mix, stems, the region render matrix or the selected items,

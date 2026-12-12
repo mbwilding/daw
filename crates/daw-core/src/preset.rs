@@ -209,6 +209,7 @@ pub fn apply(slot: &mut FxSlot, content: &Content, index: usize, locks: Locks) -
 
 /// The bank whole chains are kept in.
 pub const RIGS: &str = "Rigs";
+pub const TRACK_TEMPLATES: &str = "Track templates";
 
 /// A whole chain, graph and all.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -302,6 +303,34 @@ impl Store {
         let path = self.path(RIGS, name)?;
         let text = std::fs::read_to_string(&path).map_err(|e| format!("can't read {}: {e}", path.display()))?;
         serde_yaml_ng::from_str::<Rig>(&text).map(|r| r.slots).map_err(|e| format!("{} isn't a rig: {e}", path.display()))
+    }
+
+    /// Keep separate versions when the track name already exists.
+    pub fn save_tracks(&self, tracks: &[crate::Track]) -> Result<String, String> {
+        use std::io::Write;
+        let base = file_name(&tracks.first().ok_or("Select tracks first")?.name);
+        let base = if base.is_empty() { "Tracks" } else { base.as_str() };
+        std::fs::create_dir_all(self.dir(TRACK_TEMPLATES)).map_err(|e| e.to_string())?;
+        let data = crate::yaml::to_string(&tracks).map_err(|e| e.to_string())?;
+        for i in 1..=10000 {
+            let name = if i == 1 { base.to_owned() } else { format!("{base} ({i})") };
+            let path = self.new_path(TRACK_TEMPLATES, &name)?;
+            match std::fs::File::create_new(&path) {
+                Ok(mut f) => {
+                    f.write_all(data.as_bytes()).map_err(|e| e.to_string())?;
+                    return Ok(name)
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(e) => return Err(e.to_string()),
+            }
+        }
+        Err("Too many templates with the same name".into())
+    }
+
+    pub fn load_tracks(&self, name: &str) -> Result<Vec<crate::Track>, String> {
+        let path = self.path(TRACK_TEMPLATES, name)?;
+        let text = std::fs::read_to_string(&path).map_err(|e| e.to_string())?;
+        serde_yaml_ng::from_str(&text).map_err(|e| format!("Invalid track template: {e}"))
     }
 
     pub fn root(&self) -> &Path {

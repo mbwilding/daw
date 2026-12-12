@@ -789,7 +789,7 @@ fn render(s: &mut State, mut a: RenderArgs, _: &mut Ctx) -> Result<Value, String
 fn rendered_json(r: &crate::media::Rendered) -> Value {
     let l = &r.levels;
     let v = |x: f32| if x.is_finite() { json!((x * 100.0).round() / 100.0) } else { Value::Null };
-    json!({ "path": r.path, "start": r.start, "secs": r.secs, "gain_db": v(r.gain), "peak_dbfs": v(l.peak), "true_peak_dbtp": v(l.true_peak), "lufs_i": v(l.lufs), "lufs_s_max": v(l.short_term), "lufs_m_max": v(l.momentary), "rms_dbfs": v(l.rms) })
+    json!({ "path": r.path, "start": r.start, "secs": r.secs, "gain_db": v(r.gain), "peak_dbfs": v(l.peak), "true_peak_dbtp": v(l.true_peak), "lufs_i": v(l.lufs), "lufs_s_max": v(l.short_term), "lufs_m_max": v(l.momentary), "rms_dbfs": v(l.rms), "over_full_scale_frames": l.overs, "bass_mid_treble_dbfs": l.bands.map(v), "plr_lu": v(l.true_peak - l.lufs) })
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -828,8 +828,9 @@ fn queue_json(s: &State) -> Value {
 
 #[derive(Deserialize, JsonSchema)]
 pub struct EqMatchArgs {
-    /// The track whose EQ changes.
-    track: u64,
+    /// The track whose EQ changes, or the master when omitted.
+    #[serde(default)]
+    track: Option<u64>,
     /// The EQ's index in the track's chain, from 0.
     slot: usize,
     /// The track to sound like.
@@ -948,7 +949,7 @@ fn eq_sketch(s: &mut State, a: EqSketchArgs, _: &mut Ctx) -> Result<Value, Strin
 }
 
 fn eq_match(s: &mut State, a: EqMatchArgs, _: &mut Ctx) -> Result<Value, String> {
-    let id = one_track(s, a.track)?;
+    let id = a.track.map(|t| one_track(s, t)).transpose()?;
     let reference = match (a.reference, a.file) {
         (Some(r), None) => crate::eq_match::MatchReference::Track(one_track(s, r)?),
         (None, Some(f)) => crate::eq_match::MatchReference::File(f),
@@ -961,7 +962,7 @@ fn eq_match(s: &mut State, a: EqMatchArgs, _: &mut Ctx) -> Result<Value, String>
             return Err(n.to_string());
         }
     }
-    Ok(json!({ "done": s.matching.is_none(), "notice": s.notice, "effect": builtin_json(s, Some(id), a.slot) }))
+    Ok(json!({ "done": s.matching.is_none(), "notice": s.notice, "effect": builtin_json(s, id, a.slot) }))
 }
 
 #[derive(Deserialize, JsonSchema)]

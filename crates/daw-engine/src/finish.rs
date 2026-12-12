@@ -17,6 +17,10 @@ pub struct Levels {
     /// The loudest momentary loudness.
     pub momentary: f32,
     pub rms: f32,
+    /// Stereo frames with either channel beyond full scale before encoding.
+    pub overs: usize,
+    /// Approximate bass, mid and treble RMS in dBFS, split at 250 Hz and 4 kHz.
+    pub bands: [f32; 3],
 }
 
 impl Levels {
@@ -43,8 +47,20 @@ pub fn measure(audio: &[f32], rate: u32) -> Levels {
     let (mut peak, mut true_peak, mut sum) = (0.0f32, 0.0f32, 0.0f64);
     let (mut short_term, mut momentary) = (f32::NEG_INFINITY, f32::NEG_INFINITY);
     let frames = audio.as_chunks::<2>().0;
+    let mut overs = 0;
+    let mut energy = [0.0f64; 3];
+    let mut low = [[0.0f64; 2]; 2];
+    let [a, b] = [250.0, 4000.0].map(|hz| 1.0 - (-std::f64::consts::TAU * hz / rate.max(1) as f64).exp());
     for &[l, r] in frames {
         peak = peak.max(l.abs()).max(r.abs());
+        overs += usize::from(l.abs().max(r.abs()) > 1.0);
+        for (x, [bass, body]) in [l as f64, r as f64].into_iter().zip(&mut low) {
+            *bass += a * (x - *bass);
+            *body += b * (x - *body);
+            energy[0] += *bass * *bass;
+            energy[1] += (*body - *bass).powi(2);
+            energy[2] += (x - *body).powi(2);
+        }
         sum += (l as f64).powi(2) + (r as f64).powi(2);
         let [a, b] = tp.push([l, r]);
         true_peak = true_peak.max(a).max(b);
@@ -59,6 +75,8 @@ pub fn measure(audio: &[f32], rate: u32) -> Levels {
     }
     let lufs = loud.gated();
     Levels {
+        overs,
+        bands: energy.map(|e| db((e / (frames.len().max(1)*2) as f64).sqrt())),
         peak: db(peak as f64),
         true_peak: db(true_peak.max(peak) as f64),
         lufs,
@@ -253,6 +271,16 @@ mod tests {
             let v = (i as f32 * std::f32::consts::TAU * 997.0 / RATE as f32).sin() * amp;
             [v, v]
         }).collect()
+    }
+
+    #[test]
+    fn render_checks_count_frames_and_separate_tonal_ranges() {
+        assert_eq!(measure(&[1.1, -1.2, 0.0, -1.1, 1.0, 1.0], 48000).overs, 2);
+        for (k, hz) in [60.0, 1000.0, 14000.0].into_iter().enumerate() {
+            let audio: Vec<_> = (0..48000).flat_map(|i| [(i as f32 * hz * std::f32::consts::TAU / 48000.0).sin(); 2]).collect();
+            let bands = measure(&audio, 48000).bands;
+            assert!(bands.iter().all(|v| *v <= bands[k]), "{bands:?}");
+        }
     }
 
     #[test]

@@ -4,6 +4,7 @@
 pub mod about;
 mod app;
 mod auto_record;
+mod track_templates;
 mod autosave;
 mod project_io;
 mod capture;

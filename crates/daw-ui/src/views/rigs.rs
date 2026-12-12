@@ -9,6 +9,31 @@ use daw_core::{FxSlot, TrackId};
 use rune_ui::{El, PopupItem, PopupMenu, TextEdit, Tx, row};
 
 impl State {
+    /// Put a transparent starting chain after existing serial master effects.
+    pub fn mastering_chain(&mut self) {
+        use daw_core::fx::{Builtin, Compressor, Limiter, Oversampling};
+        let master = &self.project.master.fx;
+        if !daw_core::flow::is_plain(master) {
+            self.notice = Some("Master has parallel outputs. Choose the final routing before adding a limiter.".into());
+            return;
+        }
+        if let Some(i) = master.iter().position(|f| matches!(f.builtin, Some(Builtin::Limiter(_)))) {
+            self.show_fx(None, i);
+            self.notice = Some("Opened the existing master limiter".into());
+            return;
+        }
+        let start = master.len();
+        let mut fx = master.clone();
+        let chain = [
+            Builtin::Eq(Default::default()),
+            Builtin::Compressor(Compressor { threshold_db: -14.0, ratio: 1.5, attack_ms: 30.0, auto_release: true, range_db: 2.0, ..Default::default() }),
+            Builtin::Limiter(Limiter { true_peak: true, ceiling_db: -1.0, oversampling: Oversampling::X2, ..Default::default() }),
+        ].map(FxSlot::builtin);
+        daw_core::flow::append(&mut fx, &chain);
+        self.edit("Add mastering chain", daw_core::Edit::SetFx { owner: None, fx });
+        self.show_fx(None, start);
+    }
+
     /// The rigs this person has kept.
     pub fn rig_names(&self) -> Vec<String> {
         self.fx_chrome.store.as_ref().map(|st| st.list(RIGS)).unwrap_or_default()
@@ -79,6 +104,19 @@ fn confirm(s: &mut State) {
 mod tests {
     use super::*;
     use daw_core::flow;
+
+    #[test]
+    fn mastering_keeps_existing_effects_and_only_adds_one_limiter() {
+        let mut s = State::new();
+        s.add_fx(None, "Utility");
+        let before = s.project.master.fx.clone();
+        s.mastering_chain();
+        s.mastering_chain();
+        assert_eq!(s.project.master.fx.len(), before.len()+3);
+        assert!(matches!(s.project.master.fx.last().unwrap().builtin, Some(daw_core::Builtin::Limiter(l)) if l.true_peak && l.ceiling_db == -1.0));
+        s.undo();
+        assert_eq!(s.project.master.fx, before);
+    }
 
     #[test]
     fn a_rig_loads_in_one_step_and_comes_back_as_it_was_kept() {

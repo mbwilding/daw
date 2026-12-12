@@ -110,7 +110,7 @@ pub trait FxHost: Sized + 'static {
     }
     /// A button matching the EQ to another track's sound or an audio file, where the host has
     /// them.
-    fn match_button(&self, id: TrackId, slot: usize) -> Option<El> {
+    fn match_button(&self, id: Option<TrackId>, slot: usize) -> Option<El> {
         let _ = (id, slot);
         None
     }

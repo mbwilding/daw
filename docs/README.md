@@ -85,7 +85,7 @@ On first launch, daw offers to import compatible settings if it finds a REAPER c
 
 Each compatible setting starts checked. Choose **Clear all** to start with none. **Import selected** replaces checked audio settings and may restart audio. Stop playback and recording first. REAPER's ASIO driver or named WASAPI input and output must match available devices. If a device is unavailable, reconnect it or uncheck the device and any unwanted timing settings. Disabled ASIO timing overrides use the driver defaults. Choose the first input and output and how many channels to use in Audio settings. ASIO ranges can start on any channel. For example, selecting outputs 5–6 routes project pair 1–2 to physical outputs 5–6. Custom names stay with the physical channels. Unused channels are silenced.
 
-When `reaper-kb.ini` is next to `reaper.ini`, compatible custom Main keyboard shortcuts appear in the same preview. Selected shortcuts are added to existing bindings. A shortcut marked “replaces” moves away from the named command. Uncheck it to keep that assignment. MIDI editor bindings, scripts, macros and disabled defaults are skipped.
+When `reaper-kb.ini` is next to `reaper.ini`, compatible custom Main keyboard shortcuts, including number pad digits and plus or minus, appear in the same preview. Selected shortcuts are added to existing bindings. A shortcut marked “replaces” moves away from the named command. Uncheck it to keep that assignment. MIDI editor bindings, scripts, macros and disabled defaults are skipped.
 
 VST2/VST3 folders, CLAP folders and recent projects are added individually, skipping duplicates. New folders supplement the system locations and are scanned in the background. Recent projects are appended up to your configured limit. **Not now** leaves everything unchanged. The source file is only read.
 
@@ -102,6 +102,8 @@ Over MCP the `file` tool returns pending paths on open. Use `missing` to rescan,
 Desktop file loading, media gathering and project writes run in the background. A pending open is cancelled if you edit the current project. Edits made during saving remain unsaved and Move keeps the original media in that case. Scripts and MCP wait for file operations to finish before returning.
 
 Save As stages copies before writing the project. Move removes originals only after the project has been saved, so it needs space for the copies. Instrument samples stay in their original library even when a timeline item uses the same file.
+
+The import report offers **Replace** for unavailable plug-ins on the master, track and input chains. Pick a replacement to keep the slot's routing, wet level and bypass. Cancelling leaves the original in place. A different plug-in cannot interpret the original plug-in's saved state.
 
 ## Item names
 
@@ -185,6 +187,14 @@ A group can also link media and razor edits, as REAPER's track media/razor edit 
 Razor edits work as REAPER's: Alt drag in a track's empty space, or Alt right drag anywhere on it, draws an area of time, across the tracks the drag covers or, on one track with fixed lanes, over the lanes it covers; Alt+Shift adds another. Dragging inside an area moves what all the areas hold, items and automation (Ctrl copies), and the areas follow; Delete takes it away, Split cuts the items at the areas' edges, an Alt drag on an automation lane, the master's too, draws an area that holds only that lane's points (moved, copied and deleted alone, as REAPER's envelope razor edits; a point or segment under the pointer keeps its own Alt click and drag), Escape or a click elsewhere clears them, and Edit > Razor edits has the same. An area on a track that leads a group's media edits reaches the same time on its followers. The areas are each person's own; what's done with them is shared. The keys are in Preferences > Mouse modifiers, and over MCP the `razor` tool sets the areas and acts on them.
 
 The master has mute, mono modes, polarity, automation and its own outputs (Track > Master track > Master outputs and levels…). The master sits at the top of the arrange view's track panel, as REAPER's: MASTER with its volume and pan, mute, polarity and mono, its automation mode button, FX and outputs, and its meter, pinned above track 1 while the tracks scroll, with the tempo lane, when shown, above it by the ruler (REAPER 7 pins it by default) and set apart by a line. Its volume, pan and play rate lanes are drawn under it and edited as a track's are, razor areas included, with its own read, touch, latch and write modes. Clicking it selects it, and Ctrl+Alt+Down goes from it to track 1 (Ctrl+Alt+Up from track 1 stays there, as REAPER 7.86's does). Nothing but envelopes goes on it: media dropped on it lands on a new track as it does below the tracks, a track dragged up to it goes first, at the top level, and it can't be armed. View > Master track (Ctrl+Alt+M) shows or hides it in the track panel, and View > Mixer > Show master track in mixer (also on the mixer's right click menus) its strip; both are each person's own view, kept with the project (REAPER's `MASTERTRACKVIEW` and `MIXERUIFLAGS`, which REAPER projects bring in) and never sent to collaborators. New projects show it in both, where REAPER 7.86's own default keeps it out of the track panel. Each track can be shown or hidden in the mixer and the arrange view separately, the mixer can show top level tracks only, fold a folder's children, or put the master on the left, and dragging a track to reorder it in either view makes room in the other. Over MCP, routing is the `SetSends`, `Parent` and `Output` edits, and every option here is an action the `command` tool runs.
+
+### Track templates
+
+Select the tracks together and choose **Track → Track templates → Save selected tracks as template**. Pick the saved name from the same menu to insert a fresh copy. Include the folder, returns and sidechain sources you want to keep. Internal sends and sidechains follow the new tracks. Media, timeline automation, external routes and hardware outputs stay behind. Inserted tracks start with recording and monitoring off.
+
+### Mastering
+
+**Track → Master track → Add mastering chain or open limiter** appends an EQ, a gentle compressor with automatic release and a 2× true-peak limiter with a −1 dB ceiling. Undo removes the chain in one step. If a built-in limiter already exists on the serial master, the command opens it. For parallel master routing, choose the final signal path manually. Match a top-level master EQ to a reference file or track before adjusting the limiter.
 
 ## FX chains, containers and the chain menu
 
@@ -407,6 +417,8 @@ Everyone can change the song and the mix: items, notes, effects, automation, mar
 Anyone can record. Their take's level, or the notes they play, grow on everyone's screen as they come in, in their colour, and the file goes to the host as it records, so it's there when they stop. Files reach whoever lacks them. MIDI plays through each person's own instruments; when someone lacks one of the host's plugins, the host renders that track up to the plugin and sends it, and they hear the render with the rest of the track's chain, fader and sends still live. The People panel (the dots in the toolbar) lists who's in, where each is playing or recording, and has Follow the host's playback and Play for everyone; others' playheads show on the timeline with their names. Over MCP the `collaborate` tool hosts, joins, leaves and lists people, and `get_state` has the session under `collab`.
 
 ## Measuring
+
+On Windows, run `./scripts/bench.ps1 -CompareExe target/base.exe -Large -Runs 3` after building the fast executable. Use a compatible baseline executable. The script alternates run order and saves the reference measurements beside the results. Compare audio hashes, deadline misses, processing and edit times, and memory together.
 
 ```
 cargo run --profile fast -- bench                   # a synthetic 63 track session

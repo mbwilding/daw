@@ -267,6 +267,8 @@ The menu bar, left to right. In a narrow window they fold into one menu, so ever
 | Track notes… (as SWS has them) | `track-notes` |
 | Move into folder above | `indent` |
 | Move out of folder | `outdent` |
+| Track templates > Save selected tracks | `template-save` |
+| Track templates > Insert by name (local) | `template-insert:{name}` |
 | Freeze track | `freeze` |
 | Insert MIDI item at edit cursor | `track-new-midi` |
 | Fixed item lanes | `fixed-lanes` |
@@ -338,6 +340,7 @@ The menu bar, left to right. In a narrow window they fold into one menu, so ever
 | Show track > Show in mixer | `show-in-mixer` |
 | Show track > Fold children in mixer | `mixer-collapse` |
 | New group from selected tracks | `group-new` |
+| Master track > Add mastering chain or open limiter | `mastering-chain` |
 | Master track > Show master automation | `master-automation` |
 | Master track > Play rate envelope | `playrate-lane` |
 | Master track > Master automation mode > Read | `master-auto-mode-read` |

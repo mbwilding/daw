@@ -676,7 +676,7 @@ impl daw_gui::fx_host::FxHost for State {
         Some(super::amp::capture_tools(self, owner, slot, h))
     }
 
-    fn match_button(&self, id: TrackId, slot: usize) -> Option<rune_ui::El> {
+    fn match_button(&self, id: Option<TrackId>, slot: usize) -> Option<rune_ui::El> {
         Some(super::eq::match_button(id, slot, self.matching.as_ref().is_some_and(|m| m.track == id)))
     }
 

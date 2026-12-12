@@ -534,7 +534,7 @@ fn eq_bar<S: FxHost>(s: &S, owner: Option<TrackId>, slot: usize, e: &Eq) -> El {
         let ui = s.ui_mut();
         ui.eq_piano = !ui.eq_piano;
     });
-    let left = phase.into_iter().chain([character, auto, invert, pan_mode, scale, sketch, analyser]).chain(s.compare_button()).chain([piano]).chain(owner.and_then(|id| s.match_button(id, slot)));
+    let left = phase.into_iter().chain([character, auto, invert, pan_mode, scale, sketch, analyser]).chain(s.compare_button()).chain([piano]).chain(s.match_button(owner, slot));
     bar(left, key)
 }
 

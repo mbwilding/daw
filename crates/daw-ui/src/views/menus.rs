@@ -419,6 +419,7 @@ pub fn track_menu(s: &State) -> PopupMenu {
         .item(item("mixer-collapse", "Fold children in mixer").enabled(track.is_some_and(|t| s.project.is_folder(t.id))).checked(track.is_some_and(|t| t.mixer_collapsed)));
     PopupMenu::new()
         .item(item("track-add", "Insert new track"))
+        .submenu("Track templates", crate::track_templates::menu(s))
         .item(item("track-duplicate", "Duplicate tracks").enabled(has))
         .item(item("delete", "Remove tracks").enabled(has))
         .item(item("rename", "Rename track…").enabled(has))
@@ -487,7 +488,7 @@ pub fn item_colour_menu() -> PopupMenu {
 /// The master's outputs, levels and automation, for the Track menu and the master's right
 /// click menus.
 fn master_menu(s: &State) -> PopupMenu {
-    master_automation(s).separator().item(item("master-io", "Master outputs and levels…")).submenu("Master outputs", s.master_output_menu())
+    master_automation(s).separator().item(item("mastering-chain", "Add mastering chain or open limiter")).item(item("master-io", "Master outputs and levels…")).submenu("Master outputs", s.master_output_menu())
 }
 
 fn options_menu(s: &State) -> PopupMenu {
@@ -963,6 +964,8 @@ pub enum Cmd {
     PaletteNew,
     PaletteFolder,
     Freeze,
+    SaveTemplate,
+    InsertTemplate(String),
     /// Open the recent project at this place in the list.
     Recent(usize),
     RecentClear,
@@ -1038,6 +1041,7 @@ pub enum Cmd {
     MasterStrip,
     /// Show the master's automation lanes under its row, or hide them.
     MasterAutomation,
+    MasteringChain,
     MasterAutoMode(daw_core::Mode),
     /// Make a JS effect from a template in the app's Effects folder and open its code.
     JsNew,
@@ -1133,6 +1137,7 @@ impl Cmd {
             "toggle-master-track" => Cmd::MasterTrack,
             "toggle-master-mixer" => Cmd::MasterStrip,
             "master-automation" => Cmd::MasterAutomation,
+            "mastering-chain" => Cmd::MasteringChain,
             m if m.starts_with("master-auto-mode-") => Cmd::MasterAutoMode(daw_core::Mode::ALL.into_iter().find(|x| x.label().eq_ignore_ascii_case(&m[17..]))?),
             "automation" => Cmd::Automation,
             "zoom-in" => Cmd::Zoom(0.5),
@@ -1210,6 +1215,8 @@ impl Cmd {
             "razor-clear" => Cmd::RazorClear,
             "out-none" => Cmd::MidiOut(None),
             "freeze" => Cmd::Freeze,
+            "template-save" => Cmd::SaveTemplate,
+            n if n.starts_with("template-insert:") => Cmd::InsertTemplate(n[16..].to_string()),
             "output-master" => Cmd::Output(None),
             "macro-record" => Cmd::MacroRecord,
             "custom-new" => Cmd::CustomEdit(None),
@@ -1672,6 +1679,7 @@ pub fn run(s: &mut State, cmd: Cmd) -> Ran {
         Cmd::ToggleTempo => s.toggle_tempo(),
         Cmd::MasterTrack => s.toggle_master_row(),
         Cmd::MasterAutomation => s.toggle_automation(None),
+        Cmd::MasteringChain => s.mastering_chain(),
         Cmd::MasterStrip => s.toggle_master_strip(),
         Cmd::MasterAutoMode(mode) => s.set_owner_auto_mode(None, mode),
         Cmd::Automation => {
@@ -1691,6 +1699,8 @@ pub fn run(s: &mut State, cmd: Cmd) -> Ran {
             return Ran::Ui(Ui::Instant);
         }
         Cmd::AddTrack => s.add_track(),
+        Cmd::SaveTemplate => s.notice = Some(s.save_template().unwrap_or_else(|e| e)),
+        Cmd::InsertTemplate(name) => if let Err(e) = s.insert_template(&name) { s.notice = Some(e); },
         Cmd::Loop => s.toggle_loop(),
         Cmd::LoopToSelection => {
             if let Some((a, b)) = s.selection.filter(|(a, b)| b > a) {

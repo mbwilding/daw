@@ -9,7 +9,7 @@ use rune_ui::{El, PopupItem, PopupMenu, Tx};
 
 /// Pick a track to shape this one like: its sound and this track's before the EQ are compared
 /// and bands added to make up the difference.
-pub fn match_button(id: TrackId, slot: usize, busy: bool) -> El {
+pub fn match_button(id: Option<TrackId>, slot: usize, busy: bool) -> El {
     use crate::eq_match::{DETAIL, MatchReference};
     daw_gui::fx_kit::action("eq-match", if busy { "Matching…" } else { "Match…" }, "Match another track's sound or an audio file's", 96.0).on_press_tx(move |s: &mut State, tx: &mut Tx| {
         if busy {
@@ -17,7 +17,7 @@ pub fn match_button(id: TrackId, slot: usize, busy: bool) -> El {
         }
         let bands = s.eq_match_bands;
         let detail = DETAIL.iter().fold(PopupMenu::new(), |m, &n| m.item(PopupItem::new(format!("detail:{n}"), format!("{n} bands")).checked(bands == n)));
-        let menu = s.project.tracks.iter().filter(|t| t.id != id && !t.items.is_empty()).fold(PopupMenu::new(), |m, t| m.item(PopupItem::new(format!("track:{}", t.id.0), t.name.clone())));
+        let menu = s.project.tracks.iter().filter(|t| Some(t.id) != id && !t.items.is_empty()).fold(PopupMenu::new(), |m, t| m.item(PopupItem::new(format!("track:{}", t.id.0), t.name.clone())));
         let menu = menu.separator().item(PopupItem::new("file", "Audio file…")).submenu("Detail", detail);
         tx.popup_menu(crate::keys::hint(&s.settings, menu), "eq-match", move |s: &mut State, picked, tx| {
             let Some((what, n)) = picked.map(|p| p.split_once(':').unwrap_or((p, ""))) else { return };
