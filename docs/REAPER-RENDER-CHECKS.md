@@ -107,6 +107,12 @@ The 500-track run took 13.6% longer. These are short synthetic measurements with
 
 Compared with `b6725bc`, skipping per-effect timing and display meter updates during export preserved all seven sample hashes. The updated build missed zero playback blocks. The paired benchmark used 16 workers and three runs of each one-second fixture with `scripts/bench.ps1 -Large -Seconds 1 -Runs 3 -CompareExe <baseline>`. At 256 frames, 250 tracks took 200.5 ms before and 201.8 ms after. The 500-track fixture took 334.0 ms before and 329.5 ms after. Changes across the seven cases ranged from 2.3% faster to 1.3% slower. These short runs do not establish a general speedup.
 
+## Pre-FX envelopes and live switching
+
+The comparison script tests REAPER's VOLENV, PANENV and WIDTHENV separately from the fader envelopes. The alternating left-only and right-only input exposes crossfeed. The send fixture disables the main output on the source. In REAPER 7.86 the five fixtures for gain, balance, stereo pan, width and pre-FX send matched sample for sample. They cover static points with a flat pan law.
+
+Live bypass and reported latency changes use a one-millisecond correction at the output to reduce clicks. It uses fixed storage and carries over short callbacks. It does not preserve an effect tail across bypass. Offline rendering skips this correction.
+
 ## Delay compensation and routing
 
 The engine test sends nine-frame mute windows through a source, bus and master with lookahead limiters. Before compensation, the bus mute in the pre-FX case started 72 samples early. Check the first and last frame of each gate for each send mode. The hosted CLAP test also places two delayed stages before a looping parameter envelope. The engine retains timeline positions in a preallocated circular buffer so automation follows the audio through a rate change.

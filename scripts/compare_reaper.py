@@ -138,6 +138,33 @@ MAINSEND 1 0
 {item}""", -135 if name == "pan_curve" else -145
 
 
+    # Pre-FX gain should also reach a pre-FX send with the source main send disabled.
+    for name, mode, env, value in [
+        ("pre_volume", 3, "VOLENV", 0.5),
+        ("pre_pan", 3, "PANENV", 0.5),
+        ("pre_pan_stereo", 5, "PANENV", 0.5),
+        ("pre_width", 5, "WIDTHENV", 0),
+        ("pre_send", 3, "VOLENV", 0.5),
+    ]:
+        header, media = project(folder, name, 0, 0, 0).split("<TRACK", 1)
+        item = media[media.index("<ITEM"):].replace("dc.wav", "channels.wav")
+        send = name == "pre_send"
+        if send:
+            item = item.rsplit(">", 1)[0] + "<TRACK\nAUXRECV 0 1 1 0 0 0 0 0 0 -1:U 0 -1 ''\n>\n>\n"
+        yield name, header + f"""PANLAW 1
+PANLAWFLAGS 3
+PANMODE {mode}
+<TRACK
+MAINSEND {int(not send)} 0
+PANLAWFLAGS 3
+VOLPAN 1 0 -1 -1 1
+<{env}
+ACT 1 -1
+PT 0 {value} 1
+>
+{item}""", -135
+
+
 def routing_projects(folder):
     """Isolate each send tap and both folder levels with unequal static gains."""
     for tap, mode in [("post", 0), ("pre_fx", 1), ("pre_fader", 3)]:

@@ -113,6 +113,8 @@ pub struct Engine {
     /// multiple of the rate to start them again at once their old processor has been dropped.
     renegotiate: HashMap<u64, (usize, usize)>,
     plugins_changed: bool,
+    latency_changed: bool,
+    editor_moves: Vec<(u64, u32, f64)>,
     /// Some plugin's note names changed since the last look.
     names_changed: bool,
     /// Each modulated plugin parameter's audio follower, by instance and parameter: its value
@@ -312,6 +314,8 @@ fn parts(project: &Project, info: DeviceInfo) -> Parts {
         stale: HashSet::new(),
         renegotiate: HashMap::new(),
         plugins_changed: false,
+        latency_changed: false,
+        editor_moves: Vec::new(),
         names_changed: false,
         followers: HashMap::new(),
         links: Vec::new(),
@@ -480,6 +484,7 @@ impl Engine {
         self.generation += 1;
         found(project, &self.metronome, &clips, &mut self.clip_ids);
         let rate = self.sample_rate();
+        let mut smooth = false;
         if let Some(b) = &mut self.built
             && b.found == self.clip_ids
             && b.metronome == self.metronome
@@ -494,8 +499,16 @@ impl Engine {
                 self.send(Command::Mix(Box::new(m)));
                 return;
             }
+            if self.info.host != "Offline" {
+                let toggled = |a: &[daw_core::FxSlot], b: &[daw_core::FxSlot]| {
+                    daw_core::container::walk(a).zip(daw_core::container::walk(b)).any(|(x, y)| x.id == y.id && x.bypass != y.bypass)
+                };
+                let old = &b.project;
+                smooth = old.master.fx_bypass != project.master.fx_bypass || toggled(&old.master.fx, &project.master.fx)
+                    || old.tracks.iter().zip(&project.tracks).any(|(x, y)| x.id == y.id && (x.fx_bypass != y.fx_bypass || toggled(&x.fx, &y.fx)));
+            }
             if let Some(patch) = graph::ChainPatch::prepare(&mut b.project, project, &self.places, &mut b.staged, &mut self.costs, self.generation, rate) {
-                self.send(Command::Chain(patch));
+                self.send(Command::Chain(patch, smooth));
                 return;
             }
         }
@@ -543,6 +556,7 @@ impl Engine {
         graph::compensate(&mut g, &mut latency);
         self.costs = perf::Costs::of(&g, &mut latency);
         self.links = plugin_auto::fill(&mut g, project, rate, hosted);
+        smooth |= !offline && self.latency != g.latency;
         self.latency = g.latency;
         self.track_latency = g.nodes.iter().map(|n| (n.track, n.latency)).collect();
         hosted.retain(|k, _| seen.contains(k));
@@ -576,7 +590,7 @@ impl Engine {
         let spare = self.built.take().map(|b| b.found).unwrap_or_default();
         let found = std::mem::replace(&mut self.clip_ids, spare);
         self.built = Some(Built { project: playable.into_owned(), staged, found, metronome: self.metronome.clone() });
-        self.send(Command::Graph(Box::new(g)));
+        self.send(Command::Graph(Box::new(g), smooth));
     }
 
     /// How the metronome sounds from the next `sync` on.
@@ -673,8 +687,14 @@ impl Engine {
             }
         }
         self.renegotiated();
+        self.editor_moves.clear();
         for (&key, p) in self.plugins.iter_mut() {
-            p.idle();
+            p.idle_with(|id, value| self.editor_moves.push((key, id, value)));
+            if p.take_latency_changed() {
+                // Force full compensation on the next sync, retaining hosted instances.
+                self.built = None;
+                self.latency_changed = true;
+            }
             if p.crashed() && !self.failed.contains_key(&key) {
                 log::warn!("{} stopped in its own process", p.info().name);
                 self.failed.insert(key, CRASHED.into());
@@ -816,6 +836,14 @@ impl Engine {
     /// Some plugin has changes the project hasn't taken yet.
     pub fn unsaved_plugins(&self) -> bool {
         !self.stale.is_empty()
+    }
+
+    pub fn take_latency_changed(&mut self) -> bool {
+        std::mem::take(&mut self.latency_changed)
+    }
+
+    pub fn editor_moves(&self) -> &[(u64, u32, f64)] {
+        &self.editor_moves
     }
 
     pub fn plugins_changed(&mut self) -> bool {

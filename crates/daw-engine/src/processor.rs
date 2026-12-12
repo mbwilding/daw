@@ -19,12 +19,12 @@ fn out_used(g: &crate::graph::Graph) -> usize {
 }
 
 pub enum Command {
-    Graph(Box<Graph>),
+    Graph(Box<Graph>, bool),
     /// A plugin started again for its track's channels, for the stage of the running graph
     /// it was taken from. The box goes back empty, to be freed off the audio thread.
     Install(u64, Box<Option<daw_host::Processor>>),
     Mix(Box<crate::graph::Mix>),
-    Chain(Box<crate::graph::ChainPatch>),
+    Chain(Box<crate::graph::ChainPatch>, bool),
     Strip { generation: u64, node: usize, stage: daw_core::strip::Stage, gain: daw_core::strip::Gains },
     ItemGain { generation: u64, node: usize, region: usize, gain: f32 },
     Play(Lead),
@@ -967,6 +967,7 @@ pub struct Processor {
     direct: Box<[[f32; MAX_BLOCK * 2]; crate::graph::OUT_PAIRS]>,
     /// Highest output pair addressed by the graph. Recalculate only on routing changes.
     direct_used: usize,
+    transition: Transition,
     /// Set only for file exports, never for the live driver or meter consumers.
     exporting: bool,
     /// Offline only: tracks whose output, after their fader and pan, is kept, and what was.
@@ -1089,6 +1090,7 @@ impl Processor {
             pool: crate::pool::Pool::new(crate::pool::workers()),
             direct: Box::new([[0.0; MAX_BLOCK * 2]; crate::graph::OUT_PAIRS]),
             direct_used,
+            transition: Transition::default(),
             exporting: false,
             capture: None,
             reamp: None,
@@ -1373,6 +1375,7 @@ impl Processor {
             }
             done += n;
         }
+        self.transition.apply(out, channels, self.sample_rate);
         let budget = frames as f32 / self.sample_rate;
         if budget > 0.0 {
             let used = started.elapsed().as_secs_f32() / budget;
@@ -1496,7 +1499,8 @@ impl Processor {
                 break;
             }
             match self.commands.pop() {
-                Ok(Command::Graph(mut graph)) => {
+                Ok(Command::Graph(mut graph, smooth)) => {
+                    self.transition.pending |= smooth;
                     let (new, was) = (&mut *graph, &mut *self.graph);
                     for node in new.nodes.iter_mut() {
                         let Some(old) = node.prev.and_then(|k| was.nodes.get_mut(k)).filter(|o| o.track == node.track) else { continue };
@@ -1523,7 +1527,8 @@ impl Processor {
                     self.graph.generation = generation;
                     self.graph.nodes[node].items[region].gain = gain;
                 }
-                Ok(Command::Chain(mut patch)) => {
+                Ok(Command::Chain(mut patch, smooth)) => {
+                    self.transition.pending |= smooth;
                     patch.apply(&mut self.graph);
                     self.discard(Garbage::Chain(patch));
                 }
@@ -1705,6 +1710,26 @@ impl Processor {
         let mut from = 0;
         for (level, &to) in g.levels.iter().enumerate() {
             for node in &mut g.nodes[from..to] {
+                if node.auto.iter().any(|a| a.lane.target.pre_fx()) {
+                    let input = clock.delayed(node.input_latency);
+                    let lanes = node.auto.iter().map(|a| &a.lane).filter(|l| l.target.pre_fx());
+                    let gain = |t| {
+                        use daw_core::{Target, strip::{PanLaw, PanMode, Stage}};
+                        let mode = if node.stage.mode == PanMode::StereoPan { PanMode::StereoPan } else { PanMode::ModernBalance };
+                        let mut strip = Stage { mode, law: PanLaw::Flat, ..Stage::default() };
+                        for lane in lanes.clone() {
+                            let Some(v) = lane.value_at(t) else { continue };
+                            match lane.target {
+                                Target::PreFxVolume => strip.db = lane.level(0.0, v),
+                                Target::PreFxPan => strip.pan = v as f32,
+                                Target::PreFxWidth => strip.width = v as f32,
+                                _ => {}
+                            }
+                        }
+                        strip.gains()
+                    };
+                    automated_gain(&mut g.buffers[node.slot][..2*n], &mut g.extra[node.slot], GainClock { meter: false, ..input }, lanes.clone(), gain);
+                }
                 send_audio((&mut g.buffers, &mut g.extra), node, SendMode::PreFx, clock);
             }
             {
@@ -2104,7 +2129,7 @@ impl GainClock<'_> {
                 // gain chord relative to the ramp, down to one sample for fast moves.
                 if i > 0 && points[i - 1].value != p.value {
                     let a = points[i - 1];
-                    if a.shape.curved_gain() || matches!(lane.target, daw_core::Target::Pan | daw_core::Target::SendPan { .. } | daw_core::Target::Width) {
+                    if a.shape.curved_gain() || matches!(lane.target, daw_core::Target::Pan | daw_core::Target::SendPan { .. } | daw_core::Target::Width | daw_core::Target::PreFxPan | daw_core::Target::PreFxWidth) {
                         limit = limit.min(start.saturating_add(a.shape.gain_interval((p.at - a.at) * self.rate)));
                     }
                 }
@@ -2148,7 +2173,7 @@ fn fader(node: &crate::graph::Node, buf: &mut [f32], extra: &mut [crate::graph::
     if node.automated() {
         let clock = clock.delayed(node.latency);
         let lanes = node.auto.iter().chain(node.vca.iter().filter(|v| !v.pre_fx).flat_map(|v| &v.auto))
-            .filter(|a| a.param.is_none()).map(|a| &a.lane);
+            .filter(|a| a.param.is_none() && !a.lane.target.pre_fx()).map(|a| &a.lane);
         return automated_gain(buf, extra, clock, lanes, |t| node.gain_at(t, clock.rate))
     }
     let gain = if node.audible { node.gain } else { daw_core::strip::SILENT };
@@ -2309,9 +2334,64 @@ fn add_into(dst: &mut [f32], src: &[f32]) {
     }
 }
 
+// A live bypass can remove a stateful or high-latency processor immediately.
+// Decay the discontinuity over one millisecond without running a second graph.
+struct Transition {
+    pending: bool,
+    left: usize,
+    previous: [f32; MASTER_CHANNELS],
+    step: [f32; MASTER_CHANNELS],
+    valid: usize,
+}
+
+impl Default for Transition {
+    fn default() -> Self {
+        Self { pending: false, left: 0, previous: [0.0; MASTER_CHANNELS], step: [0.0; MASTER_CHANNELS], valid: 0 }
+    }
+}
+
+impl Transition {
+    fn apply(&mut self, out: &mut [f32], channels: usize, rate: f32) {
+        let n = channels.min(MASTER_CHANNELS);
+        let frames = out.len() / channels;
+        if frames == 0 { return }
+        if self.pending && self.valid == channels {
+            self.left = (rate * 0.001).round().max(1.0) as usize;
+            for (i, sample) in out[..n].iter().enumerate() {
+                self.step[i] = (self.previous[i] - sample) / self.left as f32;
+            }
+        }
+        self.pending = false;
+        if self.valid != channels { self.left = 0; }
+        for frame in out.chunks_exact_mut(channels).take(self.left) {
+            for (sample, step) in frame[..n].iter_mut().zip(&self.step) {
+                *sample += step * self.left as f32;
+            }
+            self.left -= 1;
+        }
+        let start = (frames - 1) * channels;
+        self.previous[..n].copy_from_slice(&out[start..start + n]);
+        self.valid = channels;
+    }
+}
+
 #[cfg(test)]
 mod retirement_tests {
     use super::*;
+
+    #[test]
+    fn bypass_declick_spans_short_callbacks_without_allocation() {
+        let mut ramp = Transition::default();
+        let mut buf = [0.0; 128];
+        assert_no_alloc::assert_no_alloc(|| {
+            ramp.apply(&mut [1.0; 32], 2, 48000.0);
+            ramp.pending = true;
+            for block in buf.chunks_mut(32) { ramp.apply(block, 2, 48000.0); }
+        });
+        assert_eq!(buf[0], 1.0);
+        assert!(buf.windows(2).all(|w| (w[0] - w[1]).abs() < 0.022));
+        assert_eq!(buf[96], 0.0);
+    }
 
     #[test]
     fn plugin_installs_wait_while_retired_objects_have_nowhere_to_go() {

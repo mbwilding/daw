@@ -238,6 +238,27 @@ fn convert(text: &str, dir: &Path, warnings: &mut Vec<String>) -> Result<Project
     }
     fn inspect(c: &Chunk, warnings: &mut Vec<String>, depth: usize) {
         if depth > 64 { return }
+        if matches!(c.name(), "ITEM" | "TAKE" | "TRACK") {
+            for node in &c.nodes {
+                let Node::Line(line) = node else { continue };
+                if line.starts_with("CHANMODE ") {
+                    let v: Vec<_> = tokens(line).collect();
+                    if let Some(mode) = int(&v, 1).filter(|m| !(0..=4).contains(m)) {
+                        warnings.push(format!("Take channel mode {mode} is unsupported. Using normal stereo."));
+                    }
+                } else if line.starts_with("AUXRECV ") {
+                    let v: Vec<_> = tokens(line).collect();
+                    let src = int(&v, 8).unwrap_or(0);
+                    let dst = int(&v, 9).unwrap_or(0);
+                    let paired = |channel| channel >= 0 && channel < i64::from(crate::chans::MAX_CHANNELS) && channel % 2 == 0;
+                    if recv_line(&v, 0).is_none() {
+                        warnings.push("Skipped an invalid track receive.".into());
+                    } else if src >= 0 && (!paired(src) || !paired(dst)) {
+                        warnings.push(format!("Receive from track {} uses channel codes {src} to {dst}. Approximated with stereo pairs.", int(&v, 1).unwrap_or_default().saturating_add(1)));
+                    }
+                }
+            }
+        }
         for child in c.nodes.iter().filter_map(|n| match n { Node::Chunk(x) => Some(x), _ => None }) {
             match child.name() {
                 "VIDEO_EFFECT" | "DX" | "LV2" | "ARA" => warnings.push(format!("Unsupported {} {}", child.name(), child.arg(0).unwrap_or_default())),
@@ -961,7 +982,7 @@ fn track(c: &Chunk, t: &mut Track, cx: &Cx, index: usize, recvs: &mut Vec<Recv>,
         }
         _ => {}
     });
-    t.automation = lanes(c, &cx.auto_pools, &[("VOLENV2", Target::Volume, Scale::Gain), ("PANENV2", Target::Pan, Scale::Flip), ("WIDTHENV2", Target::Width, Scale::Width), ("MUTEENV", Target::Mute, Scale::Unmute)]);
+    t.automation = lanes(c, &cx.auto_pools, &[("VOLENV", Target::PreFxVolume, Scale::Gain), ("PANENV", Target::PreFxPan, Scale::Flip), ("WIDTHENV", Target::PreFxWidth, Scale::Width), ("VOLENV2", Target::Volume, Scale::Gain), ("PANENV2", Target::Pan, Scale::Flip), ("WIDTHENV2", Target::Width, Scale::Width), ("MUTEENV", Target::Mute, Scale::Unmute)]);
     let freeze = c.chunk("FREEZE");
     if let Some(fx) = freeze.and_then(|f| f.chunk("FXCHAIN")).or(c.chunk("FXCHAIN")) {
         let chain = fx_chain(fx, t.channels as usize, &cx.auto_pools);
@@ -3685,6 +3706,14 @@ RENDER_1X {fields}"));
         assert_eq!(p.regions, [Region { name: "Intro".into(), start: 0.0, end: 12.0, color: Some(Rgb(0xFF0000)), matrix: Default::default() }]);
         assert!(p.looping);
         assert_eq!(p.loop_range, (4.0, 8.0));
+    }
+
+    #[test]
+    fn report_flags_approximated_channel_routing() {
+        let mut warnings = Vec::new();
+        convert("<REAPER_PROJECT\n<TRACK\n<ITEM\nCHANMODE 7\n>\n>\n<TRACK\nAUXRECV 0 0 1 0 0 0 0 1025 0\n>\n>", Path::new("."), &mut warnings).unwrap();
+        assert!(warnings.iter().any(|s| s.contains("channel mode 7")));
+        assert!(warnings.iter().any(|s| s.contains("1025")));
     }
 
     #[test]

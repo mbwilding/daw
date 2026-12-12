@@ -808,7 +808,7 @@ impl Node {
             return daw_core::strip::SILENT;
         }
         let mut fade = 1.0;
-        let lanes = self.auto.iter().filter(|a| a.param.is_none()).map(|a| &a.lane)
+        let lanes = self.auto.iter().filter(|a| a.param.is_none() && !a.lane.target.pre_fx()).map(|a| &a.lane)
             .filter(|l| include_lane(l, secs, rate, &mut fade));
         let Some(mut stage) = self.stage.at(lanes, secs) else { return daw_core::strip::SILENT };
         for l in self.vca.iter().filter(|l| !l.pre_fx) {
@@ -836,7 +836,7 @@ impl Node {
 
     /// Whether its gain moves within a block, so [`Node::gain_at`] is needed over `gain`.
     pub fn automated(&self) -> bool {
-        !self.auto.is_empty() || self.vca.iter().any(|l| !l.auto.is_empty())
+        self.auto.iter().any(|a| a.param.is_none() && !a.lane.target.pre_fx()) || self.vca.iter().any(|l| !l.auto.is_empty())
     }
 
     /// Set automated built-in parameters to their values at `secs`.

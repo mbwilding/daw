@@ -8,6 +8,10 @@ use serde::{Deserialize, Serialize};
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Target {
+    /// Track controls applied before sends and inserts.
+    PreFxVolume,
+    PreFxPan,
+    PreFxWidth,
     /// Volume in dB.
     Volume,
     /// Pan from -1 (left) to 1 (right).
@@ -76,14 +80,19 @@ pub const RATE_MIN: f64 = 0.1;
 pub const RATE_MAX: f64 = 4.0;
 
 impl Target {
+    /// Applied to the signal before the track's first send tap.
+    pub fn pre_fx(self) -> bool {
+        matches!(self, Target::PreFxVolume | Target::PreFxPan | Target::PreFxWidth)
+    }
+
     /// The range for targets that don't depend on an effect.
     pub fn range(self) -> Option<(f64, f64)> {
         match self {
-            Target::Volume | Target::SendVolume { .. } => Some((VOLUME_MIN, crate::mix::MAX_DB as f64)),
+            Target::Volume | Target::PreFxVolume | Target::SendVolume { .. } => Some((VOLUME_MIN, crate::mix::MAX_DB as f64)),
             Target::Pan | Target::SendPan { .. } => Some((-1.0, 1.0)),
             Target::Mute | Target::SendMute { .. } => Some((0.0, 1.0)),
             Target::Param { .. } => None,
-            Target::Width => Some((-1.0, 1.0)),
+            Target::PreFxWidth | Target::PreFxPan | Target::Width => Some((-1.0, 1.0)),
             Target::PlayRate => Some((RATE_MIN, RATE_MAX)),
         }
     }
