@@ -75,6 +75,18 @@ impl State {
         self.recording.is_some()
     }
 
+    /// The invalidated engine keeps its reopen flag until it is replaced.
+    /// The recording writer still belongs to it while the last buffers drain.
+    pub(crate) fn recover_audio(&mut self) {
+        if self.is_recording() {
+            self.stop_record();
+            self.notice = Some("Audio device disconnected. Finishing the recording…".into());
+            return;
+        }
+        if self.playing { self.stop(); }
+        self.restart_audio();
+    }
+
     pub fn toggle_record(&mut self) {
         if self.recording.as_ref().is_some_and(|r| !r.stopping) { self.stop() } else { self.start_record() }
     }
@@ -330,6 +342,21 @@ impl State {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn device_loss_finalizes_the_take_before_replacing_the_engine() {
+        let mut s = State::new();
+        let (engine, _processor) = daw_engine::Engine::offline(&s.project, 48000);
+        s.engine = Some(engine);
+        s.playing = true;
+        s.recording = Some(Rec { cursor: 2.5, ..Default::default() });
+        s.recover_audio();
+        assert!(s.recording.as_ref().unwrap().stopping);
+        assert!(!s.playing);
+        assert_eq!(s.cursor, 2.5);
+        assert!(s.record_poll());
+        assert!(!s.is_recording());
+    }
 
     #[test]
     fn notes_show_as_they_are_played_and_a_loop_shows_its_pass() {

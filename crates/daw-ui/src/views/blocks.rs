@@ -81,6 +81,8 @@ impl State {
 /// in the chain, its bypass, pins and wet.
 pub fn replace(old: &mut FxSlot, new: FxSlot) {
     let keep = std::mem::replace(old, new);
+    old.sidechain = keep.sidechain;
+    old.key_pair = keep.key_pair;
     (old.id, old.inputs, old.out, old.out_chans, old.bypass, old.pins, old.wet) = (keep.id, keep.inputs, keep.out, keep.out_chans, keep.bypass, keep.pins, keep.wet);
 }
 

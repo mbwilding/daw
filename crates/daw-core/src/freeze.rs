@@ -30,6 +30,8 @@ pub fn playable(p: &Project) -> Cow<'_, Project> {
             Track {
                 items: vec![Item::audio(f.path.clone(), f.start, f.length)],
                 midi_out: None,
+                mono: false,
+                fixed_lanes: None,
                 automation: t.automation.iter().filter(|l| !matches!(l.target, Target::Param { .. })).cloned().collect(),
                 ..t.shell()
             }
@@ -64,6 +66,15 @@ pub fn alone(p: &Project, id: TrackId) -> Result<(Project, f64, f64), String> {
         fx: t.fx.clone(),
         automation: t.automation.iter().filter(|l| matches!(l.target, Target::Param { .. })).cloned().collect(),
         parent: None,
+        parent_send: true,
+        parent_chans: Default::default(),
+        polarity: false,
+        pan_mode: Default::default(),
+        pan_law: Some(crate::strip::PanLaw::Flat),
+        width: 1.0,
+        play_offset: 0.0,
+        listen_mute: false,
+        groups: Vec::new(),
         sends: Vec::new(),
         volume_db: 0.0,
         pan: 0.0,

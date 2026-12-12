@@ -152,7 +152,11 @@ impl State {
     /// Put finished glue renders in place. Returns whether they finished.
     pub fn glue_poll(&mut self) -> bool {
         let Some(g) = &self.gluing else { return false };
-        let Ok(result) = g.done.try_recv() else { return false };
+        let result = match g.done.try_recv() {
+            Ok(result) => result,
+            Err(std::sync::mpsc::TryRecvError::Empty) => return false,
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => Err("Render worker stopped".into()),
+        };
         let Some(g) = self.gluing.take() else { return false };
         if let Err(e) = result {
             self.notice = Some(format!("Couldn't glue: {e}"));

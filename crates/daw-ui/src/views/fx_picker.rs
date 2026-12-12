@@ -14,6 +14,10 @@ pub struct FxPicker {
     pub owner: Option<TrackId>,
     pub query: TextEdit,
     pub at: usize,
+    replace: Option<usize>,
+    place: Option<super::blocks::Place>,
+    revision: u64,
+    path: Vec<u32>,
     /// The window that asked, by its key, so the list opens over it.
     pub window: Option<String>,
 }
@@ -29,16 +33,28 @@ fn matching(s: &State, p: &FxPicker) -> Vec<Device> {
 
 impl State {
     pub fn open_fx_picker(&mut self, owner: Option<TrackId>, tx: &mut Tx) {
-        self.fx_picker = Some(FxPicker { owner, window: tx.window_key().map(str::to_string), ..FxPicker::default() });
+        self.fx_picker = Some(FxPicker {
+            owner, window: tx.window_key().map(str::to_string),
+            replace: self.fx_replace.take(), place: self.fx_place.take(),
+            revision: self.history.revision(), path: self.fx_path(owner).to_vec(),
+            ..FxPicker::default()
+        });
         tx.focus("fx-picker-search", false);
     }
 
     fn close_fx_picker(&mut self) {
-        (self.fx_picker, self.fx_place) = (None, None);
+        self.fx_picker = None;
     }
 
     fn pick_fx(&mut self, kind: &Kind) {
-        let Some(owner) = self.fx_picker.take().map(|p| p.owner) else { return };
+        let Some(picker) = self.fx_picker.take() else { return };
+        let owner = picker.owner;
+        if picker.path != self.fx_path(owner) || ((picker.replace.is_some() || picker.place.is_some()) && picker.revision != self.history.revision()) {
+            self.notice = Some("FX chain changed. Choose the destination again.".into());
+            return;
+        }
+        self.fx_replace = picker.replace;
+        self.fx_place = picker.place;
         let before = self.chain(owner).len();
         match (kind, owner) {
             (Kind::Effect(k), _) => self.add_fx(owner, k),
@@ -46,6 +62,8 @@ impl State {
             (Kind::Instrument(k), Some(id)) => self.add_instrument(id, k),
             (Kind::Instrument(_), None) => {}
         }
+        self.fx_replace = None;
+        self.fx_place = None;
         if self.chain(owner).len() > before {
             self.show_added(owner);
         }
@@ -103,7 +121,9 @@ pub fn view(s: &State, p: &FxPicker) -> El {
     });
     let empty = list.is_empty().then(|| text("Nothing matches").font(SMALL).color(DIM()).py(10.0));
     let scanning = s.plugin_scan.is_some();
-    let card = kit::dialog::<State>("fx-picker", "Add FX", 560.0, 16.0)
+    let replacing = p.replace.and_then(|k| s.chain(p.owner).get(k)).map(|f| format!("Replace {}", f.name));
+    let card = kit::dialog::<State>("fx-picker", replacing.as_deref().unwrap_or("Add FX"), 560.0, 16.0)
+        .children(replacing.map(|label| text(label).font(BODY).color(AMBER_TEXT()).max_w(510.0).truncate()))
         .max_h(580.0)
         .gap(10.0)
         .child(kit::field::search("fx-picker-search", &p.query, "Search effects and plugins", |s: &mut State| {
@@ -121,11 +141,23 @@ mod tests {
     use super::*;
 
     #[test]
+    fn cancelling_replace_never_replaces_the_next_effect_added() {
+        let mut s = State::new();
+        s.add_fx(None, "EQ");
+        s.fx_replace = Some(0);
+        s.open_fx_picker(None, &mut Tx::default());
+        assert!(s.fx_picker_key(&KeyEvent { key: Key::Escape, mods: Default::default() }));
+        s.add_fx(None, "Delay");
+        assert_eq!(s.chain(None)[0].name, "EQ");
+        assert_eq!(s.chain(None)[1].name, "Delay");
+    }
+
+    #[test]
     fn typing_narrows_the_list_and_enter_adds_the_highlighted_effect() {
         let mut s = State::new();
         crate::demo::items(&mut s);
         let id = s.project.tracks[0].id;
-        s.fx_picker = Some(FxPicker { owner: Some(id), query: TextEdit::new("delay"), at: 0, window: None });
+        s.fx_picker = Some(FxPicker { owner: Some(id), query: TextEdit::new("delay"), ..Default::default() });
         let before = s.chain(Some(id)).len();
         assert!(s.fx_picker_key(&KeyEvent { key: Key::Enter, mods: Default::default() }));
         assert!(s.fx_picker.is_none());

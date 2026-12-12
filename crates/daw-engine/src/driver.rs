@@ -364,6 +364,16 @@ pub(crate) fn open_input(probe: &Probe, want: &daw_core::AudioSettings, settings
     Ok((stream, InputInfo { name, channels: config.channels(), note }))
 }
 
+// Either half of a duplex device can disappear first. Let the UI finish
+// the take and replace both streams together, outside the driver callback.
+fn stream_status(shared: &Shared, kind: cpal::ErrorKind) {
+    use cpal::ErrorKind::{DeviceChanged, DeviceNotAvailable, StreamInvalidated};
+    if matches!(kind, DeviceChanged | DeviceNotAvailable | StreamInvalidated) {
+        shared.reopen.store(true, Ordering::Relaxed);
+        shared.fresh.store(true, Ordering::Release);
+    }
+}
+
 fn build_input<T>(device: &cpal::Device, config: cpal::StreamConfig, channels: usize, inputs: std::ops::Range<usize>, mut capture: Capture, shared: Arc<Shared>, rate: u32) -> Result<cpal::Stream, String>
 where
     T: SizedSample,
@@ -393,6 +403,7 @@ where
             move |err: cpal::Error| {
                 if err.kind() != cpal::ErrorKind::Xrun {
                     watch.input_errors.fetch_add(1, Ordering::Relaxed);
+                    stream_status(&watch, err.kind());
                 } else if watch.recording.load(Ordering::Relaxed) {
                     watch.dropouts.fetch_add(1, Ordering::Relaxed);
                 }
@@ -524,10 +535,7 @@ where
                 } else {
                     watch.output_errors.fetch_add(1, Ordering::Relaxed);
                 }
-                if err.kind() == cpal::ErrorKind::StreamInvalidated {
-                    watch.reopen.store(true, Ordering::Relaxed);
-                    watch.fresh.store(true, Ordering::Release);
-                }
+                stream_status(&watch, err.kind());
             },
             None,
         )
@@ -585,6 +593,17 @@ mod tests {
     use daw_media::Clip;
 
     const RATE: u32 = 48_000;
+
+    #[test]
+    fn stream_loss_requests_reopen_but_an_xrun_does_not() {
+        let (engine, _processor) = crate::Engine::offline(&daw_core::Project::default(), RATE);
+        assert_no_alloc::assert_no_alloc(|| {
+            stream_status(&engine.shared, cpal::ErrorKind::Xrun);
+            assert!(!engine.wants_reopen());
+            stream_status(&engine.shared, cpal::ErrorKind::DeviceNotAvailable);
+            assert!(engine.wants_reopen());
+        });
+    }
 
     #[test]
     fn port_ranges_shift_both_directions_without_crosstalk() {

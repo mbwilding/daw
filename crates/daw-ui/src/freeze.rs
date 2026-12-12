@@ -11,6 +11,7 @@ const TAIL: f64 = 4.0;
 
 pub struct Freezing {
     pub track: TrackId,
+    revision: u64,
     done: Receiver<Result<Frozen, String>>,
 }
 
@@ -47,7 +48,7 @@ impl State {
                 .and_then(|()| daw_media::write_wav(&path, rate, &out[..keep * 2], daw_media::WavFormat::Float32).map_err(|e| e.to_string()))
                 .map(|()| Frozen { path, start, length: keep as f64 / rate as f64 })
         })?;
-        self.freezing = Some(Freezing { track: id, done });
+        self.freezing = Some(Freezing { track: id, revision: self.history.revision(), done });
         self.notice = Some("Freezing…".into());
         Ok(())
     }
@@ -72,7 +73,7 @@ impl State {
     /// before it's saved.
     fn frozen_path(&self, id: TrackId) -> Option<PathBuf> {
         let name = file_name(&self.project.track(id)?.name);
-        let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+        let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos());
         let dir = match self.path.as_ref().and_then(|p| p.parent()) {
             Some(d) => d.join("Frozen"),
             None => crate::dirs::data()?.join("frozen"),
@@ -83,10 +84,18 @@ impl State {
     /// Put a finished render in place. Returns whether one finished.
     pub fn freeze_poll(&mut self) -> bool {
         let Some(f) = &self.freezing else { return false };
-        let Ok(result) = f.done.try_recv() else { return false };
+        let result = match f.done.try_recv() {
+            Ok(result) => result,
+            Err(std::sync::mpsc::TryRecvError::Empty) => return false,
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => Err("Render worker stopped".into()),
+        };
+        let stale = f.revision != self.history.revision();
         let id = f.track;
         self.freezing = None;
         match result {
+            Ok(frozen) if stale => {
+                self.notice = Some(format!("Project changed during freeze. Kept the render at {}", frozen.path.display()));
+            }
             Ok(frozen) => {
                 self.edit("Freeze", Edit::Freeze { id, frozen: Some(frozen) });
                 let name = self.project.track(id).map_or(String::new(), |t| t.name.clone());
@@ -121,6 +130,23 @@ mod tests {
     use std::path::Path;
 
     #[test]
+    fn freeze_ignores_stale_results_and_releases_failed_workers() {
+        let mut s = State::new();
+        crate::demo::items(&mut s);
+        let id = s.project.tracks[0].id;
+        let (tx, done) = std::sync::mpsc::channel();
+        s.freezing = Some(Freezing { track: id, revision: s.history.revision(), done });
+        s.edit("Volume", Edit::Volume { id, db: -3.0 });
+        tx.send(Ok(Frozen { path: "old.wav".into(), start: 0.0, length: 1.0 })).unwrap();
+        assert!(s.freeze_poll());
+        assert!(s.project.track(id).unwrap().frozen.is_none());
+        let (_, done) = std::sync::mpsc::channel();
+        s.freezing = Some(Freezing { track: id, revision: s.history.revision(), done });
+        assert!(s.freeze_poll());
+        assert!(s.freezing.is_none());
+    }
+
+    #[test]
     fn a_frozen_track_sounds_as_it_did_and_thaws() {
         let mut s = State::new();
         crate::demo::items(&mut s);
@@ -128,6 +154,8 @@ mod tests {
         let fx = daw_core::FxSlot::builtin(daw_core::Builtin::new("Saturation").unwrap());
         s.edit("FX", Edit::SetFx { owner: Some(id), fx: vec![fx] });
         s.edit("Volume", Edit::Volume { id, db: -6.0 });
+        s.project.tracks[1].polarity = true;
+        s.project.tracks[1].pan_law = Some(daw_core::strip::PanLaw::Minus3);
         let solo = daw_core::render::soloed(&s.project, Some(id));
         let rate = s.media.rate();
         let clips = |p: &Path| s.media.get(p);
@@ -145,6 +173,8 @@ mod tests {
         let clip = std::sync::Arc::new(daw_media::load(&frozen.path, rate, None).expect("the render loads"));
         s.media.insert(clip);
 
+        s.project.tracks[1].polarity = true;
+        s.project.tracks[1].pan_law = Some(daw_core::strip::PanLaw::Minus3);
         let solo = daw_core::render::soloed(&s.project, Some(id));
         let clips = |p: &Path| s.media.get(p);
         let played = daw_engine::render_range(&solo, rate, &s.catalog, clips, (0.0, 8.0), 0.0, |_| {});

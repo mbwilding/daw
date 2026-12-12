@@ -55,15 +55,27 @@ impl Catalog {
         self.plugins.iter().filter(move |p| p.format == format)
     }
 
-    /// The plugin a project refers to: by id, or failing that whatever is at its saved path.
+    /// Catalog lookups for the UI never open a library. Prefer a known saved
+    /// path when two installations advertise the same ID.
+    pub fn installed(&self, format: Format, r: &daw_core::PluginRef) -> Option<&PluginInfo> {
+        let mut candidates = self.of(format).filter(|p| same_id(format, &p.id, &r.id)
+            && !self.failed.iter().any(|f| daw_core::settings::same_file(&f.path, &p.path)));
+        let first = candidates.next()?;
+        if let Some(path) = r.path.as_ref() && !daw_core::settings::same_file(&first.path, path) {
+            return candidates.find(|p| daw_core::settings::same_file(&p.path, path)).or(Some(first));
+        }
+        Some(first)
+    }
+
+    /// The plugin a project refers to, by ID in the catalog or at its saved path.
     /// JS effects match their path whatever its case, as REAPER on Windows and macOS does, and
     /// one missing from the catalog is looked for under each Effects folder.
     pub fn resolve(&self, format: Format, r: &daw_core::PluginRef) -> Option<PluginInfo> {
         // A project may still reference a library which crashed the isolated scanner.
         // Never retry that library in-process via the saved path.
         let allowed = |path: &Path| !self.failed.iter().any(|f| daw_core::settings::same_file(&f.path, path));
-        let same = |p: &PluginInfo| p.id == r.id || (format == Format::Js && p.id.eq_ignore_ascii_case(&r.id));
-        if let Some(p) = self.of(format).find(|p| same(p) && allowed(&p.path)) {
+        let same = |p: &PluginInfo| same_id(format, &p.id, &r.id);
+        if let Some(p) = self.installed(format, r) {
             return Some(p.clone());
         }
         if let Some(path) = r.path.as_ref().filter(|p| allowed(p) && p.exists())
@@ -82,6 +94,20 @@ impl Catalog {
             return crate::js::find(&r.id);
         }
         None
+    }
+}
+
+fn same_id(format: Format, a: &str, b: &str) -> bool {
+    if a == b { return true }
+    match format {
+        Format::Js => a.eq_ignore_ascii_case(b),
+        Format::Vst3 => {
+            let digits = |s: &str| s.bytes().filter(|c| c.is_ascii_hexdigit()).count();
+            let valid = |s: &str| digits(s) == 32 && s.bytes().all(|c| c.is_ascii_hexdigit() || matches!(c, b'{' | b'}' | b'-'));
+            valid(a) && valid(b) && a.bytes().filter(u8::is_ascii_hexdigit).map(|c| c.to_ascii_uppercase())
+                .eq(b.bytes().filter(u8::is_ascii_hexdigit).map(|c| c.to_ascii_uppercase()))
+        }
+        _ => false,
     }
 }
 
@@ -293,6 +319,16 @@ pub fn update_in<'a>(known: &Catalog, extra: impl Fn(Format) -> &'a [PathBuf], m
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn vst3_class_ids_match_guid_spelling_but_never_other_formats() {
+        let a = "0123456789ABCDEF0123456789ABCDEF";
+        let b = "{01234567-89ab-cdef-0123-456789abcdef}";
+        assert!(same_id(Format::Vst3, a, b));
+        assert!(!same_id(Format::Clap, a, b));
+        assert!(!same_id(Format::Vst3, a, &b.replace('9', "2")));
+        assert!(!same_id(Format::Vst3, a, &format!("x{b}")));
+    }
 
     #[test]
     fn quarantined_libraries_cannot_be_revived_by_a_project_reference() {
