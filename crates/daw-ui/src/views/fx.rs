@@ -158,8 +158,8 @@ impl State {
         let Some(p) = self.engine.as_mut().and_then(|e| e.plugin(key)) else { return };
         let Some((param, v)) = p.params().get(index).map(|i| (i.id, i.denormalise(value))) else { return };
         if self.playing {
-            let owners = self.project.tracks.iter().filter(|t| t.auto_mode == daw_core::Mode::LatchPreview).map(|t| (Some(t.id), &t.fx))
-                .chain((self.project.master.auto_mode == daw_core::Mode::LatchPreview).then_some((None, &self.project.master.fx)));
+            let owners = self.project.tracks.iter().filter(|t| self.autorec.override_mode.unwrap_or(t.auto_mode) == daw_core::Mode::LatchPreview).map(|t| (Some(t.id), &t.fx))
+                .chain((self.autorec.override_mode.unwrap_or(self.project.master.auto_mode) == daw_core::Mode::LatchPreview).then_some((None, &self.project.master.fx)));
             let preview = owners.filter_map(|(owner, chain)| {
                 let slot = daw_core::container::walk(chain).find(|s| s.plugin.as_ref().is_some_and(|r| r.instance == key))?;
                 Some((owner, slot.id))
@@ -176,6 +176,10 @@ impl State {
             }
         }
         p.set(index, v);
+        if self.playing && let Some(engine) = self.engine.as_mut()
+            && self.autorec.editor_move(&mut self.project, key, param, v, engine.secs()) {
+            self.sync();
+        }
         self.plugin_panel_poll();
     }
 
@@ -755,6 +759,22 @@ impl daw_gui::fx_host::FxHost for State {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn builtin_chain_controls_fit_a_laptop_window() {
+        for kind in Builtin::KINDS {
+            let mut s = State::new();
+            s.project.master.fx.push(daw_core::FxSlot::builtin(Builtin::new(kind).unwrap()));
+            s.show_fx(None, 0);
+            let mut rt = rune_ui::Runtime::new(s, crate::app::view, (1280.0, 720.0), rune_ui::Env::new(true, 1.0));
+            rt.frame(0.0);
+            rt.frame(1.0 / 60.0);
+            for key in ["fx-chain-power", "fx-add", "fx-blocks"] {
+                let [x,y,w,h] = crate::cursor::rect(&rt, key);
+                assert!(x >= 0.0 && y >= 0.0 && w > 0.0 && h > 0.0 && x+w <= 1281.0 && y+h <= 721.0, "{kind} {key} {x} {y} {w} {h}");
+            }
+        }
+    }
 
     #[test]
     fn instruments_are_slots_and_a_track_can_have_several() {

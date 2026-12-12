@@ -38,6 +38,9 @@ fn plain_name(target: Target) -> Option<&'static str> {
     Some(match target {
         Target::Volume => "Volume",
         Target::Pan => "Pan",
+        Target::PreFxVolume => "Volume (pre-FX)",
+        Target::PreFxPan => "Pan (pre-FX)",
+        Target::PreFxWidth => "Width (pre-FX)",
         Target::Width => "Width",
         Target::Mute => "Mute",
         Target::PlayRate => "Playrate",
@@ -78,7 +81,7 @@ impl State {
 
     pub fn auto_name(&self, t: &Track, target: Target) -> String {
         match target {
-            Target::Volume | Target::Pan | Target::Width | Target::Mute | Target::PlayRate => plain_name(target).unwrap_or_default().into(),
+            Target::Volume | Target::Pan | Target::Width | Target::PreFxVolume | Target::PreFxPan | Target::PreFxWidth | Target::Mute | Target::PlayRate => plain_name(target).unwrap_or_default().into(),
             Target::Param { fx, param } => self.param_info(&t.fx, fx, param).map_or_else(|| format!("Parameter {param}"), |p| format!("{}: {}", p.fx, p.name)),
             Target::SendVolume { send } => format!("{}: Volume", self.send_name(t, send)),
             Target::SendPan { send } => format!("{}: Pan", self.send_name(t, send)),
@@ -139,6 +142,9 @@ impl State {
         match target {
             Target::Volume => spec(daw_core::automation::VOLUME_MIN, daw_core::mix::MAX_DB as f64, t.volume_db as f64),
             Target::Pan => spec(-1.0, 1.0, t.pan as f64),
+            Target::PreFxVolume => spec(daw_core::automation::VOLUME_MIN, daw_core::mix::MAX_DB as f64, 0.0),
+            Target::PreFxPan => spec(-1.0, 1.0, 0.0),
+            Target::PreFxWidth => spec(-1.0, 1.0, 1.0),
             Target::Width => spec(-1.0, 1.0, t.width as f64),
             Target::Mute => spec(0.0, 1.0, if t.mute { 1.0 } else { 0.0 }),
             Target::Param { fx, param } => match self.param_info(&t.fx, fx, param) {
@@ -198,12 +204,12 @@ impl State {
         let (LaneId::Auto(id, i) | LaneId::AutoItem(id, i, _)) = lane else { return format!("{v:.1}") };
         let Some(lanes) = self.project.lanes(id) else { return String::new() };
         match lanes.get(i).map(|l| l.target) {
-            Some(Target::Volume | Target::SendVolume { .. }) if v <= daw_core::automation::VOLUME_MIN => "−∞ dB".into(),
-            Some(Target::Volume | Target::SendVolume { .. }) => crate::kit::scale::db_unit(v as f32),
-            Some(Target::Pan | Target::SendPan { .. }) if v.abs() < 0.005 => "Centre".into(),
-            Some(Target::Pan | Target::SendPan { .. }) => format!("{} {:.0}", if v < 0.0 { "L" } else { "R" }, v.abs() * 100.0),
+            Some(Target::Volume | Target::PreFxVolume | Target::SendVolume { .. }) if v <= daw_core::automation::VOLUME_MIN => "−∞ dB".into(),
+            Some(Target::Volume | Target::PreFxVolume | Target::SendVolume { .. }) => crate::kit::scale::db_unit(v as f32),
+            Some(Target::Pan | Target::PreFxPan | Target::SendPan { .. }) if v.abs() < 0.005 => "Centre".into(),
+            Some(Target::Pan | Target::PreFxPan | Target::SendPan { .. }) => format!("{} {:.0}", if v < 0.0 { "L" } else { "R" }, v.abs() * 100.0),
             Some(Target::Mute | Target::SendMute { .. }) => if v >= 0.5 { "Muted" } else { "On" }.into(),
-            Some(Target::Width) => format!("{:.0}%", v * 100.0),
+            Some(Target::Width | Target::PreFxWidth) => format!("{:.0}%", v * 100.0),
             Some(Target::PlayRate) => format!("{v:.2}x"),
             Some(Target::Param { fx, param }) => {
                 let slots = id.and_then(|id| self.project.track(id)).map_or(&self.project.master.fx, |t| &t.fx);
@@ -230,7 +236,7 @@ impl State {
         let Some(mut lanes) = self.project.lanes(id).filter(|_| self.project.automates(id, target)).map(<[_]>::to_vec) else { return };
         if !lanes.iter().any(|l| l.target == target) {
             let mut lane = Lane::new(target);
-            lane.trim = self.project.auto_mode(id) == Some(daw_core::Mode::TrimRead)
+            lane.trim = self.autorec.override_mode.or_else(|| self.project.auto_mode(id)) == Some(daw_core::Mode::TrimRead)
                 && matches!(target, Target::Volume | Target::Pan | Target::Width | Target::SendVolume { .. } | Target::SendPan { .. });
             lanes.push(lane);
             self.set_automation(id, lanes);
@@ -282,9 +288,9 @@ impl State {
 /// leave out width and add the play rate.
 fn plain_menu(lanes: &[Lane], master: bool) -> PopupMenu {
     let has = |target| lanes.iter().any(|l| l.target == target);
-    [(Target::Volume, "auto-volume", "Volume"), (Target::Pan, "auto-pan", "Pan"), (Target::Width, "auto-width", "Width"), (Target::Mute, "auto-mute", "Mute"), (Target::PlayRate, "auto-playrate", "Playrate")]
+    [(Target::Volume, "auto-volume", "Volume"), (Target::Pan, "auto-pan", "Pan"), (Target::Width, "auto-width", "Width"), (Target::Mute, "auto-mute", "Mute"), (Target::PlayRate, "auto-playrate", "Playrate"), (Target::PreFxVolume, "auto-pre-volume", "Volume (pre-FX)"), (Target::PreFxPan, "auto-pre-pan", "Pan (pre-FX)"), (Target::PreFxWidth, "auto-pre-width", "Width (pre-FX)")]
         .into_iter()
-        .filter(|(target, ..)| if master { *target != Target::Width } else { *target != Target::PlayRate })
+        .filter(|(target, ..)| if master { *target != Target::Width && !target.pre_fx() } else { *target != Target::PlayRate })
         .fold(PopupMenu::new(), |m, (target, id, name)| m.item(PopupItem::new(id, name).checked(has(target))))
 }
 
@@ -332,6 +338,9 @@ fn parse_pick(picked: &str) -> Option<Target> {
         "volume" => Target::Volume,
         "pan" => Target::Pan,
         "width" => Target::Width,
+        "pre-volume" => Target::PreFxVolume,
+        "pre-pan" => Target::PreFxPan,
+        "pre-width" => Target::PreFxWidth,
         "mute" => Target::Mute,
         "playrate" => Target::PlayRate,
         rest if rest.starts_with("send-") => {

@@ -60,7 +60,7 @@ fn header(s: &State) -> El {
     let toggles = row()
         .gap(4.0)
         .child(super::strip::master_buttons(s, &|k| format!("arrange-{k}"), 3.0 * 24.0 + 8.0))
-        .child(super::arrange::auto_chip_for(None, "master", m.auto_mode, m.show_automation))
+        .child(super::arrange::auto_chip_for(s, None, "master", m.auto_mode, m.show_automation))
         .child(chip("fx-master-row", "FX", !m.fx.is_empty(), CYAN(), "Master FX chain", 30.0).on_press(|s: &mut State| {
             s.fx_master = true;
             s.show_dock(Dock::Fx);

@@ -744,6 +744,8 @@ pub enum Cmd {
     MidiChannel(u8),
     Instrument(&'static str),
     AutoMode(daw_core::Mode),
+    AutoOverride(Option<daw_core::Mode>),
+    TouchReturn(u32),
     /// Turn a track's send to its folder or the master on or off with `None`, or an output pair.
     Output(Option<u16>),
     MasterOutput(u16),
@@ -1420,6 +1422,9 @@ impl Cmd {
             p if p.starts_with("palette-") => Cmd::Palette(Some(p[8..].to_string())),
             o if o.starts_with("output-") => Cmd::Output(Some(o[7..].parse().ok()?)),
             o if o.starts_with("master-out-") => Cmd::MasterOutput(o[11..].parse().ok()?),
+            "auto-override-off" => Cmd::AutoOverride(None),
+            m if m.starts_with("auto-override-") => Cmd::AutoOverride(Some(daw_core::Mode::ALL.into_iter().find(|x| x.label().eq_ignore_ascii_case(&m[14..]))?)),
+            m if m.starts_with("touch-return-") => Cmd::TouchReturn(m[13..].parse::<u32>().ok()?.min(5000)),
             m if m.starts_with("auto-mode-") => Cmd::AutoMode(daw_core::Mode::ALL.into_iter().find(|x| x.label().eq_ignore_ascii_case(&m[10..]))?),
             "inst-synth" => Cmd::Instrument("Synthesiser"),
             "inst-sampler" => Cmd::Instrument("Sampler"),
@@ -1692,6 +1697,13 @@ pub fn run(s: &mut State, cmd: Cmd) -> Ran {
         Cmd::MasterAutomation => s.toggle_automation(None),
         Cmd::MasteringChain => s.mastering_chain(),
         Cmd::MasterStrip => s.toggle_master_strip(),
+        Cmd::AutoOverride(mode) => {
+            s.finish_automation();
+            s.autorec.clear_preview();
+            s.autorec.override_mode = mode;
+            s.sync();
+        }
+        Cmd::TouchReturn(ms) => s.autorec.return_ms = Some(ms),
         Cmd::MasterAutoMode(mode) => s.set_owner_auto_mode(None, mode),
         Cmd::Automation => {
             if let Some(id) = s.selected {
@@ -2449,10 +2461,15 @@ pub fn show(s: &State, menu: PopupMenu, at: rune_ui::PointerPress, tx: &mut Tx) 
 /// The master's automation: showing its lanes and its mode.
 fn master_automation(s: &State) -> PopupMenu {
     let m = &s.project.master;
+    let key = |mode: Option<daw_core::Mode>| format!("auto-override-{}", mode.map_or("off", |x| x.label()).to_lowercase());
+    let overrides = std::iter::once((key(None), "Use track and master modes".to_string()))
+        .chain(daw_core::Mode::ALL.map(|x| (key(Some(x)), x.label().to_string())));
     let modes = daw_core::Mode::ALL.map(|x| (format!("master-auto-mode-{}", x.label().to_lowercase()), x.label().to_string()));
     PopupMenu::new()
         .item(PopupItem::new("master-automation", "Show master automation").checked(m.show_automation && !m.hide_in_arrange))
         .item(PopupItem::new("playrate-lane", "Play rate envelope").checked(m.automation.iter().any(|l| l.target == daw_core::Target::PlayRate)))
+        .submenu("Global automation override", PopupMenu::picker(overrides, &key(s.autorec.override_mode)))
+        .submenu("Touch return", PopupMenu::picker([10, 50, 100, 250, 500, 1000].map(|ms| (format!("touch-return-{ms}"), format!("{ms} ms"))), &format!("touch-return-{}", s.autorec.return_ms.unwrap_or(100))))
         .submenu("Master automation mode", PopupMenu::picker(modes, &format!("master-auto-mode-{}", m.auto_mode.label().to_lowercase())))
 }
 
@@ -2723,6 +2740,21 @@ mod tests {
         s.show_bars(0.0, 8.0);
         s.seek_into_view(2.0);
         assert_eq!(s.view, 0.0, "a place already on screen leaves the view be");
+    }
+
+    #[test]
+    fn automation_override_leaves_project_modes_untouched() {
+        let mut s = State::new();
+        let original = s.project.master.auto_mode;
+        for mode in daw_core::Mode::ALL {
+            run(&mut s, Cmd::parse(&format!("auto-override-{}", mode.label().to_lowercase())).unwrap());
+            assert_eq!(s.autorec.override_mode, Some(mode));
+            assert_eq!(s.project.master.auto_mode, original);
+        }
+        run(&mut s, Cmd::parse("auto-override-off").unwrap());
+        run(&mut s, Cmd::parse("touch-return-250").unwrap());
+        assert_eq!(s.autorec.override_mode, None);
+        assert_eq!(s.autorec.return_ms, Some(250));
     }
 
     #[test]

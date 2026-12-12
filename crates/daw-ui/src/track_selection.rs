@@ -270,7 +270,7 @@ impl State {
         }
         let (preview, saved): (Vec<_>, Vec<_>) = edits.into_iter().partition(|e| match e {
             Edit::Volume { id, .. } | Edit::Pan { id, .. } | Edit::Width { id, .. } | Edit::Mute { id, .. } =>
-                self.project.auto_mode(Some(*id)) == Some(daw_core::Mode::LatchPreview),
+                self.autorec.override_mode.or_else(|| self.project.auto_mode(Some(*id))) == Some(daw_core::Mode::LatchPreview),
             _ => false,
         });
         if !preview.is_empty() {

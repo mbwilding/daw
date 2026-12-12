@@ -343,6 +343,19 @@ The menu bar, left to right. In a narrow window they fold into one menu, so ever
 | Master track > Add mastering chain or open limiter | `mastering-chain` |
 | Master track > Show master automation | `master-automation` |
 | Master track > Play rate envelope | `playrate-lane` |
+| Master track > Global automation override > Use track and master modes | `auto-override-off` |
+| Master track > Global automation override > Trim/read | `auto-override-trim/read` |
+| Master track > Global automation override > Read | `auto-override-read` |
+| Master track > Global automation override > Touch | `auto-override-touch` |
+| Master track > Global automation override > Latch | `auto-override-latch` |
+| Master track > Global automation override > Latch preview | `auto-override-latch preview` |
+| Master track > Global automation override > Write | `auto-override-write` |
+| Master track > Touch return > 10 ms | `touch-return-10` |
+| Master track > Touch return > 50 ms | `touch-return-50` |
+| Master track > Touch return > 100 ms | `touch-return-100` |
+| Master track > Touch return > 250 ms | `touch-return-250` |
+| Master track > Touch return > 500 ms | `touch-return-500` |
+| Master track > Touch return > 1000 ms | `touch-return-1000` |
 | Master track > Master automation mode > Read | `master-auto-mode-read` |
 | Master track > Master automation mode > Touch | `master-auto-mode-touch` |
 | Master track > Master automation mode > Latch | `master-auto-mode-latch` |

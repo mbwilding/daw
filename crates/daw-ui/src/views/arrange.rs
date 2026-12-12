@@ -791,13 +791,10 @@ fn grid(p: &Project, lane: f32, height: f32, view: f64, bars: f32, step: Step) -
 
 /// Shows the track's automation, and says how it writes: A reads, T, L and W touch, latch and
 /// write. A right click picks the mode.
-fn auto_chip(t: &Track) -> El {
-    auto_chip_for(Some(t.id), &t.name, t.auto_mode, t.show_automation)
-}
-
 /// The automation chip of a track, or of the master with `None`.
-pub(super) fn auto_chip_for(owner: daw_core::Owner, name: &str, mode: daw_core::Mode, shown: bool) -> El {
+pub(super) fn auto_chip_for(s: &State, owner: daw_core::Owner, name: &str, mode: daw_core::Mode, shown: bool) -> El {
     use daw_core::Mode;
+    let mode = s.autorec.override_mode.unwrap_or(mode);
     let (label, color) = match mode {
         Mode::TrimRead => ("TR", VIOLET()),
         Mode::LatchPreview => ("LP", AMBER()),
@@ -807,10 +804,18 @@ pub(super) fn auto_chip_for(owner: daw_core::Owner, name: &str, mode: daw_core::
         Mode::Write => ("W", REC()),
     };
     let writes = mode.writes();
-    let aria = format!("Show {name} automation, {} mode: right click to change", mode.label().to_lowercase());
+    let aria = if s.autorec.override_mode.is_some() {
+        format!("Show {name} automation, global {} override. Right click to turn it off", mode.label().to_lowercase())
+    } else {
+        format!("Show {name} automation, {} mode. Right click to change", mode.label().to_lowercase())
+    };
     let c = chip(&format!("auto-{}", super::automation::owner_key(owner)), label, shown, color, aria, 24.0);
     let c = if writes && !shown { c.border(1.0, color).color(color) } else { c };
     c.on_press(move |s: &mut State| s.toggle_automation(owner)).on_secondary_press(move |s: &mut State, at, tx| {
+        if let Some(mode) = s.autorec.override_mode {
+            let menu = PopupMenu::new().item(rune_ui::PopupItem::new("auto-override-off", format!("Turn off global {} override", mode.label())));
+            return super::menus::show(s, menu, at, tx);
+        }
         let Some(mode) = s.project.auto_mode(owner) else { return };
         let menu = PopupMenu::picker(Mode::ALL.map(|m| (m.label().to_string(), m.label().to_string())), mode.label());
         tx.popup_menu(crate::keys::hint(&s.settings, menu), at, move |s: &mut State, picked, _| {
@@ -893,7 +898,7 @@ fn header(s: &State, t: &Track, info: RowInfo) -> El {
         .child(super::mute_chip(s, &format!("mute-{}", id.0), t, 24.0))
         .child(super::solo_chip(&format!("solo-{}", id.0), t, 24.0))
         .children(polarity.then(|| super::strip::polarity_chip(&format!("polarity-{}", id.0), t, 24.0)))
-        .child(auto_chip(t))
+        .child(auto_chip_for(s, Some(t.id), &t.name, t.auto_mode, t.show_automation))
         .child(
             chip(&format!("fx-{}", id.0), "FX", !t.fx.is_empty(), CYAN(), format!("{} FX chain: Ctrl click to bypass it, Alt click to clear it, drag onto another track to copy it (Shift to move)", t.name), 30.0)
                 .opacity(if !t.fx.is_empty() && t.fx.iter().all(|f| f.bypass) { 0.5 } else { 1.0 })

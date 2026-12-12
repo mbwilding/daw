@@ -112,11 +112,7 @@ impl State {
             if p.values().get(param as usize) == Some(&value) {
                 return false;
             }
-            if self.playing && self.project.auto_mode(owner) == Some(daw_core::Mode::LatchPreview) {
-                self.set_plugin_param(key, param as usize, norm as f64);
-                return true;
-            }
-            p.set(param as usize, value);
+            self.set_plugin_param(key, param as usize, norm as f64);
             return true;
         }
         let Some((slot, p)) = self.project.target_param(target) else { return false };
@@ -140,8 +136,8 @@ impl State {
         if let Some(s) = chain_mut(&mut self.project, owner).and_then(|c| c.iter_mut().find(|s| s.id == fx)) {
             s.set_param(param as usize, value);
         }
-        if let (true, true, Some(id), Some(secs)) = (builtin, self.playing, owner, self.engine.as_mut().map(|e| e.secs())) {
-            self.autorec.moved_to(&mut self.project, id, Target::Param { fx, param: param as u32 }, value as f64, true, secs);
+        if let (true, true, Some(secs)) = (builtin, self.playing, self.engine.as_mut().map(|e| e.secs())) {
+            self.autorec.moved_to(&mut self.project, owner, Target::Param { fx, param: param as u32 }, value as f64, true, secs);
         }
         true
     }
@@ -156,10 +152,8 @@ impl State {
                 continue;
             }
             let mv = self.midi.moves.swap_remove(k);
-            if let Some(id) = mv.owner {
-                for &(fx, param) in &mv.moved {
-                    self.autorec.release(id, Target::Param { fx, param: param as u32 });
-                }
+            for &(fx, param) in &mv.moved {
+                self.autorec.release(mv.owner, Target::Param { fx, param: param as u32 });
             }
             self.history.record("MIDI control", Edit::SetFx { owner: mv.owner, fx: mv.before });
             done = true;

@@ -1881,8 +1881,15 @@ pub(crate) fn tick(s: &mut State, t: f64) -> bool {
         return rebuild;
     };
     engine.poll();
+    let mut sync_plugins = engine.take_latency_changed();
+    if s.playing && !engine.editor_moves().is_empty() {
+        let secs = engine.secs();
+        for &(key, param, value) in engine.editor_moves() {
+            sync_plugins |= s.autorec.editor_move(&mut s.project, key, param, value, secs);
+        }
+    }
     rebuild |= engine.note_names_changed();
-    if s.project.tracks.iter().any(|t| !t.automation.is_empty() || t.fx.iter().any(|f| !f.mods.is_empty())) || s.project.master.fx.iter().any(|f| !f.mods.is_empty()) {
+    if s.project.tracks.iter().any(|t| !t.automation.is_empty() || t.fx.iter().any(|f| !f.mods.is_empty())) || !s.project.master.automation.is_empty() || s.project.master.fx.iter().any(|f| !f.mods.is_empty()) {
         let secs = engine.secs();
         engine.automate_plugins(&s.project, secs);
         s.autorec.show_params(&s.project, engine);
@@ -1891,6 +1898,7 @@ pub(crate) fn tick(s: &mut State, t: f64) -> bool {
         s.history.touch();
     }
     let editors = engine.editors_open();
+    if sync_plugins { s.sync(); rebuild = true; }
     rebuild |= s.plugin_panel_poll();
     rebuild |= s.plugin_embed_poll();
     if editors {

@@ -15,11 +15,14 @@ struct Pass {
     latched: bool,
     /// Where it last wrote, in seconds.
     last: Option<f64>,
+    recovery: Option<(f64, f64)>,
 }
 
 /// The passes running while the transport plays, and the lanes they started from for undo.
 #[derive(Default)]
 pub struct Recorder {
+    pub override_mode: Option<Mode>,
+    pub return_ms: Option<u32>,
     passes: Vec<Pass>,
     // Auditions are applied only to the engine view. Saving, undo and export see
     // the untouched project, even while a preview is latched.
@@ -107,13 +110,13 @@ impl Recorder {
 
     pub fn preview(&mut self, p: &Project, edit: &Edit, gesture: crate::kit::Gesture) -> bool {
         use crate::kit::Gesture;
-        fn eligible(p: &Project, edit: &Edit) -> bool {
+        fn eligible(p: &Project, edit: &Edit, mode: Option<Mode>) -> bool {
             match edit {
                 Edit::Volume { id, .. } | Edit::Pan { id, .. } | Edit::Width { id, .. } | Edit::Mute { id, .. } =>
-                    p.auto_mode(Some(*id)) == Some(Mode::LatchPreview),
+                    mode.or_else(|| p.auto_mode(Some(*id))) == Some(Mode::LatchPreview),
                 Edit::MasterVolume { .. } | Edit::MasterPan { .. } | Edit::MasterMute { .. } =>
-                    p.master.auto_mode == Mode::LatchPreview,
-                Edit::PutSend { id, send, index: None } if p.auto_mode(Some(*id)) == Some(Mode::LatchPreview) => {
+                    mode.unwrap_or(p.master.auto_mode) == Mode::LatchPreview,
+                Edit::PutSend { id, send, index: None } if mode.or_else(|| p.auto_mode(Some(*id))) == Some(Mode::LatchPreview) => {
                     let Some(old) = p.track(*id).and_then(|t| t.send(send.id)) else { return false };
                     let mut controls = old.clone();
                     controls.level_db = send.level_db;
@@ -121,11 +124,11 @@ impl Recorder {
                     controls.mute = send.mute;
                     controls == **send
                 }
-                Edit::Batch(edits) => !edits.is_empty() && edits.iter().all(|e| eligible(p, e)),
+                Edit::Batch(edits) => !edits.is_empty() && edits.iter().all(|e| eligible(p, e, mode)),
                 _ => false,
             }
         }
-        if !eligible(p, edit) { return false }
+        if !eligible(p, edit, self.override_mode) { return false }
         match gesture {
             Gesture::Begin => self.before_drag = Some(self.preview.clone()),
             Gesture::Cancel => {
@@ -152,7 +155,7 @@ impl Recorder {
     /// Hosted plug-ins need an active, resolved lane to restore the parameter
     /// through the audio queue when the audition ends.
     pub fn preview_param(&mut self, p: &Project, owner: Owner, target: Target, value: f64) -> bool {
-        if p.auto_mode(owner) != Some(Mode::LatchPreview) || !matches!(target, Target::Param { .. }) || !value.is_finite() {
+        if self.override_mode.or_else(|| p.auto_mode(owner)) != Some(Mode::LatchPreview) || !matches!(target, Target::Param { .. }) || !value.is_finite() {
             return false;
         }
         if !p.lanes(owner).is_some_and(|lanes| lanes.iter().any(|l| l.target == target && !l.off && !l.normalised && !l.curve.points.is_empty())) {
@@ -174,7 +177,7 @@ impl Recorder {
     }
 
     pub fn overlay(&mut self, view: &mut std::borrow::Cow<'_, Project>) {
-        self.preview.retain(|&(owner, target, _)| view.auto_mode(owner) == Some(Mode::LatchPreview) && view.automates(owner, target));
+        self.preview.retain(|&(owner, target, _)| self.override_mode.or_else(|| view.auto_mode(owner)) == Some(Mode::LatchPreview) && view.automates(owner, target));
         for &(owner, target, value) in &self.preview {
             let project = view.to_mut();
             if let Some(lanes) = project.lanes_mut(owner) {
@@ -230,7 +233,7 @@ impl Recorder {
     /// pass, if it writes.
     pub fn moved_to(&mut self, p: &mut Project, id: impl Into<Owner>, target: Target, value: f64, held: bool, secs: f64) -> bool {
         let id = id.into();
-        let Some(mode) = p.auto_mode(id) else { return false };
+        let Some(mode) = self.override_mode.or_else(|| p.auto_mode(id)) else { return false };
         if !mode.writes() {
             return false;
         }
@@ -238,17 +241,35 @@ impl Recorder {
             Some(i) => &mut self.passes[i],
             None => {
                 self.start(p, id, target);
-                self.passes.push(Pass { track: id, target, value, held, latched: mode != Mode::Touch, last: None });
+                self.passes.push(Pass { track: id, target, value, held, latched: mode != Mode::Touch, last: None, recovery: None });
                 self.passes.last_mut().expect("just pushed")
             }
         };
+        if !pass.held && !pass.latched && pass.last != Some(secs) && pass.recovery.is_none_or(|(at, _)| secs >= at) {
+            pass.last = None;
+            pass.recovery = None;
+        }
         pass.value = value;
         pass.held = held;
-        write(p, pass, secs);
+        write(p, pass, secs, &self.before, self.return_ms.unwrap_or(100));
         true
     }
 
-    /// A control of track `id`, or the master's, was let go of: touch stops writing it.
+    /// Resolve native editor events by instance, including slots inside containers.
+    pub fn editor_move(&mut self, p: &mut Project, key: u64, param: u32, value: f64, secs: f64) -> bool {
+        let tracks = p.tracks.iter().map(|t| (Some(t.id), &t.fx));
+        let Some((owner, fx)) = tracks.chain([(None, &p.master.fx)]).find_map(|(owner, slots)| {
+            let slot = daw_core::container::walk(slots).find(|s| s.plugin.as_ref().is_some_and(|r| r.instance == key))?;
+            Some((owner, slot.id))
+        }) else { return false };
+        let target = Target::Param { fx, param };
+        if self.override_mode.or_else(|| p.auto_mode(owner)) == Some(Mode::LatchPreview) {
+            return self.preview_param(p, owner, target, value);
+        }
+        self.moved_to(p, owner, target, value, false, secs)
+    }
+
+    /// Stop writing a released Touch control.
     pub fn release(&mut self, id: impl Into<Owner>, target: Target) {
         let id = id.into();
         for q in self.passes.iter_mut().filter(|q| q.track == id && q.target == target) {
@@ -258,15 +279,15 @@ impl Recorder {
 
     /// Keep the passes that write on their own going, and start write mode's volume and pan.
     pub fn tick(&mut self, p: &mut Project, secs: f64) -> bool {
-        self.passes.retain(|q| p.auto_mode(q.track).is_some_and(Mode::writes));
-        let tracks = p.tracks.iter().filter(|t| t.auto_mode == Mode::Write).map(|t| (Some(t.id), &t.automation, t.volume_db, t.pan));
+        self.passes.retain(|q| self.override_mode.or_else(|| p.auto_mode(q.track)).is_some_and(|mode| mode.writes() && (mode != Mode::Touch) == q.latched));
+        let tracks = p.tracks.iter().filter(|t| self.override_mode.unwrap_or(t.auto_mode) == Mode::Write).map(|t| (Some(t.id), &t.automation, t.volume_db, t.pan));
         let m = &p.master;
-        let master = (m.auto_mode == Mode::Write).then_some((None, &m.automation, m.volume_db, m.pan));
+        let master = (self.override_mode.unwrap_or(m.auto_mode) == Mode::Write).then_some((None, &m.automation, m.volume_db, m.pan));
         for (id, lanes, db, pan) in tracks.chain(master) {
             for (target, base) in [(Target::Volume, db as f64), (Target::Pan, pan as f64)] {
                 if !self.passes.iter().any(|q| q.track == id && q.target == target) {
                     let value = lanes.iter().find(|l| l.target == target).and_then(|l| l.value_at(secs)).unwrap_or(base);
-                    self.passes.push(Pass { track: id, target, value, held: false, latched: true, last: None });
+                    self.passes.push(Pass { track: id, target, value, held: false, latched: true, last: None, recovery: None });
                 }
             }
         }
@@ -276,7 +297,7 @@ impl Recorder {
         }
         let mut wrote = false;
         for pass in self.passes.iter_mut().filter(|q| q.held || q.latched) {
-            write(p, pass, secs);
+            write(p, pass, secs, &self.before, self.return_ms.unwrap_or(100));
             wrote = true;
         }
         wrote
@@ -319,7 +340,7 @@ impl Recorder {
         let mut changes: Vec<(Owner, Vec<Lane>)> = Vec::new();
         let blocked = "This preview cannot be represented by the existing trim or mute settings";
         for &(owner, target, value) in &self.preview {
-            if p.auto_mode(owner) != Some(Mode::LatchPreview) { return Err("Automation mode changed"); }
+            if self.override_mode.or_else(|| p.auto_mode(owner)) != Some(Mode::LatchPreview) { return Err("Automation mode changed"); }
             let track = owner.and_then(|id| p.track(id));
             let send = target.send().and_then(|id| track?.send(id));
             let base = match target {
@@ -386,8 +407,11 @@ impl Recorder {
 }
 
 /// Write the pass's value at `secs`, replacing what the lane had since its last write.
-fn write(p: &mut Project, pass: &mut Pass, secs: f64) {
+fn write(p: &mut Project, pass: &mut Pass, secs: f64, before: &[(Owner, Vec<Lane>)], return_ms: u32) {
     let Some(lane) = p.lanes_mut(pass.track).and_then(|l| l.iter_mut().find(|l| l.target == pass.target)) else { return };
+    if let Some((at, value)) = pass.recovery.take() && pass.last.is_some_and(|t| t <= secs) {
+        lane.curve.points.retain(|q| q.at != at || q.value != value);
+    }
     let from = match pass.last {
         Some(last) if last <= secs => last,
         _ => {
@@ -403,12 +427,26 @@ fn write(p: &mut Project, pass: &mut Pass, secs: f64) {
     let at = points.partition_point(|q| q.at <= secs);
     let shape = if pass.target == Target::Mute { daw_core::Shape::Square } else { daw_core::Shape::Linear };
     let flat = at >= 2 && points[at - 1].at > from - 1e-9 && points[at - 1].value == pass.value && points[at - 2].value == pass.value;
-    if flat && pass.last.is_some() {
+    if at > 0 && points[at - 1].at == secs {
+        points[at - 1] = Point::new(secs, pass.value).shaped(shape);
+    } else if flat && pass.last.is_some() {
         points[at - 1].at = secs;
     } else {
         points.insert(at, Point::new(secs, pass.value).shaped(shape));
     }
     pass.last = Some(secs);
+    // Leave a recovery point ahead of the playhead. A continuing gesture
+    // replaces it, even when the control is released between UI ticks.
+    if !pass.latched && pass.target != Target::Mute && return_ms > 0 {
+        let end = secs + f64::from(return_ms) / 1000.0;
+        let original = before.iter().find(|(owner, _)| *owner == pass.track)
+            .and_then(|(_, lanes)| lanes.iter().find(|l| l.target == pass.target));
+        if let Some(v) = original.and_then(|l| l.curve.value_at(end))
+            && !points.iter().any(|q| q.at > secs && q.at <= end) {
+            lane.curve.insert(Point::new(end, v));
+            pass.recovery = Some((end, v));
+        }
+    }
 }
 
 #[cfg(test)]
@@ -501,6 +539,39 @@ mod tests {
         assert!(!r.moved(&mut p, &Edit::Volume { id, db: -6.0 }, true, 1.0));
         assert!(r.finish().is_none());
         assert!(p.track(id).unwrap().automation.is_empty());
+    }
+
+    #[test]
+    fn touch_returns_to_the_original_curve_after_release() {
+        let (mut p, id) = project(Mode::Touch);
+        let mut pan = Lane::new(Target::Pan);
+        pan.curve = daw_core::Curve::new(vec![Point::new(0.0, 0.0), Point::new(4.0, 1.0)]);
+        p.tracks[0].automation.push(pan);
+        let mut r = Recorder { return_ms: Some(250), ..Default::default() };
+        r.moved_to(&mut p, id, Target::Pan, -1.0, true, 1.0);
+        r.tick(&mut p, 1.125);
+        r.release(id, Target::Pan);
+        assert_eq!(p.tracks[0].automation[0].value_at(1.375), Some(1.375 / 4.0));
+        assert!(!lane(&p, id, Target::Pan).iter().any(|q| q.0 == 1.25));
+    }
+
+    #[test]
+    fn native_editor_obeys_override_and_undo() {
+        let (mut p, id) = project(Mode::Read);
+        let plugin = daw_core::plugin::PluginRef::new("test", "", None);
+        let key = plugin.instance;
+        p.tracks[0].fx.push(daw_core::FxSlot::plugin("test", daw_core::PluginFormat::Vst3, plugin));
+        daw_core::FxSlot::number(&mut p.tracks[0].fx);
+        let target = Target::Param { fx: p.tracks[0].fx[0].id, param: 42 };
+        let mut r = Recorder::default();
+        assert!(!r.editor_move(&mut p, key, 42, 0.2, 1.0));
+        r.override_mode = Some(Mode::Touch);
+        assert!(r.editor_move(&mut p, key, 42, 0.4, 1.0));
+        assert!(r.editor_move(&mut p, key, 42, 0.8, 1.0));
+        assert_eq!(lane(&p, id, target), vec![(1.0, 0.8)]);
+        assert_eq!(p.tracks[0].auto_mode, Mode::Read);
+        r.finish().unwrap().apply(&mut p).unwrap();
+        assert!(p.tracks[0].automation.is_empty());
     }
 
     #[test]

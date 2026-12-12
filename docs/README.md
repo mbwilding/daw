@@ -274,6 +274,16 @@ A note can bend, press and brighten on its own while it sounds. A bend is drawn 
 
 Items with expression play as MPE: each note gets a channel of its own from 2 to 16, with its bend (48 semitones each way), channel pressure and CC 74. The Synthesiser and sampler follow it, the Synthesiser's Aftertouch, Pitch bend and Timbre sources moving whatever they're linked to per note, and so do MPE plugins and external MIDI. A CLAP plugin that prefers CLAP's own note events gets notes that way and the expression as tuning, pressure and brightness note expressions. A VST3 plugin gets each note with an id of its own, its bend as a tuning note expression, its pressure as poly pressure and its slide as brightness; pitch bend, channel pressure and controllers such as the mod wheel and sustain reach it through the parameters its MIDI mapping names, since VST3 has no MIDI controllers of its own. VST2 and AU plugins get MPE. Recording from an MPE controller keeps each note's expression. Over MCP, it's the `NoteExpression` edit, and the `expression` field of a MIDI take.
 
+## Recording automation
+
+Use **Master track → Global automation override** to put every track and the master in one mode temporarily. The automation buttons show the effective mode. Right-click one to turn off the override. The previous modes stay in the project. Opening a different project resets the override and the Touch return time.
+
+**Write** starts writing volume and pan on every affected strip when playback starts. **Touch** records a movement and then returns to an existing curve over 100 ms by default. Choose 10 ms to 1 second under **Master track → Touch return**. An earlier existing point takes precedence. **Latch** keeps writing the last value until transport stops.
+
+Record hosted controls from the parameter panel, a mapped MIDI control or editor events sent by the plug-in. VST3 editor events and CLAP global live events are captured at the playhead when polled. CLAP events marked “don't record” and ordinary processor meter reports are excluded. Plug-ins that send no edit events need the parameter panel or a mapped control.
+
+Add **Volume (pre-FX)**, **Pan (pre-FX)** or **Width (pre-FX)** to a track to shape the signal before inserts and pre-FX sends. REAPER projects can have these alongside the ordinary fader envelopes.
+
 ## Automation items
 
 Show master automation and open the add lane menu to choose an effect and parameter. Track and master effects use the parameter's own range. During playback, Touch, Latch and Write can record moves on built-in master effects and on the level, pan and mute controls of existing sends. Stop playback to finish the pass. Undo the recorded lanes together with **Record automation**.
