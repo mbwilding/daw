@@ -760,23 +760,48 @@ impl Edit {
             next - 1
         };
         let new_ids: Vec<TrackId> = picked.iter().map(|_| TrackId(fresh())).collect();
+        let remap = |id: TrackId| picked.iter().position(|t| t.id == id).map(|j| new_ids[j]).or_else(|| p.track(id).map(|_| id));
+        let mut fork = |slot: &mut crate::FxSlot| {
+            slot.sidechain = slot.sidechain.and_then(remap);
+            if let Some(plugin) = &mut slot.plugin { *plugin = plugin.duplicate(); }
+        };
         let mut edits = Vec::with_capacity(picked.len());
         for (k, t) in picked.iter().enumerate() {
             let mut copy = (*t).clone();
             copy.id = new_ids[k];
-            copy.parent = t.parent.and_then(|up| picked.iter().position(|u| u.id == up).map(|j| new_ids[j]).or_else(|| p.track(up).map(|_| up)));
+            copy.parent = t.parent.and_then(remap);
+            copy.plugin_out = copy.plugin_out.and_then(|mut out| { out.track = remap(out.track)?; Some(out) });
+            crate::container::visit_mut(&mut copy.fx, &mut fork);
+            crate::container::visit_mut(&mut copy.input_fx, &mut fork);
             for i in &mut copy.items {
                 i.id = ItemId(fresh());
                 for take in &mut i.takes {
+                    crate::container::visit_mut(&mut take.fx, &mut fork);
                     if let Source::Midi { pool, .. } = &mut take.source {
                         *pool = None;
                     }
                 }
             }
-            copy.sends.retain(|s| p.track(s.to).is_some());
-            for s in &mut copy.sends {
-                s.id = SendId(0);
-            }
+            let mut sends = std::collections::HashMap::new();
+            copy.sends.retain_mut(|s| {
+                let Some(to) = remap(s.to) else { return false };
+                s.to = to;
+                let id = SendId(fresh());
+                sends.insert(s.id, id);
+                s.id = id;
+                true
+            });
+            copy.automation.retain_mut(|lane| {
+                use crate::Target::{SendVolume, SendPan, SendMute};
+                match &mut lane.target {
+                    SendVolume { send } | SendPan { send } | SendMute { send } => {
+                        let Some(&id) = sends.get(send) else { return false };
+                        *send = id;
+                    }
+                    _ => {}
+                }
+                true
+            });
             edits.push(Edit::InsertTrack { index: index + k, track: Box::new(copy) });
         }
         (Edit::Batch(edits), new_ids)
