@@ -34,7 +34,7 @@ macro_rules! walkers {
         /// Every path in the project, built-in media included. Plugin locations aren't media:
         /// they're where this machine keeps its plugins.
         pub fn $project<'a>(p: &'a $($m)? Project, f: &mut dyn FnMut(Kind, &'a $($m)? PathBuf)) {
-            let Project { tracks, master, name: _, tempo: _, regions: _, markers: _, loop_range: _, looping: _, metronome: _, key: _, key_snap: _, next_id: _, midi_maps: _, groups: _, pan_law: _, solo_cuts_parent: _, timebase: _, tempo_timebase: _, marker_timebase: _, region_timebase: _, follow_tempo: _, notes: _, sample_rate: _, auto_crossfade: _, preserve_pitch: _, frame_rate: _, video: _, whole_matrix: _, ripple: _, opened: _ } = p;
+            let Project { tracks, master, format_version: _, name: _, tempo: _, regions: _, markers: _, loop_range: _, looping: _, metronome: _, key: _, key_snap: _, next_id: _, midi_maps: _, groups: _, pan_law: _, solo_cuts_parent: _, timebase: _, tempo_timebase: _, marker_timebase: _, region_timebase: _, follow_tempo: _, notes: _, sample_rate: _, auto_crossfade: _, preserve_pitch: _, frame_rate: _, video: _, whole_matrix: _, ripple: _, opened: _ } = p;
             for t in tracks {
                 $track(t, f);
             }

@@ -13,6 +13,26 @@ pub enum FileError {
 }
 
 pub const EXTENSION: &str = "daw";
+pub const FORMAT_VERSION: u32 = 1;
+
+/// Missing versions use the original YAML layout. An unsupported version must
+/// fail before editing so a later save cannot silently discard new fields.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize, schemars::JsonSchema)]
+#[serde(try_from = "u32", into = "u32")]
+pub struct Version;
+
+impl From<Version> for u32 {
+    fn from(_: Version) -> Self { FORMAT_VERSION }
+}
+
+impl TryFrom<u32> for Version {
+    type Error = String;
+    fn try_from(v: u32) -> Result<Self, Self::Error> {
+        if v == FORMAT_VERSION { Ok(Version) } else {
+            Err(format!("unsupported project format version {v} (this build reads version {FORMAT_VERSION})"))
+        }
+    }
+}
 
 /// Files a project named that weren't where it said, as where it said and where they are.
 pub type Found = Vec<(PathBuf, PathBuf)>;
@@ -186,6 +206,17 @@ mod tests {
         assert!(text.starts_with("name:"), "{text}");
         assert!(text.contains("color: '#") && text.contains("- band: 1"), "{text}");
         assert_eq!(from_str(&text).unwrap(), p);
+    }
+
+    #[test]
+    fn unversioned_projects_upgrade_and_future_versions_fail() {
+        let p = Project::default();
+        let text = to_string(&p).unwrap();
+        let tag = format!("format_version: {FORMAT_VERSION}");
+        assert!(text.contains(&tag));
+        assert_eq!(from_str(&text.replace(&tag, "")).unwrap(), p);
+        let future = text.replace(&tag, "format_version: 999");
+        assert!(from_str(&future).unwrap_err().to_string().contains("unsupported project format version 999"));
     }
 
     #[test]

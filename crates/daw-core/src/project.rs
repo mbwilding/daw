@@ -2751,6 +2751,8 @@ impl Marker {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct Project {
     pub name: String,
+    #[serde(default)]
+    pub format_version: crate::file::Version,
     pub tempo: Tempo,
     pub tracks: Vec<Track>,
     pub master: Master,
@@ -2856,6 +2858,7 @@ impl Default for Project {
     fn default() -> Self {
         Self {
             name: "Untitled".into(),
+            format_version: Default::default(),
             tempo: Tempo::default(),
             tracks: Vec::new(),
             master: Master { pan_mode: crate::strip::PanMode::ModernBalance, pan_law: crate::strip::PanLaw::Flat, ..Master::default() },
@@ -3065,9 +3068,10 @@ impl Project {
     /// A copy with `tracks` and `master` in place of its own, which are never cloned, to play or
     /// render: it leaves out the MIDI mappings.
     pub fn with(&self, tracks: Vec<Track>, master: Master) -> Project {
-        let Project { name, tempo, tracks: _, master: _, regions, markers, loop_range, looping, metronome, key, key_snap, next_id, midi_maps: _, groups, pan_law, solo_cuts_parent, timebase, tempo_timebase, marker_timebase, region_timebase, follow_tempo, notes: _, sample_rate, auto_crossfade, preserve_pitch, frame_rate, video, whole_matrix, ripple, opened: _ } = self;
+        let Project { name, format_version, tempo, tracks: _, master: _, regions, markers, loop_range, looping, metronome, key, key_snap, next_id, midi_maps: _, groups, pan_law, solo_cuts_parent, timebase, tempo_timebase, marker_timebase, region_timebase, follow_tempo, notes: _, sample_rate, auto_crossfade, preserve_pitch, frame_rate, video, whole_matrix, ripple, opened: _ } = self;
         Project {
             name: name.clone(),
+            format_version: *format_version,
             tempo: tempo.clone(),
             tracks,
             master,
