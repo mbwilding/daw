@@ -223,6 +223,7 @@ struct Header {
     done: AtomicU64,
     quit: AtomicU32,
     frames: u32,
+    transport: [f64; 6],
     keyed: u32,
     events: u32,
     params_in: u32,
@@ -655,7 +656,7 @@ impl Driver for Remote {
         let (keyed, pairs, width) = (r.bool()?, (r.u32()? as usize).min(MAX_PAIRS), (r.u32()? as usize).clamp(2, wide));
         let buf = || vec![0.0f32; max].into_boxed_slice();
         let patience = Duration::from_secs_f64((max as f64 / rate.max(1.0) * 1.5).max(0.005));
-        Ok(Box::new(RemoteAudio { shm, signal, queue, max, keyed, width, wide, extra: (0..pairs).map(|_| [buf(), buf()]).collect(), posted: 0, behind: false, dead: self.dead.clone(), patience }))
+        Ok(Box::new(RemoteAudio { transport: Default::default(), shm, signal, queue, max, keyed, width, wide, extra: (0..pairs).map(|_| [buf(), buf()]).collect(), posted: 0, behind: false, dead: self.dead.clone(), patience }))
     }
 
     fn deactivate(&mut self) {
@@ -730,6 +731,7 @@ impl crate::OwnWindow for Remote {
 
 /// The audio thread's half of a plugin in its own process.
 struct RemoteAudio {
+    transport: crate::Transport,
     shm: Shm,
     signal: Signal,
     queue: AudioEnd,
@@ -748,6 +750,10 @@ struct RemoteAudio {
 unsafe impl Send for RemoteAudio {}
 
 impl Audio for RemoteAudio {
+    fn transport(&mut self, t: &crate::Transport) {
+        self.transport = *t;
+    }
+
     fn process(&mut self, io: Io, events: &[Event]) {
         let Io { input, output, key, frames, params } = io;
         let dry = |output: &mut [&mut [f32]]| {
@@ -769,6 +775,8 @@ impl Audio for RemoteAudio {
         unsafe {
             let hd = &mut *h;
             hd.frames = frames as u32;
+            let t = self.transport;
+            hd.transport = [t.seconds, t.beats, t.tempo, t.ts_num, t.ts_denom, f64::from(t.playing)];
             for (c, i) in input.iter().enumerate().take(self.wide) {
                 std::ptr::copy_nonoverlapping(i.as_ptr(), self.shm.channel(c, self.max), frames);
             }
@@ -1076,6 +1084,8 @@ impl Host {
                     let ins: [&[f32]; WIDE] = std::array::from_fn(|c| if c < width { &*ch(c) } else { &[] });
                     let mut outs: [&mut [f32]; WIDE] = std::array::from_fn(|c| if c < width { ch(out_at(wide) + c) } else { Default::default() });
                     let io = Io { input: &ins[..width], output: &mut outs[..width], key: (hd.keyed != 0).then(|| [&*ch(key_at(wide)), &*ch(key_at(wide) + 1)]), frames, params: &points };
+                    let [seconds, beats, tempo, ts_num, ts_denom, playing] = hd.transport;
+                    audio.transport(&crate::Transport { seconds, beats, tempo, ts_num, ts_denom, playing: playing != 0.0 });
                     audio.process(io, &events);
                     for k in 0..pairs {
                         for c in 0..2 {

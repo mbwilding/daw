@@ -586,6 +586,21 @@ fn timed(format: Format, apart: bool) {
     assert!((buf[100 * 2] - 0.001).abs() < 1e-4, "{format:?}: -60 dB from frame 100: {}", buf[100 * 2]);
     assert!((buf[255 * 2 + 1] - 0.001).abs() < 1e-4);
     assert!((run(&mut p, 1.0) - 0.001).abs() < 1e-4, "{format:?}: and it stays there");
+    if format == Format::Vst3 {
+        // Duplicate boundaries must not generate zero-length calls. Keep a
+        // one-frame pulse even when the last change ends the block.
+        buf.fill(1.0);
+        guarded(|| {
+            for (frame, value) in [(127, 0.0), (127, 0.0), (128, gain.min), (255, 0.0)] {
+                assert!(p.schedule_step(daw_host::ParamPoint { frame, id: 0, value: to_audio.of(value) }));
+            }
+            p.process(&mut buf, &[]);
+        });
+        for (i, &sample) in buf.iter().enumerate() {
+            let expected = if matches!(i / 2, 127 | 255) { 1.0 } else { 0.001 };
+            assert!((sample - expected).abs() < 1e-4, "sample {i} was {sample}");
+        }
+    }
 }
 
 #[test]

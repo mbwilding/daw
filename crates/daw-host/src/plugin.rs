@@ -330,7 +330,7 @@ impl Plugin {
         self.queue = Some(main);
         let alive = std::sync::Arc::new(());
         self.running = std::sync::Arc::downgrade(&alive);
-        let p = Processor::new(a, max_frames.max(1) as usize, alive);
+        let p = Processor::new(a, max_frames.max(1) as usize, rate, self.info.format == Format::Vst3, alive);
         self.keyed = p.keyed();
         self.extra_pairs = p.extra_pairs();
         (self.channels, self.width, self.rate) = (channels, p.width(), rate);

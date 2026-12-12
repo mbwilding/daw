@@ -242,13 +242,18 @@ pub struct Processor {
     /// Parameter changes for the next call, by frame, and how many.
     points: Box<[ParamPoint]>,
     scheduled: usize,
+    // Some VST3 processors apply the last queue value to the entire call.
+    step_frames: Vec<u32>,
+    split_events: Box<[Event]>,
+    rate: f64,
+    transport: Option<Transport>,
     stopped: bool,
     /// Held while the processor lives, so the plugin knows when it may stop and start again.
     _alive: std::sync::Arc<()>,
 }
 
 impl Processor {
-    pub(crate) fn new(audio: Box<dyn Audio>, max_frames: usize, alive: std::sync::Arc<()>) -> Self {
+    pub(crate) fn new(audio: Box<dyn Audio>, max_frames: usize, rate: f64, vst3: bool, alive: std::sync::Arc<()>) -> Self {
         let buf = || vec![0.0; max_frames].into_boxed_slice();
         let keyed = audio.keyed();
         let width = audio.width().clamp(2, MAX_WIDTH);
@@ -258,7 +263,10 @@ impl Processor {
         let midi = audio.midi_out().map(|_| (events(), 0));
         let takes_sysex = audio.sysex_in(&[]);
         let sysex = midi.as_ref().map(|_| (vec![0; SYSEX].into_boxed_slice(), 0));
-        Processor { audio, input: (0..width).map(|_| buf()).collect(), output: (0..width).map(|_| buf()).collect(), key: [buf(), buf()], keyed, extra, midi, sysex, plain: events(), takes_sysex, points: vec![ParamPoint { frame: 0, id: 0, value: 0.0 }; MAX_POINTS].into_boxed_slice(), scheduled: 0, stopped: false, _alive: alive }
+        Processor { audio, input: (0..width).map(|_| buf()).collect(), output: (0..width).map(|_| buf()).collect(), key: [buf(), buf()], keyed, extra, midi, sysex, plain: events(), takes_sysex, points: vec![ParamPoint { frame: 0, id: 0, value: 0.0 }; MAX_POINTS].into_boxed_slice(), scheduled: 0,
+            step_frames: Vec::with_capacity(if vst3 { MAX_POINTS } else { 0 }),
+            split_events: if vst3 { events() } else { Box::default() },
+            transport: None, rate, stopped: false, _alive: alive }
     }
 
     /// How many of the track's channels the plugin takes: 2 for stereo, more for a main bus
@@ -294,6 +302,18 @@ impl Processor {
         true
     }
 
+    /// Keep discontinuities out of earlier audio even for block-rate VST3s.
+    /// Ordinary ramp points still share the same processing call.
+    pub fn schedule_step(&mut self, point: ParamPoint) -> bool {
+        if !self.schedule(point) { return false }
+        if point.frame > 0 && !self.split_events.is_empty()
+            && let Err(at) = self.step_frames.binary_search(&point.frame) {
+            // At most one entry per scheduled point, preallocated at activation.
+            self.step_frames.insert(at, point.frame);
+        }
+        true
+    }
+
     /// Whether the plugin takes a sidechain key.
     pub fn keyed(&self) -> bool {
         self.keyed
@@ -323,6 +343,7 @@ impl Processor {
         crate::threads::mark_audio();
         let points = std::mem::replace(&mut self.scheduled, 0);
         if self.stopped {
+            self.step_frames.clear();
             return;
         }
         let max = self.input[0].len();
@@ -352,15 +373,32 @@ impl Processor {
             *len = 0;
         }
         let mut next_point = 0;
-        for (n, chunk) in buf.chunks_mut(max * 2).enumerate() {
-            let frames = chunk.len() / 2;
-            let start = (n * max) as u32;
+        let mut offset = 0;
+        let mut cuts = self.step_frames.iter().copied().peekable();
+        while offset < buf.len() / 2 {
+            let start = offset as u32;
+            let limit = (offset / max + 1) * max;
+            let mut end = limit.min(buf.len() / 2);
+            if let Some(&cut) = cuts.peek() && cut as usize <= end {
+                end = cut as usize;
+                cuts.next();
+            }
+            let frames = end - offset;
+            let at = offset * 2..end * 2;
+            let chunk = &mut buf[at.clone()];
+            if offset != 0 && let Some(mut t) = self.transport {
+                if t.playing {
+                    let elapsed = offset as f64 / self.rate;
+                    t.seconds += elapsed;
+                    t.beats += elapsed * t.tempo / 60.0;
+                }
+                self.audio.transport(&t);
+            }
             let first_point = next_point;
             while next_point < points && self.points[next_point].frame < start + frames as u32 {
                 self.points[next_point].frame -= start;
                 next_point += 1;
             }
-            let at = n * max * 2..n * max * 2 + frames * 2;
             for c in 0..width {
                 let src: &[f32] = if c < 2 { chunk } else { &pairs[c / 2 - 1].as_ref()[at.clone()] };
                 for (d, f) in self.input[c].iter_mut().zip(src.as_chunks::<2>().0) {
@@ -384,15 +422,26 @@ impl Processor {
             let mut outs = self.output.iter_mut();
             let mut outs: [&mut [f32]; MAX_WIDTH] = std::array::from_fn(|_| outs.next().map_or(Default::default(), |b| &mut b[..frames]));
             let io = Io { input: &ins[..all], output: &mut outs[..all], key: key.map(|_| [&self.key[0][..frames], &self.key[1][..frames]]), frames, params: &self.points[first_point..next_point] };
-            self.audio.process(io, events);
-            events = &[];
+            let local = if offset >= max {
+                &[][..]
+            } else if self.step_frames.is_empty() {
+                events
+            } else {
+                let mut used = 0;
+                for e in events.iter().filter(|e| e.frame >= start && e.frame < end as u32).take(self.split_events.len()) {
+                    self.split_events[used] = Event { frame: e.frame - start, ..*e };
+                    used += 1;
+                }
+                &self.split_events[..used]
+            };
+            self.audio.process(io, local);
             if let (Some((kept, len)), Some(out)) = (&mut self.midi, self.audio.midi_out()) {
                 let from = self.audio.sysex_out();
                 for e in out.iter() {
                     if *len >= kept.len() {
                         break;
                     }
-                    let frame = e.frame + (n * max) as u32;
+                    let frame = e.frame + start;
                     kept[*len] = match (e.sysex_start(), &mut self.sysex) {
                         (None, _) => Event { frame, data: e.data },
                         (Some(at), Some((bytes, used))) => {
@@ -409,11 +458,11 @@ impl Processor {
                     *len += 1;
                 }
             }
-            if n == 0 {
+            if offset < max {
                 for (p, out) in self.extra.iter_mut().enumerate() {
                     for ch in 0..2 {
                         let src = self.audio.extra_out(p, ch).or_else(|| self.audio.extra_out(p, 0));
-                        for (i, f) in out.as_chunks_mut::<2>().0.iter_mut().take(frames).enumerate() {
+                        for (i, f) in out[at.clone()].as_chunks_mut::<2>().0.iter_mut().enumerate() {
                             f[ch] = src.and_then(|s| s.get(i)).copied().unwrap_or(0.0);
                         }
                     }
@@ -425,11 +474,14 @@ impl Processor {
                     f[c & 1] = *s;
                 }
             }
+            offset = end;
         }
+        self.step_frames.clear();
     }
 
     /// Tell the plugin where the project is before the next block.
     pub fn set_transport(&mut self, t: &Transport) {
+        self.transport = Some(*t);
         self.audio.transport(t);
     }
 
@@ -461,5 +513,72 @@ impl Processor {
 impl Drop for Processor {
     fn drop(&mut self) {
         self.stop();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // A deliberately block-rate processor. The last parameter wins for the
+    // entire call, even if the host passed a sample offset.
+    #[derive(Default)]
+    struct BlockGain {
+        gain: f32,
+        clock: Transport,
+        sent: Vec<Event>,
+        extra: [f32; 16],
+    }
+
+    impl Audio for BlockGain {
+        fn keyed(&self) -> bool { true }
+        fn transport(&mut self, t: &Transport) { self.clock = *t; }
+        fn extra_pairs(&self) -> usize { 1 }
+        fn extra_out(&self, _: usize, _: usize) -> Option<&[f32]> { Some(&self.extra) }
+        fn midi_out(&self) -> Option<&[Event]> { Some(&self.sent) }
+
+        fn process(&mut self, io: Io, events: &[Event]) {
+            let start = io.input[0][0] as usize;
+            assert_eq!(self.clock.seconds * 1024.0, start as f64);
+            assert_eq!(self.clock.beats * 512.0, start as f64);
+            for p in io.params {
+                assert!((p.frame as usize) < io.frames);
+                self.gain = p.value as f32;
+            }
+            self.sent.clear();
+            for e in events {
+                assert!((e.frame as usize) < io.frames);
+                self.sent.push(*e);
+            }
+            for i in 0..io.frames {
+                io.output[0][i] = self.gain;
+                io.output[1][i] = io.key.unwrap()[1][i];
+                self.extra[i] = self.gain;
+            }
+        }
+    }
+
+    #[test]
+    fn steps_split_only_the_affected_plugin_and_rebase_each_stream() {
+        let fx = BlockGain { sent: Vec::with_capacity(4), ..Default::default() };
+        let mut p = Processor::new(Box::new(fx), 16, 1024.0, true, Default::default());
+        p.set_transport(&Transport { playing: true, ..Default::default() });
+        let mut buf = std::array::from_fn::<_, 32, _>(|i| (i / 2) as f32);
+        let key = buf;
+        let events = [0, 4, 5, 15].map(|frame| Event { frame, data: [0x90, 60, 50] });
+        assert_no_alloc::assert_no_alloc(|| {
+            for (frame, value) in [(12, 3.0), (5, 2.0), (5, 2.0), (0, 1.0)] {
+                assert!(p.schedule_step(ParamPoint { frame, id: 0, value }));
+            }
+            p.process_keyed(&mut buf, &events, Some(&key));
+        });
+        for i in 0..16 {
+            let gain = if i < 5 { 1.0 } else if i < 12 { 2.0 } else { 3.0 };
+            assert_eq!(buf[i * 2], gain);
+            assert_eq!(buf[i * 2 + 1], i as f32);
+            assert_eq!(p.extra(0).unwrap()[i * 2], gain);
+        }
+        assert_eq!(p.midi_out().unwrap().iter().map(|e| e.frame).collect::<Vec<_>>(), [0, 4, 5, 15]);
+        assert!(p.step_frames.is_empty());
     }
 }

@@ -114,12 +114,16 @@ impl PluginAuto {
                 if (v - *last).abs() > 1e-9 || last.is_nan() {
                     // Pin the old value just before a step so interpolating hosts do
                     // not turn a mute or switch into a ramp across the whole block.
-                    if f > 0 && last.is_finite()
-                        && lane.value_in(secs_of(at, f - 1, rate), (target.min, target.max)) == Some(*last)
-                    {
+                    let step = f > 0 && last.is_finite()
+                        && lane.value_in(secs_of(at, f - 1, rate), (target.min, target.max)) == Some(*last);
+                    let point = ParamPoint { frame: frame(f), id: target.id, value: target.audio(v) };
+                    let sent = if step {
                         p.schedule(ParamPoint { frame: frame(f) - 1, id: target.id, value: target.audio(*last) });
-                    }
-                    if p.schedule(ParamPoint { frame: frame(f), id: target.id, value: target.audio(v) }) {
+                        p.schedule_step(point)
+                    } else {
+                        p.schedule(point)
+                    };
+                    if sent {
                         *last = v;
                     }
                 }

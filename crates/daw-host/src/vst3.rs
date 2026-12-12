@@ -1233,6 +1233,7 @@ impl Vst3Audio {
         let ch = (status & 0x0F) as usize;
         let mut ev: vst3::Steinberg::Vst::Event = unsafe { std::mem::zeroed() };
         ev.sampleOffset = e.frame as int32;
+        ev.ppqPosition = self.context.projectTimeMusic + e.frame as f64 * self.context.tempo / (60.0 * self.context.sampleRate);
         let voice = (ch > 0).then_some(self.voice[ch]).filter(|&id| id >= 0);
         let expression = |ev: &mut vst3::Steinberg::Vst::Event, id: int32, kind: NoteExpressionTypeIDs, value: f64| {
             ev.r#type = Event_::EventTypes_::kNoteExpressionValueEvent as u16;
@@ -1291,7 +1292,37 @@ impl Vst3Audio {
     }
 }
 
+fn set_context(ctx: &mut ProcessContext, t: &crate::Transport) {
+    use ProcessContext_::StatesAndFlags_::*;
+    ctx.state = (kProjectTimeMusicValid | kTempoValid | kTimeSigValid | if t.playing { kPlaying } else { 0 }) as u32;
+    ctx.projectTimeSamples = (t.seconds * ctx.sampleRate).round() as i64;
+    ctx.projectTimeMusic = t.beats;
+    ctx.tempo = t.tempo;
+    ctx.timeSigNumerator = t.ts_num as i32;
+    ctx.timeSigDenominator = t.ts_denom as i32;
+}
+
+#[cfg(test)]
+#[test]
+fn vst3_transport_reports_timeline_and_play_state() {
+    use ProcessContext_::StatesAndFlags_::*;
+    let mut ctx: ProcessContext = unsafe { std::mem::zeroed() };
+    ctx.sampleRate = 96_000.0;
+    let mut t = crate::Transport { playing: true, tempo: 90.0, seconds: 1.25, beats: 2.75, ts_num: 7.0, ts_denom: 8.0 };
+    set_context(&mut ctx, &t);
+    assert_eq!(ctx.projectTimeSamples, 120_000);
+    assert_eq!((ctx.projectTimeMusic, ctx.tempo, ctx.timeSigNumerator, ctx.timeSigDenominator), (2.75, 90.0, 7, 8));
+    assert_ne!(ctx.state & kPlaying as u32, 0);
+    t.playing = false;
+    set_context(&mut ctx, &t);
+    assert_eq!(ctx.state & kPlaying as u32, 0);
+}
+
 impl Audio for Vst3Audio {
+    fn transport(&mut self, t: &crate::Transport) {
+        set_context(&mut self.context, t);
+    }
+
     fn keyed(&self) -> bool {
         self.key_bus.is_some()
     }
