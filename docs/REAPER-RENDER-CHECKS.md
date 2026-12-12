@@ -143,4 +143,18 @@ For the plug-in test, use two tracks with two takes each. Select the second take
 
 The automated section measured −36.09 dBFS in daw and −35.85 dBFS in REAPER. The full automated renders differed by −43.04 dBFS RMS in the initial run and −43.23 dBFS RMS after the offline timing change. Two renders without automation in REAPER itself differed by −42.93 dBFS RMS. Repeat the same-host check before attributing differences to the importer.
 
+### Checking plug-in timing separately from repeatability
+
+Render a second reference WAV without changing the project. The following command renders daw twice, reports both cross-host differences, compares each host to itself and finds the loudest residual in consecutive 1,024-frame windows. It measures the same range in all four comparisons. If supplied, the RMS limit applies to both cross-host pairs.
+
+```powershell
+python scripts/compare_project.py automated.rpp reference.wav --repeat-reference reference2.wav --window 1024 --tail 1
+```
+
+Use a copy of the two-track Plini project with only the reverb module turned off on both instances. At 48 kHz the two envelope steps are at frames 96,000 and 144,000. With reverb disabled, repeated daw exports matched sample for sample over the four-second project. Two REAPER 7.86 references differed by −90.62 dBFS RMS. The two cross-host differences were −77.07 and −77.16 dBFS RMS. With reverb enabled the cross-host differences were −49.19 and −51.38 dBFS RMS in that run. These are measurements of one preset and machine.
+
+Move both steps later by 1, 127, 255, 256, 383 and 384 frames in separate copies. Compare the transition regions to the original in each host. In REAPER the first transition changed at +256 frames and the second at +384. These are the next 1,024-frame boundaries in this fixture. Moving the steps to the preceding boundaries in daw reduced the differences around those transitions to roughly −97 and −101 dBFS RMS. Keep this shift diagnostic only. The original project should play at the authored times.
+
+Some VST3s apply the last parameter value in a block to every sample. The host now starts a new call to that plug-in at an abrupt envelope change. Moving the step at frame 96,000 by one frame now changes the rendered signal. Previously offsets through +127 frames yielded identical audio there. Continuous automation still uses the plug-in's timed parameter queue.
+
 For timing, extend both looping items to 24 seconds without parameter automation. Render to stereo 48 kHz 24-bit WAV, rotating the order of the three executables across three runs. Include process startup, plug-in loading, file output and exit. The median times on this machine were 2.189 seconds before export optimisation, 2.174 seconds afterwards and 3.454 seconds in REAPER. The daw files include a one-second tail, the REAPER files end at 24 seconds. Startup costs and plug-in variability limit how far these results generalise.
