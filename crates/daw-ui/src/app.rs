@@ -952,6 +952,21 @@ impl State {
         self.autorec.moved(&mut self.project, edit, held, secs);
     }
 
+    pub(crate) fn apply_preview(&mut self, write: bool) {
+        if write {
+            let edit = match self.autorec.preview_points(&self.project, self.cursor) {
+                Ok(edit) => edit,
+                Err(message) => { self.notice = Some(message.into()); return }
+            };
+            if let Err(e) = self.try_edit("Write preview at edit cursor", edit) {
+                self.notice = Some(e.to_string());
+                return;
+            }
+        }
+        self.autorec.clear_preview();
+        self.sync();
+    }
+
     /// Playback stopped: the automation written while it played becomes one undo step.
     pub(crate) fn finish_automation(&mut self) {
         if !self.autorec.active() { return }
@@ -1870,6 +1885,7 @@ pub(crate) fn tick(s: &mut State, t: f64) -> bool {
     if s.project.tracks.iter().any(|t| !t.automation.is_empty() || t.fx.iter().any(|f| !f.mods.is_empty())) || s.project.master.fx.iter().any(|f| !f.mods.is_empty()) {
         let secs = engine.secs();
         engine.automate_plugins(&s.project, secs);
+        s.autorec.show_params(&s.project, engine);
     }
     if engine.plugins_changed() {
         s.history.touch();

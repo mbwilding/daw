@@ -391,6 +391,35 @@ mod tests {
     use super::*;
 
     #[test]
+    fn write_preview_at_cursor_is_one_undo_step_and_respects_trim() {
+        let mut s = State::new();
+        crate::demo::items(&mut s);
+        let t = &mut s.project.tracks[0];
+        let id = t.id;
+        t.auto_mode = daw_core::Mode::LatchPreview;
+        t.volume_db = -4.0;
+        let mut lane = daw_core::Lane::new(daw_core::Target::Volume);
+        lane.trim = true;
+        t.automation.push(lane);
+        s.project.master.auto_mode = daw_core::Mode::LatchPreview;
+        let original = s.project.clone();
+        s.playing = true;
+        s.cursor = 2.0;
+        s.edit("Preview", Edit::Volume { id, db: -9.0 });
+        s.edit("Preview", Edit::MasterPan { pan: 0.5 });
+        assert_eq!(s.project, original);
+        s.apply_preview(true);
+        assert!(!s.autorec.has_preview());
+        let lane = &s.project.tracks[0].automation[0];
+        assert_eq!(lane.value_at(1.0), Some(0.0));
+        assert_eq!(lane.value_at(2.0), Some(-5.0));
+        assert_eq!(s.project.master.automation[0].value_at(2.0), Some(0.5));
+        s.playing = false;
+        s.undo();
+        assert_eq!(s.project, original);
+    }
+
+    #[test]
     fn grouped_preview_preserves_the_saved_mix_and_undo_scope() {
         let mut s = State::new();
         crate::demo::items(&mut s);

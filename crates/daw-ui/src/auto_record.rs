@@ -136,13 +136,41 @@ impl Recorder {
             _ => {}
         }
         for (owner, target, value) in control_values(p, edit, Some(self)) {
-            if let Some(old) = self.preview.iter_mut().find(|x| x.0 == owner && x.1 == target) {
-                old.2 = value;
-            } else {
-                self.preview.push((owner, target, value));
-            }
+            self.latch(owner, target, value);
         }
         true
+    }
+
+    fn latch(&mut self, owner: Owner, target: Target, value: f64) {
+        if let Some(old) = self.preview.iter_mut().find(|x| x.0 == owner && x.1 == target) {
+            old.2 = value;
+        } else {
+            self.preview.push((owner, target, value));
+        }
+    }
+
+    /// Hosted plug-ins need an active, resolved lane to restore the parameter
+    /// through the audio queue when the audition ends.
+    pub fn preview_param(&mut self, p: &Project, owner: Owner, target: Target, value: f64) -> bool {
+        if p.auto_mode(owner) != Some(Mode::LatchPreview) || !matches!(target, Target::Param { .. }) || !value.is_finite() {
+            return false;
+        }
+        if !p.lanes(owner).is_some_and(|lanes| lanes.iter().any(|l| l.target == target && !l.off && !l.normalised && !l.curve.points.is_empty())) {
+            return false;
+        }
+        self.latch(owner, target, value);
+        true
+    }
+
+    pub fn show_params(&self, project: &Project, engine: &mut daw_engine::Engine) {
+        for &(owner, target, value) in &self.preview {
+            let Target::Param { fx, param } = target else { continue };
+            if let Some(slot) = project.chain_of(owner).and_then(|c| daw_core::container::find(c, fx))
+                && let Some(plugin) = slot.plugin.as_ref().and_then(|r| engine.plugin(r.instance))
+            {
+                plugin.show_id(param, value);
+            }
+        }
     }
 
     pub fn overlay(&mut self, view: &mut std::borrow::Cow<'_, Project>) {
@@ -150,6 +178,14 @@ impl Recorder {
         for &(owner, target, value) in &self.preview {
             let project = view.to_mut();
             if let Some(lanes) = project.lanes_mut(owner) {
+                if matches!(target, Target::Param { .. }) {
+                    if let Some(lane) = lanes.iter_mut().find(|l| l.target == target && !l.off && !l.normalised) {
+                        lane.items.clear();
+                        lane.curve.points.clear();
+                        lane.curve.insert(Point::new(0.0, value));
+                    }
+                    continue;
+                }
                 lanes.retain(|l| l.target != target);
             }
             if let Some(id) = owner {
@@ -264,11 +300,86 @@ impl Recorder {
         }
     }
 
+    pub fn has_preview(&self) -> bool {
+        !self.preview.is_empty()
+    }
+
+    pub fn clear_preview(&mut self) {
+        self.preview.clear();
+        self.before_drag = None;
+    }
+
+    /// Prepare the whole write before editing so a blocked lane cannot partially
+    /// commit a selection. Keep existing trim modes and pooled items intact.
+    pub fn preview_points(&self, p: &Project, at: f64) -> Result<Edit, &'static str> {
+        use daw_core::automation::VOLUME_MIN;
+        use daw_core::strip::PanMode;
+        if !self.has_preview() { return Err("No latched controls"); }
+        if self.before_drag.is_some() { return Err("Release the control before writing preview"); }
+        let mut changes: Vec<(Owner, Vec<Lane>)> = Vec::new();
+        let blocked = "This preview cannot be represented by the existing trim or mute settings";
+        for &(owner, target, value) in &self.preview {
+            if p.auto_mode(owner) != Some(Mode::LatchPreview) { return Err("Automation mode changed"); }
+            let track = owner.and_then(|id| p.track(id));
+            let send = target.send().and_then(|id| track?.send(id));
+            let base = match target {
+                Target::Volume => track.map_or(p.master.volume_db, |t| t.volume_db),
+                Target::Param { .. } => 0.0, // Existing curves only.
+                Target::Width => track.ok_or(blocked)?.width,
+                Target::Pan => track.map_or(p.master.pan, |t| t.pan),
+                Target::Mute if !track.map_or(p.master.mute, |t| t.mute) => 0.0,
+                Target::SendVolume { .. } => send.ok_or(blocked)?.level_db,
+                Target::SendPan { .. } => send.ok_or(blocked)?.pan,
+                Target::SendMute { .. } => u8::from(send.ok_or(blocked)?.mute) as f32,
+                _ => return Err(blocked),
+            } as f64;
+            let i = match changes.iter().position(|x| x.0 == owner) {
+                Some(i) => i,
+                None => {
+                    changes.push((owner, p.lanes(owner).ok_or(blocked)?.to_vec()));
+                    changes.len() - 1
+                }
+            };
+            let lanes = &mut changes[i].1;
+            let index = lanes.iter().position(|l| l.target == target).unwrap_or_else(|| {
+                lanes.push(Lane::new(target));
+                lanes.len() - 1
+            });
+            let lane = &mut lanes[index];
+            if lane.off || lane.items.iter().any(|item| item.value_at(at).is_some()) {
+                return Err("Enable the lane and place the cursor outside automation items before writing preview");
+            }
+            let (rest, point) = match target {
+                Target::Volume | Target::SendVolume { .. } if lane.trim => {
+                    if base <= daw_core::mix::MIN_DB as f64 { return Err(blocked); }
+                    (0.0, if value <= VOLUME_MIN { VOLUME_MIN } else { value - base })
+                }
+                Target::Width if lane.trim && base != 0.0 => (1.0, value / base),
+                Target::Pan if lane.trim && matches!(track.map_or(p.master.pan_mode, |t| t.pan_mode), PanMode::ModernBalance | PanMode::StereoPan) => (0.0, value - base),
+                Target::Width if lane.trim => return Err(blocked),
+                Target::Pan | Target::SendPan { .. } if lane.trim && base != 0.0 => return Err(blocked),
+                Target::Volume | Target::SendVolume { .. } => (base.max(VOLUME_MIN), value.max(VOLUME_MIN)),
+                _ => (base, value),
+            };
+            let (min, max) = lane.range();
+            if matches!(target, Target::Param { .. }) {
+                if lane.normalised || lane.curve.points.is_empty() { return Err("The plug-in envelope changed during preview"); }
+            } else if !(min..=max).contains(&point) { return Err(blocked); }
+            if lane.curve.points.is_empty() && at > 0.0 {
+                lane.curve.insert(Point::new(0.0, rest).shaped(daw_core::Shape::Square));
+            }
+            let toggle = matches!(target, Target::Mute | Target::SendMute { .. });
+            let shape = if toggle { daw_core::Shape::Square } else { daw_core::Shape::Linear };
+            lane.curve.points.retain(|q| q.at != at);
+            lane.curve.insert(Point::new(at, point).shaped(shape));
+        }
+        Ok(Edit::Batch(changes.into_iter().map(|(owner, lanes)| Edit::lanes(owner, lanes)).collect()))
+    }
+
     /// Playback stopped: end every pass and hand back the undo for what they wrote.
     pub fn finish(&mut self) -> Option<Edit> {
         self.passes.clear();
-        self.preview.clear();
-        self.before_drag = None;
+        self.clear_preview();
         let steps: Vec<Edit> = self.before.drain(..).map(|(id, lanes)| Edit::lanes(id, lanes)).collect();
         (!steps.is_empty()).then_some(Edit::Batch(steps))
     }
@@ -342,6 +453,34 @@ mod tests {
         assert_eq!(p, original);
         assert!(r.finish().is_none());
         assert!(!r.active());
+    }
+
+    #[test]
+    fn preview_param_requires_a_restorable_curve_and_writes_plain_units() {
+        let (mut p, id) = project(Mode::LatchPreview);
+        let mut recorder = Recorder::default();
+        let target = Target::Param { fx: 1, param: 42 };
+        let owner = Some(id);
+        assert!(!recorder.preview_param(&p, owner, target, -12.0));
+        let mut lane = Lane::new(target);
+        lane.curve.insert(Point::new(0.0, -3.0));
+        lane.normalised = true;
+        p.tracks[0].automation.push(lane);
+        assert!(!recorder.preview_param(&p, owner, target, -12.0));
+        p.tracks[0].automation[0].normalised = false;
+        assert!(recorder.preview_param(&p, owner, target, -12.0));
+        let mut view = std::borrow::Cow::Borrowed(&p);
+        recorder.overlay(&mut view);
+        assert_eq!(view.tracks[0].automation[0].value_at(2.0), Some(-12.0));
+        assert_eq!(p.tracks[0].automation[0].value_at(2.0), Some(-3.0));
+        let edit = recorder.preview_points(&p, 2.0).unwrap();
+        let Edit::Batch(steps) = edit else { panic!() };
+        let Edit::SetAutomation { lanes, .. } = &steps[0] else { panic!() };
+        assert_eq!(lanes[0].value_at(2.0), Some(-12.0));
+        recorder.clear_preview();
+        let mut view = std::borrow::Cow::Borrowed(&p);
+        recorder.overlay(&mut view);
+        assert_eq!(view.tracks[0].automation[0].value_at(2.0), Some(-3.0));
     }
 
     #[test]

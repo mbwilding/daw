@@ -156,7 +156,25 @@ impl State {
 
     pub fn set_plugin_param(&mut self, key: u64, index: usize, value: f64) {
         let Some(p) = self.engine.as_mut().and_then(|e| e.plugin(key)) else { return };
-        let Some(v) = p.params().get(index).map(|i| i.denormalise(value)) else { return };
+        let Some((param, v)) = p.params().get(index).map(|i| (i.id, i.denormalise(value))) else { return };
+        if self.playing {
+            let owners = self.project.tracks.iter().filter(|t| t.auto_mode == daw_core::Mode::LatchPreview).map(|t| (Some(t.id), &t.fx))
+                .chain((self.project.master.auto_mode == daw_core::Mode::LatchPreview).then_some((None, &self.project.master.fx)));
+            let preview = owners.filter_map(|(owner, chain)| {
+                let slot = daw_core::container::walk(chain).find(|s| s.plugin.as_ref().is_some_and(|r| r.instance == key))?;
+                Some((owner, slot.id))
+            }).next();
+            if let Some((owner, fx)) = preview {
+                if self.autorec.preview_param(&self.project, owner, daw_core::Target::Param { fx, param }, v) {
+                    p.show_id(param, v);
+                    self.sync();
+                    self.plugin_panel_poll();
+                } else {
+                    self.notice = Some("Enable a parameter envelope with a point before previewing this plug-in control".into());
+                }
+                return;
+            }
+        }
         p.set(index, v);
         self.plugin_panel_poll();
     }

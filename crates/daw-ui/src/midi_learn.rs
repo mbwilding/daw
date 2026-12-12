@@ -112,6 +112,10 @@ impl State {
             if p.values().get(param as usize) == Some(&value) {
                 return false;
             }
+            if self.playing && self.project.auto_mode(owner) == Some(daw_core::Mode::LatchPreview) {
+                self.set_plugin_param(key, param as usize, norm as f64);
+                return true;
+            }
             p.set(param as usize, value);
             return true;
         }

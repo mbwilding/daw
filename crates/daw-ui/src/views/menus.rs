@@ -443,7 +443,7 @@ pub fn track_menu(s: &State) -> PopupMenu {
         .item(item("mono", "Mono").enabled(has).checked(track.is_some_and(|t| t.mono)))
         .separator()
         .item(item("automation", "Show track automation").enabled(has).checked(track.is_some_and(|t| t.show_automation)))
-        .submenu_enabled("Track automation mode", auto_mode, has)
+        .submenu_enabled("Track automation mode", with_preview(s, auto_mode), has)
         .separator()
         .item(item("track-io", "Routing…").enabled(has))
         .submenu_enabled("Output", track.map_or_else(PopupMenu::new, |t| s.output_menu(t)), has)
@@ -483,6 +483,13 @@ pub fn colour_menu(actions: &[crate::colour::Action], many: bool) -> PopupMenu {
 /// The Item and take colours submenu.
 pub fn item_colour_menu() -> PopupMenu {
     colour_menu(&ITEM_COLOURS, true)
+}
+
+/// Add the global preview actions once in the compact menu.
+fn with_preview(s: &State, menu: PopupMenu) -> PopupMenu {
+    menu.separator()
+        .item(PopupItem::new("write-latch-preview", "Write all previews at edit cursor").enabled(s.autorec.has_preview()))
+        .item(PopupItem::new("clear-latch-preview", "Clear all previews").enabled(s.autorec.has_preview()))
 }
 
 /// The master's outputs, levels and automation, for the Track menu and the master's right
@@ -1043,6 +1050,7 @@ pub enum Cmd {
     MasterAutomation,
     MasteringChain,
     MasterAutoMode(daw_core::Mode),
+    Preview(bool),
     /// Make a JS effect from a template in the app's Effects folder and open its code.
     JsNew,
     /// Open the code of the JS effect focused in the effects panel.
@@ -1136,6 +1144,8 @@ impl Cmd {
             "toggle-tempo" => Cmd::ToggleTempo,
             "toggle-master-track" => Cmd::MasterTrack,
             "toggle-master-mixer" => Cmd::MasterStrip,
+            "write-latch-preview" => Cmd::Preview(true),
+            "clear-latch-preview" => Cmd::Preview(false),
             "master-automation" => Cmd::MasterAutomation,
             "mastering-chain" => Cmd::MasteringChain,
             m if m.starts_with("master-auto-mode-") => Cmd::MasterAutoMode(daw_core::Mode::ALL.into_iter().find(|x| x.label().eq_ignore_ascii_case(&m[17..]))?),
@@ -1678,6 +1688,7 @@ pub fn run(s: &mut State, cmd: Cmd) -> Ran {
         Cmd::ToggleDock => s.toggle_dock(),
         Cmd::ToggleTempo => s.toggle_tempo(),
         Cmd::MasterTrack => s.toggle_master_row(),
+        Cmd::Preview(write) => s.apply_preview(write),
         Cmd::MasterAutomation => s.toggle_automation(None),
         Cmd::MasteringChain => s.mastering_chain(),
         Cmd::MasterStrip => s.toggle_master_strip(),
@@ -2448,7 +2459,7 @@ fn master_automation(s: &State) -> PopupMenu {
 /// The master's right click menu, in the arrange view and the mixers: its automation, outputs
 /// and levels, then showing it, and in a mixer how the mixer lays out.
 pub fn master_context_menu(s: &State, mixer: bool) -> PopupMenu {
-    let m = master_menu(s).separator().item(PopupItem::new("toggle-master-track", "Show master track in track control panel").checked(!s.project.master.hide_in_arrange));
+    let m = with_preview(s, master_menu(s)).separator().item(PopupItem::new("toggle-master-track", "Show master track in track control panel").checked(!s.project.master.hide_in_arrange));
     if mixer { m.separator().submenu("Mixer", mixer_menu(s)) } else { m }
 }
 
