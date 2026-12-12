@@ -99,10 +99,14 @@ The local paired synthetic benchmark used three alternating runs per build, one 
 
 The 500-track run took 13.6% longer. These are short synthetic measurements with different output audio and should be repeated on representative projects before drawing general speed conclusions.
 
+## Offline timing overhead
+
+Compared with `b6725bc`, skipping per-effect timing and display meter updates during export preserved all seven sample hashes. The updated build missed zero playback blocks. The paired benchmark used 16 workers and three runs of each one-second fixture with `scripts/bench.ps1 -Large -Seconds 1 -Runs 3 -CompareExe <baseline>`. At 256 frames, 250 tracks took 200.5 ms before and 201.8 ms after. The 500-track fixture took 334.0 ms before and 329.5 ms after. Changes across the seven cases ranged from 2.3% faster to 1.3% slower. These short runs do not establish a general speedup.
+
 ## VST3 comparison
 
 For the plug-in test, use two tracks with two takes each. Select the second take on the left and first on the right. Insert Neural DSP Archetype Plini 2.0.1 VST3 on each track in REAPER and save the RPP there. Check that both hosts load the plug-ins. Repeat with parameter index 0 set to 0.5, stepped down to 0.2 for seconds 2–3 and then restored to 0.5 on both instances.
 
-The automated section measured −36.09 dBFS in daw and −35.85 dBFS in REAPER. The full automated renders differed by −43.04 dBFS RMS in the latest run. Two renders without automation in REAPER itself differed by −42.93 dBFS RMS. Repeat the same-host check before attributing differences to the importer.
+The automated section measured −36.09 dBFS in daw and −35.85 dBFS in REAPER. The full automated renders differed by −43.04 dBFS RMS in the initial run and −43.23 dBFS RMS after the offline timing change. Two renders without automation in REAPER itself differed by −42.93 dBFS RMS. Repeat the same-host check before attributing differences to the importer.
 
 For timing, extend both looping items to 24 seconds without parameter automation. Render to stereo 48 kHz 24-bit WAV, rotating the order of the three executables across three runs. Include process startup, plug-in loading, file output and exit. The median times on this machine were 2.189 seconds before export optimisation, 2.174 seconds afterwards and 3.454 seconds in REAPER. The daw files include a one-second tail, the REAPER files end at 24 seconds. Startup costs and plug-in variability limit how far these results generalise.
