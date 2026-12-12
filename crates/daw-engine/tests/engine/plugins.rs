@@ -438,6 +438,13 @@ fn an_oversampled_plugin_runs_at_the_higher_rate_and_its_delay_is_made_up_for() 
         let filters = if factor > 1 { daw_dsp::oversample::Oversampler::new(factor).latency() } else { 0 };
         assert_eq!(engine.plugin(key).unwrap().latency() as usize, 48 * factor, "{factor}x: started at {factor} times the rate, its millisecond is {factor} times the frames");
         assert_eq!(engine.latency(), filters + 48, "{factor}x: the filters' delay and the plugin's, at the project's rate");
+        project.tracks[0].fx[0].bypass = true;
+        engine.sync(&project, |_| Some(clip.clone()));
+        assert_eq!(engine.latency(), 0, "bypass must skip {factor}x filters too");
+        assert!(engine.plugin(key).is_some());
+        project.tracks[0].fx[0].bypass = false;
+        engine.sync(&project, |_| Some(clip.clone()));
+        assert_eq!(engine.latency(), filters + 48);
         engine.play();
         let mut out = vec![0.0f32; 256 * 2];
         for _ in 0..8 {

@@ -343,8 +343,11 @@ fn joinable(slots: &[FxSlot], fx: &[(usize, Stage)], from: usize, to: usize) -> 
 /// them all, and the rest, or a run that can't be joined, each on its own at the highest rate
 /// its slot, chain or container asks.
 pub fn overs(slots: &[FxSlot], chain: Oversampling, fx: &[(usize, Stage)], pairs: usize) -> Overs {
-    let span = |i: usize| slots.get(fx[i].0).map_or(1, |s| s.span_factor(chain));
-    let rate = |i: usize| slots.get(fx[i].0).map_or(1, |s| s.rate_factor(chain));
+    // A bypassed hosted instance remains loaded but skips processing. It must
+    // neither introduce filter latency nor start or end a shared rate span.
+    let active = |i: usize| slots.get(fx[i].0).filter(|s| !s.bypass);
+    let span = |i: usize| active(i).map_or(1, |s| s.span_factor(chain));
+    let rate = |i: usize| active(i).map_or(1, |s| s.rate_factor(chain));
     let mut each: Vec<Option<Box<Over>>> = (0..fx.len()).map(|i| Over::new(rate(i), stage_pairs(&fx[i].1, pairs))).collect();
     let mut spans = Vec::new();
     let mut i = 0;
