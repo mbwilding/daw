@@ -122,6 +122,7 @@ fn convert(text: &str, dir: &Path, warnings: &mut Vec<String>) -> Result<Project
         "SELECTION2" => loop_points = num(v, 1).zip(num(v, 2)),
         "TIMELOCKMODE" => p.timebase = timebase(num(v, 1)).unwrap_or_default(),
         "PANLAW" => p.pan_law = pan_law(num(v, 1)).unwrap_or(crate::strip::PanLaw::Flat),
+        "MASTERAUTOMODE" => p.master.auto_mode = automation_mode(int(v, 1)),
         "MASTER_PANMODE" => p.master.pan_mode = rpp_pan_mode(int(v, 1)).unwrap_or_default(),
         "MASTER_VOLUME" => {
             p.master.pan_law = pan_law(num(v, 3)).unwrap_or(crate::strip::PanLaw::Flat);
@@ -524,6 +525,17 @@ fn db(gain: f64) -> f32 {
     crate::mix::clamp_db(crate::mix::gain_to_db(gain.abs() as f32))
 }
 
+fn automation_mode(mode: Option<i64>) -> Mode {
+    match mode {
+        Some(0) => Mode::TrimRead,
+        Some(2) => Mode::Touch,
+        Some(3) => Mode::Write,
+        Some(4) => Mode::Latch,
+        Some(5) => Mode::LatchPreview,
+        _ => Mode::Read,
+    }
+}
+
 fn rpp_pan_mode(mode: Option<i64>) -> Option<crate::strip::PanMode> {
     use crate::strip::PanMode;
     match mode? {
@@ -921,14 +933,7 @@ fn track(c: &Chunk, t: &mut Track, cx: &Cx, index: usize, recvs: &mut Vec<Recv>,
         "NCHAN" => t.channels = crate::chans::clamp_channels(int(v, 1).unwrap_or(2).clamp(2, crate::chans::MAX_CHANNELS as i64) as u8),
         "FX" => fx_on = flag(v, 1),
         "BEAT" => t.timebase = timebase(num(v, 1)),
-        "AUTOMODE" => {
-            t.auto_mode = match int(v, 1) {
-                Some(2) => Mode::Touch,
-                Some(3) => Mode::Write,
-                Some(4 | 5) => Mode::Latch,
-                _ => Mode::Read,
-            }
-        }
+        "AUTOMODE" => t.auto_mode = automation_mode(int(v, 1)),
         "SHOWINMIX" => {
             t.hide_in_mixer = num(v, 1) == Some(0.0);
             t.hide_in_arrange = num(v, 4) == Some(0.0);
@@ -3763,6 +3768,17 @@ RENDER_1X {fields}"));
         assert_eq!(lane(Target::SendPan { send: a }).curve.points[0].value, -1.0);
         assert_eq!(lane(Target::SendMute { send: b }).curve.points[0].value, 1.0, "REAPER's 0 is muted");
         assert_eq!(src.automation.len(), 3);
+    }
+
+    #[test]
+    fn automation_modes_keep_preview_out_of_recording() {
+        let tracks = (0..6).map(|mode| format!("<TRACK\nAUTOMODE {mode}\n>")).collect::<Vec<_>>().join("\n");
+        let p = project(&format!("MASTERAUTOMODE 5\n{tracks}"));
+        let p = crate::file::from_str(&crate::file::to_string(&p).unwrap()).unwrap();
+        assert_eq!(p.master.auto_mode, Mode::LatchPreview);
+        assert!(!p.master.auto_mode.writes());
+        let modes = p.tracks.iter().map(|t| t.auto_mode).collect::<Vec<_>>();
+        assert_eq!(modes, [Mode::TrimRead, Mode::Read, Mode::Touch, Mode::Write, Mode::Latch, Mode::LatchPreview]);
     }
 
     #[test]

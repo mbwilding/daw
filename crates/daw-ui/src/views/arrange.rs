@@ -799,12 +799,14 @@ fn auto_chip(t: &Track) -> El {
 pub(super) fn auto_chip_for(owner: daw_core::Owner, name: &str, mode: daw_core::Mode, shown: bool) -> El {
     use daw_core::Mode;
     let (label, color) = match mode {
+        Mode::TrimRead => ("TR", VIOLET()),
+        Mode::LatchPreview => ("LP", AMBER()),
         Mode::Read => ("A", VIOLET()),
         Mode::Touch => ("T", AMBER()),
         Mode::Latch => ("L", ORANGE()),
         Mode::Write => ("W", REC()),
     };
-    let writes = mode != Mode::Read;
+    let writes = mode.writes();
     let aria = format!("Show {name} automation, {} mode: right click to change", mode.label().to_lowercase());
     let c = chip(&format!("auto-{}", super::automation::owner_key(owner)), label, shown, color, aria, 24.0);
     let c = if writes && !shown { c.border(1.0, color).color(color) } else { c };
@@ -888,7 +890,7 @@ fn header(s: &State, t: &Track, info: RowInfo) -> El {
                 .on_secondary_press(move |s: &mut State, at, tx: &mut Tx| input_menu(s, id, at, tx)),
         )
         .children(monitor.then(|| chip(&format!("mon-{}", id.0), "I", t.monitor, AMBER(), format!("Hear the input through {} while armed", t.name), 24.0).on_press(move |s: &mut State| toggle(s, id, "Monitor"))))
-        .child(super::mute_chip(&format!("mute-{}", id.0), t, 24.0))
+        .child(super::mute_chip(s, &format!("mute-{}", id.0), t, 24.0))
         .child(super::solo_chip(&format!("solo-{}", id.0), t, 24.0))
         .children(polarity.then(|| super::strip::polarity_chip(&format!("polarity-{}", id.0), t, 24.0)))
         .child(auto_chip(t))
@@ -977,7 +979,7 @@ fn header(s: &State, t: &Track, info: RowInfo) -> El {
             .on_press(move |s: &mut State| s.lives.track(id).reset())
             .on_secondary_press(move |s: &mut State, at, tx| super::strip::meter_menu(s, id, at, tx));
         let width = PANEL_W - 4.0 - 6.0 - 10.0 - 24.0 - 6.0 - READOUT_W - indent;
-        let fader = kit::hfader(&format!("hfader-{}", id.0), t.volume_db, FADER_ROW_H, color, &format!("{} volume", t.name), move |s: &mut State, db, g| s.mix_gesture(id, false, db, g))
+        let fader = kit::hfader(&format!("hfader-{}", id.0), s.autorec.audible(Some(id), daw_core::Target::Volume, t.volume_db), FADER_ROW_H, color, &format!("{} volume", t.name), move |s: &mut State, db, g| s.mix_gesture(id, false, db, g))
             .on_wheel(move |s: &mut State, e: WheelEvent, _| super::strip::fader_wheel(s, "fader-wheel-tcp", Some(id), &e));
         let level = row()
             .w(width)
@@ -987,7 +989,7 @@ fn header(s: &State, t: &Track, info: RowInfo) -> El {
             .child(fader);
         col()
             .gap(5.0)
-            .child(title.children(super::strip::pan_knobs(t, &format!("hpan-{}", id.0), 18.0, "fader-wheel-tcp")))
+            .child(title.children(super::strip::pan_knobs(s, t, &format!("hpan-{}", id.0), 18.0, "fader-wheel-tcp")))
             .child(row().pl(24.0).gap(8.0).center_y().child(toggles))
             .child(row().pl(24.0).gap(6.0).center_y().child(level).child(readout))
             .children(embedded(t, base_h(t) - ROW_H - 5.0, PANEL_W - 4.0 - 6.0 - 10.0 - 24.0 - indent))

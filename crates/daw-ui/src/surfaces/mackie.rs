@@ -285,6 +285,7 @@ impl Mackie {
             SMPTE_BEATS => self.beats = !self.beats,
             F1..=0x3D if self.marker_keys => acts.push(Act::Run(format!("goto-marker-{}", n - F1 + 1))),
             READ => cmd("auto-mode-read"),
+            TRIM => cmd("auto-mode-trim/read"),
             WRITE => cmd("auto-mode-write"),
             TOUCH => cmd("auto-mode-touch"),
             LATCH => cmd("auto-mode-latch"),
@@ -434,15 +435,15 @@ impl Mackie {
         self.lit(out, CLICK, t.metronome);
         self.lit(out, SOLO_CLEAR, view.model.soloing);
         self.note(out, RUDE_SOLO, if view.model.soloing { BLINK } else { 0 });
-        let mut modes = [false; 4];
+        let mut modes = [false; daw_core::Mode::ALL.len()];
         for s in view.model.tracks.iter().filter(|s| s.selected) {
             modes[s.auto as usize] = true;
         }
         let several = modes.iter().filter(|m| **m).count() > 1;
-        for (n, mode) in [(READ, daw_core::Mode::Read), (TOUCH, daw_core::Mode::Touch), (LATCH, daw_core::Mode::Latch), (WRITE, daw_core::Mode::Write)] {
-            self.note(out, n, if !modes[mode as usize] { 0 } else if several { BLINK } else { ON });
+        for (n, mode) in [(TRIM, daw_core::Mode::TrimRead), (READ, daw_core::Mode::Read), (TOUCH, daw_core::Mode::Touch), (LATCH, daw_core::Mode::Latch), (WRITE, daw_core::Mode::Write)] {
+            let preview = n == LATCH && modes[daw_core::Mode::LatchPreview as usize];
+            self.note(out, n, if preview { BLINK } else if !modes[mode as usize] { 0 } else if several { BLINK } else { ON });
         }
-        self.lit(out, TRIM, false);
         self.note(out, FLIP, if self.flip { BLINK } else { 0 });
         self.lit(out, GLOBAL, self.mixer);
         self.lit(out, ZOOM, self.zoom);

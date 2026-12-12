@@ -21,13 +21,21 @@ struct Pass {
 #[derive(Default)]
 pub struct Recorder {
     passes: Vec<Pass>,
+    // Auditions are applied only to the engine view. Saving, undo and export see
+    // the untouched project, even while a preview is latched.
+    preview: Vec<(Owner, Target, f64)>,
+    before_drag: Option<Vec<(Owner, Target, f64)>>,
     before: Vec<(Owner, Vec<Lane>)>,
 }
 
 /// What an edit moves that automation can follow: the track or the master, the target and its
 /// new value.
 pub fn targets(p: &Project, edit: &Edit) -> Vec<(Owner, Target, f64)> {
-    let db = |db: f32| (db as f64).max(daw_core::automation::VOLUME_MIN);
+    control_values(p, edit, None)
+}
+
+fn control_values(p: &Project, edit: &Edit, preview: Option<&Recorder>) -> Vec<(Owner, Target, f64)> {
+    let db = |db: f32| if preview.is_none() { (db as f64).max(daw_core::automation::VOLUME_MIN) } else { db as f64 };
     let on = |on: bool| if on { 1.0 } else { 0.0 };
     match edit {
         Edit::Volume { id, db: v } => vec![(Some(*id), Target::Volume, db(*v))],
@@ -37,10 +45,12 @@ pub fn targets(p: &Project, edit: &Edit) -> Vec<(Owner, Target, f64)> {
         Edit::MasterVolume { db: v } => vec![(None, Target::Volume, db(*v))],
         Edit::MasterPan { pan } => vec![(None, Target::Pan, *pan as f64)],
         Edit::MasterMute { on: v } => vec![(None, Target::Mute, on(*v))],
-        Edit::Batch(edits) => edits.iter().flat_map(|e| targets(p, e)).collect(),
+        Edit::Batch(edits) => edits.iter().flat_map(|e| control_values(p, e, preview)).collect(),
         Edit::PutSend { id, send, .. } => {
             let Some(old) = p.track(*id).and_then(|t| t.send(send.id)) else { return Vec::new() };
             let mut out = Vec::new();
+            let audible = preview.map(|r| r.send(*id, old));
+            let old = audible.as_deref().unwrap_or(old);
             if old.level_db != send.level_db { out.push((Some(*id), Target::SendVolume { send: send.id }, db(send.level_db))); }
             if old.pan != send.pan { out.push((Some(*id), Target::SendPan { send: send.id }, send.pan as f64)); }
             if old.mute != send.mute { out.push((Some(*id), Target::SendMute { send: send.id }, on(send.mute))); }
@@ -70,7 +80,104 @@ pub fn targets(p: &Project, edit: &Edit) -> Vec<(Owner, Target, f64)> {
 
 impl Recorder {
     pub fn active(&self) -> bool {
-        !self.passes.is_empty()
+        !self.passes.is_empty() || !self.preview.is_empty() || !self.before.is_empty()
+    }
+
+    pub fn muted(&self, owner: Owner, base: bool) -> bool {
+        self.audible(owner, Target::Mute, u8::from(base) as f32) >= 0.5
+    }
+
+    pub fn audible(&self, owner: Owner, target: Target, base: f32) -> f32 {
+        self.preview.iter().find(|x| x.0 == owner && x.1 == target).map_or(base, |x| x.2 as f32)
+    }
+
+    pub fn send<'a>(&self, id: daw_core::TrackId, send: &'a daw_core::TrackSend) -> std::borrow::Cow<'a, daw_core::TrackSend> {
+        let mut result = std::borrow::Cow::Borrowed(send);
+        for &(owner, target, value) in &self.preview {
+            if owner != Some(id) { continue }
+            match target {
+                Target::SendVolume { send: k } if k == send.id => result.to_mut().level_db = value as f32,
+                Target::SendPan { send: k } if k == send.id => result.to_mut().pan = value as f32,
+                Target::SendMute { send: k } if k == send.id => result.to_mut().mute = value >= 0.5,
+                _ => {}
+            }
+        }
+        result
+    }
+
+    pub fn preview(&mut self, p: &Project, edit: &Edit, gesture: crate::kit::Gesture) -> bool {
+        use crate::kit::Gesture;
+        fn eligible(p: &Project, edit: &Edit) -> bool {
+            match edit {
+                Edit::Volume { id, .. } | Edit::Pan { id, .. } | Edit::Width { id, .. } | Edit::Mute { id, .. } =>
+                    p.auto_mode(Some(*id)) == Some(Mode::LatchPreview),
+                Edit::MasterVolume { .. } | Edit::MasterPan { .. } | Edit::MasterMute { .. } =>
+                    p.master.auto_mode == Mode::LatchPreview,
+                Edit::PutSend { id, send, index: None } if p.auto_mode(Some(*id)) == Some(Mode::LatchPreview) => {
+                    let Some(old) = p.track(*id).and_then(|t| t.send(send.id)) else { return false };
+                    let mut controls = old.clone();
+                    controls.level_db = send.level_db;
+                    controls.pan = send.pan;
+                    controls.mute = send.mute;
+                    controls == **send
+                }
+                Edit::Batch(edits) => !edits.is_empty() && edits.iter().all(|e| eligible(p, e)),
+                _ => false,
+            }
+        }
+        if !eligible(p, edit) { return false }
+        match gesture {
+            Gesture::Begin => self.before_drag = Some(self.preview.clone()),
+            Gesture::Cancel => {
+                if let Some(previous) = self.before_drag.take() { self.preview = previous; }
+                return true;
+            }
+            Gesture::Commit => self.before_drag = None,
+            _ => {}
+        }
+        for (owner, target, value) in control_values(p, edit, Some(self)) {
+            if let Some(old) = self.preview.iter_mut().find(|x| x.0 == owner && x.1 == target) {
+                old.2 = value;
+            } else {
+                self.preview.push((owner, target, value));
+            }
+        }
+        true
+    }
+
+    pub fn overlay(&mut self, view: &mut std::borrow::Cow<'_, Project>) {
+        self.preview.retain(|&(owner, target, _)| view.auto_mode(owner) == Some(Mode::LatchPreview) && view.automates(owner, target));
+        for &(owner, target, value) in &self.preview {
+            let project = view.to_mut();
+            if let Some(lanes) = project.lanes_mut(owner) {
+                lanes.retain(|l| l.target != target);
+            }
+            if let Some(id) = owner {
+                let Some(t) = project.track_mut(id) else { continue };
+                match target {
+                    Target::Volume => t.volume_db = value as f32,
+                    Target::Pan => t.pan = value as f32,
+                    Target::Width => t.width = value as f32,
+                    Target::Mute => t.mute = value >= 0.5,
+                    Target::SendVolume { send } | Target::SendPan { send } | Target::SendMute { send } => {
+                        let Some(s) = t.sends.iter_mut().find(|s| s.id == send) else { continue };
+                        match target {
+                            Target::SendVolume { .. } => s.level_db = value as f32,
+                            Target::SendPan { .. } => s.pan = value as f32,
+                            _ => s.mute = value >= 0.5,
+                        }
+                    }
+                    _ => {}
+                }
+            } else {
+                match target {
+                    Target::Volume => project.master.volume_db = value as f32,
+                    Target::Pan => project.master.pan = value as f32,
+                    Target::Mute => project.master.mute = value >= 0.5,
+                    _ => {}
+                }
+            }
+        }
     }
 
     /// A control moved at `secs` while playing: start or carry on its pass, if its track writes.
@@ -88,7 +195,7 @@ impl Recorder {
     pub fn moved_to(&mut self, p: &mut Project, id: impl Into<Owner>, target: Target, value: f64, held: bool, secs: f64) -> bool {
         let id = id.into();
         let Some(mode) = p.auto_mode(id) else { return false };
-        if mode == Mode::Read {
+        if !mode.writes() {
             return false;
         }
         let pass = match self.passes.iter().position(|q| q.track == id && q.target == target) {
@@ -115,6 +222,7 @@ impl Recorder {
 
     /// Keep the passes that write on their own going, and start write mode's volume and pan.
     pub fn tick(&mut self, p: &mut Project, secs: f64) -> bool {
+        self.passes.retain(|q| p.auto_mode(q.track).is_some_and(Mode::writes));
         let tracks = p.tracks.iter().filter(|t| t.auto_mode == Mode::Write).map(|t| (Some(t.id), &t.automation, t.volume_db, t.pan));
         let m = &p.master;
         let master = (m.auto_mode == Mode::Write).then_some((None, &m.automation, m.volume_db, m.pan));
@@ -159,6 +267,8 @@ impl Recorder {
     /// Playback stopped: end every pass and hand back the undo for what they wrote.
     pub fn finish(&mut self) -> Option<Edit> {
         self.passes.clear();
+        self.preview.clear();
+        self.before_drag = None;
         let steps: Vec<Edit> = self.before.drain(..).map(|(id, lanes)| Edit::lanes(id, lanes)).collect();
         (!steps.is_empty()).then_some(Edit::Batch(steps))
     }
@@ -206,6 +316,43 @@ mod tests {
 
     fn lane(p: &Project, id: TrackId, target: Target) -> Vec<(f64, f64)> {
         p.track(id).unwrap().automation.iter().find(|l| l.target == target).map(|l| l.curve.points.iter().map(|q| (q.at, q.value)).collect()).unwrap_or_default()
+    }
+
+    #[test]
+    fn preview_only_changes_playback_and_cancel_restores_previous_audition() {
+        use crate::kit::Gesture;
+        let (mut p, id) = project(Mode::LatchPreview);
+        p.master.auto_mode = Mode::LatchPreview;
+        let mut volume = Lane::new(Target::Volume);
+        volume.curve.insert(Point::new(0.0, -3.0));
+        p.tracks[0].automation.push(volume);
+        let original = p.clone();
+        let mut r = Recorder::default();
+        let edit = Edit::Volume { id, db: -150.0 };
+        assert!(r.preview(&p, &edit, Gesture::Step));
+        assert!(r.preview(&p, &Edit::MasterPan { pan: 0.5 }, Gesture::Step));
+        assert!(r.preview(&p, &Edit::Volume { id, db: -9.0 }, Gesture::Begin));
+        assert!(r.preview(&p, &edit, Gesture::Cancel));
+        assert!(!r.tick(&mut p, 0.5));
+        let mut view = std::borrow::Cow::Borrowed(&p);
+        r.overlay(&mut view);
+        assert_eq!(view.tracks[0].volume_db, -150.0);
+        assert!(view.tracks[0].automation.is_empty());
+        assert_eq!(view.master.pan, 0.5);
+        assert_eq!(p, original);
+        assert!(r.finish().is_none());
+        assert!(!r.active());
+    }
+
+    #[test]
+    fn switching_to_trim_read_ends_a_latched_pass() {
+        let (mut p, id) = project(Mode::Latch);
+        let mut r = Recorder::default();
+        r.moved(&mut p, &Edit::Pan { id, pan: 0.5 }, false, 1.0);
+        p.tracks[0].auto_mode = Mode::TrimRead;
+        assert!(!r.tick(&mut p, 2.0));
+        assert_eq!(lane(&p, id, Target::Pan), vec![(1.0, 0.5)]);
+        assert!(r.finish().is_some());
     }
 
     #[test]
@@ -290,6 +437,26 @@ mod tests {
         assert_eq!(p.master.automation.len(), 2);
         assert_eq!(p.master.automation[1].value_at(0.5), Some(0.25));
         assert!(p.tracks[0].automation.is_empty(), "the track reads");
+    }
+
+    #[test]
+    fn send_preview_can_return_to_the_saved_level_without_resetting_pan() {
+        let (mut p, id) = project(Mode::LatchPreview);
+        let bus = p.new_track();
+        let send = daw_core::TrackSend { id: p.alloc_send(), ..daw_core::TrackSend::new(bus.id) };
+        p.tracks.push(bus);
+        p.tracks[0].sends.push(send.clone());
+        let mut r = Recorder::default();
+        for db in [-12.0, send.level_db] {
+            let mut next = r.send(id, &send).into_owned();
+            next.level_db = db;
+            next.pan = 0.4;
+            let edit = Edit::PutSend { id, index: None, send: Box::new(next) };
+            assert!(r.preview(&p, &edit, crate::kit::Gesture::Step));
+            assert_eq!(r.send(id, &send).level_db, db);
+            assert_eq!(r.send(id, &send).pan, 0.4);
+        }
+        assert_eq!(p.tracks[0].sends[0], send);
     }
 
     #[test]

@@ -838,6 +838,7 @@ impl State {
     /// that's writing, and one undo step once it rests or its fader is let go.
     fn surface_move(&mut self, turns: &mut Vec<Turn>, touched: &[Option<TrackId>], knob: Knob, to: Move, t: f64) {
         use crate::kit::scale::{db_to_top, top_to_db};
+        use daw_core::Target;
         let level = |db: f32| match to {
             Move::By(by) => top_to_db((db_to_top(db) - by).clamp(0.0, 1.0)),
             Move::To(db) => db.clamp(daw_core::mix::MIN_DB, daw_core::mix::MAX_DB),
@@ -852,15 +853,15 @@ impl State {
         let edit = match knob {
             Knob::Volume(id) => {
                 let Some(tr) = self.project.track(id) else { return };
-                Edit::Volume { id, db: level(tr.volume_db) }
+                Edit::Volume { id, db: level(self.autorec.audible(Some(id), Target::Volume, tr.volume_db)) }
             }
             Knob::Pan(id) => {
                 let Some(tr) = self.project.track(id) else { return };
-                Edit::Pan { id, pan: pan(tr.pan) }
+                Edit::Pan { id, pan: pan(self.autorec.audible(Some(id), Target::Pan, tr.pan)) }
             }
             Knob::Send(id, send) | Knob::SendPan(id, send) => {
                 let Some(x) = self.project.track(id).and_then(|tr| tr.sends.iter().find(|x| x.id == send)) else { return };
-                let mut x = x.clone();
+                let mut x = self.autorec.send(id, x).into_owned();
                 if matches!(knob, Knob::Send(..)) {
                     x.level_db = level(x.level_db);
                 } else {
@@ -876,9 +877,13 @@ impl State {
                 let Some(e) = self.hw_edit(owner, pair, |o| o.pan = pan(o.pan)) else { return };
                 e
             }
-            Knob::MasterVolume => Edit::MasterVolume { db: level(self.project.master.volume_db) },
-            Knob::MasterPan => Edit::MasterPan { pan: pan(self.project.master.pan) },
+            Knob::MasterVolume => Edit::MasterVolume { db: level(self.autorec.audible(None, Target::Volume, self.project.master.volume_db)) },
+            Knob::MasterPan => Edit::MasterPan { pan: pan(self.autorec.audible(None, Target::Pan, self.project.master.pan)) },
         };
+        if self.playing && self.autorec.preview(&self.project, &edit, crate::kit::Gesture::Step) {
+            self.sync();
+            return;
+        }
         self.automate(&edit, true);
         let Ok(before) = edit.apply(&mut self.project) else { return };
         let held = touched.contains(&knob.track());

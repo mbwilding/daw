@@ -46,6 +46,7 @@ pub fn fader_wheel(s: &mut State, place: &str, id: Option<TrackId>, e: &WheelEve
         None => Some(s.project.master.volume_db),
     };
     let Some(db) = db else { return false };
+    let db = s.autorec.audible(id, daw_core::Target::Volume, db);
     let to = (db.max(-60.0) + n * WHEEL_DB).min(daw_core::mix::MAX_DB);
     match id {
         Some(id) => s.mix_gesture(id, false, to, Gesture::Step),
@@ -58,8 +59,8 @@ pub fn fader_wheel(s: &mut State, place: &str, id: Option<TrackId>, e: &WheelEve
 pub fn knob_wheel(s: &mut State, place: &str, id: Option<TrackId>, c: Control, e: &WheelEvent) -> bool {
     let Some(n) = wheel_notches(s, place, e) else { return false };
     let Some(v) = (match id {
-        Some(id) => s.project.track(id).map(|t| c.get(t)),
-        None => Some(s.project.master.pan),
+        Some(id) => s.project.track(id).map(|t| c.audible(s, t)),
+        None => Some(s.autorec.audible(None, daw_core::Target::Pan, s.project.master.pan)),
     }) else {
         return false;
     };
@@ -80,17 +81,17 @@ pub fn polarity_chip(key: &str, t: &Track, w: f32) -> El {
 /// The knobs a track's pan mode needs, `size` points across: one pan, pan and width, or a
 /// pan for each side. A right click picks the mode and law, and the wheel turns them as
 /// `place`'s mouse wheel modifiers say.
-pub fn pan_knobs(t: &Track, key: &str, size: f32, place: &'static str) -> Vec<El> {
+pub fn pan_knobs(s: &State, t: &Track, key: &str, size: f32, place: &'static str) -> Vec<El> {
     let (id, color) = (t.id, track_rgb(t.color));
     let one = |c: Control, part: &str, what: &str, reset: f32, shown: String| {
-        let value = c.get(t);
+        let value = c.audible(s, t);
         kit::knob(&format!("{key}-{part}"), Bipolar { value, reset, size }, color, &format!("{} {what}", t.name), &shown, move |s: &mut State, v, g: Gesture| s.control_gesture(id, c, v, g))
             .on_secondary_press(move |s: &mut State, at, tx| pan_menu(s, id, at, tx))
             .on_wheel(move |s: &mut State, e: WheelEvent, _| knob_wheel(s, place, Some(id), c, &e))
     };
     match t.pan_mode {
-        PanMode::Balance => vec![one(Control::Pan, "pan", "pan", 0.0, kit::pan_text(t.pan))],
-        PanMode::Stereo | PanMode::StereoPan | PanMode::ModernBalance | PanMode::LegacyBalance => vec![one(Control::Pan, "pan", "pan", 0.0, kit::pan_text(t.pan)), one(Control::Width, "width", "width", 1.0, kit::width_text(t.width))],
+        PanMode::Balance => vec![one(Control::Pan, "pan", "pan", 0.0, kit::pan_text(Control::Pan.audible(s, t)))],
+        PanMode::Stereo | PanMode::StereoPan | PanMode::ModernBalance | PanMode::LegacyBalance => vec![one(Control::Pan, "pan", "pan", 0.0, kit::pan_text(Control::Pan.audible(s, t))), one(Control::Width, "width", "width", 1.0, kit::width_text(Control::Width.audible(s, t)))],
         PanMode::Dual => vec![one(Control::PanLeft, "pan", "left pan", -1.0, kit::pan_text(t.dual_pan[0])), one(Control::PanRight, "pan-right", "right pan", 1.0, kit::pan_text(t.dual_pan[1]))],
     }
 }
@@ -176,7 +177,7 @@ pub fn clip_light(key: String, m: &Meter, w: f32, id: Option<TrackId>) -> El {
 /// The master's mute, polarity and mono buttons.
 pub fn master_buttons(s: &State, key: &dyn Fn(&str) -> String, w: f32) -> El {
     let m = &s.project.master;
-    let (mute, polarity, mono) = (m.mute, m.polarity, m.mono);
+    let (mute, polarity, mono) = (s.autorec.muted(None, m.mute), m.polarity, m.mono);
     let third = (w - 8.0) / 3.0;
     let mono_chip = kit::chip(&key("master-mono"), mono.short(), mono != MonoMode::Stereo, AMBER(), format!("Hear the master as {}: click for mono, right click for the rest", mono.label().to_lowercase()), third)
         .on_press(move |s: &mut State| s.edit("Master mono", Edit::MasterMono { mode: if mono == MonoMode::Stereo { MonoMode::Mono } else { MonoMode::Stereo } }))

@@ -108,13 +108,22 @@ impl State {
 
     pub fn auto_spec(&self, id: impl Into<Owner>, i: usize) -> Spec {
         let owner = id.into();
-        let target = self.project.lanes(owner).and_then(|l| l.get(i)).map_or(Target::Volume, |l| l.target);
+        let lane = self.project.lanes(owner).and_then(|l| l.get(i));
+        let target = lane.map_or(Target::Volume, |l| l.target);
         let t = owner.and_then(|id| self.project.track(id));
         let color = match owner {
             None => master_color(),
             Some(_) => t.map_or(VIOLET(), |t| track_rgb(t.color)),
         };
         let spec = |min, max, rest| Spec { min, max, axis: Axis::Secs, fixed_first: false, color, toggle: matches!(target, Target::Mute | Target::SendMute { .. }), rest: Some(rest) };
+        if lane.is_some_and(|l| l.trim) {
+            match target {
+                Target::Volume | Target::SendVolume { .. } => return spec(daw_core::automation::VOLUME_MIN, daw_core::mix::MAX_DB as f64, 0.0),
+                Target::Pan | Target::SendPan { .. } => return spec(-1.0, 1.0, 0.0),
+                Target::Width => return spec(-1.0, 1.0, 1.0),
+                _ => {}
+            }
+        }
         if owner.is_none() {
             let m = &self.project.master;
             return match target {
@@ -220,7 +229,10 @@ impl State {
         let id = id.into();
         let Some(mut lanes) = self.project.lanes(id).filter(|_| self.project.automates(id, target)).map(<[_]>::to_vec) else { return };
         if !lanes.iter().any(|l| l.target == target) {
-            lanes.push(Lane::new(target));
+            let mut lane = Lane::new(target);
+            lane.trim = self.project.auto_mode(id) == Some(daw_core::Mode::TrimRead)
+                && matches!(target, Target::Volume | Target::Pan | Target::Width | Target::SendVolume { .. } | Target::SendPan { .. });
+            lanes.push(lane);
             self.set_automation(id, lanes);
         }
         if !self.project.shows_automation(id) {

@@ -184,8 +184,15 @@ impl State {
 
     /// Send `k` of track `id` changed by `f`, as an edit.
     pub fn send_edit(&self, id: TrackId, k: SendId, f: impl FnOnce(&mut TrackSend)) -> Option<Edit> {
-        let mut send = self.project.track(id)?.send(k)?.clone();
+        let saved = self.project.track(id)?.send(k)?;
+        let mut send = self.autorec.send(id, saved).into_owned();
         f(&mut send);
+        // A routing edit must never commit a latched preview.
+        let mut routing = send.clone();
+        routing.level_db = saved.level_db;
+        routing.pan = saved.pan;
+        routing.mute = saved.mute;
+        if routing != *saved { send = routing; }
         Some(Edit::PutSend { id, index: None, send: Box::new(send) })
     }
 
@@ -711,6 +718,7 @@ fn send_list(s: &State, t: Option<&Track>, color: Color, base: &str) -> El {
     });
     let list = sends.iter().take(SHOWN).map(|snd| {
         let id = t.map(|t| t.id).unwrap_or(TrackId(0));
+        let snd = s.autorec.send(id, snd);
         let frac = scale::fill(snd.level_db);
         let name = p.track(snd.to).map(|t| t.name.clone()).unwrap_or_else(|| "?".into());
         let ink = if snd.mute { fg(0.25) } else { color };
@@ -800,6 +808,8 @@ const MCP_WHEEL: &str = "fader-wheel-mcp";
 
 fn strip(s: &State, spec: StripSpec, width: f32, g: Geo) -> El {
     let StripSpec { key, id, name, sub, color, db, pan, meter: m, palette, fx, track, index } = spec;
+    let db = s.autorec.audible(id, daw_core::Target::Volume, db);
+    let pan = s.autorec.audible(id, daw_core::Target::Pan, pan);
     let master = id.is_none();
     let selected = id.is_some_and(|i| s.track_selected(i));
     let target = id.map_or(super::devices::Target::Master, super::devices::Target::Track);
@@ -812,8 +822,8 @@ fn strip(s: &State, spec: StripSpec, width: f32, g: Geo) -> El {
     })
     .on_wheel(move |s: &mut State, e: rune_ui::WheelEvent, _| super::strip::fader_wheel(s, MCP_WHEEL, id, &e));
     let pan_row = match track {
-        Some(t) if t.pan_mode != daw_core::strip::PanMode::Balance => row().gap(6.0).center().children(super::strip::pan_knobs(t, &g.part("pan", &key), 30.0, MCP_WHEEL)),
-        Some(t) => row().gap(8.0).center().children(super::strip::pan_knobs(t, &g.part("pan", &key), 40.0, MCP_WHEEL)).child(text(kit::pan_text(pan)).font(MONO).color(TEXT_2()).w(30.0)),
+        Some(t) if t.pan_mode != daw_core::strip::PanMode::Balance => row().gap(6.0).center().children(super::strip::pan_knobs(s, t, &g.part("pan", &key), 30.0, MCP_WHEEL)),
+        Some(t) => row().gap(8.0).center().children(super::strip::pan_knobs(s, t, &g.part("pan", &key), 40.0, MCP_WHEEL)).child(text(kit::pan_text(pan)).font(MONO).color(TEXT_2()).w(30.0)),
         None => row()
             .gap(8.0)
             .center()
@@ -862,7 +872,7 @@ fn strip(s: &State, spec: StripSpec, width: f32, g: Geo) -> El {
         );
     let third = (width - 28.0) / 3.0;
     let buttons: El = match track {
-        Some(t) => row().gap(4.0).child(super::mute_chip(&g.part("strip-mute", &key), t, third)).child(super::solo_chip(&g.part("strip-solo", &key), t, third)).child(super::strip::polarity_chip(&g.part("strip-polarity", &key), t, third)),
+        Some(t) => row().gap(4.0).child(super::mute_chip(s, &g.part("strip-mute", &key), t, third)).child(super::solo_chip(&g.part("strip-solo", &key), t, third)).child(super::strip::polarity_chip(&g.part("strip-polarity", &key), t, third)),
         None => super::strip::master_buttons(s, &|k| g.key(k), width - 20.0),
     };
     let mut card = col()

@@ -835,7 +835,8 @@ impl State {
 
     pub fn sync(&mut self) {
         self.changes += 1;
-        let view = crate::collab::engine_view(&self.project, self.collab.as_ref());
+        let mut view = crate::collab::engine_view(&self.project, self.collab.as_ref());
+        self.autorec.overlay(&mut view);
         daw_session::request_media(&view, &self.settings.metronome, |p| self.media.request(p));
         if let Some(e) = self.engine.as_mut() {
             e.set_metronome(&self.settings.metronome);
@@ -889,6 +890,10 @@ impl State {
     }
 
     pub fn try_edit(&mut self, label: &str, edit: Edit) -> Result<(), daw_core::EditError> {
+        if self.playing && self.autorec.preview(&self.project, &edit, Gesture::Step) {
+            self.sync();
+            return Ok(());
+        }
         self.capture_plugins();
         self.automate(&edit, false);
         daw_session::edit::apply(&mut self.project, &mut self.history, label, edit)?;
@@ -949,10 +954,11 @@ impl State {
 
     /// Playback stopped: the automation written while it played becomes one undo step.
     pub(crate) fn finish_automation(&mut self) {
+        if !self.autorec.active() { return }
         if let Some(undo) = self.autorec.finish() {
             self.history.record("Record automation", undo);
-            self.sync();
         }
+        self.sync();
     }
 
     /// A continuous change is under way.
@@ -962,6 +968,10 @@ impl State {
 
     /// Apply a continuous change, such as a fader drag, as one undo step.
     pub fn gesture(&mut self, label: &str, edit: Edit, g: Gesture) {
+        if self.playing && self.autorec.preview(&self.project, &edit, g) {
+            self.sync();
+            return;
+        }
         if g != Gesture::Step {
             self.automate(&edit, matches!(g, Gesture::Begin | Gesture::Update));
         }
@@ -1446,6 +1456,7 @@ impl State {
             e.stop();
             e.seek(0.0);
         }
+        self.autorec = Default::default();
         // A render from the previous project must never match a reused track ID.
         self.freezing = None;
         self.gluing = None;

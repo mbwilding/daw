@@ -1,10 +1,19 @@
 # REAPER import and render checks
 
+## Automation modes
+
+RPP track and master modes 0 through 5 map to Trim/Read, Read, Touch, Write, Latch and Latch Preview. Native projects retain their existing mode. In Trim/Read, new volume, pan, width, send level and send pan lanes trim the static controls. Existing lanes retain their saved scaling.
+
+During playback, Latch Preview auditions track level, pan, width, mute, master level, pan, mute and existing send level, pan and mute. Stop playback to discard the preview. Check that saving and offline rendering still use the saved mix. For a mixed selection, move a preview track and a Read track together, then stop and undo. Only the Read track should have a change to undo. Plug-in parameter previews and writing a preview back to envelopes are still unsupported.
+
 ## Automated checks
 
 Run these from the repository root. They exercise import, native save and reopen, playback and offline rendering. The hosted test uses the workspace CLAP gain effect.
 
 ```sh
+cargo test --locked -p daw-core automation_modes_keep_preview
+cargo test --locked -p daw-ui preview
+cargo test --locked -p daw-ui switching_to_trim_read
 cargo test --locked -p daw-engine imported_loop_passes
 cargo test --locked -p daw-engine reaper_envelopes_follow
 cargo test --locked -p daw-engine reaper_gain_ramps

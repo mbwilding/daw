@@ -34,6 +34,10 @@ pub enum Target {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum Mode {
+    /// Static controls trim the envelope without recording a pass.
+    TrimRead,
+    /// Audition controls during playback without writing envelope points.
+    LatchPreview,
     /// Lanes play and controls don't write.
     #[default]
     Read,
@@ -46,10 +50,16 @@ pub enum Mode {
 }
 
 impl Mode {
-    pub const ALL: [Mode; 4] = [Mode::Read, Mode::Touch, Mode::Latch, Mode::Write];
+    pub const ALL: [Mode; 6] = [Mode::TrimRead, Mode::Read, Mode::Touch, Mode::Latch, Mode::LatchPreview, Mode::Write];
+
+    pub fn writes(self) -> bool {
+        matches!(self, Mode::Touch | Mode::Latch | Mode::Write)
+    }
 
     pub fn label(self) -> &'static str {
         match self {
+            Mode::TrimRead => "Trim/read",
+            Mode::LatchPreview => "Latch preview",
             Mode::Read => "Read",
             Mode::Touch => "Touch",
             Mode::Latch => "Latch",

@@ -226,7 +226,7 @@ impl State {
         let Some(t) = self.project.track(id) else { return };
         let on = !match what {
             "Arm" => t.armed,
-            "Mute" => t.mute,
+            "Mute" => self.autorec.muted(Some(t.id), t.mute),
             "Listen" => t.listen_mute,
             "Monitor" => t.monitor,
             "Mono" => t.mono,
@@ -260,7 +260,26 @@ impl State {
             let plain: Vec<Edit> = edits.iter().filter_map(|e| if let Edit::Solo { id, .. } = e { Some(*id) } else { None }).filter(|&id| self.project.track(id).is_some_and(|t| t.solo_plain)).map(|id| Edit::SoloPlain { id, on: false }).collect();
             edits.extend(plain);
         }
-        self.edit(what, one_or_batch(edits));
+        self.group_controls(what, edits, Gesture::Step);
+    }
+
+    /// A selection can span tracks in different automation modes.
+    fn group_controls(&mut self, label: &str, edits: Vec<Edit>, g: Gesture) {
+        if !self.playing {
+            return self.gesture(label, one_or_batch(edits), g);
+        }
+        let (preview, saved): (Vec<_>, Vec<_>) = edits.into_iter().partition(|e| match e {
+            Edit::Volume { id, .. } | Edit::Pan { id, .. } | Edit::Width { id, .. } | Edit::Mute { id, .. } =>
+                self.project.auto_mode(Some(*id)) == Some(daw_core::Mode::LatchPreview),
+            _ => false,
+        });
+        if !preview.is_empty() {
+            self.autorec.preview(&self.project, &one_or_batch(preview), g);
+            self.sync();
+        }
+        if !saved.is_empty() {
+            self.gesture(label, one_or_batch(saved), g);
+        }
     }
 
     /// Move `id`'s fader to `db`, or its pan to `value`, and every selected or grouped track's
@@ -277,12 +296,12 @@ impl State {
             return self.gesture(c.label(), e, g);
         }
         if g == Gesture::Begin || self.mix_from.is_empty() {
-            self.mix_from = group.iter().filter_map(|&(t, flip)| Some((t, c.get(self.project.track(t)?), flip))).collect();
+            self.mix_from = group.iter().filter_map(|&(t, flip)| Some((t, c.audible(self, self.project.track(t)?), flip))).collect();
         }
         let Some(&(_, start, _)) = self.mix_from.iter().find(|(t, _, _)| *t == id) else { return };
         let (by, (lo, hi)) = (value - start, c.range());
         let edits = self.mix_from.iter().filter_map(|&(t, from, flip)| Some(c.edit(self.project.track(t)?, (if flip { from - by } else { from + by }).clamp(lo, hi)))).collect();
-        self.gesture(c.label(), Edit::Batch(edits), g);
+        self.group_controls(c.label(), edits, g);
         if matches!(g, Gesture::Commit | Gesture::Cancel | Gesture::Step) {
             self.mix_from.clear();
         }
@@ -316,6 +335,16 @@ impl Control {
             Control::Pan | Control::PanLeft | Control::PanRight => "Pan",
             Control::Width => "Width",
         }
+    }
+
+    pub fn audible(self, s: &State, t: &daw_core::Track) -> f32 {
+        let target = match self {
+            Control::Volume => daw_core::Target::Volume,
+            Control::Pan => daw_core::Target::Pan,
+            Control::Width => daw_core::Target::Width,
+            _ => return self.get(t),
+        };
+        s.autorec.audible(Some(t.id), target, self.get(t))
     }
 
     pub fn get(self, t: &daw_core::Track) -> f32 {
@@ -360,6 +389,27 @@ pub fn mute_label(t: &daw_core::Track) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn grouped_preview_preserves_the_saved_mix_and_undo_scope() {
+        let mut s = State::new();
+        crate::demo::items(&mut s);
+        let a = s.project.tracks[0].id;
+        let b = s.project.tracks[1].id;
+        s.project.tracks[0].auto_mode = daw_core::Mode::LatchPreview;
+        s.click_track(a, Mods::default());
+        s.click_track(b, Mods { shift: true, ..Mods::default() });
+        s.playing = true;
+        s.mix_gesture(a, true, 0.5, Gesture::Step);
+        assert_eq!(s.project.tracks[0].pan, 0.0);
+        assert_eq!(s.project.tracks[1].pan, 0.5);
+        assert_eq!(Control::Pan.audible(&s, &s.project.tracks[0]), 0.5);
+        s.playing = false;
+        s.finish_automation();
+        assert_eq!(Control::Pan.audible(&s, &s.project.tracks[0]), 0.0);
+        s.undo();
+        assert_eq!(s.project.tracks[1].pan, 0.0);
+    }
 
     #[test]
     fn selected_tracks_mute_together_and_their_faders_move_by_as_much() {

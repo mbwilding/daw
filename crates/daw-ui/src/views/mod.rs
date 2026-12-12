@@ -209,9 +209,10 @@ pub fn drop_depth(s: &State, r: &Routing, d: &TrackDrag) -> usize {
 }
 
 /// A track's mute chip: a right click mutes it for you only.
-pub fn mute_chip(key: &str, t: &daw_core::Track, w: f32) -> El {
+pub fn mute_chip(s: &State, key: &str, t: &daw_core::Track, w: f32) -> El {
     let id = t.id;
-    crate::kit::chip(key, "M", t.mute || t.listen_mute, if t.mute { MUTE() } else { MUTE().alpha(0.5) }, crate::track_selection::mute_label(t), w)
+    let mute = s.autorec.muted(Some(t.id), t.mute);
+    crate::kit::chip(key, "M", mute || t.listen_mute, if mute { MUTE() } else { MUTE().alpha(0.5) }, crate::track_selection::mute_label(t), w)
         .on_press(move |s: &mut State| s.toggle_track(id, "Mute"))
         .on_secondary_press(move |s: &mut State, _, _| s.toggle_track(id, "Listen"))
 }

@@ -38,9 +38,9 @@ pub fn body(s: &State, owner: Option<TrackId>, base: &str) -> El {
     let parent = kit::chip(&format!("{base}-parent"), "On", t.parent_send, CYAN(), format!("Send {} to {up}", t.name), 40.0).on_press(move |s: &mut State| s.toggle_output(id, None));
     let sends = t.sends.iter().map(|snd| {
         let to = s.project.track(snd.to);
-        send_row(t, snd, (to.map_or("?", |x| x.name.as_str()), to.map_or(FAINT(), |x| track_rgb(x.color))), &format!("{base}-send-{}", snd.id.0))
+        send_row(t, &s.autorec.send(t.id, snd), (to.map_or("?", |x| x.name.as_str()), to.map_or(FAINT(), |x| track_rgb(x.color))), &format!("{base}-send-{}", snd.id.0))
     });
-    let receives: Vec<El> = s.project.receives(id).map(|(from, snd)| send_row(from, snd, (from.name.as_str(), track_rgb(from.color)), &format!("{base}-recv-{}", snd.id.0))).collect();
+    let receives: Vec<El> = s.project.receives(id).map(|(from, snd)| send_row(from, &s.autorec.send(from.id, snd), (from.name.as_str(), track_rgb(from.color)), &format!("{base}-recv-{}", snd.id.0))).collect();
     let add_send = format!("{base}-add-send");
     let add_recv = format!("{base}-add-receive");
     col()
@@ -93,7 +93,7 @@ fn output_picker(s: &State, t: &Track, base: &str) -> El {
 
 /// The wheel over send `k` of track `id`'s level, half a decibel a notch.
 pub fn send_level_wheel(s: &mut State, id: TrackId, k: daw_core::SendId, e: &rune_ui::WheelEvent) -> bool {
-    let Some(db) = s.project.track(id).and_then(|t| t.send(k)).map(|x| x.level_db.max(-80.0) as f64) else { return false };
+    let Some(db) = s.project.track(id).and_then(|t| t.send(k)).map(|x| s.autorec.send(id, x).level_db.max(-80.0) as f64) else { return false };
     let Some(v) = super::strip::wheel_value(s, super::strip::KNOB_WHEEL, e, db, super::strip::LEVEL_NOTCH, (-80.0, daw_core::mix::MAX_DB as f64)) else { return false };
     if let Some(e) = s.send_edit(id, k, |x| x.level_db = if v <= -80.0 { daw_core::mix::MIN_DB } else { v as f32 }) {
         s.gesture("Send level", e, Gesture::Step);

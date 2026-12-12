@@ -198,7 +198,7 @@ impl Model {
             bpm: p.tempo.bpm_at(pos),
             can_undo: s.history.undo_label().is_some(),
             can_redo: s.history.redo_label().is_some(),
-            writing: selected.is_some_and(|t| t.auto_mode != daw_core::Mode::Read),
+            writing: selected.is_some_and(|t| t.auto_mode.writes()),
             clock: s.clock_shown(),
         };
         let fall = FALL.powf(dt.max(0.0));
@@ -212,9 +212,9 @@ impl Model {
             if strip.name != t.name {
                 strip.name.clone_from(&t.name);
             }
-            strip.db = t.volume_db;
-            strip.pan = t.pan;
-            strip.mute = t.mute;
+            strip.db = s.autorec.audible(Some(t.id), daw_core::Target::Volume, t.volume_db);
+            strip.pan = s.autorec.audible(Some(t.id), daw_core::Target::Pan, t.pan);
+            strip.mute = s.autorec.muted(Some(t.id), t.mute);
             strip.solo = t.solo;
             strip.armed = t.armed;
             strip.auto = t.auto_mode;
@@ -226,6 +226,7 @@ impl Model {
                 r.set_hw(s, o);
             }
             for (r, x) in sends.iter_mut().zip(&t.sends) {
+                let x = s.autorec.send(t.id, x);
                 let other = p.index_of(x.to);
                 r.set(other.map_or("", |j| p.tracks[j].name.as_str()), x.level_db, x.pan, x.mute, other);
             }
@@ -251,7 +252,10 @@ impl Model {
         if m.name.is_empty() {
             m.name.push_str("Master");
         }
-        (m.db, m.pan, m.mute, m.auto) = (p.master.volume_db, p.master.pan, p.master.mute, p.master.auto_mode);
+        m.db = s.autorec.audible(None, daw_core::Target::Volume, p.master.volume_db);
+        m.pan = s.autorec.audible(None, daw_core::Target::Pan, p.master.pan);
+        m.mute = s.autorec.muted(None, p.master.mute);
+        m.auto = p.master.auto_mode;
         let qn = p.tempo.qn_at(pos.max(0.0));
         let bar = p.tempo.bar_at_qn(qn).floor().max(0.0);
         let (num, den) = p.tempo.signature(bar);
