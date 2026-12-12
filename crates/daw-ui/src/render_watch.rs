@@ -254,17 +254,17 @@ impl Watcher {
         self.tell(RenderMsg::File { index, name });
     }
 
-    /// The share `p` of this file is done: say so, wait out a pause, and answer whether to
-    /// carry on.
+    /// Wait out a pause before publishing progress, even on the first chunk.
     pub fn step(&mut self, p: f32) -> bool {
         self.pace.wait(p / 0.85);
+        while self.control.paused.load(Ordering::Relaxed) && !self.stopped() {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        if self.stopped() { return false }
         let pct = (((self.file as f32 + p.clamp(0.0, 1.0)) / self.files) * 1000.0) as u32;
         if pct > self.shown {
             self.shown = pct;
             self.tell(RenderMsg::Progress(pct as f32 / 1000.0));
-        }
-        while self.control.paused.load(Ordering::Relaxed) && !self.stopped() {
-            std::thread::sleep(Duration::from_millis(20));
         }
         !self.stopped()
     }
@@ -386,7 +386,7 @@ mod tests {
 
     #[test]
     fn a_paused_render_waits_and_a_stopped_one_ends() {
-        let (tx, _rx) = std::sync::mpsc::channel();
+        let (tx, rx) = std::sync::mpsc::channel();
         let mut watch = Watch::new(1, 1.0);
         let mut w = Watcher::new(tx, None, watch.control.clone(), 1);
         watch.set_paused(true);
@@ -399,5 +399,6 @@ mod tests {
         assert!(!w.step(0.5), "it ends once stopped");
         assert!(began.elapsed() >= Duration::from_millis(50), "it waited while paused");
         stopper.join().unwrap();
+        assert!(!rx.try_iter().any(|m| matches!(m, RenderMsg::Progress(_))), "a paused first chunk must not advance progress");
     }
 }
