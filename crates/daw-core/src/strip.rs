@@ -46,15 +46,24 @@ pub enum PanMode {
     Stereo,
     /// Each side has a pan of its own.
     Dual,
+    /// REAPER balance with width before the balance control.
+    ModernBalance,
+    /// Width precedes independently applied static and automated balances.
+    LegacyBalance,
+    /// REAPER stereo pan moves the image towards mono at either extreme.
+    StereoPan,
 }
 
 impl PanMode {
-    pub const ALL: [PanMode; 3] = [PanMode::Balance, PanMode::Stereo, PanMode::Dual];
+    pub const ALL: [PanMode; 6] = [PanMode::ModernBalance, PanMode::StereoPan, PanMode::Dual, PanMode::LegacyBalance, PanMode::Balance, PanMode::Stereo];
 
     pub fn label(self) -> &'static str {
         match self {
-            PanMode::Balance => "Stereo balance",
-            PanMode::Stereo => "Stereo pan",
+            PanMode::ModernBalance => "Stereo balance / mono pan",
+            PanMode::StereoPan => "Stereo pan",
+            PanMode::LegacyBalance => "Legacy balance",
+            PanMode::Balance => "Balance (original)",
+            PanMode::Stereo => "Stereo (original)",
             PanMode::Dual => "Dual pan",
         }
     }
@@ -104,7 +113,7 @@ impl PanLaw {
             PanLaw::Minus3 => power,
             PanLaw::Minus4_5 => [(power[0] * linear[0]).sqrt(), (power[1] * linear[1]).sqrt()],
             PanLaw::Minus6 => linear,
-            PanLaw::Minus3Compensated => power.map(|g| g * std::f32::consts::SQRT_2),
+            PanLaw::Minus3Compensated => crate::mix::pan_gains(p),
             PanLaw::Minus6Compensated => linear.map(|g| g * 2.0),
         }
     }
@@ -148,6 +157,17 @@ impl Stage {
                 let [l, r] = self.law.gains(self.pan);
                 [[l, 0.0], [0.0, r]]
             }
+            PanMode::ModernBalance | PanMode::LegacyBalance | PanMode::StereoPan => {
+                let pan = clamp_pan(self.pan);
+                let [l, r] = self.law.gains(pan);
+                let side = self.width.clamp(-1.0, 1.0) * 0.5;
+                // Balance preserves width. Stereo pan collapses the near side as
+                // the image moves, so at the extreme it contains the mono sum.
+                let spread = if self.mode == PanMode::StereoPan { 1.0 - pan.abs() } else { 1.0 };
+                let left = if pan < 0.0 { side * spread } else { side };
+                let right = if pan > 0.0 { side * spread } else { side };
+                [[l * (0.5 + left), l * (0.5 - left)], [r * (0.5 - right), r * (0.5 + right)]]
+            }
             PanMode::Stereo => {
                 let w = self.width.clamp(-1.0, 1.0);
                 let (a, b) = ((1.0 + w) / 2.0, (1.0 - w) / 2.0);
@@ -177,8 +197,10 @@ impl Stage {
             let Some(v) = l.value_at(secs) else { continue };
             match l.target {
                 Target::Volume => self.db = l.level(self.db, v),
+                Target::Pan if l.trim && matches!(self.mode, PanMode::ModernBalance | PanMode::StereoPan) => self.pan = clamp_pan(self.pan + v as f32),
                 Target::Pan if l.trim => self.balance_trim = v as f32,
                 Target::Pan => self.pan = v as f32,
+                Target::Width if l.trim => self.width *= v as f32,
                 Target::Width => self.width = v as f32,
                 Target::Mute if v >= 0.5 => return None,
                 _ => {}

@@ -750,8 +750,7 @@ impl<T> Shard<T> {
     }
 }
 
-/// The most frames a take envelope's gain is held straight across, so its steps and mutes
-/// don't click.
+/// Maximum interpolation span within one take segment. Never bridge a step.
 const ENVELOPE_STEP: usize = 32;
 
 /// Output frames `i` to `i + run` of item `r` added into the block, read from `src` from frame
@@ -765,10 +764,25 @@ fn add_item(r: &crate::graph::Edges, buf: &mut [f32], span: &Span, fade: f32, (i
     let (start, last) = (r.start as f64, (r.end - 1) as f64);
     let mut done = 0;
     while done < run {
-        let n = step.min(run - done);
+        let mut n = step.min(run - done);
         let o = i + done;
-        let (ga, gb) = if enveloped { (r.envelope_gains(span.time(o)), r.envelope_gains(span.time(o + n))) } else { ([1.0; 2], [1.0; 2]) };
-        let dg = [(gb[0] - ga[0]) / n as f32, (gb[1] - ga[1]) / n as f32];
+        let (ga, gb) = if enveloped {
+            let now = span.time(o);
+            if span.backward() { n = 1; }
+            for curve in [r.volume, r.pan, r.mute].into_iter().flatten() {
+                let index = curve.points.partition_point(|p| p.at <= now - start);
+                if let Some(p) = curve.points.get(index) {
+                    if index > 0 && curve.points[index - 1].shape.curved_gain() {
+                        n = n.min((((p.at - curve.points[index - 1].at) / 4096.0) as usize).max(1));
+                    }
+                    while n > 1 && span.time(o + n - 1) - start >= p.at { n -= 1; }
+                }
+            }
+            let first = r.envelope_gains(now);
+            (first, if n > 1 { r.envelope_gains(span.time(o + n - 1)) } else { first })
+        } else { ([1.0; 2], [1.0; 2]) };
+        let distance = (n - 1).max(1) as f32;
+        let dg = [(gb[0] - ga[0]) / distance, (gb[1] - ga[1]) / distance];
         for k in 0..n {
             let tk = span.time(o + k);
             let gain = r.gain * edge(tk - start, fi, r.shapes[0]) * edge(last - tk, fo, r.shapes[1]);
@@ -1640,14 +1654,14 @@ impl Processor {
             return;
         }
         let g = &mut *self.graph;
-        for buf in g.buffers.iter_mut().chain(g.extra.iter_mut().flat_map(|e| e.iter_mut())).chain(g.master_extra.iter_mut()) {
+        for buf in g.buffers.iter_mut().chain(g.extra.iter_mut().flat_map(|e| e.iter_mut())) {
             buf[..n * 2].fill(0.0);
         }
         let came = if g.monitoring && self.in_ch > 0 { self.read_input(n) } else { None };
         let printing = came.filter(|_| self.shared.printing.load(Ordering::Relaxed));
         let g = &mut *self.graph;
         let mix = &mut self.mix[offset * 2..(offset + n) * 2];
-        mix.fill(0.0);
+        for sum in &mut g.master_sum { sum[..n * 2].fill(0.0); }
         let (pos, end, fade, playing) = (self.pos, self.pos + moved, self.fade, self.playing);
         let heard = playing || self.scrub.on;
         {
@@ -1802,15 +1816,9 @@ impl Processor {
                 }
                 if node.to_master
                     && let Some(src) = chan((&g.buffers, &g.extra), slot, up)
+                    && let Some(sum) = g.master_sum.get_mut(into)
                 {
-                    match into {
-                        0 => add_into(mix, &src[..n * 2]),
-                        p => {
-                            if let Some(dst) = g.master_extra.get_mut(p - 1) {
-                                add_into(&mut dst[..n * 2], &src[..n * 2]);
-                            }
-                        }
-                    }
+                    for (d, &x) in sum[..n * 2].iter_mut().zip(src) { *d += f64::from(x); }
                 }
                 for &(k, gain, from) in &node.hw {
                     let Some(src) = chan((&g.buffers, &g.extra), slot, from) else { continue };
@@ -1824,6 +1832,10 @@ impl Processor {
         }
 
         let began = Instant::now();
+        let outputs = std::iter::once(&mut *mix).chain(g.master_extra.iter_mut().map(|b| &mut b[..n * 2]));
+        for (out, sum) in outputs.zip(&g.master_sum) {
+            for (d, &x) in out.iter_mut().zip(sum) { *d = x as f32; }
+        }
         let cells = &g.costs[g.master_cost..=g.master_cost + g.master_fx.len()];
         crate::graph::automate_chain(&g.master_params, &mut g.master_fx, t0);
         run_chain((&mut g.master_fx, &g.master_wet, &mut g.master_over, &mut g.master_quiet), g.master_flow.as_deref_mut(), &mut mix[..n * 2], (&[], &[], (usize::MAX, &mut g.master_extra)), (&[], ctx, transport, &reads[..=n]), watch, watch_code(None, 0), (Some(&mut self.watch_taps), Some(&mut self.other_taps)), &self.shared, &cells[1..], None);
@@ -1868,7 +1880,12 @@ impl Processor {
         self.power_frames += n as u32;
         let master = |buf: &mut [f32]| {
             if g.master_auto.is_empty() { return through(buf, &g.master, &g.master, gain_clock.meter) }
-            automated_gain(buf, &mut [], gain_clock, g.master_auto.iter(), |t| g.master_stage.gains_at(&g.master_auto, t))
+            automated_gain(buf, &mut [], gain_clock, g.master_auto.iter(), |t| {
+                let mut fade = 1.0;
+                let lanes = g.master_auto.iter().filter(|l| crate::graph::include_lane(l, t, gain_clock.rate, &mut fade));
+                let gains = g.master_stage.gains_at(lanes, t);
+                daw_core::strip::scaled(&gains, fade)
+            })
         };
         master(mix);
         if self.scrub.on {
@@ -2003,19 +2020,25 @@ impl GainClock<'_> {
         let mut edge = f64::INFINITY;
         let mut limit = n;
         for lane in lanes {
+            if lane.mute_transition(now, self.rate).is_some() { return (start + 1, now) }
             let points = &lane.curve.points;
             let i = points.partition_point(|p| p.at <= now);
             if let Some(p) = points.get(i) {
                 edge = edge.min(p.at);
-                // Fader position is nonlinear in amplitude. Bound the length of each
+                // Curves and fader ramps are nonlinear in amplitude. Bound the length of each
                 // gain chord relative to the ramp, down to one sample for fast moves.
-                if i > 0 && points[i - 1].shape == daw_core::Shape::LinearFader {
-                    let frames = (p.at - points[i - 1].at) * self.rate;
-                    limit = limit.min(start.saturating_add(((frames / 4096.0) as usize).max(1)));
+                if i > 0 && points[i - 1].value != p.value {
+                    let a = points[i - 1];
+                    if a.shape.curved_gain() || matches!(lane.target, daw_core::Target::Pan | daw_core::Target::SendPan { .. } | daw_core::Target::Width) {
+                        limit = limit.min(start.saturating_add(a.shape.gain_interval((p.at - a.at) * self.rate)));
+                    }
                 }
             }
             for item in &lane.items {
                 if let Some(t) = item.next_boundary(now) { edge = edge.min(t); }
+                if let Some((shape, duration)) = item.segment(now) {
+                    limit = limit.min(start.saturating_add(shape.gain_interval(duration * self.rate)));
+                }
             }
         }
         if edge > self.secs(limit) { return (limit, self.secs(limit)) }
@@ -2031,7 +2054,8 @@ fn automated_gain<'a>(buf: &mut [f32], extra: &mut [crate::graph::Buffer], clock
     let mut a = 0;
     while a < clock.span.frames() {
         let (b, until) = clock.end(a, lanes.clone());
-        let (g0, g1) = (gain(clock.secs(a)), gain(until));
+        let g0 = gain(clock.secs(a));
+        let g1 = if b == a + 1 { g0 } else { gain(until) };
         for e in extra.iter_mut() { through(&mut e[2*a..2*b], &g0, &g1, false); }
         let m = through(&mut buf[2*a..2*b], &g0, &g1, clock.meter);
         if a == 0 && b == clock.span.frames() { return m }
@@ -2049,7 +2073,7 @@ fn fader(node: &crate::graph::Node, buf: &mut [f32], extra: &mut [crate::graph::
     if node.automated() {
         let lanes = node.auto.iter().chain(node.vca.iter().filter(|v| !v.pre_fx).flat_map(|v| &v.auto))
             .filter(|a| a.param.is_none()).map(|a| &a.lane);
-        return automated_gain(buf, extra, clock, lanes, |t| node.gain_at(t))
+        return automated_gain(buf, extra, clock, lanes, |t| node.gain_at(t, clock.rate))
     }
     let gain = if node.audible { node.gain } else { daw_core::strip::SILENT };
     let n = clock.span.frames();

@@ -99,7 +99,7 @@ pub struct Lane {
     /// Automation items, each playing its own pattern in place of the line where it sits.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub items: Vec<AutoItem>,
-    /// Imported level and balance envelopes follow the owner's static controls.
+    /// Use imported trim, width scaling and track mute fades.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub trim: bool,
     /// A plugin parameter lane as REAPER keeps it, waiting for its plugin to load: the target's
@@ -194,6 +194,16 @@ impl AutoItem {
         Some((secs + (next - x) / self.rate()).min(self.end()))
     }
 
+    /// Active stretch and duration in project seconds, accounting for loop phase and rate.
+    pub fn segment(&self, secs: f64) -> Option<(crate::Shape, f64)> {
+        if secs < self.position || secs >= self.end() || self.span <= 0.0 { return None }
+        let x = self.place(secs);
+        let points = &self.pattern.points;
+        let i = points.partition_point(|q| q.at <= x);
+        let (a, b) = (points.get(i.checked_sub(1)?)?, points.get(i)?);
+        (a.value != b.value).then(|| (a.shape, (b.at - a.at) / self.rate()))
+    }
+
     /// Its pattern's value at `secs`, before its baseline and amplitude.
     pub fn value_at(&self, secs: f64) -> Option<f64> {
         if secs < self.position || secs >= self.end() || self.span <= 0.0 {
@@ -227,6 +237,21 @@ impl AutoItem {
 impl Lane {
     pub fn new(target: Target) -> Lane {
         Lane { target, curve: Curve::default(), off: false, items: Vec::new(), trim: false, normalised: false }
+    }
+
+    /// REAPER's default track mute transition starts one sample after the point.
+    /// Keep this independent of block size and transport history, including on seek.
+    pub fn mute_transition(&self, secs: f64, rate: f64) -> Option<f32> {
+        if !self.trim || self.target != Target::Mute || self.off || !self.items.is_empty() { return None }
+        let points = &self.curve.points;
+        let i = points.partition_point(|p| p.at <= secs);
+        if i < 2 { return None }
+        let p = points[i - 1];
+        let elapsed = (secs - p.at) * rate - 1.0;
+        let frames = (0.005 * rate).round().max(1.0);
+        if elapsed >= frames || (points[i - 2].value >= 0.5) == (p.value >= 0.5) { return None }
+        let rising = (std::f64::consts::FRAC_PI_2 * elapsed.max(0.0) / frames).sin().powi(2);
+        Some(if p.value >= 0.5 { 1.0 - rising } else { rising } as f32)
     }
 
     /// A gain envelope in dB. Keep true silence silent under positive trim.

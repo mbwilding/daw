@@ -81,7 +81,9 @@ fn convert(text: &str, dir: &Path, warnings: &mut Vec<String>) -> Result<Project
         ["osx", "macos", "linux"].iter().any(|k| v.contains(k))
     });
     let mut p = Project { tempo: tempo(proj), pan_law: crate::strip::PanLaw::Flat, ..Project::default() };
-    p.master.pan_law = crate::strip::PanLaw::Flat;
+    // Files predating PANMODE use the legacy balance trim.
+    p.master.pan_mode = crate::strip::PanMode::Balance;
+    let mut pan_mode = crate::strip::PanMode::Balance;
     let mut pools = HashMap::new();
     pooled_events(proj, &mut pools, 0);
     let mut rate = 44100.0;
@@ -90,6 +92,8 @@ fn convert(text: &str, dir: &Path, warnings: &mut Vec<String>) -> Result<Project
         if v[0] == "SAMPLERATE" {
             rate = num(v, 1).filter(|r| (8000.0..=384000.0).contains(r)).unwrap_or(rate);
             p.sample_rate = flag(v, 2).then_some(rate as u32);
+        } else if v[0] == "PANMODE" {
+            pan_mode = rpp_pan_mode(int(v, 1)).unwrap_or_default();
         } else if v[0] == "DEFPITCHMODE" {
             pitch_mode = int(v, 1).and_then(crate::StretchMode::from_rpp).unwrap_or(pitch_mode);
         }
@@ -97,7 +101,7 @@ fn convert(text: &str, dir: &Path, warnings: &mut Vec<String>) -> Result<Project
     let track_notes = proj.chunk("EXTENSIONS").into_iter().flat_map(|e| e.chunks("S&M_TRACKNOTES")).filter_map(|c| Some((c.arg(0)?, notes(c)))).collect();
     let chunks = proj.chunks("POOLEDENV").filter_map(|c| Some((c.lines().find_map(|l| l.strip_prefix("ID ")).and_then(|v| v.trim().parse().ok())?, c))).collect();
     let auto_pools = AutoPools { chunks, tempo: TempoMap::new(p.tempo.clone()) };
-    let cx = Cx { dir, finder: crate::paths::Finder::new(dir), tempo: TempoMap::new(p.tempo.clone()), bgr, pools, rate, track_notes, auto_pools, pitch_mode };
+    let cx = Cx { dir, pan_mode, finder: crate::paths::Finder::new(dir), tempo: TempoMap::new(p.tempo.clone()), bgr, pools, rate, track_notes, auto_pools, pitch_mode };
     let (mut selection, mut loop_points) = (None, None);
     let mut master_fx = true;
     let mut opened = crate::project::Opened::default();
@@ -118,6 +122,7 @@ fn convert(text: &str, dir: &Path, warnings: &mut Vec<String>) -> Result<Project
         "SELECTION2" => loop_points = num(v, 1).zip(num(v, 2)),
         "TIMELOCKMODE" => p.timebase = timebase(num(v, 1)).unwrap_or_default(),
         "PANLAW" => p.pan_law = pan_law(num(v, 1)).unwrap_or(crate::strip::PanLaw::Flat),
+        "MASTER_PANMODE" => p.master.pan_mode = rpp_pan_mode(int(v, 1)).unwrap_or_default(),
         "MASTER_VOLUME" => {
             p.master.pan_law = pan_law(num(v, 3)).unwrap_or(crate::strip::PanLaw::Flat);
             p.master.volume_db = db(num(v, 1).unwrap_or(1.0));
@@ -367,6 +372,7 @@ fn membership(f: &GroupFlags, g: usize, id: GroupId) -> Membership {
 /// What converting needs to hand: where media is, the tempo to place MIDI by, and whether
 /// colours are stored blue first, as on Windows.
 struct Cx<'d> {
+    pan_mode: crate::strip::PanMode,
     dir: &'d Path,
     finder: crate::paths::Finder,
     tempo: TempoMap,
@@ -516,6 +522,17 @@ fn flag(v: &[&str], i: usize) -> bool {
 /// A linear gain as dB.
 fn db(gain: f64) -> f32 {
     crate::mix::clamp_db(crate::mix::gain_to_db(gain.abs() as f32))
+}
+
+fn rpp_pan_mode(mode: Option<i64>) -> Option<crate::strip::PanMode> {
+    use crate::strip::PanMode;
+    match mode? {
+        0 => Some(PanMode::LegacyBalance),
+        3 => Some(PanMode::ModernBalance),
+        5 => Some(PanMode::StereoPan),
+        6 => Some(PanMode::Dual),
+        _ => None,
+    }
 }
 
 /// A negative coefficient inherits the project law. Match supported centre gains.
@@ -781,6 +798,7 @@ fn tracks(proj: &Chunk, cx: &Cx, p: &mut Project) -> Vec<GroupFlags> {
     for (k, c) in proj.chunks("TRACK").enumerate() {
         let mut t = p.new_track();
         t.parent = folders.last().copied();
+        t.pan_mode = cx.pan_mode;
         let (bus, close, f) = track(c, &mut t, cx, k, &mut recvs, &mut maps);
         flags.push(f);
         match bus {
@@ -877,7 +895,10 @@ fn track(c: &Chunk, t: &mut Track, cx: &Cx, index: usize, recvs: &mut Vec<Recv>,
             }
         }
         "PEAKCOL" => t.color = colour(v.get(1).copied(), cx.bgr),
+        "PANMODE" => t.pan_mode = rpp_pan_mode(int(v, 1)).unwrap_or(cx.pan_mode),
+        "WIDTH" => t.width = pan(num(v, 1).or(Some(1.0))),
         "VOLPAN" => {
+            t.dual_pan = [pan(num(v, 4).or(Some(-1.0))), pan(num(v, 5).or(Some(1.0)))];
             t.pan_law = pan_law(num(v, 3));
             t.volume_db = db(num(v, 1).unwrap_or(1.0));
             t.pan = pan(num(v, 2));
@@ -1096,7 +1117,7 @@ fn lanes(c: &Chunk, pools: &AutoPools, kinds: &[(&str, Target, Scale)]) -> Vec<L
 fn lane(e: &Chunk, scale: Scale, pools: &AutoPools, lane: Lane) -> Option<Lane> {
     let items = auto_items(e, scale, pools);
     let (curve, off) = envelope(e, scale);
-    let trim = matches!(lane.target, Target::Volume | Target::Pan | Target::SendVolume { .. } | Target::SendPan { .. });
+    let trim = matches!(lane.target, Target::Volume | Target::Pan | Target::Width | Target::Mute | Target::SendVolume { .. } | Target::SendPan { .. });
     (curve.is_some() || !items.is_empty()).then(|| Lane { curve: curve.unwrap_or_default(), off, items, trim, ..lane })
 }
 
@@ -1435,9 +1456,6 @@ impl Scale {
     }
 }
 
-/// Only curved segments still need subdivision.
-const GAIN_STEPS: usize = 8;
-
 /// An envelope chunk's points as a lane's line, and whether it's off.
 fn envelope(c: &Chunk, scale: Scale) -> (Option<Curve>, bool) {
     let (mut off, mut fader) = (false, false);
@@ -1498,42 +1516,29 @@ fn scaled(mut raw: Vec<Point>, scale: Scale, fader: bool) -> Option<Curve> {
         return None;
     }
     raw.sort_by(|a, b| a.at.total_cmp(&b.at));
+    if !matches!(scale, Scale::Gain) {
+        let segments = raw.len() - 1;
+        for p in &mut raw[..segments] {
+            if p.shape == Shape::Bezier { p.shape = Shape::ReaperBezier; }
+        }
+    }
     let points = match scale {
         Scale::Gain => gain_points(&raw, fader),
         Scale::Flip => raw.iter().map(|p| Point { value: (-p.value).clamp(-1.0, 1.0), ..*p }).collect(),
-        Scale::Unmute => raw.iter().map(|p| Point { value: if p.value >= 0.5 { 0.0 } else { 1.0 }, ..*p }).collect(),
+        Scale::Unmute => raw.iter().map(|p| Point { value: if p.value >= 0.5 { 0.0 } else { 1.0 }, shape: Shape::Square, ..*p }).collect(),
         Scale::Rate => raw.iter().map(|p| Point { value: p.value.clamp(crate::automation::RATE_MIN, crate::automation::RATE_MAX), ..*p }).collect(),
         Scale::Plain | Scale::Width | Scale::Pitch => raw,
     };
     Some(Curve::new(points))
 }
 
-/// A volume envelope's gains as dB, with points between any two that change, following how
-/// REAPER moves between them: along its fader when `fader`, otherwise in gain.
+/// Store only authored points. Interpolation uses the original gain or fader domain.
 fn gain_points(raw: &[Point], fader: bool) -> Vec<Point> {
-    let place = |g: f64| if fader { fader_pos(g.abs()) } else { g.abs() };
-    let gain = |x: f64| if fader { fader_gain(x) } else { x };
-    let to_db = |g: f64| (db(g) as f64).max(VOLUME_MIN);
-    let mut out = Vec::with_capacity(raw.len());
-    for (k, p) in raw.iter().enumerate() {
-        let next = raw.get(k + 1).filter(|n| p.shape != Shape::Square && n.at > p.at && (n.value - p.value).abs() > 1e-9);
-        match next {
-            None => out.push(Point { value: to_db(p.value), ..*p }),
-            Some(_) if p.shape == Shape::Linear => {
-                let shape = if fader { Shape::LinearFader } else { Shape::LinearGain };
-                out.push(Point::new(p.at, to_db(p.value)).shaped(shape));
-            }
-            Some(n) => {
-                out.push(Point::new(p.at, to_db(p.value)));
-                let (a, b) = (place(p.value), place(n.value));
-                for s in 1..GAIN_STEPS {
-                    let u = s as f64 / GAIN_STEPS as f64;
-                    out.push(Point::new(p.at + (n.at - p.at) * u, to_db(gain(a + (b - a) * p.shape.ease(p.tension, u)))));
-                }
-            }
-        }
-    }
-    out
+    raw.iter().enumerate().map(|(i, p)| {
+        let value = (20.0 * p.value.abs().log10()).clamp(VOLUME_MIN, crate::mix::MAX_DB as f64);
+        let shape = if i + 1 < raw.len() { p.shape.volume(fader) } else { p.shape };
+        Point { value, shape, ..*p }
+    }).collect()
 }
 
 /// A chain as read: its slots, the lanes of their parameter envelopes, and the parameters
@@ -2249,6 +2254,7 @@ fn stretch_markers(v: &[&str]) -> Vec<StretchMarker> {
 fn item(c: &Chunk, cx: &Cx) -> Option<Item> {
     let mut takes = vec![TakeInfo::new(false)];
     let (mut position, mut length, mut looped, mut muted, mut gain) = (0.0, 0.0, false, false, 1.0);
+    let mut exact_fades = false;
     let (mut fade_in, mut fade_out) = ((0.0, FadeShape::default()), (0.0, FadeShape::default()));
     let (mut color, mut timebase_of, mut ypos) = (None, None, None);
     let (mut locked, mut snap_offset, mut item_notes) = (false, 0.0, String::new());
@@ -2292,8 +2298,8 @@ fn item(c: &Chunk, cx: &Cx) -> Option<Item> {
             Some("MUTE") => muted = flag(v, 1),
             Some("YPOS") => ypos = num(v, 1).zip(num(v, 2)),
             Some("GROUP") => group = int(v, 1).filter(|&g| g > 0).map_or(0, |g| g as u64),
-            Some("FADEIN") => fade_in = fade(v),
-            Some("FADEOUT") => fade_out = fade(v),
+            Some("FADEIN") => { exact_fades = true; fade_in = fade(v); }
+            Some("FADEOUT") => { exact_fades = true; fade_out = fade(v); }
             Some("COLOR") => color = colour(v.get(1).copied(), cx.bgr),
             Some("BEAT") => timebase_of = timebase(num(v, 1)),
             Some("VOLPAN") => {
@@ -2344,6 +2350,7 @@ fn item(c: &Chunk, cx: &Cx) -> Option<Item> {
     let mut item = Item::audio("", position, length);
     item.offset = offset;
     item.gain_db = db(gain);
+    item.exact_fades = exact_fades;
     (item.fade_in, item.fade_in_shape) = fade_in;
     (item.fade_out, item.fade_out_shape) = fade_out;
     item.muted = muted;
@@ -3759,6 +3766,56 @@ RENDER_1X {fields}"));
     }
 
     #[test]
+    fn pan_modes_width_and_trim_survive_native_round_trip() {
+        use crate::strip::PanMode;
+        let p = project("PANMODE 3
+            PANLAW 1
+            MASTER_PANMODE 3
+            <TRACK
+              VOLPAN 1 0.25 -1 -1 1
+              WIDTH 0.5
+              <WIDTHENV2
+                PT 0 0.4 0
+              >
+              <PANENV2
+                PT 0 0.25 0
+              >
+            >
+            <TRACK
+              PANMODE 5
+              VOLPAN 1 0.25 -1 -1 1
+              WIDTH 0.4
+            >
+            <TRACK
+              PANMODE 6
+              VOLPAN 1 0.25 -1 -0.7 0.3
+            >
+            <TRACK
+              PANMODE 0
+              VOLPAN 1 0.25 -1 -1 1
+              <PANENV2
+                PT 0 0.25 0
+              >
+            >");
+        let p = crate::file::from_str(&crate::file::to_string(&p).unwrap()).unwrap();
+        assert_eq!(p.master.pan_mode, PanMode::ModernBalance);
+        let expected = [
+            (PanMode::ModernBalance, [[0.6, 0.4], [0.4, 0.6]]),
+            (PanMode::StereoPan, [[0.525, 0.225], [0.35, 0.65]]),
+            (PanMode::Dual, [[1.0, 0.7], [0.3, 1.0]]),
+            (PanMode::LegacyBalance, [[0.75, 0.0], [0.0, 0.75]]),
+        ];
+        assert_eq!(p.tracks.len(), expected.len());
+        for (track, (mode, matrix)) in p.tracks.iter().zip(expected) {
+            assert_eq!(track.pan_mode, mode);
+            let gain = track.stage(p.pan_law).gains_at(&track.automation, 0.0);
+            for (actual, want) in gain.into_iter().flatten().zip(matrix.into_iter().flatten()) {
+                assert!((actual - want).abs() < 1e-6, "{mode:?} produced {gain:?}");
+            }
+        }
+    }
+
+    #[test]
     fn track_mute_and_width_envelopes_come_in() {
         let p = project(
             "<TRACK
@@ -5027,7 +5084,7 @@ GROUP_FLAGS {}
             >",
         );
         let pt = p.tracks[0].automation[0].curve.points[0];
-        assert_eq!((pt.shape, pt.tension), (crate::curve::Shape::Bezier, 0.6));
+        assert_eq!((pt.shape, pt.tension), (crate::curve::Shape::ReaperBezier, 0.6));
     }
 
     /// Automation items as REAPER 7.86 saved them at 60 bpm: on a volume envelope with fader

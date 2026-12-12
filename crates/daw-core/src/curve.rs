@@ -24,20 +24,77 @@ pub enum Shape {
     LinearGain,
     /// Imported dB points connected in REAPER fader position.
     LinearFader,
+    SlowGain,
+    SlowFader,
+    FastStartGain,
+    FastStartFader,
+    FastEndGain,
+    FastEndFader,
+    BezierGain,
+    BezierFader,
+    /// Imported parameter or pan curve with time handles and neighbouring tangents.
+    ReaperBezier,
 }
 
 impl Shape {
     // Only offer shapes that also make sense for tempo, MIDI and arbitrary parameters.
     pub const ALL: [Shape; 6] = [Shape::Linear, Shape::Square, Shape::Slow, Shape::FastStart, Shape::FastEnd, Shape::Bezier];
 
+    pub(crate) fn volume(self, fader: bool) -> Self {
+        use Shape::*;
+        match self {
+            Linear => if fader { LinearFader } else { LinearGain },
+            Slow => if fader { SlowFader } else { SlowGain },
+            FastStart => if fader { FastStartFader } else { FastStartGain },
+            FastEnd => if fader { FastEndFader } else { FastEndGain },
+            Bezier => if fader { BezierFader } else { BezierGain },
+            other => other,
+        }
+    }
+
+    /// The editor offers the same six shapes in each interpolation domain.
+    pub fn base(self) -> Self {
+        use Shape::*;
+        match self {
+            LinearGain | LinearFader => Linear,
+            SlowGain | SlowFader => Slow,
+            FastStartGain | FastStartFader => FastStart,
+            FastEndGain | FastEndFader => FastEnd,
+            BezierGain | BezierFader | ReaperBezier => Bezier,
+            other => other,
+        }
+    }
+
+    fn fader(self) -> bool {
+        use Shape::*;
+        matches!(self, LinearFader | SlowFader | FastStartFader | FastEndFader | BezierFader)
+    }
+
+    pub fn reshape(self, shape: Self) -> Self {
+        if self == Self::ReaperBezier && shape == Self::Bezier { return self }
+        if self == self.base() || self == Self::ReaperBezier { shape } else { shape.volume(self.fader()) }
+    }
+
+    /// A straight ramp in multiplier space needs no intermediate gain evaluations.
+    pub fn curved_gain(self) -> bool {
+        use Shape::*;
+        matches!(self, LinearFader | SlowGain | SlowFader | FastStartGain | FastStartFader | FastEndGain | FastEndFader | BezierGain | BezierFader)
+    }
+
+    /// Maximum interval for approximating a moving parameter in gain space.
+    pub fn gain_interval(self, frames: f64) -> usize {
+        if self == Self::Square { return usize::MAX }
+        ((frames / 4096.0) as usize).max(1)
+    }
+
     pub fn label(self) -> &'static str {
         match self {
             Shape::Linear => "Linear",
             Shape::Square => "Square",
-            Shape::Slow => "Slow start/end",
-            Shape::FastStart => "Fast start",
-            Shape::FastEnd => "Fast end",
-            Shape::Bezier => "Bezier",
+            Shape::Slow | Shape::SlowGain | Shape::SlowFader => "Slow start/end",
+            Shape::FastStart | Shape::FastStartGain | Shape::FastStartFader => "Fast start",
+            Shape::FastEnd | Shape::FastEndGain | Shape::FastEndFader => "Fast end",
+            Shape::Bezier | Shape::BezierGain | Shape::BezierFader | Shape::ReaperBezier => "Bezier",
             Shape::LinearGain => "Linear gain",
             Shape::LinearFader => "Linear fader",
         }
@@ -55,10 +112,10 @@ impl Shape {
                     0.0
                 }
             }
-            Shape::Slow => u * u * (3.0 - 2.0 * u),
-            Shape::FastStart => 1.0 - (1.0 - u).powi(3),
-            Shape::FastEnd => u.powi(3),
-            Shape::Bezier => {
+            Shape::Slow | Shape::SlowGain | Shape::SlowFader => u * u * (3.0 - 2.0 * u),
+            Shape::FastStart | Shape::FastStartGain | Shape::FastStartFader => 1.0 - (1.0 - u).powi(3),
+            Shape::FastEnd | Shape::FastEndGain | Shape::FastEndFader => u.powi(3),
+            Shape::Bezier | Shape::BezierGain | Shape::BezierFader | Shape::ReaperBezier => {
                 let t = tension.clamp(-1.0, 1.0);
                 if t >= 0.0 { u.powf(1.0 + 3.0 * t) } else { 1.0 - (1.0 - u).powf(1.0 - 3.0 * t) }
             }
@@ -95,27 +152,70 @@ pub(crate) fn fader_pos(gain: f64) -> f64 {
     1000.0 * x.cbrt()
 }
 
+fn cubic(a: f64, b: f64, c: f64, d: f64, t: f64) -> f64 {
+    let s = 1.0 - t;
+    s * s * (s * a + 3.0 * t * b) + t * t * (3.0 * s * c + t * d)
+}
+
+/// Invert the time coordinate with bracketed Newton steps, including flat handles.
+fn bezier_time(u: f64, x: f64, y: f64) -> f64 {
+    let (mut lo, mut hi, mut t) = (0.0, 1.0, u);
+    for _ in 0..24 {
+        let delta = cubic(0.0, x, y, 1.0, t) - u;
+        if delta.abs() < 1e-12 { break }
+        if delta < 0.0 { lo = t } else { hi = t }
+        let s = 1.0 - t;
+        let slope = 3.0 * (s * s * x + 2.0 * s * t * (y - x) + t * t * (1.0 - y));
+        let next = t - delta / slope;
+        t = if lo < next && next < hi { next } else { (lo + hi) * 0.5 };
+    }
+    t
+}
+
 impl Point {
     pub fn new(at: f64, value: f64) -> Point {
         Point { at, value, shape: Shape::Linear, tension: 0.0 }
     }
 
-    /// Evaluate the stretch in its authored scale. Values exposed to the lane stay in dB
-    /// for volume, so editing, drawing and rendering all use the same endpoints.
-    pub fn interpolate(self, next: Point, u: f64) -> f64 {
-        let t = self.shape.ease(self.tension, u);
-        if !matches!(self.shape, Shape::LinearGain | Shape::LinearFader) {
-            return self.value + (next.value - self.value) * t;
+    /// Both the editor and engine use neighbouring points for Bézier tangents.
+    pub fn interpolate(points: &[Point], i: usize, u: f64) -> f64 {
+        use Shape::*;
+        let (p, q) = (points[i], points[i + 1]);
+        let plain = p.shape == ReaperBezier;
+        if !plain && p.shape != LinearGain && !p.shape.curved_gain() {
+            return p.value + (q.value - p.value) * p.shape.ease(p.tension, u);
         }
-        if t == 0.0 || self.value == next.value { return self.value }
-        if t == 1.0 { return next.value }
+        if u <= 0.0 || p.value == q.value { return p.value }
+        if u >= 1.0 { return q.value }
+        let fader = p.shape.fader();
         let position = |db: f64| {
+            if plain { return db }
             let gain = if db <= crate::automation::VOLUME_MIN { 0.0 } else { 10f64.powf(db / 20.0) };
-            if self.shape == Shape::LinearFader { fader_pos(gain) } else { gain }
+            if fader { fader_pos(gain) } else { gain }
         };
-        let a = position(self.value);
-        let pos = a + (position(next.value) - a) * t;
-        let gain = if self.shape == Shape::LinearFader { fader_gain(pos) } else { pos };
+        let (a, b) = (position(p.value), position(q.value));
+        let pos = if matches!(p.shape, BezierGain | BezierFader | ReaperBezier) {
+            let span = q.at - p.at;
+            let slope = |l: Point, r: Point| {
+                if r.at <= l.at { return 0.0 }
+                (position(r.value) - position(l.value)) * (0.25 * span / (r.at - l.at))
+            };
+            let (mut c, mut d) = (a + (b - a) * 0.25, b - (b - a) * 0.25);
+            if i > 0 {
+                c = a + slope(points[i - 1], q);
+                if let Some(&next) = points.get(i + 2) { d = b - slope(p, next); }
+            }
+            let tension = p.tension.clamp(-1.0, 1.0);
+            let k = tension.abs();
+            let pull = if tension < 0.0 { b } else { a };
+            let shift = tension.max(0.0);
+            let t = bezier_time(u, 0.25 * (1.0 - k) + shift, 0.75 * (1.0 - k) + shift);
+            cubic(a, c + k * (pull - c), d + k * (pull - d), b, t)
+        } else {
+            a + (b - a) * p.shape.ease(p.tension, u)
+        };
+        if plain { return pos }
+        let gain = if fader { fader_gain(pos) } else { pos.max(0.0) };
         (20.0 * gain.log10()).max(crate::automation::VOLUME_MIN)
     }
 
@@ -173,7 +273,7 @@ pub fn value_at(p: &[Point], at: f64) -> Option<f64> {
     if span <= 0.0 {
         return Some(b.value);
     }
-    Some(a.interpolate(*b, (at - a.at) / span))
+    Some(Point::interpolate(p, i - 1, (at - a.at) / span))
 }
 
 #[cfg(test)]

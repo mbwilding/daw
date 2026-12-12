@@ -90,7 +90,7 @@ pub fn pan_knobs(t: &Track, key: &str, size: f32, place: &'static str) -> Vec<El
     };
     match t.pan_mode {
         PanMode::Balance => vec![one(Control::Pan, "pan", "pan", 0.0, kit::pan_text(t.pan))],
-        PanMode::Stereo => vec![one(Control::Pan, "pan", "pan", 0.0, kit::pan_text(t.pan)), one(Control::Width, "width", "width", 1.0, kit::width_text(t.width))],
+        PanMode::Stereo | PanMode::StereoPan | PanMode::ModernBalance | PanMode::LegacyBalance => vec![one(Control::Pan, "pan", "pan", 0.0, kit::pan_text(t.pan)), one(Control::Width, "width", "width", 1.0, kit::width_text(t.width))],
         PanMode::Dual => vec![one(Control::PanLeft, "pan", "left pan", -1.0, kit::pan_text(t.dual_pan[0])), one(Control::PanRight, "pan-right", "right pan", 1.0, kit::pan_text(t.dual_pan[1]))],
     }
 }

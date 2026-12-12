@@ -919,6 +919,9 @@ pub struct Item {
     pub gain_db: f32,
     #[serde(default)]
     pub fade_in: f64,
+    /// Respect explicitly authored item fades, including a zero-length cut.
+    #[serde(default, skip_serializing_if = "crate::serde_util::is_default")]
+    pub exact_fades: bool,
     #[serde(default)]
     pub fade_out: f64,
     #[serde(default, skip_serializing_if = "crate::serde_util::is_default")]
@@ -1340,7 +1343,7 @@ impl Item {
 
     pub fn audio(path: impl Into<PathBuf>, position: f64, length: f64) -> Self {
         let path = path.into();
-        Self { id: ItemId(0), timebase: None, channels: ChannelMode::Normal, midi_channel: MidiChannel::ALL, stretch_mode: crate::StretchMode::Signalsmith, position, length, offset: 0.0, gain_db: 0.0, fade_in: 0.0, fade_out: 0.0, fade_in_shape: FadeShape::default(), fade_out_shape: FadeShape::default(), fade_in_curve: 0.0, fade_out_curve: 0.0, takes: vec![Take::audio(path)], active_take: 0, muted: false, color: None, rate: 1.0, pitch: 0.0, preserve_pitch: true, stretch: Vec::new(), looped: false, lane: 0, reversed: None, locked: false, snap_offset: 0.0, notes: String::new(), group: 0 }
+        Self { id: ItemId(0), timebase: None, channels: ChannelMode::Normal, midi_channel: MidiChannel::ALL, stretch_mode: crate::StretchMode::Signalsmith, position, length, offset: 0.0, gain_db: 0.0, exact_fades: false, fade_in: 0.0, fade_out: 0.0, fade_in_shape: FadeShape::default(), fade_out_shape: FadeShape::default(), fade_in_curve: 0.0, fade_out_curve: 0.0, takes: vec![Take::audio(path)], active_take: 0, muted: false, color: None, rate: 1.0, pitch: 0.0, preserve_pitch: true, stretch: Vec::new(), looped: false, lane: 0, reversed: None, locked: false, snap_offset: 0.0, notes: String::new(), group: 0 }
     }
 
     pub fn midi(position: f64, length: f64, notes: Vec<Note>) -> Self {
@@ -2539,7 +2542,7 @@ impl Track {
             hide_in_arrange: false,
             mixer_collapsed: false,
             polarity: false,
-            pan_mode: Default::default(),
+            pan_mode: crate::strip::PanMode::ModernBalance,
             width: 1.0,
             dual_pan: full_spread(),
             pan_law: None,
@@ -2578,6 +2581,8 @@ pub(crate) fn fit_fades(length: f64, (fi, fo): (f64, f64)) -> (f64, f64) {
 pub struct Master {
     #[serde(default, skip_serializing_if = "crate::serde_util::is_default")]
     pub pan_law: crate::strip::PanLaw,
+    #[serde(default, skip_serializing_if = "crate::serde_util::is_default")]
+    pub pan_mode: crate::strip::PanMode,
     pub volume_db: f32,
     pub pan: f32,
     pub fx: Vec<FxSlot>,
@@ -2624,7 +2629,7 @@ impl Master {
     /// The master's gain stage, balanced with the centre at unity whatever the tracks' law,
     /// then its mono mode and mute.
     pub fn strip(&self) -> crate::strip::MasterStage {
-        let stage = crate::strip::Stage { law: self.pan_law, db: self.volume_db, pan: self.pan, polarity: self.polarity, ..Default::default() };
+        let stage = crate::strip::Stage { mode: self.pan_mode, law: self.pan_law, db: self.volume_db, pan: self.pan, polarity: self.polarity, ..Default::default() };
         crate::strip::MasterStage { stage, mono: self.mono, mute: self.mute }
     }
 
@@ -2640,7 +2645,7 @@ fn first_pair() -> Vec<HwOut> {
 
 impl Default for Master {
     fn default() -> Self {
-        Master { pan_law: Default::default(), volume_db: 0.0, pan: 0.0, fx: Vec::new(), outputs: first_pair(), mute: false, mono: Default::default(), polarity: false, automation: Vec::new(), auto_mode: Default::default(), show_automation: false, hide_in_arrange: false, hide_in_mixer: false, channels: crate::chans::STEREO, fx_oversample: Default::default(), fx_pdc: Default::default() }
+        Master { pan_mode: Default::default(), pan_law: Default::default(), volume_db: 0.0, pan: 0.0, fx: Vec::new(), outputs: first_pair(), mute: false, mono: Default::default(), polarity: false, automation: Vec::new(), auto_mode: Default::default(), show_automation: false, hide_in_arrange: false, hide_in_mixer: false, channels: crate::chans::STEREO, fx_oversample: Default::default(), fx_pdc: Default::default() }
     }
 }
 
@@ -2845,7 +2850,7 @@ impl Default for Project {
             name: "Untitled".into(),
             tempo: Tempo::default(),
             tracks: Vec::new(),
-            master: Master::default(),
+            master: Master { pan_mode: crate::strip::PanMode::ModernBalance, pan_law: crate::strip::PanLaw::Flat, ..Master::default() },
             regions: Vec::new(),
             markers: Vec::new(),
             loop_range: (0.0, 0.0),
@@ -2856,7 +2861,7 @@ impl Default for Project {
             next_id: 1,
             midi_maps: Vec::new(),
             groups: Vec::new(),
-            pan_law: Default::default(),
+            pan_law: crate::strip::PanLaw::Flat,
             solo_cuts_parent: false,
             timebase: Default::default(),
             tempo_timebase: Default::default(),

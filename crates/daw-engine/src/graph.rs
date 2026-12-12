@@ -788,18 +788,22 @@ pub struct Auto {
 
 impl Node {
     /// The gains at `secs` with automation applied, its VCA leads' included.
-    pub fn gain_at(&self, secs: f64) -> Gains {
+    pub fn gain_at(&self, secs: f64, rate: f64) -> Gains {
         if !self.audible {
             return daw_core::strip::SILENT;
         }
-        let Some(mut stage) = self.stage.at(self.auto.iter().filter(|a| a.param.is_none()).map(|a| &a.lane), secs) else { return daw_core::strip::SILENT };
+        let mut fade = 1.0;
+        let lanes = self.auto.iter().filter(|a| a.param.is_none()).map(|a| &a.lane)
+            .filter(|l| include_lane(l, secs, rate, &mut fade));
+        let Some(mut stage) = self.stage.at(lanes, secs) else { return daw_core::strip::SILENT };
         for l in self.vca.iter().filter(|l| !l.pre_fx) {
             let Some((d, p)) = levels(l.volume_db, l.pan, &l.auto, secs) else { return daw_core::strip::SILENT };
             stage.db = add_db(stage.db, d);
             stage.pan += p;
         }
         stage.pan = mix::clamp_pan(stage.pan);
-        stage.gains()
+        let g = stage.gains();
+        if fade == 1.0 { g } else { daw_core::strip::scaled(&g, fade) }
     }
 
     /// The gain its pre-FX VCA leads put on its sound before its effects at `secs`, or `None`
@@ -840,6 +844,16 @@ pub fn automate_chain(lanes: &[Auto], stages: &mut [(usize, Stage)], secs: f64) 
         new.set(index, v as f32);
         fx.configure(&new);
     }
+}
+
+/// While a mute is fading, apply its multiplier after the strip instead of
+/// feeding the boolean mute to the strip as well.
+pub fn include_lane(lane: &daw_core::Lane, secs: f64, rate: f64, fade: &mut f32) -> bool {
+    if let Some(v) = lane.mute_transition(secs, rate) {
+        *fade *= v;
+        return false;
+    }
+    true
 }
 
 /// A fader and pan at `secs` with their lanes applied, or `None` while a mute lane mutes.
@@ -1277,7 +1291,7 @@ impl Edges<'_> {
     /// The left and right gain its take envelopes give at timeline frame `at`.
     pub fn envelope_gains(&self, at: f64) -> [f32; 2] {
         let x = at - self.start as f64;
-        let level = self.volume.as_ref().and_then(|v| v.value_at(x)).map_or(1.0, |db| daw_core::mix::db_to_gain(db as f32));
+        let level = self.volume.as_ref().and_then(|v| v.value_at(x)).map_or(1.0, |db| if db <= daw_core::automation::VOLUME_MIN { 0.0 } else { daw_core::mix::db_to_gain(db as f32) });
         let level = if self.mute.as_ref().and_then(|m| m.value_at(x)).is_some_and(|m| m >= 0.5) { 0.0 } else { level };
         match self.pan.as_ref().and_then(|p| p.value_at(x)) {
             Some(pan) => daw_core::mix::pan_gains(pan as f32).map(|g| g * level),
@@ -1443,6 +1457,8 @@ pub struct Graph {
     pub master_outs: MasterOuts,
     /// The master's channel pairs past 1/2, which tracks with no folder can land on.
     pub master_extra: Box<[Buffer]>,
+    /// Routing commits in graph order, rounding once per master channel before its FX.
+    pub master_sum: Box<[[f64; MAX_BLOCK * 2]]>,
     pub click: ClickSpec,
     /// Frames of plugin latency from the sources to the output, at its longest path.
     pub latency: usize,
@@ -1627,7 +1643,7 @@ pub fn compile(project: &Project, sample_rate: f64, generation: u64, clips: &dyn
                     let warp = i.warp();
                     let period = i.looped.then(|| warp.as_ref().map_or(clip.frames() as f64, |w| w.pos_at(clip.secs()) * sample_rate));
                     let live = crate::stretch::Live::new(i.id, warp, sample_rate, period, (start, offset), &clip);
-                    Some(Region { start, end: frames(i.end()), offset, live, gain: i.play_gain(), balance: i.play_balance(), shapes: i.fade_shapes(), fade_in: (fi * sample_rate) as f32, fade_out: (fo * sample_rate) as f32, declick: t.frozen.is_none(), channels: i.channels, clip, volume: region_curve(i, daw_core::TakeEnv::Volume, sample_rate), pan: region_curve(i, daw_core::TakeEnv::Pan, sample_rate), mute: region_curve(i, daw_core::TakeEnv::Mute, sample_rate), looped: i.looped })
+                    Some(Region { start, end: frames(i.end()), offset, live, gain: i.play_gain(), balance: i.play_balance(), shapes: i.fade_shapes(), fade_in: (fi * sample_rate) as f32, fade_out: (fo * sample_rate) as f32, declick: t.frozen.is_none() && !i.exact_fades, channels: i.channels, clip, volume: region_curve(i, daw_core::TakeEnv::Volume, sample_rate), pan: region_curve(i, daw_core::TakeEnv::Pan, sample_rate), mute: region_curve(i, daw_core::TakeEnv::Mute, sample_rate), looped: i.looped })
                 })
                 .collect();
             let clicks = if heard.iter().any(|h| h.item.click_source().is_some()) { heard.iter().filter_map(|h| click_region(&h.item, h.fades, &tempo, sample_rate, clips)).collect() } else { Vec::new() };
@@ -1771,6 +1787,7 @@ pub fn compile(project: &Project, sample_rate: f64, generation: u64, clips: &dyn
         master_flow,
         master_over,
         master_outs: master_outs(&project.master.outputs, master_pairs),
+        master_sum: vec![[0.0; MAX_BLOCK * 2]; master_pairs].into_boxed_slice(),
         master_extra: vec![[0.0; MAX_BLOCK * 2]; master_pairs - 1].into_boxed_slice(),
         click: ClickSpec::new(&daw_core::settings::Metronome::default(), sample_rate, clips),
         latency: 0,
@@ -1939,9 +1956,9 @@ mod tests {
         assert_eq!(master.settings().get(0), Some(-32.0));
         let n = &mut g.nodes[0];
         let centre = mix::pan_gains(0.0)[0];
-        assert!((n.gain_at(0.0)[0][0] - centre).abs() < 1e-5);
-        assert!((n.gain_at(1.0)[0][0] - mix::db_to_gain(-6.0) * centre).abs() < 1e-5);
-        assert_eq!(n.gain_at(2.5), daw_core::strip::SILENT, "muted from 2s");
+        assert!((n.gain_at(0.0, 48000.0)[0][0] - centre).abs() < 1e-5);
+        assert!((n.gain_at(1.0, 48000.0)[0][0] - mix::db_to_gain(-6.0) * centre).abs() < 1e-5);
+        assert_eq!(n.gain_at(2.5, 48000.0), daw_core::strip::SILENT, "muted from 2s");
         n.automate_fx(0.0);
         let Stage::Builtin(c) = &n.fx[0].1 else { panic!() };
         assert_eq!(c.settings().get(0), Some(-40.0));

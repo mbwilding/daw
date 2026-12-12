@@ -13,8 +13,12 @@ pub fn gain_to_db(gain: f32) -> f32 {
 
 /// Constant power pan law (-3 dB at centre), normalised so centre is unity.
 pub fn pan_gains(pan: f32) -> [f32; 2] {
-    let p = (pan.clamp(-1.0, 1.0) + 1.0) * std::f32::consts::FRAC_PI_4;
+    // Exact unity keeps a centred output transparent and eligible for direct copy.
+    if pan == 0.0 { return [1.0; 2] }
     let k = std::f32::consts::SQRT_2;
+    if pan <= -1.0 { return [k, 0.0] }
+    if pan >= 1.0 { return [0.0, k] }
+    let p = (pan + 1.0) * std::f32::consts::FRAC_PI_4;
     [p.cos() * k, p.sin() * k]
 }
 
@@ -171,10 +175,9 @@ mod tests {
 
     #[test]
     fn pan_law_is_unity_at_centre() {
-        let [l, r] = pan_gains(0.0);
-        assert!((l - 1.0).abs() < 1e-6 && (r - 1.0).abs() < 1e-6);
-        let [l, r] = pan_gains(1.0);
-        assert!(l.abs() < 1e-6 && (r - std::f32::consts::SQRT_2).abs() < 1e-6);
+        assert_eq!(pan_gains(0.0), [1.0; 2]);
+        assert_eq!(pan_gains(1.0), [0.0, std::f32::consts::SQRT_2]);
+        assert_eq!(pan_gains(-1.0), [std::f32::consts::SQRT_2, 0.0]);
     }
 
     fn all(p: &Project) -> Vec<bool> {

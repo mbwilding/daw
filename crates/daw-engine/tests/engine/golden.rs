@@ -44,7 +44,8 @@ fn check(name: &str, project: &Project, clips: &[Arc<Clip>]) {
 
 #[test]
 fn fades_gain_and_pan() {
-    let mut p = Project::default();
+    // These reference WAVs were authored with the original compensated pan law.
+    let mut p = Project { pan_law: daw_core::strip::PanLaw::Minus3Compensated, ..Project::default() };
     let mut item = Item::audio("a", 0.25, 1.5);
     item.fade_in = 0.4;
     item.fade_out = 0.6;
@@ -65,7 +66,7 @@ fn overlapping_items_crossfade() {
 
 #[test]
 fn folders_mutes_and_master() {
-    let mut p = Project::default();
+    let mut p = Project { pan_law: daw_core::strip::PanLaw::Minus3Compensated, ..Project::default() };
     p.master.volume_db = -1.5;
     let folder = track(&mut p, vec![]);
     let a = track(&mut p, vec![Item::audio("a", 0.0, 1.0)]);

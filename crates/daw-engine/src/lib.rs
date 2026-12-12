@@ -1502,6 +1502,8 @@ mod tests {
         p.tracks[0].mono = true;
         assert!(near(frame(&p), [0.25, 0.25]), "a mono track mixes its items to one channel");
         p.tracks[0].pan = 1.0;
+        assert!(near(frame(&p), [0.0, 0.25]), "flat balance keeps the near channel at unity");
+        p.pan_law = daw_core::strip::PanLaw::Minus3Compensated;
         let right = frame(&p);
         assert!(right[0].abs() < 1e-4 && (right[1] - 0.25 * std::f32::consts::SQRT_2).abs() < 1e-3, "and pan places it: {right:?}");
     }

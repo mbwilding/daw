@@ -295,9 +295,9 @@ impl Frame {
     /// Where the handle that bends stretch `i` sits.
     fn handle(&self, t: &Tempo, pts: &[Point], i: usize) -> Option<[f32; 2]> {
         let (a, b) = (pts.get(i)?, pts.get(i + 1)?);
-        (a.shape == Ease::Bezier).then(|| {
+        (a.shape.base() == Ease::Bezier).then(|| {
             let at = (a.at + b.at) / 2.0;
-            [self.x(t, at), self.y(a.value + (b.value - a.value) * a.shape.ease(a.tension, 0.5))]
+            [self.x(t, at), self.y(Point::interpolate(pts, i, 0.5))]
         })
     }
 
@@ -351,7 +351,7 @@ fn draw(s: &State, f: &Frame, pts: &[Point], dots: usize, picked: &[usize]) -> S
                 for k in 1..n {
                     let u = k as f64 / n as f64;
                     let at = a.at + (b.at - a.at) * u;
-                    line.push([f.x(t, at), f.y(a.interpolate(*b, u))]);
+                    line.push([f.x(t, at), f.y(Point::interpolate(pts, i, u))]);
                 }
             }
         }
@@ -592,7 +592,7 @@ fn drag(s: &mut State, lane: LaneId, d: &mut Drag, tx: &mut Tx) {
             if act == Act::Curve && !tension {
                 let (a, b) = (pts[index], pts[index + 1]);
                 let sign = if b.value >= a.value { 1.0 } else { -1.0 };
-                pts[index].shape = Ease::Bezier;
+                pts[index].shape = a.shape.reshape(Ease::Bezier);
                 pts[index].tension = (a.tension + sign * d.dy as f64 / 60.0).clamp(-1.0, 1.0);
                 s.lane_set(lane, pts, Gesture::Update);
                 return;
@@ -709,7 +709,7 @@ fn button_drag(s: &mut State, lane: LaneId, d: &mut Drag, tx: &mut Tx) {
 
 /// A point's shape, editing and removing it, as REAPER's envelope point menu starts.
 pub fn shape_menu(current: Option<Point>, can_delete: bool, count: usize) -> PopupMenu {
-    let shapes = Ease::ALL.into_iter().fold(PopupMenu::new(), |m, shape| m.item(PopupItem::new(format!("shape-{shape:?}"), shape.label()).checked(current.is_some_and(|p| p.shape == shape))));
+    let shapes = Ease::ALL.into_iter().fold(PopupMenu::new(), |m, shape| m.item(PopupItem::new(format!("shape-{shape:?}"), shape.label()).checked(current.is_some_and(|p| p.shape.base() == shape))));
     PopupMenu::new()
         .submenu_enabled("Point shape", shapes, current.is_some())
         .item(PopupItem::new("edit-point", "Edit point…").enabled(can_delete || count > 0))
@@ -774,7 +774,7 @@ fn context(s: &mut State, lane: LaneId, e: PointerEvent, tx: &mut Tx) {
             let Some(shape) = Ease::ALL.into_iter().find(|v| format!("{v:?}") == name) else { return };
             for &i in &shaped {
                 if let Some(p) = pts.get_mut(i) {
-                    p.shape = shape;
+                    p.shape = p.shape.reshape(shape);
                 }
             }
             s.lane_set(lane, pts, Gesture::Step);

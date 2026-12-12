@@ -211,6 +211,59 @@ mod tests {
     use super::*;
 
     #[test]
+    fn explicit_zero_fades_and_short_take_steps_survive_reopening() {
+        let text = "<REAPER_PROJECT
+          <TRACK
+            <ITEM
+              LENGTH 1
+              FADEIN 1 0 0 1 0 0 0
+              FADEOUT 1 0 0 1 0 0 0
+              <SOURCE WAVE
+                FILE dc.wav
+              >
+              <VOLENV
+                PT 0 1 1
+                PT 0.001 0 1
+                PT 0.00125 1 1
+              >
+            >
+          >
+        >";
+        let p = daw_core::rpp::read(text, Path::new(".")).unwrap();
+        let p = daw_core::file::from_str(&daw_core::file::to_string(&p).unwrap()).unwrap();
+        let clip = Arc::new(Clip::from_planes("dc.wav", 48000, [vec![0.5; 48000], vec![0.5; 48000]]));
+        let out = render(&p, 48000, &Default::default(), |_| Some(clip.clone()), |_| {});
+        for (i, &x) in out[..96000].iter().enumerate() {
+            let expected = if (48..60).contains(&(i / 2)) { 0.0 } else { 0.5 };
+            assert!((x - expected).abs() < 1e-6, "sample {i} was {x}");
+        }
+    }
+
+    #[test]
+    fn master_preserves_quiet_audio_between_cancelling_tracks() {
+        let tracks = ["positive", "quiet", "negative"].map(|name| format!("<TRACK
+          <ITEM
+            LENGTH 1
+            <SOURCE WAVE
+              FILE {name}.wav
+            >
+          >
+        >")).join("\n");
+        let p = daw_core::rpp::read(&format!("<REAPER_PROJECT\n{tracks}\n>"), Path::new(".")).unwrap();
+        let quiet = 2.0f32.powi(-27);
+        let run = |p: &Project| render(p, 48000, &Default::default(), |path| {
+            let v = if path.ends_with("positive.wav") { 1.0 } else if path.ends_with("negative.wav") { -1.0 } else { quiet };
+            Some(Arc::new(Clip::from_planes(path, 48000, [vec![v; 48000], vec![v; 48000]])))
+        }, |_| {});
+        let out = run(&p);
+        let mut solo = p;
+        solo.tracks = vec![solo.tracks[1].clone()];
+        let reference = run(&solo);
+        assert_eq!(reference[48000], quiet);
+        assert!(out == reference, "master summing changed the quiet track");
+    }
+
+    #[test]
     fn reaper_gain_ramps_follow_the_authored_scale_after_reopening() {
         for fader in [0, 1] {
             let text = format!("<REAPER_PROJECT
