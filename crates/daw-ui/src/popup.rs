@@ -42,7 +42,26 @@ pub fn anchor(s: &State) -> Option<&str> {
 
 /// The open menu's layer, to go last in the main window's root.
 pub fn layers(s: &State) -> Option<El> {
-    daw_gui::popup::layer(s)
+    let layer = daw_gui::popup::layer(s)?;
+    if anchor(s) != Some("menu-all") { return Some(layer) }
+    // In compact mode only the first column represents menu bar titles.
+    // Switch those immediately, retaining the usual grace period deeper in the tree.
+    Some(layer.on_pointer_move_local(|_: &mut State, p, tx| {
+        tx.live_only();
+        tx.elements_at(p.window_x, p.window_y, |s: &mut State, stack, tx| {
+            let index = stack.iter().find_map(|e| e.key()?.strip_prefix("popup-sub-")?.parse::<usize>().ok());
+            if let Some(i) = index && anchor(s) == Some("menu-all") && let Some(popup) = s.popup.as_ref() {
+                let path = popup.submenu_open_path();
+                let mut path = path.borrow_mut();
+                if path.first() != Some(&i) {
+                    path.clear();
+                    path.push(i);
+                    return;
+                }
+            }
+            tx.live_only();
+        });
+    }))
 }
 
 #[cfg(test)]
@@ -138,6 +157,38 @@ mod tests {
         key(&mut rt, rune_ui::Key::Left, &mut t);
         key(&mut rt, rune_ui::Key::Left, &mut t);
         assert_eq!(super::anchor(&rt.state), Some("menu-Help"), "Left goes back, round from the first to the last");
+    }
+
+    #[test]
+    fn compact_menu_titles_also_switch_on_the_next_frame() {
+        let mut rt = runtime(1280.0);
+        let mut t = 0.0;
+        press(&mut rt, "menu-all", &mut t);
+        for i in [0, 1, 5, 3, 6] {
+            let (x,y) = crate::cursor::middle(&rt, &format!("popup-sub-{i}"));
+            rt.pointer_move(x,y);
+            t += 1.0 / 120.0;
+            rt.frame(t);
+            assert_eq!(&*rt.state.popup.as_ref().unwrap().submenu_open_path().borrow(), &[i]);
+            let key = format!("popup-sub-{i}-sub-menu");
+            assert!(rt.elements().iter().any(|e| e.key.as_deref() == Some(&key)), "{key}");
+        }
+    }
+
+    #[test]
+    fn sweeping_the_menu_bar_switches_on_the_next_frame() {
+        let mut rt = runtime(2400.0);
+        let mut t = 0.0;
+        press(&mut rt, "menu-Help", &mut t);
+        for name in crate::views::menus::MENUS {
+            let key = format!("menu-{name}");
+            let (x,y) = crate::cursor::middle(&rt, &key);
+            rt.pointer_move(x,y);
+            t += 1.0 / 120.0;
+            rt.frame(t);
+            assert_eq!(super::anchor(&rt.state), Some(key.as_str()));
+            assert!((crate::cursor::rect(&rt, "popup-menu")[0] - crate::cursor::rect(&rt, &key)[0]).abs() < 2.0, "{name}");
+        }
     }
 
     #[test]

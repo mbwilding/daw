@@ -705,6 +705,7 @@ impl State {
         let name = crate::dirs::free_name(&dir, "Track trim", ".rhai", |k| format!("Track trim {k}"));
         let file = dir.join(format!("{name}.rhai"));
         std::fs::write(&file, PANEL_EXAMPLE).ok()?;
+        self.menu_files_changed();
         self.last_script = Some(file.clone());
         self.panel_watch = PanelWatch::default();
         Some(file)
@@ -764,6 +765,7 @@ impl State {
         let name = crate::dirs::free_name(&dir, "Duplicate quieter", ".rhai", |k| format!("Duplicate quieter {k}"));
         let file = dir.join(format!("{name}.rhai"));
         std::fs::write(&file, EXAMPLE).ok()?;
+        self.menu_files_changed();
         self.last_script = Some(file.clone());
         Some(file)
     }

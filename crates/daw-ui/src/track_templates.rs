@@ -1,15 +1,15 @@
 //! Reusable mixer setups. Project media, timeline automation and physical
 //! outputs stay in the source project. Internal routing follows the copies.
 use crate::app::State;
-use daw_core::{Edit, Track, preset::TRACK_TEMPLATES};
+use daw_core::{Edit, Track};
 use rune_ui::{PopupItem, PopupMenu};
 
 pub fn menu(s: &State) -> PopupMenu {
     let store = s.fx_chrome.store.as_ref();
     let menu = PopupMenu::new().item(PopupItem::new("template-guitar", "Guitar DI + amp (arm mono input 1)")).separator().item(PopupItem::new("template-save", "Save selected tracks as template").enabled(store.is_some() && s.selected.is_some()));
-    let names = store.map_or_else(Vec::new, |bank| bank.list(TRACK_TEMPLATES));
+    let names = s.menu_sources.templates();
     if names.is_empty() { return menu }
-    menu.separator().items(names.into_iter().map(|n| PopupItem::new(format!("template-insert:{n}"), n)))
+    menu.separator().items(names.iter().map(|n| PopupItem::new(format!("template-insert:{n}"), n)))
 }
 
 fn isolate(tracks: &mut [Track]) {
@@ -42,6 +42,7 @@ impl State {
             .map(|t| Track { fx: t.fx.clone(), ..t.shell() }).collect();
         isolate(&mut tracks);
         let name = self.fx_chrome.store.as_ref().ok_or("No preset folder")?.save_tracks(&tracks)?;
+        self.menu_files_changed();
         Ok(format!("Saved track template {name}"))
     }
 
@@ -123,7 +124,7 @@ mod tests {
         s.project.tracks[1].fx = vec![slot];
         s.save_template().unwrap();
         s.save_template().unwrap();
-        let names = s.fx_chrome.store.as_ref().unwrap().list(TRACK_TEMPLATES);
+        let names = s.fx_chrome.store.as_ref().unwrap().list(daw_core::preset::TRACK_TEMPLATES);
         assert_eq!(names.len(), 2);
         s.insert_template(&names[0]).unwrap();
         let copies = &s.project.tracks[ids.len()..];

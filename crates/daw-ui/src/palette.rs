@@ -181,6 +181,7 @@ impl State {
         let name = crate::dirs::free_name(&dir, "My colours", ".yaml", |k| format!("My colours {k}"));
         let file = dir.join(format!("{name}.yaml"));
         std::fs::write(&file, template()).ok()?;
+        self.menu_files_changed();
         for (kind, source) in [(crate::shaders::Kind::Background, crate::shaders::AMBIENT), (crate::shaders::Kind::Meter, crate::shaders::METER)] {
             if let Some(p) = crate::shaders::path(&name, kind) {
                 let _ = std::fs::write(p, source);

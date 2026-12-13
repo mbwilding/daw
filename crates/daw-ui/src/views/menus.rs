@@ -6,6 +6,72 @@ use rune_ui::{PopupEntry, PopupItem, PopupMenu, Tx};
 
 pub const MENUS: [&str; 11] = ["File", "Edit", "View", "Insert", "Item", "Track", "Transport", "Options", "Actions", "Collaborate", "Help"];
 
+// Keep file-system and driver calls out of pointer events. Only the names are
+// cached: selection, checkmarks, bindings and enabled states are always live.
+#[derive(Default)]
+struct Names {
+    ports: Vec<String>,
+    scripts: Vec<String>,
+    palettes: Vec<String>,
+    templates: Vec<String>,
+}
+
+#[derive(Default)]
+pub struct Sources {
+    names: Names,
+    missing: std::collections::HashSet<std::path::PathBuf>,
+    local: Option<std::sync::mpsc::Receiver<Names>>,
+    recent: Option<std::sync::mpsc::Receiver<std::collections::HashSet<std::path::PathBuf>>>,
+    checked: Option<std::time::Instant>,
+}
+
+impl Sources {
+    pub fn poll(&mut self) {
+        fn receive<T>(rx: &mut Option<std::sync::mpsc::Receiver<T>>, dest: &mut T) {
+            let Some(channel) = rx else { return };
+            match channel.try_recv() {
+                Ok(value) => *dest = value,
+                Err(std::sync::mpsc::TryRecvError::Empty) => return,
+                Err(_) => {}
+            }
+            *rx = None;
+        }
+        receive(&mut self.local, &mut self.names);
+        receive(&mut self.recent, &mut self.missing);
+    }
+
+    pub fn templates(&self) -> &[String] { &self.names.templates }
+}
+
+impl State {
+    pub(crate) fn refresh_menu_sources(&mut self) {
+        if self.waker.is_none() || self.menu_sources.checked.is_some_and(|at| at.elapsed().as_secs() < 5) { return }
+        self.menu_sources.checked = Some(std::time::Instant::now());
+        if self.menu_sources.local.is_none() {
+            let store = self.fx_chrome.store.clone();
+            self.menu_sources.local = self.on_thread("menu-sources", move || Names {
+                ports: daw_engine::Engine::midi_outputs(),
+                scripts: crate::scripts::names(),
+                palettes: crate::palette::names(),
+                templates: store.map_or_else(Vec::new, |bank| bank.list(daw_core::preset::TRACK_TEMPLATES)),
+            }).ok();
+        }
+        // A disconnected network share must not hold up local menus.
+        if self.menu_sources.recent.is_none() && !self.settings.recent.is_empty() {
+            let paths = self.settings.recent.clone();
+            self.menu_sources.recent = self.on_thread("menu-recent", move || {
+                paths.into_iter().filter(|p| !p.is_file()).collect()
+            }).ok();
+        }
+    }
+
+    pub(crate) fn menu_files_changed(&mut self) {
+        self.menu_sources.local = None;
+        self.menu_sources.checked = None;
+        self.refresh_menu_sources();
+    }
+}
+
 fn item(id: &str, title: &str) -> PopupItem {
     PopupItem::new(id, title)
 }
@@ -29,9 +95,9 @@ fn themes_menu(s: &State) -> PopupMenu {
         daw_core::Theme::Light => "theme-light",
     };
     let current = s.settings.palette.as_deref();
-    let colours = crate::palette::names().into_iter().fold(PopupMenu::new().item(item("palette-none", "Built-in colours").checked(current.is_none())), |m, n| {
+    let colours = s.menu_sources.names.palettes.iter().fold(PopupMenu::new().item(item("palette-none", "Built-in colours").checked(current.is_none())), |m, n| {
         let on = current == Some(n.as_str());
-        m.item(item(&format!("palette-{n}"), &n).checked(on))
+        m.item(item(&format!("palette-{n}"), n).checked(on))
     });
     PopupMenu::picker([("theme-system", "Follow the system"), ("theme-dark", "Dark"), ("theme-light", "Light")], theme)
         .separator()
@@ -41,8 +107,8 @@ fn themes_menu(s: &State) -> PopupMenu {
 }
 
 /// Each script to run, and ways to make and find them.
-fn scripts_menu() -> PopupMenu {
-    let names = crate::scripts::names();
+fn scripts_menu(s: &State) -> PopupMenu {
+    let names = &s.menu_sources.names.scripts;
     let m = names.iter().fold(PopupMenu::new(), |m, n| m.item(item(&format!("script:{n}"), n)));
     if names.is_empty() { m } else { m.separator() }
         .item(item("script-new", "New script…"))
@@ -64,7 +130,7 @@ fn actions_menu(s: &State) -> PopupMenu {
     let menu = PopupMenu::new().item(item("actions", "Action list…")).separator().item(item("custom-new", "New custom action…")).item(record);
     let menu = if list.is_empty() { menu } else { list.iter().fold(menu.separator(), |m, x| m.item(item(&format!("macro:{}", x.name), &x.name))).submenu("Change custom action", edit).submenu("Remove custom action", remove) };
     menu.separator()
-        .submenu("Scripts", scripts_menu())
+        .submenu("Scripts", scripts_menu(s))
         .submenu("JS effects", code_menu(s))
 }
 
@@ -449,7 +515,7 @@ pub fn track_menu(s: &State) -> PopupMenu {
         .separator()
         .item(item("track-io", "Routing…").enabled(has))
         .submenu_enabled("Output", track.map_or_else(PopupMenu::new, |t| s.output_menu(t)), has)
-        .submenu_enabled("MIDI output", midi_out_menu(track), has)
+        .submenu_enabled("MIDI output", midi_out_menu(s, track), has)
         .submenu_enabled("FX", fx, has)
         .separator()
         .submenu_enabled("Mute and solo", solo, has)
@@ -567,9 +633,9 @@ fn lanes_menu(m: PopupMenu, f: Option<&daw_core::project::FixedLanes>) -> PopupM
 }
 
 /// Ports the track's MIDI can go to, and its channel.
-fn midi_out_menu(track: Option<&daw_core::Track>) -> PopupMenu {
+fn midi_out_menu(s: &State, track: Option<&daw_core::Track>) -> PopupMenu {
     let current = track.and_then(|t| t.midi_out.as_ref());
-    let mut ports = daw_engine::Engine::midi_outputs();
+    let mut ports = s.menu_sources.names.ports.clone();
     if let Some(o) = current.filter(|o| !ports.contains(&o.port)) {
         ports.push(o.port.clone());
     }
@@ -1504,7 +1570,7 @@ fn recent_menu(s: &State) -> PopupMenu {
     let m = s.settings.recent.iter().enumerate().fold(PopupMenu::new(), |m, (i, p)| {
         let name = p.file_stem().map_or_else(|| p.display().to_string(), |n| n.to_string_lossy().into_owned());
         let folder = p.parent().map(|d| d.display().to_string()).unwrap_or_default();
-        let gone = if p.is_file() { "" } else { "  (missing)" };
+        let gone = if s.menu_sources.missing.contains(p) { "  (missing)" } else { "" };
         m.item(PopupItem::new(format!("recent-{i}"), format!("{name}    {folder}{gone}")))
     });
     let m = if s.settings.recent.is_empty() { m } else { m.separator() };

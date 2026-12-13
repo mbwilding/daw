@@ -218,6 +218,7 @@ pub struct State {
     pub windows: Vec<(Dock, rune_ui::WindowHandle)>,
     /// The pop-up menu open in the main window, drawn there.
     pub popup: Option<rune_ui::PopupMenuRequest>,
+    pub menu_sources: views::menus::Sources,
     pub windows_opened: bool,
     pub frames_checked: f64,
     /// The name a layout is being saved under, while asking for it.
@@ -690,6 +691,7 @@ impl State {
             colour_seed: 0,
             windows: Vec::new(),
             popup: None,
+            menu_sources: Default::default(),
             windows_opened: false,
             frames_checked: 0.0,
             layout_name: None,
@@ -1823,6 +1825,7 @@ pub(crate) fn boot(s: &mut State, wake: Waker) {
     s.media = Pool::new(engine.info().sample_rate, workers(), crate::dirs::cache(), wake.clone());
     s.thumbs = crate::video::Thumbs::new(Some(wake.clone()));
     s.waker = Some(wake);
+    s.refresh_menu_sources();
     s.media_seen = 0;
     s.requeue_pending();
     if let Some(e) = engine.info().error.as_ref().or(engine.info().note.as_ref()) {
@@ -1884,6 +1887,7 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
 
 /// Everything a frame does apart from drawing, so it also runs headless.
 pub(crate) fn tick(s: &mut State, t: f64) -> bool {
+    s.menu_sources.poll();
     let dt = if s.last_t > 0.0 { (t - s.last_t).clamp(0.0, 0.25) as f32 } else { 0.0 };
     s.last_t = t;
     let lane = s.lives.lane_width.get();

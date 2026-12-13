@@ -22,6 +22,7 @@ fn menu_bar(full: bool) -> El {
             .role("button")
             .label("Menu")
             .on_press_tx(|s: &mut State, tx: &mut Tx| {
+                s.refresh_menu_sources();
                 let menu = menus::MENUS.iter().fold(PopupMenu::new(), |m, name| m.submenu(*name, menus::build(s, name)));
                 tx.popup_menu(crate::keys::hint(&s.settings, menu), "menu-all", |s: &mut State, picked, tx| {
                     if let Some(id) = picked {
@@ -45,10 +46,14 @@ fn menu_bar(full: bool) -> El {
             .on_press_tx(move |s: &mut State, tx: &mut Tx| menus::open(s, name, anchor.clone(), tx))
             .on_hover_change(move |s: &mut State, inside, tx| {
                 // With a menu bar menu open, pointing at another title opens that one instead.
-                let key = format!("menu-{name}");
-                if inside && crate::popup::anchor(s).is_some_and(|a| a.starts_with("menu-") && a != "menu-all" && a != key) {
-                    menus::open(s, name, key, tx);
+                if inside {
+                    s.refresh_menu_sources();
+                    if crate::popup::anchor(s).is_some_and(|a| a != "menu-all" && a.strip_prefix("menu-").is_some_and(|current| current != name)) {
+                        menus::open(s, name, format!("menu-{name}"), tx);
+                        return;
+                    }
                 }
+                tx.live_only();
             })
             .child(text(name).font(BODY).color(MENU()))
     }))
@@ -201,14 +206,18 @@ fn status(s: &State, summarise: bool, compact: bool) -> El {
         .center_y()
         .role("button")
         .label("Performance")
-        .help("Where the audio engine's time goes, track by track")
+        .help("Click for Performance · Right-click for Audio Settings")
+        .on_secondary_press(|s: &mut State, _, _| s.open_audio_settings())
         .on_press(|s: &mut State| s.show_dock(crate::app::Dock::Performance))
         .child(text("CPU").font(MONO).color(DIM()))
         .children((!compact).then(|| kit::meter::horizontal(&s.lives.cpu_bar, 44.0, 5.0, TEAL())))
         .child(text("0%").key("cpu").font(MONO).color(DIM()).w(32.0).live_text(&s.lives.cpu));
-    let mut p = pill().key("status").role("button").label("Audio device settings").hover_fill(fg(0.06)).on_press(|s: &mut State| s.open_audio_settings());
+    let mut p = pill().key("status").role("button").label("Audio device settings").hover_fill(fg(0.06))
+        .help(format!("{summary} · Click for Audio Settings"))
+        .on_press(|s: &mut State| s.open_audio_settings())
+        .on_secondary_press(|s: &mut State, _, _| s.open_audio_settings());
     if compact || !summarise {
-        p = p.help(summary).child(crate::kit::dot(if ok { TEAL() } else { AMBER() }, 8.0));
+        p = p.child(crate::kit::dot(if ok { TEAL() } else { AMBER() }, 8.0));
     } else {
         p = p.child(text(summary).font(MONO).color(if ok { DIM() } else { AMBER_TEXT() }));
     }
@@ -243,6 +252,24 @@ pub fn view(s: &State, width: f32) -> El {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn right_click_anywhere_on_audio_status_opens_device_settings() {
+        for width in [1280.0, 2400.0] {
+            for cpu in [false, true] {
+                let mut rt = rune_ui::Runtime::new(State::new(), crate::app::view, (width, 720.0), rune_ui::Env::new(true, 1.0));
+                rt.frame(0.0);
+                rt.frame(0.016);
+                let [x,y,_,h] = crate::cursor::rect(&rt, "status");
+                let (x,y) = if cpu { crate::cursor::middle(&rt, "cpu-meter") } else { (x+12.0, y+h/2.0) };
+                rt.secondary_down(x,y);
+                rt.secondary_up(x,y);
+                rt.frame(0.032);
+                assert!(rt.state.audio_dialog.is_some(), "width {width}, CPU {cpu}");
+                assert!(rt.state.dock != crate::app::Dock::Performance);
+            }
+        }
+    }
 
     #[test]
     fn transport_and_status_fit_laptop_windows() {

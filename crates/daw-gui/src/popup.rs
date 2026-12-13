@@ -88,7 +88,7 @@ fn menu<S: Popups>(req: &PopupMenuRequest) -> Menu {
         Some([x, y, _, h]) => menu.at(x, y + h + 4.0),
         None => menu.at(req.point().x, req.point().y),
     };
-    for entry in entries::<S>(req.menu().entries(), &[], &current, &open_path) {
+    for entry in entries::<S>(req.menu().entries(), &[], &current, &open_path, matches!(req.anchor(), PopupAnchor::Key(key) if key == "menu-all")) {
         menu = match entry {
             MenuEntry::Item(i) => menu.item(*i),
             MenuEntry::Separator => menu.separator(),
@@ -99,7 +99,7 @@ fn menu<S: Popups>(req: &PopupMenuRequest) -> Menu {
     menu
 }
 
-fn entries<S: Popups>(list: &[PopupEntry], prefix: &[usize], current: &[usize], open_path: &Rc<RefCell<Vec<usize>>>) -> Vec<MenuEntry> {
+fn entries<S: Popups>(list: &[PopupEntry], prefix: &[usize], current: &[usize], open_path: &Rc<RefCell<Vec<usize>>>, compact_root: bool) -> Vec<MenuEntry> {
     list.iter()
         .enumerate()
         .map(|(idx, entry)| match entry {
@@ -121,7 +121,7 @@ fn entries<S: Popups>(list: &[PopupEntry], prefix: &[usize], current: &[usize], 
                 let mut path = prefix.to_vec();
                 path.push(idx);
                 let open = *enabled && current.starts_with(&path);
-                let sub = entries::<S>(menu.entries(), &path, current, open_path);
+                let sub = if open { entries::<S>(menu.entries(), &path, current, open_path, false) } else { Vec::new() };
                 let key = format!("popup-sub-{}", path.iter().map(usize::to_string).collect::<Vec<_>>().join("-"));
                 let (hover, click) = (Rc::clone(open_path), Rc::clone(open_path));
                 let (hover_path, click_path) = (path.clone(), path);
@@ -140,7 +140,7 @@ fn entries<S: Popups>(list: &[PopupEntry], prefix: &[usize], current: &[usize], 
                         })
                         .on_select(move |_: &mut S| {
                             let mut cur = click.borrow_mut();
-                            if cur.starts_with(&click_path) {
+                            if !compact_root && cur.starts_with(&click_path) {
                                 cur.truncate(click_path.len() - 1);
                             } else {
                                 *cur = click_path.clone();
