@@ -956,8 +956,7 @@ pub struct Processor {
     wide: Box<[[f32; MAX_BLOCK * 2]; MASTER_CHANNELS / 2 - 1]>,
     load: f32,
     was_active: bool,
-    /// Consecutive quiet output frames with no transport or live input work.
-    idle_frames: usize,
+    idle: Idle,
     fade: f32,
     preview: Option<Arc<Clip>>,
     preview_at: usize,
@@ -1089,7 +1088,7 @@ impl Processor {
             wide: Box::new([[0.0; MAX_BLOCK * 2]; MASTER_CHANNELS / 2 - 1]),
             load: 0.0,
             was_active: true,
-            idle_frames: 0,
+            idle: Idle::default(),
             fade: (0.003 * sample_rate).max(1.0),
             preview: None,
             preview_at: 0,
@@ -1257,7 +1256,7 @@ impl Processor {
                     continue;
                 }
                 if node.events.len() < node.events.capacity() {
-                    self.idle_frames = 0;
+                    self.idle = Idle::default();
                     node.events.push(daw_host::Event { frame: 0, data: m.message });
                 }
                 if let Some(out) = node.out {
@@ -1348,9 +1347,9 @@ impl Processor {
             && !self.graph.monitoring && self.reamp.is_none() && !self.shared.recording.load(Ordering::Relaxed);
         let hold = self.sample_rate as usize;
         if !idle {
-            self.idle_frames = 0;
+            self.idle = Idle::default();
         }
-        let resting = idle && self.idle_frames >= hold;
+        let resting = idle && self.idle.resting(hold);
         let mut done = 0;
         if resting {
             out.fill(0.0);
@@ -1415,8 +1414,9 @@ impl Processor {
         }
         self.transition.apply(out, channels, self.sample_rate);
         if idle && !resting {
-            self.idle_frames = if out.iter().all(|v| v.abs() < 1e-5) { self.idle_frames.saturating_add(frames) } else { 0 };
-            if self.idle_frames >= hold {
+            self.idle.observe(out, frames);
+            if self.idle.resting(hold) {
+                self.transition.pending = true;
                 self.was_active = true;
             }
         }
@@ -1542,7 +1542,7 @@ impl Processor {
             if self.spare.is_some() && !matches!(command, Command::Play(_) | Command::Pause | Command::Stop | Command::Seek(_) | Command::Strip { .. } | Command::ItemGain { .. }) {
                 break;
             }
-            self.idle_frames = 0;
+            self.idle = Idle::default();
             match self.commands.pop() {
                 Ok(Command::Graph(mut graph, smooth)) => {
                     self.transition.pending |= smooth;
@@ -2447,6 +2447,38 @@ fn add_into(dst: &mut [f32], src: &[f32]) {
     for (d, s) in dst.iter_mut().zip(src) {
         *d += s;
     }
+}
+
+/// Analogue emulations can generate a permanent noise floor. Allow a second
+/// of silence, or two below -60 dBFS, before resting the stopped graph.
+#[derive(Default)]
+struct Idle {
+    quiet: usize,
+    silent: usize,
+}
+
+impl Idle {
+    fn observe(&mut self, out: &[f32], frames: usize) {
+        let peak = out.iter().fold(0.0f32, |a, v| a.max(v.abs()));
+        self.silent = if peak < 1e-5 { self.silent.saturating_add(frames) } else { 0 };
+        self.quiet = if peak < 1e-3 { self.quiet.saturating_add(frames) } else { 0 };
+    }
+
+    fn resting(&self, rate: usize) -> bool {
+        self.silent >= rate || self.quiet >= 2 * rate
+    }
+}
+
+#[test]
+fn a_tail_restarts_the_idle_timer_but_analogue_noise_eventually_rests() {
+    let mut idle = Idle::default();
+    idle.observe(&[0.0003; 100], 100);
+    assert!(!idle.resting(100));
+    idle.observe(&[0.05], 1);
+    idle.observe(&[0.0003; 199], 199);
+    assert!(!idle.resting(100));
+    idle.observe(&[0.0003], 1);
+    assert!(idle.resting(100));
 }
 
 // A live bypass can remove a stateful or high-latency processor immediately.
