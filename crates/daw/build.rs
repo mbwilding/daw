@@ -164,7 +164,9 @@ fn civil(days: i64) -> (i64, u32, u32) {
 /// changes, when it was built, its profile, Rust and target. The script reruns when the sources
 /// or the checked out commit change, so the dirty marker stays honest.
 fn build_info() {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    // Cargo can reuse this compiled script across worktrees sharing a target directory.
+    let manifest = std::env::var_os("CARGO_MANIFEST_DIR").expect("Cargo manifest directory");
+    let root = Path::new(&manifest).join("../..");
     for watched in ["crates", "docs", "Cargo.toml", "Cargo.lock"] {
         println!("cargo:rerun-if-changed={}", root.join(watched).display());
     }
