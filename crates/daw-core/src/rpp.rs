@@ -2353,7 +2353,7 @@ fn item(c: &Chunk, cx: &Cx) -> Option<Item> {
                 }
             }
             Some("TAKECOLOR") => t.color = colour(v.get(1).copied(), cx.bgr),
-            Some("SM") => t.stretch = stretch_markers(&v[1..]),
+            Some("SM") => t.stretch.extend(stretch_markers(&v[1..])),
             Some("LOCK") => locked = int(v, 1).unwrap_or(0) & 1 != 0,
             Some("SNAPOFFS") => snap_offset = num(v, 1).unwrap_or(0.0).max(0.0),
             Some("TKM") => {
@@ -4941,7 +4941,8 @@ GROUP_FLAGS {}
               <ITEM
                 POSITION 0
                 LENGTH 4
-                SM 0 0 0.25 + 2 1.5 + 4 4
+                SM 0 0 0.25 + 2 1.5
+                SM 4 4
                 <SOURCE WAVE
                   FILE \"a.wav\"
                 >
