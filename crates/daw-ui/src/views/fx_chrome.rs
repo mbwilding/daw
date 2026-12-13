@@ -159,7 +159,7 @@ fn browser(s: &State, owner: Option<TrackId>, slot: usize) -> El {
         let done = s.step_preset(owner, slot, Part::Whole, 0, by);
         report(s, done)
     });
-    row().gap(2.0).center_y().child(step("fx-preset-prev", "‹", "The preset before", -1)).child(opener("fx-preset", face, at)).child(step("fx-preset-next", "›", "The next preset", 1))
+    row().gap(4.0).center_y().child(step("fx-preset-prev", "‹", "The preset before", -1)).child(opener("fx-preset", face, at)).child(step("fx-preset-next", "›", "The next preset", 1))
 }
 
 /// A/B: which state shows, pressed to switch, and copying either over the other.
@@ -176,7 +176,7 @@ fn ab(s: &State, owner: Option<TrackId>, slot: usize) -> El {
         let done = s.ab_copy(owner, slot, !b);
         report(s, done)
     });
-    row().gap(2.0).center_y().child(switch.w(64.0)).child(copy)
+    row().gap(4.0).center_y().child(switch.w(64.0)).child(copy)
 }
 
 /// What sits beside every built-in editor's name: the preset browser, or the name field while

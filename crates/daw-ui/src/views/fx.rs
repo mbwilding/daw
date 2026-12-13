@@ -509,7 +509,7 @@ fn editor(s: &State, owner: Option<TrackId>, focus: Option<usize>) -> El {
         }
         Some(b) => daw_gui::editors::view(s, owner, k, b),
     });
-    crate::kit::scroll_bar(col().key("fx-editor").grow(1.0).min_w(0.0).min_h(0.0).scroll(rune_ui::ScrollSpec::default()).child(body).on_layout_tx(|s: &mut State, r, tx| {
+    crate::kit::scroll_bar(col().key("fx-editor").grow(1.0).min_w(0.0).min_h(0.0).pr(10.0).scroll(rune_ui::ScrollSpec::default()).child(body).on_layout_tx(|s: &mut State, r, tx| {
         s.embedded.viewport = Some(r);
         s.place_embedded();
         if !s.js_gfx.set_page(r[3]) {
@@ -548,7 +548,7 @@ pub fn panel(s: &State) -> El {
         .child(row().gap(8.0).center_y().child(el().size(10.0, 10.0).radius(5.0).fill(colour)).child(text(name).font(NAME).color(TEXT()).truncate().min_w(0.0)))
         .child(
             row()
-                .gap(2.0)
+                .gap(5.0)
                 .center_y()
                 .child(chip("fx-track", "Track", !s.fx_master, CYAN(), "Edit the selected track's FX", 52.0).on_press(|s: &mut State| s.fx_master = false))
                 .child(chip("fx-master", "Master", s.fx_master, AMBER(), "Edit the master's FX", 58.0).on_press(|s: &mut State| s.fx_master = true))

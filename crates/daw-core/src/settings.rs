@@ -109,6 +109,9 @@ pub struct Settings {
     /// Hide the quick colour palette alongside the track view.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub hide_track_colours: bool,
+    /// Colour a folder's descendants unless a child has its own override.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub parent_colours: bool,
     /// The panel under the arrange view shows only its tabs.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub hide_dock: bool,

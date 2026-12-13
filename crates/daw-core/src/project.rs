@@ -2063,6 +2063,9 @@ pub struct Track {
     /// Its custom colour, or none to draw in the theme's, as REAPER's.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub color: Option<Rgb>,
+    /// A direct colour choice on a nested track survives folder recolouring.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub color_override: bool,
     pub volume_db: f32,
     pub pan: f32,
     /// A mono track mixes its items and input to one channel before its effects, so its pan
@@ -2459,11 +2462,12 @@ impl Track {
     /// A copy without its items, effects or automation, for building a changed track without
     /// cloning what's replaced.
     pub fn shell(&self) -> Track {
-        let Track { id, name, color, volume_db, pan, mono, mute, listen_mute, solo, armed, timing, lanes, midi_out, monitor, input, record_mode, parent, collapsed, items: _, fx: _, sends, automation: _, show_automation, height, output, plugin_out, auto_mode, frozen, groups, solo_plain, solo_defeat, hide_in_mixer, hide_in_arrange, mixer_collapsed, polarity, pan_mode, width, dual_pan, pan_law, parent_send, meter, channels, parent_chans, timebase, fixed_lanes, play_offset, notes, input_fx, fx_oversample, input_fx_oversample, fx_bypass, fx_pdc, input_fx_pdc, spacer, note_names, note_order } = self;
+        let Track { id, name, color, color_override, volume_db, pan, mono, mute, listen_mute, solo, armed, timing, lanes, midi_out, monitor, input, record_mode, parent, collapsed, items: _, fx: _, sends, automation: _, show_automation, height, output, plugin_out, auto_mode, frozen, groups, solo_plain, solo_defeat, hide_in_mixer, hide_in_arrange, mixer_collapsed, polarity, pan_mode, width, dual_pan, pan_law, parent_send, meter, channels, parent_chans, timebase, fixed_lanes, play_offset, notes, input_fx, fx_oversample, input_fx_oversample, fx_bypass, fx_pdc, input_fx_pdc, spacer, note_names, note_order } = self;
         Track {
             id: *id,
             name: name.clone(),
             color: *color,
+            color_override: *color_override,
             volume_db: *volume_db,
             pan: *pan,
             mono: *mono,
@@ -2530,6 +2534,7 @@ impl Track {
             id,
             name: name.into(),
             color,
+            color_override: false,
             volume_db: 0.0,
             pan: 0.0,
             mute: false,

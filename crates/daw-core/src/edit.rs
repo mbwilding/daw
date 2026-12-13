@@ -26,7 +26,7 @@ pub enum Edit {
     SetRecordMode { id: TrackId, mode: crate::project::RecordMode },
     Rename { id: TrackId, name: String },
     /// A track's custom colour, or none to draw it in the theme's, as REAPER's track colour.
-    Color { id: TrackId, color: Option<Rgb> },
+    Color { id: TrackId, color: Option<Rgb>, #[serde(default)] independent: bool },
     Parent { id: TrackId, parent: Option<TrackId> },
     Collapse { id: TrackId, on: bool },
     /// Set how tall a track's row is in the arrange view, in points, or `None` for the default.
@@ -922,7 +922,13 @@ impl Edit {
             Edit::SetInput { id, input } => swap(p, id, |t| &mut t.input, input, |id, input| Edit::SetInput { id, input })?,
             Edit::SetRecordMode { id, mode } => swap(p, id, |t| &mut t.record_mode, mode, |id, mode| Edit::SetRecordMode { id, mode })?,
             Edit::Rename { id, name } => swap(p, id, |t| &mut t.name, name, |id, name| Edit::Rename { id, name })?,
-            Edit::Color { id, color } => swap(p, id, |t| &mut t.color, color, |id, color| Edit::Color { id, color })?,
+            Edit::Color { id, color, independent } => {
+                let track = p.track_mut(id).ok_or(EditError::NoTrack(id))?;
+                let undo = Edit::Color { id, color: track.color, independent: track.color_override };
+                track.color = color;
+                track.color_override = independent;
+                undo
+            }
             Edit::Collapse { id, on } => swap(p, id, |t| &mut t.collapsed, on, |id, on| Edit::Collapse { id, on })?,
             Edit::Height { id, height } => swap(p, id, |t| &mut t.height, height.map(|h| h.clamp(crate::project::MIN_TRACK_H, crate::project::MAX_TRACK_H)), |id, height| Edit::Height { id, height })?,
             Edit::Freeze { id, frozen } => swap(p, id, |t| &mut t.frozen, frozen, |id, frozen| Edit::Freeze { id, frozen })?,
@@ -2057,7 +2063,7 @@ mod tests {
         let item = p.tracks[0].items[0].id;
         let before = p.clone();
         let mut h = History::default();
-        h.apply(&mut p, "Set track colour", Edit::Color { id, color: Some(Rgb(0x112233)) }).unwrap();
+        h.apply(&mut p, "Set track colour", Edit::Color { id, color: Some(Rgb(0x112233)), independent: false }).unwrap();
         h.apply(&mut p, "Set item colour", Edit::ItemColor { id: item, color: Some(Rgb(0x445566)) }).unwrap();
         h.apply(&mut p, "Set take colour", Edit::TakeColor { id: item, take: 1, color: Some(Rgb(0x778899)) }).unwrap();
         let t = &p.tracks[0];

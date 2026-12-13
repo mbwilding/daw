@@ -182,7 +182,9 @@ Right-click a track's R for REAPER's record arm menu. The input is none, a mono 
 
 ## Mixer and routing
 
-Select one or more tracks and click a swatch above the arrangement to colour them together. The crossed swatch restores the default and **+** opens the custom colour picker. Scroll the row horizontally for more colours. **View > Track colours** toggles the row.
+Select tracks and click a swatch to the left of the track controls. Right-click the palette to hide it or toggle **Parent colours**. **View > Track colours** brings it back. Scroll the standard colours with a mouse wheel or trackpad. Reset, **+** for custom colours, the folder switch and saved colours stay at the top.
+
+Turn on **Parent colours** with the folder switch to colour a folder and its nested tracks together, even when collapsed. Colour a child directly to override its parent. Reset the child with the crossed swatch to follow its parent again. Undo restores the previous colours and overrides together.
 
 Preferences > Appearance > Interface size scales the whole interface, every window included, from 75% to 250% (Larger and Smaller step through the sizes, and each is an action, so MCP's `command` tool sets it too). It works as a browser's page zoom does, so lines, icons and text stay sharp at every size. REAPER leaves this to its theme and the system's scaling; here it's one setting.
 

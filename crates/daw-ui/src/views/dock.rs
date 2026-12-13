@@ -59,7 +59,7 @@ fn waveform(s: &State, width: f32) -> El {
 fn analyser(s: &State) -> El {
     let lives = &s.lives;
     let [width, height] = lives.analyser_size.get();
-    let width = width.max(960.0);
+    let width = width.max(920.0);
     let height = height.max(228.0);
     let wave_width = 272.0 + ((width - 960.0) * 0.54).floor();
     let [w, h] = lives.spectrum_size.get();
@@ -160,7 +160,7 @@ fn toggle_heights(s: &mut State) {
 /// window of its own.
 fn tabs(s: &State) -> El {
     let current = (!s.settings.hide_dock).then_some(s.dock);
-    row().gap(2.0).role("tablist").children(s.docked_panels().into_iter().map(|p| {
+    row().gap(4.0).role("tablist").children(s.docked_panels().into_iter().map(|p| {
         kit::tab(p.name(), Some(p) == current)
             .key(format!("dock-tab-{}", p.id()))
             .on_press(move |s: &mut State| if s.dock == p && !s.settings.hide_dock { s.toggle_dock() } else { s.show_dock(p) })

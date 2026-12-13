@@ -235,6 +235,7 @@ fn track(a: &Track, b: &Track, out: &mut Vec<Edit>, counts: &mut Vec<Edit>) {
         id,
         name,
         color,
+        color_override,
         volume_db,
         pan,
         mono,
@@ -293,8 +294,8 @@ fn track(a: &Track, b: &Track, out: &mut Vec<Edit>, counts: &mut Vec<Edit>) {
     if &a.name != name {
         out.push(Edit::Rename { id, name: name.clone() });
     }
-    if &a.color != color {
-        out.push(Edit::Color { id, color: *color });
+    if &a.color != color || &a.color_override != color_override {
+        out.push(Edit::Color { id, color: *color, independent: *color_override });
     }
     if &a.volume_db != volume_db {
         out.push(Edit::Volume { id, db: *volume_db });

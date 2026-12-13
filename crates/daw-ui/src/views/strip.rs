@@ -179,8 +179,9 @@ pub fn clip_light(key: String, m: &Meter, w: f32, id: Option<TrackId>) -> El {
 pub fn master_buttons(s: &State, key: &dyn Fn(&str) -> String, w: f32) -> El {
     let m = &s.project.master;
     let (mute, polarity, mono) = (s.autorec.muted(None, m.mute), m.polarity, m.mono);
-    let third = (w - 8.0) / 3.0;
-    let mono_chip = kit::chip(&key("master-mono"), mono.short(), mono != MonoMode::Stereo, AMBER(), format!("Hear the master as {}: click for mono, right click for the rest", mono.label().to_lowercase()), third)
+    let mono_w = ((w - 8.0) / 3.0).max(38.0);
+    let third = (w - 8.0 - mono_w) / 2.0;
+    let mono_chip = kit::chip(&key("master-mono"), mono.short(), mono != MonoMode::Stereo, AMBER(), format!("Hear the master as {}: click for mono, right click for the rest", mono.label().to_lowercase()), mono_w)
         .on_press(move |s: &mut State| s.edit("Master mono", Edit::MasterMono { mode: if mono == MonoMode::Stereo { MonoMode::Mono } else { MonoMode::Stereo } }))
         .on_secondary_press(move |_: &mut State, at, tx| {
             let menu = PopupMenu::picker(MonoMode::ALL.map(|m| (format!("{m:?}"), m.label().to_string())), &format!("{mono:?}"));

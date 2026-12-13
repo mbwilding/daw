@@ -846,10 +846,11 @@ fn colour_bar(id: TrackId, name: &str, color: Color, audible: bool, selected: bo
     let anchor = key.clone();
     el().key(key)
         .w(6.0)
-        .h_full()
+        .grow(1.0)
+        .radius(3.0)
         .fill(color)
         .opacity(if audible { 1.0 } else { 0.35 })
-        .box_shadow(glow(color, if selected { 18.0 } else { 10.0 }, 0.8))
+        .box_shadow(glow(color, if selected { 8.0 } else { 4.0 }, 0.5))
         .hover_fill(color.mix(fg(1.0), 0.3))
         .cursor(Cursor::Pointer)
         .role("button")
@@ -884,20 +885,18 @@ fn header(s: &State, t: &Track, info: RowInfo) -> El {
     };
 
     let indent = (depth as f32 * 12.0).min(36.0);
-    // Indented rows leave out the rarer switches while they're off, so the rest fit.
-    let monitor = indent <= 12.0 || t.monitor;
-    let polarity = indent <= 0.0 || t.polarity;
+    // Indent the title, keeping every switch aligned even in deep folders.
     let toggles = row()
-        .gap(2.0)
+        .gap(4.0)
         .child(
             chip(&format!("arm-{}", id.0), "R", t.armed, REC(), format!("Arm {} for recording ({}); right click for inputs", t.name, s.input_label(&t.input)), 24.0)
                 .on_press(move |s: &mut State| toggle(s, id, "Arm"))
                 .on_secondary_press(move |s: &mut State, at, tx: &mut Tx| input_menu(s, id, at, tx)),
         )
-        .children(monitor.then(|| chip(&format!("mon-{}", id.0), "I", t.monitor, AMBER(), format!("Hear the input through {} while armed", t.name), 24.0).on_press(move |s: &mut State| toggle(s, id, "Monitor"))))
+        .child(chip(&format!("mon-{}", id.0), "I", t.monitor, AMBER(), format!("Hear the input through {} while armed", t.name), 24.0).on_press(move |s: &mut State| toggle(s, id, "Monitor")))
         .child(super::mute_chip(s, &format!("mute-{}", id.0), t, 24.0))
         .child(super::solo_chip(&format!("solo-{}", id.0), t, 24.0))
-        .children(polarity.then(|| super::strip::polarity_chip(&format!("polarity-{}", id.0), t, 24.0)))
+        .child(super::strip::polarity_chip(&format!("polarity-{}", id.0), t, 24.0))
         .child(auto_chip_for(s, Some(t.id), &t.name, t.auto_mode, t.show_automation))
         .child(
             chip(&format!("fx-{}", id.0), "FX", !t.fx.is_empty(), CYAN(), format!("{} FX chain: Ctrl click to bypass it, Alt click to clear it, drag onto another track to copy it (Shift to move)", t.name), 30.0)
@@ -971,7 +970,7 @@ fn header(s: &State, t: &Track, info: RowInfo) -> El {
             .child(text("Render").font(SMALL).color(VIOLET()))
     });
     let tall = base_h(t) >= 72.0;
-    let title = row().gap(6.0).center_y().child(lead).child(name).children(super::groups::marks(s, t)).children(frozen).children(freezing).children(rendered).child(crate::tighten::track_button(s, t).h(if tall { 24.0 } else { 18.0 }));
+    let title = row().pl(indent).gap(6.0).center_y().child(lead).child(name).children(super::groups::marks(s, t)).children(frozen).children(freezing).children(rendered).child(crate::tighten::track_button(s, t).h(if tall { 24.0 } else { 18.0 }));
     let body = if tall {
         let readout = text("−∞")
             .key(format!("db-{}", id.0))
@@ -983,7 +982,7 @@ fn header(s: &State, t: &Track, info: RowInfo) -> El {
             .label(format!("{} peak: click to reset, right click for the meter's modes", t.name))
             .on_press(move |s: &mut State| s.lives.track(id).reset())
             .on_secondary_press(move |s: &mut State, at, tx| super::strip::meter_menu(s, id, at, tx));
-        let width = PANEL_W - 4.0 - 6.0 - 10.0 - 24.0 - 6.0 - READOUT_W - indent;
+        let width = PANEL_W - 4.0 - 6.0 - 10.0 - 24.0 - 6.0 - READOUT_W;
         let fader = kit::hfader(&format!("hfader-{}", id.0), s.autorec.audible(Some(id), daw_core::Target::Volume, t.volume_db), FADER_ROW_H, color, &format!("{} volume", t.name), move |s: &mut State, db, g| s.mix_gesture(id, false, db, g))
             .on_wheel(move |s: &mut State, e: WheelEvent, _| super::strip::fader_wheel(s, "fader-wheel-tcp", Some(id), &e));
         let level = row()
@@ -995,11 +994,11 @@ fn header(s: &State, t: &Track, info: RowInfo) -> El {
         col()
             .gap(5.0)
             .child(title.children(super::strip::pan_knobs(s, t, &format!("hpan-{}", id.0), 18.0, "fader-wheel-tcp")))
-            .child(row().pl(24.0).gap(8.0).center_y().child(toggles))
+            .child(row().pl(14.0).gap(8.0).center_y().child(toggles))
             .child(row().pl(24.0).gap(6.0).center_y().child(level).child(readout))
-            .children(embedded(t, base_h(t) - ROW_H - 5.0, PANEL_W - 4.0 - 6.0 - 10.0 - 24.0 - indent))
+            .children(embedded(t, base_h(t) - ROW_H - 5.0, PANEL_W - 4.0 - 6.0 - 10.0 - 24.0))
     } else {
-        col().child(title.h(18.0)).child(toggles)
+        col().gap(2.0).child(title.h(18.0)).child(toggles)
     };
 
     row()
@@ -1015,12 +1014,12 @@ fn header(s: &State, t: &Track, info: RowInfo) -> El {
         })
         .fill(if selected { PANEL().mix(color, 0.14) } else if s.settings.tint.track_panel && t.color.is_some() { PANEL().mix(color, 0.035) } else { PANEL().alpha(0.55) })
         .children(selected.then(|| el().key(format!("track-picked-{}", id.0)).absolute(0.0, 0.0).w(PANEL_W).h_full().border(1.0, color.alpha(0.55))))
-        .child(colour_bar(id, &t.name, color, audible, selected))
+        .child(col().w(6.0).h_full().py(3.0).child(colour_bar(id, &t.name, color, audible, selected)))
         .child(
             col()
                 .grow(1.0)
                 .min_w(0.0)
-                .pl(6.0 + indent)
+                .pl(6.0)
                 .pr(10.0)
                 .py(if tall { 6.0 } else { 0.0 })
                 .justify_center()

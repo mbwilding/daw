@@ -222,7 +222,7 @@ pub(super) fn flag(id: Inst, key: String, label: &'static str, on: bool, c: Colo
 }
 
 pub(super) fn dials(items: impl IntoIterator<Item = El>) -> El {
-    row().gap(0.0).center_y().flex_wrap().children(items)
+    row().gap(4.0).center_y().flex_wrap().children(items)
 }
 
 /// A drawn line across 0 to 1, from `lo` to `hi` up: drag a point to move it, press between

@@ -233,10 +233,50 @@ impl State {
         }
     }
 
+    fn track_colour_edits(&self, ids: &[TrackId], mut pick: impl FnMut(usize) -> Option<Rgb>) -> Vec<Edit> {
+        if !self.settings.parent_colours {
+            return ids.iter().enumerate().map(|(i, &id)| {
+                let color = pick(i);
+                let independent = color.is_some() && self.project.track(id).is_some_and(|t| t.parent.is_some());
+                Edit::Color { id, color, independent }
+            }).collect();
+        }
+        let routing = self.project.routing();
+        let selected: std::collections::HashMap<_, _> = ids.iter().enumerate().map(|(i, &id)| (id, pick(i))).collect();
+        let mut edits = Vec::new();
+        for t in &self.project.tracks {
+            // Walk upwards to the closest selected folder. A direct override
+            // protects its whole branch until that track is selected or reset.
+            let mut target = None;
+            for id in std::iter::once(t.id).chain(routing.ancestors(t.id)) {
+                if let Some(&color) = selected.get(&id) {
+                    target = Some((id, color));
+                    break;
+                }
+                if routing.track(id).is_some_and(|p| p.color_override) { break }
+            }
+            let Some((id, chosen)) = target else { continue };
+            let mut color = chosen;
+            let mut independent = id == t.id && chosen.is_some() && t.parent.is_some();
+            for parent in routing.ancestors(id) {
+                if let Some(&inherited) = selected.get(&parent) {
+                    if inherited == chosen { independent = false; }
+                    if inherited.is_none() && color.is_none() { continue }
+                    color = color.or(inherited);
+                } else if let Some(p) = routing.track(parent) {
+                    color = color.or(p.color);
+                }
+                break;
+            }
+            edits.push(Edit::Color { id: t.id, color, independent });
+        }
+        edits
+    }
+
     /// The edit giving each of `t` its colour from `pick`, by its place in `t`.
     fn colour_edit(&self, t: &Target, mut pick: impl FnMut(usize) -> Option<Rgb>) -> Option<Edit> {
         let mut steps: Vec<Edit> = match t {
-            Target::Tracks(ids) => ids.iter().enumerate().map(|(k, &id)| Edit::Color { id, color: pick(k) }).collect(),
+            Target::Tracks(ids) => self.track_colour_edits(ids, pick),
             Target::Items(ids) => ids.iter().enumerate().map(|(k, &id)| Edit::ItemColor { id, color: pick(k) }).collect(),
             Target::Takes(ids) => ids.iter().enumerate().filter_map(|(k, &id)| Some(Edit::TakeColor { id, take: self.item_by_id(id)?.active_take, color: pick(k) })).collect(),
             Target::Marker(k) => {
@@ -335,7 +375,10 @@ impl State {
                 }
             }
         }
-        self.set_colours(&Target::Tracks(ids), |k| colours[k]);
+        if !ids.is_empty() {
+            let steps = ids.into_iter().zip(colours).map(|(id, color)| Edit::Color { id, color, independent: false }).collect();
+            self.edit("Colour children", Edit::Batch(steps));
+        }
     }
 
     /// Run colour command `a` on the selected tracks or items.
@@ -486,7 +529,7 @@ impl State {
         if !p.live {
             return;
         }
-        if p.before.iter().all(|&b| b == p.chosen) {
+        if p.before.iter().all(|&b| b == p.chosen) && !(self.settings.parent_colours && matches!(p.target, Target::Tracks(_))) {
             self.gesture(p.target.undo(), Edit::Batch(Vec::new()), Gesture::Cancel);
             return;
         }
@@ -626,6 +669,33 @@ mod tests {
         assert_eq!(colours(&s), [None; 4]);
         s.undo();
         assert_eq!(colours(&s), c, "one undo brings them all back");
+    }
+
+    #[test]
+    fn direct_colours_protect_nested_branches_until_reset() {
+        let (mut s, ids) = tracks(4);
+        s.settings.parent_colours = true;
+        s.project.tracks[0].collapsed = true;
+        s.project.tracks[1].parent = Some(ids[0]);
+        s.project.tracks[2].parent = Some(ids[1]);
+        s.project.tracks[3].parent = Some(ids[0]);
+        let folder = Target::Tracks(vec![ids[0]]);
+        let child = Target::Tracks(vec![ids[1]]);
+        let (red, blue) = (Some(Rgb(0xff0000)), Some(Rgb(0x0000ff)));
+        s.set_colour(&folder, red);
+        assert_eq!(colours(&s), vec![red; 4]);
+        s.set_colour(&child, blue);
+        s.set_colour(&folder, None);
+        assert_eq!(colours(&s), [None, blue, blue, None]);
+        s.undo();
+        assert_eq!(colours(&s), [red, blue, blue, red]);
+        s.set_colour(&child, None);
+        assert_eq!(colours(&s), vec![red; 4]);
+        s.undo();
+        assert!(s.project.tracks[1].color_override);
+        s.set_colour(&child, None);
+        s.set_colour(&folder, blue);
+        assert_eq!(colours(&s), vec![blue; 4]);
     }
 
     #[test]

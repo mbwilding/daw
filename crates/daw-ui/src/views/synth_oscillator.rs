@@ -165,7 +165,7 @@ fn pick_sfz(s: &mut State, tx: &mut Tx, id: Inst, o: usize) {
 
 /// A row of a panel: a small name, then its controls.
 fn section(name: &str, items: impl IntoIterator<Item = El>) -> El {
-    row().gap(0.0).center_y().child(text(name.to_uppercase()).font(TINY).color(FAINT()).w(LABEL_W)).child(row().gap(0.0).center_y().children(items))
+    row().gap(0.0).center_y().child(text(name.to_uppercase()).font(TINY).color(FAINT()).w(LABEL_W)).child(row().gap(4.0).center_y().children(items))
 }
 
 /// What the oscillator plays: its table or file, and what loads or edits it.
@@ -280,7 +280,7 @@ pub fn panel(s: &State, syn: &Synthesiser, id: Inst, o: usize) -> El {
         source_row(s, syn, id, o),
         display(s, syn, id, o, c),
         col()
-            .gap(0.0)
+            .gap(4.0)
             .child(section("Pitch", [octave, pitch, dial(syn, id, b + OSC_FINE, "Fine", c), dial(syn, id, b + OSC_COARSE, "Coarse", c)]))
             .child(section("Unison", [voices, dial(syn, id, b + OSC_DETUNE, "Detune", c), dial(syn, id, b + OSC_BLEND, "Blend", c), dial(syn, id, b + OSC_WIDTH, "Width", c)]))
             .child(section(start, [dial(syn, id, b + OSC_POSITION, if start == "Wave" { "Position" } else { "Start" }, c), dial(syn, id, b + OSC_PHASE, "Phase", c), dial(syn, id, b + OSC_RANDOM_PHASE, "Random", c)]))

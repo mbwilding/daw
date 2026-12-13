@@ -380,19 +380,18 @@ impl State {
 
     pub fn dock_h(&self) -> f32 {
         let sizes = &self.settings.sizes;
-        // Keep the default arrangement viewport when the palette is visible.
         // Explicit panel heights always win.
         let mut h = sizes.dock_for(self.dock);
-        if sizes.saved_height(self.dock).is_none() {
-            if !self.settings.hide_track_colours { h -= track_colours::HEIGHT; }
-            if self.timing_height() > 0.0 { h -= self.timing_height() + arrange::ROW_H; }
+        if sizes.saved_height(self.dock).is_none() && self.timing_height() > 0.0 {
+            h -= self.timing_height() + arrange::ROW_H;
         }
         h.max(daw_core::layout::DOCK_MIN).min(self.dock_most())
     }
 
     /// How wide the browser can be: until the arrange is down to its track panel and some lanes.
     pub fn browser_most(&self) -> f32 {
-        (self.lives.screen_w.get() - arrange::LEAST_W).max(daw_core::layout::BROWSER_MIN)
+        let palette = if self.settings.hide_track_colours { 0.0 } else { track_colours::WIDTH };
+        (self.lives.screen_w.get() - arrange::LEAST_W - palette).max(daw_core::layout::BROWSER_MIN)
     }
 
     pub fn browser_w(&self) -> f32 {
@@ -434,7 +433,10 @@ fn browser_edge(folded: bool) -> El {
 pub fn root(s: &State, z: Sizes) -> El {
     if s.fx_full && !s.windows.iter().any(|(p, _)| *p == crate::app::Dock::Fx) {
         let editor = dock::body(s, crate::app::Dock::Fx, mixer::Geo::fit(None, None, s.project.tracks.len()));
-        return el().key("root").w_full().h_full().fill(BG()).on_any_press(any_press).child(editor);
+        return col().key("root").w_full().h_full().fill(BG()).on_any_press(any_press)
+            .children((z.chrome.height > 0.0).then(|| row().w_full().h(z.chrome.height).window_drag().fill(PANEL())
+                .pl(z.chrome.leading + 16.0).pr(z.chrome.trailing + 16.0).center_y().child(text(s.project.name.clone()).font(NAME).color(TEXT_2()).truncate())))
+            .child(el().grow(1.0).min_h(0.0).w_full().child(editor));
     }
     let body = row()
         .key("arrange-screen")
@@ -442,13 +444,12 @@ pub fn root(s: &State, z: Sizes) -> El {
         .min_h(0.0)
         .child(browser::view(s))
         .child(browser_edge(s.settings.hide_browser))
-        .child(col().grow(1.0).min_w(0.0)
-            .children((!s.settings.hide_track_colours).then(|| track_colours::view(s)))
-            .child(col().key("work").grow(1.0).min_h(0.0)
+        .children((!s.settings.hide_track_colours).then(|| track_colours::view(s)))
+        .child(col().key("work").grow(1.0).min_w(0.0).min_h(0.0)
                 .children(crate::tighten::panel(s))
                 .children(crate::tighten::controls(s))
                 .child(arrange::view(s, z.arrange_h))
-                .child(dock::view(s, mixer::Geo::docked(z.dock, z.dock_fader_h, s.project.tracks.len())))));
+                .child(dock::view(s, mixer::Geo::docked(z.dock, z.dock_fader_h, s.project.tracks.len()))));
     let mut root = el()
         .key("root")
         .w_full()
