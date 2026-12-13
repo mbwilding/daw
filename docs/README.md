@@ -119,7 +119,7 @@ A track is stereo unless its Mono switch (beside the pan in the mixer, or Mono i
 
 ## Sidechains
 
-The built-in compressor, gate, limiter, de-esser, multiband and EQ, and any plugin with a sidechain input (a second CLAP input port, a VST3 aux input bus, an AU's second input bus, or a VST2 plugin's third and fourth inputs), show a Key picker in the FX tab. Pick another track and its sound, after its effects and before its fader, drives the effect, even with that track muted. The key can also come from another of the track's own pairs, such as 3/4, when it has more than two channels. Over MCP, it's the `sidechain` field of an FX slot.
+The built-in compressor, gate, limiter, de-esser, multiband and EQ, and any plugin with a sidechain input (a second CLAP input port, a VST3 aux input bus, an AU's second input bus, or a VST2 plugin's third and fourth inputs), show a Key picker in the FX tab. Pick another track and its sound, after its effects and before its fader, drives the effect, even with that track muted. Delay compensation lines up an external key with the input of its receiving insert, including latency from earlier effects in that chain. The key can also come from another of the track's own pairs, such as 3/4, when it has more than two channels. Over MCP, it's the `sidechain` field of an FX slot.
 
 ## Plugins in their own process
 
@@ -163,6 +163,8 @@ Effects with no extension, as many of REAPER's are, need the file type set by ha
 Right-click a track's R for REAPER's record arm menu. The input is none, a mono or stereo device input, or MIDI: every MIDI input or one by name, on every channel or one, so two keyboards can play and record into two tracks at once. Adding an instrument to a track still on the default input turns it to every MIDI input, as REAPER's new instrument tracks are. Under the inputs are REAPER's record modes: input makes new items; MIDI overdub plays into the MIDI item where recording starts, keeping what's there; MIDI replace replaces what's there across the recorded time, touch-replace only while a note is held and latch-replace from the first note on; disable leaves the track armed for monitoring only. A REAPER project's record inputs and modes come in with it. The input and mode are this machine's, not shared when collaborating; over MCP they're the `edit` tool's `SetInput` and `SetRecordMode`.
 
 ## Mixer and routing
+
+Select one or more tracks and click a swatch above the arrangement to colour them together. The crossed swatch restores the default and **+** opens the custom colour picker. Scroll the row horizontally for more colours. **View > Track colours** toggles the row.
 
 Preferences > Appearance > Interface size scales the whole interface, every window included, from 75% to 250% (Larger and Smaller step through the sizes, and each is an action, so MCP's `command` tool sets it too). It works as a browser's page zoom does, so lines, icons and text stay sharp at every size. REAPER leaves this to its theme and the system's scaling; here it's one setting.
 
@@ -292,7 +294,7 @@ Imported REAPER volume and pan envelopes apply alongside the static track, maste
 
 On REAPER import, disabled envelopes stay disabled even if all their points live inside automation items. Track and master plug-in lanes can resolve when the plug-in loads for an offline render. A missing plug-in leaves its lane waiting. Check the result when using a different plug-in version, as the saved parameter index may refer to a different control.
 
-The mixer splits gain ramps at envelope points and item boundaries so a brief square mute inside a block is audible. Hosted plug-in automation follows points and item repeats inside the block, with intermediate values sampled every 8 frames for a single VST3 parameter lane and every 16 frames otherwise. Built-in effect parameters update once per block.
+The mixer splits gain ramps at envelope points and item boundaries so a brief square mute inside a block is audible. Hosted plug-in automation follows points and item repeats inside the block, with intermediate values sampled every 8 frames for VST3 when the active lanes fit the event budget (normally up to 23 lanes), and every 16 frames otherwise. Built-in effect parameters update once per block.
 
 Right click an automation lane for Insert automation item: it covers the time selection, or a bar from where you clicked, and starts as a copy of the line there. Where an item sits, its pattern plays in place of the lane's line. Edit its points like the lane's, drag its tab to move it and its right edge to make it longer, which repeats the pattern. Its tab's menu duplicates it, makes a pooled copy whose pattern follows every edit to the original, stops it repeating, glues it into the line or removes it. Over MCP, items are part of a lane in the `SetAutomation` edit.
 

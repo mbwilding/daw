@@ -265,6 +265,32 @@ pub struct Processor {
     _alive: std::sync::Arc<()>,
 }
 
+/// Lanes arrive one at a time, already ordered within each lane. Preserve the
+/// arrival order of simultaneous events without shifting the queue on every
+/// insertion or allocating scratch storage for a stable sort.
+fn order_points(points: &mut [ParamPoint]) {
+    if points.is_sorted_by_key(|p| p.frame) { return }
+    const { assert!(MAX_POINTS <= u16::MAX as usize) }
+    let mut indices = [0u16; MAX_POINTS];
+    let order = &mut indices[..points.len()];
+    for (i, slot) in order.iter_mut().enumerate() { *slot = i as u16; }
+    order.sort_unstable_by_key(|&i| (points[i as usize].frame, i));
+    // Each entry is the source for that destination. Follow each cycle once.
+    for i in 0..order.len() {
+        if order[i] as usize == i { continue }
+        let first = points[i];
+        let mut dst = i;
+        loop {
+            let src = order[dst] as usize;
+            order[dst] = dst as u16;
+            if src == i { break }
+            points[dst] = points[src];
+            dst = src;
+        }
+        points[dst] = first;
+    }
+}
+
 impl Processor {
     pub(crate) fn new(audio: Box<dyn Audio>, max_frames: usize, rate: f64, vst3: bool, alive: std::sync::Arc<()>) -> Self {
         let buf = || vec![0.0; max_frames].into_boxed_slice();
@@ -305,12 +331,7 @@ impl Processor {
         if self.scheduled >= self.points.len() {
             return false;
         }
-        let mut k = self.scheduled;
-        while k > 0 && self.points[k - 1].frame > point.frame {
-            self.points[k] = self.points[k - 1];
-            k -= 1;
-        }
-        self.points[k] = point;
+        self.points[self.scheduled] = point;
         self.scheduled += 1;
         true
     }
@@ -365,6 +386,7 @@ impl Processor {
             self.step_frames.clear();
             return;
         }
+        order_points(&mut self.points[..points]);
         let max = self.input[0].len();
         let all = self.input.len();
         let width = all.min(2 + 2 * pairs.len());
@@ -586,6 +608,21 @@ mod tests {
                 io.output[1][i] = io.key.unwrap()[1][i];
                 self.extra[i] = self.gain;
             }
+        }
+    }
+
+    #[test]
+    fn interleaved_automation_is_stable_at_capacity_without_allocating() {
+        for n in [0, 1, 3, 33, 257, MAX_POINTS] {
+            let mut changes: Vec<_> = (0..n).map(|i| ParamPoint {
+                frame: ((i * 73) % 113) as u32,
+                id: (i / 33) as u32,
+                value: i as f64,
+            }).collect();
+            let mut expected = changes.clone();
+            expected.sort_by_key(|p| p.frame);
+            assert_no_alloc::assert_no_alloc(|| order_points(&mut changes));
+            assert_eq!(changes, expected);
         }
     }
 

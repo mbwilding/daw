@@ -24,6 +24,8 @@ def fixture(folder, name):
     send = name == "send"
     if send:
         media = media.rsplit(">", 1)[0] + "<TRACK\nAUXRECV 0 0 0.5 0 0 0 0 0 0 -1:U 0 -1 ''\n>\n>\n"
+    # Mode changes the plug-in's note names, leaving the gain reference intact.
+    mode = "<PARMENV 1 0 1 0\nACT 1 -1\nPT 0 0 1\nPT 1.3 1 1\nPT 1.9 0 1\n>\n" if name == "multi" else ""
     # REAPER VST3 stereo pin masks and length-prefixed component/controller state.
     state = b"gain=0\nmode=0\n"
     body = struct.pack("<II", len(state), 1) + state + bytes(8)
@@ -41,16 +43,16 @@ AAAQAAAA
 >
 <PARMENV 0 0 1 0.83333333333333
 ACT 1 -1
-{RAMP if name == 'ramp' else PULSE}
+{RAMP if name in ('ramp', 'multi') else PULSE}
 >
-WAK 0 0
+{mode}WAK 0 0
 >
 {media}"""
 
 
 def ideal(name):
     for frame in range(4 * RATE):
-        if name == "ramp":
+        if name in ("ramp", "multi"):
             db = -6 - 18 * max(0, 1 - abs(frame / RATE - 1))
         elif name == "bypass":
             db = 0
@@ -91,7 +93,7 @@ def check(args, folder):
     with wave.open(str(folder / "dc.wav"), "wb") as wav:
         wav.setparams((2, 2, RATE, 0, "NONE", ""))
         wav.writeframes(struct.pack("<hh", 16384, 8192) * (RATE * 4))
-    for name in ("pulse", "send", "bypass", "ramp"):
+    for name in ("pulse", "send", "bypass", "ramp", "multi"):
         rpp = folder / f"{name}.rpp"
         rpp.write_text(fixture(folder, name), encoding="utf-8")
         out = folder / "daw.wav"
@@ -103,7 +105,7 @@ def check(args, folder):
         diff = residual_db(actual, ref)
         print(f"{name}: daw vs ideal {a:.2f}, REAPER vs ideal {b:.2f}, "
               f"between hosts {diff:.2f} dBFS RMS", flush=True)
-        if name == "ramp":
+        if name in ("ramp", "multi"):
             if a > -96 or b > -45:
                 raise RuntimeError("Excessive ramp error")
         elif diff > -140 or any(max(abs(x - y) for x, y in zip(data, ideal(name), strict=True))

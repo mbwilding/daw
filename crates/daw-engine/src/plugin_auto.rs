@@ -201,11 +201,12 @@ pub fn fill(g: &mut crate::graph::Graph, project: &daw_core::Project, rate: f64,
                 mods.push((m.clone(), t, link));
             }
             *auto = PluginAuto::new(own, mods, rate);
-            // A single VST3 ramp can use a finer grid without interleaving multiple
-            // sorted queues on the audio thread. Keep the same clock live and offline.
+            // Budget the dense grid for a full block, reserving a quarter of the
+            // queue for authored points, item boundaries and discontinuities.
+            const RAMP_POINTS: usize = crate::graph::MAX_BLOCK.div_ceil(STEP / 2) + 1;
             if slot.format == daw_core::PluginFormat::Vst3
                 && let Some(a) = auto
-                && a.lanes.len() == 1
+                && a.lanes.len() * RAMP_POINTS + a.mods.len() <= daw_host::MAX_POINTS * 3 / 4
             {
                 a.step = STEP / 2;
             }

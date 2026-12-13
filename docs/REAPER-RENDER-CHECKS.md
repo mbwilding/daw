@@ -163,13 +163,29 @@ The script creates a temporary portable daw installation and a disposable REAPER
 | Insert bypassed | Identical | Identical | Identical |
 | Linear ramp from −6 to −24 dB and back | −98.23 | −55.26 | −55.30 |
 
-All differences are in dBFS RMS. Test Gain holds each value until the next queued event. The ramp therefore measures event spacing as well as gain conversion. The previous 16-frame grid measured −91.77 dBFS against the ideal ramp. For one VST3 lane the engine now uses 8 frames, with a −96 dBFS regression limit. Multiple lanes keep the 16-frame spacing to bound queue insertion costs. Other plug-ins may smooth parameter changes differently.
+All differences are in dBFS RMS. Test Gain holds each value until the next queued event. The ramp therefore measures event spacing as well as gain conversion. The previous 16-frame grid measured −91.77 dBFS against the ideal ramp. Both the single-lane test and a second test with simultaneous mode automation enforce a −96 dBFS limit. The engine uses an 8-frame grid for VST3 when the lanes and modulators fit in three quarters of the 1,024-event buffer. This covers 23 ramps per insert without modulation. Denser chains retain the 16-frame grid. The host orders interleaved events once per block while preserving same-frame order. Other plug-ins may smooth parameter changes differently.
+
+### Third-party VST3 controls
+
+These four-second 48 kHz stereo float measurements compare two renders in each host with REAPER 7.86. Each row used a separate project saved in REAPER. The controls had no automation. Square steps at frames 60,000 and 120,000 were then moved to 60,416 and 120,832 in a second copy so each fell on a 1,024-frame boundary. Each value is the cross-host RMS residual in dBFS. All same-host repeats matched sample for sample.
+
+| Plug-in | Control | Original steps | Aligned steps |
+| --- | ---: | ---: | ---: |
+| FabFilter Pro-Q 4.1.2 | Identical | -122.62 | -140.42 |
+| Ozone 12 Imager 12.2.0 | Identical | -56.17 | Identical |
+| Serum 2.1.5 | -255.62 | -41.47 | -177.15 |
+
+Pro-Q 4 used band 1 with normalized gain 0.65 to 0.35 and frequency 0.55 to 0.65. Imager used band 1 width 0.8 to 0.25 and linked output gain 0.91 to 0.93506491. Serum played four MIDI notes with main volume 0.5 to 0.3. All values returned to their starting level at the second step.
+
+In REAPER the two Imager tests already differ at frame 59,392, before either first step. This points to block-dependent processing. Aligning points is a diagnostic only. The engine retains the authored time. These results apply to the tested patches, controls and block sizes.
 
 ## VST3 comparison
 
 For the plug-in test, use two tracks with two takes each. Select the second take on the left and first on the right. Insert Neural DSP Archetype Plini 2.0.1 VST3 on each track in REAPER and save the RPP there. Check that both hosts load the plug-ins. Repeat with parameter index 0 set to 0.5, stepped down to 0.2 for seconds 2–3 and then restored to 0.5 on both instances.
 
 The automated section measured −36.09 dBFS in daw and −35.85 dBFS in REAPER. The full automated renders differed by −43.04 dBFS RMS in the initial run and −43.23 dBFS RMS after the offline timing change. Two renders without automation in REAPER itself differed by −42.93 dBFS RMS. Repeat the same-host check before attributing differences to the importer.
+
+A further test with Plini reverb off measured -77.00 dBFS RMS between hosts for the original automation at frames 96,000 and 144,000. The difference fell to -86.26 dBFS after moving the steps to frames 96,256 and 144,384. Without automation it measured -87.12 dBFS. The two REAPER renders of the aligned case differed by -83.80 dBFS. Timing accounts for some of the discrepancy, while smaller residuals overlap REAPER's own variability.
 
 ### Checking plug-in timing separately from repeatability
 
