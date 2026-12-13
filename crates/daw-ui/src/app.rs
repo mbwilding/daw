@@ -2041,6 +2041,7 @@ pub(crate) fn tick(s: &mut State, t: f64) -> bool {
         s.finish_automation();
         rebuild = true;
     }
+    let secs = feed.audible_secs(rate);
     if feed.playing {
         let bar = s.project.tempo.to_bars(secs);
         if bar > s.view + s.bars as f64 * 0.98 || bar < s.view {
@@ -2082,11 +2083,12 @@ pub(crate) fn tick(s: &mut State, t: f64) -> bool {
 
 /// Copy the engine's levels into `to`, keeping its room for the tracks.
 fn copy_feed(to: &mut daw_engine::Feed, from: &daw_engine::Feed) {
-    let daw_engine::Feed { generation, pos, seeks, playing, tracks, master, master_wide, master_channels, load, previewing, misses, pre, power, frames } = from;
+    let daw_engine::Feed { generation, pos, presentation, seeks, playing, tracks, master, master_wide, master_channels, load, previewing, misses, pre, power, frames } = from;
     to.tracks.clone_from(tracks);
     to.pre.clone_from(pre);
     to.power.clone_from(power);
     to.frames = *frames;
+    to.presentation = *presentation;
     (to.master_wide, to.master_channels) = (*master_wide, *master_channels);
     (to.generation, to.pos, to.seeks, to.playing, to.master, to.load, to.previewing, to.misses) = (*generation, *pos, *seeks, *playing, *master, *load, *previewing, *misses);
 }

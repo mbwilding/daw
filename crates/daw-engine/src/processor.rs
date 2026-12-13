@@ -86,6 +86,8 @@ pub const MASTER_CHANNELS: usize = daw_core::chans::MAX_CHANNELS as usize;
 pub struct Feed {
     pub generation: u64,
     pub pos: i64,
+    /// Presentation clock for display only. Recording and automation use the transport.
+    pub presentation: Option<Presentation>,
     /// How many seeks `pos` has taken in, to tell one from before the latest.
     pub seeks: u64,
     pub playing: bool,
@@ -108,11 +110,60 @@ pub struct Feed {
 
 impl Default for Feed {
     fn default() -> Self {
-        Self { generation: 0, pos: 0, seeks: 0, playing: false, tracks: Vec::new(), master: [0.0; 2], master_wide: [0.0; MASTER_CHANNELS], master_channels: 2, load: 0.0, previewing: false, misses: 0, pre: Vec::new(), power: Vec::new(), frames: 0 }
+        Self { generation: 0, pos: 0, presentation: None, seeks: 0, playing: false, tracks: Vec::new(), master: [0.0; 2], master_wide: [0.0; MASTER_CHANNELS], master_channels: 2, load: 0.0, previewing: false, misses: 0, pre: Vec::new(), power: Vec::new(), frames: 0 }
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct Presentation {
+    at: Instant,
+    frame: f64,
+    speed: f64,
+    limit: usize,
+}
+
+impl Presentation {
+    fn position(self, elapsed_frames: f64) -> f64 {
+        self.frame + self.speed * elapsed_frames.min(self.limit as f64)
+    }
+}
+
+/// Map device frames back to source frames across loops and play-rate changes.
+/// Storage is reserved before audio starts. A steady transport needs just one entry.
+struct Playhead(std::collections::VecDeque<(i64, f64, f64)>);
+
+impl Playhead {
+    fn new() -> Self {
+        Self(std::collections::VecDeque::with_capacity(4096))
+    }
+
+    fn note(&mut self, clock: i64, span: Span<'_>) {
+        let pos = span.time(0);
+        let speed = span.rate();
+        if let Some(&(from, start, pace)) = self.0.back()
+            && pace == speed && (start + (clock - from) as f64 * pace - pos).abs() < 1e-6 {
+            return;
+        }
+        if self.0.len() == self.0.capacity() {
+            self.0.pop_front();
+        }
+        self.0.push_back((clock, pos, speed));
+    }
+
+    fn at(&self, clock: i64, at: Instant, frames: usize) -> Option<Presentation> {
+        let next = self.0.partition_point(|&(from, _, _)| from <= clock);
+        let &(from, pos, speed) = self.0.get(next.saturating_sub(1))?;
+        let limit = self.0.get(next).map_or(frames, |&(end, _, _)| frames.min((end - clock) as usize));
+        Some(Presentation { at, frame: pos + (clock - from).max(0) as f64 * speed, speed: if clock < from { 0.0 } else { speed }, limit })
     }
 }
 
 impl Feed {
+    /// Timeline seconds reaching the speakers, interpolated only within the current buffer.
+    pub fn audible_secs(&self, rate: f64) -> f64 {
+        self.presentation.map_or(self.pos as f64, |p| p.position(p.at.elapsed().as_secs_f64() * rate)) / rate
+    }
+
     /// A feed with room for `tracks` tracks' levels.
     pub(crate) fn with_room(tracks: usize) -> Self {
         let mut feed = Self::default();
@@ -942,6 +993,7 @@ pub struct Processor {
     playing: bool,
     pos: i64,
     start_pos: i64,
+    playhead: Playhead,
     /// Where the click is while it counts in, the transport waiting at `pos`.
     count_in: Option<i64>,
     click: Click,
@@ -1078,6 +1130,7 @@ impl Processor {
             playing: false,
             pos: 0,
             start_pos: 0,
+            playhead: Playhead::new(),
             count_in: None,
             click: Click { at: usize::MAX, voice: 1, sample_rate },
             quiet_beat: None,
@@ -1179,6 +1232,7 @@ impl Processor {
     }
 
     fn roll(&mut self) {
+        self.playhead.0.clear();
         self.playing = true;
         self.chase();
         self.shared.reset_analysis.store(true, Ordering::Relaxed);
@@ -1426,7 +1480,7 @@ impl Processor {
             self.load = self.load * 0.9 + 0.1 * used;
             self.shared.worst.fetch_max(used.to_bits(), Ordering::Relaxed);
         }
-        self.publish();
+        self.publish(started, frames);
         self.shared.cycles.fetch_add(1, Ordering::SeqCst);
     }
 
@@ -1644,6 +1698,7 @@ impl Processor {
                 }
                 Ok(Command::Seek(pos)) => {
                     self.jumps += 1;
+                    self.playhead.0.clear();
                     self.seeks += 1;
                     self.release_all(0);
                     self.pos = pos.max(0);
@@ -1712,6 +1767,9 @@ impl Processor {
                 *c += moved;
             }
             return;
+        }
+        if self.playing && !self.exporting {
+            self.playhead.note(self.clock + offset as i64, span);
         }
         let g = &mut *self.graph;
         for buf in g.buffers.iter_mut().chain(g.extra.iter_mut().flat_map(|e| e.iter_mut())) {
@@ -2039,7 +2097,7 @@ impl Processor {
         }
     }
 
-    fn publish(&mut self) {
+    fn publish(&mut self, started: Instant, frames: usize) {
         let levels = &self.graph.meters;
         let active = self.playing || self.preview.is_some() || self.master_peak.iter().any(|&p| p > 1e-5) || levels.tracks.iter().chain(&levels.pre).any(|p| p[0] > 1e-5 || p[1] > 1e-5);
         let feed = self.feed.input_buffer_mut();
@@ -2058,6 +2116,15 @@ impl Processor {
             None => self.pos,
         };
         feed.playing = self.playing || self.count_in.is_some();
+        feed.presentation = if self.playing && !self.exporting {
+            // out_delay already includes the render-ahead queue. Start from the
+            // first frame of this callback, not the transport at the end of it.
+            let queued = (self.out_delay as f64 * self.sample_rate as f64 / 1e9).round() as i64;
+            let heard = self.clock - frames as i64 - self.graph.latency as i64 - queued;
+            self.playhead.at(heard, started, frames)
+        } else {
+            None
+        };
         feed.tracks[..count].copy_from_slice(&levels.tracks[..count]);
         feed.pre[..count].copy_from_slice(&levels.pre[..count]);
         feed.power[..count].copy_from_slice(&levels.power[..count]);
@@ -2467,6 +2534,54 @@ impl Idle {
     fn resting(&self, rate: usize) -> bool {
         self.silent >= rate || self.quiet >= 2 * rate
     }
+}
+
+#[test]
+fn playhead_follows_the_delayed_audio_without_changing_transport() {
+    let mut p = daw_core::Project { metronome: false, ..Default::default() };
+    let mut track = p.new_track();
+    track.items.push(daw_core::Item::audio("pulse.wav", 0.0, 1.0));
+    p.tracks.push(track);
+    p.master.fx.push(daw_core::FxSlot::builtin(daw_core::Builtin::new("Limiter").unwrap()));
+    let mut signal = vec![0.0; 48_000];
+    signal[4096] = 0.5;
+    let clip = Arc::new(Clip::from_planes("pulse.wav", 48_000, [signal.clone(), signal]));
+    let (mut engine, mut proc) = crate::Engine::offline(&p, 48_000);
+    engine.sync(&p, |_| Some(clip.clone()));
+    assert!(engine.latency() > 0);
+    proc.set_lead(64);
+    proc.set_output_delay(4_000_000); // 192 frames including the 64 queued frames
+    engine.play();
+    let mut out = [0.0; 128];
+    let mut pulse = None;
+    for block in 0..100 {
+        assert_no_alloc::assert_no_alloc(|| proc.process(&mut out, 2));
+        let feed = engine.feed();
+        let shown = feed.presentation.unwrap();
+        assert_eq!(feed.pos, block * 64);
+        if let Some(i) = out.chunks_exact(2).position(|f| f[0].abs() > 0.1) {
+            pulse = Some((block + 3, i));
+        }
+        if let Some((when, offset)) = pulse && block == when {
+            assert!((shown.position(offset as f64) - 4096.0).abs() <= 1.0);
+        }
+    }
+    assert!(pulse.is_some());
+    engine.seek(5.0);
+    proc.process(&mut out, 2);
+    assert_eq!(engine.feed().audible_secs(48_000.0), 5.0);
+    engine.pause();
+    proc.process(&mut out, 2);
+    assert!(engine.feed().presentation.is_none());
+}
+
+#[test]
+fn playhead_keeps_loop_wraps_and_rate_changes_in_device_time() {
+    let mut head = Playhead::new();
+    head.note(0, Span { pos: 800, at: &[0.0, 1.0, 2.0], unit: true, keep: false });
+    head.note(2, Span { pos: 100, at: &[0.0, 0.5, 1.0], unit: false, keep: false });
+    assert_eq!(head.at(1, Instant::now(), 2).unwrap().position(0.0), 801.0);
+    assert_eq!(head.at(2, Instant::now(), 2).unwrap().position(1.0), 100.5);
 }
 
 #[test]
