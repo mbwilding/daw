@@ -506,6 +506,7 @@ fn options_menu(s: &State) -> PopupMenu {
     );
     let snap = append(PopupMenu::new().item(item("snap", "Enable snapping").checked(s.snap)).separator(), &crate::grid::menu(s.grid));
     PopupMenu::new()
+        .submenu("Guitar timing after recording", crate::tighten::record_menu(s))
         .item(item("punch", "Record mode: time selection auto-punch").checked(s.settings.record.punch))
         .separator()
         .item(item("auto-crossfade", "Auto-crossfade media items when editing").checked(s.project.auto_crossfade))
@@ -685,6 +686,7 @@ pub enum Cmd {
     CountIn,
     PreRoll,
     FileType,
+    GuitarTiming(daw_core::settings::GuitarTiming),
     Punch,
     Record,
     Grid(crate::grid::Grid),
@@ -1180,6 +1182,9 @@ impl Cmd {
             "count-in" => Cmd::CountIn,
             "pre-roll" => Cmd::PreRoll,
             "file-type" => Cmd::FileType,
+            "record-guitar-off" => Cmd::GuitarTiming(daw_core::settings::GuitarTiming::Off),
+            "record-guitar-preview" => Cmd::GuitarTiming(daw_core::settings::GuitarTiming::Preview),
+            "record-guitar-apply" => Cmd::GuitarTiming(daw_core::settings::GuitarTiming::Apply),
             "punch" => Cmd::Punch,
             "record" => Cmd::Record,
             g if g.starts_with("grid-") => Cmd::Grid(crate::grid::Grid::parse(&g[5..])?),
@@ -1795,6 +1800,10 @@ pub fn run(s: &mut State, cmd: Cmd) -> Ran {
         Cmd::RateUp => s.set_play_rate(s.play_rate * SEMITONE),
         Cmd::RateDown => s.set_play_rate(s.play_rate / SEMITONE),
         Cmd::KeepPitch => s.toggle_preserve_pitch(),
+        Cmd::GuitarTiming(mode) => {
+            s.settings.record.guitar_timing = mode;
+            s.save_settings();
+        }
         Cmd::Punch => {
             s.settings.record.punch = !s.settings.record.punch;
             s.save_settings();

@@ -202,6 +202,11 @@ impl State {
     /// Put a finished take in as one undo step, with what went wrong while it recorded.
     fn commit_recording(&mut self, done: Option<Result<Vec<Recording>, String>>, rate: f64, rec: Rec, overruns: u64, dropouts: u64) {
         let mut edits = Vec::new();
+        let mut files = Vec::new();
+        if self.settings.record.guitar_timing != daw_core::settings::GuitarTiming::Off && dropouts == 0 && overruns == 0
+            && let Some(Ok(list)) = &done {
+            files.extend(list.iter().flat_map(|r| r.files.iter().cloned()));
+        }
         match done {
             Some(Ok(list)) => edits.extend(self.audio_edits(list, rate, &rec)),
             Some(Err(e)) => self.notice = Some(format!("Recording failed: {e}")),
@@ -211,6 +216,7 @@ impl State {
         let count = edits.len();
         if count > 0 {
             self.edit("Record", Edit::Batch(edits));
+            if !files.is_empty() { self.queue_guitar_timing(files); }
             self.notice = Some(if count == 1 { "Recorded 1 track".into() } else { format!("Recorded {count} tracks") });
         }
         if dropouts > 0 {
@@ -680,6 +686,52 @@ mod tests {
         assert_eq!((items[1].takes.len(), items[1].active_take), (3, 2));
         s.undo();
         assert_eq!(s.project.track(id).unwrap().items[1].takes.len(), 1);
+    }
+
+    #[test]
+    fn guitar_auto_edit_corrects_each_loop_pass_independently_and_undo_keeps_the_recording() {
+        for fixed in [false, true] {
+            let (mut s, id) = one_track();
+            s.settings.record.guitar_timing = daw_core::settings::GuitarTiming::Apply;
+            let mut old = Item::audio("old.wav", 0.0, 2.0);
+            old.stretch.push(daw_core::StretchMarker::new(0.5, 0.52));
+            s.edit("Add", Edit::InsertItem { track: id, index: 0, item: Box::new(old) });
+            if fixed { s.toggle_fixed_lanes(id); }
+            let recording = take("di", 0, 96000, id, 2);
+            for (path, delta) in recording.files.iter().zip([-480, 480]) {
+                let mut x = vec![0.0; 96000];
+                for k in 1..8 {
+                    let start = (12000 * k + delta) as usize;
+                    for (j, v) in x[start..start+6000].iter_mut().enumerate() {
+                        *v = (0.09 * j as f32).sin() * (-0.001 * j as f32).exp() * 0.5;
+                    }
+                }
+                s.media.insert(std::sync::Arc::new(daw_media::Clip::from_planes(path.clone(), 48000, [x.clone(), x])));
+            }
+            s.commit_recording(Some(Ok(vec![recording])), 48000.0, rec(Some((0.0, 2.0))).unwrap(), 0, 0);
+            let before = s.project.clone();
+            for _ in 0..500 {
+                s.timing_poll();
+                if s.project != before { break }
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            let track = s.project.track(id).unwrap();
+            if !fixed { assert_eq!(track.items[0].active_take, 2); }
+            for k in 0..3 {
+                let mut it = track.items[if fixed { k } else { 0 }].clone();
+                if !fixed { it.select_take(k); }
+                if k == 0 {
+                    assert_eq!(it.stretch, [daw_core::StretchMarker::new(0.5, 0.52)]);
+                } else {
+                    let original = if k == 1 { 0.49 } else { 0.51 };
+                    let warp = it.warp().unwrap_or_else(|| panic!("pass {k}, fixed {fixed}, {:?}", s.notice));
+                    let corrected = warp.pos_at(original);
+                    assert!((corrected - (0.5 + 0.25 * (original - 0.5))).abs() < 0.002, "{k} {corrected}");
+                }
+            }
+            s.undo();
+            assert_eq!(s.project, before);
+        }
     }
 
     #[test]

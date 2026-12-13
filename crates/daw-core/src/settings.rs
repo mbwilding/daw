@@ -733,6 +733,16 @@ pub enum Theme {
 pub struct RecordSettings {
     /// Keep only what falls inside the time selection.
     pub punch: bool,
+    #[serde(default)]
+    pub guitar_timing: GuitarTiming,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+pub enum GuitarTiming {
+    #[default]
+    Off,
+    Preview,
+    Apply,
 }
 
 /// How many recent projects are kept unless the settings say otherwise.
@@ -821,7 +831,7 @@ mod tests {
     fn settings_round_trip_and_default_when_missing() {
         let path = crate::scratch::path("daw-settings.yaml");
         assert_eq!(Settings::load(&path), Settings::default());
-        let s = Settings { audio: AudioSettings { host: Some("WASAPI".into()), device: Some("x".into()), sample_rate: Some(96_000), buffer: Some(128), input: Some("in".into()), ahead_ms: Some(100) }, record: RecordSettings { punch: true }, theme: Theme::Light, hide_browser: true, hide_dock: false, show_tempo: true, save_as: SaveAsSettings { subfolder: false, media: crate::gather::MediaMode::Move }, ..Settings::default() };
+        let s = Settings { audio: AudioSettings { host: Some("WASAPI".into()), device: Some("x".into()), sample_rate: Some(96_000), buffer: Some(128), input: Some("in".into()), ahead_ms: Some(100) }, record: RecordSettings { punch: true, ..Default::default() }, theme: Theme::Light, hide_browser: true, hide_dock: false, show_tempo: true, save_as: SaveAsSettings { subfolder: false, media: crate::gather::MediaMode::Move }, ..Settings::default() };
         s.save(&path).unwrap();
         assert_eq!(Settings::load(&path), s);
         let _ = std::fs::remove_file(path);

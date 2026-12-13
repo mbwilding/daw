@@ -1575,6 +1575,17 @@ fn take_lanes(s: &State, r: ItemRef, item: &Item, x: f32, w: f32, lane_h: f32, c
             let key = ((vw as i32, lane_h as i32, offset.to_bits(), item.length.to_bits(), span.0.to_bits(), span.1.to_bits(), active, live, clip.frames(), warp.as_ref().map_or(0, |w| w.key())), mode.label(), clip.source_channels, period.map(f64::to_bits), zoom.to_bits());
             strip = strip.child(memo(format!("lane-{}-{k}", item.id.0), key, || canvas(waveform(&clip.peaks, clip.rate, clip.source_channels, (offset, item.length, mode), warp.as_ref(), span, (vw, lane_h), tone, period, zoom)).absolute(a, 0.0).size(vw, lane_h)));
         }
+        if let Some(moves) = s.timing_moves(item, k) {
+            let mut marks = Shape::new();
+            for (from, to) in moves {
+                let start = len_w(s, from - item.position) - a;
+                let goal = len_w(s, to - item.position) - a;
+                if start.max(goal) < 0.0 || start.min(goal) > vw { continue }
+                marks = marks.rect([start, 0.0, 1.0, lane_h], AMBER())
+                    .rect([goal, 0.0, 1.5, lane_h], TEAL());
+            }
+            strip = strip.child(canvas(marks.view_box(vw, lane_h)).absolute(a, 0.0).size(vw, lane_h));
+        }
         strip = strip.child(text(format!("{}", k + 1)).font(TINY).color(if active { TEXT() } else { FAINT() }).absolute(a + 4.0, 0.0));
         strip
             .role("button")
@@ -2355,11 +2366,20 @@ fn take_marker_menu(_: &mut State, r: ItemRef, k: usize, at: rune_ui::PointerPre
 fn transient_marks(s: &State, item: &Item, w: f32, h: f32) -> Option<El> {
     let guides = item.take().map_or(&[][..], |t| t.guides.as_slice());
     let preview = s.split_preview(item.id);
-    if guides.is_empty() && preview.is_none() {
+    let moves = s.timing_moves(item, item.active_take);
+    if guides.is_empty() && preview.is_none() && moves.is_none() {
         return None;
     }
     let x = |t: f64| len_w(s, t - item.position);
     let mut sh = Shape::new();
+    if let Some(moves) = moves {
+        for (a,b) in moves {
+            let (a,b) = (x(a), x(b));
+            sh = sh.rect([a.min(b), BAR_H, (a-b).abs().max(1.0), 3.0], TEAL())
+                .rect([a, BAR_H, 1.0, h - BAR_H], AMBER())
+                .rect([b, BAR_H, 1.5, h - BAR_H], TEAL());
+        }
+    }
     for t in crate::transients::timeline(item, guides) {
         let x = x(t);
         let mut y = BAR_H;

@@ -443,7 +443,8 @@ pub fn root(s: &State, z: Sizes) -> El {
         .child(col().grow(1.0).min_w(0.0)
             .children((!s.settings.hide_track_colours).then(|| track_colours::view(s)))
             .child(col().key("work").grow(1.0).min_h(0.0)
-                .child(arrange::view(s, z.arrange_h))
+                .children(crate::tighten::controls(s))
+                .child(arrange::view(s, (z.arrange_h - s.timing_height()).max(0.0)))
                 .child(dock::view(s, mixer::Geo::docked(z.dock, z.dock_fader_h, s.project.tracks.len())))));
     let mut root = el()
         .key("root")

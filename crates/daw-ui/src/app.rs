@@ -365,6 +365,7 @@ pub struct State {
     /// The dynamic split dialog is open.
     pub split_dialog: bool,
     /// Where dynamic split would cut while its dialog is open.
+    pub timing: crate::tighten::Timing,
     pub split_preview: Option<crate::transients::SplitPreview>,
     /// Preferences or Project settings, while open.
     pub prefs: Option<views::prefs::Prefs>,
@@ -780,6 +781,7 @@ impl State {
             metronome_open: false,
             transient_dialog: false,
             split_dialog: false,
+            timing: Default::default(),
             split_preview: None,
             prefs: None,
             prefs_page: [0; 2],
@@ -1499,6 +1501,7 @@ impl State {
         self.autosave.replaced();
         self.history = History::default();
         self.transients = Default::default();
+        self.timing = Default::default();
         self.taps = Default::default();
         self.selected = self.project.tracks.first().map(|t| t.id);
         self.renaming = None;
@@ -1857,7 +1860,7 @@ pub(crate) fn tick(s: &mut State, t: f64) -> bool {
     s.fit_piano();
     let mut rebuild = s.poll_project_io() | s.poll_missing() | s.notice_tick(t) | s.pace_effects(dt) | s.collab_tick(t);
     rebuild |= s.surfaces_tick(t, dt) | s.colour_poll();
-    rebuild |= s.media_poll() | s.render_poll() | s.freeze_poll() | s.glue_poll() | s.transients_poll() | s.split_preview_tick() | s.subproject_poll() | s.resolve_param_lanes() | s.eq_match_poll() | views::master_audition::poll(s) | s.palette_poll() | s.panels_poll() | s.record_poll() | s.plugin_scan_poll() | s.code_poll() | s.capture_poll() | s.models_poll() | s.browser.poll() | s.pictures_poll() | s.thumbs.poll();
+    rebuild |= s.media_poll() | s.render_poll() | s.freeze_poll() | s.glue_poll() | s.transients_poll() | s.split_preview_tick() | s.subproject_poll() | s.resolve_param_lanes() | s.eq_match_poll() | views::master_audition::poll(s) | s.palette_poll() | s.panels_poll() | s.record_poll() | s.timing_poll() | s.plugin_scan_poll() | s.code_poll() | s.capture_poll() | s.models_poll() | s.browser.poll() | s.pictures_poll() | s.thumbs.poll();
     let routing = s.ease_slots(dt);
     rebuild |= routing;
     if s.engine.is_some() {

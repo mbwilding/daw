@@ -4,18 +4,27 @@ use crate::{app::State, media::ItemRef, transients::{Found, Then}};
 use daw_core::{Edit, Item, ItemId, StretchMarker, StretchMode, Warp, settings::Material, stretch::MIN_GAP, tempo::Step};
 use rune_ui::{PopupItem, PopupMenu};
 
+mod automatic;
+#[cfg(test)]
+mod reference;
+pub use automatic::{Timing, controls, record_menu};
+use automatic::{Pass, Preview};
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Request {
     id: ItemId,
     revision: u64,
     step: Step,
+    auto: Option<u32>,
     strength: f64,
 }
 
 pub fn menu() -> PopupMenu {
     let mut menu = PopupMenu::new();
     for (key, name) in [("guitar", "Guitar DI"), ("bass", "Bass DI"), ("drums", "Drums"), ("settings", "Use transient settings")] {
-        let mut choices = PopupMenu::new();
+        let mut choices = PopupMenu::new()
+            .item(PopupItem::new(format!("stretch-tighten-{key}-auto"), "Auto edit (straight or triplet)…"))
+            .separator();
         for (suffix, label) in [("50", "Halfway (50%)"), ("75", "Tight (75%)"), ("100", "On grid (100%)")] {
             choices = choices.item(PopupItem::new(format!("stretch-tighten-{key}-{suffix}"), label));
         }
@@ -126,10 +135,11 @@ impl State {
             settings.zero_crossings = false;
             settings.threshold_db = settings.threshold_db.min(-48.0);
         }
-        let strength = match strength { "50" => 0.5, "75" => 0.75, "100" => 1.0, _ => return Err("Unknown timing strength".into()) };
+        let auto = (strength == "auto").then_some(self.grid.div);
+        let strength = match strength { "50" => 0.5, "75" | "auto" => 0.75, "100" => 1.0, _ => return Err("Unknown timing strength".into()) };
         let id = self.item(r).ok_or("Select an audio item")?.id;
         let step = crate::views::arrange::step_of(&self.project, self.grid, self.lives.lane_width.get(), self.bars, self.view);
-        let request = Request { id, revision: self.history.revision(), step, strength };
+        let request = Request { id, revision: self.history.revision(), step, auto, strength };
         if let Some(found) = self.item_transients(id, settings, false, Then::Tighten(request))? {
             self.finish_tightening(request, &found)?;
         }
@@ -137,7 +147,7 @@ impl State {
     }
 
     pub fn finish_tightening(&mut self, req: Request, found: &Found) -> Result<(), String> {
-        if req.revision != self.history.revision() {
+        if req.revision != self.history.revision() || self.recording.is_some() {
             return Err("Project changed while finding attacks. Run alignment again.".into());
         }
         let (track, index) = self.project.find_item(req.id).ok_or("Reference item is gone")?;
@@ -165,6 +175,14 @@ impl State {
             fixed.extend(it.stretch.iter().map(|m| it.take_to_time(m.pos)));
             items.push((track, index, it.clone()));
         }
+        if let Some(div) = req.auto {
+            let map = daw_core::tempo::TempoMap::new(self.project.tempo.clone());
+            let points = automatic::suggest(item, &map, div, &times, &fixed);
+            let passes = items.into_iter().map(|(_, _, it)| Pass {
+                id: it.id, take: it.active_take, points: points.clone(), material: found.material,
+            }).collect();
+            return self.show_timing(Preview { revision: req.revision, strength: req.strength, passes }, false);
+        }
         let tempo = &self.project.tempo;
         let points = plan(&times, item.position, item.end(), &fixed, req.strength, |s| tempo.secs_at(tempo.snap_qn(tempo.qn_at(s), req.step)));
         let moved = points.iter().filter(|p| p.shift != 0.0).count();
@@ -177,7 +195,7 @@ impl State {
             edits.push(Edit::set_item(&self.project, track, index, item).ok_or("Item changed")?);
         }
         let count = edits.len();
-        self.edit("Align attacks to grid", Edit::Batch(edits));
+        self.try_edit("Align attacks to grid", Edit::Batch(edits)).map_err(|e| e.to_string())?;
         self.notice = Some(format!("Aligned {moved} of {} attacks across {count} items at {:.0}% strength", times.len(), req.strength * 100.0));
         Ok(())
     }
@@ -217,6 +235,34 @@ mod tests {
     }
 
     #[test]
+    fn auto_preview_waits_for_apply_and_uses_the_strength_chosen_in_the_arrange_view() {
+        let mut s = State::new();
+        let mut t = s.project.new_track();
+        t.items.push(Item::audio("di.wav", 0.0, 2.0));
+        s.project.tracks.push(t);
+        s.project.assign_item_ids();
+        let before = s.project.clone();
+        let req = Request { id: s.project.tracks[0].items[0].id, revision: s.history.revision(),
+            step: Step::Qn(0.25), auto: Some(16), strength: 0.75 };
+        let found = Found { times: vec![0.135, 0.26, 0.385, 0.51], material: Material::Guitar, features: Default::default() };
+        s.finish_tightening(req, &found).unwrap();
+        let mut rt = crate::cursor::window(s);
+        let mut tick = 0.0;
+        for key in ["timing-50", "timing-apply"] {
+            assert_eq!(rt.state.project, before);
+            let (x, y) = crate::cursor::middle(&rt, key);
+            assert!(y < crate::cursor::rect(&rt, "arrange")[1]);
+            rt.pointer_down(x, y);
+            rt.pointer_up(x, y);
+            tick += 0.05;
+            rt.frame(tick);
+        }
+        let w = rt.state.project.tracks[0].items[0].warp().unwrap();
+        assert!((w.pos_at(0.26) - 0.255).abs() < 1e-8);
+        assert_eq!(rt.state.timing_height(), 0.0);
+    }
+
+    #[test]
     fn shared_fixed_markers_do_not_collide_on_an_unmarked_take() {
         let points = plan(&[0.48, 1.0, 1.52], 0.0, 2.0, &[1.0, 1.0], 1.0, |t| (t * 2.0).round() / 2.0);
         let mut item = Item::audio("amp.wav", 0.0, 2.0);
@@ -238,7 +284,7 @@ mod tests {
         }
         s.project.assign_item_ids();
         let before = s.project.clone();
-        let req = Request { id: s.project.tracks[0].items[0].id, revision: s.history.revision(), step: Step::Qn(0.25),
+        let req = Request { id: s.project.tracks[0].items[0].id, revision: s.history.revision(), step: Step::Qn(0.25), auto: None,
             strength: 1.0 };
         let found = Found { times: vec![0.516, 0.733], material: Material::Bass, features: Default::default() };
         s.finish_tightening(req, &found).unwrap();
