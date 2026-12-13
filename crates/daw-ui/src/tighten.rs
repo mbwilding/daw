@@ -87,7 +87,11 @@ fn plan(times: &[f64], start: f64, end: f64, fixed: &[f64], strength: f64, snap:
     }
     // Multiple linked takes may already share an anchor. Emit it only
     // once, including on takes that did not previously have that marker.
-    points.dedup_by(|a, b| a.at == b.at && a.shift == 0.0 && b.shift == 0.0);
+    // A pick right on a cut may fall a few samples inside the item.
+    // The boundary already pins it. Prefer that boundary to a second,
+    // unrepresentably close stationary marker.
+    points.retain(|p| p.at == start || p.at == end || (p.at - start >= MIN_GAP && end - p.at >= MIN_GAP));
+    points.dedup_by(|a, b| (a.at - b.at).abs() < MIN_GAP && a.shift == 0.0 && b.shift == 0.0);
     points
 }
 
@@ -260,6 +264,16 @@ mod tests {
         let w = rt.state.project.tracks[0].items[0].warp().unwrap();
         assert!((w.pos_at(0.26) - 0.255).abs() < 1e-8);
         assert_eq!(rt.state.timing_height(), 0.0);
+    }
+
+    #[test]
+    fn a_pick_just_inside_either_cut_uses_the_existing_boundary_anchor() {
+        let mut item = Item::audio("cut.wav", 1.0, 1.0);
+        let points = plan(&[1.0001, 1.51, 1.9998], 1.0, 2.0, &[], 0.75, |s| (s * 2.0).round() / 2.0);
+        apply(&mut item, &points, Material::Guitar).unwrap();
+        assert_eq!(item.stretch.len(), 5);
+        assert_eq!(item.stretch[0].pos, 0.0);
+        assert_eq!(item.stretch[4].pos, 1.0);
     }
 
     #[test]
