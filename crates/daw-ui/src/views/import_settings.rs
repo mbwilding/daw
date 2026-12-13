@@ -18,6 +18,7 @@ pub struct Dialog {
     pub path: Option<PathBuf>,
     pub choices: Vec<Choice>,
     error: Option<String>,
+    first_launch: bool,
 }
 
 pub fn label(s: &State, c: &Choice) -> String {
@@ -40,15 +41,31 @@ impl Dialog {
             None => SOURCES.iter().find_map(|s| (s.detect)().map(|p| (s, Some(p)))).unwrap_or((&SOURCES[0], None)),
         };
         let (choices, error) = match path.as_deref().map(source.read) {
-            Some(Ok(items)) if !items.is_empty() => (items.into_iter().filter(|c| match &c.value {
-                Value::Shortcut(_, key) => crate::keys::is_key(key),
-                _ => true,
-            }).collect(), None),
-            Some(Ok(_)) => (Vec::new(), Some("No compatible settings found in this file.".into())),
+            Some(Ok(mut items)) => {
+                items.retain(|c| match &c.value {
+                    Value::Shortcut(_, key) => crate::keys::is_key(key),
+                    _ => true,
+                });
+                let error = items.is_empty().then(|| "No compatible settings found. You can choose another reaper.ini.".into());
+                (items, error)
+            }
             Some(Err(e)) => (Vec::new(), Some(e)),
             None => (Vec::new(), Some("No settings detected. Browse for a portable installation’s reaper.ini.".into())),
         };
-        Self { source, path, choices, error }
+        Self { source, path, choices, error, first_launch: false }
+    }
+
+    pub(crate) fn first_launch() -> Option<Self> {
+        Self::startup(&crate::dirs::settings()?, || Self::load(None))
+    }
+
+    // Decide before boot, which can create the profile while initialising audio.
+    fn startup(settings: &std::path::Path, detect: impl FnOnce() -> Self) -> Option<Self> {
+        if settings.try_exists().unwrap_or(true) { return None }
+        let mut dialog = detect();
+        dialog.path.as_ref()?;
+        dialog.first_launch = true;
+        Some(dialog)
     }
 
     pub fn error(&self) -> Option<&str> {
@@ -57,11 +74,8 @@ impl Dialog {
 }
 
 impl State {
-    pub fn offer_settings_import(&mut self, first_run: bool) {
-        let dialog = Dialog::load(None);
-        if !first_run || !dialog.choices.is_empty() {
-            self.settings_import = Some(dialog);
-        }
+    pub fn offer_settings_import(&mut self) {
+        self.settings_import = Some(Dialog::load(None));
     }
 
     pub fn apply_import(&mut self, dialog: &Dialog) -> Result<ImportReport, String> {
@@ -128,7 +142,9 @@ fn browse(_: &mut State, tx: &mut Tx) {
     let options = FileDialogOptions { title: "Choose settings file".into(), filters: vec![("REAPER settings".into(), vec!["ini".into()])], ..Default::default() };
     tx.open_file(options, |s: &mut State, r, _| {
         if let Some(path) = s.chosen(r) {
-            s.settings_import = Some(Dialog::load(Some(path)));
+            let mut dialog = Dialog::load(Some(path));
+            dialog.first_launch = s.settings_import.as_ref().is_some_and(|d| d.first_launch);
+            s.settings_import = Some(dialog);
         }
     });
 }
@@ -142,11 +158,14 @@ fn select(s: &mut State, selected: bool) {
 }
 
 pub fn view(s: &State, d: &Dialog) -> El {
-    let title = format!("Import settings from {}", d.source.name);
+    let title = if d.first_launch { format!("{} detected", d.source.name) }
+        else { format!("Import settings from {}", d.source.name) };
     let selected = d.choices.iter().filter(|c| c.selected).count();
     let mut card = kit::dialog::<State>("import-settings-dialog", &title, 620.0, 20.0)
         .gap(12.0)
         .child(text(title).font(TITLE).color(TEXT()))
+        .children(d.first_launch.then(|| text("Choose what to import now, or return later through File → Import settings.")
+            .key("import-welcome").font(BODY).color(TEXT_2()).wrap().max_w(580.0)))
         .children(d.path.as_deref().map(|p| text(kit::shown(p)).font(SMALL).color(DIM()).wrap().max_w(580.0)))
         .children(d.error.as_ref().map(|e| text(e.clone()).font(BODY).color(AMBER_TEXT()).wrap().max_w(580.0)));
     if !d.choices.is_empty() {
@@ -154,19 +173,23 @@ pub fn view(s: &State, d: &Dialog) -> El {
         for kind in [Kind::Audio, Kind::FxChain, Kind::Shortcut, Kind::Vst, Kind::Clap, Kind::Recent] {
             let count = d.choices.iter().filter(|c| c.kind == kind).count();
             if count == 0 { continue }
-            let heading = text(format!("{} ({count})", kind.label())).font(BODY).color(TEXT());
+            let checked = d.choices.iter().filter(|c| c.kind == kind && c.selected).count();
+            let key = match kind {
+                Kind::Audio => "audio", Kind::FxChain => "chains", Kind::Shortcut => "keys",
+                Kind::Vst => "vst", Kind::Clap => "clap", Kind::Recent => "recent",
+            };
+            let action = if checked == count { "Clear" } else { "Select all" };
+            list = list.child(row().center_y().gap(8.0)
+                .child(text(format!("{}  {checked}/{count}", kind.label())).font(BODY).color(TEXT()))
+                .child(text_button(&format!("import-toggle-{key}"), action, None)
+                    .label(format!("{action} • {}", kind.label()))
+                    .on_press(move |s: &mut State| {
+                        if let Some(d) = &mut s.settings_import {
+                            for c in d.choices.iter_mut().filter(|c| c.kind == kind) { c.selected = checked != count; }
+                        }
+                    })));
             if kind == Kind::FxChain {
-                let all = d.choices.iter().filter(|c| c.kind == kind).all(|c| c.selected);
-                list = list.child(row().center_y().gap(8.0).child(heading)
-                    .child(text_button("import-toggle-chains", if all { "Clear chains" } else { "Select chains" }, None)
-                        .on_press(move |s: &mut State| {
-                            if let Some(d) = &mut s.settings_import {
-                                for c in d.choices.iter_mut().filter(|c| c.kind == kind) { c.selected = !all; }
-                            }
-                        })))
-                    .child(text("Copies go in Load FX chain > REAPER. Existing files are kept.").font(SMALL).color(DIM()));
-            } else {
-                list = list.child(heading);
+                list = list.child(text("Copies go in Load FX chain > REAPER. Existing files are kept.").font(SMALL).color(DIM()));
             }
             for (i, choice) in d.choices.iter().enumerate().filter(|(_, c)| c.kind == kind) {
                 let path = match (kind, d.path.as_ref(), choice.path()) {
@@ -183,7 +206,7 @@ pub fn view(s: &State, d: &Dialog) -> El {
                     }));
             }
         }
-        card = card.child(text("Selected audio settings replace current values and may restart audio. Folders and recent projects are added to existing lists.").font(BODY).color(DIM()).wrap().max_w(580.0))
+        card = card.child(text("Audio changes may restart the device. Shortcuts can replace existing bindings. Folders and recent projects are added to your lists.").font(BODY).color(DIM()).wrap().max_w(580.0))
             .child(row().gap(8.0).center_y()
                 .child(text_button("import-select-all", "Select all", None).on_press(|s: &mut State| select(s, true)))
                 .child(text_button("import-clear-all", "Clear all", None).on_press(|s: &mut State| select(s, false)))
@@ -206,6 +229,44 @@ pub fn view(s: &State, d: &Dialog) -> El {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn first_launch_offers_detected_reaper_once_and_does_not_change_settings_on_skip() {
+        let root = daw_core::scratch::path("first-launch-import");
+        std::fs::create_dir_all(&root).unwrap();
+        let settings = root.join("settings.yaml");
+        let ini = root.join("reaper.ini");
+        let data = format!("[REAPER]\nvstpath64={}/Plug-ins\nclap_path={}/CLAP\n[recent]\nrecent01={}/test.rpp\n", root.display(), root.display(), root.display());
+        std::fs::write(&ini, &data).unwrap();
+        let load = || Dialog::load(Some(ini.clone()));
+        let mut s = State::new();
+        let before = s.settings.clone();
+        s.settings_import = Dialog::startup(&settings, load);
+        let d = s.settings_import.as_ref().unwrap();
+        assert!(d.first_launch && d.choices.iter().all(|c| c.selected));
+        assert!(d.choices.iter().any(|c| c.kind == Kind::Vst));
+        let mut rt = crate::cursor::window(s);
+        let mut clock = 1.0;
+        crate::cursor::click_with(&mut rt, "import-toggle-vst", Default::default(), &mut clock);
+        let choices = &rt.state.settings_import.as_ref().unwrap().choices;
+        assert!(choices.iter().all(|c| c.selected == (c.kind != Kind::Vst)));
+        crate::cursor::click_with(&mut rt, "import-dismiss", Default::default(), &mut clock);
+        assert!(rt.state.settings_import.is_none());
+        assert_eq!(rt.state.settings, before);
+        assert_eq!(std::fs::read_to_string(&ini).unwrap(), data);
+        before.save(&settings).unwrap();
+        assert!(Dialog::startup(&settings, || panic!("existing profiles skip detection")).is_none());
+        assert!(!load().first_launch);
+    }
+
+    #[test]
+    fn no_detected_reaper_skips_startup_and_unreadable_ini_offers_browse() {
+        let settings = daw_core::scratch::path("unused-settings.yaml");
+        let missing = || Dialog::load(Some(settings.with_extension("ini")));
+        assert!(Dialog::startup(&settings, || Dialog { path: None, ..missing() }).is_none());
+        let d = Dialog::startup(&settings, missing).unwrap();
+        assert!(d.choices.is_empty() && d.error().is_some());
+    }
 
     #[cfg(windows)]
     #[test]

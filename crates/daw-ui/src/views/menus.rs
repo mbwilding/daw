@@ -1663,7 +1663,7 @@ pub fn run(s: &mut State, cmd: Cmd) -> Ran {
         }
         Cmd::RescanPlugins => s.rescan_plugins(),
         Cmd::ImportReport => s.report_open = s.import_report.is_some(),
-        Cmd::ImportSettings => s.offer_settings_import(false),
+        Cmd::ImportSettings => s.offer_settings_import(),
         Cmd::JsNew => {
             if let Err(e) = s.new_js_effect() {
                 s.notice = Some(e);

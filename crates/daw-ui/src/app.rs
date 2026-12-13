@@ -1764,11 +1764,9 @@ fn setup(s: &mut State, wake: Waker) {
     if !windowed() {
         return;
     }
-    let first_run = crate::dirs::settings().is_some_and(|p| !p.exists());
+    let offer = views::import_settings::Dialog::first_launch();
     boot(s, wake.clone());
-    if first_run {
-        s.offer_settings_import(true);
-    }
+    s.settings_import = offer;
     if let Some(path) = OPTIONS.get().and_then(|o| o.project.as_deref()) {
         s.open_path(path);
     }
@@ -2634,6 +2632,9 @@ pub fn run(options: Options) {
                 }
             }),
             ("items", crate::demo::items),
+            ("reaper-import", |s| {
+                s.settings_import = views::import_settings::Dialog::first_launch();
+            }),
             ("auto-edit", |s| {
                 crate::demo::items(s);
                 let track = s.project.tracks[0].id;
