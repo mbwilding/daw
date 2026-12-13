@@ -78,7 +78,7 @@ impl State {
             return;
         }
         let beat = now.duration_since(first).as_secs_f64() / (n - 1) as f64;
-        let bpm = ((60.0 / beat.max(1e-3)) * 100.0).round() / 100.0;
+        let bpm = (60.0 / beat.max(1e-3)).round();
         let depth = *depth;
         let edit = self.tempo_here(bpm.clamp(daw_core::tempo::MIN_BPM, daw_core::tempo::MAX_BPM));
         self.edit("Tap tempo", edit);
@@ -188,6 +188,17 @@ impl State {
 mod tests {
     use super::*;
     use std::time::{Instant, Duration};
+
+    #[test]
+    fn taps_round_the_average_to_whole_bpm() {
+        let mut s = State::new();
+        let start = Instant::now();
+        s.tap_tempo_at(start);
+        s.tap_tempo_at(start + Duration::from_millis(487));
+        assert_eq!(s.project.tempo.bpm, 123.0);
+        s.tap_tempo_at(start + Duration::from_millis(970));
+        assert_eq!(s.project.tempo.bpm, 124.0);
+    }
 
     #[test]
     fn a_track_edit_between_taps_keeps_its_own_undo_step() {

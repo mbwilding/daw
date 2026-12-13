@@ -115,7 +115,6 @@ fn time(s: &State, compact: bool) -> El {
         .help("Tap in time to set the tempo")
         .on_press(|s: &mut State| s.tap_tempo())
         .child(text("TAP").font(TINY).color(FAINT()));
-    let tempo_face = col().gap(4.0).child(text("120.00").key("bpm").font(MONO_MID).color(TEXT()).live_text(&s.lives.bpm)).child(text("BPM · 4/4").font(TINY).color(FAINT()).live_text(&s.lives.bpm_unit));
     let bpm = t.points().nth(index).map_or(t.bpm, |p| p.value);
     row()
         .gap(if compact { 7.0 } else { 16.0 })
@@ -127,13 +126,74 @@ fn time(s: &State, compact: bool) -> El {
         .center_y()
         .child(col().gap(4.0).w(128.0).child(text("1.1.000").key("bbt").font(MONO_BIG).color(CYAN_TEXT()).live_text(&s.lives.bbt)).child(clock(s)))
         .child(vrule(34.0))
-        .child(kit::drag_number("tempo", bpm, kit::NumberRange { per_point: 0.25, min: tempo::MIN_BPM, max: tempo::MAX_BPM, reset: 120.0 }, tempo_face, "Tempo", move |s: &mut State, bpm, g| {
-            let edit = s.tempo_here(bpm);
-            s.gesture("Tempo", edit, g)
-        }))
+        .child(tempo_control(s, bpm))
         .child(tap)
         .child(vrule(34.0))
         .child(rate(s))
+}
+
+pub(crate) struct TempoInput {
+    edit: rune_ui::TextEdit,
+    signature_at: Option<f64>,
+}
+
+fn start_input(s: &mut State, tx: &mut Tx, value: String, signature_at: Option<f64>) {
+    let mut edit = rune_ui::TextEdit::new(value);
+    edit.anchor = 0;
+    edit.focused = true;
+    s.tempo_input = Some(TempoInput { edit, signature_at });
+    tx.focus("tempo-input", false);
+}
+
+fn submit_input(s: &mut State) {
+    let Some(input) = s.tempo_input.take() else { return };
+    let value = input.edit.text.trim();
+    if let Some(at) = input.signature_at {
+        let sig = value.split_once('/').and_then(|(a, b)| Some((a.trim().parse::<u32>().ok()?, b.trim().parse::<u32>().ok()?)));
+        match sig {
+            Some((num, den)) if num > 0 && den > 0 => s.set_signature(at, Some((num, den))),
+            _ => s.notice = Some("Enter a time signature such as 7/8".into()),
+        }
+    } else {
+        match value.parse::<f64>() {
+            Ok(v) if (tempo::MIN_BPM..=tempo::MAX_BPM).contains(&v) => s.edit("Tempo", s.tempo_here(v)),
+            _ => s.notice = Some(format!("Enter a tempo from {} to {} BPM", tempo::MIN_BPM, tempo::MAX_BPM)),
+        }
+    }
+}
+
+fn tempo_control(s: &State, bpm: f64) -> El {
+    let number = text("120.00").key("bpm").font(MONO_MID).color(TEXT()).live_text(&s.lives.bpm);
+    let unit = text("BPM · 4/4").font(TINY).color(FAINT()).live_text(&s.lives.bpm_unit);
+    if let Some(input) = &s.tempo_input {
+        let signature = input.signature_at.is_some();
+        let field = rune_ui::text_input(&input.edit, MONO).key("tempo-input").single_line().w(64.0).px(3.0)
+            .radius(4.0).border(1.0, CYAN()).color(TEXT()).label(if signature { "Time signature" } else { "Tempo in BPM" })
+            .on_edit(|s: &mut State| s.tempo_input.as_mut().map_or(&mut s.spare_edit, |input| &mut input.edit));
+        let field = kit::field::rename(field, submit_input, |s: &mut State| s.tempo_input = None);
+        return if signature { col().gap(2.0).child(number).child(field) } else { col().gap(2.0).child(field).child(unit) };
+    }
+    let speed = kit::drag_number("tempo", bpm, kit::NumberRange { per_point: 0.25, min: tempo::MIN_BPM, max: tempo::MAX_BPM, reset: 120.0 }, col().child(number), "Tempo", |s: &mut State, bpm, g| {
+        s.gesture("Tempo", s.tempo_here(bpm), g)
+    }).help("Drag to adjust tempo, double click to type BPM, Alt+click to reset to 120")
+        .on_double_press(move |s: &mut State, tx: &mut Tx| start_input(s, tx, format!("{bpm:.2}"), None))
+        .on_press(|s: &mut State, tx: &mut Tx| {
+            if tx.mods().alt {
+                s.edit("Reset tempo", s.tempo_here(120.0));
+            }
+        });
+    let t = &s.project.tempo;
+    let (at, _, num, den) = t.signature_run(t.qn_at(s.cursor));
+    let meter = row().key("time-signature").h(18.0).center_y().radius(4.0).hover_fill(fg(0.1)).child(unit)
+        .role("button").focusable(true).label("Time signature")
+        .help("Double click to type the time signature at the edit cursor, Alt+click to reset to 4/4")
+        .on_double_press(move |s: &mut State, tx: &mut Tx| start_input(s, tx, format!("{num}/{den}"), Some(at)))
+        .on_press(move |s: &mut State, tx: &mut Tx| {
+            if tx.mods().alt {
+                s.set_signature(at, Some((4, 4)));
+            }
+        });
+    col().gap(1.0).child(speed).child(meter)
 }
 
 /// The transport's second clock, in the unit chosen by right clicking it, as REAPER's time
@@ -259,6 +319,55 @@ pub fn view(s: &State, width: f32, chrome: rune_ui::ChromeInsets) -> El {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn double_click_types_decimal_tempo_and_alt_click_resets() {
+        use crate::cursor::{click_with, double_with, mods};
+        use rune_ui::{Key, KeyEvent};
+        let mut rt = crate::cursor::window(State::new());
+        let mut time = 1.0;
+        double_with(&mut rt, "tempo", Default::default(), &mut time);
+        assert!(rt.state.tempo_input.is_some());
+        for key in [Key::Text("132.75".into()), Key::Enter] {
+            rt.key(KeyEvent { key, mods: Default::default() });
+            time += 0.1;
+            rt.frame(time);
+        }
+        assert_eq!(rt.state.project.tempo.bpm, 132.75);
+        double_with(&mut rt, "tempo", Default::default(), &mut time);
+        rt.key(KeyEvent { key: Key::Escape, mods: Default::default() });
+        time += 0.6;
+        rt.frame(time);
+        assert!(rt.state.tempo_input.is_none());
+        assert_eq!(rt.state.project.tempo.bpm, 132.75);
+        click_with(&mut rt, "tempo", mods(false, true, false), &mut time);
+        assert_eq!(rt.state.project.tempo.bpm, 120.0);
+    }
+
+    #[test]
+    fn signature_edits_only_the_current_run_and_rejects_zero() {
+        use crate::cursor::{click_with, double_with, mods};
+        use rune_ui::{Key, KeyEvent};
+        let mut s = State::new();
+        s.set_signature(8.0, Some((3, 4)));
+        s.set_signature(20.0, Some((5, 4)));
+        s.cursor = s.project.tempo.secs_at(10.0);
+        let mut rt = crate::cursor::window(s);
+        let mut time = 1.0;
+        for value in ["7/8", "1/0"] {
+            double_with(&mut rt, "time-signature", Default::default(), &mut time);
+            for key in [Key::Text(value.into()), Key::Enter] {
+                rt.key(KeyEvent { key, mods: Default::default() });
+                time += 0.3;
+                rt.frame(time);
+            }
+            assert_eq!(rt.state.project.tempo.signature_run(10.0), (8.0, 20.0, 7, 8));
+        }
+        click_with(&mut rt, "time-signature", mods(false, true, false), &mut time);
+        assert_eq!(rt.state.project.tempo.signature_run(10.0), (8.0, 20.0, 4, 4));
+        rt.update(|s, _| s.undo());
+        assert_eq!(rt.state.project.tempo.signature_run(10.0), (8.0, 20.0, 7, 8));
+    }
 
     #[test]
     fn rate_drags_to_one_tenth_and_pitch_mode_is_a_visible_choice() {

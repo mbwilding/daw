@@ -310,6 +310,7 @@ pub struct State {
     pub time_drag: Option<TimeDrag>,
     /// The recent taps of tap tempo, and how deep the undo history was when they began.
     taps: transport::TapTempo,
+    pub(crate) tempo_input: Option<views::toolbar::TempoInput>,
     /// How fast this machine plays the project, as Reaper's play rate, and whether it keeps
     /// the pitch. Each listener's own, so it isn't shared.
     pub play_rate: f32,
@@ -742,6 +743,7 @@ impl State {
             across_drag: None,
             time_drag: None,
             taps: Default::default(),
+            tempo_input: None,
             play_rate: 1.0,
             device_hover: None,
             route_drag: None,
