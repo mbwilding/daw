@@ -492,6 +492,40 @@ fn picked_at(s: &State) -> Vec<f64> {
 }
 
 #[test]
+fn split_follows_modifier_clicks_and_an_empty_pick_cuts_every_track() {
+    use super::menus::{Cmd, run};
+    for modifier in [mods(true, false, false), mods(false, false, true)] {
+        let (mut rt, id, below) = setup();
+        let mut clock = 1.0;
+        rt.update(|s, _| s.edit("Items", Edit::SetItems { track: below, items: vec![
+            Item::audio("c.wav", 2.0, 2.0), Item::audio("d.wav", 2.0, 1.5),
+        ] }));
+        settle(&mut rt, &mut clock);
+        click_with(&mut rt, Lane(id, 3.0), none(), &mut clock);
+        click_with(&mut rt, Lane(below, 3.75), modifier, &mut clock);
+        assert_eq!(picked_at(&rt.state), [2.0, 2.0]);
+        rt.update(|s, _| {
+            s.cursor = 3.0;
+            s.selection = Some((2.25, 3.25));
+            run(s, Cmd::Split);
+            assert_eq!(picked_at(s), [3.0, 3.0]);
+            for track in [id, below] {
+                assert_eq!(s.project.track(track).unwrap().items.len(), 3);
+            }
+            s.undo();
+            for track in [id, below] {
+                assert_eq!(s.project.track(track).unwrap().items.len(), 2);
+            }
+            s.deselect_items();
+            run(s, Cmd::Split);
+            assert_eq!(s.project.track(id).unwrap().items.len(), 3);
+            assert_eq!(s.project.track(below).unwrap().items.len(), 4);
+            assert!(s.selected_items().is_empty());
+        });
+    }
+}
+
+#[test]
 fn a_right_drag_marquees_items_across_tracks_and_ctrl_alt_zooms_to_its_box() {
     use rune_ui::PointerButton::Secondary;
     let (mut rt, id, below) = setup();

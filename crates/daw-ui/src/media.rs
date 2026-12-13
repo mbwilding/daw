@@ -875,48 +875,42 @@ impl State {
         }
     }
 
-    /// Split the selected track's items at the time selection's edges, or else the selected
-    /// item, or the selected track's item, under the edit cursor.
+    /// Split across tracks in one undo step. An empty item selection covers all tracks.
     pub fn split_at_cursor(&mut self) {
-        if let (Some((a, b)), Some(id)) = (self.selection, self.selected) {
-            match Edit::split_items(&self.project, id, &[a, b]) {
-                Some(e) => {
-                    self.edit("Split at selection", e);
-                    self.item = None;
-                }
-                None => self.notice = Some("No items on this track cross the selection's edges".into()),
-            }
+        let at = self.cursor;
+        let picked: Vec<_> = self.selected_items().iter().filter_map(|&r| self.item(r).map(|i| i.id)).collect();
+        if self.item.is_some() && picked.is_empty() {
             return;
         }
-        let at = self.cursor;
-        let inside = |i: &Item| i.position < at && at < i.end();
-        let target = self.item.filter(|&r| self.item(r).is_some_and(inside)).or_else(|| {
-            let id = self.selected?;
-            let index = self.project.track(id)?.items.iter().position(inside)?;
-            Some(ItemRef { track: id, index })
-        });
-        let Some(r) = target else {
-            self.notice = Some("Put the edit cursor inside an item to split it".into());
-            return;
-        };
-        let Some(id) = self.item(r).map(|i| i.id) else { return };
-        let ids = self.grouped_items(&[id]);
+        let targets: std::collections::HashSet<_> = self.grouped_items(&picked).into_iter().collect();
+        let crosses = |i: &Item| i.position < at && at < i.end() && (picked.is_empty() || targets.contains(&i.id));
         let mut edits = Vec::new();
-        for t in self.project.tracks.iter().filter(|t| t.items.iter().any(|i| ids.contains(&i.id) && inside(i))) {
+        let mut rights = std::collections::HashMap::new();
+        for t in self.project.tracks.iter().filter(|t| t.items.iter().any(crosses)) {
             let mut items = Vec::with_capacity(t.items.len() + 1);
             for i in &t.items {
-                match i.split(at).filter(|_| ids.contains(&i.id)) {
-                    Some((left, right)) => items.extend([left, right]),
-                    None => items.push(i.clone()),
+                if crosses(i) && let Some((left, right)) = i.split(at) {
+                    items.push(left);
+                    if !picked.is_empty() {
+                        rights.insert(i.id, ItemRef { track: t.id, index: items.len() });
+                    }
+                    items.push(right);
+                } else {
+                    items.push(i.clone());
                 }
             }
             edits.push(Edit::SetItems { track: t.id, items });
         }
         if edits.is_empty() {
+            self.notice = Some("Put the edit cursor inside an item to split it".into());
             return;
         }
-        self.edit("Split item", Edit::Batch(edits));
-        self.item = Some(ItemRef { track: r.track, index: r.index + 1 });
+        self.edit("Split items", Edit::Batch(edits));
+        // SetItems assigns new IDs. Follow each right half so another S continues the same edit.
+        let next: Vec<_> = picked.into_iter().map(|id| {
+            rights.get(&id).and_then(|&r| self.item(r)).map_or(id, |i| i.id)
+        }).collect();
+        self.pick_items(&next);
     }
 
     /// Audition a file, or stop with `None`. It starts once the file has loaded.

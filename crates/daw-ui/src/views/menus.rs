@@ -247,7 +247,7 @@ fn edit_menu(s: &State) -> PopupMenu {
         .item(item("loop-set-start", "Set loop start point"))
         .item(item("loop-set-end", "Set loop end point"))
         .separator()
-        .item(item("split", if !s.razor.is_empty() { "Split items at razor edit areas" } else if s.selection.is_some() { "Split items at time selection" } else { "Split items at edit cursor" }))
+        .item(item("split", if !s.razor.is_empty() { "Split items at razor edit areas" } else { "Split items at edit cursor" }))
         .item(item("delete-selected", "Remove selected items or tracks").enabled(s.item.is_some() || has || !s.razor.is_empty()))
         .item(item("clear-selection", "Remove time selection").enabled(s.selection.is_some()))
         .submenu_enabled(
@@ -2624,7 +2624,7 @@ pub fn arrange_menu(s: &State) -> PopupMenu {
         .item(PopupItem::new("add-marker", "Insert marker"))
         .item(PopupItem::new("add-region", "Insert region from time selection").enabled(range || s.project.has_loop()))
         .separator()
-        .item(PopupItem::new("split", if !s.razor.is_empty() { "Split items at razor edit areas" } else if s.selection.is_some() { "Split items at time selection" } else { "Split items at edit cursor" }))
+        .item(PopupItem::new("split", if !s.razor.is_empty() { "Split items at razor edit areas" } else { "Split items at edit cursor" }))
         .submenu_enabled(
             "Razor edits",
             PopupMenu::new()
