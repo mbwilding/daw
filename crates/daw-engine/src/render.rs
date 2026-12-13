@@ -9,6 +9,15 @@ use std::sync::Arc;
 pub const TAIL_SECS: f64 = 1.0;
 const CHUNK: usize = 4096;
 
+// A high-latency chain may need several entire blocks of preroll. A stem
+// with more latency than the master can also leave whole blocks after it.
+fn master_window(chunk: &[f32], channels: usize, from: usize, lead: usize, frames: usize) -> (usize, &[f32]) {
+    let len = chunk.len() / channels;
+    let start = lead.saturating_sub(from).min(len);
+    let end = (lead + frames).saturating_sub(from).min(len);
+    (from.saturating_sub(lead).min(frames), &chunk[start * channels..end * channels])
+}
+
 /// Every audio file `p` plays, decoded at `rate`. A missing
 /// REAPER sub-project render is made from its project, with plugins from `catalog`. `failed`
 /// hears each file that won't decode, and gives up by returning an error.
@@ -183,11 +192,9 @@ fn run<K: Keep>(project: &Project, rate: u32, catalog: &daw_host::Catalog, clips
         engine.settle_plugins();
         processor.process(chunk, channels);
         engine.poll();
-        let from = k * CHUNK;
-        let (a, b) = (from.max(lead).min(lead + frames), (from + chunk.len() / channels).min(lead + frames));
-        let audio = &chunk[(a.max(from) - from) * channels..(b.max(a) - from) * channels];
+        let (offset, audio) = master_window(chunk, channels, k * CHUNK, lead, frames);
         if tracks.is_empty() { out.extend_from_slice(audio); }
-        if !progress(&Chunk { done: (k + 1) as f32 / chunks as f32, audio, channels, at: a - lead, frames }).keep() {
+        if !progress(&Chunk { done: (k + 1) as f32 / chunks as f32, audio, channels, at: offset, frames }).keep() {
             break;
         }
     }
@@ -209,6 +216,22 @@ fn run<K: Keep>(project: &Project, rate: u32, catalog: &daw_host::Catalog, clips
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn master_window_skips_whole_latency_blocks_and_stem_padding() {
+        for channels in [2, 6] {
+            let lead = 3 * CHUNK + 34;
+            let frames = CHUNK + 17;
+            let input: Vec<_> = (0..(7 * CHUNK + 11) * channels).map(|v| v as f32).collect();
+            let mut output = Vec::new();
+            for (k, chunk) in input.chunks(CHUNK * channels).enumerate() {
+                let (offset, kept) = master_window(chunk, channels, k * CHUNK, lead, frames);
+                assert_eq!(offset * channels, output.len());
+                output.extend_from_slice(kept);
+            }
+            assert_eq!(output, input[lead * channels..(lead + frames) * channels]);
+        }
+    }
 
     #[test]
     fn explicit_zero_fades_and_short_take_steps_survive_reopening() {
