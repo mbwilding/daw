@@ -18,13 +18,13 @@ pub(crate) fn wave_seconds(choice: Option<u8>) -> u8 {
     choice.filter(|v| WAVE_WINDOWS.contains(v)).unwrap_or(5)
 }
 
-fn waveform(s: &State) -> El {
+fn waveform(s: &State, width: f32) -> El {
     use rune_ui::{ElementShader, ShaderSpec, ShaderUniforms};
     thread_local! {
         static WAVE: ShaderSpec = ShaderSpec::new(include_str!("master_wave.wgsl"));
     }
     let seconds = wave_seconds(s.settings.master_wave_seconds);
-    let tiles = s.lives.master_wave.chunks_exact(16).map(|chunk| {
+    let tiles = s.lives.master_wave.as_chunks::<16>().0.iter().map(|chunk| {
         let uniforms = chunk.iter().fold(ShaderUniforms::new(), |u, live| u.live_vec4(live));
         el().grow(1.0).h_full().fill(fg(0.001)).shader(ElementShader::new(WAVE.with(Clone::clone)).uniforms(uniforms))
     });
@@ -47,7 +47,7 @@ fn waveform(s: &State) -> El {
                 s.save_settings();
             })
     }));
-    well().grow(1.3).min_w(272.0).gap(8.0).py(10.0).px(12.0)
+    well().w(width).gap(8.0).py(10.0).px(12.0)
         .child(row().center_y().justify_between().child(text("Master · Waveform").font(SMALL).color(TEXT_2())).child(hold))
         .child(plot)
         .child(row().ml(16.0).justify_between().child(text(format!("−{seconds} s")).font(MONO).color(FAINT()))
@@ -61,6 +61,7 @@ fn analyser(s: &State) -> El {
     let [width, height] = lives.analyser_size.get();
     let width = width.max(960.0);
     let height = height.max(228.0);
+    let wave_width = 272.0 + ((width - 960.0) * 0.54).floor();
     let [w, h] = lives.spectrum_size.get();
     let h = h.max(40.0);
     let floor = daw_engine::SPECTRUM_FLOOR_DB;
@@ -69,7 +70,7 @@ fn analyser(s: &State) -> El {
     let lines = [10.0f32, 100.0, 1000.0, 10_000.0].into_iter().flat_map(|decade| (1..10).map(move |m| (decade * m as f32, m))).filter(|(hz, _)| (20.0..=20_000.0).contains(hz)).map(|(hz, m)| el().absolute((hz / 20.0).log10() / 3.0 * w, 0.0).w(1.0).h(h).fill(fg(if m == 1 { 0.07 } else { 0.03 })));
     let curve = super::fx_kit::spectrum_curve(&lives.master_curve, [w, h]);
     let area = el().key("spectrum-area").grow(1.0).min_w(0.0).min_h(0.0).clip_rounded(3.0).children(lines).children(grid).child(curve);
-    let db_axis = el().w(AXIS_W).h_full().children(SPECTRUM_DB.iter().map(|&db| {
+    let db_axis = el().w(AXIS_W).h_full().clip_rounded(0.0).children(SPECTRUM_DB.iter().map(|&db| {
         let label = if db == 0.0 { "0".to_string() } else { format!("{db:.0}") };
         text(label).font(MONO).color(GHOST()).absolute(0.0, (y_of(db) - 7.0).clamp(-2.0, h - 12.0)).w(AXIS_W - 6.0).align(rune_ui::Align::End)
     }));
@@ -80,8 +81,7 @@ fn analyser(s: &State) -> El {
         text(name).font(MONO).color(GHOST()).absolute((x - 14.0).clamp(0.0, (w - 28.0).max(0.0)), 0.0).w(28.0).align(rune_ui::Align::Center)
     }));
     let spectrum = well()
-        .grow(1.0)
-        .min_w(300.0)
+        .w(width - wave_width - 388.0)
         .min_h(0.0)
         .gap(8.0)
         .py(12.0)
@@ -118,7 +118,7 @@ fn analyser(s: &State) -> El {
         .child(meter::stereo_labelled(&lives.master, (height - 74.0).max(MASTER_H - 16.0), 12.0, &kit::Palette::master()));
     kit::scroll_bars_xy(row().key("analyser-scroll").grow(1.0).min_h(0.0).min_w(0.0).scroll_xy()
         .child(row().size(width, height).gap(12.0).padding(12.0).items_stretch()
-            .child(waveform(s)).child(spectrum).child(loudness)))
+            .child(waveform(s, wave_width)).child(spectrum).child(loudness.key("master-loudness"))))
 }
 
 /// Pick a track for `id` to send to, leaving out ones that would feed back.
@@ -393,6 +393,19 @@ fn console(s: &State) -> El {
 mod tests {
     use super::{Dock, toggle_heights};
     use crate::app::State;
+
+    #[test]
+    fn analyser_fits_the_meter_next_to_both_plots_at_desktop_sizes() {
+        for size in [(1280.0, 720.0), (1536.0, 864.0), (1920.0, 1080.0)] {
+            let mut s = State::new();
+            s.dock = Dock::Analyser;
+            let mut rt = rune_ui::Runtime::new(s, crate::app::view, size, rune_ui::Env::new(true, 1.0));
+            for i in 0..8 { rt.frame(i as f64 / 60.0); }
+            let [x, _, w, _] = crate::cursor::rect(&rt, "analyser-scroll");
+            let [mx, _, mw, _] = crate::cursor::rect(&rt, "master-loudness");
+            assert!((x + w - mx - mw - 12.0).abs() < 2.0, "{size:?}: {x} {w} {mx} {mw}");
+        }
+    }
 
     #[test]
     fn master_waveform_remembers_duration_but_hold_is_temporary() {
