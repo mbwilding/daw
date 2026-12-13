@@ -827,6 +827,11 @@ impl Engine {
         self.failed.get(&key).is_some_and(|e| e == CRASHED)
     }
 
+    /// Instances that failed to load or stopped responding in the current graph.
+    pub fn failed_plugin_count(&self) -> usize {
+        self.failed.len()
+    }
+
     pub fn plugin_error(&self, key: u64) -> Option<&str> {
         self.failed.get(&key).map(String::as_str)
     }

@@ -929,6 +929,10 @@ pub fn view(s: &State, d: &RenderDialog) -> El {
         .gap(8.0)
         .pr(6.0)
         .scroll(rune_ui::ScrollSpec::default())
+        .children(s.engine.as_ref().map(|e| e.failed_plugin_count()).filter(|&n| n > 0).map(|n| {
+            text(format!("Unavailable plug-in instances in this project: {n}. Check the FX chains before exporting. The mix may sound different."))
+                .key("render-plugin-warning").font(SMALL).color(AMBER_TEXT()).wrap()
+        }))
         .child(label("Name"))
         .child(row().w_full().gap(8.0).center_y().child(name).child(wildcard_button))
         .child(label("Location"))

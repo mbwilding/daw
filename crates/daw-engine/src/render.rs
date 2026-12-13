@@ -158,6 +158,10 @@ fn run<K: Keep>(project: &Project, rate: u32, catalog: &daw_host::Catalog, clips
     // Before the graph is built, so it comes with every stretcher a play rate keeping the pitch needs.
     engine.set_rate(1.0, project.preserve_pitch);
     engine.sync(&project, clips);
+    if !engine.failed.is_empty() {
+        let reasons: std::collections::BTreeSet<_> = engine.failed.values().map(String::as_str).collect();
+        log::warn!("Rendering with {} unavailable plug-in instances: {}", engine.failed_plugin_count(), reasons.into_iter().collect::<Vec<_>>().join(", "));
+    }
     engine.seek(start.max(0.0));
     engine.play();
     let (spans, samples) = processor.prepare_export();

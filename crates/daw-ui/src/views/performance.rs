@@ -209,6 +209,7 @@ fn report(s: &State) -> serde_json::Value {
         "logical_processors": std::thread::available_parallelism().ok().map(|n| n.get()),
         "tracks": s.project.tracks.len(), "missing_media_dialog": s.missing.is_some(),
         "plugin_count": s.catalog.plugins.len(), "scan_failures": s.catalog.failed.len(),
+        "failed_project_instances": s.engine.as_ref().map(|engine| engine.failed_plugin_count()),
         "scan_active": s.plugin_scan.is_some(), "performance": s.perf.reading,
         "load_and_peak_every_500ms": s.perf.history,
     })

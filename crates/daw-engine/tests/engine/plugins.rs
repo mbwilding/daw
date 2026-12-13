@@ -115,6 +115,9 @@ fn a_plugin_that_isnt_installed_passes_audio_through_and_says_why() {
     engine.sync(&project, |_| None);
     assert!(engine.plugin(key).is_none());
     assert!(engine.plugin_error(key).unwrap().contains("isn't installed"));
+    assert_eq!(engine.failed_plugin_count(), 1);
+    engine.sync(&Project::default(), |_| None);
+    assert_eq!(engine.failed_plugin_count(), 0);
 }
 
 #[test]
