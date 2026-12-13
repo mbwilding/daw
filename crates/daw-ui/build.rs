@@ -7,7 +7,7 @@ use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-const LICENSE_FILES: [&str; 6] = ["LICENSE", "LICENSE", "COPYING", "UNLICENSE", "NOTICE", "COPYRIGHT"];
+const LICENSE_FILES: [&str; 6] = ["LICENSE", "LICENCE", "COPYING", "UNLICENSE", "NOTICE", "COPYRIGHT"];
 
 /// Crates that compile libraries bundled in these folders of theirs, under their own licenses.
 const VENDORED: [(&str, &[&str]); 4] = [
@@ -25,7 +25,8 @@ struct Entry {
 }
 
 fn main() {
-    let lock = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../Cargo.lock");
+    let manifest = PathBuf::from(env::var_os("CARGO_MANIFEST_DIR").expect("Cargo manifest directory"));
+    let lock = manifest.join("../../Cargo.lock");
     println!("cargo:rerun-if-changed={}", lock.display());
     println!("cargo:rerun-if-changed=build.rs");
     let home = env::var_os("CARGO_HOME").map(PathBuf::from).or_else(|| env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" }).map(|h| PathBuf::from(h).join(".cargo"))).expect("no cargo home");
@@ -42,7 +43,7 @@ fn main() {
         } else if let Some(git) = source.strip_prefix("git+") {
             git_dir(&home, git, name, &mut checkouts)
         } else if source.is_empty() && !name.starts_with("daw") {
-            Some(Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join(name)).filter(|d| d.is_dir())
+            Some(manifest.join("..").join(name)).filter(|d| d.is_dir())
         } else {
             None
         };
