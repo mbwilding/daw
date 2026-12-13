@@ -6,7 +6,7 @@ use rune_ui::Pixels;
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::process::{Command, ExitCode, Stdio};
+use std::process::{ExitCode, Stdio};
 use std::sync::mpsc::Receiver;
 use std::time::{Duration, Instant};
 
@@ -93,8 +93,10 @@ impl Pictures {
 
 /// `daw snap-plugin`: load one plugin, open its window out of sight and keep a picture of it.
 pub fn snap_one(format: &str, path: &Path, id: &str) -> ExitCode {
+    crate::plugins::watch_parent();
     let fail = |m: &str| {
-        print!("{m}");
+        use std::io::Write;
+        let _ = std::io::stdout().write_all(m.as_bytes());
         ExitCode::from(2)
     };
     let Some(format) = PluginFormat::ALL.into_iter().find(|f| format!("{f:?}") == format) else { return fail("unknown format") };
@@ -121,12 +123,11 @@ pub fn snap_one(format: &str, path: &Path, id: &str) -> ExitCode {
 
 fn snap_apart(p: &PluginInfo) -> Result<(), String> {
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
-    let mut child = Command::new(exe)
+    let mut child = crate::plugins::isolated(exe)
         .arg(SUBCOMMAND)
         .arg(format!("{:?}", p.format))
         .arg(&p.path)
         .arg(&p.id)
-        .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .spawn()

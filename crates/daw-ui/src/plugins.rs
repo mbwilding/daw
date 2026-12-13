@@ -4,7 +4,7 @@
 use crate::app::State;
 use daw_core::PluginFormat;
 use daw_engine::daw_host::{self, Catalog, PluginInfo};
-use std::io::Read;
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, Stdio};
 use std::sync::mpsc::Receiver;
@@ -35,28 +35,55 @@ fn format_name(f: PluginFormat) -> String {
     format!("{f:?}")
 }
 
+/// Keep stdin open for the lifetime of an isolated plug-in check. If the
+/// parent exits during a stalled plug-in call, its timeout loop is gone too.
+pub(crate) fn isolated(exe: PathBuf) -> Command {
+    let mut cmd = Command::new(exe);
+    cmd.env("DAW_PLUGIN_CHECK_PIPE", "1").stdin(Stdio::piped());
+    cmd
+}
+
+pub(crate) fn watch_parent() {
+    if std::env::var_os("DAW_PLUGIN_CHECK_PIPE").is_some() {
+        std::thread::spawn(|| {
+            let _ = std::io::copy(&mut std::io::stdin().lock(), &mut std::io::sink());
+            // Plug-in initialization can hold the loader lock. Avoid running
+            // third-party teardown while another thread is still inside it.
+            #[cfg(windows)]
+            unsafe {
+                use windows_sys::Win32::System::Threading::{GetCurrentProcess, TerminateProcess};
+                TerminateProcess(GetCurrentProcess(), 1);
+            }
+            std::process::exit(1);
+        });
+    }
+}
+
 /// The child side of an isolated check: describe one file and print what it holds.
 pub fn scan_one(format: &str, path: &Path) -> ExitCode {
-    let Some(format) = PluginFormat::ALL.into_iter().find(|f| format_name(*f) == format) else {
-        println!("unknown format {format}");
-        return ExitCode::from(2);
+    watch_parent();
+    // The parent can exit while a background scan is still loading a plug-in.
+    // A closed result pipe is a cancelled scan and should never trigger a crash report.
+    let result = match PluginFormat::ALL.into_iter().find(|f| format_name(*f) == format) {
+        Some(f) => daw_host::describe(f, path).map_err(|e| e.0)
+            .and_then(|found| daw_core::yaml::to_string(&found).map_err(|e| e.to_string())),
+        None => Err(format!("unknown format {format}")),
     };
-    match daw_host::describe(format, path) {
-        Ok(found) => {
-            print!("{}", daw_core::yaml::to_string(&found).unwrap_or_default());
-            ExitCode::SUCCESS
-        }
-        Err(e) => {
-            print!("{}", e.0);
-            ExitCode::from(2)
-        }
+    let (text, status) = match result {
+        Ok(text) => (text, ExitCode::SUCCESS),
+        Err(message) => (message, ExitCode::from(2)),
+    };
+    let mut out = std::io::stdout().lock();
+    if out.write_all(text.as_bytes()).and_then(|_| out.flush()).is_err() {
+        return ExitCode::FAILURE;
     }
+    status
 }
 
 fn describe_apart(format: PluginFormat, path: &Path) -> daw_host::Result<Vec<PluginInfo>> {
     let fail = |m: &str| daw_host::Error(m.to_string());
     let exe = std::env::current_exe().map_err(|e| fail(&e.to_string()))?;
-    let mut child = Command::new(exe).arg(SUBCOMMAND).arg(format_name(format)).arg(path).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().map_err(|e| fail(&e.to_string()))?;
+    let mut child = isolated(exe).arg(SUBCOMMAND).arg(format_name(format)).arg(path).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().map_err(|e| fail(&e.to_string()))?;
     let mut out = child.stdout.take().expect("piped stdout");
     let reader = std::thread::spawn(move || {
         let mut text = String::new();
