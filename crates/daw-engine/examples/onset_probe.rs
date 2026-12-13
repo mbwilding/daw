@@ -20,10 +20,36 @@ fn main() {
     let sensitivity = args.get(5).map_or(50.0, |s| s.parse::<f32>().unwrap()) / 100.0;
     let project = daw_core::rpp::load(Path::new(&args[3])).unwrap();
     let mut files = BTreeMap::new();
+    let map = daw_core::tempo::TempoMap::new(project.tempo.clone());
+    let (mut proposed, mut closer, mut farther) = (0, 0, 0);
+    let (mut before, mut after) = (0.0, 0.0);
     for track in project.tracks.iter().filter(|t| t.name.eq_ignore_ascii_case(&args[2])) {
         for item in &track.items {
             let Some(path) = item.audio_path() else { continue };
             if item.reversed.is_some() || item.section().is_some() || item.channels.picks().is_some() { continue }
+            // Reconstruct timing with a constant rate from the take's first
+            // visible sample. Use the original marker destinations as a
+            // separate reference for the rhythm chooser, without detection.
+            let origin = item.time_to_source(item.position);
+            let pairs: Vec<_> = item.stretch.iter().filter_map(|m| {
+                let raw = item.position + (m.source - origin) / item.rate;
+                let edited = item.take_to_time(m.pos);
+                (raw > item.position && raw < item.end() && edited > item.position + 0.001 && edited < item.end() - 0.001)
+                    .then_some((raw, edited))
+            }).collect();
+            let times: Vec<_> = pairs.iter().map(|p| p.0).collect();
+            let rhythm = daw_core::rhythm::Rhythm::new(&map, 16, &times);
+            for (raw, edited) in pairs {
+                let target = rhythm.target(raw);
+                if target == raw || (target - raw).abs() > 0.045 { continue }
+                let err = (raw - edited).abs();
+                let next = (raw + 0.75 * (target - raw) - edited).abs();
+                proposed += 1;
+                before += err;
+                after += next;
+                closer += usize::from(next < err);
+                farther += usize::from(next > err);
+            }
             for m in &item.stretch {
                 if m.pos <= item.offset + 0.001 || m.pos >= item.offset + item.length - 0.001 { continue }
                 let (_, _, hits) = files.entry((path, item.channels.label())).or_insert_with(|| (project.tempo.bpm_at(item.position), item.channels, Vec::new()));
@@ -60,6 +86,10 @@ fn main() {
                 used[k] = true;
             }
         }
+    }
+    if proposed > 0 {
+        let ms = 1000.0 / proposed as f64;
+        println!("{} 1/16 rhythm suggestions before spacing guards: {proposed}, {closer} closer and {farther} farther from manual timing at 75%, mean absolute error {:.2} to {:.2} ms", args[2], before * ms, after * ms);
     }
     errors.sort_by(f64::total_cmp);
     let median = errors.get(errors.len() / 2).copied().unwrap_or(f64::NAN);

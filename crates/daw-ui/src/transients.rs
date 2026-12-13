@@ -46,6 +46,7 @@ struct Key {
     to: usize,
     settings: Detection,
     bpm: u64,
+    mapping: Option<(ItemId, u64)>,
     channels: daw_core::ChannelMode,
 }
 
@@ -149,11 +150,33 @@ fn params(key: &Key) -> Params {
     Params { material: s.material, sensitivity: s.sensitivity / 100.0, threshold_db: s.threshold_db, zero_crossings: s.zero_crossings, bpm: f64::from_bits(key.bpm) }
 }
 
-fn search(clip: &Arc<Clip>, key: &Key) -> Found {
+pub(crate) struct Spacing {
+    map: daw_core::tempo::TempoMap,
+    warp: daw_core::Warp,
+    start: f64,
+}
+
+impl Spacing {
+    pub(crate) fn new(item: &Item, tempo: &daw_core::Tempo) -> Self {
+        Self { map: daw_core::tempo::TempoMap::new(tempo.clone()), warp: daw_core::Warp::new(&item.stretch, item.rate, item.pitch, item.preserve_pitch), start: item.position - item.offset }
+    }
+
+    pub(crate) fn gap(&self, source: f64) -> f32 {
+        let qn = self.map.qn_at(self.start + self.warp.pos_at(source));
+        let next = self.map.secs_at(qn + 0.9 / 8.0);
+        (self.warp.source_at(next - self.start) - source) as f32
+    }
+}
+
+fn search(clip: &Arc<Clip>, key: &Key, spacing: Option<Spacing>) -> Found {
     let x = clip.analysis_samples(key.from..key.to, key.channels);
     let rate = clip.rate as f64;
-    let o = daw_dsp::onset::detect(&x, rate as f32, &params(key));
     let from = key.from as f64 / rate;
+    let o = if let Some(spacing) = spacing {
+        daw_dsp::onset::detect_with_gap(&x, rate as f32, &params(key), &|t| spacing.gap(from + t))
+    } else {
+        daw_dsp::onset::detect(&x, rate as f32, &params(key))
+    };
     Found { times: o.times.iter().map(|t| t + from).collect(), material: o.material, features: o.features }
 }
 
@@ -268,7 +291,9 @@ impl State {
         let from = ((a - 0.05).max(0.0) * rate) as usize;
         let to = ((b * rate).ceil() as usize).min(clip.frames());
         let bpm = self.project.tempo.bpm_at(item.position);
-        Ok((Key { path, from, to, channels: item.channels, settings: settings.clamped(), bpm: bpm.to_bits() }, clip))
+        let mapping = (!self.project.tempo.changes.is_empty() || item.rate != 1.0 || !item.stretch.is_empty())
+            .then_some((item.id, self.history.revision()));
+        Ok((Key { path, from, to, mapping, channels: item.channels, settings: settings.clamped(), bpm: bpm.to_bits() }, clip))
     }
 
     /// Item `id`'s transients as the kept settings found them, if they have been.
@@ -288,6 +313,7 @@ impl State {
         if let Some(f) = self.transients.cached(&key) {
             return Ok(Some(f));
         }
+        let spacing = || key.mapping.map(|_| Spacing::new(item, &self.project.tempo));
         let long = key.to.saturating_sub(key.from) as f64 / clip.rate as f64 > LONG_SECS;
         if let Some(r) = self.transients.running.iter_mut().find(|r| r.key == key) {
             if !wait {
@@ -298,12 +324,13 @@ impl State {
             }
         } else if (long || matches!(then, Then::Tighten(_))) && !wait {
             let job = key.clone();
-            let rx = self.on_thread("transients", move || search(&clip, &job))?;
+            let spacing = spacing();
+            let rx = self.on_thread("transients", move || search(&clip, &job, spacing))?;
             self.transients.running.push(Running { key, rx, then: vec![then] });
             self.notice = Some("Finding transients…".into());
             return Ok(None);
         }
-        let found = Arc::new(search(&clip, &key));
+        let found = Arc::new(search(&clip, &key, spacing()));
         self.transients.keep(key, found.clone());
         Ok(Some(found))
     }

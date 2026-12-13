@@ -63,6 +63,12 @@ pub struct Onsets {
 
 /// Find the onsets in `x`, one channel at `rate`.
 pub fn detect(x: &[f32], rate: f32, p: &Params) -> Onsets {
+    detect_with_gap(x, rate, p, &|_| note_gap(p.bpm))
+}
+
+/// Supply the minimum string attack spacing in source seconds at a given
+/// offset in the analysed audio. This lets a take follow a changing tempo.
+pub fn detect_with_gap(x: &[f32], rate: f32, p: &Params, spacing: &dyn Fn(f64) -> f32) -> Onsets {
     let peak = x.iter().fold(0.0f32, |m, v| m.max(v.abs()));
     if x.len() < (rate * 0.05) as usize || peak <= 1e-6 {
         return Onsets { material: if p.material == Material::Auto { Material::General } else { p.material }, ..Onsets::default() };
@@ -70,7 +76,7 @@ pub fn detect(x: &[f32], rate: f32, p: &Params) -> Onsets {
     let frames = Frames::new(x, rate, peak);
     let features = features(x, rate, &frames, peak);
     let material = if p.material == Material::Auto { choose(&features) } else { p.material };
-    let times = find(x, rate, &frames, material, p, peak);
+    let times = find(x, rate, &frames, material, p, peak, spacing);
     Onsets { times, material, features }
 }
 
@@ -425,20 +431,24 @@ fn bass_rise(x: &[f32], rate: f32, centre: usize, half: usize, peak: f32) -> f32
     maximum(&x[from..after]) / maximum(&x[before..from])
 }
 
-fn find(x: &[f32], rate: f32, f: &Frames, material: Material, p: &Params, peak: f32) -> Vec<f64> {
+fn find(x: &[f32], rate: f32, f: &Frames, material: Material, p: &Params, peak: f32, spacing: &dyn Fn(f64) -> f32) -> Vec<f64> {
     let s = p.sensitivity;
     let (peaks, refine, gap) = match material {
         Material::Drums => (pick(&f.sfw, &Picking::new(s, 1.0, 0.06, f, rate)), Refine::sharp(rate, 0.025), 0.025),
-        Material::Guitar => (pick(&mix(&[(&f.sfw, 1.0), (&f.rcd, 1.0), (&f.hfc, 0.25)]), &Picking::new(s, 1.5, 0.1, f, rate)), Refine::sharp(rate, 0.03), note_gap(p.bpm)),
-        Material::Bass => (pick(&mix(&[(&low_flux(x, rate, f.hop, f.sf.len(), peak), 1.0), (&f.sf, 0.5), (&f.sfw, 0.35)]), &Picking::new(s, 1.0, 0.15, f, rate)), Refine::slow(rate), note_gap(p.bpm)),
+        Material::Guitar => (pick(&mix(&[(&f.sfw, 1.0), (&f.rcd, 1.0), (&f.hfc, 0.25)]), &Picking::new(s, 1.5, 0.1, f, rate)), Refine::sharp(rate, 0.03), 0.0),
+        Material::Bass => (pick(&mix(&[(&low_flux(x, rate, f.hop, f.sf.len(), peak), 1.0), (&f.sf, 0.5), (&f.sfw, 0.35)]), &Picking::new(s, 1.0, 0.15, f, rate)), Refine::slow(rate), 0.0),
         Material::General | Material::Auto => (pick(&f.sf, &Picking::new(s, 1.0, 0.1, f, rate)), Refine::sharp(rate, 0.03), 0.03),
     };
-    let gap = (gap * rate) as usize;
+    let gap_at = |i: usize| {
+        let secs = if gap > 0.0 { gap } else { spacing(i as f64 / rate as f64).clamp(0.015, 0.125) };
+        (secs * rate) as usize
+    };
     let bass = (material == Material::Bass).then(|| Pitch::track(x, rate, 0.004, peak, false));
     let mut hits: Vec<Attack> = Vec::with_capacity(peaks.len());
     let mut after = 0usize;
     for (k, strength) in peaks {
         let centre = k * f.hop;
+        let gap = gap_at(centre);
         let half = if material == Material::Bass { f.n / 2 + f.hop } else { f.n / 2 };
         if matches!(material, Material::Guitar | Material::Bass)
             && let Some(at) = pick_edge(x, rate, centre, half, peak, s) {
@@ -477,6 +487,7 @@ fn find(x: &[f32], rate: f32, f: &Frames, material: Material, p: &Params, peak: 
         hits.sort_by_key(|h| h.at);
         let attacks = hits.len();
         for c in track.changes(x, rate, s) {
+            let gap = gap_at(c);
             let i = hits[..attacks].partition_point(|h| h.at + gap <= c);
             if i == attacks || hits[i].at.abs_diff(c) >= gap {
                 hits.push(Attack { at: c, strength: 0.0 });
@@ -495,7 +506,7 @@ fn find(x: &[f32], rate: f32, f: &Frames, material: Material, p: &Params, peak: 
             h.at = zero_crossing(x, h.at, (rate * 0.001) as usize);
         }
         match out.last_mut() {
-            Some(last) if h.at < last.at + gap => {
+            Some(last) if h.at < last.at + gap_at(last.at) => {
                 if h.strength > last.strength {
                     *last = h;
                 }
