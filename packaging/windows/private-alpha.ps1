@@ -1,7 +1,7 @@
 # Run from the repository root. Never package a live profile.
 param([Parameter(Mandatory)][string]$OutputDirectory)
 $ErrorActionPreference = 'Stop'
-$revision = git rev-parse --short=12 HEAD
+$revision = git rev-parse --short=10 HEAD
 if ($LASTEXITCODE -ne 0 -or !$revision) { throw 'Cannot identify build' }
 if (git status --porcelain) { throw 'Commit changes before packaging' }
 $stage = Join-Path ([IO.Path]::GetFullPath($OutputDirectory)) "daw-private-$revision"
