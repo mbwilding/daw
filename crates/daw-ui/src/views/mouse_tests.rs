@@ -280,6 +280,13 @@ fn the_wheel_over_a_fader_or_knob_adjusts_it_and_ctrl_finely() {
     };
     let db = |rt: &Runtime<State>| rt.state.project.track(id).unwrap().volume_db;
     let fader = format!("hfader-{}", id.0);
+    let pan = format!("hpan-{}", id.0);
+    let knob = rt.elements().iter().filter_map(|e| e.key.clone()).find(|k| k.starts_with(&pan)).unwrap();
+    wheel(&mut rt, &fader, none(), &mut clock);
+    wheel(&mut rt, &knob, mods(true, false, false), &mut clock);
+    assert_eq!(db(&rt), 0.0);
+    assert_eq!(rt.state.project.track(id).unwrap().pan, 0.0);
+    rt.update(|s, _| { super::menus::run(s, super::menus::Cmd::WheelAdjusts); });
     wheel(&mut rt, &fader, none(), &mut clock);
     assert!((db(&rt) - 1.0).abs() < 1e-4, "two notches up add a decibel: {}", db(&rt));
     wheel(&mut rt, &fader, mods(true, false, false), &mut clock);
@@ -308,6 +315,9 @@ fn the_wheel_turns_effect_knobs_and_sends_with_ctrl_and_shift_fine() {
     };
     let send = |rt: &Runtime<State>| rt.state.project.track(id).unwrap().sends[0].clone();
     let was = send(&rt).level_db;
+    wheel(&mut rt, &format!("io-send-{}-level", k.0), none(), &mut clock);
+    assert_eq!(send(&rt).level_db, was);
+    rt.update(|s, _| s.settings.wheel_adjusts = true);
     wheel(&mut rt, &format!("io-send-{}-level", k.0), none(), &mut clock);
     assert!((send(&rt).level_db - was - 1.0).abs() < 1e-4, "two notches up a send's level add a decibel: {}", send(&rt).level_db);
     wheel(&mut rt, &format!("io-send-{}-pan", k.0), mods(true, false, false), &mut clock);

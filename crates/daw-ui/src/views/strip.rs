@@ -14,6 +14,7 @@ use rune_ui::{El, PointerPress, PopupItem, PopupMenu, Tx, WheelEvent, el, row};
 /// modifiers have it: whole notches to adjust, tenths of them to adjust finely, or `None` when
 /// the keys held leave the wheel to scroll.
 pub fn wheel_notches(s: &State, place: &str, e: &WheelEvent) -> Option<f32> {
+    if !s.settings.wheel_adjusts { return None }
     let k = match crate::mouse::act_for(&s.settings, place, e.mods) {
         crate::mouse::Act::Adjust => 1.0,
         crate::mouse::Act::AdjustFine => 0.1,

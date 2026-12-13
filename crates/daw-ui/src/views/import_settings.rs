@@ -280,6 +280,15 @@ mod tests {
         let mut clock = 1.0;
         crate::cursor::drag_with(&mut rt, (bar[0]+bar[2]/2.0, bar[1]+12.0), (0.0, 120.0), Default::default(), &mut clock);
         assert!(crate::cursor::rect(&rt, "import-choice-0")[1] < top - 20.0);
+        let (x,y) = crate::cursor::middle(&rt, "import-settings-list");
+        let scrolled = crate::cursor::rect(&rt, "import-choice-0")[1];
+        rt.wheel_event(rune_ui::WheelEvent::new(0.0, -80.0).at(x,y).ticks(Some(-2.0)).notch(true));
+        for i in 1..=30 { rt.frame(clock + i as f64 / 60.0); }
+        let wheeled = crate::cursor::rect(&rt, "import-choice-0")[1];
+        assert!(wheeled < scrolled);
+        rt.wheel_xy(x, y, 0.0, 36.0);
+        for i in 31..=60 { rt.frame(clock + i as f64 / 60.0); }
+        assert!(crate::cursor::rect(&rt, "import-choice-0")[1] > wheeled);
         assert_eq!(crate::cursor::rect(&rt, "import-apply"), before);
     }
 

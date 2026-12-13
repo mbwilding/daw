@@ -561,6 +561,8 @@ Options > Preferences… (`preferences`, Ctrl+P). Pages on the left, a search bo
 
 | Place | Cmd |
 | --- | --- |
+| Adjust volume, pan and effect controls with the mouse wheel or trackpad | `wheel-adjusts` |
+| Hide and hold the pointer while dragging faders and knobs | `hide-adjust-cursor` |
 | In a track's empty space: each key combination > each action | `mouse:empty:{keys}:{action}` |
 | An item: each key combination > each action | `mouse:item:{keys}:{action}` |
 | An item's edge: each key combination > each action | `mouse:edge:{keys}:{action}` |

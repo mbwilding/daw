@@ -47,12 +47,13 @@ pub fn level_dial<S: FxHost>(owner: Option<TrackId>, slot: usize, b: &Builtin, b
             b.set(pan, pan_to);
         });
     };
+    let key = format!("fx-{}-{slot}-{index}", owner.map_or(0, |t| t.0));
     let dial = face
-        .key(format!("fx-{}-{slot}-{index}", owner.map_or(0, |t| t.0)))
+        .key(key.clone())
         .role("slider")
         .label("Gain")
-        .help("Drag for the band's output level, Shift for fine · hold Alt to keep its side where it is · double click to reset")
-        .on_drag(move |s: &mut S, d: &mut Drag, tx: &mut Tx| match d.phase {
+        .help("Drag for the band's output level, Shift for fine · hold Alt to keep its side where it is · double click to reset");
+    let dial = crate::kit::control::relative_drag(&key, dial, move |s: &mut S, d: &mut Drag, tx: &mut Tx| match d.phase {
             Phase::Down if crate::kit::double(d.clicks) => set(s, Gesture::Step, p.normalise(p.default), false),
             Phase::Down => {
                 let Some(&Builtin::Multiband(m)) = s.builtin(owner, slot) else { return };
@@ -67,6 +68,7 @@ pub fn level_dial<S: FxHost>(owner: Option<TrackId>, slot: usize, b: &Builtin, b
             _ => {}
         })
         .on_wheel(move |s: &mut S, e: WheelEvent, _| {
+            if !s.wheel_adjusts() { return false }
             set(s, Gesture::Step, norm + e.dy * if e.mods.shift { 0.0005 } else { 0.004 }, e.mods.alt);
             true
         });

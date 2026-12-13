@@ -97,7 +97,7 @@ pub fn thumb(owner: Option<TrackId>, slot: usize, e: &Eq, size: [f32; 2], color:
         .cursor(Cursor::Grab)
         .help("Drag a dot to move its band · double click to add a band or turn one on and off · scroll over a dot for its Q")
         .on_drag(move |s: &mut State, d: &mut Drag, tx: &mut Tx| drag(s, d, tx, owner, slot))
-        .on_wheel(move |s: &mut State, ev: WheelEvent, _| wheel(s, &ev, size, owner, slot))
+        .on_wheel(move |s: &mut State, ev: WheelEvent, _| s.settings.wheel_adjusts && wheel(s, &ev, size, owner, slot))
 }
 
 #[cfg(test)]

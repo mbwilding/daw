@@ -44,6 +44,26 @@ mod tests {
     use super::*;
 
     #[test]
+    fn sideways_trackpad_and_shift_wheel_scroll_the_palette_without_recolouring() {
+        let mut s = State::new();
+        s.add_track();
+        let before = s.project.clone();
+        let mut rt = rune_ui::Runtime::new(s, |s, _| view(s), (500.0, HEIGHT), rune_ui::Env::new(true, 1.0));
+        rt.frame(0.0);
+        let (x, y) = crate::cursor::middle(&rt, "track-swatches");
+        let left = |rt: &rune_ui::Runtime<State>| crate::cursor::rect(rt, "track-swatch-0")[0];
+        let initial = left(&rt);
+        rt.wheel_xy(x, y, -70.0, 0.0);
+        for i in 1..=30 { rt.frame(i as f64 / 60.0); }
+        let moved = left(&rt);
+        assert!(moved < initial);
+        rt.wheel_event(rune_ui::WheelEvent::new(0.0, 40.0).at(x, y).mods(crate::cursor::mods(false, false, true)).notch(true));
+        for i in 31..=60 { rt.frame(i as f64 / 60.0); }
+        assert!(left(&rt) > moved);
+        assert_eq!(rt.state.project, before);
+    }
+
+    #[test]
     fn the_palette_colours_the_selection_and_undo_restores_each_original() {
         let mut s = State::new();
         crate::demo::items(&mut s);

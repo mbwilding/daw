@@ -818,7 +818,7 @@ pub fn view<S: FxHost>(s: &S, owner: Option<TrackId>, slot: usize, e: &Eq) -> El
         .collect::<Vec<_>>();
     let shown = fx_kit::display_in(s, "fx-display", [w, h], v, range, if range > 12.0 { 6.0 } else { 3.0 }, layers)
         .on_drag(move |s: &mut S, d: &mut Drag, tx: &mut Tx| drag(s, d, tx, owner, slot))
-        .on_wheel(move |s: &mut S, ev: WheelEvent, _| wheel(s, ev, owner, slot))
+        .on_wheel(move |s: &mut S, ev: WheelEvent, _| s.wheel_adjusts() && wheel(s, ev, owner, slot))
         .on_secondary_press_local(move |s: &mut S, p: PointerEvent, tx: &mut Tx| {
             let Some(eq) = read::<Eq>(s, owner, slot) else { return };
             let v = crate::fx_view::view_at(s, owner, slot);

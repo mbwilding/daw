@@ -171,6 +171,12 @@ pub struct Settings {
     /// What dragging does with keys held, as "place:keys" to an action, in place of the defaults.
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub mouse: std::collections::BTreeMap<String, String>,
+    /// Allow wheel and trackpad scrolling to edit mixer and effect controls.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub wheel_adjusts: bool,
+    /// Leave cursor tracking enabled for absolute pointing devices.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub show_adjust_cursor: bool,
     /// What loading a built-in effect's preset leaves as it is.
     #[serde(default, skip_serializing_if = "crate::serde_util::is_default")]
     pub fx_locks: crate::preset::Locks,    /// The mixer shows only tracks outside folders.

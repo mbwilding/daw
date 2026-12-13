@@ -466,6 +466,7 @@ pub fn view<S: FxHost>(s: &S, owner: Option<TrackId>, slot: usize, b: &Builtin) 
         .children(layers)
         .on_drag(move |s: &mut S, d: &mut Drag, tx: &mut Tx| grab(s, d, tx, owner, slot, "Drag", hit, apply))
         .on_wheel(move |s: &mut S, e: WheelEvent, _| {
+            if !s.wheel_adjusts() { return false }
             fx_kit::wheel_param(s, owner, slot, wheel, &e);
             true
         })

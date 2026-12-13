@@ -732,6 +732,8 @@ impl daw_gui::fx_host::FxHost for State {
         crate::keys::hint(&self.settings, menu)
     }
 
+    fn wheel_adjusts(&self) -> bool { self.settings.wheel_adjusts }
+
     fn wheel_notches(&self, place: &str, e: &rune_ui::WheelEvent) -> Option<f32> {
         super::strip::wheel_notches(self, place, e)
     }

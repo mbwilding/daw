@@ -133,6 +133,8 @@ pub trait FxHost: Sized + 'static {
     fn hint(&self, menu: PopupMenu) -> PopupMenu {
         menu
     }
+    /// Editors embedded in another host retain that host's wheel behaviour.
+    fn wheel_adjusts(&self) -> bool { true }
     /// The wheel notches `e` turns a control in `place` by, or `None` when the keys held do
     /// nothing there.
     fn wheel_notches(&self, place: &str, e: &WheelEvent) -> Option<f32> {

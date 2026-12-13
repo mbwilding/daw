@@ -2,6 +2,8 @@
 
 What each click and drag does with each modifier held, next to REAPER 7.86's stock defaults (read from a fresh REAPER config's mouse modifier list and its action list, not from memory). Ctrl means ⌘ on macOS. Every context REAPER lets you change is a place in Preferences > Mouse modifiers, and each choice is a command (`mouse:{place}:{keys}:{action}`, keys being `none`, `shift`, `mod`, `alt`, `mod+shift`, `alt+shift`, `mod+alt` or `mod+alt+shift`), so MCP's `command` tool reads and sets them too. `crates/daw-ui/src/mouse.rs` holds the table; its test checks the defaults below.
 
+The fader and knob wheel bindings below only take effect when **Adjust volume, pan and effect controls with the mouse wheel or trackpad** is enabled in Preferences → Mouse modifiers. It defaults to off. The separate pointer setting hides and holds the cursor during relative drags by default.
+
 Status: **same** matches REAPER; **differs** is deliberate, with the reason; **missing** is a REAPER action we don't have yet (the key does nothing, or what the "ours" column says).
 
 ## Ruler

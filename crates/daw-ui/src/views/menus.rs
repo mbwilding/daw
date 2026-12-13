@@ -893,6 +893,8 @@ pub enum Cmd {
     RenderMatrix,
     Script(String),
     Ambient,
+    WheelAdjusts,
+    HideAdjustCursor,
     /// Let the effect editor fill the screen, or bring it back.
     FxFull,
     /// Show the limiter's editor without its scrolling display, or with it again.
@@ -1192,6 +1194,8 @@ impl Cmd {
             g if g.starts_with("grid-") => Cmd::Grid(crate::grid::Grid::parse(&g[5..])?),
             "snap" => Cmd::Snap,
             "ambient" => Cmd::Ambient,
+            "wheel-adjusts" => Cmd::WheelAdjusts,
+            "hide-adjust-cursor" => Cmd::HideAdjustCursor,
             "fx-full" => Cmd::FxFull,
             "limiter-compact" => Cmd::LimiterCompact,
             m if super::modulation_flow::Pref::parse(m).is_some() => Cmd::ModView(super::modulation_flow::Pref::parse(m)?),
@@ -2057,6 +2061,14 @@ pub fn run(s: &mut State, cmd: Cmd) -> Ran {
             if let Some(r) = s.item {
                 s.change_item("Item timebase", r, |i| i.timebase = timebase);
             }
+        }
+        Cmd::WheelAdjusts => {
+            s.settings.wheel_adjusts ^= true;
+            s.save_settings();
+        }
+        Cmd::HideAdjustCursor => {
+            s.settings.show_adjust_cursor ^= true;
+            s.save_settings();
         }
         Cmd::Ambient => {
             s.settings.ambient = !s.settings.ambient;

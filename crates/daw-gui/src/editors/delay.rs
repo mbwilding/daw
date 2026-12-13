@@ -647,7 +647,7 @@ pub fn view<S: FxHost>(s: &S, owner: Option<TrackId>, slot: usize, d: &Delay) ->
         .help(FILTER_HINT)
         .focusable(true)
         .on_key(move |s: &mut S, k: &KeyEvent, _: &mut Tx| key(s, k, owner, slot))
-        .on_wheel(move |s: &mut S, e: WheelEvent, _| filter_wheel(s, &e, owner, slot))
+        .on_wheel(move |s: &mut S, e: WheelEvent, _| s.wheel_adjusts() && filter_wheel(s, &e, owner, slot))
         .on_drag(move |s: &mut S, dr: &mut Drag, tx: &mut Tx| filter_drag(s, dr, tx, owner, slot))
         .on_secondary_press_local(move |s: &mut S, p: PointerEvent, tx: &mut Tx| {
             let Some(d) = read::<Delay>(s, owner, slot) else { return };

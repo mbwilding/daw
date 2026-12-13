@@ -41,22 +41,76 @@ thread_local! {
 /// How much less a control moves under Ctrl (⌘), as REAPER's fine adjustment.
 const FINE_BY: f32 = 0.1;
 
-fn drag<S: 'static, T: Copy + 'static>(e: El, start: f32, from: impl Fn(f32, &Drag) -> T + 'static, initial: T, on: OnChange<S, T>) -> El {
+// Rune chooses a single pointer-lock target for the window. Arm only the
+// hovered relative control. The next view after Up omits the handler to
+// release capture, then Rune rebuilds unlocked for the next adjustment.
+thread_local! {
+    static ARM: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static HOVER: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
+    static RELATIVE: std::cell::Cell<Option<Drag>> = const { std::cell::Cell::new(None) };
+}
+
+pub fn pointer_frame(enabled: bool, locked: bool) {
+    ARM.set(enabled && (!locked || RELATIVE.get().is_some()));
+}
+
+pub fn relative_drag<S: 'static>(key: &str, e: El, handler: impl Fn(&mut S, &mut Drag, &mut rune_ui::Tx) + 'static) -> El {
+    if !ARM.get() { return e.on_drag(handler) }
+    let armed = HOVER.with_borrow(|k| k.as_deref() == Some(key));
+    let name = key.to_owned();
+    let e = e.on_hover_change(move |_: &mut S, inside, _| {
+        HOVER.with_borrow_mut(|k| {
+            if inside { *k = Some(name.clone()); }
+            else if k.as_deref() == Some(&name) { *k = None; }
+        });
+    });
+    if !armed { return e.on_drag(handler) }
+    let handler = Rc::new(handler);
+    let update = handler.clone();
+    e.pointer_lock(move |s: &mut S, [dx, dy], tx| {
+        let Some(mut d) = RELATIVE.get() else { return };
+        d.phase = Phase::Move;
+        d.dx += dx;
+        d.dy += dy;
+        d.x = d.start_x + d.dx;
+        d.y = d.start_y + d.dy;
+        update(s, &mut d, tx);
+        RELATIVE.set(Some(d));
+    }).on_drag(move |s: &mut S, d: &mut Drag, tx| {
+        match d.phase {
+            Phase::Down => {
+                handler(s, d, tx);
+                RELATIVE.set(Some(*d));
+            }
+            Phase::Up => {
+                if let Some(last) = RELATIVE.take().filter(|p| p.phase == Phase::Move) {
+                    (d.dx, d.dy, d.x, d.y) = (last.dx, last.dy, last.x, last.y);
+                }
+                handler(s, d, tx);
+            }
+            Phase::Move => handler(s, d, tx),
+        }
+    })
+}
+
+fn drag<S: 'static, T: Copy + Into<f64> + From<f32> + 'static>(key: &str, e: El, start: f32, from: impl Fn(f32, &Drag) -> T + 'static, initial: T, on: OnChange<S, T>) -> El {
     let moved = move |d: &Drag| {
         let k = if FINE.get() { FINE_BY } else { 1.0 };
         let mut d = *d;
         (d.dx, d.dy) = (d.dx * k, d.dy * k);
         from(d.data, &d)
     };
-    e.cursor(Cursor::ResizeNs).on_drag(move |s: &mut S, d: &mut Drag, tx| match d.phase {
+    relative_drag(key, e.cursor(Cursor::ResizeNs), move |s: &mut S, d: &mut Drag, tx| match d.phase {
         Phase::Down => {
             d.data = start;
+            // A view rebuild can replace this closure during the gesture.
+            d.set_data_xy([initial.into() as f32, 0.0]);
             ALONE.set(tx.mods().shift);
             FINE.set(tx.mods().cmd || tx.mods().ctrl);
             on(s, initial, Gesture::Begin);
         }
         Phase::Move => on(s, moved(d), Gesture::Update),
-        Phase::Up if d.cancelled() => on(s, initial, Gesture::Cancel),
+        Phase::Up if d.cancelled() => on(s, T::from(d.data_xy()[0]), Gesture::Cancel),
         Phase::Up => on(s, moved(d), Gesture::Commit),
     })
 }
@@ -90,7 +144,7 @@ pub fn fader<S: 'static>(key: &str, db: f32, height: f32, color: Color, aria: &s
         )
         .on_step(move |s: &mut S, delta, _| step(s, (db.max(-60.0) + delta as f32 * 0.5).min(daw_core::mix::MAX_DB), Gesture::Step))
         .on_double_press(move |s: &mut S| reset(s, 0.0, Gesture::Step));
-    drag(body, top, |start, d| scale::top_to_db((start + d.dy / d.h.max(1.0)).clamp(0.0, 1.0)), db, on)
+    drag(key, body, top, |start, d| scale::top_to_db((start + d.dy / d.h.max(1.0)).clamp(0.0, 1.0)), db, on)
 }
 
 fn arc(a0: f32, a1: f32, r: f32) -> Vec<[f32; 2]> {
@@ -138,7 +192,7 @@ pub fn knob<S: 'static>(key: &str, b: Bipolar, color: Color, aria: &str, shown: 
         .help(format!("{aria}: {shown}"))
         .on_step(move |s: &mut S, delta, _| step(s, (v + delta as f32 * 0.05).clamp(-1.0, 1.0), Gesture::Step))
         .on_double_press(move |s: &mut S| reset(s, rest, Gesture::Step));
-    drag(body, v, |start, d| (start - d.dy / 120.0).clamp(-1.0, 1.0), v, on)
+    drag(key, body, v, |start, d| (start - d.dy / 120.0).clamp(-1.0, 1.0), v, on)
 }
 
 /// A width as a percentage.
@@ -174,7 +228,7 @@ pub fn hfader<S: 'static>(key: &str, db: f32, h: f32, color: Color, aria: &str, 
         )
         .on_step(move |s: &mut S, delta, _| step(s, (db.max(-60.0) + delta as f32 * 0.5).min(daw_core::mix::MAX_DB), Gesture::Step))
         .on_double_press(move |s: &mut S| reset(s, 0.0, Gesture::Step));
-    drag(body, at, |start, d| scale::top_to_db(1.0 - (start + d.dx / d.w.max(1.0)).clamp(0.0, 1.0)), db, on).cursor(Cursor::ResizeEw)
+    drag(key, body, at, |start, d| scale::top_to_db(1.0 - (start + d.dx / d.w.max(1.0)).clamp(0.0, 1.0)), db, on).cursor(Cursor::ResizeEw)
 }
 
 pub fn pan_text(pan: f32) -> String {
@@ -215,7 +269,7 @@ pub fn drag_number<S: 'static>(key: &str, value: f64, r: NumberRange, face: El, 
         .help(format!("{aria}: drag up or down, double click to reset"))
         .on_step(move |s: &mut S, delta, _| step(s, (value + delta as f64).clamp(min, max), Gesture::Step))
         .on_double_press(move |s: &mut S| reset(s, reset_to, Gesture::Step));
-    drag(body, value as f32, move |start, d| ((start as f64 - d.dy as f64 * per_point).clamp(min, max) * 100.0).round() / 100.0, value, on)
+    drag(key, body, value as f32, move |start, d| ((start as f64 - d.dy as f64 * per_point).clamp(min, max) * 100.0).round() / 100.0, value, on)
 }
 
 /// The face of a dragged value: its name over its value, on a tile `w` wide.
@@ -254,4 +308,41 @@ pub fn dial_face_with(label: impl Into<String>, arc: Shape, value: El) -> El {
         .child(rune_ui::text(label).font(TINY).color(FAINT()))
         .child(canvas(arc.view_box(32.0, 32.0)).size(32.0, 32.0))
         .child(value)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rune_ui::{Env, Runtime, Key, KeyEvent};
+
+    #[test]
+    fn only_hovered_knob_locks_and_release_or_escape_restores_pointer() {
+        let mut rt = Runtime::new([0.0f32; 2], |values, cx| {
+            pointer_frame(true, cx.pointer_locked());
+            row().children((0..2).map(|i| pan_knob(&format!("pan-{i}"), values[i], TEAL(), "Pan",
+                move |s: &mut [f32; 2], v, _| s[i] = v)))
+        }, (120.0, 60.0), Env::new(true, 1.0));
+        let frame = |rt: &mut Runtime<[f32; 2]>, n: f64| {
+            for i in 0..3 { rt.frame(n + i as f64 * 0.016); }
+        };
+        frame(&mut rt, 0.0);
+        for (i, x) in [20.0, 60.0, 60.0].into_iter().enumerate() {
+            let start = 1.0 + i as f64;
+            rt.pointer_move(x, 20.0);
+            frame(&mut rt, start);
+            rt.pointer_down(x, 20.0);
+            frame(&mut rt, start+0.1);
+            assert!(rt.pointer_locked(), "capture {i}");
+            rt.pointer_motion(0.0, -30.0);
+            frame(&mut rt, start+0.2);
+            rt.pointer_motion(0.0, -30.0);
+            frame(&mut rt, start+0.3);
+            if i == 2 { rt.key(KeyEvent::from(Key::Escape)); }
+            else { rt.pointer_up(x, 20.0); }
+            frame(&mut rt, start+0.4);
+            assert!(!rt.pointer_locked(), "release {i}");
+            assert_eq!(rt.state, [0.5, if i == 0 { 0.0 } else { 0.5 }]);
+        }
+        pointer_frame(false, false);
+    }
 }

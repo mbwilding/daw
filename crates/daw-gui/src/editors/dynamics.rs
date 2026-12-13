@@ -514,6 +514,7 @@ pub fn view<S: FxHost>(s: &S, owner: Option<TrackId>, slot: usize, b: &Builtin) 
     let compact = matches!(b, Builtin::Limiter(_)) && s.ui().limiter_compact;
     let h = if compact { crate::fx_kit::display_h(s).min(super::limiter::COMPACT_H) } else { crate::fx_kit::display_h(s) };
     let curve = transfer_view(s, b, owner, slot, h).help(tip).on_wheel(move |s: &mut S, e: WheelEvent, _| {
+        if !s.wheel_adjusts() { return false }
         crate::fx_kit::wheel_param(s, owner, slot, if crate::fx_kit::second(e.mods) { second_param } else { 0 }, &e);
         true
     });

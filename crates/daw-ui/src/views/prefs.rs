@@ -209,7 +209,12 @@ fn editing(s: &State) -> Vec<Row> {
 
 fn mouse(s: &State) -> Vec<Row> {
     use crate::mouse::{Act, COMBOS, PLACES, act, combo_label};
-    PLACES
+    let mut rows = vec![
+        Row::Group("Faders and knobs"),
+        toggle("wheel-adjusts", "Adjust volume, pan and effect controls with the mouse wheel or trackpad", s.settings.wheel_adjusts),
+        toggle("hide-adjust-cursor", "Hide and hold the pointer while dragging faders and knobs", !s.settings.show_adjust_cursor),
+    ];
+    rows.extend(PLACES
         .iter()
         .flat_map(|p| {
             let combos = COMBOS.iter().map(move |combo| {
@@ -218,8 +223,8 @@ fn mouse(s: &State) -> Vec<Row> {
                 Row::Choice { title: format!("{}: {}", p.name, combo_label(combo)), menu, enabled: true }
             });
             std::iter::once(Row::Group(p.name)).chain(combos)
-        })
-        .collect()
+        }));
+    rows
 }
 
 fn appearance(s: &State) -> Vec<Row> {
