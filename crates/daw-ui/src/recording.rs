@@ -690,9 +690,11 @@ mod tests {
 
     #[test]
     fn guitar_auto_edit_corrects_each_loop_pass_independently_and_undo_keeps_the_recording() {
-        for fixed in [false, true] {
+        use daw_core::settings::GuitarTiming;
+        for (fixed, mode) in [(false, GuitarTiming::Apply), (true, GuitarTiming::Apply),
+                              (false, GuitarTiming::SurgicalApply), (true, GuitarTiming::SurgicalApply)] {
             let (mut s, id) = one_track();
-            s.settings.record.guitar_timing = daw_core::settings::GuitarTiming::Apply;
+            s.settings.record.guitar_timing = mode;
             let mut old = Item::audio("old.wav", 0.0, 2.0);
             old.stretch.push(daw_core::StretchMarker::new(0.5, 0.52));
             s.edit("Add", Edit::InsertItem { track: id, index: 0, item: Box::new(old) });
@@ -726,7 +728,8 @@ mod tests {
                     let original = if k == 1 { 0.49 } else { 0.51 };
                     let warp = it.warp().unwrap_or_else(|| panic!("pass {k}, fixed {fixed}, {:?}", s.notice));
                     let corrected = warp.pos_at(original);
-                    assert!((corrected - (0.5 + 0.25 * (original - 0.5))).abs() < 0.002, "{k} {corrected}");
+                    let remaining = if mode == GuitarTiming::SurgicalApply { 0.0 } else { 0.25 };
+                    assert!((corrected - (0.5 + remaining * (original - 0.5))).abs() < 0.002, "{k} {corrected}");
                 }
             }
             s.undo();

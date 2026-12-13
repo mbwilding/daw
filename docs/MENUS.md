@@ -238,18 +238,22 @@ The menu bar, left to right. In a narrow window they fold into one menu, so ever
 | Stretch markers > Add stretch marker at edit cursor | `stretch-cursor` |
 | Stretch markers > Add stretch markers at transients | `stretch-transients` |
 | Stretch markers > Align attacks to grid > Guitar DI > Auto edit (straight or triplet)… | `stretch-tighten-guitar-auto` |
+| Stretch markers > Align attacks to grid > Guitar DI > Surgical (every attack to grid)… | `stretch-tighten-guitar-surgical` |
 | Stretch markers > Align attacks to grid > Guitar DI > 50% | `stretch-tighten-guitar-50` |
 | Stretch markers > Align attacks to grid > Guitar DI > 75% | `stretch-tighten-guitar-75` |
 | Stretch markers > Align attacks to grid > Guitar DI > 100% | `stretch-tighten-guitar-100` |
 | Stretch markers > Align attacks to grid > Bass DI > Auto edit (straight or triplet)… | `stretch-tighten-bass-auto` |
+| Stretch markers > Align attacks to grid > Bass DI > Surgical (every attack to grid)… | `stretch-tighten-bass-surgical` |
 | Stretch markers > Align attacks to grid > Bass DI > 50% | `stretch-tighten-bass-50` |
 | Stretch markers > Align attacks to grid > Bass DI > 75% | `stretch-tighten-bass-75` |
 | Stretch markers > Align attacks to grid > Bass DI > 100% | `stretch-tighten-bass-100` |
 | Stretch markers > Align attacks to grid > Drums > Auto edit (straight or triplet)… | `stretch-tighten-drums-auto` |
+| Stretch markers > Align attacks to grid > Drums > Surgical (every attack to grid)… | `stretch-tighten-drums-surgical` |
 | Stretch markers > Align attacks to grid > Drums > 50% | `stretch-tighten-drums-50` |
 | Stretch markers > Align attacks to grid > Drums > 75% | `stretch-tighten-drums-75` |
 | Stretch markers > Align attacks to grid > Drums > 100% | `stretch-tighten-drums-100` |
 | Stretch markers > Align attacks to grid > Use transient settings > Auto edit (straight or triplet)… | `stretch-tighten-settings-auto` |
+| Stretch markers > Align attacks to grid > Use transient settings > Surgical (every attack to grid)… | `stretch-tighten-settings-surgical` |
 | Stretch markers > Align attacks to grid > Use transient settings > 50% | `stretch-tighten-settings-50` |
 | Stretch markers > Align attacks to grid > Use transient settings > 75% | `stretch-tighten-settings-75` |
 | Stretch markers > Align attacks to grid > Use transient settings > 100% | `stretch-tighten-settings-100` |
@@ -414,6 +418,8 @@ The menu bar, left to right. In a narrow window they fold into one menu, so ever
 | Guitar timing after recording > Off | `record-guitar-off` |
 | Guitar timing after recording > Preview all new audio passes | `record-guitar-preview` |
 | Guitar timing after recording > Apply 75% to all new audio passes | `record-guitar-apply` |
+| Guitar timing after recording > Preview surgical timing on all passes | `record-guitar-surgical-preview` |
+| Guitar timing after recording > Apply surgical timing to all passes | `record-guitar-surgical-apply` |
 | Record mode: time selection auto-punch | `punch` |
 | Auto-crossfade media items when editing | `auto-crossfade` |
 | Ripple editing > Ripple editing off | `ripple-off` |

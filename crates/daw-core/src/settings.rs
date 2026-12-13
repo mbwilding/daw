@@ -743,6 +743,8 @@ pub enum GuitarTiming {
     Off,
     Preview,
     Apply,
+    SurgicalPreview,
+    SurgicalApply,
 }
 
 /// How many recent projects are kept unless the settings say otherwise.

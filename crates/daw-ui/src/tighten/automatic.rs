@@ -10,7 +10,9 @@ use std::{collections::BTreeMap, path::PathBuf, sync::{Arc, mpsc::{Receiver, Try
 pub fn record_menu(s: &State) -> PopupMenu {
     use GuitarTiming::*;
     let mut menu = PopupMenu::new();
-    for (mode, id, name) in [(Off,"off","Off"), (Preview,"preview","Preview all new audio passes"), (Apply,"apply","Apply 75% to all new audio passes")] {
+    for (mode, id, name) in [(Off,"off","Off"), (Preview,"preview","Preview all new audio passes"), (Apply,"apply","Apply 75% to all new audio passes"),
+        (SurgicalPreview,"surgical-preview","Preview surgical timing on all passes"),
+        (SurgicalApply,"surgical-apply","Apply surgical timing to all passes")] {
         menu = menu.item(PopupItem::new(format!("record-guitar-{id}"), name).checked(s.settings.record.guitar_timing == mode));
     }
     menu
@@ -25,12 +27,13 @@ pub struct Timing {
 struct Job {
     revision: u64,
     mode: GuitarTiming,
-    division: u32,
+    style: Style,
     files: Vec<PathBuf>,
     result: Option<Receiver<Vec<Pass>>>,
 }
 
 pub(super) struct Preview {
+    pub style: Style,
     pub revision: u64,
     pub strength: f64,
     pub passes: Vec<Pass>,
@@ -43,12 +46,21 @@ pub(super) struct Pass {
     pub points: Vec<Anchor>,
 }
 
-pub(super) fn suggest(item: &Item, map: &TempoMap, division: u32, times: &[f64], fixed: &[f64]) -> Vec<Anchor> {
-    let rhythm = Rhythm::new(map, division, times);
-    plan(times, item.position, item.end(), fixed, 1.0, |s| rhythm.target(s))
+pub(super) fn suggest(item: &Item, map: &TempoMap, style: Style, times: &[f64], fixed: &[f64]) -> Vec<Anchor> {
+    match style {
+        Style::Natural(division) => {
+            let rhythm = Rhythm::new(map, division, times);
+            plan(times, item.position, item.end(), fixed, 1.0, |s| rhythm.target(s))
+        }
+        Style::Surgical(grid) => {
+            let step = Step::Qn(grid.qn());
+            build_plan(times, item.position, item.end(), fixed, 1.0,
+                |s| map.secs_at(map.tempo().snap_qn(map.qn_at(s), step)), true)
+        }
+    }
 }
 
-pub(super) fn analyze(item: &Item, clip: &Arc<Clip>, map: &TempoMap, division: u32, sensitivity: f32) -> Vec<Anchor> {
+pub(super) fn analyze(item: &Item, clip: &Arc<Clip>, map: &TempoMap, style: Style, sensitivity: f32) -> Vec<Anchor> {
     let rate = clip.rate as f64;
     let lo = ((item.time_to_source(item.position) - 0.05).max(0.0) * rate) as usize;
     let hi = (item.time_to_source(item.end()) * rate).ceil() as usize;
@@ -62,14 +74,21 @@ pub(super) fn analyze(item: &Item, clip: &Arc<Clip>, map: &TempoMap, division: u
     for t in &mut hits.times { *t += lo as f64 / rate; }
     let times = crate::transients::timeline(item, &hits.times);
     let fixed: Vec<_> = item.stretch.iter().map(|m| item.take_to_time(m.pos)).collect();
-    suggest(item, map, division, &times, &fixed)
+    suggest(item, map, style, &times, &fixed)
+}
+
+fn included(a: &Anchor) -> bool {
+    a.shift != 0.0 || !matches!(a.pin, Pin::None)
 }
 
 impl State {
     pub(crate) fn queue_guitar_timing(&mut self, files: Vec<PathBuf>) {
         self.timing = Timing { preview: None, pending: Some(Job {
             revision: self.history.revision(), mode: self.settings.record.guitar_timing,
-            division: self.grid.div, files, result: None,
+            style: match self.settings.record.guitar_timing {
+                GuitarTiming::SurgicalPreview | GuitarTiming::SurgicalApply => Style::Surgical(self.grid),
+                _ => Style::Natural(self.grid.div),
+            }, files, result: None,
         }) };
     }
 
@@ -89,8 +108,9 @@ impl State {
                 Err(TryRecvError::Empty) => { self.timing.pending = Some(job); return false }
                 Err(_) => self.notice = Some("Guitar analysis stopped. Recording unchanged.".into()),
                 Ok(passes) => {
-                    let preview = Preview { revision: rev, strength: 0.75, passes };
-                    if let Err(e) = self.show_timing(preview, job.mode == GuitarTiming::Apply) { self.notice = Some(e); }
+                    let strength = if matches!(job.style, Style::Surgical(_)) { 1.0 } else { 0.75 };
+                    let preview = Preview { revision: rev, style: job.style, strength, passes };
+                    if let Err(e) = self.show_timing(preview, matches!(job.mode, GuitarTiming::Apply | GuitarTiming::SurgicalApply)) { self.notice = Some(e); }
                 }
             }
             return true;
@@ -108,7 +128,7 @@ impl State {
             .cloned().collect();
         let tempo = self.project.tempo.clone();
         let sensitivity = self.settings.transients.sensitivity / 100.0;
-        let div = job.division;
+        let style = job.style;
         match self.on_thread("guitar-passes", move || {
             let map = TempoMap::new(tempo);
             let mut passes = Vec::new();
@@ -117,7 +137,7 @@ impl State {
                     it.select_take(i);
                     let Some(clip) = it.audio_path().and_then(|p| clips.get(p)) else { continue };
                     if it.reversed.is_some() || it.section().is_some() || it.stretch.iter().any(|m| m.slope != 0.0) { continue }
-                    let points = analyze(&it, clip, &map, div, sensitivity);
+                    let points = analyze(&it, clip, &map, style, sensitivity);
                     passes.push(Pass { id: it.id, take: i, points, material: Material::Guitar });
                 }
             }
@@ -130,7 +150,7 @@ impl State {
     }
 
     pub(super) fn show_timing(&mut self, p: Preview, automatic: bool) -> Result<(), String> {
-        if !p.passes.iter().any(|pass| pass.points.iter().any(|a| a.shift != 0.0)) {
+        if !p.passes.iter().any(|pass| pass.points.iter().any(included)) {
             return Err("No clear timing corrections. Check the grid division.".into());
         }
         self.timing.preview = Some(p);
@@ -145,7 +165,7 @@ impl State {
         let mut edits = Vec::new();
         let mut groups = BTreeMap::<_, Vec<_>>::new();
         for pass in p.passes {
-            if pass.points.iter().any(|a| a.shift != 0.0) { groups.entry(pass.id).or_default().push(pass); }
+            if pass.points.iter().any(included) { groups.entry(pass.id).or_default().push(pass); }
         }
         let mut count = 0;
         for (id, passes) in groups {
@@ -167,10 +187,10 @@ impl State {
         Ok(())
     }
 
-    pub(crate) fn timing_moves(&self, item: &Item, take: usize) -> Option<impl Iterator<Item=(f64,f64)> + '_> {
+    pub(crate) fn timing_moves(&self, item: &Item, take: usize) -> Option<impl Iterator<Item=(f64, f64, bool)> + '_> {
         let p = self.timing.preview.as_ref()?;
         let pass = p.passes.iter().find(|v| v.id == item.id && v.take == take)?;
-        Some(pass.points.iter().filter(|a| a.shift != 0.0).map(|a| (a.at, a.at + p.strength * a.shift)))
+        Some(pass.points.iter().filter(|a| included(a)).map(|a| (a.at, a.at + p.strength * a.shift, matches!(a.pin, Pin::Held))))
     }
 
     pub(crate) fn timing_height(&self) -> f32 {
@@ -181,13 +201,22 @@ impl State {
 pub fn controls(s: &State) -> Option<El> {
     let p = s.timing.preview.as_ref()?;
     let n = p.passes.iter().flat_map(|v| &v.points).filter(|a| a.shift != 0.0).count();
-    let strengths = [50,75,100].map(|k| {
+    let title = match p.style {
+        Style::Natural(_) => format!("Auto edit   {n} moves / {} passes", p.passes.len()),
+        Style::Surgical(grid) => {
+            let pins = p.passes.iter().flat_map(|v| &v.points);
+            let aligned = pins.clone().filter(|a| matches!(a.pin, Pin::Grid)).count();
+            let held = pins.filter(|a| matches!(a.pin, Pin::Held)).count();
+            format!("Surgical   {}   {aligned} on grid / {held} held", grid.label())
+        }
+    };
+    let strengths = [50,75,100].into_iter().filter(|_| matches!(p.style, Style::Natural(_))).map(|k| {
         let v = k as f64 / 100.0;
         text_button(&format!("timing-{k}"), &format!("{k}%"), (p.strength == v).then(TEAL))
             .on_press(move |s: &mut State| if let Some(p) = &mut s.timing.preview { p.strength = v; })
     });
     Some(row().key("timing-preview").h(s.timing_height()).w_full().center_y().gap(6.0).px(10.0).fill(SIDE())
-        .child(label(&format!("Auto edit   {n} moves / {} passes", p.passes.len())).help("Amber shows the original attack. Teal shows its proposed timing."))
+        .child(label(&title).help("Amber shows the original attack and teal shows its destination. Amber alone marks an attack held to protect another note, a cut or a stretch limit."))
         .children(strengths)
         .child(text_button("timing-apply", "Apply", Some(CYAN())).on_press(|s: &mut State| {
             if let Err(e) = s.apply_timing() { s.notice = Some(e); }

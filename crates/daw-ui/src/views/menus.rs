@@ -1182,6 +1182,8 @@ impl Cmd {
             "count-in" => Cmd::CountIn,
             "pre-roll" => Cmd::PreRoll,
             "file-type" => Cmd::FileType,
+            "record-guitar-surgical-preview" => Cmd::GuitarTiming(daw_core::settings::GuitarTiming::SurgicalPreview),
+            "record-guitar-surgical-apply" => Cmd::GuitarTiming(daw_core::settings::GuitarTiming::SurgicalApply),
             "record-guitar-off" => Cmd::GuitarTiming(daw_core::settings::GuitarTiming::Off),
             "record-guitar-preview" => Cmd::GuitarTiming(daw_core::settings::GuitarTiming::Preview),
             "record-guitar-apply" => Cmd::GuitarTiming(daw_core::settings::GuitarTiming::Apply),

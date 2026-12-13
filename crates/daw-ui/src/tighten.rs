@@ -15,8 +15,14 @@ pub struct Request {
     id: ItemId,
     revision: u64,
     step: Step,
-    auto: Option<u32>,
+    auto: Option<Style>,
     strength: f64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Style {
+    Natural(u32),
+    Surgical(crate::grid::Grid),
 }
 
 pub fn menu() -> PopupMenu {
@@ -24,6 +30,7 @@ pub fn menu() -> PopupMenu {
     for (key, name) in [("guitar", "Guitar DI"), ("bass", "Bass DI"), ("drums", "Drums"), ("settings", "Use transient settings")] {
         let mut choices = PopupMenu::new()
             .item(PopupItem::new(format!("stretch-tighten-{key}-auto"), "Auto edit (straight or triplet)…"))
+            .item(PopupItem::new(format!("stretch-tighten-{key}-surgical"), "Surgical (every attack to grid)…"))
             .separator();
         for (suffix, label) in [("50", "Halfway (50%)"), ("75", "Tight (75%)"), ("100", "On grid (100%)")] {
             choices = choices.item(PopupItem::new(format!("stretch-tighten-{key}-{suffix}"), label));
@@ -34,7 +41,11 @@ pub fn menu() -> PopupMenu {
 }
 
 #[derive(Clone, Copy, Debug)]
+enum Pin { None, Grid, Held }
+
+#[derive(Clone, Copy, Debug)]
 struct Anchor {
+    pin: Pin,
     at: f64,
     shift: f64,
 }
@@ -46,14 +57,18 @@ const AFTER: f64 = 0.010;
 const MAX_SHIFT: f64 = 0.045;
 
 fn plan(times: &[f64], start: f64, end: f64, fixed: &[f64], strength: f64, snap: impl Fn(f64) -> f64) -> Vec<Anchor> {
-    let mut points = vec![Anchor { at: start, shift: 0.0 }];
+    build_plan(times, start, end, fixed, strength, snap, false)
+}
+
+fn build_plan(times: &[f64], start: f64, end: f64, fixed: &[f64], strength: f64, snap: impl Fn(f64) -> f64, surgical: bool) -> Vec<Anchor> {
+    let mut points = vec![Anchor { at: start, shift: 0.0, pin: Pin::None }];
     let mut previous: Option<(f64, usize)> = None;
     for &at in times {
         if !at.is_finite() || at <= start || at >= end { continue }
         let grid = snap(at);
         let error = grid - at;
         let mut shift = 0.0;
-        if error.abs() <= MAX_SHIFT && grid > start && grid < end {
+        if (surgical || error.abs() <= MAX_SHIFT) && grid > start && grid < end {
             let wins = match previous {
                 Some((g, i)) if g == grid => {
                     if error.abs() < (g - points[i].at).abs() {
@@ -65,19 +80,23 @@ fn plan(times: &[f64], start: f64, end: f64, fixed: &[f64], strength: f64, snap:
             };
             if wins {
                 previous = Some((grid, points.len()));
-                if error.abs() > 0.0005 { shift = error * strength; }
+                if surgical || error.abs() > 0.0005 { shift = error * strength; }
             }
         }
-        points.push(Anchor { at, shift });
+        points.push(Anchor { at, shift, pin: Pin::None });
     }
-    points.push(Anchor { at: end, shift: 0.0 });
-    points.extend(fixed.iter().copied().filter(|&at| at > start && at < end).map(|at| Anchor { at, shift: 0.0 }));
+    points.push(Anchor { at: end, shift: 0.0, pin: Pin::None });
+    points.extend(fixed.iter().copied().filter(|&at| at > start && at < end).map(|at| Anchor { at, shift: 0.0, pin: Pin::None }));
     points.sort_by(|a,b| a.at.total_cmp(&b.at));
     // Reserve room for the attack on either end of each interval. Bound
     // the change of rate even if the following note has to stay put.
     let safe = |gap: f64, change: f64| {
         let free = gap - BEFORE - AFTER;
-        free >= MIN_GAP * 2.0 && change >= -free / 3.0 && change <= free / 2.0
+        if surgical {
+            free >= MIN_GAP * 2.0 && change >= -free / 2.0 && change <= free
+        } else {
+            free >= MIN_GAP * 2.0 && change >= -free / 3.0 && change <= free / 2.0
+        }
     };
     for i in 1..points.len()-1 {
         let (a, b, c) = (points[i-1], points[i], points[i+1]);
@@ -92,6 +111,17 @@ fn plan(times: &[f64], start: f64, end: f64, fixed: &[f64], strength: f64, snap:
     // unrepresentably close stationary marker.
     points.retain(|p| p.at == start || p.at == end || (p.at - start >= MIN_GAP && end - p.at >= MIN_GAP));
     points.dedup_by(|a, b| (a.at - b.at).abs() < MIN_GAP && a.shift == 0.0 && b.shift == 0.0);
+    if surgical {
+        // Keep a pin even on attacks that are already exact or lost a
+        // collision. A cut or existing marker may serve as the pin.
+        for &t in times {
+            if !t.is_finite() || t <= start || t >= end { continue }
+            let i = points.partition_point(|p| p.at < t - MIN_GAP);
+            if let Some(p) = points.get_mut(i).filter(|p| (p.at - t).abs() <= MIN_GAP) {
+                p.pin = if (p.at + p.shift - snap(t)).abs() < 1e-8 { Pin::Grid } else { Pin::Held };
+            }
+        }
+    }
     points
 }
 
@@ -101,7 +131,7 @@ fn apply(item: &mut Item, points: &[Anchor], material: Material) -> Result<(), S
     for (i, p) in points.iter().enumerate() {
         // Only add stationary anchors next to a move. Leave the rest of the
         // take untouched, including markers outside the visible item.
-        if p.shift == 0.0 && i > 0 && i + 1 < points.len() && points[i-1].shift == 0.0 && points[i+1].shift == 0.0 { continue }
+        if matches!(p.pin, Pin::None) && p.shift == 0.0 && i > 0 && i + 1 < points.len() && points[i-1].shift == 0.0 && points[i+1].shift == 0.0 { continue }
         let offsets: &[f64] = if p.shift == 0.0 { &[0.0] } else { &[-BEFORE, 0.0, AFTER] };
         for &delta in offsets {
             let pos = item.time_to_take(p.at + delta);
@@ -139,8 +169,12 @@ impl State {
             settings.zero_crossings = false;
             settings.threshold_db = settings.threshold_db.min(-48.0);
         }
-        let auto = (strength == "auto").then_some(self.grid.div);
-        let strength = match strength { "50" => 0.5, "75" | "auto" => 0.75, "100" => 1.0, _ => return Err("Unknown timing strength".into()) };
+        let auto = match strength {
+            "auto" => Some(Style::Natural(self.grid.div)),
+            "surgical" => Some(Style::Surgical(self.grid)),
+            _ => None,
+        };
+        let strength = match strength { "50" => 0.5, "75" | "auto" => 0.75, "100" | "surgical" => 1.0, _ => return Err("Unknown timing strength".into()) };
         let id = self.item(r).ok_or("Select an audio item")?.id;
         let step = crate::views::arrange::step_of(&self.project, self.grid, self.lives.lane_width.get(), self.bars, self.view);
         let request = Request { id, revision: self.history.revision(), step, auto, strength };
@@ -179,13 +213,13 @@ impl State {
             fixed.extend(it.stretch.iter().map(|m| it.take_to_time(m.pos)));
             items.push((track, index, it.clone()));
         }
-        if let Some(div) = req.auto {
+        if let Some(style) = req.auto {
             let map = daw_core::tempo::TempoMap::new(self.project.tempo.clone());
-            let points = automatic::suggest(item, &map, div, &times, &fixed);
+            let points = automatic::suggest(item, &map, style, &times, &fixed);
             let passes = items.into_iter().map(|(_, _, it)| Pass {
                 id: it.id, take: it.active_take, points: points.clone(), material: found.material,
             }).collect();
-            return self.show_timing(Preview { revision: req.revision, strength: req.strength, passes }, false);
+            return self.show_timing(Preview { revision: req.revision, style, strength: req.strength, passes }, false);
         }
         let tempo = &self.project.tempo;
         let points = plan(&times, item.position, item.end(), &fixed, req.strength, |s| tempo.secs_at(tempo.snap_qn(tempo.qn_at(s), req.step)));
@@ -247,7 +281,7 @@ mod tests {
         s.project.assign_item_ids();
         let before = s.project.clone();
         let req = Request { id: s.project.tracks[0].items[0].id, revision: s.history.revision(),
-            step: Step::Qn(0.25), auto: Some(16), strength: 0.75 };
+            step: Step::Qn(0.25), auto: Some(Style::Natural(16)), strength: 0.75 };
         let found = Found { times: vec![0.135, 0.26, 0.385, 0.51], material: Material::Guitar, features: Default::default() };
         s.finish_tightening(req, &found).unwrap();
         let mut rt = crate::cursor::window(s);
@@ -274,6 +308,58 @@ mod tests {
         assert_eq!(item.stretch.len(), 5);
         assert_eq!(item.stretch[0].pos, 0.0);
         assert_eq!(item.stretch[4].pos, 1.0);
+    }
+
+    #[test]
+    fn surgical_preview_can_apply_pins_even_if_every_attack_is_already_exact() {
+        let mut s = State::new();
+        let mut track = s.project.new_track();
+        track.items.push(Item::audio("di.wav", 0.0, 1.0));
+        s.project.tracks.push(track);
+        s.project.assign_item_ids();
+        let id = s.project.tracks[0].items[0].id;
+        let req = Request { id, revision: s.history.revision(), step: Step::Bars(2),
+            auto: Some(Style::Surgical(crate::grid::Grid::parse("16").unwrap())), strength: 1.0 };
+        let found = Found { times: vec![0.125, 0.25, 0.375], material: Material::Guitar, features: Default::default() };
+        s.finish_tightening(req, &found).unwrap();
+        assert_eq!(s.timing_moves(&s.project.tracks[0].items[0], 0).unwrap().count(), 3);
+        let mut rt = crate::cursor::window(s);
+        let (x, y) = crate::cursor::middle(&rt, "timing-apply");
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        rt.frame(0.1);
+        let it = &rt.state.project.tracks[0].items[0];
+        for t in found.times {
+            assert!(it.stretch.iter().any(|m| m.pos == t && m.source == t));
+        }
+    }
+
+    #[test]
+    fn surgical_pins_every_attack_and_keeps_colliding_notes_distinct() {
+        let mut item = Item::audio("guitar.wav", 0.0, 2.0);
+        let map = daw_core::tempo::TempoMap::new(daw_core::Tempo::new(120.0, 4, 4));
+        let grid = crate::grid::Grid::parse("16").unwrap();
+        let times = [0.125, 0.25, 0.375, 0.5002, 0.587, 0.63, 0.749, 1.125];
+        let points = automatic::suggest(&item, &map, Style::Surgical(grid), &times, &[]);
+        assert_eq!(points.iter().filter(|p| matches!(p.pin, Pin::Held)).count(), 1);
+        apply(&mut item, &points, Material::Guitar).unwrap();
+        for (&source, target) in times.iter().zip([0.125, 0.25, 0.375, 0.50, 0.587, 0.625, 0.75, 1.125]) {
+            assert!(item.stretch.iter().any(|m| (m.source - source).abs() < 1e-9 && (m.pos - target).abs() < 1e-9), "{source}");
+        }
+    }
+
+    #[test]
+    fn surgical_uses_the_selected_triplet_division_and_keeps_already_aligned_pins() {
+        let mut it = Item::audio("guitar.wav", 0.0, 1.0);
+        let map = daw_core::tempo::TempoMap::new(daw_core::Tempo::new(120.0, 4, 4));
+        let grid = crate::grid::Grid::parse("8T").unwrap();
+        let times = [0.17, 0.33, 0.50, 0.667, 0.832];
+        let points = automatic::suggest(&it, &map, Style::Surgical(grid), &times, &[]);
+        apply(&mut it, &points, Material::Guitar).unwrap();
+        let warp = it.warp().unwrap();
+        for (i, &t) in times.iter().enumerate() {
+            assert!((warp.pos_at(t) - (i+1) as f64 / 6.0).abs() < 1e-9);
+        }
     }
 
     #[test]

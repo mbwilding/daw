@@ -8,6 +8,9 @@ use std::{collections::BTreeMap, path::Path, sync::Arc};
 fn replay_guitar_edits() {
     let path = std::env::var("DAW_TIMING_RPP").unwrap();
     let names = std::env::var("DAW_TIMING_TRACKS").unwrap();
+    let surgical = std::env::var("DAW_TIMING_GRID").ok().map(|g| crate::grid::Grid::parse(&g).expect("grid division, e.g. 16 or 16T"));
+    let style = surgical.map_or(Style::Natural(16), Style::Surgical);
+    let (mut aligned, mut held) = (0,0);
     let project = daw_core::rpp::load(Path::new(&path)).unwrap();
     let map = TempoMap::new(project.tempo.clone());
     let mut files = BTreeMap::<_, Vec<_>>::new();
@@ -30,14 +33,36 @@ fn replay_guitar_edits() {
             let mut raw = original.clone();
             raw.offset = original.time_to_source(raw.position) / raw.rate;
             raw.stretch.clear();
-            let mut points = automatic::analyze(&raw, &clip, &map, 16, 0.5);
+            let mut points = automatic::analyze(&raw, &clip, &map, style, 0.5);
             let moves = points.iter().filter(|a| a.shift != 0.0).count();
             items += 1;
             moved += moves;
-            if moves == 0 { continue }
-            for point in &mut points { point.shift *= 0.75; }
+            if surgical.is_some() {
+                if !points.iter().any(|a| !matches!(a.pin, Pin::None)) { continue }
+            } else {
+                if moves == 0 { continue }
+                for point in &mut points { point.shift *= 0.75; }
+            }
             apply(&mut raw, &points, Material::Guitar).unwrap();
             let w = raw.warp().unwrap();
+            if let Some(grid) = surgical {
+                for a in &points {
+                    let t = raw.take_to_time(w.pos_at(raw.time_to_take(a.at) * raw.rate));
+                    match a.pin {
+                        Pin::Grid => {
+                            let target = map.secs_at(map.tempo().snap_qn(map.qn_at(a.at), Step::Qn(grid.qn())));
+                            assert!((t - target).abs() < 1e-7);
+                            aligned += 1;
+                        }
+                        Pin::Held => {
+                            assert!((t - a.at).abs() < 1e-7);
+                            held += 1;
+                        }
+                        Pin::None => continue,
+                    }
+                    assert!(raw.stretch.iter().any(|m| (m.pos - raw.time_to_take(t)).abs() < 1e-7));
+                }
+            }
             for m in &original.stretch {
                 let t = original.take_to_time(m.pos);
                 let at = raw.take_to_time(m.source / raw.rate);
@@ -54,6 +79,7 @@ fn replay_guitar_edits() {
             }
         }
     }
+    if surgical.is_some() { println!("Surgical timing: {aligned} on grid, {held} held"); }
     assert!(items > 0, "No readable guitar items");
     println!("{items} items, {missing} missing files, {moved} proposed moves, {compared} visible references on changed items, {better} closer, {worse} farther, {same} within 1 ms of previous error");
     if compared > 0 {
