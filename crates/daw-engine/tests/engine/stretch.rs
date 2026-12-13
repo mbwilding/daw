@@ -128,6 +128,18 @@ fn onset(x: &[f32]) -> f64 {
 }
 
 #[test]
+fn duplicated_stretched_copies_cancel_sample_for_sample() {
+    let mut a = item(0.0, 1.0);
+    a.preserve_pitch = true;
+    a.stretch = vec![StretchMarker::new(0.0, 0.0), StretchMarker::new(0.5, 0.58), StretchMarker::new(1.0, 1.0)];
+    let mut p = project(vec![a.clone(), a]);
+    p.assign_item_ids();
+    p.tracks[1].polarity = true;
+    let audio = play(&p, &chord(1.1), RATE as usize, 256);
+    assert!(audio.iter().all(|v| v.abs() < 1e-6));
+}
+
+#[test]
 fn aligned_attacks_play_on_the_grid_without_audio_thread_allocations() {
     use daw_core::StretchMode;
     for mode in [StretchMode::Signalsmith, StretchMode::windowed(20.0, 5.0)] {

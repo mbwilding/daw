@@ -428,7 +428,8 @@ impl Live {
         let q = self.map.take(from, at);
         let head = self.map.source(q + ahead).round() as i64 + lin;
         let n = self.lat.preroll;
-        v.begin(self.map.warp.mode, self.item.0 as u32);
+        // Item IDs change on duplication. Keep identical warps phase coherent.
+        v.begin(self.map.warp.mode, 1);
         clip.read(head - n as i64, &mut v.input[..n * 2]);
         v.transpose((self.map.transpose(q + ahead) * pitch) as f32);
         let speed = self.map.speed(q) * rate;
