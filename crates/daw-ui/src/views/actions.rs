@@ -90,8 +90,9 @@ pub fn entries(s: &State, query: &str) -> Vec<Entry> {
     menus
         .filter(|e| seen.insert(e.id.clone()))
         .filter(|e| {
+            if words.is_empty() { return true; }
             let bound = crate::keys::labels(&s.settings, &e.id).into_iter().chain(triggers_of(s, &e.id).into_iter().map(|t| trigger_label(&t)));
-            let hay = format!("{} {}", e.name.to_lowercase(), bound.collect::<Vec<_>>().join(" ").to_lowercase());
+            let hay = format!("{} {} {}", e.id.to_lowercase(), e.name.to_lowercase(), bound.collect::<Vec<_>>().join(" ").to_lowercase());
             words.iter().all(|w| hay.contains(w.as_str()))
         })
         .collect()
@@ -323,11 +324,13 @@ impl State {
             Key::Down => {
                 if let Some(a) = self.actions.as_mut() {
                     a.at = (a.at + 1).min(shown.saturating_sub(1));
+                    tx.scroll_to("actions-list", 0.0, a.at.saturating_sub(5) as f32 * 36.0);
                 }
             }
             Key::Up => {
                 if let Some(a) = self.actions.as_mut() {
                     a.at = a.at.saturating_sub(1);
+                    tx.scroll_to("actions-list", 0.0, a.at.saturating_sub(5) as f32 * 36.0);
                 }
             }
             Key::Enter => {
@@ -345,80 +348,92 @@ impl State {
 pub fn view(s: &State, a: &Actions) -> El {
     let list = entries(s, &a.query.text);
     let at = a.at.min(list.len().saturating_sub(1));
-    let rows = list.iter().enumerate().take(200).map(|(k, e)| {
-        let id = e.id.clone();
-        let capturing = a.capturing.as_deref() == Some(e.id.as_str());
-        let labels = crate::keys::labels(&s.settings, &e.id);
-        let keys_text = if capturing { "Press keys…".to_string() } else if labels.is_empty() { "Add keys".to_string() } else { labels.join("  ") };
-        let bind_id = e.id.clone();
-        let keys = row()
-            .key(format!("action-keys-{}", e.id))
-            .h(24.0)
-            .px(8.0)
-            .center_y()
-            .radius(6.0)
-            .fill(if capturing { CYAN().alpha(0.16) } else { fg(0.04) })
-            .border(1.0, if capturing { CYAN().alpha(0.7) } else { fg(0.08) })
-            .hover_fill(fg(0.1))
-            .role("button")
-            .label(format!("Keys for {}: {keys_text}. Click and press new keys", e.name))
-            .child(text(keys_text).font(MONO).color(if labels.is_empty() && !capturing { GHOST() } else { TEXT_2() }))
-            .on_press(move |s: &mut State| {
-                if let Some(a) = s.actions.as_mut() {
-                    a.capturing = Some(bind_id.clone());
-                }
-            });
-        let learning = a.learning.as_deref() == Some(e.id.as_str());
-        let bound: Vec<String> = triggers_of(s, &e.id).into_iter().map(|t| trigger_label(&t)).collect();
-        let learn_text = if learning { "Press a button or control…".to_string() } else if bound.is_empty() { "Mouse/MIDI".to_string() } else { bound.join("  ") };
-        let learn_id = e.id.clone();
-        let learn = row()
-            .key(format!("action-learn-{}", e.id))
-            .h(24.0)
-            .px(8.0)
-            .center_y()
-            .max_w(200.0)
-            .radius(6.0)
-            .fill(if learning { VIOLET().alpha(0.16) } else { fg(0.04) })
-            .border(1.0, if learning { VIOLET().alpha(0.7) } else { fg(0.08) })
-            .hover_fill(fg(0.1))
-            .role("button")
-            .label(format!("Mouse and MIDI for {}: {learn_text}. Click, then press a mouse button or MIDI control", e.name))
-            .child(text(learn_text).font(SMALL).color(if bound.is_empty() && !learning { GHOST() } else { TEXT_2() }).truncate())
-            .on_press(move |s: &mut State| {
-                if let Some(a) = s.actions.as_mut() {
-                    a.capturing = None;
-                    a.learning = Some(learn_id.clone());
-                }
-            });
-        let enabled = e.enabled;
-        row()
-            .key(format!("action-{}", e.id))
-            .w_full()
-            .h(34.0)
-            .px(10.0)
-            .gap(10.0)
-            .center_y()
-            .radius(8.0)
-            .fill(if k == at { CYAN().alpha(0.1) } else { fg(0.0) })
-            .hover_fill(fg(0.06))
-            .role("button")
-            .label(e.name.clone())
-            .child(text(e.name.clone()).font(BODY).color(if enabled { TEXT() } else { GHOST() }).truncate().grow(1.0).min_w(0.0))
-            .child(learn)
-            .child(keys)
-            .on_press(move |s: &mut State, tx: &mut Tx| {
-                if enabled {
-                    s.run_action(&id, tx);
-                }
-            })
-    });
-    let empty = list.is_empty().then(|| text("No action matches").font(SMALL).color(DIM()).py(10.0));
+    let len = list.len();
+    let list = std::rc::Rc::new(list);
+    let keys = list.clone();
+    let rows = col().key("action-rows").w_full().gap(2.0).growth(rune_ui::GrowthSpec::default()).virtual_rows(len, 34.0,
+        move |_: &State, i| format!("action-{}", keys[i].id).into(),
+        move |s: &State, k| {
+            let Some(a) = &s.actions else { return rune_ui::el() };
+            let e = &list[k];
+            let id = e.id.clone();
+            let capturing = a.capturing.as_deref() == Some(e.id.as_str());
+            let labels = crate::keys::labels(&s.settings, &e.id);
+            let keys_text = if capturing { "Press keys…".to_string() } else if labels.is_empty() { "Add keys".to_string() } else { labels.join("  ") };
+            let bind_id = e.id.clone();
+            let keys = row()
+                .key(format!("action-keys-{}", e.id))
+                .h(24.0)
+                .px(8.0)
+                .center_y()
+                .radius(6.0)
+                .fill(if capturing { CYAN().alpha(0.16) } else { fg(0.04) })
+                .border(1.0, if capturing { CYAN().alpha(0.7) } else { fg(0.08) })
+                .hover_fill(fg(0.1))
+                .role("button")
+                .label(format!("Keys for {}: {keys_text}. Click and press new keys", e.name))
+                .child(text(keys_text).font(MONO).color(if labels.is_empty() && !capturing { GHOST() } else { TEXT_2() }))
+                .on_press(move |s: &mut State| {
+                    if let Some(a) = s.actions.as_mut() {
+                        a.capturing = Some(bind_id.clone());
+                    }
+                });
+            let learning = a.learning.as_deref() == Some(e.id.as_str());
+            let bound: Vec<String> = triggers_of(s, &e.id).into_iter().map(|t| trigger_label(&t)).collect();
+            let learn_text = if learning { "Press a button or control…".to_string() } else if bound.is_empty() { "Mouse/MIDI".to_string() } else { bound.join("  ") };
+            let learn_id = e.id.clone();
+            let learn = row()
+                .key(format!("action-learn-{}", e.id))
+                .h(24.0)
+                .px(8.0)
+                .center_y()
+                .max_w(200.0)
+                .radius(6.0)
+                .fill(if learning { VIOLET().alpha(0.16) } else { fg(0.04) })
+                .border(1.0, if learning { VIOLET().alpha(0.7) } else { fg(0.08) })
+                .hover_fill(fg(0.1))
+                .role("button")
+                .label(format!("Mouse and MIDI for {}: {learn_text}. Click, then press a mouse button or MIDI control", e.name))
+                .child(text(learn_text).font(SMALL).color(if bound.is_empty() && !learning { GHOST() } else { TEXT_2() }).truncate())
+                .on_press(move |s: &mut State| {
+                    if let Some(a) = s.actions.as_mut() {
+                        a.capturing = None;
+                        a.learning = Some(learn_id.clone());
+                    }
+                });
+            let enabled = e.enabled;
+            row()
+                .key(format!("action-{}", e.id))
+                .w_full()
+                .h(34.0)
+                .px(10.0)
+                .gap(10.0)
+                .center_y()
+                .radius(8.0)
+                .fill(if k == at { CYAN().alpha(0.1) } else { fg(0.0) })
+                .hover_fill(fg(0.06))
+                .role("button")
+                .label(e.name.clone())
+                .child(text(e.name.clone()).font(BODY).color(if enabled { TEXT() } else { GHOST() }).truncate().grow(1.0).min_w(0.0))
+                .child(learn)
+                .child(keys)
+                .on_press(move |s: &mut State, tx: &mut Tx| {
+                    if enabled {
+                        s.run_action(&id, tx);
+                    }
+                })
+        },
+    );
+    let empty = (len == 0).then(|| text("No action matches").font(SMALL).color(DIM()).py(10.0));
     let card = kit::dialog::<State>("actions", "Actions and keys", 760.0, 16.0)
         .max_h(580.0)
         .gap(10.0)
-        .child(kit::field::search("actions-search", &a.query, "Search actions", |s: &mut State| &mut s.actions.get_or_insert_with(Default::default).query))
-        .child(crate::kit::scroll_bar(col().key("actions-list").w_full().max_h(420.0).gap(2.0).scroll(rune_ui::ScrollSpec::default()).children(rows).children(empty)))
+        .child(kit::field::search_with("actions-search", &a.query, "Search actions", |s: &mut State| &mut s.actions.get_or_insert_with(Default::default).query, |input| input
+            .on_input_change(|s: &mut State, tx: &mut Tx| {
+                if let Some(a) = &mut s.actions { a.at = 0; }
+                tx.scroll_to("actions-list", 0.0, 0.0);
+            })))
+        .child(crate::kit::scroll_bar(col().key("actions-list").w_full().h(420.0).shrink().min_h(0.0).scroll(rune_ui::ScrollSpec::default()).child(rows).children(empty)))
         .child(
             row()
                 .w_full()
@@ -468,21 +483,28 @@ pub fn custom_view(s: &State, c: &Custom) -> El {
     });
     let none = c.steps.is_empty().then(|| text("Click actions on the right to add them, in the order they run.").font(SMALL).color(DIM()).wrap().py(8.0));
     let own = c.was.as_ref().map(|w| format!("macro:{w}"));
-    let pick = entries(s, &c.query.text).into_iter().filter(|e| Some(&e.id) != own.as_ref() && !e.id.starts_with("macro-") && e.id != "custom-new").take(200).map(|e| {
-        let id = e.id.clone();
-        row()
-            .key(format!("custom-add-{}", e.id))
-            .w_full()
-            .h(28.0)
-            .px(8.0)
-            .center_y()
-            .radius(6.0)
-            .hover_fill(fg(0.06))
-            .role("button")
-            .label(format!("Add {}", e.name))
-            .child(text(e.name).font(SMALL).color(TEXT_2()).truncate().grow(1.0).min_w(0.0))
-            .on_press(move |s: &mut State| s.custom_mut(|c| c.steps.push(id.clone())))
-    });
+    let choices: Vec<_> = entries(s, &c.query.text).into_iter().filter(|e| Some(&e.id) != own.as_ref() && !e.id.starts_with("macro-") && e.id != "custom-new").collect();
+    let choices = std::rc::Rc::new(choices);
+    let keys = choices.clone();
+    let pick = col().key("custom-rows").w_full().gap(1.0).growth(rune_ui::GrowthSpec::default()).virtual_rows(choices.len(), 28.0,
+        move |_: &State, i| format!("custom-add-{}", keys[i].id).into(),
+        move |_: &State, i| {
+            let e = &choices[i];
+            let id = e.id.clone();
+            row()
+                .key(format!("custom-add-{}", e.id))
+                .w_full()
+                .h(28.0)
+                .px(8.0)
+                .center_y()
+                .radius(6.0)
+                .hover_fill(fg(0.06))
+                .role("button")
+                .label(format!("Add {}", e.name))
+                .child(text(e.name.clone()).font(SMALL).color(TEXT_2()).truncate().grow(1.0).min_w(0.0))
+                .on_press(move |s: &mut State| s.custom_mut(|c| c.steps.push(id.clone())))
+        },
+    );
     let left = col()
         .w(330.0)
         .gap(10.0)
@@ -495,8 +517,9 @@ pub fn custom_view(s: &State, c: &Custom) -> El {
         .grow(1.0)
         .min_w(0.0)
         .gap(8.0)
-        .child(kit::field::search("custom-search", &c.query, "Search actions to add", |s: &mut State| &mut s.custom.get_or_insert_with(Default::default).query))
-        .child(crate::kit::scroll_bar(col().key("custom-pick").w_full().max_h(380.0).gap(1.0).scroll(rune_ui::ScrollSpec::default()).children(pick)));
+        .child(kit::field::search_with("custom-search", &c.query, "Search actions to add", |s: &mut State| &mut s.custom.get_or_insert_with(Default::default).query, |input| input
+            .on_input_change(|_: &mut State, tx: &mut Tx| tx.scroll_to("custom-pick", 0.0, 0.0))))
+        .child(crate::kit::scroll_bar(col().key("custom-pick").w_full().h(380.0).scroll(rune_ui::ScrollSpec::default()).child(pick)));
     let remove = c.was.clone().map(|was| {
         kit::text_button("custom-delete", "Remove", Some(REC())).on_press(move |s: &mut State| {
             s.custom = None;
@@ -552,6 +575,24 @@ mod tests {
         assert!(s.save_custom(None, "Bad", vec!["no-such-thing".into()], true).is_err());
         run(&mut s, Cmd::MacroRemove("Again".into()));
         assert!(s.settings.triggers.is_empty() && !s.settings.keys.contains_key("macro:Again"));
+    }
+
+    #[test]
+    fn both_action_lists_scroll_past_the_first_two_hundred() {
+        let mut s = State::new();
+        s.actions = Some(Default::default());
+        let list = entries(&s, "");
+        let last = format!("action-{}", list.last().unwrap().id);
+        let custom = format!("custom-add-{}", list.iter().rev().find(|e| !e.id.starts_with("macro-") && e.id != "custom-new").unwrap().id);
+        let mut rt = crate::cursor::window(s);
+        for (i, (key, expected)) in [("actions-list", last), ("custom-pick", custom)].into_iter().enumerate() {
+            let t = i as f64 * 10.0 + 1.0;
+            if i == 1 { rt.update(|s, _| s.edit_custom(None)); }
+            for n in 0..3 { rt.frame(t + n as f64); }
+            rt.update(|_, tx| tx.scroll_to(key, 0.0, 1_000_000.0));
+            for n in 3..8 { rt.frame(t + n as f64); }
+            assert!(rt.elements().iter().any(|e| e.key.as_deref() == Some(&expected)), "{expected}");
+        }
     }
 
     #[test]

@@ -4,6 +4,10 @@ use rune_ui::{El, TextEdit, el, row, text, text_input};
 
 /// A single line search box.
 pub fn search<S: 'static>(key: &str, edit: &TextEdit, placeholder: &str, access: for<'a> fn(&'a mut S) -> &'a mut TextEdit) -> El {
+    search_with(key, edit, placeholder, access, |input| input)
+}
+
+pub fn search_with<S: 'static>(key: &str, edit: &TextEdit, placeholder: &str, access: for<'a> fn(&'a mut S) -> &'a mut TextEdit, customize: impl FnOnce(El) -> El) -> El {
     row()
         .h(36.0)
         .px(10.0)
@@ -13,7 +17,7 @@ pub fn search<S: 'static>(key: &str, edit: &TextEdit, placeholder: &str, access:
         .fill(WELL())
         .border(1.0, fg(0.08))
         .child(icon::SEARCH.el(15.0, FAINT()))
-        .child(text_input(edit, BODY).key(key).single_line().grow(1.0).min_w(0.0).color(TEXT()).placeholder(placeholder, GHOST()).label(placeholder).on_edit(access))
+        .child(customize(text_input(edit, BODY).key(key).single_line().grow(1.0).min_w(0.0).color(TEXT()).placeholder(placeholder, GHOST()).label(placeholder).on_edit(access)))
 }
 
 /// A single line field in a form, called `label` for screen readers.

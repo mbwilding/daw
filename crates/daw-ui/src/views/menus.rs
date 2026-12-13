@@ -832,6 +832,8 @@ pub enum Cmd {
     PlayPause,
     PlayStop,
     TapTempo,
+    SetTempoHere,
+    SetSignatureHere,
     /// Play rate back to 1, a semitone faster or slower, and whether it keeps the pitch.
     RateReset,
     RateUp,
@@ -1324,6 +1326,8 @@ impl Cmd {
             "play-pause" => Cmd::PlayPause,
             "play-stop" => Cmd::PlayStop,
             "tap-tempo" => Cmd::TapTempo,
+            "ruler-tempo" => Cmd::SetTempoHere,
+            "ruler-signature" => Cmd::SetSignatureHere,
             "rate-reset" => Cmd::RateReset,
             "rate-up" => Cmd::RateUp,
             "rate-down" => Cmd::RateDown,
@@ -1885,6 +1889,18 @@ pub fn run(s: &mut State, cmd: Cmd) -> Ran {
         Cmd::PlayPause => s.play_pause(),
         Cmd::PlayStop => s.play_stop(),
         Cmd::TapTempo => s.tap_tempo(),
+        Cmd::SetTempoHere | Cmd::SetSignatureHere => {
+            use super::midi_extras::AskFor;
+            let t = &s.project.tempo;
+            let qn = t.qn_at(s.cursor);
+            if matches!(cmd, Cmd::SetTempoHere) {
+                s.ask("Tempo (BPM)", &super::marks::trim(t.bpm_at_qn(qn)), AskFor::RulerTempo(qn), None);
+            } else {
+                let (_, _, num, den) = t.signature_run(qn);
+                s.ask("Time signature (for example 7/8)", &format!("{num}/{den}"), AskFor::RulerSignature(qn), None);
+            }
+            return Ran::Ui(Ui::Midi(MidiUi::Ask));
+        }
         Cmd::RateReset => s.set_play_rate(1.0),
         Cmd::RateUp => s.set_play_rate(s.play_rate * SEMITONE),
         Cmd::RateDown => s.set_play_rate(s.play_rate / SEMITONE),
@@ -2541,12 +2557,44 @@ pub fn all(s: &State) -> Vec<(String, PopupItem)> {
     for (path, menu) in super::prefs::menus(s) {
         walk(&path, &menu, &mut out);
     }
+    // Include commands normally reached through context menus even before a
+    // track is selected. Local menu callbacks cannot be invoked by a shortcut.
+    let track = s.selected.and_then(|id| s.project.track(id));
+    let lanes = track.is_some_and(|t| t.fixed_lanes.is_some());
+    for (path, menu) in [
+        ("Track", mixer_track_menu(s)), ("Master", master_context_menu(s, false)),
+        ("Arrange", arrange_menu(s)), ("MIDI", notes_menu(s)), ("MIDI", piano_lane_menu(s)),
+        ("MIDI", rows_menu(s)), ("Transport", clock_menu(s)), ("Edit", ripple_menu(s)),
+        ("FX", super::fx_chain::full_menu(s)),
+    ] {
+        walk(path, &menu, &mut out);
+    }
+    for e in rate_menu().entries() {
+        if let PopupEntry::Item(i) = e {
+            out.push(("Item".into(), i.clone().enabled(s.item.is_some())));
+        }
+    }
+    for grid in crate::grid::Grid::all() {
+        out.push(("Snap grid".into(), item(&format!("grid-{}", grid.id()), &format!("1/{} {}", grid.div, grid.feel.name()))));
+    }
+    for (path, id, title, enabled) in [
+        ("Transport", "ruler-tempo", "Set tempo at edit cursor", true),
+        ("Transport", "ruler-signature", "Set time signature at edit cursor", true),
+        ("Preferences", "loop-defaults", "Loop recording defaults", true),
+        ("Track", "output-master", "Toggle master or parent send", track.is_some()),
+        ("Track", "lane-add", "Add empty lane at bottom", lanes),
+        ("Track", "lanes-mask", "Media items in later lanes mask earlier lanes", lanes),
+        ("Track", "lanes-at-bottom", "Add new recording lanes at the bottom", lanes),
+        ("Track", "lane-record-into-any", "Record into any lane", lanes),
+    ] {
+        out.push((path.into(), item(id, title).enabled(enabled)));
+    }
     let shown: std::collections::HashSet<String> = out[..menus].iter().map(|(_, i)| i.id().to_string()).collect();
     let mut seen = std::collections::HashSet::new();
     let mut k = 0;
     out.retain(|(_, i)| {
         k += 1;
-        k <= menus || (!shown.contains(i.id()) && seen.insert(i.id().to_string()))
+        k <= menus || (!shown.contains(i.id()) && Cmd::parse(i.id()).is_some() && seen.insert(i.id().to_string()))
     });
     out
 }
@@ -3018,6 +3066,17 @@ mod tests {
         assert_eq!(s.project.tracks[0].fx_oversample, Oversampling::Off);
         s.set_chain_oversample(None, Oversampling::X2);
         assert_eq!(s.project.master.fx_oversample, Oversampling::X2);
+    }
+
+    #[test]
+    fn action_list_covers_static_commands() {
+        let s = State::new();
+        let actions = super::super::actions::entries(&s, "");
+        let known: std::collections::HashSet<_> = actions.iter().map(|a| a.id.as_str()).collect();
+        let source = include_str!("menus.rs").split_once("pub fn parse(id:").unwrap().1;
+        let missing: Vec<_> = source.lines().filter_map(|l| l.trim().strip_prefix('"')?.split_once("\" => Cmd::").map(|p| p.0))
+            .filter(|id| Cmd::parse(id).is_some() && !known.contains(id)).collect();
+        assert!(missing.is_empty(), "{} actions, missing {missing:?}", actions.len());
     }
 
     #[test]
