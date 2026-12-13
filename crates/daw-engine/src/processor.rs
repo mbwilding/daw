@@ -2554,19 +2554,21 @@ fn playhead_follows_the_delayed_audio_without_changing_transport() {
     engine.play();
     let mut out = [0.0; 128];
     let mut pulse = None;
+    let mut checked = false;
     for block in 0..100 {
         assert_no_alloc::assert_no_alloc(|| proc.process(&mut out, 2));
         let feed = engine.feed();
         let shown = feed.presentation.unwrap();
         assert_eq!(feed.pos, block * 64);
-        if let Some(i) = out.chunks_exact(2).position(|f| f[0].abs() > 0.1) {
+        if let Some(i) = out.as_chunks::<2>().0.iter().position(|f| f[0].abs() > 0.1) {
             pulse = Some((block + 3, i));
         }
         if let Some((when, offset)) = pulse && block == when {
+            checked = true;
             assert!((shown.position(offset as f64) - 4096.0).abs() <= 1.0);
         }
     }
-    assert!(pulse.is_some());
+    assert!(checked, "the pulse reached the simulated output");
     engine.seek(5.0);
     proc.process(&mut out, 2);
     assert_eq!(engine.feed().audible_secs(48_000.0), 5.0);
