@@ -8,9 +8,9 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::time::Instant;
 
-/// The slowest and fastest the project plays, as Reaper's play rate.
-pub const MIN_RATE: f32 = 0.25;
-pub const MAX_RATE: f32 = 4.0;
+/// Manual transport and master play rate automation share the same range.
+pub const MIN_RATE: f32 = daw_core::automation::RATE_MIN as f32;
+pub const MAX_RATE: f32 = daw_core::automation::RATE_MAX as f32;
 
 /// How many device output pairs the graph plays to: past the last the master or a track uses.
 fn out_used(g: &crate::graph::Graph) -> usize {

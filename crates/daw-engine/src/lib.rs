@@ -1443,6 +1443,16 @@ mod tests {
         engine.set_rate(1.0, true);
         run(&mut proc, 4_800);
         assert!((engine.secs() - 2.5).abs() < 0.01, "{}", engine.secs());
+        for (keep, expected_hz) in [(true, 220), (false, 22)] {
+            let start = engine.secs();
+            engine.set_rate(0.01, keep);
+            let out = run(&mut proc, 96_000);
+            assert!((engine.secs() - start - 0.2).abs() < 0.001, "held to 0.10x: {}", engine.secs());
+            let tail = &out[out.len() - 96_000..];
+            assert!(peak(tail) > 0.1);
+            let cycles = tail.windows(3).step_by(2).filter(|w| w[0] <= 0.0 && w[2] > 0.0).count();
+            assert!(cycles.abs_diff(expected_hz) <= 4, "keep pitch {keep}: {cycles} Hz");
+        }
     }
 
     #[test]

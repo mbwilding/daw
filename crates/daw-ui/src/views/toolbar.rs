@@ -156,29 +156,31 @@ fn clock(s: &State) -> El {
         })
 }
 
-/// The play rate, as Reaper's: drag it, double click for 1.0, right click to keep the pitch or not.
+/// Drag the number to change speed. The label below chooses how audio pitch follows it.
 fn rate(s: &State) -> El {
     let r = s.play_rate;
     let lane = s.project.rate_lane().is_some();
     let shown = if lane { s.rate_at(s.cursor) as f32 } else { r };
     let off = (shown - 1.0).abs() > 1e-3;
     let keep = s.project.preserve_pitch;
-    let face = col()
-        .gap(4.0)
-        .w(46.0)
-        .child(text(format!("{shown:.2}x")).font(MONO_MID).color(if lane { VIOLET() } else if off { AMBER_TEXT() } else { TEXT() }))
-        .child(text(match (lane, keep) {
-            (true, _) => "LANE",
-            (false, true) => "RATE",
-            (false, false) => "TAPE",
-        }).font(TINY).color(FAINT()));
-    kit::drag_number("play-rate", r as f64, kit::NumberRange { per_point: 0.01, min: daw_engine::MIN_RATE as f64, max: daw_engine::MAX_RATE as f64, reset: 1.0 }, face, "Play rate", |s: &mut State, v, _| s.set_play_rate(v as f32))
-        .help(match (lane, keep) {
-            (true, _) => "Play rate: the master's play rate lane sets it while it plays; right click to keep the pitch or not",
-            (false, true) => "Play rate: drag, double click for 1.0, right click to let the pitch follow",
-            (false, false) => "Play rate: drag, double click for 1.0, right click to keep the pitch",
-        })
-        .on_secondary_press(|s: &mut State, _, _| s.toggle_preserve_pitch())
+    let face = col().w(46.0).child(text(format!("{shown:.2}x")).font(MONO_MID)
+        .color(if lane { VIOLET() } else if off { AMBER_TEXT() } else { TEXT() }));
+    let number = kit::drag_number("play-rate", r as f64, kit::NumberRange { per_point: 0.01, min: daw_engine::MIN_RATE as f64, max: daw_engine::MAX_RATE as f64, reset: 1.0 }, face, "Play rate", |s: &mut State, v, _| s.set_play_rate(v as f32))
+        .help(if lane { "The master play rate lane controls playback speed" } else { "Drag for 0.10x to 4.00x, double click for 1.00x, right click to switch pitch mode" })
+        .on_secondary_press(|s: &mut State, _, _| s.toggle_preserve_pitch());
+    let mode = row().key("rate-mode").size(46.0, 18.0).center_y().gap(3.0).radius(4.0).hover_fill(fg(0.1))
+        .role("button").focusable(true).label(if keep { "Rate: preserve pitch" } else { "Tape: pitch follows speed" })
+        .help("Choose whether playback speed changes audio pitch")
+        .child(text(if lane { "LANE" } else if keep { "RATE" } else { "TAPE" }).font(TINY).color(if keep { FAINT() } else { AMBER_TEXT() }))
+        .child(kit::icon::CHEVRON_DOWN.el(11.0, FAINT()))
+        .on_secondary_press(|s: &mut State, _, _| s.toggle_preserve_pitch());
+    col().gap(1.0).child(number).child(kit::on_menu(mode, "rate-mode", |s: &State| {
+        PopupMenu::picker([("pitch-keep", "Rate - preserve pitch"), ("pitch-tape", "Tape - pitch follows speed")], if s.project.preserve_pitch { "pitch-keep" } else { "pitch-tape" })
+    }, |s: &mut State, id| {
+        if matches!(id, "pitch-keep" | "pitch-tape") && (id == "pitch-keep") != s.project.preserve_pitch {
+            s.toggle_preserve_pitch();
+        }
+    }))
 }
 
 /// Roughly how wide text in the toolbar's faces is.
@@ -257,6 +259,26 @@ pub fn view(s: &State, width: f32, chrome: rune_ui::ChromeInsets) -> El {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rate_drags_to_one_tenth_and_pitch_mode_is_a_visible_choice() {
+        use crate::cursor::{click_with, drag_with};
+        let spec = rune_ui::AppSpec::new("daw", (1100.0, 720.0), State::new, crate::app::view);
+        let mut rt = rune_ui::App::new(spec).in_window_popup_menus(true).on_popup_menu(crate::popup::open)
+            .headless_runtime((1100.0, 720.0), rune_ui::Env::new(true, 1.0));
+        let mut time = 0.5;
+        rt.frame(time);
+        drag_with(&mut rt, "play-rate", (0.0, 120.0), Default::default(), &mut time);
+        assert_eq!(rt.state.play_rate, 0.1);
+        for (key, keep) in [("popup-item-pitch-tape", false), ("popup-item-pitch-keep", true)] {
+            click_with(&mut rt, "rate-mode", Default::default(), &mut time);
+            time += 0.1;
+            rt.frame(time);
+            click_with(&mut rt, key, Default::default(), &mut time);
+            assert_eq!(rt.state.project.preserve_pitch, keep);
+            assert_eq!(rt.state.play_rate, 0.1);
+        }
+    }
 
     #[test]
     fn title_drags_without_stealing_controls_or_covering_status() {

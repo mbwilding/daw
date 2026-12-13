@@ -340,7 +340,7 @@ pub struct Transport {
     /// The loop range in seconds, as [start, end].
     #[serde(default)]
     loop_range: Option<(f64, f64)>,
-    /// How fast to play, as Reaper's play rate: 1 as written, from 0.25 to 4. This machine's
+    /// How fast to play, as Reaper's play rate: 1 as written, from 0.1 to 4. This machine's
     /// own, not shared with collaborators.
     #[serde(default)]
     rate: Option<f32>,
