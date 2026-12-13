@@ -5,8 +5,13 @@ use crate::theme::*;
 use daw_core::tempo;
 use rune_ui::{El, PopupMenu, Tx, col, el, row, text};
 
-fn logo() -> El {
-    row().size(38.0, 38.0).center().gap(2.0).radius(11.0).gradient(hex(0x1A2030), hex(0x0E1118)).border(1.0, fg(0.1)).children(
+pub(crate) const READOUT_H: f32 = 56.0;
+fn button_side(compact: bool) -> f32 {
+    if compact { 36.0 } else { 42.0 }
+}
+
+fn logo(compact: bool) -> El {
+    row().size(button_side(compact), button_side(compact)).center().gap(2.0).radius(11.0).gradient(hex(0x1A2030), hex(0x0E1118)).border(1.0, fg(0.1)).children(
         [(CYAN(), 10.0), (VIOLET(), 18.0), (TEAL(), 13.0), (hex(0xFF5C8A), 7.0)].into_iter().map(|(c, h)| el().size(3.0, h).radius(1.5).fill(c).box_shadow(glow(c, 6.0, 0.8))),
     )
 }
@@ -60,13 +65,13 @@ fn menu_bar(full: bool) -> El {
 }
 
 fn transport(s: &State, compact: bool) -> El {
-    let size = if compact { [34.0, 36.0] } else { [40.0, 40.0] };
+    let size = [button_side(compact); 2];
     let playing = s.playing;
     row()
         .gap(6.0)
         .child(icon_button("to-start", icon::TO_START, size, None, "Go to start").on_press(|s: &mut State| s.seek(0.0)).on_secondary_press(transport_context))
         .child(icon_button("stop", icon::STOP, size, None, "Stop").on_press(|s: &mut State| s.stop()).on_secondary_press(transport_context))
-        .child(icon_button("play", if playing { icon::PAUSE } else { icon::PLAY }, if compact { [42.0, 36.0] } else { [52.0, 40.0] }, playing.then_some(CYAN()), if playing { "Pause" } else { "Play" }).on_press(|s: &mut State| s.play_pause()).on_secondary_press(transport_context))
+        .child(icon_button("play", if playing { icon::PAUSE } else { icon::PLAY }, size, playing.then_some(CYAN()), if playing { "Pause" } else { "Play" }).on_press(|s: &mut State| s.play_pause()).on_secondary_press(transport_context))
         .child(icon_button("record", icon::RECORD, size, s.is_recording().then_some(REC()), if s.is_recording() { "Stop recording (Ctrl+R)" } else { "Record (Ctrl+R)" }).on_press(|s: &mut State| s.toggle_record()).on_secondary_press(transport_context))
         .child(icon_button("loop", icon::LOOP, size, s.project.looping.then_some(AMBER()), "Loop").on_press(|s: &mut State| s.toggle_loop()).on_secondary_press(transport_context))
         .child(ripple_button(s, size))
@@ -117,6 +122,8 @@ fn time(s: &State, compact: bool) -> El {
         .child(text("TAP").font(TINY).color(FAINT()));
     let bpm = t.points().nth(index).map_or(t.bpm, |p| p.value);
     row()
+        .key("time-panel")
+        .h(READOUT_H)
         .gap(if compact { 7.0 } else { 16.0 })
         .py(7.0)
         .px(if compact { 8.0 } else { 16.0 })
@@ -267,7 +274,7 @@ fn status(s: &State, summarize: bool, compact: bool) -> El {
         .child(text("CPU").font(MONO).color(DIM()))
         .children((!compact).then(|| kit::meter::horizontal(&s.lives.cpu_bar, 44.0, 5.0, TEAL())))
         .child(text("0%").key("cpu").font(MONO).color(DIM()).w(32.0).live_text(&s.lives.cpu));
-    let mut p = pill().key("status").role("button").label("Audio device settings").hover_fill(fg(0.06))
+    let mut p = pill().key("status").h(button_side(compact)).radius(9.0).role("button").label("Audio device settings").hover_fill(fg(0.06))
         .help(format!("{summary} · Click for Audio Settings"))
         .on_press(|s: &mut State| s.open_audio_settings())
         .on_secondary_press(|s: &mut State, _, _| s.open_audio_settings());
@@ -281,7 +288,7 @@ fn status(s: &State, summarize: bool, compact: bool) -> El {
 
 pub fn view(s: &State, width: f32, chrome: rune_ui::ChromeInsets) -> El {
     let width = width - chrome.leading - chrome.trailing;
-    let width = width - if s.settings.hide_tuner { 0.0 } else { 116.0 };
+    let width = width - if s.settings.hide_tuner { 0.0 } else { crate::tuner::WIDTH + 12.0 };
     let (full, summarize) = fits(s, width);
     let dirty = if s.history.dirty() { " •" } else { "" };
     let available = width - if s.collab.is_some() { 120.0 } else { 0.0 };
@@ -289,11 +296,11 @@ pub fn view(s: &State, width: f32, chrome: rune_ui::ChromeInsets) -> El {
     let stacked = available < 860.0;
     let title = format!("{}{dirty}", s.project.name);
     let brand = if compact {
-        row().gap(6.0).center_y().help(title.clone()).child(logo())
+        row().gap(6.0).center_y().help(title.clone()).child(logo(compact))
             .children((available >= 920.0 || stacked).then(|| text(title).font(BODY).color(TEXT_2()).max_w((available - 870.0).clamp(70.0, 160.0)).truncate()))
             .children((available < 920.0 && !stacked && !dirty.is_empty()).then(|| crate::kit::dot(AMBER(), 6.0)))
     } else {
-        row().gap(10.0).center_y().child(logo()).child(text("daw").font(TITLE).color(TEXT())).child(text("/").font(BODY).color(SUBTLE())).child(text(title).font(BODY).color(TEXT_2()).max_w(200.0).truncate())
+        row().gap(10.0).center_y().child(logo(compact)).child(text("daw").font(TITLE).color(TEXT())).child(text("/").font(BODY).color(SUBTLE())).child(text(title).font(BODY).color(TEXT_2()).max_w(200.0).truncate())
     };
     // Only the first row shares the system caption. Interactive children keep their presses.
     let pad = if compact { 8.0 } else { 16.0 };
@@ -429,7 +436,7 @@ mod tests {
 
     #[test]
     fn transport_and_status_fit_laptop_windows() {
-        for width in [720.0, 800.0, 900.0, 1024.0, 1280.0, 1366.0] {
+        for width in [720.0, 800.0, 900.0, 1024.0, 1100.0, 1180.0, 1280.0, 1366.0, 1600.0, 1920.0] {
             let mut s = State::new();
             crate::demo::items(&mut s);
             s.project.name = "A very long project name with a lot of detail".into();
@@ -439,6 +446,13 @@ mod tests {
                 let [x, _, w, _] = crate::cursor::rect(&rt, key);
                 assert!(x >= 0.0 && x + w <= width + 1.0, "{key} outside {width} at {x} + {w}");
             }
+            let side = crate::cursor::rect(&rt, "metronome")[3];
+            for key in ["to-start", "stop", "play", "record", "loop", "ripple", "metronome"] {
+                let [_, _, w, h] = crate::cursor::rect(&rt, key);
+                assert_eq!((w, h), (side, side), "{key} at {width}");
+            }
+            assert_eq!(crate::cursor::rect(&rt, "status")[3], side);
+            assert_eq!(crate::cursor::rect(&rt, "tuner")[3], crate::cursor::rect(&rt, "time-panel")[3]);
             assert!(crate::cursor::rect(&rt, "rows")[3] >= 70.0);
         }
     }

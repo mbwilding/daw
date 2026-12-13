@@ -2,6 +2,8 @@ use crate::{app::State, kit, theme::*};
 use daw_core::{Input, instrument::note_name};
 use rune_ui::{El, PopupItem, PopupMenu, el, row, text};
 
+pub(crate) const WIDTH: f32 = 148.0;
+
 #[derive(Default)]
 pub(crate) struct Tuner {
     in_tune: bool,
@@ -89,6 +91,13 @@ fn shown_cents(c: f32) -> f32 {
 }
 
 impl Tuner {
+    pub(crate) fn demo_note(&mut self) {
+        self.pitch=Some(20.615);
+        self.note=Some(16);
+        self.in_tune=true;
+        self.due=f64::INFINITY;
+    }
+
     fn update_lock(&mut self, cents: Option<f32>, tolerance: u8) -> bool {
         let was = self.in_tune;
         let threshold = tolerance.min(25) as f32 + if was && tolerance > 0 { 1.0 } else { 0.0 };
@@ -232,28 +241,28 @@ pub(crate) fn view(s: &State) -> Option<El> {
     let face = if let (Some(n), Some(c)) = (note, cents) {
         row()
             .center_y()
-            .w(88.0)
+            .w(WIDTH - 20.0)
             .justify_between()
-            .child(text(note_name(n)).font(NAME).color(color))
-            .child(text(if c == 0.0 { "0.0 ct".to_string() } else { format!("{c:+.1} ct") }).font(MONO).color(color))
+            .child(text(note_name(n)).key("tuner-note").font(MONO_BIG).color(color))
+            .child(text(if c == 0.0 { "0.0 ct".to_string() } else { format!("{c:+.1} ct") }).font(MONO_MID).color(color))
     } else {
         row()
-            .w(88.0)
+            .w(WIDTH - 20.0)
             .center()
             .gap(6.0)
             .child(kit::dot(color, 5.0))
-            .child(text(if enabled && !available { "No input" } else { "Tuner" }).font(SMALL).color(color))
+            .child(text(if enabled && !available { "No input" } else { "Tuner" }).font(NAME).color(color))
     };
     let scale = row()
-        .size(88.0, 8.0)
+        .size(WIDTH - 20.0, 14.0)
         .justify_between()
         .center_y()
-        .children((-10i32..=10).map(|i| el().w(1.0).h(if i % 5 == 0 { 7.0 } else { 3.0 }).fill(if i == 0 { color } else { fg(0.25) })))
+        .children((-10i32..=10).map(|i| el().w(1.0).h(if i % 5 == 0 { 13.0 } else { 6.0 }).fill(if i == 0 { color } else { fg(0.25) })))
         .children(cents.map(|c| {
-            el().absolute(42.0 + c.clamp(-50.0, 50.0) * 0.84, 0.0).size(4.0, 8.0).radius(1.5).fill(color).box_shadow(glow(color, 4.0, 0.7))
+            el().absolute(62.0 + c.clamp(-50.0, 50.0) * 1.24, 0.0).size(4.0, 14.0).radius(1.5).fill(color).box_shadow(glow(color, 4.0, 0.7))
         }));
-    Some(rune_ui::col().key("tuner").size(104.0,36.0).center().gap(2.0).fill(fg(0.035)).hover_fill(fg(0.07))
-        .radius(8.0).border(1.0,if enabled {color.alpha(0.4)}else{fg(0.07)})
+    Some(rune_ui::col().key("tuner").size(WIDTH, crate::views::toolbar::READOUT_H).center().gap(4.0).fill(WELL()).hover_fill(fg(0.07))
+        .radius(11.0).border(1.0,if enabled {color.alpha(0.4)}else{fg(0.07)})
         .role("button").label(format!("Tuner · {detail}"))
         .help(format!("Tuner · {detail} · A4 {reference} Hz\nLeft is flat, right is sharp. Click to switch on or off. Right-click for input and calibration."))
         .child(face).child(scale)

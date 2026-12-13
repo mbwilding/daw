@@ -2788,6 +2788,7 @@ pub fn run(options: Options) {
                 i.takes[0].correction = Some(Box::new(daw_core::correction::Correction { settings: Default::default(), link: 0, timing: None, notes }));
                 s.toggle_correction();
                 s.settings.tuner_enabled = true;
+                s.tuner.demo_note();
             }),
             ("reaper-import", |s| {
                 s.settings_import = views::import_settings::Dialog::first_launch();
