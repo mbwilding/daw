@@ -52,6 +52,7 @@ struct ModRun {
 /// What moves one plugin's parameters.
 pub struct PluginAuto {
     lanes: Box<[LaneRun]>,
+    step: usize,
     mods: Box<[ModRun]>,
     rate: f64,
 }
@@ -81,6 +82,7 @@ impl PluginAuto {
             return None;
         }
         Some(Box::new(PluginAuto {
+            step: STEP,
             lanes: lanes.into_iter().map(|(lane, target)| LaneRun { lane, target, last: f64::NAN }).collect(),
             mods: mods.into_iter().map(|(m, target, link)| ModRun { m, target, link, follow: 0.0, last: f64::NAN }).collect(),
             rate,
@@ -94,14 +96,26 @@ impl PluginAuto {
     }
 
     /// Hand `p` this block's changes, at its rate of `factor` times the project's: each lane
-    /// at its points and every [`STEP`] frames where it moves, each modulator once. `heard`
+    /// at its points and on a grid where it moves, each modulator once. `heard`
     /// gives the level of a channel pair going into the plugin, in dB, for the audio control
     /// signal.
     pub fn run(&mut self, p: &mut Processor, at: At, factor: usize, heard: impl Fn(usize) -> f64) {
         let rate = self.rate.max(1.0);
         let frame = |f: usize| (f * factor) as u32;
         for LaneRun { lane, target, last } in self.lanes.iter_mut() {
-            for f in lane_frames(lane, at, rate) {
+            if let Some((a, b)) = linear_span(lane, at, rate) {
+                let end = at.frames.saturating_sub(1);
+                for f in (0..end).step_by(self.step).chain(std::iter::once(end)) {
+                    let v = a.value + (b.value - a.value) * ((secs_of(at, f, rate) - a.at) / (b.at - a.at));
+                    if ((v - *last).abs() > 1e-9 || last.is_nan())
+                        && p.schedule(ParamPoint { frame: frame(f), id: target.id, value: target.audio(v) })
+                    {
+                        *last = v;
+                    }
+                }
+                continue;
+            }
+            for f in lane_frames(lane, at, rate, self.step) {
                 let Some(v) = lane.value_in(secs_of(at, f, rate), (target.min, target.max)) else { continue };
                 if (v - *last).abs() > 1e-9 || last.is_nan() {
                     // Pin the old value just before a step so interpolating hosts do
@@ -187,6 +201,14 @@ pub fn fill(g: &mut crate::graph::Graph, project: &daw_core::Project, rate: f64,
                 mods.push((m.clone(), t, link));
             }
             *auto = PluginAuto::new(own, mods, rate);
+            // A single VST3 ramp can use a finer grid without interleaving multiple
+            // sorted queues on the audio thread. Keep the same clock live and offline.
+            if slot.format == daw_core::PluginFormat::Vst3
+                && let Some(a) = auto
+                && a.lanes.len() == 1
+            {
+                a.step = STEP / 2;
+            }
         }
     }
     links
@@ -197,10 +219,23 @@ fn secs_of(at: At, f: usize, rate: f64) -> f64 {
     at.secs + at.reads.get(f).copied().unwrap_or(f as f64) / rate
 }
 
+/// A block strictly inside one straight segment needs neither a point search
+/// per sample nor a second lookup for discontinuities.
+fn linear_span(lane: &daw_core::Lane, at: At, rate: f64) -> Option<(daw_core::curve::Point, daw_core::curve::Point)> {
+    if lane.off || !lane.items.is_empty() { return None }
+    let start = secs_of(at, 0, rate);
+    let end = secs_of(at, at.frames, rate);
+    let points = &lane.curve.points;
+    let k = points.partition_point(|q| q.at <= start);
+    if k == 0 || k == points.len() || end <= start { return None }
+    let (a, b) = (points[k - 1], points[k]);
+    (a.shape == daw_core::curve::Shape::Linear && a.at < start && end < b.at).then_some((a, b))
+}
+
 /// Merge item edges, repeats and pattern points with the ordinary envelope clock.
 /// Move past at least one frame per event even for sub-sample loops.
-fn lane_frames<'a>(lane: &'a daw_core::Lane, at: At<'a>, rate: f64) -> impl Iterator<Item = usize> + 'a {
-    let mut regular = frames_of(&lane.curve.points, at, rate).peekable();
+fn lane_frames<'a>(lane: &'a daw_core::Lane, at: At<'a>, rate: f64, step: usize) -> impl Iterator<Item = usize> + 'a {
+    let mut regular = frames_of(&lane.curve.points, at, rate, step, !lane.items.is_empty()).peekable();
     let next = move |frame: usize| {
         let now = secs_of(at, frame, rate);
         let end = secs_of(at, at.frames, rate);
@@ -230,25 +265,32 @@ fn lane_frames<'a>(lane: &'a daw_core::Lane, at: At<'a>, rate: f64) -> impl Iter
 }
 
 /// The frames of a block a lane is read at, in order: each of its points inside it, on the
-/// first frame reading it or later, and every [`STEP`] frames.
-fn frames_of<'a>(points: &'a [daw_core::curve::Point], at: At<'a>, rate: f64) -> impl Iterator<Item = usize> + 'a {
+/// first frame reading it or later, and on the grid between points where values may change.
+fn frames_of<'a>(points: &'a [daw_core::curve::Point], at: At<'a>, rate: f64, step: usize, has_items: bool) -> impl Iterator<Item = usize> + 'a {
     let (start, end) = (secs_of(at, 0, rate), secs_of(at, at.frames, rate));
     let reads = &at.reads[..at.frames.min(at.reads.len())];
     let mut k = points.partition_point(|q| q.at <= start);
+    let point_frame = move |k: usize| {
+        points.get(k).filter(|q| q.at < end).map_or(at.frames, |q| {
+            reads.partition_point(|&x| at.secs + x / rate < q.at).min(at.frames.saturating_sub(1))
+        })
+    };
+    let mut next = point_frame(k);
     let mut grid = 0;
     std::iter::from_fn(move || {
-        let next = points.get(k).filter(|q| q.at < end).map(|q| reads.partition_point(|&x| at.secs + x / rate < q.at).min(at.frames.saturating_sub(1)));
-        match next {
-            Some(n) if n <= grid => {
-                k += 1;
-                Some(n)
-            }
-            _ if grid < at.frames => {
-                grid += STEP;
-                Some(grid - STEP)
-            }
-            _ => None,
+        let frame = grid.min(next);
+        if frame >= at.frames { return None }
+        while next == frame {
+            k += 1;
+            next = point_frame(k);
         }
+        if grid == frame { grid += step; }
+        // Items can move over a held base curve. Otherwise jump to the next
+        // authored point, keeping the grid aligned when the ramp resumes.
+        if !has_items && (k == 0 || k == points.len() || points[k - 1].shape == daw_core::curve::Shape::Square) {
+            grid = next.div_ceil(step) * step;
+        }
+        Some(frame)
     })
 }
 
@@ -275,13 +317,40 @@ mod tests {
         let points = [Point::new(0.0, -10.0).shaped(Shape::Square), Point::new(100.5 / rate, 0.0).shaped(Shape::Linear), Point::new(1.0, 12.0)];
         let reads: Vec<f64> = (0..=256).map(|i| i as f64).collect();
         let at = At { secs: 0.0, qn: 0.0, frames: 256, reads: &reads };
-        let seen: Vec<usize> = frames_of(&points, at, rate).collect();
+        let seen: Vec<usize> = frames_of(&points, at, rate, STEP, false).collect();
         assert!(seen.contains(&101), "the point at frame 100.5 is read at 101: {seen:?}");
-        assert_eq!(seen.len(), 256 / STEP + 1);
+        assert_eq!(seen, [0, 101, 112, 128, 144, 160, 176, 192, 208, 224, 240]);
         assert!(seen.windows(2).all(|w| w[0] <= w[1]), "in order: {seen:?}");
-        let later: Vec<usize> = frames_of(&points, At { secs: 0.5, ..at }, rate).collect();
+        let later: Vec<usize> = frames_of(&points, At { secs: 0.5, ..at }, rate, STEP, false).collect();
         assert_eq!(later.len(), 256 / STEP, "no points in this block");
         assert!(PluginAuto::new(Vec::new(), Vec::new(), rate).is_none());
+    }
+
+    #[test]
+    fn linear_fast_path_stays_inside_a_single_forward_segment() {
+        let mut lane = daw_core::Lane::new(daw_core::Target::Volume);
+        lane.curve.points = vec![Point::new(0.0, -9.0), Point::new(40.0, 2.0)];
+        let reads: Vec<_> = (0..=16).map(|i| (i * i) as f64 / 16.0).collect();
+        let at = At { secs: 1.0, qn: 0.0, frames: 16, reads: &reads };
+        let (a, b) = linear_span(&lane, at, 1.0).unwrap();
+        for f in 0..at.frames {
+            let t = secs_of(at, f, 1.0);
+            assert_eq!(Some(a.value + (b.value - a.value) * ((t - a.at) / (b.at - a.at))), lane.value_at(t));
+        }
+        assert!(linear_span(&lane, At { secs: 24.0, ..at }, 1.0).is_none());
+        let reversed: Vec<_> = reads.iter().rev().copied().collect();
+        assert!(linear_span(&lane, At { reads: &reversed, ..at }, 1.0).is_none());
+        lane.curve.points[0].shape = Shape::Square;
+        assert!(linear_span(&lane, at, 1.0).is_none());
+    }
+
+    #[test]
+    fn item_grid_survives_square_holds_and_coincident_points_are_read_once() {
+        let reads: Vec<_> = (0..=40).map(f64::from).collect();
+        let at = At { secs: 0.0, qn: 0.0, frames: 40, reads: &reads };
+        let points = [Point::new(0.0, 0.0).shaped(Shape::Square), Point::new(15.5, 1.0), Point::new(16.0, 2.0)];
+        assert_eq!(frames_of(&points, at, 1.0, 8, true).collect::<Vec<_>>(), [0, 8, 16, 24, 32]);
+        assert_eq!(frames_of(&points, at, 1.0, 8, false).collect::<Vec<_>>(), [0, 16]);
     }
 
     #[test]
@@ -290,10 +359,10 @@ mod tests {
         lane.curve.points = vec![Point::new(0.0, -10.0).shaped(Shape::Square), Point::new(13.0, 0.0)];
         let mut reads: Vec<_> = (0..=26).map(f64::from).collect();
         let at = At { secs: 0.0, qn: 0.0, frames: 26, reads: &reads };
-        assert_eq!(lane_frames(&lane, at, 1.0).collect::<Vec<_>>(), [0, 13, 16, 25]);
+        assert_eq!(lane_frames(&lane, at, 1.0, STEP).collect::<Vec<_>>(), [0, 13, 25]);
         reads.reverse();
         let at = At { secs: 0.0, qn: 0.0, frames: 26, reads: &reads };
-        assert_eq!(lane_frames(&lane, at, 1.0).find(|&i| lane.value_at(reads[i]) == Some(-10.0)), Some(14));
+        assert_eq!(lane_frames(&lane, at, 1.0, STEP).find(|&i| lane.value_at(reads[i]) == Some(-10.0)), Some(14));
     }
 
     #[test]
@@ -302,7 +371,7 @@ mod tests {
         let points = [Point::new(0.0, 0.0), Point::new(200.0 / rate, 1.0), Point::new(1.0, 1.0)];
         let fast: Vec<f64> = (0..=256).map(|i| 0.5 + i as f64 * 2.0).collect();
         let at = At { secs: 0.0, qn: 0.0, frames: 256, reads: &fast };
-        let seen: Vec<usize> = frames_of(&points, at, rate).collect();
+        let seen: Vec<usize> = frames_of(&points, at, rate, STEP, false).collect();
         assert!(seen.contains(&100), "at twice the speed frame 100 reads timeline frame 200.5: {seen:?}");
         assert!(!seen.contains(&200));
         let mut slow = vec![0.0; 257];
@@ -312,7 +381,7 @@ mod tests {
             x += if i < 128 { 1.0 } else { 0.25 };
         }
         let points = [Point::new(0.0, 0.0), Point::new(140.0 / rate, 1.0), Point::new(1.0, 1.0)];
-        let seen: Vec<usize> = frames_of(&points, At { reads: &slow, ..at }, rate).collect();
+        let seen: Vec<usize> = frames_of(&points, At { reads: &slow, ..at }, rate, STEP, false).collect();
         assert!(seen.contains(&176), "a lane slowing to a quarter reaches timeline frame 140 at frame 176: {seen:?}");
         assert!((secs_of(At { reads: &slow, ..at }, 176, rate) * rate - 140.0).abs() < 1e-9);
     }

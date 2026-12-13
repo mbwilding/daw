@@ -145,6 +145,26 @@ The engine test `the_next_insert_reads_the_delayed_audio_position_on_track_and_m
 
 These checks cover the start of each host call. A plug-in that only reads tempo once per call can still miss a tempo change inside that call. VST2 parameter splits advance from the call's initial tempo. VST3, CLAP and VST2 also receive the active repeat range and recording flag. CLAP receives both beat and second positions for the loop. The VST formats use quarter notes.
 
+## Deterministic VST3 automation
+
+On Windows with REAPER installed, build the host and Test Gain from the same checkout.
+
+```powershell
+cargo build --locked --profile fast -p daw -p daw-testplug
+python -B scripts/compare_vst3.py
+```
+
+The script creates a temporary portable daw installation and a disposable REAPER profile with dummy audio. The first launch can take time to scan plug-ins. Both hosts render each project twice. The first four seconds of stereo float audio must repeat exactly within each host. Checking both channels against the requested gain catches missing or bypassed plug-ins even when the hosts agree.
+
+| Test at 48 kHz | daw vs ideal | REAPER 7.86 vs ideal | Between hosts |
+| --- | ---: | ---: | ---: |
+| 36-frame gain dip starting at frame 60,036 | −159.02 | −159.02 | Identical |
+| Same dip through a half-level post-fader send | −155.20 | −165.04 | −158.58 |
+| Insert bypassed | Identical | Identical | Identical |
+| Linear ramp from −6 to −24 dB and back | −98.23 | −55.26 | −55.30 |
+
+All differences are in dBFS RMS. Test Gain holds each value until the next queued event. The ramp therefore measures event spacing as well as gain conversion. The previous 16-frame grid measured −91.77 dBFS against the ideal ramp. For one VST3 lane the engine now uses 8 frames, with a −96 dBFS regression limit. Multiple lanes keep the 16-frame spacing to bound queue insertion costs. Other plug-ins may smooth parameter changes differently.
+
 ## VST3 comparison
 
 For the plug-in test, use two tracks with two takes each. Select the second take on the left and first on the right. Insert Neural DSP Archetype Plini 2.0.1 VST3 on each track in REAPER and save the RPP there. Check that both hosts load the plug-ins. Repeat with parameter index 0 set to 0.5, stepped down to 0.2 for seconds 2–3 and then restored to 0.5 on both instances.
