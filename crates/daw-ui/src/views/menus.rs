@@ -215,8 +215,8 @@ fn file_menu(s: &State) -> PopupMenu {
         .item(item("recover", "Recover unsaved changes").enabled(s.recovery.is_some()))
         .item(item("discard-recovery", "Discard unsaved changes from last time").enabled(s.recovery.is_some()))
         .separator()
-        .item(item("save", "Save project"))
-        .item(item("save-as", "Save project as…"))
+        .item(item("save", "Save project").enabled(s.project_io.ready().is_ok()))
+        .item(item("save-as", "Save project as…").enabled(s.project_io.ready().is_ok()))
         .separator()
         .item(item("project-settings", "Project settings…"))
         .item(item("project-notes", "Project notes…"))
@@ -1473,7 +1473,7 @@ impl Cmd {
             "video-smooth" => Cmd::VideoSmooth,
             "video-solo-hides" => Cmd::VideoSoloHides,
             "video-muted-parents" => Cmd::VideoMutedParents,
-            c if c.starts_with("video-colorspace-") => Cmd::VideoColorspace(daw_core::video::Colorspace::ALL.into_iter().find(|x| super::prefs::snake(x) == c[18..])?),
+            c if c.starts_with("video-colorspace-") => Cmd::VideoColorspace(daw_core::video::Colorspace::ALL.into_iter().find(|x| super::prefs::snake(x) == c["video-colorspace-".len()..])?),
             g if g.starts_with("video-gamut-") => Cmd::VideoGamut(daw_core::video::Gamut::ALL.into_iter().find(|x| super::prefs::snake(x) == g[12..])?),
             "video-panel-aspect" => Cmd::VideoPanelAspect,
             "video-fit-window" => Cmd::VideoFitWindow,
@@ -1531,7 +1531,7 @@ impl Cmd {
             m if m.starts_with("pan-law-") => Cmd::PanLaw(Some(daw_core::strip::PanLaw::ALL.into_iter().find(|x| format!("{x:?}").eq_ignore_ascii_case(&m[8..]))?)),
             "track-timebase-project" => Cmd::TrackTimebase(None),
             c if crate::color::Action::parse(c).is_some() => Cmd::Color(crate::color::Action::parse(c)?),
-            c if c.starts_with("new-track-color-") => Cmd::NewTrackColor(daw_core::color::NewTrackColor::ALL.into_iter().find(|x| x.key() == &c[17..])?),
+            c if c.starts_with("new-track-color-") => Cmd::NewTrackColor(daw_core::color::NewTrackColor::ALL.into_iter().find(|x| x.key() == &c["new-track-color-".len()..])?),
             "color-recording-pass" => Cmd::ColorRecordingPass,
             t if t.starts_with("tint-") && matches!(&t[5..], "pooled" | "track-label" | "track-panel" | "peaks-track" | "peaks-item" | "peaks-take" | "back-track" | "back-item" | "back-take") => Cmd::Tint(&TINTS[TINTS.iter().position(|x| *x == &t[5..])?]),
             "item-timebase-track" => Cmd::ItemTimebase(None),

@@ -100,14 +100,17 @@ mod tests {
     #[test]
     fn right_clicking_the_palette_can_hide_it_without_changing_color() {
         for key in ["track-swatch-0", "track-color-parent", "track-color-reset", "track-colors"] {
-            let mut s = State::new();
-            s.add_track();
-            let before = s.project.clone();
-            let mut rt = crate::cursor::window(s);
+            let spec = rune_ui::AppSpec::new("daw", (1600.0, 960.0), State::new, crate::app::view);
+            let mut rt = rune_ui::App::new(spec).in_window_popup_menus(true).on_popup_menu(crate::popup::open)
+                .headless_runtime((1600.0, 960.0), rune_ui::Env::new(true, 1.0));
+            rt.state.add_track();
+            let before = rt.state.project.clone();
+            rt.frame(0.0);
             let (x,y) = crate::cursor::middle(&rt, key);
             rt.secondary_down(x, y);
             rt.secondary_up(x, y);
             rt.frame(0.1);
+            rt.frame(0.18);
             let mut clock = 0.2;
             crate::cursor::click_with(&mut rt, "popup-item-hide-track-colors", Default::default(), &mut clock);
             assert!(rt.state.settings.hide_track_colors, "{key}");
