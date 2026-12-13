@@ -2,6 +2,7 @@
 //! Enter or OK keeps the change as one step, Escape or Cancel puts the notes back.
 
 use crate::app::State;
+use crate::grid::{DIVS, Grid};
 use crate::kit::{self, Gesture};
 use crate::media::ItemRef;
 use crate::theme::*;
@@ -10,8 +11,7 @@ use rune_ui::{El, Key, KeyEvent, row, text};
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub struct Options {
-    /// The grid in quarter notes.
-    pub grid: f64,
+    pub grid: Grid,
     /// From 0 to 1.
     pub strength: f64,
     pub starts: bool,
@@ -65,7 +65,6 @@ pub struct NoteTool {
     pub tool: Tool,
 }
 
-const GRIDS: [(f64, &str); 7] = [(4.0, "1"), (2.0, "1/2"), (1.0, "1/4"), (0.5, "1/8"), (1.0 / 3.0, "1/8T"), (0.25, "1/16"), (0.125, "1/32")];
 
 /// A number from -1 to 1 for `seed` and `k`, the same each time.
 fn jitter(seed: u32, k: u32) -> f64 {
@@ -83,11 +82,12 @@ impl NoteTool {
         let Some((notes, expr)) = item.expression_mut() else { return self.original.clone() };
         match self.tool {
             Tool::Quantize(o) => {
+                let step = o.grid.qn();
                 let snapped = |beat: f64| {
                     let t = anchor + beat;
-                    let pair = (t / (2.0 * o.grid)).floor() * 2.0 * o.grid;
-                    let late = pair + o.grid * (1.0 + o.swing / 2.0);
-                    [pair, late, pair + 2.0 * o.grid].into_iter().min_by(|a, b| (a - t).abs().total_cmp(&(b - t).abs())).unwrap_or(t) - anchor
+                    let pair = (t / (2.0 * step)).floor() * 2.0 * step;
+                    let late = pair + step * (1.0 + o.swing / 2.0);
+                    [pair, late, pair + 2.0 * step].into_iter().min_by(|a, b| (a - t).abs().total_cmp(&(b - t).abs())).unwrap_or(t) - anchor
                 };
                 for &i in &self.which {
                     let Some(n) = notes.get_mut(i) else { continue };
@@ -96,12 +96,12 @@ impl NoteTool {
                         n.start = (n.start + (snapped(n.start) - n.start) * o.strength).max(0.0);
                     }
                     if o.lengths {
-                        let to = (n.length / o.grid).round().max(1.0) * o.grid;
+                        let to = (n.length / step).round().max(1.0) * step;
                         n.length += (to - n.length) * o.strength;
                     }
                     if o.ends && !o.lengths {
                         let to = end + (snapped(end) - end) * o.strength;
-                        n.length = (to - n.start).max(o.grid / 8.0);
+                        n.length = (to - n.start).max(step / 8.0);
                     }
                 }
             }
@@ -141,7 +141,7 @@ impl State {
     }
 
     pub fn open_quantize(&mut self) {
-        let o = self.quantize_options.unwrap_or(Options { grid: self.grid.qn(), strength: 1.0, starts: true, ends: false, swing: 0.0, lengths: false });
+        let o = self.quantize_options.unwrap_or(Options { grid: self.grid, strength: 1.0, starts: true, ends: false, swing: 0.0, lengths: false });
         self.open_note_tool(Tool::Quantize(o));
     }
 
@@ -220,8 +220,10 @@ fn percents(key: &str, at: f64, steps: &[u32], color: rune_ui::Color, help: &str
 pub fn view(t: &NoteTool) -> El {
     let body = match t.tool {
         Tool::Quantize(o) => {
-            let grids = row().gap(3.0).children(GRIDS.iter().map(|&(qn, name)| {
-                kit::chip(&format!("quantize-grid-{name}"), name, (o.grid - qn).abs() < 1e-9, VIOLET(), format!("Quantize to {name}"), 46.0).on_press(move |s: &mut State| s.change_quantize(|o| o.grid = qn))
+            let grids = row().gap(3.0).children(DIVS.into_iter().map(|div| {
+                let name = format!("1/{div}");
+                kit::chip(&format!("quantize-grid-{name}"), &name, o.grid.div == div, VIOLET(), format!("Quantize to {name}"), 42.0)
+                    .on_press(move |s: &mut State| s.change_quantize(|o| o.grid.div = div))
             }));
             let ends = row()
                 .gap(3.0)
@@ -230,6 +232,7 @@ pub fn view(t: &NoteTool) -> El {
                 .child(kit::chip("quantize-lengths", "Lengths", o.lengths, CYAN(), "Make lengths whole grid steps", 76.0).on_press(|s: &mut State| s.change_quantize(|o| o.lengths = !o.lengths)));
             vec![
                 line("Grid", grids),
+                line("Feel", crate::grid::feel_selector(o.grid.feel, false, |s, feel| s.change_quantize(|o| o.grid.feel = feel))),
                 line("Strength", percents("quantize-strength", o.strength, &[25, 50, 75, 100], VIOLET(), "Move notes", |s, v| s.change_quantize(|o| o.strength = v))),
                 line("Swing", percents("quantize-swing", o.swing, &[0, 25, 50, 75, 100], AMBER(), "Swing every second step late by", |s, v| s.change_quantize(|o| o.swing = v))),
                 line("Quantize", ends),
@@ -270,6 +273,24 @@ mod tests {
     }
 
     #[test]
+    fn quantize_keeps_its_own_division_and_feel() {
+        let mut s = State::new();
+        crate::demo::items(&mut s);
+        s.new_midi_item();
+        s.insert_note();
+        let grid = s.grid;
+        s.open_quantize();
+        let mut rt = crate::cursor::window(s);
+        let mut time = 0.5;
+        rt.frame(time);
+        for key in ["quantize-feel-Dotted", "quantize-grid-1/128", "note-tool-ok"] {
+            crate::cursor::click_with(&mut rt, key, Default::default(), &mut time);
+        }
+        assert_eq!(rt.state.quantize_options.unwrap().grid, Grid::parse("128.").unwrap());
+        assert_eq!(rt.state.grid, grid);
+    }
+
+    #[test]
     fn quantize_previews_and_cancel_puts_the_notes_back() {
         let mut s = State::new();
         crate::demo::items(&mut s);
@@ -278,7 +299,7 @@ mod tests {
         s.insert_note();
         let start = |s: &State| notes(s)[0].start;
         let was = start(&s);
-        s.quantize_options = Some(Options { grid: 1.0, strength: 1.0, starts: true, ends: false, swing: 0.0, lengths: false });
+        s.quantize_options = Some(Options { grid: Grid::parse("4").unwrap(), strength: 1.0, starts: true, ends: false, swing: 0.0, lengths: false });
         s.open_quantize();
         assert!(start(&s) != was, "heard at once");
         s.close_note_tool(false);
@@ -292,7 +313,7 @@ mod tests {
         s.seek(target(&s).unwrap().1.position + 0.35);
         s.insert_note();
         s.piano.selected = vec![1];
-        s.quantize_options = Some(Options { grid: 0.5, strength: 1.0, starts: true, ends: false, swing: 1.0, lengths: false });
+        s.quantize_options = Some(Options { grid: Grid::parse("8").unwrap(), strength: 1.0, starts: true, ends: false, swing: 1.0, lengths: false });
         s.open_quantize();
         s.close_note_tool(true);
         assert!(notes(&s).iter().any(|n| (n.start - 0.75).abs() < 1e-9), "the second step swings late");

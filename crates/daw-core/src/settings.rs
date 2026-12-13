@@ -764,7 +764,7 @@ pub enum GuitarTiming {
 
 /// A project track can override the machine's after-recording default.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
-pub enum TimingGrid { Project, Adaptive, Straight, Triplet }
+pub enum TimingGrid { Project, Adaptive, Straight, Triplet, Dotted }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 pub enum AfterRecording { Off, Preview, Apply }

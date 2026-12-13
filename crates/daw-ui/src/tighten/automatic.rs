@@ -106,6 +106,7 @@ pub(super) fn suggest(item: &Item, map: &TempoMap, style: Style, times: &[f64], 
                     TimingGrid::Adaptive => rhythm.adaptive_step(s, Step::Qn(grid.qn())),
                     TimingGrid::Straight => Step::Qn(unit),
                     TimingGrid::Triplet => Step::Qn(unit * 2.0 / 3.0),
+                    TimingGrid::Dotted => Step::Qn(unit * 1.5),
                 };
                 let target = map.secs_at(map.tempo().snap_qn(map.qn_at(s), step));
                 if profile.surgical { return target }

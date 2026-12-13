@@ -1321,7 +1321,7 @@ impl State {
             _ => self.view,
         };
         let at = start + (anchor / lane * self.bars) as f64;
-        self.bars = (self.bars * factor).clamp(0.5, 1024.0);
+        self.bars = (self.bars * factor).clamp(crate::grid::MIN_BARS, 1024.0);
         let lead = at - (anchor / lane * self.bars) as f64;
         self.zoom_lead = Some((anchor, lead));
         self.view = lead.max(0.0);
@@ -1330,10 +1330,10 @@ impl State {
 
     /// Show `count` bars from bar `from`, both counted from 0.
     pub fn show_bars(&mut self, from: f64, count: f64) {
-        if (count as f32).clamp(0.5, 1024.0) != self.bars {
+        if (count as f32).clamp(crate::grid::MIN_BARS, 1024.0) != self.bars {
             self.note_zoom();
         }
-        self.bars = (count as f32).clamp(0.5, 1024.0);
+        self.bars = (count as f32).clamp(crate::grid::MIN_BARS, 1024.0);
         self.view = from.max(0.0);
         self.after_view();
     }

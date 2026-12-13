@@ -215,7 +215,7 @@ pub(crate) fn panel(s: &State) -> Option<El> {
     let material = picker("timing-material", materials.iter().find(|a| a.0 == p.material).map_or("Auto", |a| a.1), 100.0,
         move |_| materials.iter().fold(PopupMenu::new(), |m,(_,n)| m.item(PopupItem::new(*n,*n))),
         move |s: &mut State, id| if let Some(a) = materials.iter().find(|a| a.1 == id) { s.timing.draft.material = a.0; });
-    let grids = [(TimingGrid::Project,"Project"),(TimingGrid::Adaptive,"Adaptive"),(TimingGrid::Straight,"Straight"),(TimingGrid::Triplet,"Triplet")];
+    let grids = [(TimingGrid::Project,"Project"),(TimingGrid::Adaptive,"Adaptive"),(TimingGrid::Straight,"Straight"),(TimingGrid::Triplet,"Triplet"),(TimingGrid::Dotted,"Dotted")];
     let grid = picker("timing-grid", grids.iter().find(|a| a.0 == p.grid).unwrap().1, 103.0,
         move |_| grids.iter().fold(PopupMenu::new(), |m,(_,n)| m.item(PopupItem::new(*n,*n))),
         move |s: &mut State, id| if let Some(a) = grids.iter().find(|a| a.1 == id) { s.timing.draft.grid = a.0; });

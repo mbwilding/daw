@@ -25,7 +25,21 @@ impl Default for Grid {
     }
 }
 
-pub const DIVS: [u32; 5] = [2, 4, 8, 16, 32];
+pub const DIVS: [u32; 8] = [1, 2, 4, 8, 16, 32, 64, 128];
+/// Leave space for 1/128 triplet lines even in a narrow arranger.
+pub const MIN_BARS: f32 = 0.125;
+
+impl Feel {
+    pub const ALL: [Self; 3] = [Self::Straight, Self::Triplet, Self::Dotted];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Straight => "Straight",
+            Self::Triplet => "Triplet",
+            Self::Dotted => "Dotted",
+        }
+    }
+}
 
 impl Grid {
     /// Its length in quarter notes.
@@ -67,7 +81,7 @@ impl Grid {
 
     /// Every grid on offer, straight, then triplets, then dotted.
     pub fn all() -> Vec<Grid> {
-        [Feel::Straight, Feel::Triplet, Feel::Dotted].into_iter().flat_map(|feel| DIVS.into_iter().map(move |div| Grid { div, feel })).collect()
+        Feel::ALL.into_iter().flat_map(|feel| DIVS.into_iter().map(move |div| Grid { div, feel })).collect()
     }
 
     /// The step to snap and draw at around bar `bar` when a bar is `bar_px` points wide: this
@@ -96,24 +110,31 @@ impl Grid {
     }
 }
 
-/// The grids to pick from, straight, triplet and dotted, with `current` ticked.
+/// Durations retain the current feel. The command IDs still accept complete
+/// values like grid-128T for shortcuts and scripts.
+pub fn divisions(current: Grid) -> rune_ui::PopupMenu {
+    DIVS.into_iter().fold(rune_ui::PopupMenu::new(), |m, div| {
+        let grid = Grid { div, ..current };
+        m.item(rune_ui::PopupItem::new(format!("grid-{}", grid.id()), format!("1/{div}")).checked(div == current.div))
+    })
+}
+
 pub fn menu(current: Grid) -> rune_ui::PopupMenu {
-    let mut m = rune_ui::PopupMenu::new();
-    for (i, feel) in [Feel::Straight, Feel::Triplet, Feel::Dotted].into_iter().enumerate() {
-        if i > 0 {
-            m = m.separator();
-        }
-        for div in DIVS {
-            let g = Grid { div, feel };
-            let name = match feel {
-                Feel::Straight => g.label(),
-                Feel::Triplet => format!("1/{div} triplet"),
-                Feel::Dotted => format!("1/{div} dotted"),
-            };
-            m = m.item(rune_ui::PopupItem::new(format!("grid-{}", g.id()), name).checked(g == current));
-        }
-    }
-    m
+    Feel::ALL.into_iter().fold(divisions(current).separator(), |m, feel| {
+        m.item(rune_ui::PopupItem::new(format!("grid-feel-{}", feel.name()), feel.name()).checked(feel == current.feel))
+    })
+}
+
+pub fn feel_selector(current: Feel, compact: bool, set: fn(&mut crate::app::State, Feel)) -> rune_ui::El {
+    let key = if compact { "snap" } else { "quantize" };
+    let color = if compact { crate::theme::AMBER() } else { crate::theme::VIOLET() };
+    rune_ui::row().gap(if compact { 1.0 } else { 3.0 }).children(Feel::ALL.into_iter().map(|feel| {
+        let name = feel.name();
+        let label = if compact { &name[..1] } else { name };
+        crate::kit::chip(&format!("{key}-feel-{name}"), label, current == feel, color, format!("{name} grid"), if compact { 20.0 } else { 88.0 })
+            .help(name)
+            .on_press(move |s: &mut crate::app::State| set(s, feel))
+    }))
 }
 
 #[cfg(test)]
@@ -128,6 +149,16 @@ mod tests {
         assert_eq!(Grid::parse("1/8T").map(|g| g.qn()), Some(1.0 / 3.0));
         assert_eq!(Grid::parse("8.").map(|g| g.qn()), Some(0.75));
         assert_eq!(Grid::parse("3"), None);
+    }
+
+    #[test]
+    fn the_finest_triplet_fits_on_a_narrow_timeline() {
+        let tempo = Tempo::default();
+        let grid = Grid::parse("128T").unwrap();
+        let step = grid.step(&tempo, 0.0, 360.0 / MIN_BARS as f64, 12.0);
+        assert_eq!(step, Step::Qn(1.0 / 48.0));
+        assert_eq!(Grid::parse("128.").unwrap().qn(), 3.0 / 64.0);
+        assert_eq!(Grid::parse("64").unwrap().qn(), 1.0 / 16.0);
     }
 
     #[test]

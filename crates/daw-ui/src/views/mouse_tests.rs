@@ -524,7 +524,8 @@ fn a_right_drag_marquees_items_across_tracks_and_ctrl_alt_zooms_to_its_box() {
     let room = rt.state.lives.rows_h.get();
     let h = |t: TrackId| rt.state.project.track(t).and_then(|t| t.height).unwrap_or(0.0);
     assert!((h(id) - h(below)).abs() < 0.5 && (h(id) + h(below) - room).abs() < 2.0, "and its tracks share the view's height: {} and {} in {room}", h(id), h(below));
-    let at = lane_at(&rt, id, 3.0);
+    // Stay inside the zoom box even when its right edge fills the lane.
+    let at = lane_at(&rt, id, 2.75);
     rt.physical_input(rune_ui::PhysicalInput::Modifiers(mods(true, false, false)));
     rt.pointer_move(at.0, at.1);
     settle(&mut rt, &mut clock);

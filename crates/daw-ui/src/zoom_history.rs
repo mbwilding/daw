@@ -93,7 +93,7 @@ impl State {
             self.sync();
         }
         let from = if scroll { z.view } else { self.view + (self.bars - z.bars) as f64 / 2.0 };
-        self.bars = z.bars.clamp(0.5, 1024.0);
+        self.bars = z.bars.clamp(crate::grid::MIN_BARS, 1024.0);
         self.view = from.max(0.0);
         self.after_view();
         if scroll { Ran::Ui(Ui::ScrollTo(z.rows_y)) } else { Ran::Ui(Ui::Instant) }

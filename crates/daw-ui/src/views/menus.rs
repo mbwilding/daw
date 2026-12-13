@@ -760,6 +760,7 @@ pub enum Cmd {
     Punch,
     Record,
     Grid(crate::grid::Grid),
+    GridFeel(crate::grid::Feel),
     Snap,
     Theme(daw_core::Theme),
     /// The interface's size in percent.
@@ -1264,6 +1265,7 @@ impl Cmd {
             "record-guitar-apply" => Cmd::GuitarTiming(daw_core::settings::GuitarTiming::Apply),
             "punch" => Cmd::Punch,
             "record" => Cmd::Record,
+            g if g.starts_with("grid-feel-") => Cmd::GridFeel(crate::grid::Feel::ALL.into_iter().find(|f| f.name() == &g[10..])?),
             g if g.starts_with("grid-") => Cmd::Grid(crate::grid::Grid::parse(&g[5..])?),
             "snap" => Cmd::Snap,
             "ambient" => Cmd::Ambient,
@@ -1897,6 +1899,7 @@ pub fn run(s: &mut State, cmd: Cmd) -> Ran {
         }
         Cmd::Record => s.toggle_record(),
         Cmd::Grid(g) => s.grid = g,
+        Cmd::GridFeel(feel) => s.grid.feel = feel,
         Cmd::Snap => s.snap = !s.snap,
         Cmd::Theme(t) => {
             s.settings.theme = t;

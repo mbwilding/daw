@@ -703,7 +703,7 @@ fn hand_scroll(s: &mut State, d: &Drag, tx: &mut Tx) {
     let Some(ButtonDrag::Hand { view, bars, rows_y, zoom, vertical }) = s.button_drag else { return };
     let lane = s.lives.lane_width.get().max(1.0);
     let x0 = d.x - d.dx;
-    let shown = if zoom { (bars * 2f32.powf(d.dy / 120.0)).clamp(0.5, 1024.0) } else { bars };
+    let shown = if zoom { (bars * 2f32.powf(d.dy / 120.0)).clamp(crate::grid::MIN_BARS, 1024.0) } else { bars };
     let anchor = view + (x0 / lane * bars) as f64;
     s.show_bars(anchor - (d.x / lane * shown) as f64, shown as f64);
     let y = (rows_y - d.dy).max(0.0);
@@ -3774,9 +3774,8 @@ fn snap_button(s: &State) -> El {
     let on = s.snap;
     let toggle = row()
         .key("snap-toggle")
-        .h(26.0)
-        .px(8.0)
-        .center_y()
+        .size(38.0, 26.0)
+        .center()
         .radius(7.0)
         .fill(if on { AMBER().alpha(0.16) } else { fg(0.0) })
         .hover_fill(fg(0.08))
@@ -3786,22 +3785,22 @@ fn snap_button(s: &State) -> El {
         .child(text("Snap").font(SMALL).color(if on { AMBER_TEXT() } else { FAINT() }));
     let pick = row()
         .key("snap")
-        .h(26.0)
-        .px(7.0)
-        .center_y()
+        .size(46.0, 26.0)
+        .center()
         .radius(7.0)
         .hover_fill(fg(0.08))
         .role("button")
         .label("Grid")
         .on_press(move |_: &mut State, tx: &mut Tx| {
-            tx.popup_menu(crate::grid::menu(grid), "snap", |s: &mut State, picked, _| {
+            tx.popup_menu(crate::grid::divisions(grid), "snap", |s: &mut State, picked, _| {
                 if let Some(g) = picked.and_then(|v| Grid::parse(v.trim_start_matches("grid-"))) {
                     s.grid = g;
                 }
             });
         })
-        .child(text(grid.label()).font(MONO).color(if on { AMBER_TEXT() } else { FAINT() }));
+        .child(text(format!("1/{}", grid.div)).font(MONO).color(if on { AMBER_TEXT() } else { FAINT() }));
     row().h(28.0).padding(1.0).gap(1.0).center_y().radius(8.0).fill(fg(0.04)).border(1.0, fg(0.08)).child(toggle).child(pick)
+        .child(crate::grid::feel_selector(grid.feel, true, |s, feel| s.grid.feel = feel))
 }
 
 pub fn view(s: &State, height: f32) -> El {
@@ -3814,7 +3813,7 @@ pub fn view(s: &State, height: f32) -> El {
             row()
                 .w(PANEL_W)
                 .h_full()
-                .px(12.0)
+                .px(6.0)
                 .center_y()
                 .justify_between()
                 .child(row().gap(4.0).center_y().child(crate::tighten::panel_button(s)).child(snap_button(s)))
@@ -4260,6 +4259,29 @@ mod tests {
         s.new_midi_item();
         let item = s.project.track(id).unwrap().items.last().unwrap().clone();
         assert!((item.position - 20.0).abs() < 1e-9 && (item.length - 3.5).abs() < 1e-9, "a time selection sets where it starts and ends");
+    }
+
+    #[test]
+    fn snap_controls_keep_the_feel_when_changing_divisions() {
+        use crate::cursor::{click_with, rect};
+        let spec = rune_ui::AppSpec::new("daw", (1600.0, 960.0), State::new, crate::app::view);
+        let mut rt = rune_ui::App::new(spec).in_window_popup_menus(true).on_popup_menu(crate::popup::open)
+            .headless_runtime((1600.0, 960.0), rune_ui::Env::new(true, 1.0));
+        let mut time = 0.5;
+        rt.frame(time);
+        click_with(&mut rt, "snap-feel-Triplet", Default::default(), &mut time);
+        click_with(&mut rt, "snap", Default::default(), &mut time);
+        rt.frame(time + 0.1);
+        click_with(&mut rt, "popup-item-grid-128T", Default::default(), &mut time);
+        assert_eq!(rt.state.grid, Grid::parse("128T").unwrap());
+        click_with(&mut rt, "snap-feel-Dotted", Default::default(), &mut time);
+        assert_eq!(rt.state.grid, Grid::parse("128.").unwrap());
+        let mut end = 0.0;
+        for key in ["auto-edit", "snap-toggle", "snap", "snap-feel-Straight", "snap-feel-Triplet", "snap-feel-Dotted", "add-track"] {
+            let [x, _, w, _] = rect(&rt, key);
+            assert!(x >= end && w > 0.0, "{key} at {x} after {end}");
+            end = x + w;
+        }
     }
 
     #[test]
