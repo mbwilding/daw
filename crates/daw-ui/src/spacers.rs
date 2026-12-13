@@ -112,7 +112,9 @@ mod tests {
         let below = crate::cursor::rect(&rt, &format!("track-{}", ids[1].0));
         assert!((below[1] - (above[1] + above[3]) - SPACER_H).abs() < 1.0, "the track sits under the gap");
 
-        let (x, y) = (gap[0] + 400.0, gap[1] + gap[3] - 1.0);
+        let handle = crate::cursor::rect(&rt, &format!("spacer-resize-{}", ids[1].0));
+        assert!(handle[2] <= crate::views::arrange::PANEL_W);
+        let (x, y) = (handle[0] + handle[2] / 2.0, gap[1] + gap[3] - 1.0);
         rt.pointer_move(x, y);
         rt.frame(0.2);
         rt.pointer_down(x, y);

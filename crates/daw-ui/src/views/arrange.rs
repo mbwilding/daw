@@ -358,7 +358,7 @@ fn selection_x(s: &State) -> Option<(f32, f32)> {
 fn ruler(s: &State, lane: f32) -> El {
     let p = &s.project;
     let bars = s.bars;
-    let mut r = el().key("ruler").grow(1.0).h(header_h(s)).clip_rounded(0.0).fill(SIDE().alpha(0.6)).role("slider").label("Timeline: click to move the cursor, drag to set loop points, drag the loop's edges or bar to change it, pinch or Ctrl and scroll to zoom. Above it, the region and marker lanes: drag to scroll, Shift adds a marker, Alt draws a region");
+    let mut r = el().key("ruler").grow(1.0).h(header_h(s)).clip_rounded(0.0).fill(SIDE().alpha(0.6)).role("slider").label("Timeline: click to move the cursor, drag to set loop points, drag the loop's edges or bar to change it, wheel or pinch to zoom, Ctrl-wheel to resize tracks, Alt-wheel to scroll across, Ctrl-Alt-wheel to scroll vertically. Above it, the region and marker lanes: drag to scroll, Shift adds a marker, Alt draws a region");
     for k in 1..(3 + marker_lanes(s)) {
         r = r.child(el().absolute(0.0, k as f32 * RULER_LANE - 0.5).w_full().h(1.0).fill(fg(0.05)));
     }
@@ -970,8 +970,8 @@ fn header(s: &State, t: &Track, info: RowInfo) -> El {
             .help(format!("You don't have a plugin on {}, so you hear {host}'s render of it. Its fader, pan, sends and later effects still work, and it's rendered again when it changes.", t.name))
             .child(text("Render").font(SMALL).color(VIOLET()))
     });
-    let title = row().gap(6.0).center_y().child(lead).child(name).children(super::groups::marks(s, t)).children(frozen).children(freezing).children(rendered).child(crate::tighten::track_button(s, t));
     let tall = base_h(t) >= 72.0;
+    let title = row().gap(6.0).center_y().child(lead).child(name).children(super::groups::marks(s, t)).children(frozen).children(freezing).children(rendered).child(crate::tighten::track_button(s, t).h(if tall { 24.0 } else { 18.0 }));
     let body = if tall {
         let readout = text("−∞")
             .key(format!("db-{}", id.0))
@@ -999,12 +999,20 @@ fn header(s: &State, t: &Track, info: RowInfo) -> El {
             .child(row().pl(24.0).gap(6.0).center_y().child(level).child(readout))
             .children(embedded(t, base_h(t) - ROW_H - 5.0, PANEL_W - 4.0 - 6.0 - 10.0 - 24.0 - indent))
     } else {
-        col().child(row().gap(8.0).center_y().child(title.grow(1.0).min_w(0.0)).child(toggles))
+        col().child(title.h(18.0)).child(toggles)
     };
 
     row()
         .w(PANEL_W)
         .h_full()
+        .on_wheel(|s: &mut State, mut e: WheelEvent, tx: &mut Tx| {
+            e.x = 0.0;
+            wheel(s, e, tx, false)
+        })
+        .on_magnify(|s: &mut State, mut e: MagnifyEvent, tx: &mut Tx| {
+            e.x = 0.0;
+            magnify(s, e, tx)
+        })
         .fill(if selected { PANEL().mix(color, 0.14) } else if s.settings.tint.track_panel && t.color.is_some() { PANEL().mix(color, 0.035) } else { PANEL().alpha(0.55) })
         .children(selected.then(|| el().key(format!("track-picked-{}", id.0)).absolute(0.0, 0.0).w(PANEL_W).h_full().border(1.0, color.alpha(0.55))))
         .child(colour_bar(id, &t.name, color, audible, selected))
@@ -1014,7 +1022,7 @@ fn header(s: &State, t: &Track, info: RowInfo) -> El {
                 .min_w(0.0)
                 .pl(6.0 + indent)
                 .pr(10.0)
-                .py(6.0)
+                .py(if tall { 6.0 } else { 0.0 })
                 .justify_center()
                 .child(body),
         )
@@ -3004,14 +3012,54 @@ fn drop_ghost(s: &State, key: &str, path: &std::path::Path, at: f64, x_offset: f
     )
 }
 
-fn lane(s: &State, t: &Track, info: &RowInfo, rows: &Rc<[TrackId]>, dragged: Option<&Dragged>) -> El {
+/// Draw only the visible parts of hidden audio. No item controls or drag handlers.
+fn folder_audio(s: &State, folder: &Track, children: &[usize], mut lane: El) -> El {
+    let width = s.lives.lane_width.get();
+    let height = base_h(folder) - 8.0;
+    let bands = children.len().min((height / 8.0) as usize).max(1);
+    let h = height / bands as f32;
+    for (index, &child) in children.iter().enumerate() {
+        let Some(t) = s.project.tracks.get(child) else { continue };
+        let y = 4.0 + (index % bands) as f32 * h;
+        for item in &t.items {
+            let x = x_of(s, item.position);
+            let end = x_of(s, item.end());
+            if end <= 0.0 || x >= width || end <= x { continue }
+            let Some(path) = item.source_key() else { continue };
+            let left = x.max(0.0);
+            let right = end.min(width);
+            let w = (right - left).max(1.0);
+            let color = track_rgb(t.color.or(folder.color));
+            let live = t.plays(item) && !t.mute;
+            let mut ghost = el().key(format!("folder-ghost-{}-{}", t.id.0, item.id.0)).absolute(left, y).size(w, h - 1.0).radius(2.0).fill(color.alpha(if live { 0.10 } else { 0.04 }));
+            if let Some(Status::Ready(clip)) = s.media.status(&path) {
+                let span = (((left - x) / (end - x)) as f64, ((right - x) / (end - x)) as f64);
+                let warp = item.warp();
+                let period = item.loop_period(clip.secs());
+                let zoom = s.peaks_zoom;
+                let key = ((w.to_bits(), h.to_bits(), item.offset.to_bits(), item.length.to_bits(), span.0.to_bits(), span.1.to_bits()),
+                    t.color, folder.color, live, clip.frames(), warp.as_ref().map_or(0, |w| w.key()), item.channels.label(), period.map(f64::to_bits), zoom.to_bits(), std::sync::Arc::as_ptr(&clip) as usize);
+                let tone = color.alpha(if live { 0.42 } else { 0.17 });
+                ghost = ghost.child(memo(format!("folder-wave-{}-{}", t.id.0, item.id.0), key, || {
+                    canvas(waveform(&clip.peaks, clip.rate, clip.source_channels, (item.offset, item.length, item.channels), warp.as_ref(), span, (w, h - 1.0), tone, period, zoom)).size(w, h - 1.0)
+                }));
+            }
+            lane = lane.child(ghost);
+        }
+    }
+    lane
+}
+
+fn lane(s: &State, t: &Track, info: &RowInfo, rows: &Rc<[TrackId]>, dragged: Option<&Dragged>, children: &[usize]) -> El {
     let id = t.id;
     let color = track_rgb(t.color);
     let landing = || dragged.into_iter().flat_map(Dragged::all).filter(move |m| m.0.track != id && m.1 == id);
     let target = landing().next().is_some();
     let tint = if target { color.alpha(0.08) } else if s.track_selected(id) { color.alpha(0.05) } else { fg(0.0) };
     let mut l = el().key(format!("lane-{}", id.0)).grow(1.0).h_full().clip_rounded(0.0).fill(tint);
-    if info.folder {
+    if info.folder && t.collapsed {
+        l = folder_audio(s, t, children, l);
+    } else if info.folder {
         l = l.child(el().absolute(0.0, base_h(t) / 2.0 - 2.0).w_full().h(4.0).radius(2.0).fill(color.alpha(0.12)));
     }
     let (first, last) = (s.project.tempo.bar_start(s.view), s.project.tempo.bar_start(s.view + s.bars as f64));
@@ -3525,7 +3573,7 @@ fn comp_drag(s: &mut State, id: TrackId, k: usize, to: CompArea, d: &Drag) {
 /// A track's FX chain being dragged by its FX button.
 struct ChainDrag(TrackId);
 
-fn track_row(s: &State, t: &Track, rows: &Rc<[TrackId]>, info: &RowInfo, dragged: Option<&Dragged>) -> El {
+fn track_row(s: &State, t: &Track, rows: &Rc<[TrackId]>, info: &RowInfo, dragged: Option<&Dragged>, children: &[usize]) -> El {
     let id = t.id;
     let index = info.shown;
     let row_h = info.layout.row_h;
@@ -3547,7 +3595,7 @@ fn track_row(s: &State, t: &Track, rows: &Rc<[TrackId]>, info: &RowInfo, dragged
             }
             super::reorder(s, d, tx, id, index, ROW_H, super::DragFrom::Arrange)
         }))
-        .child(if t.frozen.is_some() { lane(s, t, info, rows, dragged).opacity(0.55) } else { lane(s, t, info, rows, dragged) })
+        .child(if t.frozen.is_some() { lane(s, t, info, rows, dragged, children).opacity(0.55) } else { lane(s, t, info, rows, dragged, children) })
         .child(el().key("row-line").absolute(0.0, row_h - 1.0).w_full().h(1.0).fill(fg(0.05)))
         .child(resize_handle(s, t, row_h))
         .children(s.spacer_move.is_some_and(|(from, to)| to == Some(id) && from != id).then(|| el().key(format!("spacer-drop-{}", id.0)).absolute(0.0, 0.0).w_full().h(3.0).fill(CYAN())))
@@ -3578,7 +3626,7 @@ fn spacer(s: &State, t: &Track, h: f32, rows: &Rc<[TrackId]>) -> El {
     let handle = el()
         .key(format!("spacer-resize-{}", id.0))
         .absolute(0.0, h - 4.0)
-        .w_full()
+        .w(PANEL_W)
         .h(7.0)
         .fill(if active { CYAN().alpha(0.5) } else { fg(0.0) })
         .hover_fill(fg(0.12))
@@ -3638,9 +3686,9 @@ fn resize_handle(s: &State, t: &Track, bottom: f32) -> El {
     let id = t.id;
     let active = s.track_resize.is_some_and(|(r, _)| r == id);
     el().key(format!("track-resize-{}", id.0))
-        .absolute(0.0, bottom - 4.0)
-        .w_full()
-        .h(7.0)
+        .absolute(0.0, bottom - 2.0)
+        .w(PANEL_W)
+        .h(4.0)
         .fill(if active { CYAN().alpha(0.5) } else { fg(0.0) })
         .hover_fill(fg(0.12))
         .cursor(Cursor::ResizeNs)
@@ -3752,6 +3800,16 @@ pub fn view(s: &State, height: f32) -> El {
             layout: routing.track(id).map_or(RowLayout { wave_h: ROW_H - 28.0, takes: 0, lane_h: 0.0, row_h: ROW_H, track_h: ROW_H, fixed: 0, fixed_h: 0.0 }, |t| RowLayout::of(s, t)),
         }
     };
+    let mut hidden_audio: HashMap<TrackId, Vec<usize>> = HashMap::new();
+    if p.tracks.iter().any(|t| t.collapsed) {
+        for (index, t) in p.tracks.iter().enumerate() {
+            if t.items.iter().any(|item| item.audio_path().is_some())
+                && let Some(folder) = routing.ancestors(t.id).filter(|&id| routing.track(id).is_some_and(|p| p.collapsed)).last()
+            {
+                hidden_audio.entry(folder).or_default().push(index);
+            }
+        }
+    }
     let infos: Rc<[RowInfo]> = rows.iter().map(|&id| info(id)).collect();
     let heights: Vec<f32> = infos.iter().map(|i| i.layout.track_h).collect();
     let rows_h: f32 = heights.iter().sum();
@@ -3826,7 +3884,7 @@ pub fn view(s: &State, height: f32) -> El {
         ids.len(),
         ROW_H,
         move |_: &State, i| format!("row-{}", keys[i].0).into(),
-        move |s: &State, i| s.project.tracks.get(infos[i].index).filter(|t| t.id == ids[i]).map_or_else(el, |t| track_row(s, t, &ids, &infos[i], (*dragged).as_ref())),
+        move |s: &State, i| s.project.tracks.get(infos[i].index).filter(|t| t.id == ids[i]).map_or_else(el, |t| track_row(s, t, &ids, &infos[i], (*dragged).as_ref(), hidden_audio.get(&t.id).map_or(&[], Vec::as_slice))),
     ).virtual_rows_version(&version[..]);
     let rows_y = s.lives.rows_y.clone();
     let rows = col()
@@ -4037,6 +4095,44 @@ mod tests {
         let rows: Vec<TrackId> = s.project.tracks.iter().map(|t| t.id).collect();
         let item = s.item(r).unwrap().clone();
         drag_result(s, ItemDrag { item: r, mode: DragMode::Move, act, dx, dy }, &item, &rows, &heights(s, &rows))
+    }
+
+    #[test]
+    fn wheel_over_the_track_controls_resizes_the_tracks() {
+        let mut s = State::new();
+        s.add_track();
+        let id = s.project.tracks[0].id;
+        let mut rt = crate::cursor::window(s);
+        let (x, y) = crate::cursor::middle(&rt, &format!("track-name-{}", id.0));
+        rt.wheel_event(WheelEvent::new(0.0, 120.0).at(x, y).mods(crate::cursor::mods(true, false, false)).notch(true));
+        rt.frame(0.1);
+        assert!(rt.state.zoom_height().is_some_and(|h| h > ROW_H));
+    }
+
+    #[test]
+    fn collapsed_audio_and_compact_track_controls() {
+        for folded in [true, false] {
+            let mut s = State::new();
+            for _ in 0..3 { s.add_track(); }
+            let parent = s.project.tracks[0].id;
+            let child = s.project.tracks[1].id;
+            let leaf = s.project.tracks[2].id;
+            s.project.tracks[0].collapsed = folded;
+            s.project.tracks[1].parent = Some(parent);
+            s.project.tracks[2].parent = Some(child);
+            s.project.tracks[2].items.push(Item::audio("guitar.wav", 0.0, 2.0));
+            s.zoom_tracks(0.1);
+            let mut rt = crate::cursor::window(s);
+            rt.frame(0.5);
+            rt.frame(0.6);
+            assert_eq!(rt.elements().iter().filter(|e| e.key.as_deref().is_some_and(|k| k.starts_with("folder-ghost-"))).count(), usize::from(folded));
+            for id in if folded { vec![parent] } else { vec![parent, child, leaf] } {
+                let rect = |name| crate::cursor::rect(&rt, &format!("{name}-{}", id.0));
+                let (timing, arm) = (rect("track-timing"), rect("arm"));
+                assert!(timing[1] + timing[3] <= arm[1], "{timing:?} {arm:?}");
+                assert!(rect("track-resize")[2] <= PANEL_W);
+            }
+        }
     }
 
     #[test]

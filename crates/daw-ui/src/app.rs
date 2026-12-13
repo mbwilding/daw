@@ -1395,10 +1395,11 @@ impl State {
         self.note_zoom();
         let h = (self.zoom_height().unwrap_or(views::arrange::ROW_H) * by).clamp(MIN_TRACK_H, MAX_TRACK_H);
         let height = ((h - views::arrange::ROW_H).abs() > 0.5).then_some(h);
-        let steps = self.project.tracks.iter().map(|t| Edit::Height { id: t.id, height }).collect();
-        if Edit::Batch(steps).apply(&mut self.project).is_ok() {
-            self.sync();
+        // This only changes the view. Avoid a project clone and engine sync per notch.
+        for track in &mut self.project.tracks {
+            track.height = height;
         }
+        self.changes += 1;
     }
 
     pub fn new_project(&mut self) {
@@ -2539,6 +2540,17 @@ pub fn run(options: Options) {
             ("groups", |s| {
                 groups_scene(s);
                 s.dock = Dock::Groups;
+            }),
+            ("collapsed-folder", |s| {
+                crate::demo::items(s);
+                let mut bus = s.project.new_track();
+                bus.name = "Rhythm".into();
+                bus.collapsed = true;
+                for t in &mut s.project.tracks[..2] {
+                    t.parent = Some(bus.id);
+                }
+                s.project.tracks.insert(0, bus);
+                s.zoom_tracks(0.1);
             }),
             ("tab-video", |s| {
                 crate::demo::items(s);
