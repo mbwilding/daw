@@ -218,9 +218,10 @@ fn marker_lane_at(s: &State, y: f32) -> u16 {
     (((y - MARKER_Y) / RULER_LANE).floor().max(0.0) as usize).min(marker_lanes(s) - 1) as u16
 }
 
-/// Points wide for a duration.
-fn len_w(s: &State, secs: f64) -> f32 {
-    (s.project.tempo.to_bars(secs) / s.bars as f64) as f32 * s.lives.lane_width.get()
+/// Measure both endpoints on the ruler. Seconds per bar can change inside the span.
+fn span_w(s: &State, start: f64, end: f64) -> f32 {
+    let tempo = &s.project.tempo;
+    ((tempo.to_bars(end) - tempo.to_bars(start)) / s.bars as f64) as f32 * s.lives.lane_width.get()
 }
 
 
@@ -371,7 +372,7 @@ fn ruler(s: &State, lane: f32) -> El {
     }
     for (k, g) in p.regions.iter().enumerate() {
         use super::marks::Mark;
-        let (x, w) = (pos_x(s, g.start) + 2.0, len_w(s, g.end - g.start) - 4.0);
+        let (x, w) = (pos_x(s, g.start) + 2.0, span_w(s, g.start, g.end) - 4.0);
         let c = g.color.map_or_else(REGION, rgb);
         let picked = s.mark_picked(Mark::Region(k));
         let w = w.max(8.0);
@@ -1285,17 +1286,39 @@ fn wave_lanes(mode: daw_core::ChannelMode, channels: usize) -> Vec<fn(&daw_media
     }
 }
 
+/// Most clips have a constant seconds-per-bar ratio. Only remap individual
+/// peak columns if the clip crosses a tempo or meter change or lies on a ramp.
+fn wave_clock(tempo: &daw_core::Tempo, start: f64, end: f64) -> Option<impl Fn(f64) -> f64 + '_> {
+    if tempo.changes.is_empty() && tempo.signatures.is_empty() {
+        return None;
+    }
+    let (a, b) = (tempo.qn_at(start), tempo.qn_at(end));
+    let k = tempo.changes.partition_point(|p| p.at <= a);
+    let shape = if k == 0 { tempo.shape } else { tempo.changes[k - 1].shape };
+    let varying = tempo.changes.get(k).is_some_and(|p| p.at < b || shape != daw_core::Shape::Square);
+    if !varying && !tempo.signatures.iter().any(|p| a < p.at && p.at < b) {
+        return None;
+    }
+    let first = tempo.bar_at_qn(a);
+    let bars = tempo.bar_at_qn(b) - first;
+    let map = daw_core::TempoMap::new(tempo.clone());
+    Some(move |fraction: f64| map.secs_at(tempo.qn_at_bar(first + fraction * bars)) - start)
+}
+
 /// `warp` is how the item's audio take plays, as `Item::warp` gives it.
 #[allow(clippy::too_many_arguments)]
-fn waveform(peaks: &daw_media::Peaks, rate: u32, channels: usize, (offset, length, mode): (f64, f64, daw_core::ChannelMode), warp: Option<&daw_core::Warp>, (from, to): (f64, f64), (w, h): (f32, f32), color: Color, period: Option<f64>, zoom: f32) -> Shape {
+fn waveform(tempo: &daw_core::Tempo, start: f64, peaks: &daw_media::Peaks, rate: u32, channels: usize, (offset, length, mode): (f64, f64, daw_core::ChannelMode), warp: Option<&daw_core::Warp>, (from, to): (f64, f64), (w, h): (f32, f32), color: Color, period: Option<f64>, zoom: f32) -> Shape {
     let cols = (w.round() as usize).clamp(2, 4096);
     let rate = rate as f64;
-    let peaks = match (warp, period) {
-        (None, None) => peaks.detail((offset + length * from) * rate, length * (to - from) * rate, cols),
-        (warp, _) => {
+    let peaks = match (warp, period, wave_clock(tempo, start, start + length)) {
+        (None, None, None) => peaks.detail((offset + length * from) * rate, length * (to - from) * rate, cols),
+        (warp, _, clock) => {
             let wrap = |pos: f64| period.map_or(pos, |p| pos.rem_euclid(p));
             let source = |pos: f64| warp.map_or(pos, |w| w.source_at(pos));
-            let at = |c: usize| source(wrap(offset + length * (from + (to - from) * c as f64 / cols as f64))) * rate;
+            let at = |c: usize| {
+                let fraction = from + (to - from) * c as f64 / cols as f64;
+                source(wrap(offset + clock.as_ref().map_or(length * fraction, |time| time(fraction)))) * rate
+            };
             let mut prev = at(0);
             (0..cols)
                 .map(|c| {
@@ -1368,9 +1391,10 @@ fn live_wave(s: &State, track: TrackId, within: Option<(f64, f64)>, x0: f32, h: 
 
 /// Peaks `per` seconds apart from `start`, drawn across the lane for a parent at `x0`.
 fn peaks_wave(s: &State, start: f64, per: f64, peaks: &[[f32; 2]], x0: f32, h: f32, color: Color) -> Option<El> {
+    let end = start + peaks.len() as f64 * per;
+    let total = span_w(s, start, end);
+    let clock = wave_clock(&s.project.tempo, start, end);
     let start = pos_x(s, start);
-    let per = len_w(s, per).max(1e-4);
-    let total = peaks.len() as f32 * per;
     let lane = s.lives.lane_width.get();
     let (a, b) = ((-start).max(0.0), (lane - start).min(total));
     if b - a < 1.0 {
@@ -1378,10 +1402,14 @@ fn peaks_wave(s: &State, start: f64, per: f64, peaks: &[[f32; 2]], x0: f32, h: f
     }
     let cols = ((b - a).round() as usize).clamp(2, 4096);
     let step = (b - a) / cols as f32;
+    let index = |c: usize| {
+        let fraction = ((a + c as f32 * step) / total) as f64;
+        clock.as_ref().map_or(fraction * peaks.len() as f64, |time| time(fraction) / per) as usize
+    };
     let peaks: Vec<[f32; 2]> = (0..cols)
         .map(|c| {
-            let i0 = ((a + c as f32 * step) / per) as usize;
-            let i1 = (((a + (c + 1) as f32 * step) / per) as usize).max(i0 + 1).min(peaks.len());
+            let i0 = index(c);
+            let i1 = index(c + 1).max(i0 + 1).min(peaks.len());
             peaks[i0.min(peaks.len() - 1)..i1].iter().fold([0.0f32; 2], |m, p| [m[0].min(p[0]), m[1].max(p[1])])
         })
         .collect();
@@ -1425,7 +1453,7 @@ fn item_el(s: &State, t: &Track, index: usize, info: &RowInfo, rows: &Rc<[TrackI
     let audible = info.audible;
     let layout = info.layout;
     let x = pos_x(s, item.position);
-    let w = len_w(s, item.length).max(6.0);
+    let w = span_w(s, item.position, item.end()).max(6.0);
     let (y, h) = if layout.fixed > 0 { (5.0 + item.lane.min(layout.fixed as u16 - 1) as f32 * layout.fixed_h, layout.fixed_h - 4.0) } else { (5.0, layout.row_h - 10.0) };
     let name = item.take().map(|t| t.name.clone()).unwrap_or_default();
     let name = if item.takes.len() > 1 { format!("{name} · take {}/{}", item.active_take + 1, item.takes.len()) } else { name };
@@ -1468,7 +1496,7 @@ fn item_el(s: &State, t: &Track, index: usize, info: &RowInfo, rows: &Rc<[TrackI
             let key = ((vw as i32, wave_h as i32, item.offset.to_bits(), item.length.to_bits(), span.0.to_bits(), span.1.to_bits(), tint, live, clip.frames(), warp.as_ref().map_or(0, |w| w.key())), item.channels.label(), clip.source_channels, period.map(f64::to_bits), zoom.to_bits());
             let tone = if live { peak_tone.mix(fg(1.0), 0.2) } else { peak_tone.alpha(0.5) };
             let thumbs = item.audio_path().filter(|p| daw_media::is_video(p)).and_then(|p| s.thumbs.get(p)).map(|strip| thumbnails(&strip, item, w, (a, b), wave_h, if live { 0.55 } else { 0.25 }));
-            el().w_full().h(wave_h).children(thumbs).child(memo(format!("wave-{id}"), key, || canvas(waveform(&clip.peaks, clip.rate, clip.source_channels, (item.offset, item.length, item.channels), warp.as_ref(), span, (vw, wave_h), tone, period, zoom)).absolute(a, 0.0).size(vw, wave_h)))
+            el().w_full().h(wave_h).children(thumbs).child(memo(format!("wave-{id}"), (key, item.position.to_bits(), tempo_key(&s.project.tempo)), || canvas(waveform(&s.project.tempo, item.position, &clip.peaks, clip.rate, clip.source_channels, (item.offset, item.length, item.channels), warp.as_ref(), span, (vw, wave_h), tone, period, zoom)).absolute(a, 0.0).size(vw, wave_h)))
         }
         Some(Status::Failed(e)) => row().grow(1.0).px(8.0).center_y().child(text(format!("Missing: {e}")).font(TINY).color(REC()).truncate()),
         _ => match live_wave(s, t.id, Some((item.position, item.end())), x, wave_h, if live { peak_tone.mix(fg(1.0), 0.2) } else { peak_tone.alpha(0.5) }) {
@@ -1480,7 +1508,7 @@ fn item_el(s: &State, t: &Track, index: usize, info: &RowInfo, rows: &Rc<[TrackI
                 let (a, b) = visible;
                 let wave = path.and_then(|p| s.media.partial(p)).filter(|_| b - a >= 1.0).map(|(peaks, rate)| {
                     let span = (a as f64 / w as f64, b as f64 / w as f64);
-                    canvas(waveform(&peaks, rate, 1, (item.offset, item.length, item.channels), item.warp().as_ref(), span, (b - a, wave_h), if live { peak_tone.mix(fg(1.0), 0.2) } else { peak_tone.alpha(0.5) }, None, s.peaks_zoom)).absolute(a, 0.0).size(b - a, wave_h)
+                    canvas(waveform(&s.project.tempo, item.position, &peaks, rate, 1, (item.offset, item.length, item.channels), item.warp().as_ref(), span, (b - a, wave_h), if live { peak_tone.mix(fg(1.0), 0.2) } else { peak_tone.alpha(0.5) }, None, s.peaks_zoom)).absolute(a, 0.0).size(b - a, wave_h)
                 });
                 el().w_full().h(wave_h).children(wave).child(loading_badge(pct, a))
             }
@@ -1491,6 +1519,9 @@ fn item_el(s: &State, t: &Track, index: usize, info: &RowInfo, rows: &Rc<[TrackI
     let lanes = (layout.takes > 0 && !inline).then(|| take_lanes(s, r, item, x, w, layout.lane_h, color, live));
     let body_h = if lanes.is_some() { layout.takes as f32 * layout.lane_h } else { wave_h };
     let body = lanes.unwrap_or(body);
+    let (fi, fo) = if dragging.is_some() { (item.fade_in, item.fade_out) } else { fades_now };
+    let fi = span_w(s, item.position, item.position + fi).min(w);
+    let fo = span_w(s, item.end() - fo, item.end()).min(w);
     col()
         .key(format!("item-{id}"))
         .motion(if moved.is_some() { Spring::snappy(0.14, 0.0) } else { Spring::snappy(0.32, 0.0) })
@@ -1530,11 +1561,11 @@ fn item_el(s: &State, t: &Track, index: usize, info: &RowInfo, rows: &Rc<[TrackI
         .children(snap_offset_mark(s, item, w, h))
         .children(transient_marks(s, item, w, h))
         .children(s.timing_handles(item, x, w, BAR_H, body_h))
-        .child(fades(item, if dragging.is_some() { (item.fade_in, item.fade_out) } else { fades_now }, w, h, color))
+        .child(fades(item, (fi, fo), w, h, color))
         .child(edge(r, DragMode::TrimStart, 0.0, h, rows))
         .child(edge(r, DragMode::TrimEnd, (w - EDGE).max(0.0), h, rows))
-        .children((w >= 30.0).then(|| fade_handle(r, DragMode::FadeIn, item.fade_shapes()[0], len_w(s, item.fade_in), w, h, dragging.is_some_and(|d| d.mode == DragMode::FadeIn), rows)).into_iter().flatten())
-        .children((w >= 30.0).then(|| fade_handle(r, DragMode::FadeOut, item.fade_shapes()[1], w - len_w(s, item.fade_out), w, h, dragging.is_some_and(|d| d.mode == DragMode::FadeOut), rows)).into_iter().flatten())
+        .children((w >= 30.0).then(|| fade_handle(r, DragMode::FadeIn, item.fade_shapes()[0], fi, w, h, dragging.is_some_and(|d| d.mode == DragMode::FadeIn), rows)).into_iter().flatten())
+        .children((w >= 30.0).then(|| fade_handle(r, DragMode::FadeOut, item.fade_shapes()[1], w - fo, w, h, dragging.is_some_and(|d| d.mode == DragMode::FadeOut), rows)).into_iter().flatten())
         .children((w >= 30.0).then(|| xfade_handle(s, t, index, item, dragged, h, rows)).flatten())
         .on_drag(drag_handler(r, DragMode::Move, rows.clone()))
         .on_double_press(move |s: &mut State, tx: &mut Tx| match mouse::act_for(&s.settings, "item-double", tx.mods()) {
@@ -1581,13 +1612,13 @@ fn take_lanes(s: &State, r: ItemRef, item: &Item, x: f32, w: f32, lane_h: f32, c
             let period = item.looped.then(|| warp.as_ref().map_or(clip.secs(), |w| w.pos_at(clip.secs()))).filter(|p| *p > 1e-6);
             let zoom = s.peaks_zoom;
             let key = ((vw as i32, lane_h as i32, offset.to_bits(), item.length.to_bits(), span.0.to_bits(), span.1.to_bits(), active, live, clip.frames(), warp.as_ref().map_or(0, |w| w.key())), mode.label(), clip.source_channels, period.map(f64::to_bits), zoom.to_bits());
-            strip = strip.child(memo(format!("lane-{}-{k}", item.id.0), key, || canvas(waveform(&clip.peaks, clip.rate, clip.source_channels, (offset, item.length, mode), warp.as_ref(), span, (vw, lane_h), tone, period, zoom)).absolute(a, 0.0).size(vw, lane_h)));
+            strip = strip.child(memo(format!("lane-{}-{k}", item.id.0), (key, item.position.to_bits(), tempo_key(&s.project.tempo)), || canvas(waveform(&s.project.tempo, item.position, &clip.peaks, clip.rate, clip.source_channels, (offset, item.length, mode), warp.as_ref(), span, (vw, lane_h), tone, period, zoom)).absolute(a, 0.0).size(vw, lane_h)));
         }
         if let Some(moves) = s.timing_moves(item, k) {
             let mut marks = Shape::new();
             for (from, to, held) in moves {
-                let start = len_w(s, from - item.position) - a;
-                let goal = len_w(s, to - item.position) - a;
+                let start = span_w(s, item.position, from) - a;
+                let goal = span_w(s, item.position, to) - a;
                 if start.max(goal) < 0.0 || start.min(goal) > vw { continue }
                 marks = marks.rect([start, 0.0, 1.0, lane_h], AMBER())
                     .rect([goal, 0.0, 1.5, lane_h], if held { AMBER() } else { TEAL() });
@@ -1736,11 +1767,9 @@ fn fade_curve(shape: daw_core::Fade, from: f32, dir: f32, len: f32, h: f32, step
 
 /// Shading over the faded parts of an item, top to bottom as REAPER draws it, following each
 /// fade's shape.
-fn fades(item: &Item, (fade_in, fade_out): (f64, f64), w: f32, h: f32, color: Color) -> El {
+fn fades(item: &Item, (fi, fo): (f32, f32), w: f32, h: f32, color: Color) -> El {
     let shade = INK().alpha(0.45);
     let line = color.mix(fg(1.0), 0.6);
-    let span = |secs: f64| (secs / item.length.max(1e-9)) as f32 * w;
-    let (fi, fo) = (span(fade_in), span(fade_out));
     let mut shape = Shape::new();
     let [fade_in_shape, fade_out_shape] = item.fade_shapes();
     for (len, from, dir, s) in [(fi, 0.0, 1.0, fade_in_shape), (fo, w, -1.0, fade_out_shape)] {
@@ -2249,7 +2278,7 @@ fn stretch_rates(s: &State, item: &Item, w: f32) -> Vec<El> {
             let [m, n] = [pair[0], pair[1]];
             let speed = (n.source - m.source) / (n.pos - m.pos);
             let (p0, p1) = (m.pos.max(a), n.pos.min(b));
-            let (x0, x1) = (len_w(s, p0 - a), len_w(s, p1 - a).min(w));
+            let (x0, x1) = (span_w(s, item.position, item.position + (p0 - a)), span_w(s, item.position, item.position + (p1 - a)).min(w));
             let tone = speed_color(speed)?;
             if p1 <= p0 || x1 - x0 < 3.0 {
                 return None;
@@ -2278,7 +2307,7 @@ fn stretch_markers(s: &State, r: ItemRef, item: &Item, w: f32, h: f32, rows: &Rc
         .enumerate()
         .filter(|(_, m)| m.pos > item.offset + gap && m.pos < item.offset + item.length - gap)
         .filter(|(k, m)| {
-            let x = len_w(s, m.pos - item.offset);
+            let x = span_w(s, item.position, item.position + (m.pos - item.offset));
             let show = held(*k).is_some() || x - last >= 12.0;
             if show {
                 last = x;
@@ -2286,7 +2315,7 @@ fn stretch_markers(s: &State, r: ItemRef, item: &Item, w: f32, h: f32, rows: &Rc
             show
         })
         .map(|(k, m)| {
-            let x = len_w(s, m.pos - item.offset);
+            let x = span_w(s, item.position, item.position + (m.pos - item.offset));
             let held = held(k);
             let (before, after) = (speed(k), speed(k + 1));
             let most = if (before.ln()).abs() >= (after.ln()).abs() { before } else { after };
@@ -2331,7 +2360,7 @@ fn take_markers(s: &State, r: ItemRef, item: &Item, w: f32, h: f32, rows: &Rc<[T
         .iter()
         .enumerate()
         .filter_map(|(k, m)| {
-            let x = len_w(s, item.source_to_time(m.at) - item.position);
+            let x = span_w(s, item.position, item.source_to_time(m.at));
             if !(0.0..=w).contains(&x) {
                 return None;
             }
@@ -2378,7 +2407,7 @@ fn transient_marks(s: &State, item: &Item, w: f32, h: f32) -> Option<El> {
     if guides.is_empty() && preview.is_none() && moves.is_none() {
         return None;
     }
-    let x = |t: f64| len_w(s, t - item.position);
+    let x = |t: f64| span_w(s, item.position, t);
     let mut sh = Shape::new();
     if let Some(moves) = moves {
         for (a, b, held) in moves {
@@ -2419,7 +2448,7 @@ fn transient_marks(s: &State, item: &Item, w: f32, h: f32) -> Option<El> {
 
 /// The item's snap offset, the point that lands on the grid when it moves, as a faint line.
 fn snap_offset_mark(s: &State, item: &Item, w: f32, h: f32) -> Option<El> {
-    let x = len_w(s, item.snap_offset);
+    let x = span_w(s, item.position, item.position + item.snap_offset);
     (item.snap_offset > 0.0 && x < w).then(|| el().key("snap-offset").absolute(x, 18.0).size(1.0, h - 18.0).fill(fg(0.35)).label("Snap offset"))
 }
 
@@ -2985,7 +3014,7 @@ fn drop_ghost(s: &State, key: &str, path: &std::path::Path, at: f64, x_offset: f
     let clip = if audio { s.media.get(path) } else { None };
     let loading = audio && clip.is_none();
     let item = if image { Item::image(path, at, length) } else { Item::audio(path, at, length) };
-    let (x, w) = (pos_x(s, at), len_w(s, length).max(if known.is_some() { 6.0 } else { 120.0 }));
+    let (x, w) = (pos_x(s, at), span_w(s, at, at + length).max(if known.is_some() { 6.0 } else { 120.0 }));
     let lane = s.lives.lane_width.get();
     let (a, b) = ((-x).clamp(0.0, w), (lane - x).clamp(0.0, w));
     let thumbs = (image || daw_media::is_video(path)).then(|| s.thumbs.get(path)).flatten().map(|strip| thumbnails(&strip, &item, w, (a, b), wave_h, if image { 0.9 } else { 0.5 }));
@@ -2994,7 +3023,7 @@ fn drop_ghost(s: &State, key: &str, path: &std::path::Path, at: f64, x_offset: f
     let peaks = clip.as_ref().map(|c| (&c.peaks, c.rate)).or(partial.as_ref().map(|(p, rate)| (&**p, *rate))).filter(|_| !image && b - a >= 1.0);
     let wave = peaks.map(|(peaks, rate)| {
         let span = (a as f64 / w as f64, b as f64 / w as f64);
-        canvas(waveform(peaks, rate, channels, (item.offset, item.length, item.channels), None, span, (b - a, wave_h), CYAN().alpha(0.8), None, 1.0)).absolute(a, 0.0).size(b - a, wave_h)
+        canvas(waveform(&s.project.tempo, item.position, peaks, rate, channels, (item.offset, item.length, item.channels), None, span, (b - a, wave_h), CYAN().alpha(0.8), None, 1.0)).absolute(a, 0.0).size(b - a, wave_h)
     });
     let name = path.file_stem().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
     exact(
@@ -3039,8 +3068,8 @@ fn folder_audio(s: &State, folder: &Track, children: &[usize], mut lane: El) -> 
                 let key = ((w.to_bits(), h.to_bits(), item.offset.to_bits(), item.length.to_bits(), span.0.to_bits(), span.1.to_bits()),
                     t.color, folder.color, live, clip.frames(), warp.as_ref().map_or(0, |w| w.key()), item.channels.label(), period.map(f64::to_bits), zoom.to_bits(), std::sync::Arc::as_ptr(&clip) as usize);
                 let tone = color.alpha(if live { 0.42 } else { 0.17 });
-                ghost = ghost.child(memo(format!("folder-wave-{}-{}", t.id.0, item.id.0), key, || {
-                    canvas(waveform(&clip.peaks, clip.rate, clip.source_channels, (item.offset, item.length, item.channels), warp.as_ref(), span, (w, h - 1.0), tone, period, zoom)).size(w, h - 1.0)
+                ghost = ghost.child(memo(format!("folder-wave-{}-{}", t.id.0, item.id.0), (key, item.position.to_bits(), tempo_key(&s.project.tempo)), || {
+                    canvas(waveform(&s.project.tempo, item.position, &clip.peaks, clip.rate, clip.source_channels, (item.offset, item.length, item.channels), warp.as_ref(), span, (w, h - 1.0), tone, period, zoom)).size(w, h - 1.0)
                 }));
             }
             lane = lane.child(ghost);
@@ -3119,12 +3148,12 @@ fn lane(s: &State, t: &Track, info: &RowInfo, rows: &Rc<[TrackId]>, dragged: Opt
     for (from, _, next) in landing() {
         let src = s.project.track(from.track);
         let tint = track_rgb(next.shown_color(src.map_or(t.color, |f| f.color)));
-        l = l.child(exact(el().key(key("drop-landing", from, next)).absolute(pos_x(s, next.position), 5.0).size(len_w(s, next.length).max(6.0), base_h(t) - 10.0).radius(7.0).fill(tint.alpha(0.3)).border(1.5, fg(0.85))));
+        l = l.child(exact(el().key(key("drop-landing", from, next)).absolute(pos_x(s, next.position), 5.0).size(span_w(s, next.position, next.end()).max(6.0), base_h(t) - 10.0).radius(7.0).fill(tint.alpha(0.3)).border(1.5, fg(0.85))));
     }
     if let Some(d) = dragged.filter(|d| d.drag.act.copies()) {
         for (r, _, _) in d.all().filter(|m| m.0.track == id) {
             let Some(i) = s.item(r) else { continue };
-            l = l.child(exact(el().key(key("copy-source", r, i)).absolute(pos_x(s, i.position), 5.0).size(len_w(s, i.length).max(6.0), info.layout.row_h - 10.0).radius(6.0).fill(color.alpha(0.14)).border(1.0, color.alpha(0.5))));
+            l = l.child(exact(el().key(key("copy-source", r, i)).absolute(pos_x(s, i.position), 5.0).size(span_w(s, i.position, i.end()).max(6.0), info.layout.row_h - 10.0).radius(6.0).fill(color.alpha(0.14)).border(1.0, color.alpha(0.5))));
         }
     }
     if let Some((Some(over), at)) = s.drop_hover
@@ -4094,6 +4123,47 @@ mod tests {
         let rows: Vec<TrackId> = s.project.tracks.iter().map(|t| t.id).collect();
         let item = s.item(r).unwrap().clone();
         drag_result(s, ItemDrag { item: r, mode: DragMode::Move, act, dx, dy }, &item, &rows, &heights(s, &rows))
+    }
+
+    #[test]
+    fn clip_edges_and_peaks_follow_the_ruler_through_a_tempo_and_meter_change() {
+        let mut s = State::new();
+        let mut tempo = daw_core::Tempo::new(106.0, 4, 4);
+        tempo.changes.push(daw_core::Point::new(144.0, 159.0));
+        tempo.set_signature(144.0, Some((3, 4)));
+        let change = tempo.bar_start(36.0);
+        let start = tempo.bar_start(35.0);
+        let end = tempo.bar_start(37.0);
+        let clock = wave_clock(&tempo, start, end).unwrap();
+        assert!((clock(0.5) - (change - start)).abs() < 1e-8);
+        drop(clock);
+        s.project.tempo = tempo;
+        s.view = 35.0;
+        s.bars = 4.0;
+        s.lives.lane_width.set(800.0);
+        assert!((span_w(&s, change, end) - 200.0).abs() < 0.01);
+        assert!((span_w(&s, start, end) - 400.0).abs() < 0.01);
+    }
+
+    #[test]
+    #[ignore = "requires DAW_QA_RPP pointing at Hiron Mix Draft 2"]
+    fn hiron_gut_clip_edges_match_the_ruler() {
+        let mut s = State::new();
+        let path = std::env::var_os("DAW_QA_RPP").unwrap();
+        s.project = daw_core::rpp::load(std::path::Path::new(&path)).unwrap();
+        let folder = s.project.tracks.iter().find(|t| t.name.trim() == "GUT -8.70").unwrap().id;
+        s.bars = 2.0;
+        s.lives.lane_width.set(1600.0);
+        let mut count = 0;
+        for t in s.project.tracks.iter().filter(|t| t.parent == Some(folder)) {
+            for i in &t.items {
+                s.view = s.project.tempo.to_bars(i.position);
+                let edge = pos_x(&s, i.position) + span_w(&s, i.position, i.end());
+                assert!((edge - x_of(&s, i.end())).abs() < 0.01);
+                count += 1;
+            }
+        }
+        assert_eq!(count, 541);
     }
 
     #[test]
