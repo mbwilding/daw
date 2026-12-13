@@ -124,6 +124,12 @@ pub struct Settings {
     /// Tuner hardware input and calibration apply across projects.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tuner_input: Option<usize>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub tuner_enabled: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub hide_tuner: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tuner_tolerance: Option<u8>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tuner_reference: Option<u16>,
     /// The tempo track shows under the ruler.

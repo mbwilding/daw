@@ -418,6 +418,7 @@ The menu bar, left to right. In a narrow window they fold into one menu, so ever
 
 | Item | Cmd |
 | --- | --- |
+| Show tuner in top bar | `show-tuner` |
 | Guitar timing after recording > Off | `record-guitar-off` |
 | Guitar timing after recording > Preview all new audio passes | `record-guitar-preview` |
 | Guitar timing after recording > Apply 75% to all new audio passes | `record-guitar-apply` |

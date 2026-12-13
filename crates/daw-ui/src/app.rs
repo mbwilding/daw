@@ -1924,7 +1924,7 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
     if (s.playing && s.settings.center_playhead) || s.midi.moving() || s.surfaces.busy() {
         tx.animated();
     }
-    if s.tuner.open || s.correction.busy() { tx.wake_at(t + 0.04); }
+    if s.tuning() || s.correction.busy() { tx.wake_at(t + 0.04); }
     let asked = crate::mcp::answer(s, tx);
     let rebuild = tick(s, t) | asked | midi | s.js_gfx_poll(t, Some(tx));
     if let Some(due) = s.js_gfx.due() {
@@ -1946,7 +1946,7 @@ pub(crate) fn tick(s: &mut State, t: f64) -> bool {
     s.fit_piano();
     let mut rebuild = s.advance_open(t) | s.poll_project_io() | s.poll_missing() | s.notice_tick(t) | s.pace_effects(dt) | s.collab_tick(t);
     rebuild |= s.correction_poll();
-    rebuild |= s.tuner.poll(s.engine.as_ref(), s.settings.tuner_input.unwrap_or(0), s.settings.tuner_reference.unwrap_or(440).clamp(430, 450), t);
+    rebuild |= s.poll_tuner(t);
     rebuild |= s.surfaces_tick(t, dt) | s.color_poll();
     rebuild |= s.media_poll() | s.render_poll() | s.freeze_poll() | s.glue_poll() | s.transients_poll() | s.split_preview_tick() | s.subproject_poll() | s.resolve_param_lanes() | s.eq_match_poll() | views::master_audition::poll(s) | s.palette_poll() | s.panels_poll() | s.record_poll() | s.timing_poll() | s.plugin_scan_poll() | s.code_poll() | s.capture_poll() | s.models_poll() | s.browser.poll() | s.pictures_poll() | s.thumbs.poll();
     let routing = s.ease_slots(dt);
@@ -2787,7 +2787,7 @@ pub fn run(options: Options) {
                 }).collect();
                 i.takes[0].correction = Some(Box::new(daw_core::correction::Correction { settings: Default::default(), link: 0, timing: None, notes }));
                 s.toggle_correction();
-                s.toggle_tuner();
+                s.settings.tuner_enabled = true;
             }),
             ("reaper-import", |s| {
                 s.settings_import = views::import_settings::Dialog::first_launch();

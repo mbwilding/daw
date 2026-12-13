@@ -380,9 +380,13 @@ Ctrl-click (⌘ on macOS) items to pick several, Shift-click for every item betw
 
 ## Tuning an input
 
-Click **Tune** in the transport, choose the hardware input and play one string or sing one sustained note. There is no need to arm a track or turn on monitoring. The meter reads the input before effects. A negative reading in cents is flat and a positive reading is sharp. The indicator turns green within two cents. Let very low strings ring for several cycles after the pick attack. The tuner waits for consistent readings and holds briefly through dropouts. Chords, strong background noise and overlapping voices can give misleading results.
+Right-click **Tuner** in the top bar to pick a hardware input. Play one string or sing one sustained note. There is no need to arm a track or turn on monitoring. The tuner reads the signal before effects. Negative cents and a needle to the left mean flat. Positive cents and a needle to the right mean sharp. Hover for the frequency in Hz.
 
-A4 defaults to 440 Hz and can be set from 430 to 450 Hz. The input channel and calibration are app settings shared by projects. If the saved channel is unavailable, choose another input.
+Green means in tune. Red means outside the target range. Right-click and choose **In tune** to set the tolerance from 0 through 25 cents in whole-cent steps. At zero the display must read 0.0 ct to turn green. The default is ±2 cents. At nonzero settings the indicator stays green for one extra cent before turning red. Try ±5 or ±10 for vocals with vibrato. The same menu sets A4 from 430 to 450 Hz, defaulting to 440 Hz.
+
+Click to switch the tuner on or off. Right-click > **Off** stops analysis and keeps the control visible. **Hide tuner** stops analysis and removes it. Restore the control from **Options > Show tuner in top bar**. These choices and the selected channel are saved with the app across projects.
+
+Let very low strings ring for several cycles after the pick attack. The tuner waits for consistent readings and holds briefly through dropouts. Chords, strong background noise and overlapping voices can give misleading results.
 
 ## Vocal Correction
 

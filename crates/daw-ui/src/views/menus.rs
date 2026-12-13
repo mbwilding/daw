@@ -175,7 +175,7 @@ pub fn transport_menu(s: &State) -> PopupMenu {
         .submenu("Go to marker", markers)
         .separator()
         .item(item("tap-tempo", "Tap tempo"))
-        .item(item("tuner", "Guitar, bass and vocal tuner").checked(s.tuner.open))
+        .item(item("tuner", "Guitar, bass and vocal tuner").checked(s.tuning()))
         .submenu(
             "Play rate",
             PopupMenu::new()
@@ -576,6 +576,7 @@ fn options_menu(s: &State) -> PopupMenu {
     );
     let snap = append(PopupMenu::new().item(item("snap", "Enable snapping").checked(s.snap)).separator(), &crate::grid::menu(s.grid));
     PopupMenu::new()
+        .item(item("show-tuner", "Show tuner in top bar").checked(!s.settings.hide_tuner))
         .submenu("Guitar timing after recording", crate::tighten::record_menu(s))
         .item(item("punch", "Record mode: time selection auto-punch").checked(s.settings.record.punch))
         .separator()
@@ -835,6 +836,7 @@ pub enum Cmd {
     PlayStop,
     TapTempo,
     Tuner,
+    ShowTuner,
     Correction,
     SetTempoHere,
     SetSignatureHere,
@@ -1331,6 +1333,7 @@ impl Cmd {
             "play-stop" => Cmd::PlayStop,
             "tap-tempo" => Cmd::TapTempo,
             "tuner" => Cmd::Tuner,
+            "show-tuner" => Cmd::ShowTuner,
             "correction" => Cmd::Correction,
             "ruler-tempo" => Cmd::SetTempoHere,
             "ruler-signature" => Cmd::SetSignatureHere,
@@ -1896,6 +1899,7 @@ pub fn run(s: &mut State, cmd: Cmd) -> Ran {
         Cmd::PlayStop => s.play_stop(),
         Cmd::TapTempo => s.tap_tempo(),
         Cmd::Tuner => s.toggle_tuner(),
+        Cmd::ShowTuner => s.show_tuner(s.settings.hide_tuner),
         Cmd::Correction => s.toggle_correction(),
         Cmd::SetTempoHere | Cmd::SetSignatureHere => {
             use super::midi_extras::AskFor;
