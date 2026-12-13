@@ -257,7 +257,43 @@ impl DimensionFx {
     }
 }
 
+/// Complementary splits of the side signal only. Difference the low passes
+/// so equal settings reconstruct the input without a phase shift or delay.
+struct SideBands {
+    state: [f32; 3],
+    coeff: [f32; 3],
+    width: [f32; 4],
+    slew: f32,
+}
+
+impl SideBands {
+    fn new(rate: f32, width: [f32; 4]) -> Self {
+        let coeff = [120.0_f32, 800.0, 5000.0].map(|hz| {
+            let g = (std::f32::consts::PI * (hz / rate).min(0.45)).tan();
+            g / (1.0 + g)
+        });
+        Self { state: [0.0; 3], coeff, width, slew: pole(40.0, rate) }
+    }
+
+    #[inline]
+    fn tick(&mut self, x: f32, target: [f32; 4]) -> f32 {
+        for (w, to) in self.width.iter_mut().zip(target) {
+            let delta = to - *w;
+            *w = if delta.abs() < 1e-5 { to } else { *w + self.slew * delta };
+        }
+        let mut y = x * self.width[3];
+        for i in 0..3 {
+            let v = (x - self.state[i]) * self.coeff[i];
+            let low = self.state[i] + v;
+            self.state[i] = low + v;
+            y += low * (self.width[i] - self.width[i + 1]);
+        }
+        y
+    }
+}
+
 pub struct UtilityFx {
+    image: SideBands,
     s: Utility,
     rate: f32,
     side: OnePole,
@@ -304,6 +340,8 @@ impl UtilityFx {
             if s.mono_below > 10.5 {
                 side -= self.side.low(side, k);
             }
+            side = self.image.tick(side, s.band_width);
+            if s.mono || s.width == 0.0 { side = 0.0; }
             let mut y = [(m + side) * bal[0] * gain, (m - side) * bal[1] * gain];
             for b in [self.low_pass.as_mut(), self.high_pass.as_mut()].into_iter().flatten() {
                 y = [b.tick(0, y[0]), b.tick(1, y[1])];
@@ -413,7 +451,7 @@ impl Motion {
             Builtin::Phaser(_) => Motion::Phaser(Box::new(PhaserFx::new(rate))),
             Builtin::Shifter(_) => Motion::Shifter(Box::new(ShifterFx::new(rate))),
             Builtin::Dimension(_) => Motion::Dimension(DimensionFx::new(rate)),
-            Builtin::Utility(s) => Motion::Utility(UtilityFx { s: *s, rate, side: OnePole::default(), low_pass: None, high_pass: None }),
+            Builtin::Utility(s) => Motion::Utility(UtilityFx { image: SideBands::new(rate, s.band_width), s: *s, rate, side: OnePole::default(), low_pass: None, high_pass: None }),
             Builtin::Tone(s) => Motion::Tone(ToneFx::new(s, rate)),
             _ => return None,
         })
@@ -513,6 +551,26 @@ mod tests {
 
     fn crossings(b: &[f32]) -> usize {
         crossings_of(&channel(b, 0))
+    }
+
+    #[test]
+    fn side_bands_preserve_the_mid_and_separate_bass_from_air() {
+        let tone = |hz: f32| move |i: usize| {
+            let side = (i as f32 * TAU * hz / RATE).sin() * 0.5;
+            [0.25 + side, 0.25 - side]
+        };
+        let bass = Builtin::Utility(Utility { band_width: [1.0, 0.0, 0.0, 0.0], ..Default::default() });
+        for hz in [40.0, 10000.0] {
+            let neutral = run(Builtin::Utility(Utility::default()), tone(hz), 4800);
+            let out = run(bass, tone(hz), 4800);
+            let mut peak = 0.0_f32;
+            for (i, pair) in out.as_chunks::<2>().0.iter().enumerate().skip(2400) {
+                assert!((pair[0] + pair[1] - 0.5).abs() < 1e-6);
+                assert!((neutral[i * 2] - tone(hz)(i)[0]).abs() < 1e-6);
+                peak = peak.max((pair[0] - pair[1]).abs());
+            }
+            assert!(if hz < 120.0 { peak > 0.90 } else { peak < 0.02 }, "{hz}: {peak}");
+        }
     }
 
     #[test]

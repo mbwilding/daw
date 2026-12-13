@@ -431,6 +431,8 @@ pub struct Utility {
     pub width: f32,
     /// Below this the sides are taken out, so the lows sit in the middle. 10 Hz is off.
     pub mono_below: f32,
+    /// Relative side gain below 120 Hz, 120–800 Hz, 800 Hz–5 kHz and above.
+    pub band_width: [f32; 4],
     pub invert_left: bool,
     pub invert_right: bool,
     pub swap: bool,
@@ -444,7 +446,7 @@ pub struct Utility {
 
 impl Default for Utility {
     fn default() -> Self {
-        Utility { gain_db: 0.0, pan: 0.0, width: 1.0, mono_below: 10.0, invert_left: false, invert_right: false, swap: false, mono: false, low_pass: 20_000.0, high_pass: 10.0, mix: 1.0 }
+        Utility { gain_db: 0.0, pan: 0.0, width: 1.0, mono_below: 10.0, band_width: [1.0; 4], invert_left: false, invert_right: false, swap: false, mono: false, low_pass: 20_000.0, high_pass: 10.0, mix: 1.0 }
     }
 }
 
@@ -599,7 +601,7 @@ pub const DIMENSION: [Param; 9] = [
     rate_beats(4.0),
     LEVEL,
 ];
-pub const UTILITY: [Param; 7] = [
+pub const UTILITY: [Param; 11] = [
     p("Gain", -48.0, 24.0, 0.0, Unit::Db, false),
     p("Pan", -1.0, 1.0, 0.0, Unit::Plain, false),
     p("Width", 0.0, 2.0, 1.0, Unit::Percent, false),
@@ -607,6 +609,10 @@ pub const UTILITY: [Param; 7] = [
     p("Low pass", 200.0, 20_000.0, 20_000.0, Unit::Hz, true),
     p("High pass", 10.0, 2000.0, 10.0, Unit::Hz, true),
     p("Mix", 0.0, 1.0, 1.0, Unit::Percent, false),
+    p("Bass width", 0.0, 2.0, 1.0, Unit::Percent, false),
+    p("Low mids", 0.0, 2.0, 1.0, Unit::Percent, false),
+    p("High mids", 0.0, 2.0, 1.0, Unit::Percent, false),
+    p("Air width", 0.0, 2.0, 1.0, Unit::Percent, false),
 ];
 
 impl Chorus {
@@ -652,7 +658,10 @@ impl Dimension {
 impl Utility {
     fields! { $
         pub(super) fn (this, i) {
-            [r!(this.gain_db), r!(this.pan), r!(this.width), r!(this.mono_below), r!(this.low_pass), r!(this.high_pass), r!(this.mix)].into_iter().nth(i)
+            match i {
+                7..=10 => Some(r!(this.band_width[i - 7])),
+                _ => [r!(this.gain_db), r!(this.pan), r!(this.width), r!(this.mono_below), r!(this.low_pass), r!(this.high_pass), r!(this.mix)].into_iter().nth(i),
+            }
         }
     }
 }

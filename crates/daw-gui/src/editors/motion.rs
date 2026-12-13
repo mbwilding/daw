@@ -29,7 +29,7 @@ pub fn cards(b: &Builtin) -> &'static [(&'static str, &'static [usize])] {
     match b {
         Builtin::Shifter(_) => &[("Shift", &[0, 1, 2, 3]), ("Delay", &[7, 4, 5, 6]), ("Out", &[9, 10])],
         Builtin::Dimension(_) => &[("Unison", &[1, 5, 2, 6]), ("Dimension", &[0, 3, 4]), ("Out", &[8])],
-        Builtin::Utility(_) => &[("Level", &[0, 1]), ("Stereo", &[2, 3]), ("Tone", &[5, 4, 6])],
+        Builtin::Utility(_) => &[("Level", &[0, 1]), ("Stereo", &[2, 3]), ("Width · 120 / 800 / 5k", &[7, 8, 9, 10]), ("Tone", &[5, 4, 6])],
         Builtin::Tone(_) => &[("Tone", &[0, 1]), ("Sweep", &[2, 3])],
         _ => &[],
     }
