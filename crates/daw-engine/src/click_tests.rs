@@ -12,6 +12,90 @@ use std::sync::Arc;
 
 const RATE: usize = 48_000;
 
+#[test]
+fn metronome_lands_on_the_audio_through_hiron_tempo_and_meter_changes() {
+    let tempo = daw_core::rpp::read(r#"<REAPER_PROJECT 0.1
+TEMPO 169 4 4
+<METRONOME 6 2
+PATTERN 2863311530 2863311529
+MULT 1
+>
+<TEMPOENVEX
+ACT 1 -1
+PT 0 106 1
+PT 81.509433962264 159 1 262147 0 1
+PT 190.188679245283 106 1
+>
+>"#, Path::new(".")).unwrap().tempo;
+    for delayed in [false, true] {
+        let mut p = Project { tempo: tempo.clone(), metronome: true, ..Default::default() };
+        let mut t = p.new_track();
+        let start = 81.509433962264 - 4.0 * 60.0 / 106.0;
+        let base = (start * RATE as f64).round() as usize - 1000;
+        let mut signal = vec![0.0; RATE * 5];
+        let mut beats = Vec::new();
+        for k in 0..10 {
+            let time = if k < 4 { start + k as f64 * 60.0 / 106.0 } else { 81.509433962264 + (k - 4) as f64 * 60.0 / 159.0 };
+            let frame = (time * RATE as f64).round() as usize - base;
+            signal[frame] = 0.25;
+            beats.push(frame);
+        }
+        let pulse = Arc::new(Clip::from_planes("pulse.wav", RATE as u32, [signal, vec![0.0; RATE * 5]]));
+        t.items.push(Item::audio("pulse.wav", base as f64 / RATE as f64, 5.0));
+        p.tracks.push(t);
+        if delayed {
+            p.master.fx.push(daw_core::FxSlot::builtin(daw_core::Builtin::new("Limiter").unwrap()));
+        }
+        let (mut engine, mut proc) = Engine::offline(&p, RATE as u32);
+        let mut spec = daw_core::settings::Metronome { volume_db: 0.0, ..Default::default() };
+        spec.accent.sample = Some("accent.wav".into());
+        spec.beat.sample = Some("beat.wav".into());
+        engine.set_metronome(&spec);
+        engine.sync(&p, |path| {
+            if path == Path::new("pulse.wav") { return Some(pulse.clone()); }
+            let level = if path == Path::new("accent.wav") { 0.5 } else { 0.25 };
+            Some(Arc::new(Clip::from_planes(path, RATE as u32, [vec![0.0], vec![level]])))
+        });
+        let latency = engine.latency();
+        assert_eq!(latency > 0, delayed);
+        engine.seek(base as f64 / RATE as f64);
+        engine.play();
+        proc.set_output_delay(4_000_000);
+        let mut out = [0.0; 254];
+        let mut clicks = Vec::new();
+        let mut audio = Vec::new();
+        for block in 0..(RATE * 45 / 10 / 127) {
+            assert_no_alloc::assert_no_alloc(|| proc.process(&mut out, 2));
+            for (i, [l, r]) in out.as_chunks::<2>().0.iter().enumerate() {
+                if l.abs() > 0.1 { audio.push(block * 127 + i); }
+                if r.abs() > 0.1 { clicks.push((block * 127 + i, *r > 0.4)); }
+            }
+        }
+        assert_eq!(audio, beats.iter().map(|i| i + latency).collect::<Vec<_>>());
+        assert_eq!(clicks, audio.into_iter().enumerate().map(|(k, i)| (i, matches!(k, 0 | 4 | 7))).collect::<Vec<_>>());
+    }
+}
+
+#[test]
+fn delayed_metronome_discards_pending_beats_on_seek_and_resumes_on_the_next_loop() {
+    let mut p = Project { loop_range: (0.0, 0.01), looping: true, metronome: true, ..Default::default() };
+    p.master.fx.push(daw_core::FxSlot::builtin(daw_core::Builtin::new("Limiter").unwrap()));
+    let (mut engine, mut proc) = Engine::offline(&p, RATE as u32);
+    let mut spec = daw_core::settings::Metronome::default();
+    spec.accent.sample = Some("pulse.wav".into());
+    engine.set_metronome(&spec);
+    let sample = Arc::new(Clip::from_planes("pulse.wav", RATE as u32, [vec![1.0], vec![1.0]]));
+    engine.sync(&p, |_| Some(sample.clone()));
+    engine.play();
+    let delay = engine.latency();
+    assert!(delay > 32);
+    assert!(run(&mut proc, 32).iter().all(|v| *v == 0.0));
+    engine.seek(0.0);
+    let out = run(&mut proc, 1200);
+    let clicks: Vec<_> = out.as_chunks::<2>().0.iter().enumerate().filter_map(|(i, f)| (f[0] > 0.0).then_some(i)).collect();
+    assert_eq!(clicks, [480 + delay, 960 + delay]);
+}
+
 fn no_clips(_: &Path) -> Option<Arc<Clip>> {
     None
 }

@@ -401,6 +401,9 @@ fn edge(frames: f64, over: f32, shape: daw_core::Fade) -> f32 {
 
 /// The metronome sounding: which voice and how far into it.
 struct Click {
+    // Output-frame timestamps before plugin delay. The device queue delays
+    // music and click together, so only the graph latency belongs here.
+    pending: std::collections::VecDeque<(i64, u8)>,
     at: usize,
     voice: usize,
     sample_rate: f32,
@@ -413,15 +416,33 @@ impl Click {
         self.voice = if sound == 0 && spec.accent { 0 } else { 1 };
     }
 
-    /// Add the click into interleaved stereo `out`, starting a beat at each trigger's frame.
-    fn add(&mut self, spec: &crate::graph::ClickSpec, triggers: &[(usize, u8)], out: &mut [f32]) {
-        let mut next = 0;
+    fn reset(&mut self) {
+        self.pending.clear();
+        self.at = usize::MAX;
+    }
+
+    fn schedule(&mut self, frame: i64, sound: u8) {
+        if self.pending.len() < self.pending.capacity() {
+            self.pending.push_back((frame, sound));
+        }
+    }
+
+    /// Keep the monitor click outside the master FX, but on the same output
+    /// frame as the music. Recheck latency each block after live FX edits.
+    fn add(&mut self, spec: &crate::graph::ClickSpec, first: i64, out: &mut [f32]) {
         let mut read = None;
+        let mut next = self.pending.front().map_or(i64::MAX, |e| e.0);
+        if self.at == usize::MAX && next >= first + (out.len() / 2) as i64 {
+            return;
+        }
         for (i, frame) in out.as_chunks_mut::<2>().0.iter_mut().enumerate() {
-            while next < triggers.len() && triggers[next].0 == i {
-                self.trigger(triggers[next].1, spec);
-                read = None;
-                next += 1;
+            let now = first + i as i64;
+            while next <= now {
+                if let Some((at, sound)) = self.pending.pop_front() && at == now {
+                    self.trigger(sound, spec);
+                    read = None;
+                }
+                next = self.pending.front().map_or(i64::MAX, |e| e.0);
             }
             let [l, r] = self.next(spec, &mut read);
             frame[0] += l;
@@ -1134,7 +1155,7 @@ impl Processor {
             start_pos: 0,
             playhead: Playhead::new(),
             count_in: None,
-            click: Click { at: usize::MAX, voice: 1, sample_rate },
+            click: Click { pending: std::collections::VecDeque::with_capacity(1024), at: usize::MAX, voice: 1, sample_rate },
             quiet_beat: None,
             mix: [0.0; MAX_BLOCK * 2],
             power_frames: 0,
@@ -1702,7 +1723,7 @@ impl Processor {
                         self.pos = (self.pos - lead.pre_roll.max(0)).max(0);
                         if lead.count_in > 0 {
                             self.count_in = Some(self.pos - lead.count_in);
-                            self.click.at = usize::MAX;
+                            self.click.reset();
                         } else {
                             self.roll();
                         }
@@ -1711,12 +1732,14 @@ impl Processor {
                 Ok(Command::Pause) => {
                     self.jumps += 1;
                     self.playing = false;
+                    self.click.reset();
                     self.count_in = None;
                     self.release_all(0);
                 }
                 Ok(Command::Stop) => {
                     self.jumps += 1;
                     self.playing = false;
+                    self.click.reset();
                     self.count_in = None;
                     self.pos = self.start_pos;
                     self.release_all(0);
@@ -1730,7 +1753,7 @@ impl Processor {
                     self.start_pos = self.pos;
                     self.count_in = None;
                     self.chase();
-                    self.click.at = usize::MAX;
+                    self.click.reset();
                     self.quiet_beat = self.playing.then_some(self.pos);
                 }
                 Err(_) => break,
@@ -2032,21 +2055,22 @@ impl Processor {
                 }
             }
         }
-        let mut triggers = [(usize::MAX, 0u8); 8];
+        let output_frame = self.clock + offset as i64;
         let rolling = if self.shared.recording.load(Ordering::Relaxed) { g.click.record } else { g.click.playback };
         let clock = self.count_in.unwrap_or(self.pos);
         if ((self.playing && g.metronome && rolling) || self.count_in.is_some()) && g.sample_rate > 0.0 {
             let rate = g.sample_rate;
             let (qa, qb) = (g.tempo.qn_at((clock as f64 - 0.5) / rate), g.tempo.qn_at((clock + moved) as f64 / rate));
-            let (quiet, mut k) = (self.quiet_beat, 0);
+            let quiet = self.quiet_beat.take();
             daw_core::click::metronome(&g.tempo, qa, qb, |q, sound| {
                 let beat_pos = (g.tempo.secs_at(q) * rate).round() as i64;
                 let at = beat_pos - clock;
-                if k < triggers.len() && (0..moved).contains(&at) && quiet != Some(beat_pos) {
-                    triggers[k] = (span.frame_past(at as f64).min(n - 1), sound);
-                    k += 1;
+                if (0..moved).contains(&at) && quiet != Some(beat_pos) {
+                    self.click.schedule(output_frame + span.frame_past(at as f64).min(n - 1) as i64, sound);
                 }
             });
+        } else {
+            self.click.reset();
         }
         self.power_frames += n as u32;
         let master = |buf: &mut [f32]| {
@@ -2102,7 +2126,7 @@ impl Processor {
         }
         self.master_wide[..2].copy_from_slice(&self.master_peak);
         crate::record::push(&mut self.taps, mix.len() & !1, mix.iter().copied());
-        self.click.add(&g.click, &triggers, mix);
+        self.click.add(&g.click, output_frame - g.latency as i64, mix);
         if self.scrub.on {
             self.pos = (self.pos + moved).max(0);
         } else if self.playing {
