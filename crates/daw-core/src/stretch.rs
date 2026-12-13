@@ -132,7 +132,10 @@ impl Warp {
     }
 
     pub fn is_identity(&self) -> bool {
-        self.markers.is_empty() && self.rate == 1.0 && self.semitones == 0.0 && self.bend.points.iter().all(|p| p.value == 0.0)
+        // Surgical edits pin attacks even when they are already on the grid. Keep the
+        // pins editable, but leave the audio untouched if the entire map is linear 1:1.
+        self.rate == 1.0 && self.semitones == 0.0 && self.bend.points.iter().all(|p| p.value == 0.0)
+            && self.markers.iter().all(|m| m.pos == m.source && m.slope == 0.0)
     }
 
     /// The source seconds that play `pos` seconds along the stretched take.

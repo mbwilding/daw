@@ -128,6 +128,24 @@ fn onset(x: &[f32]) -> f64 {
 }
 
 #[test]
+fn unchanged_marker_pins_leave_audio_bit_exact() {
+    let mut pinned = item(0.0, 1.0);
+    pinned.stretch = (0..=16).map(|i| {
+        let t = i as f64 / 16.0;
+        StretchMarker::new(t, t)
+    }).collect();
+    assert!(pinned.warp().is_none());
+    let clip = chord(1.0);
+    let unpinned = play(&project(vec![item(0.0, 1.0)]), &clip, RATE as usize, 256);
+    assert_eq!(play(&project(vec![pinned.clone()]), &clip, RATE as usize, 256), unpinned);
+    pinned.stretch[1].slope = 0.1;
+    assert!(pinned.warp().is_some());
+    pinned.stretch[1].slope = 0.0;
+    pinned.stretch[2].source += 0.001;
+    assert!(pinned.warp().is_some());
+}
+
+#[test]
 fn duplicated_stretched_copies_cancel_sample_for_sample() {
     let mut a = item(0.0, 1.0);
     a.preserve_pitch = true;
@@ -157,6 +175,61 @@ fn aligned_attacks_play_on_the_grid_without_audio_thread_allocations() {
             assert!(error.abs() < 0.001, "{mode:?} {source} {error}");
         }
     }
+}
+
+#[test]
+fn marker_edits_hold_sustained_bass_and_guitar_pitch() {
+    // Measure the dominant frequency separately in compressed and expanded sections.
+    // A Hann window keeps the low B's negative-frequency image out of the estimate.
+    for hz in [30.868, 41.203, 82.407, 110.0, 246.942] {
+        let mut it = item(0.0, 2.0);
+        it.stretch = vec![StretchMarker::new(0.0, 0.0), StretchMarker::new(1.0, 1.15), StretchMarker::new(2.0, 2.0)];
+        let audio = play(&project(vec![it]), &sine(hz, 2.0), RATE as usize * 2, 256);
+        for second in 0..2 {
+            let start = (second * RATE as usize + 9600) * 2;
+            let mut window = audio[start..start + 57600].to_vec();
+            for (i, frame) in window.as_chunks_mut::<2>().0.iter_mut().enumerate() {
+                frame[0] *= (i as f32 * std::f32::consts::PI / 28800.0).sin().powi(2);
+            }
+            let mut peak = hz;
+            for step in [hz * 0.01, hz * 0.001, hz * 0.0001] {
+                peak = (-18..=18).map(|i| peak + i as f64 * step)
+                    .map(|f| (f, power(&window, f))).max_by(|a, b| a.1.total_cmp(&b.1)).unwrap().0;
+            }
+            let cents = 1200.0 * (peak / hz).log2();
+            eprintln!("{hz} Hz, section {second}: {cents:.2} cents");
+            assert!(cents.abs() < 5.0, "{hz} Hz: {cents:.2} cents");
+        }
+    }
+}
+
+#[test]
+#[ignore = "requires DAW_QA_GUITAR pointing at a guitar recording"]
+fn real_guitar_marker_playback_and_export() {
+    let path = std::path::PathBuf::from(std::env::var_os("DAW_QA_GUITAR").unwrap());
+    let clip = Arc::new(daw_media::load(&path, RATE, None).unwrap());
+    let frames = clip.frames().min(90 * RATE as usize);
+    clip.ensure(0..frames).unwrap();
+    let mut input = vec![0.0; frames * 2];
+    clip.read(0, &mut input);
+    // Pick a loud passage rather than measuring a silent lead-in.
+    let peak = input.as_chunks::<960>().0.iter().enumerate().max_by(|(_, a), (_, b)| rms(a.as_slice()).total_cmp(&rms(b.as_slice()))).unwrap().0;
+    let start = (peak * 480).saturating_sub(48000).min(frames - 96000);
+    let mut it = item(0.0, 2.0);
+    it.offset = start as f64 / R;
+    let render = |it| daw_engine::render_range(&project(vec![it]), RATE, &Default::default(), |_| Some(clip.clone()), (0.0, 2.0), 0.0, |_| {});
+    let dry = render(it.clone());
+    assert!(rms(&dry) > 0.0001);
+    let a = it.offset;
+    it.stretch = [0.0, 0.5, 1.0, 1.5, 2.0].map(|t| StretchMarker::new(a + t, a + t)).to_vec();
+    assert!(render(it.clone()) == dry);
+    it.stretch[2].pos -= 0.015;
+    let export = render(it.clone());
+    let live = play(&project(vec![it]), &clip, 96000, 256);
+    assert!(export != dry && export.iter().all(|f| f.is_finite()));
+    let difference = error(&live, &export, (12000, 84000));
+    eprintln!("passage starts at {a:.3} s, live/export error {difference}");
+    assert!(difference < 0.01);
 }
 
 #[test]
