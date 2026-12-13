@@ -1146,15 +1146,27 @@ pub enum FadeShape {
     /// Most of the change near the full end.
     Slow,
     SCurve,
+    QuadraticIn,
+    QuadraticOut,
+    ReaperPower,
 }
 
 impl FadeShape {
-    pub const ALL: [FadeShape; 5] = [FadeShape::Linear, FadeShape::EqualPower, FadeShape::Fast, FadeShape::Slow, FadeShape::SCurve];
+    pub const ALL: [FadeShape; 8] = [FadeShape::Linear, FadeShape::EqualPower, FadeShape::Fast, FadeShape::Slow, FadeShape::SCurve, FadeShape::QuadraticIn, FadeShape::QuadraticOut, FadeShape::ReaperPower];
 
     /// The level `x` of the way from the silent end, both from 0 to 1.
     pub fn gain(self, x: f32) -> f32 {
         let x = x.clamp(0.0, 1.0);
         match self {
+            FadeShape::QuadraticIn => x * x,
+            FadeShape::QuadraticOut => x * (2.0 - x),
+            // REAPER's 1.1 curve. The fourth-degree polynomial has slope pi/2
+            // at the silent end and levels off at unity.
+            FadeShape::ReaperPower => {
+                let k = 1.0 - std::f32::consts::FRAC_PI_4;
+                let y = 1.0 - x;
+                1.0 - y * y * (1.0 + k * (1.0 - y * y))
+            }
             FadeShape::Linear => x,
             FadeShape::EqualPower => (x * std::f32::consts::FRAC_PI_2).sin(),
             FadeShape::Fast => 1.0 - (1.0 - x).powi(3),
@@ -1165,6 +1177,9 @@ impl FadeShape {
 
     pub fn label(self) -> &'static str {
         match self {
+            FadeShape::QuadraticIn => "Quadratic slow",
+            FadeShape::QuadraticOut => "Quadratic fast",
+            FadeShape::ReaperPower => "REAPER power",
             FadeShape::Linear => "Linear",
             FadeShape::EqualPower => "Equal power",
             FadeShape::Fast => "Fast",
@@ -1181,6 +1196,9 @@ impl FadeShape {
 
     pub fn id(self) -> &'static str {
         match self {
+            FadeShape::QuadraticIn => "quadratic-slow",
+            FadeShape::QuadraticOut => "quadratic-fast",
+            FadeShape::ReaperPower => "reaper-power",
             FadeShape::Linear => "linear",
             FadeShape::EqualPower => "equal-power",
             FadeShape::Fast => "fast",

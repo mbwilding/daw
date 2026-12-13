@@ -36,6 +36,41 @@ fn flat(item: &mut Item, kind: TakeEnv, v: f64) {
 }
 
 #[test]
+fn fractional_edits_round_the_source_displacement_once() {
+    let mut data = vec![0.0; RATE as usize];
+    data[1000] = 0.25;
+    let clip = Arc::new(Clip::from_planes("hit.wav", RATE, [data.clone(), data]));
+    let mut item = Item::audio("hit.wav", 100.1 / RATE as f64, 0.1);
+    item.offset = 100.56 / RATE as f64;
+    assert_eq!(frame(&one_item(item), &clip, 1000.25 / RATE as f64), [0.25; 2]);
+}
+
+#[test]
+fn reaper_fades_keep_subsample_timing() {
+    let mut item = Item::audio("dc.wav", 0.25 / RATE as f64, 0.45 + 0.38 / RATE as f64);
+    item.exact_fades = true;
+    item.fade_in = 9601.3 / RATE as f64;
+    item.fade_out = item.fade_in;
+    item.fade_in_shape = daw_core::FadeShape::Linear;
+    item.fade_out_shape = daw_core::FadeShape::Linear;
+    let project = one_item(item);
+    let clip = dc(0.5);
+    for (sample, expected) in [(4800, 0.49990626), (16800, 0.49996355)] {
+        let [level, _] = frame(&project, &clip, (sample as f64 + 0.25) / RATE as f64);
+        assert!((4.0 * level - expected).abs() < 1e-6, "{sample}: {level}");
+    }
+}
+
+#[test]
+fn reaper_fade_out_reaches_zero_at_the_exclusive_end() {
+    let mut item = Item::audio("dc.wav", 0.0, 0.1);
+    item.exact_fades = true;
+    item.fade_out = 4.0 / RATE as f64;
+    item.fade_out_shape = daw_core::FadeShape::Linear;
+    assert_eq!(frame(&one_item(item), &dc(0.2), 4799.25 / RATE as f64), [0.0625; 2]);
+}
+
+#[test]
 fn take_envelopes_turn_down_pan_and_mute_the_take() {
     let clip = dc(2.0);
     let mut item = Item::audio("dc.wav", 0.0, 1.0);

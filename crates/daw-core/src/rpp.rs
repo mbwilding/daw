@@ -2257,12 +2257,23 @@ fn take_envelope(name: &str) -> Option<(TakeEnv, Scale)> {
 fn fade(v: &[&str]) -> (f64, FadeShape) {
     let auto = num(v, 3).unwrap_or(0.0);
     let len = if auto > 0.0 { auto } else { num(v, 2).unwrap_or(0.0) };
-    let shape = match int(v, 4) {
-        Some(0) => FadeShape::Linear,
-        Some(2 | 4) => FadeShape::Slow,
-        Some(3) => FadeShape::Fast,
-        Some(5 | 6) => FadeShape::SCurve,
-        _ => FadeShape::EqualPower,
+    // Modern chunks store the full shape (including the fractional variant)
+    // first. The legacy shape field alone loses the distinction between 1 and 1.1.
+    let direction = num(v, if auto > 0.0 { 7 } else { 6 }).unwrap_or(0.0)
+        * if v[0] == "FADEOUT" { -1.0 } else { 1.0 };
+    let shape = match (num(v, 1), direction) {
+        (Some(1.1), 0.0) => FadeShape::ReaperPower,
+        (Some(1.0), 0.0) if v.len() >= 8 => FadeShape::QuadraticOut,
+        (Some(2.0), 1.0) => FadeShape::QuadraticIn,
+        (Some(2.0), -1.0) => FadeShape::QuadraticOut,
+        (Some(2.0), 0.0) => FadeShape::Linear,
+        _ => match int(v, 4) {
+            Some(0) => FadeShape::Linear,
+            Some(2 | 4) => FadeShape::Slow,
+            Some(3) => FadeShape::Fast,
+            Some(5 | 6) => FadeShape::SCurve,
+            _ => FadeShape::EqualPower,
+        },
     };
     (len.max(0.0), shape)
 }
@@ -3072,6 +3083,21 @@ mod tests {
         assert_eq!(i.color, Some(Rgb(0xFF0000)));
         assert_eq!((i.takes[0].color, i.takes[1].color), (None, Some(Rgb(0x00FF00))));
         assert_eq!(i.shown_color(t.color), Some(Rgb(0x00FF00)), "the playing take's color shows");
+    }
+
+    #[test]
+    fn hiron_fades_match_reaper_float_renders_at_quarter_half_and_three_quarters() {
+        for (line, expected) in [
+            ("FADEIN 1.1 0 0.017799 1 1 0 0", [0.384688, 0.709762, 0.924926]),
+            ("FADEOUT 1 0.011383 0 1 0 0 0", [0.4375, 0.75, 0.9375]),
+            ("FADEIN 2 0.028337 0 2 0 1 1", [0.0625, 0.25, 0.5625]),
+            ("FADEOUT 2 3.695382 0 2 0 -1 -1", [0.0625, 0.25, 0.5625]),
+        ] {
+            let (_, shape) = fade(&line.split_whitespace().collect::<Vec<_>>());
+            for (x, gain) in [0.25, 0.5, 0.75].into_iter().zip(expected) {
+                assert!((shape.gain(x) - gain).abs() < 1e-6, "{line} at {x}");
+            }
+        }
     }
 
     #[test]

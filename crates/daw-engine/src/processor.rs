@@ -837,7 +837,8 @@ fn add_item(r: &crate::graph::Edges, buf: &mut [f32], span: &Span, fade: f32, (i
     let (fi, fo) = (r.fade_in.max(floor), r.fade_out.max(floor));
     let enveloped = r.enveloped();
     let step = if enveloped { ENVELOPE_STEP } else { run };
-    let (start, last) = (r.start as f64, (r.end - 1) as f64);
+    let start = r.start as f64;
+    let [fade_start, last] = r.fade_bounds;
     let mut done = 0;
     while done < run {
         let mut n = step.min(run - done);
@@ -861,7 +862,7 @@ fn add_item(r: &crate::graph::Edges, buf: &mut [f32], span: &Span, fade: f32, (i
         let dg = [(gb[0] - ga[0]) / distance, (gb[1] - ga[1]) / distance];
         for k in 0..n {
             let tk = span.time(o + k);
-            let gain = r.gain * edge(tk - start, fi, r.shapes[0]) * edge(last - tk, fo, r.shapes[1]);
+            let gain = r.gain * edge(tk - fade_start, fi, r.shapes[0]) * edge(last - tk, fo, r.shapes[1]);
             let (b, s) = ((o + k) * 2, (j + done + k) * 2);
             let [l, rr] = r.channels.apply([src[s], src[s + 1]]);
             buf[b] += l * gain * r.balance[0] * (ga[0] + dg[0] * k as f32);

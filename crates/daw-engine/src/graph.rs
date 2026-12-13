@@ -1305,6 +1305,8 @@ impl Places {
 /// An item ready to play: where it sits on the timeline and where it reads its clip, in frames.
 #[derive(Debug)]
 pub struct Region {
+    /// Fade anchors in timeline frames, including sub-sample offsets.
+    pub fade_bounds: [f64; 2],
     pub start: i64,
     pub end: i64,
     pub offset: i64,
@@ -1334,7 +1336,7 @@ pub struct Region {
 
 impl Region {
     pub fn edges(&self) -> Edges<'_> {
-        Edges { start: self.start, end: self.end, gain: self.gain, balance: self.balance, fade_in: self.fade_in, fade_out: self.fade_out, shapes: self.shapes, declick: self.declick, channels: self.channels, volume: self.volume.as_deref(), pan: self.pan.as_deref(), mute: self.mute.as_deref() }
+        Edges { fade_bounds: self.fade_bounds, start: self.start, gain: self.gain, balance: self.balance, fade_in: self.fade_in, fade_out: self.fade_out, shapes: self.shapes, declick: self.declick, channels: self.channels, volume: self.volume.as_deref(), pan: self.pan.as_deref(), mute: self.mute.as_deref() }
     }
 
     /// Frames before its start that it begins working out its sound.
@@ -1346,8 +1348,8 @@ impl Region {
 /// What an item does to its sound on the way into its track: where it starts and ends in
 /// timeline frames, its gain, fades, channels and take envelopes.
 pub struct Edges<'a> {
+    pub fade_bounds: [f64; 2],
     pub start: i64,
-    pub end: i64,
     pub gain: f32,
     pub balance: [f32; 2],
     pub fade_in: f32,
@@ -1434,7 +1436,7 @@ impl ClickTone {
 
 impl ClickRegion {
     pub fn edges(&self) -> Edges<'_> {
-        Edges { start: self.start, end: self.end, gain: self.gain, balance: self.balance, fade_in: self.fade_in, fade_out: self.fade_out, shapes: self.shapes, declick: false, channels: daw_core::ChannelMode::Normal, volume: self.volume.as_deref(), pan: self.pan.as_deref(), mute: self.mute.as_deref() }
+        Edges { fade_bounds: [self.start as f64, (self.end - 1) as f64], start: self.start, gain: self.gain, balance: self.balance, fade_in: self.fade_in, fade_out: self.fade_out, shapes: self.shapes, declick: false, channels: daw_core::ChannelMode::Normal, volume: self.volume.as_deref(), pan: self.pan.as_deref(), mute: self.mute.as_deref() }
     }
 
     /// Add its clicks for the block into `out` by output frame, as `span` reads the timeline,
@@ -1718,11 +1720,23 @@ pub fn compile(project: &Project, sample_rate: f64, generation: u64, clips: &dyn
                     let i = h.item.as_ref();
                     let clip = clips(&i.source_key()?).filter(|c| c.rate as f64 == sample_rate)?;
                     let (fi, fo) = h.fades;
-                    let (start, offset) = (frames(i.position), frames(i.offset));
+                    let start = frames(i.position);
                     let warp = i.warp();
+                    // Round the source-to-timeline displacement once. Rounding both
+                    // endpoints independently shifts some edits by a sample.
+                    let offset = if warp.is_none() { start.saturating_add(frames(i.offset - i.position)) } else { frames(i.offset) };
                     let period = i.looped.then(|| warp.as_ref().map_or(clip.frames() as f64, |w| w.pos_at(clip.secs()) * sample_rate));
                     let live = crate::stretch::Live::new(i.id, warp, sample_rate, period, (start, offset), &clip);
-                    Some(Region { start, end: frames(i.end()), offset, live, gain: i.play_gain(), balance: i.play_balance(), shapes: i.fade_shapes(), fade_in: (fi * sample_rate) as f32, fade_out: (fo * sample_rate) as f32, declick: t.frozen.is_none() && !i.exact_fades, channels: i.channels, clip, volume: region_curve(i, daw_core::TakeEnv::Volume, sample_rate), pan: region_curve(i, daw_core::TakeEnv::Pan, sample_rate), mute: region_curve(i, daw_core::TakeEnv::Mute, sample_rate), looped: i.looped })
+                    let end = frames(i.end());
+                    // REAPER starts the fade-in at the fractional item position and
+                    // measures the fade-out from the rounded start and rounded duration.
+                    let fade_bounds = if i.exact_fades {
+                        let fade_end = start as f64 + frames(i.length) as f64 + (fo * sample_rate - frames(fo) as f64);
+                        [i.position * sample_rate, fade_end]
+                    } else {
+                        [start as f64, (end - 1) as f64]
+                    };
+                    Some(Region { fade_bounds, start, end, offset, live, gain: i.play_gain(), balance: i.play_balance(), shapes: i.fade_shapes(), fade_in: (fi * sample_rate) as f32, fade_out: (fo * sample_rate) as f32, declick: t.frozen.is_none() && !i.exact_fades, channels: i.channels, clip, volume: region_curve(i, daw_core::TakeEnv::Volume, sample_rate), pan: region_curve(i, daw_core::TakeEnv::Pan, sample_rate), mute: region_curve(i, daw_core::TakeEnv::Mute, sample_rate), looped: i.looped })
                 })
                 .collect();
             let clicks = if heard.iter().any(|h| h.item.click_source().is_some()) { heard.iter().filter_map(|h| click_region(&h.item, h.fades, &tempo, sample_rate, clips)).collect() } else { Vec::new() };
