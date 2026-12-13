@@ -3,7 +3,7 @@
 use crate::audio::Processor;
 use crate::editor::{Embed, Place, Window};
 use crate::queue::{self, MainEnd};
-use crate::{Driver, Error, Format, ParamInfo, PluginInfo, Result, err, threads};
+use crate::{Driver, Format, ParamInfo, PluginInfo, Result, err, threads};
 use daw_core::plugin::{Blob, Params, PluginRef, param_names};
 use std::collections::HashMap;
 
@@ -251,7 +251,7 @@ impl Plugin {
     /// Bring back what the project saved: the plugin's own state first, then any parameter
     /// whose saved value differs from what that state gave, so edits to the file take effect.
     pub fn restore(&mut self, r: &PluginRef) -> Result<()> {
-        let parts = r.state.iter().filter(|(k, _)| k.as_str() != "reaper-raw").map(|(k, b)| Ok((k.clone(), b.to_bytes().map_err(Error)?))).collect::<Result<Vec<_>>>()?;
+        let parts = r.state.iter().filter(|(k, _)| k.as_str() != "reaper-raw").map(|(k, b)| (k.clone(), b.as_bytes().to_vec())).collect::<Vec<_>>();
         if !parts.is_empty() {
             self.driver.load(&parts)?;
         }

@@ -384,7 +384,7 @@ WAK 0 0
         assert_eq!(fx[0].name, "Pro-Q 4");
         assert!(fx[0].bypass && !fx[1].bypass);
         assert_eq!(fx[0].wet, 0.5);
-        assert_eq!(fx[0].plugin.as_ref().unwrap().state["processor"].to_bytes().unwrap(), b"bands");
+        assert_eq!(fx[0].plugin.as_ref().unwrap().state["processor"].as_bytes(), b"bands");
         assert_eq!(fx[1].plugin.as_ref().unwrap().id, "Guitar/tremolo");
         s.undo();
         assert_eq!(s.project, before);

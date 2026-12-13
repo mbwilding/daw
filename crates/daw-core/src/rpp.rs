@@ -2886,7 +2886,7 @@ mod tests {
         assert_eq!(fx.len(), 2, "the state is no effect of its own");
         let r = fx[0].plugin.as_ref().unwrap();
         let want: &[u8] = b"\x00\x00\xa0?\x05\x00\x00\x00Hello\x00\x00\x00\x00\x00`@\x00\x00\x00\x00\x07\x00\x00\x00a b,c\x22d\x00\x00\x00\xe0@";
-        assert_eq!(r.state["serialize"].to_bytes().unwrap(), want);
+        assert_eq!(r.state["serialize"].as_bytes(), want);
         assert!(fx[0].embed_tcp);
         assert_eq!((fx[0].id, fx[1].id), (1, 2));
         assert!(fx.iter().all(|s| s.inputs.is_empty()), "the two still play one after the other");
@@ -3634,17 +3634,17 @@ RENDER_1X {fields}"));
         let js = &p.tracks[0].fx[2];
         let r = js.plugin.as_ref().unwrap();
         assert_eq!((js.name.as_str(), js.format, r.id.as_str()), ("volume", PluginFormat::Js, "utility/volume"));
-        assert_eq!(r.state["sliders"].to_bytes().unwrap(), b"slider1=-6\nslider2=0.5\n", "the preset name after the 64 sliders is no slider");
-        assert_eq!(r.state["serialize"].to_bytes().unwrap(), 2.5f32.to_le_bytes());
+        assert_eq!(r.state["sliders"].as_bytes(), b"slider1=-6\nslider2=0.5\n", "the preset name after the 64 sliders is no slider");
+        assert_eq!(r.state["serialize"].as_bytes(), 2.5f32.to_le_bytes());
         let r = fx[0].plugin.as_ref().unwrap();
         assert_eq!((fx[0].name.as_str(), fx[0].format, fx[0].bypass), ("Pro-Q 3", PluginFormat::Vst3, true));
         assert_eq!((r.id.as_str(), r.vendor.as_str(), r.instrument), ("72C4DB717A4D459AB97E51745D84B39D", "FabFilter", true));
-        assert_eq!(r.state["processor"].to_bytes().unwrap(), b"abc");
-        assert_eq!(r.state["controller"].to_bytes().unwrap(), b"xy");
+        assert_eq!(r.state["processor"].as_bytes(), b"abc");
+        assert_eq!(r.state["controller"].as_bytes(), b"xy");
         let r = fx[1].plugin.as_ref().unwrap();
         assert_eq!((fx[1].name.as_str(), fx[1].format, fx[1].bypass), ("Decapitator", PluginFormat::Vst2, false));
         assert_eq!((r.id.as_str(), r.vendor.as_str()), ("StDc", "SoundToys"));
-        assert_eq!(r.state["chunk"].to_bytes().unwrap(), b"WIDGET = Decapitator;");
+        assert_eq!(r.state["chunk"].as_bytes(), b"WIDGET = Decapitator;");
         assert!(fx[2].offline && !fx[2].bypass, "offline is its own");
         let r = fx[2].plugin.as_ref().unwrap();
         assert!(r.state.is_empty());
@@ -4360,7 +4360,7 @@ RENDER_1X {fields}"));
         let s = &p.tracks[0].fx[0];
         let r = s.plugin.as_ref().unwrap();
         assert_eq!((s.format, r.id.as_str()), (PluginFormat::Clap, "org.surge-synth-team.surge-xt"));
-        assert_eq!(r.state.values().next().unwrap().to_bytes().unwrap(), b"surge state");
+        assert_eq!(r.state.values().next().unwrap().as_bytes(), b"surge state");
     }
 
     #[test]
@@ -4395,7 +4395,7 @@ RENDER_1X {fields}"));
         let s = &p.tracks[0].fx[0];
         let r = s.plugin.as_ref().unwrap();
         assert_eq!((s.format, r.id.as_str()), (PluginFormat::Au, "aufx:dely:appl"));
-        assert!(String::from_utf8(r.state["class-info"].to_bytes().unwrap()).unwrap().contains("<plist"), "the class info is the plist inside");
+        assert!(std::str::from_utf8(r.state["class-info"].as_bytes()).unwrap().contains("<plist"), "the class info is the plist inside");
     }
 
     #[test]

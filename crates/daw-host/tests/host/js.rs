@@ -50,18 +50,18 @@ fn a_js_effect_runs_saves_and_restores() {
     p.capture(&mut r).unwrap();
     assert_eq!(r.params.get("Gain (dB)"), Some(-6.0));
     assert!(r.params.get("Count").is_none(), "hidden sliders stay out of the named values");
-    let sliders = String::from_utf8(r.state["sliders"].to_bytes().unwrap()).unwrap();
+    let sliders = std::str::from_utf8(r.state["sliders"].as_bytes()).unwrap();
     assert!(sliders.contains("slider3=1\n"), "{sliders}");
     for _ in 0..50 {
         assert_no_alloc::assert_no_alloc(|| run.process(&mut buf, &[]));
         p.idle();
         p.capture(&mut r).unwrap();
-        if r.state.get("serialize").and_then(|b| b.to_bytes().ok()).is_some_and(|b| b == 1f32.to_le_bytes()) {
+        if r.state.get("serialize").map(|b| b.as_bytes()).is_some_and(|b| b == 1f32.to_le_bytes()) {
             break;
         }
         std::thread::sleep(std::time::Duration::from_millis(30));
     }
-    assert_eq!(r.state["serialize"].to_bytes().unwrap(), 1f32.to_le_bytes(), "@serialize's state comes back from the audio thread");
+    assert_eq!(r.state["serialize"].as_bytes(), 1f32.to_le_bytes(), "@serialize's state comes back from the audio thread");
     let text = daw_core::yaml::to_string(&r).unwrap();
     let back: daw_core::PluginRef = serde_yaml_ng::from_str(&text).unwrap();
     let mut q = daw_host::load(&info).unwrap();
@@ -73,7 +73,7 @@ fn a_js_effect_runs_saves_and_restores() {
     assert!((buf[0] - 0.5 * 0.501).abs() < 0.001);
     let mut s = info.reference();
     q.capture(&mut s).unwrap();
-    assert_eq!(s.state["serialize"].to_bytes().unwrap(), 1f32.to_le_bytes(), "restoring ran @serialize with the saved state");
+    assert_eq!(s.state["serialize"].as_bytes(), 1f32.to_le_bytes(), "restoring ran @serialize with the saved state");
     run.stop();
     run2.stop();
 }

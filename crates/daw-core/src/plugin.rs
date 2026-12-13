@@ -1,5 +1,5 @@
 //! External plugins as the project stores them: which plugin, its parameter values by name,
-//! and its own saved state, kept as readable keys wherever the bytes allow.
+//! and its own saved state, kept as opaque Base64 chunks.
 
 pub use crate::blob::Blob;
 use serde::de::{MapAccess, Visitor};
@@ -138,9 +138,7 @@ mod tests {
         p.state.insert("state".into(), Blob::from_bytes(b"gain=-6\n"));
         let text = crate::yaml::to_string(&p).unwrap();
         assert!(text.contains("params:\n  Gain: -6.0\n  Mix: 1.0"), "{text}");
-        assert!(text.contains("state: !fields
-    gain: -6
-"), "{text}");
+        assert!(text.contains("state: Z2Fpbj0tNgo="), "{text}");
         let back: PluginRef = serde_yaml_ng::from_str(&text).unwrap();
         assert_eq!(back.params, p.params);
         assert_eq!(back.state, p.state);

@@ -152,7 +152,7 @@ WAK 0 0
         assert_eq!((eq.name.as_str(), eq.bypass, eq.wet, eq.auto_bypass, eq.embed_mcp, eq.embed_tcp), ("Pro-Q 4", true, 0.5, true, true, false));
         let r = eq.plugin.as_ref().unwrap();
         assert_eq!((r.id.as_str(), r.vendor.as_str()), ("72C4DB717A4D459AB97E51745D84B39D", "FabFilter"));
-        assert_eq!(r.state["processor"].to_bytes().unwrap(), b"bands");
+        assert_eq!(r.state["processor"].as_bytes(), b"bands");
         let c = theirs[1].container.as_ref().expect("the container");
         assert!(c.fx[0].offline && c.fx[0].name == "Pro-C 3");
     }
@@ -161,10 +161,10 @@ WAK 0 0
     fn reapers_vst2_clap_and_js_effects_open() {
         let theirs = read_reaper(REAPER_MIXED).unwrap();
         let r: Vec<&PluginRef> = theirs.iter().map(|s| s.plugin.as_ref().unwrap()).collect();
-        assert_eq!((r[0].id.as_str(), r[0].state["chunk"].to_bytes().unwrap()), ("StDc", b"WIDGET".to_vec()));
+        assert_eq!((r[0].id.as_str(), r[0].state["chunk"].as_bytes()), ("StDc", b"WIDGET".as_slice()));
         assert_eq!(theirs[0].oversample, Oversampling::X4);
-        assert_eq!((r[1].id.as_str(), r[1].instrument, r[1].state["state"].to_bytes().unwrap()), ("org.surge-synth-team.surge-xt", true, b"surge".to_vec()));
-        assert_eq!((r[2].id.as_str(), String::from_utf8(r[2].state["sliders"].to_bytes().unwrap()).unwrap()), ("Guitar/tremolo", "slider1=4
+        assert_eq!((r[1].id.as_str(), r[1].instrument, r[1].state["state"].as_bytes()), ("org.surge-synth-team.surge-xt", true, b"surge".as_slice()));
+        assert_eq!((r[2].id.as_str(), std::str::from_utf8(r[2].state["sliders"].as_bytes()).unwrap()), ("Guitar/tremolo", "slider1=4
 slider3=0.5
 ".to_string()));
     }

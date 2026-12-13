@@ -58,6 +58,6 @@ AQIDBA==
         let text = daw_core::file::to_string(&opened.project).unwrap();
         let project = daw_core::file::from_str(&text).unwrap();
         let plugin = project.tracks[0].fx[0].plugin.as_ref().unwrap();
-        assert_eq!(plugin.state["reaper-raw"].to_bytes().unwrap(), [1, 2, 3, 4]);
+        assert_eq!(plugin.state["reaper-raw"].as_bytes(), [1, 2, 3, 4]);
     }
 }
