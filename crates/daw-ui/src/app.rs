@@ -2102,7 +2102,7 @@ pub(crate) fn on_key_capture(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
         s.save_code();
         return true;
     }
-    if s.capture_key(e, tx.physical_key().and_then(|code| crate::keys::pad_chord(code, e.mods))) || s.actions_key(e, tx) || s.fx_picker_key(e) || s.note_tool_key(e) || s.dialog_key(e) || s.custom_key(e) {
+    if s.capture_key(e, tx.physical_key().and_then(|code| crate::keys::pad_chord(code, e.mods))) || s.actions_key(e, tx) || s.fx_picker_key(e, tx) || s.note_tool_key(e) || s.dialog_key(e) || s.custom_key(e) {
         return true;
     }
     if e.key == Key::Tab && !e.mods.alt && !e.mods.cmd && !s.dialog_open() {

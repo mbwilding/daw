@@ -16,7 +16,8 @@ pub struct FxPicker {
     pub at: usize,
     replace: Option<usize>,
     place: Option<super::blocks::Place>,
-    revision: u64,
+    // Playback can dirty plug-in state without changing an insertion destination.
+    routing: Vec<(u32, bool, Vec<u32>)>,
     path: Vec<u32>,
     /// The window that asked, by its key, so the list opens over it.
     pub window: Option<String>,
@@ -31,12 +32,16 @@ fn matching(s: &State, p: &FxPicker) -> Vec<Device> {
         .collect()
 }
 
+fn routing(chain: &[daw_core::FxSlot]) -> Vec<(u32, bool, Vec<u32>)> {
+    chain.iter().map(|slot| (slot.id, slot.out, slot.inputs.iter().map(|link| link.from).collect())).collect()
+}
+
 impl State {
     pub fn open_fx_picker(&mut self, owner: Option<TrackId>, tx: &mut Tx) {
         self.fx_picker = Some(FxPicker {
             owner, window: tx.window_key().map(str::to_string),
             replace: self.fx_replace.take(), place: self.fx_place.take(),
-            revision: self.history.revision(), path: self.fx_path(owner).to_vec(),
+            routing: routing(self.chain(owner)), path: self.fx_path(owner).to_vec(),
             ..FxPicker::default()
         });
         tx.focus("fx-picker-search", false);
@@ -46,10 +51,10 @@ impl State {
         self.fx_picker = None;
     }
 
-    fn pick_fx(&mut self, kind: &Kind) {
+    fn pick_fx(&mut self, kind: &Kind, tx: &mut Tx) {
         let Some(picker) = self.fx_picker.take() else { return };
         let owner = picker.owner;
-        if picker.path != self.fx_path(owner) || ((picker.replace.is_some() || picker.place.is_some()) && picker.revision != self.history.revision()) {
+        if picker.path != self.fx_path(owner) || ((picker.replace.is_some() || picker.place.is_some()) && picker.routing != routing(self.chain(owner))) {
             self.notice = Some("FX chain changed. Choose the destination again.".into());
             return;
         }
@@ -64,13 +69,16 @@ impl State {
         }
         self.fx_replace = None;
         self.fx_place = None;
-        if self.chain(owner).len() > before {
-            self.show_added(owner);
+        if self.chain(owner).len() > before && let Some(slot) = self.fx_focus {
+            if picker.path.is_empty() {
+                self.show_inserted(owner, slot);
+            }
+            tx.scroll_into_view(format!("block-{slot}"));
         }
     }
 
     /// Up, Down, Enter and Escape in the list. Returns whether the key was the list's.
-    pub fn fx_picker_key(&mut self, e: &KeyEvent) -> bool {
+    pub fn fx_picker_key(&mut self, e: &KeyEvent, tx: &mut Tx) -> bool {
         let Some(p) = &self.fx_picker else { return false };
         match e.key {
             Key::Escape => self.close_fx_picker(),
@@ -83,7 +91,7 @@ impl State {
             }
             Key::Enter => {
                 if let Some(d) = matching(self, p).into_iter().nth(p.at) {
-                    self.pick_fx(&d.kind);
+                    self.pick_fx(&d.kind, tx);
                 }
             }
             _ => return false,
@@ -117,7 +125,7 @@ pub fn view(s: &State, p: &FxPicker) -> El {
             .label(d.name.clone())
             .child(text(d.name.clone()).font(BODY).color(TEXT()).truncate().grow(1.0).min_w(0.0))
             .child(text(sub).font(SUB).color(FAINT()))
-            .on_press(move |s: &mut State| s.pick_fx(&kind))
+            .on_press_tx(move |s: &mut State, tx: &mut Tx| s.pick_fx(&kind, tx))
     });
     let empty = list.is_empty().then(|| text("Nothing matches").font(SMALL).color(DIM()).py(10.0));
     let scanning = s.plugin_scan.is_some();
@@ -141,12 +149,68 @@ mod tests {
     use super::*;
 
     #[test]
+    fn cab_on_a_live_wire_survives_unrelated_plugin_updates() {
+        let mut s = State::new();
+        s.add_track();
+        let owner = s.selected;
+        for _ in 0..7 { s.add_fx(owner, "EQ"); }
+        check_live_cab(s, owner);
+    }
+
+    #[test]
+    #[ignore = "requires DAW_QA_RPP"]
+    fn hiron_live_cab_picker() {
+        let mut s = State::new();
+        let path = std::env::var_os("DAW_QA_RPP").unwrap();
+        s.project = daw_core::file::open(std::path::Path::new(&path)).unwrap();
+        let owner = Some(s.project.tracks.iter().find(|t| t.name.trim() == "GUT -8.70").unwrap().id);
+        check_live_cab(s, owner);
+    }
+
+    fn check_live_cab(mut s: State, owner: Option<TrackId>) {
+        s.playing = true;
+        s.show_fx(owner, 0);
+        let mut rt = crate::cursor::window(s);
+        let mut clock = 0.5;
+        rt.frame(clock);
+        for (button, at) in [("block-wire-0", 0), ("fx-add", 8)] {
+            crate::cursor::click_with(&mut rt, button, Default::default(), &mut clock);
+            rt.update(|s, _| {
+                s.fx_picker.as_mut().expect("FX picker").query = TextEdit::new("Cab");
+                // A plug-in reports a change while playback continues.
+                s.history.touch();
+            });
+            clock += 0.1;
+            rt.frame(clock);
+            crate::cursor::click_with(&mut rt, "fx-pick-0", Default::default(), &mut clock);
+            for _ in 0..20 { clock += 0.02; rt.frame(clock); }
+            assert_eq!(rt.state.chain(owner)[at].name, "Cab", "{:?}", rt.state.notice);
+            assert_eq!(rt.state.focused_fx(owner), Some(at));
+            let [x, _, w, _] = crate::cursor::rect(&rt, "fx-blocks");
+            let [left, _, width, _] = crate::cursor::rect(&rt, &format!("block-{at}"));
+            assert!(left >= x - 1.0 && left + width <= x + w + 1.0, "{left} + {width} outside {x} + {w}");
+        }
+    }
+
+    #[test]
+    fn a_changed_destination_still_cancels_a_pending_insert() {
+        let mut s = State::new();
+        s.add_fx(None, "EQ");
+        s.fx_place = Some(super::super::blocks::Place::Beside(0));
+        s.open_fx_picker(None, &mut Tx::default());
+        s.add_fx(None, "Gate");
+        s.pick_fx(&Kind::Effect("Cab"), &mut Tx::default());
+        assert_eq!(s.chain(None).len(), 2);
+        assert!(s.notice.as_deref().unwrap().contains("FX chain changed"));
+    }
+
+    #[test]
     fn cancelling_replace_never_replaces_the_next_effect_added() {
         let mut s = State::new();
         s.add_fx(None, "EQ");
         s.fx_replace = Some(0);
         s.open_fx_picker(None, &mut Tx::default());
-        assert!(s.fx_picker_key(&KeyEvent { key: Key::Escape, mods: Default::default() }));
+        assert!(s.fx_picker_key(&KeyEvent { key: Key::Escape, mods: Default::default() }, &mut Tx::default()));
         s.add_fx(None, "Delay");
         assert_eq!(s.chain(None)[0].name, "EQ");
         assert_eq!(s.chain(None)[1].name, "Delay");
@@ -159,7 +223,7 @@ mod tests {
         let id = s.project.tracks[0].id;
         s.fx_picker = Some(FxPicker { owner: Some(id), query: TextEdit::new("delay"), ..Default::default() });
         let before = s.chain(Some(id)).len();
-        assert!(s.fx_picker_key(&KeyEvent { key: Key::Enter, mods: Default::default() }));
+        assert!(s.fx_picker_key(&KeyEvent { key: Key::Enter, mods: Default::default() }, &mut Tx::default()));
         assert!(s.fx_picker.is_none());
         assert_eq!(s.chain(Some(id)).len(), before + 1);
         assert_eq!(s.chain(Some(id))[before].name, "Delay");

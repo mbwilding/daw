@@ -242,6 +242,10 @@ impl State {
     /// plugin's own window.
     pub fn show_added(&mut self, owner: Option<TrackId>) {
         let Some(slot) = self.chain(owner).len().checked_sub(1) else { return };
+        self.show_inserted(owner, slot);
+    }
+
+    pub(super) fn show_inserted(&mut self, owner: Option<TrackId>, slot: usize) {
         self.show_fx(owner, slot);
         let embeds = self.plugin_key(owner, slot).and_then(|k| self.engine.as_mut()?.plugin(k)).is_some_and(|p| p.can_embed());
         if self.chain(owner)[slot].plugin.is_some() && !embeds {
@@ -563,7 +567,7 @@ pub fn panel(s: &State) -> El {
     let rigs = text_button("fx-rigs", "Rigs", Some(AMBER())).help("Insert a saved FX chain, replace this chain with a rig, or keep it as a rig").on_press_tx(move |s: &mut State, tx: &mut Tx| super::rigs::menu(s, owner, "fx-rigs", tx));
     let room = s.lives.fx_panel.get()[1];
     let tall = room <= 0.0 || room - super::blocks::tall_height(s.chain(owner)) >= EDITOR_H;
-    let blocks = crate::kit::scroll_bar(row().key("fx-blocks").grow(1.0).min_w(0.0).max_h(220.0).scroll(rune_ui::ScrollSpec::default()).child(super::blocks::view(s, owner, focus, tall)));
+    let blocks = crate::kit::scroll_bars_xy(row().key("fx-blocks").grow(1.0).min_w(0.0).max_h(220.0).scroll_xy().child(super::blocks::view(s, owner, focus, tall)));
     // Keep the header short when the dock has little vertical space.
     let width = s.lives.fx_panel.get()[0];
     let buttons = if width > 0.0 && width < 1200.0 && (width < 600.0 || room >= 480.0) { col() } else { row() }.gap(6.0).child(add).children(parallel)
