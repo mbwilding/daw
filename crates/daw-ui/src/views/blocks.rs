@@ -104,12 +104,6 @@ fn block_w(f: &FxSlot) -> f32 {
     (f.name.chars().count() as f32 * 7.6 + 48.0).clamp(BW_MIN, BW_MAX)
 }
 
-/// How tall the board is with full blocks, so a panel can tell whether they fit.
-pub fn tall_height(chain: &[FxSlot]) -> f32 {
-    let g = grid(chain, true);
-    size(&g)[1]
-}
-
 pub fn grid(chain: &[FxSlot], tall: bool) -> Grid {
     let cols = flow::columns(chain);
     let outs = flow::outputs(chain);
@@ -172,7 +166,7 @@ fn block_wide(g: &Grid, k: usize) -> f32 {
     g.cols_x[g.at[k].0].1
 }
 
-fn size(g: &Grid) -> [f32; 2] {
+pub(super) fn size(g: &Grid) -> [f32; 2] {
     let across = g.cols_x.last().map_or(0.0, |&(x, w)| x + w + GX);
     [PAD * 2.0 + IO * 2.0 + GX + across, PAD * 2.0 + g.rows as f32 * (g.bh + g.gy) - g.gy]
 }
@@ -649,10 +643,9 @@ fn io_node(key: &str, label: &str, x: f32, y: f32, h: f32) -> El {
     col().key(key).absolute(x, y).size(IO, h).hover_fill(fg(0.06)).center().radius(10.0).fill(fg(0.03)).border(1.0, fg(0.08)).child(text(label).font(TINY).color(DIM()))
 }
 
-/// The chain as blocks, full height with `tall`.
-pub fn view(s: &State, owner: Option<TrackId>, focus: Option<usize>, tall: bool) -> El {
+/// Draw the same board that the panel measured for its scroll viewport.
+pub fn view(s: &State, owner: Option<TrackId>, focus: Option<usize>, g: Grid) -> El {
     let chain = s.chain(owner);
-    let g = grid(chain, tall);
     let [w, h] = size(&g);
 
     let mut sh = Shape::new().view_box(w, h);

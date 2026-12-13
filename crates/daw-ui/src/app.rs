@@ -3642,6 +3642,25 @@ mod timebase_tests {
 }
 
 #[cfg(test)]
+mod fx_layout_tests {
+    use super::*;
+
+    #[test]
+    fn the_fx_viewport_fits_tall_blocks_and_parallel_rows() {
+        for synth in [false, true] {
+            let mut s = State::new();
+            if synth { synth_scene(&mut s, crate::views::synthesizer::SynthTab::Sound); }
+            else { rig_scene(&mut s); s.fx_focus = Some(1); }
+            let mut rt = crate::cursor::window(s);
+            for i in 1..=6 { rt.frame(i as f64 / 60.0); }
+            let height = |key| crate::cursor::rect(&rt, key)[3];
+            assert!(height("blocks") > 45.0);
+            assert!(height("fx-blocks") >= height("blocks").min(220.0));
+        }
+    }
+}
+
+#[cfg(test)]
 mod notice_tests {
     use super::*;
 
