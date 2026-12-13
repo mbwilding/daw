@@ -224,7 +224,8 @@ fn status(s: &State, summarise: bool, compact: bool) -> El {
     p.child(cpu)
 }
 
-pub fn view(s: &State, width: f32) -> El {
+pub fn view(s: &State, width: f32, chrome: rune_ui::ChromeInsets) -> El {
+    let width = width - chrome.leading - chrome.trailing;
     let (full, summarise) = fits(s, width);
     let dirty = if s.history.dirty() { " •" } else { "" };
     let available = width - if s.collab.is_some() { 120.0 } else { 0.0 };
@@ -238,20 +239,49 @@ pub fn view(s: &State, width: f32) -> El {
     } else {
         row().gap(10.0).center_y().child(logo()).child(text("daw").font(TITLE).color(TEXT())).child(text("/").font(BODY).color(SUBTLE())).child(text(title).font(BODY).color(TEXT_2()).max_w(200.0).truncate())
     };
-    let head = row().w_full().center_y().gap(if compact { 7.0 } else { 12.0 })
-        .child(brand).child(menu_bar(full)).child(el().grow(1.0))
+    // Only the first row shares the system caption. Interactive children keep their presses.
+    let pad = if compact { 8.0 } else { 16.0 };
+    let head = row().key("toolbar-head").w_full().window_drag()
+        .pl(pad + chrome.leading).pr(pad + chrome.trailing).py(if compact { 5.0 } else { 9.0 })
+        .center_y().gap(if compact { 7.0 } else { 12.0 })
+        .child(brand.key("project-title")).child(menu_bar(full)).child(el().grow(1.0))
         .children((!stacked).then(|| transport(s, compact)))
         .children((!stacked).then(|| time(s, compact)))
         .child(el().grow(1.0)).children(crate::views::collab::pill(s)).child(status(s, summarise, compact));
-    col().key("toolbar").w_full().px(if compact { 8.0 } else { 16.0 }).py(if compact { 5.0 } else { 9.0 })
+    col().key("toolbar").w_full()
         .gap(4.0).fill(PANEL().alpha(0.78)).backdrop_blur(crate::theme::blur(18.0)).child(head)
-        .children(stacked.then(|| crate::kit::scroll_bar_x(row().key("transport-row").w_full().center_y().gap(8.0).scroll_x()
+        .children(stacked.then(|| crate::kit::scroll_bar_x(row().key("transport-row").w_full().px(pad).pb(5.0).center_y().gap(8.0).scroll_x()
             .child(transport(s, true)).child(el().grow(1.0)).child(time(s, true)))))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn title_drags_without_stealing_controls_or_covering_status() {
+        for (width, leading, trailing) in [(1100.0, 0.0, 138.0), (1280.0, 78.0, 0.0), (2400.0, 0.0, 138.0)] {
+            let mut rt = rune_ui::Runtime::new(State::new(), crate::app::view, (width, 720.0), rune_ui::Env::new(true, 1.0));
+            let mut chrome = rune_ui::ChromeInsets::default();
+            chrome.leading = leading;
+            chrome.trailing = trailing;
+            chrome.height = 66.0;
+            rt.set_chrome_insets(chrome);
+            rt.frame(0.0);
+            rt.frame(0.016);
+            let [x, _, w, _] = crate::cursor::rect(&rt, "status");
+            assert!(x + w <= width - trailing + 1.0, "status at {x} + {w} for {width}");
+            assert!(crate::cursor::rect(&rt, "project-title")[0] >= leading);
+            for key in ["project-title", "play-rate", "status", "record"] {
+                let (x, y) = crate::cursor::middle(&rt, key);
+                rt.pointer_move(x, y);
+                rt.pointer_down(x, y);
+                rt.pointer_move(x + 10.0, y);
+                assert_eq!(rt.take_titlebar_action(), (key == "project-title").then_some(rune_ui::TitlebarAction::Drag), "{key} at {width}");
+                rt.pointer_up(x + 10.0, y);
+            }
+        }
+    }
 
     #[test]
     fn right_click_anywhere_on_audio_status_opens_device_settings() {

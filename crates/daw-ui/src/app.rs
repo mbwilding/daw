@@ -2215,8 +2215,13 @@ pub(crate) fn view(s: &State, cx: &mut Cx<State>) -> El {
     if let Some(size) = cx.layout_size("fx-panel") {
         s.lives.fx_panel.set(size);
     }
+    let chrome = cx.chrome_insets();
+    if chrome.height > 0.0 && let Some([_, height]) = cx.layout_size("toolbar-head") {
+        cx.titlebar_height(height * s.settings.ui_zoom());
+    }
     let sizes = views::Sizes {
-        toolbar: cx.layout_size("toolbar").map(|[w, _]| w).unwrap_or(1440.0),
+        toolbar: cx.window_size().0,
+        chrome,
         arrange_h: cx.layout_size("arrange").map(|[_, h]| h).unwrap_or(560.0),
         dock: cx.layout_size("dock-mixer"),
         dock_fader_h: cx.layout_size("dock-fader-well").map(|[_, h]| h - 16.0),
@@ -3526,7 +3531,7 @@ pub fn run(options: Options) {
         min_size: Some((1100.0, 720.0)),
         ..AppSpec::new("daw", WINDOW_SIZE, State::new, view)
     };
-    rune_ui::App::new(spec).in_window_popup_menus(true).on_popup_menu(crate::popup::open).on_key_capture(on_key_capture).on_window(crate::windows::set_main).args(rune).run();
+    rune_ui::App::new(spec).titlebar(rune_ui::Titlebar::new(66.0).own_frame(true)).in_window_popup_menus(true).on_popup_menu(crate::popup::open).on_key_capture(on_key_capture).on_window(crate::windows::set_main).args(rune).run();
 }
 
 #[cfg(test)]
