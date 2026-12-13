@@ -646,6 +646,9 @@ impl State {
                     self.notice = Some(e);
                 }
             }
+            w if w.starts_with("tighten-") => {
+                if let Err(e) = self.tighten(r, &w[8..]) { self.notice = Some(e); }
+            }
             "quantise" => self.quantise_stretch(r),
             "guides" | "clear-guides" => {
                 if let Err(e) = self.transient_guides(r, what == "guides") {

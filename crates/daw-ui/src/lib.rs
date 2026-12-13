@@ -53,6 +53,7 @@ mod render_watch;
 mod timeline;
 mod track_selection;
 mod transients;
+mod tighten;
 mod item_selection;
 mod item_clipboard;
 mod nudge;

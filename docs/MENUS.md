@@ -237,6 +237,18 @@ The menu bar, left to right. In a narrow window they fold into one menu, so ever
 | Item processing > Explode multichannel audio to new one-channel items | `explode` |
 | Stretch markers > Add stretch marker at edit cursor | `stretch-cursor` |
 | Stretch markers > Add stretch markers at transients | `stretch-transients` |
+| Stretch markers > Align attacks to grid > Guitar DI > 50% | `stretch-tighten-guitar-50` |
+| Stretch markers > Align attacks to grid > Guitar DI > 75% | `stretch-tighten-guitar-75` |
+| Stretch markers > Align attacks to grid > Guitar DI > 100% | `stretch-tighten-guitar-100` |
+| Stretch markers > Align attacks to grid > Bass DI > 50% | `stretch-tighten-bass-50` |
+| Stretch markers > Align attacks to grid > Bass DI > 75% | `stretch-tighten-bass-75` |
+| Stretch markers > Align attacks to grid > Bass DI > 100% | `stretch-tighten-bass-100` |
+| Stretch markers > Align attacks to grid > Drums > 50% | `stretch-tighten-drums-50` |
+| Stretch markers > Align attacks to grid > Drums > 75% | `stretch-tighten-drums-75` |
+| Stretch markers > Align attacks to grid > Drums > 100% | `stretch-tighten-drums-100` |
+| Stretch markers > Align attacks to grid > Use transient settings > 50% | `stretch-tighten-settings-50` |
+| Stretch markers > Align attacks to grid > Use transient settings > 75% | `stretch-tighten-settings-75` |
+| Stretch markers > Align attacks to grid > Use transient settings > 100% | `stretch-tighten-settings-100` |
 | Stretch markers > Quantise stretch markers to grid | `stretch-quantise` |
 | Stretch markers > Remove stretch markers | `stretch-clear` |
 | Stretch markers > Calculate transient guides | `stretch-guides` |

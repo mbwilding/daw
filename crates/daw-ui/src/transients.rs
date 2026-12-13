@@ -34,6 +34,7 @@ const ATTACK: f64 = 0.05;
 pub enum Then {
     Nothing,
     Stretch(ItemId),
+    Tighten(crate::tighten::Request),
     Tab(bool),
     Split,
 }
@@ -45,6 +46,7 @@ struct Key {
     to: usize,
     settings: Detection,
     bpm: u64,
+    channels: daw_core::ChannelMode,
 }
 
 struct Running {
@@ -148,7 +150,7 @@ fn params(key: &Key) -> Params {
 }
 
 fn search(clip: &Arc<Clip>, key: &Key) -> Found {
-    let x = clip.mono(key.from..key.to);
+    let x = clip.analysis_samples(key.from..key.to, key.channels);
     let rate = clip.rate as f64;
     let o = daw_dsp::onset::detect(&x, rate as f32, &params(key));
     let from = key.from as f64 / rate;
@@ -266,7 +268,7 @@ impl State {
         let from = ((a - 0.05).max(0.0) * rate) as usize;
         let to = ((b * rate).ceil() as usize).min(clip.frames());
         let bpm = self.project.tempo.bpm_at(item.position);
-        Ok((Key { path, from, to, settings: settings.clamped(), bpm: bpm.to_bits() }, clip))
+        Ok((Key { path, from, to, channels: item.channels, settings: settings.clamped(), bpm: bpm.to_bits() }, clip))
     }
 
     /// Item `id`'s transients as the kept settings found them, if they have been.
@@ -294,7 +296,7 @@ impl State {
                 }
                 return Ok(None);
             }
-        } else if long && !wait {
+        } else if (long || matches!(then, Then::Tighten(_))) && !wait {
             let job = key.clone();
             let rx = self.on_thread("transients", move || search(&clip, &job))?;
             self.transients.running.push(Running { key, rx, then: vec![then] });
@@ -318,8 +320,9 @@ impl State {
         for r in running {
             match r.rx.try_recv() {
                 Ok(found) => {
-                    self.transients.keep(r.key, Arc::new(found));
-                    next.extend(r.then);
+                    let found = Arc::new(found);
+                    self.transients.keep(r.key, found.clone());
+                    next.extend(r.then.into_iter().map(|then| (then, found.clone())));
                     came = true;
                 }
                 Err(TryRecvError::Empty) => self.transients.running.push(r),
@@ -329,13 +332,16 @@ impl State {
         if came && self.notice.as_deref() == Some("Finding transients…") {
             self.notice = None;
         }
-        for then in next {
+        for (then, found) in next {
             match then {
                 Then::Nothing => {}
                 Then::Stretch(id) => {
                     if let Some((track, index)) = self.project.find_item(id) {
                         let _ = self.stretch_at_transients(ItemRef { track, index }, false);
                     }
+                }
+                Then::Tighten(req) => {
+                    if let Err(e) = self.finish_tightening(req, &found) { self.notice = Some(e); }
                 }
                 Then::Tab(forward) => self.tab_transient(forward),
                 Then::Split => self.run_dynamic_split(),
@@ -524,7 +530,7 @@ impl State {
             let lo = from.min(to).max(0.0);
             let b = (((lo + ATTACK).min(from.max(to)) * rate).ceil() as usize).min(c.frames());
             let a = ((lo * rate) as usize).min(b);
-            c.mono(a..b).iter().fold(0.0f32, |m, x| m.max(x.abs()))
+            c.analysis_samples(a..b, p.channels).iter().fold(0.0f32, |m, x| m.max(x.abs()))
         });
         Slice { position: p.position, length: p.length, path: p.audio_path().map(Path::to_path_buf), from, peak: peak * p.play_gain().abs() }
     }
@@ -645,7 +651,7 @@ impl State {
         let rate = clip.rate as f64;
         let (a, b) = source_span(item);
         let from = (a.max(0.0) * rate) as usize;
-        let x = clip.mono(from..((b * rate).ceil() as usize).min(clip.frames()));
+        let x = clip.analysis_samples(from..((b * rate).ceil() as usize).min(clip.frames()), item.channels);
         let ms = |v: f32| v / 1000.0;
         let spans = daw_dsp::onset::gate(&x, rate as f32, ds.gate_threshold_db, ds.hysteresis_db, ms(ds.min_silence_ms), ms(ds.pre_open_ms), ms(ds.extend_ms));
         let w = daw_core::Warp::new(&item.stretch, item.rate, item.pitch, item.preserve_pitch);
@@ -658,6 +664,15 @@ impl State {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn analysis_uses_only_the_channels_played_by_the_take() {
+        use daw_core::ChannelMode;
+        let clip = Arc::new(Clip::from_planes("di.wav", 48000, [vec![1.0, 0.0], vec![0.0, 1.0]]));
+        assert_eq!(clip.analysis_samples(0..2, ChannelMode::Left), [1.0, 0.0]);
+        assert_eq!(clip.analysis_samples(0..2, ChannelMode::Right), [0.0, 1.0]);
+        assert_eq!(clip.mono(0..2), [0.5, 0.5]);
+    }
 
     #[test]
     fn cuts_keep_the_least_length_from_each_other_and_the_ends() {

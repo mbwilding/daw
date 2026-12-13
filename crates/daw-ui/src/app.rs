@@ -1498,6 +1498,7 @@ impl State {
         self.project_io.replaced();
         self.autosave.replaced();
         self.history = History::default();
+        self.transients = Default::default();
         self.taps = Default::default();
         self.selected = self.project.tracks.first().map(|t| t.id);
         self.renaming = None;

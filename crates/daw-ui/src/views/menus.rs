@@ -324,6 +324,7 @@ fn item_menu(s: &State) -> PopupMenu {
     let stretch = PopupMenu::new()
         .item(item("stretch-cursor", "Add stretch marker at edit cursor").enabled(audio))
         .item(item("stretch-transients", "Add stretch markers at transients").enabled(audio))
+        .submenu_enabled("Align attacks to grid", crate::tighten::menu(), audio)
         .item(item("stretch-quantise", "Quantise stretch markers to grid").enabled(audio))
         .item(item("stretch-clear", "Remove stretch markers").enabled(audio))
         .separator()

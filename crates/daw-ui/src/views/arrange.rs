@@ -2755,6 +2755,7 @@ pub fn stretch_menu(s: &State, item: &Item) -> PopupMenu {
     PopupMenu::new()
         .item(PopupItem::new("stretch-cursor", "Add stretch marker at edit cursor").enabled(audio && inside))
         .item(PopupItem::new("stretch-transients", "Add stretch markers at transients").enabled(audio))
+        .submenu_enabled("Align attacks to grid", crate::tighten::menu(), audio)
         .item(PopupItem::new("stretch-quantise", "Quantise stretch markers to grid").enabled(markers))
         .item(PopupItem::new("stretch-clear", "Remove stretch markers").enabled(markers))
         .item(PopupItem::new("stretch-guides", "Calculate transient guides").enabled(audio))

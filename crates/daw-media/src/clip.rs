@@ -197,10 +197,16 @@ impl Clip {
 
     /// Frames `range` mixed to one channel, reading a streamed clip's pages as needed.
     pub fn mono(self: &Arc<Self>, range: std::ops::Range<usize>) -> Vec<f32> {
+        self.analysis_samples(range, daw_core::ChannelMode::Normal)
+    }
+
+    /// Analyse the channels the take plays. Multichannel picks have already
+    /// been decoded into this clip by the media pool.
+    pub fn analysis_samples(self: &Arc<Self>, range: std::ops::Range<usize>, mode: daw_core::ChannelMode) -> Vec<f32> {
         let range = range.start.min(self.frames)..range.end.min(self.frames);
         let pinned = self.pin();
         let _ = self.ensure(range.clone());
-        let out = range.map(|i| self.frame(i).map_or(0.0, |[l, r]| (l + r) * 0.5)).collect();
+        let out = range.map(|i| self.frame(i).map_or(0.0, |frame| { let [l, r] = mode.apply(frame); (l + r) * 0.5 })).collect();
         drop(pinned);
         out
     }

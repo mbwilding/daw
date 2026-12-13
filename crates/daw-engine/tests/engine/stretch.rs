@@ -128,6 +128,26 @@ fn onset(x: &[f32]) -> f64 {
 }
 
 #[test]
+fn aligned_attacks_play_on_the_grid_without_audio_thread_allocations() {
+    use daw_core::StretchMode;
+    for mode in [StretchMode::Signalsmith, StretchMode::windowed(20.0, 5.0)] {
+        for source in [0.484, 0.512] {
+            let mut it = item(0.0, 1.0);
+            it.preserve_pitch = true;
+            it.stretch_mode = mode;
+            it.stretch = vec![StretchMarker::new(0.0, 0.0)];
+            for d in [-0.003, 0.0, 0.010] {
+                it.stretch.push(StretchMarker::new(0.5 + d, source + d));
+            }
+            it.stretch.push(StretchMarker::new(1.0, 1.0));
+            let out = play(&project(vec![it]), &hit(source, 1.0), RATE as usize, 256);
+            let error = onset(&out) - 0.5;
+            assert!(error.abs() < 0.001, "{mode:?} {source} {error}");
+        }
+    }
+}
+
+#[test]
 fn live_stretched_playback_matches_a_whole_take_stretched_at_once() {
     let src = chord(3.0);
     let lead = daw_engine::stretch::latency(RATE).output as i64;
