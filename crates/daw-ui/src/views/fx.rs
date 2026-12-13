@@ -799,6 +799,26 @@ mod tests {
     }
 
     #[test]
+    fn synth_node_centres_its_switch_and_keeps_the_scrollbar_clear_of_sources() {
+        for size in [(1280.0, 720.0), (1600.0, 1050.0)] {
+            let mut s = State::new();
+            s.add_track();
+            let id = s.project.tracks[0].id;
+            s.add_instrument(id, "Synthesiser");
+            s.show_fx(Some(id), 0);
+            let mut rt = rune_ui::Runtime::new(s, crate::app::view, size, rune_ui::Env::new(true, 1.0));
+            for i in 0..4 { rt.frame(i as f64 / 60.0); }
+            let mid = |key| crate::cursor::middle(&rt, key).1;
+            assert!((mid("block-0") - mid("block-on-0")).abs() <= 1.0);
+            let bottom = |key| {
+                let [_,y,_,h] = crate::cursor::rect(&rt, key);
+                y+h
+            };
+            assert!(bottom("syn-source-scroll") - bottom("syn-quick-Env 1") >= 8.0);
+        }
+    }
+
+    #[test]
     fn builtin_chain_controls_fit_a_laptop_window() {
         for kind in Builtin::KINDS {
             let mut s = State::new();

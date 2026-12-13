@@ -1753,8 +1753,8 @@ pub fn view(s: &State, id: Inst, syn: &Synthesiser, title: El) -> El {
         .chain((0..MACROS as u8).map(ModSource::Macro))
         .chain(more_sources(syn));
     let strip = row().key("syn-source-strip").w_full().min_w(0.0).center_y().gap(6.0)
-        .child(text("DRAG TO MODULATE").font(TINY).color(FAINT()))
-        .child(crate::kit::scroll_bar_x(row().key("syn-source-scroll").grow(1.0).min_w(0.0).gap(4.0).scroll_x().scroll_edge_fade(16.0)
+        .child(text("DRAG TO MODULATE").font(TINY).color(FAINT()).pb(9.0))
+        .child(crate::kit::scroll_bar_x(row().key("syn-source-scroll").pb(9.0).grow(1.0).min_w(0.0).gap(4.0).scroll_x().scroll_edge_fade(16.0)
             .children(sources.map(|src| {
                 let name = src.label();
                 chip(&format!("syn-quick-{name}"), &name, s.synth_source == src, source_color(src),

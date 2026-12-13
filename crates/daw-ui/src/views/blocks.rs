@@ -15,7 +15,7 @@ use rune_ui::{Color, DragPayload, El, ElementShader, LineCap, Path, PopupItem, P
 /// The narrowest and widest a block gets: each is as wide as its name, up to the widest.
 const BW_MIN: f32 = 58.0;
 const BW_MAX: f32 = 200.0;
-const GX: f32 = 54.0;
+const GX: f32 = 44.0;
 const PAD: f32 = 6.0;
 const IO: f32 = 44.0;
 
@@ -100,7 +100,7 @@ pub struct Grid {
 
 /// How wide a block needs to be for `f`'s name beside its power switch, roughly.
 fn block_w(f: &FxSlot) -> f32 {
-    (f.name.chars().count() as f32 * 7.6 + 42.0).clamp(BW_MIN, BW_MAX)
+    (f.name.chars().count() as f32 * 7.6 + 48.0).clamp(BW_MIN, BW_MAX)
 }
 
 /// How tall the board is with full blocks, so a panel can tell whether they fit.
@@ -281,12 +281,14 @@ fn block(s: &State, g: &Grid, owner: Option<TrackId>, k: usize, f: &FxSlot, focu
     let power = power_switch(format!("block-on-{k}"), f, if g.tall { 20.0 } else { 16.0 })
         .on_press(move |s: &mut State| toggle_bypass(s, owner, k));
     let bw = block_wide(g, k);
-    let meter = el().h(3.0).w_full().radius(1.5).fill(fg(0.06)).child(el().h_full().w_full().radius(1.5).fill(color.alpha(if on { 0.9 } else { 0.25 })).live_w_frac(level(s, From::Slot(k))));
+    let detail = g.tall.then(|| subtitle(s, f)).flatten();
+    let top = if !g.tall { 7.0 } else if detail.is_some() { 5.0 } else { (g.bh - 20.0) / 2.0 };
+    let meter = el().absolute(8.0, g.bh - 7.0).h(3.0).w(bw - 16.0).radius(1.5).fill(fg(0.06)).child(el().h_full().w_full().radius(1.5).fill(color.alpha(if on { 0.9 } else { 0.25 })).live_w_frac(level(s, From::Slot(k))));
     let face = col()
         .key(format!("block-{k}"))
         .size(bw, g.bh)
-        .padding(if g.tall { 8.0 } else { 7.0 })
-        .gap(3.0)
+        .pl(if g.tall { 8.0 } else { 7.0 }).pr(12.0).pt(top)
+        .gap(2.0)
         .radius(12.0)
         .fill(if focused { color.alpha(0.16) } else { fg(0.035) })
         .border(if focused { 1.5 } else { 1.0 }, if focused { color.alpha(0.8) } else { color.alpha(if on { 0.35 } else { 0.12 }) })
@@ -295,8 +297,7 @@ fn block(s: &State, g: &Grid, owner: Option<TrackId>, k: usize, f: &FxSlot, focu
         .label(f.name.clone())
         .help("Click to edit, drag onto a cable to move it there, right click for more")
         .child(row().gap(6.0).center_y().child(power).child(text(f.name.clone()).font(BODY).color(if on { TEXT() } else { FAINT() }).truncate().grow(1.0).min_w(0.0)).children(oversample_badge(f)))
-        .children(subtitle(s, f).filter(|_| g.tall).map(|t| text(t).font(TINY).color(if on { TEXT_2() } else { GHOST() }).truncate().min_w(0.0)))
-        .child(el().grow(1.0))
+        .children(detail.map(|t| text(t).font(TINY).color(if on { TEXT_2() } else { GHOST() }).truncate().min_w(0.0)))
         .children(g.tall.then_some(meter))
         .on_press(move |s: &mut State| s.fx_focus = Some(k))
         .focusable(true)
