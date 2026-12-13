@@ -222,3 +222,27 @@ One set of 15 renders in REAPER 7.86 at 48 kHz, using two instances of Plini 2.0
 The reverb-enabled differences ranged from −51.19 to −42.13 dBFS RMS. A separate earlier batch with reverb enabled showed much less variation, with a median of −86.67 dBFS RMS. This is consistent with different initial states or modulation inside the effect. The measurements cannot establish the plug-in's internal mechanism. Keep the bypass and reverb-off controls when evaluating host changes. A single wet render is an unreliable target for a null test.
 
 For timing, extend both looping items to 24 seconds without parameter automation. Render to stereo 48 kHz 24-bit WAV, rotating the order of the three executables across three runs. Include process startup, plug-in loading, file output and exit. The median times on this machine were 2.189 seconds before export optimisation, 2.174 seconds afterwards and 3.454 seconds in REAPER. The daw files include a one-second tail, the REAPER files end at 24 seconds. Startup costs and plug-in variability limit how far these results generalise.
+
+## Built-in processor checks
+
+Run the native probes alone by omitting the paths. This example uses the VST3 host directly and does not require REAPER.
+
+```powershell
+cargo run --locked --profile fast -p daw-engine --example effect_probe -- `
+  'C:/Program Files/Common Files/VST3/FabFilter/FabFilter Pro-Q 4.vst3' `
+  'C:/Program Files/Common Files/VST3/iZotope/Ozone 12 Imager.vst3' `
+  'C:/Program Files/Common Files/VST3/FabFilter/FabFilter Saturn 2.vst3'
+```
+
+Each processor gets opposing left and right sines at amplitude 0.25, 48 kHz, in blocks of up to 256 frames. The probe measures the last half of each one-second tone. The following side gains in dB came from a local run. Timings depend on machine load.
+
+| Processor | 100 Hz | 500 Hz | 1 kHz | 2 kHz | 10 kHz | 11 kHz |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| EQ | 0.07 | 1.88 | 6.00 | 1.87 | 0.05 | 0.04 |
+| Pro-Q 4 | 0.13 | 2.83 | 6.00 | 2.83 | 0.12 | 0.10 |
+| Utility at 50% width | -6.02 | -6.02 | -6.02 | -6.02 | -6.02 | -6.02 |
+| Ozone 12 Imager at -50% | -6.02 | -6.02 | -6.02 | -6.02 | -6.02 | -6.02 |
+
+Both bells used 1 kHz, +6 dB and displayed Q of 1. The curves differ away from the centre. The width comparison covers the global setting only.
+
+At 11 kHz, the third harmonic folds to 15 kHz. With +18 dB drive the built-in Saturation measured -15.5 dBc there at normal quality and -125.8 dBc at 4x, adding 39 frames of latency. Saturn 2 at its initial settings measured -47.3 dBc. Its transfer curve and drive differ, so these values cannot rank the processors. This test isolates one frequency component. It does not establish full-band alias rejection or mix equivalence.
