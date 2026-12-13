@@ -19,6 +19,8 @@ pub struct FxUi<S> {
     pub hover_cursor: Option<(&'static str, rune_ui::Cursor)>,
     /// The limiter editor leaves out its scrolling display.
     pub limiter_compact: bool,
+    /// Expand the current effect's graph while keeping its toolbar in reach.
+    pub graph_focus: bool,
     pub sat_band: Option<usize>,
     pub sat_grab: Option<crate::editors::saturation::SatGrab>,
     /// Which of the X-shaper's two curves the saturation editor draws.
@@ -69,7 +71,7 @@ pub struct FxUi<S> {
 
 impl<S> Default for FxUi<S> {
     fn default() -> Self {
-        FxUi { fx_lives: FxLives::default(), fx_grab: None, typing: None, fx_view: FxView::default(), analyser: AnalyserSettings::default(), hover_cursor: None, limiter_compact: false, sat_band: None, sat_grab: None, sat_curve: 0, mb_band: None, mb_grab: None, sweep_live: [0.0; daw_dsp::SWEEP_READINGS], filter_piano: false, delay_tap: None, delay_filter: None, delay_grab: None, delay_tapped: std::collections::VecDeque::new(), filter_sel: None, filter_picked: 0, filter_grab: None, filter_rect: None, filter_range: crate::editors::filter::RANGE, reverb_band: None, reverb_post: false, reverb_grab: None, reverb_range: 1, reverb_piano: false, reverb_freeze_held: None, eq_band: None, eq_range: 18.0, eq_grab: None, eq_ghost: None, eq_sketch: None, eq_clipboard: None, eq_piano: false, grab_peaks: Vec::new() }
+        FxUi { fx_lives: FxLives::default(), fx_grab: None, typing: None, fx_view: FxView::default(), analyser: AnalyserSettings::default(), hover_cursor: None, limiter_compact: false, graph_focus: false, sat_band: None, sat_grab: None, sat_curve: 0, mb_band: None, mb_grab: None, sweep_live: [0.0; daw_dsp::SWEEP_READINGS], filter_piano: false, delay_tap: None, delay_filter: None, delay_grab: None, delay_tapped: std::collections::VecDeque::new(), filter_sel: None, filter_picked: 0, filter_grab: None, filter_rect: None, filter_range: crate::editors::filter::RANGE, reverb_band: None, reverb_post: false, reverb_grab: None, reverb_range: 1, reverb_piano: false, reverb_freeze_held: None, eq_band: None, eq_range: 18.0, eq_grab: None, eq_ghost: None, eq_sketch: None, eq_clipboard: None, eq_piano: false, grab_peaks: Vec::new() }
     }
 }
 

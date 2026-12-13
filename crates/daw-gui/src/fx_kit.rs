@@ -257,6 +257,17 @@ pub fn controls(groups: impl IntoIterator<Item = El>) -> El {
     row().key("fx-cards").w_full().h(CARDS_H).scroll_x().scroll_edge_fade(28.0).child(row().w_full().h(CARDS_H).gap(GAP).children(groups))
 }
 
+/// Keep the selected band's main dials next to the node in graph focus.
+pub fn band_tools(display: El, knobs: Vec<El>, [w, h]: [f32; 2], [x, y]: [f32; 2], color: Color) -> El {
+    let width = DIAL_W * knobs.len() as f32 + 16.0;
+    if w < width + 48.0 || h < 176.0 || x < 0.0 || x > w { return display }
+    let left = if x + width + 28.0 <= w { x + 18.0 } else { x - width - 18.0 };
+    let top = (y - 52.0).clamp(6.0, h - 124.0);
+    let controls = row().key("fx-band-tools").absolute(left.clamp(6.0, w - width - 6.0), top)
+        .size(width, 104.0).center().radius(12.0).fill(WELL().alpha(0.97)).border(1.0, color.alpha(0.6)).children(knobs);
+    el().w_full().h(h).child(display).child(controls)
+}
+
 /// The index of `b`'s parameter called `name`.
 pub fn param_named(b: &Builtin, name: &str) -> Option<usize> {
     b.params().iter().position(|p| p.name == name)
@@ -1016,10 +1027,18 @@ pub const TABS_H: f32 = 28.0;
 /// How tall the display is: whatever the title and the cards leave of the editor's room, the
 /// way a plugin's window gives its spare height to its graph.
 pub fn display_h<S: FxHost>(s: &S) -> f32 {
-    match s.ui().fx_lives.room.get()[1] {
-        room if room > 0.0 => (room - HEAD_H - CARDS_H - TABS_H - 3.0 * GAP).max(MIN_H).floor(),
-        _ => H,
-    }
+    let [width, height] = s.ui().fx_lives.room.get();
+    if height <= 0.0 { return H }
+    if !S::DOCKED { return (height - HEAD_H - CARDS_H - 2.0 * GAP).max(MIN_H).floor() }
+    let head = if width > 0.0 && width < 820.0 { 2.0 * HEAD_H } else { HEAD_H };
+    let gap = editor_gap(height);
+    let bottom = if s.ui().graph_focus { 0.0 } else { CARDS_H + gap };
+    (height - head - TABS_H - bottom - 2.0 * gap).max(if height < 336.0 { 76.0 } else { MIN_H }).floor()
+}
+
+/// Leave room for dial readouts in laptop-sized docks.
+pub fn editor_gap(height: f32) -> f32 {
+    if height > 0.0 && height < 336.0 { 4.0 } else { GAP }
 }
 
 

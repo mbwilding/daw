@@ -85,6 +85,7 @@ pub fn hidden(s: &State, src: &Source) -> bool {
 
 /// Open source `i`, closing the others unless they stay open; or close it if it's open.
 pub fn press(s: &mut State, i: usize) {
+    s.fx_ui.graph_focus = false;
     if !s.settings.keep_mod_open {
         s.mod_more.clear();
         s.mod_tab = if s.mod_tab == Some(i) { None } else { Some(i) };
@@ -101,6 +102,7 @@ pub fn press(s: &mut State, i: usize) {
 
 /// Open source `i`, as when it's just been added.
 pub fn show(s: &mut State, i: Option<usize>) {
+    s.fx_ui.graph_focus = false;
     match (s.mod_tab, i) {
         (Some(open), Some(_)) if s.settings.keep_mod_open => {
             s.mod_more.retain(|&j| j != open);
@@ -113,6 +115,7 @@ pub fn show(s: &mut State, i: Option<usize>) {
 
 /// Close every source, as when their numbering changes.
 pub fn close_all(s: &mut State) {
+    s.fx_ui.graph_focus = false;
     s.mod_tab = None;
     s.mod_more.clear();
 }

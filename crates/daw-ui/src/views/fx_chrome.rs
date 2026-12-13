@@ -188,7 +188,7 @@ pub fn head(s: &State, owner: Option<TrackId>, slot: usize) -> El {
     };
     let kind = s.chain(owner).get(slot).and_then(|f| f.builtin).map_or("", |b| b.kind());
     let on = s.fx_chrome.instances;
-    let instances = fx_kit::toggle("fx-instances", &format!("All {kind}s"), on, TEAL(), "Every one of these in the project: open one, or lay its curve over this one's", |s: &mut State| s.fx_chrome.instances = !s.fx_chrome.instances);
+    let instances = fx_kit::toggle("fx-instances", &format!("All {kind}s"), on, TEAL(), "Every one of these in the project: open one, or lay its curve over this one's", |s: &mut State| { s.fx_ui.graph_focus = false; s.fx_chrome.instances = !s.fx_chrome.instances; });
     row().gap(6.0).center_y().child(presets).child(ab(s, owner, slot)).child(instances)
 }
 

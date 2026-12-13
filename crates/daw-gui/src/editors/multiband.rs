@@ -371,5 +371,13 @@ pub fn view<S: FxHost>(s: &S, owner: Option<TrackId>, slot: usize, m: &Multiband
         })
         .cursor(s.ui().mb_grab.map(|g| g.part.cursor(true)).or(s.ui().hovered("multiband")).unwrap_or(Cursor::Default));
     let shown = crate::cursor::hover::<S>(shown, "multiband", move |s, p| read::<Multiband>(s, owner, slot).and_then(|m| hit(&m, crate::fx_view::view_at(s, owner, slot), s.ui().mb_band, p.x, p.w)).map_or(Cursor::Default, |(_, part)| part.cursor(false)));
-    editor(s, owner, slot, shown, mb_bar(s, owner, slot, m), band_panel(s, owner, slot, m))
+    let cards = if s.ui().graph_focus { rune_ui::el() } else { band_panel(s, owner, slot, m) };
+    let shown = if let Some(i) = selected.filter(|_| s.ui().graph_focus && s.ui().mb_grab.is_none()) {
+        let b = m.bands[i];
+        let origin = [v.x((b.low * b.high).sqrt(), w), h * 0.5];
+        let indices = (2..=4).map(|j| PARAMS * i + j);
+        let knobs = fx_kit::knobs_in::<S>(owner, slot, &Builtin::Multiband(*m), indices, band_color(i));
+        fx_kit::band_tools(shown, knobs, [w, h], origin, band_color(i))
+    } else { shown };
+    editor(s, owner, slot, shown, mb_bar(s, owner, slot, m), cards)
 }

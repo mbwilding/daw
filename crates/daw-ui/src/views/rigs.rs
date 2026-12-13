@@ -17,6 +17,7 @@ impl State {
             self.notice = Some("Master has parallel outputs. Choose the final routing before adding a limiter.".into());
             return;
         }
+        self.mastering = true;
         if let Some(i) = master.iter().position(|f| matches!(f.builtin, Some(Builtin::Limiter(_)))) {
             self.show_fx(None, i);
             self.notice = Some("Opened the existing master limiter".into());

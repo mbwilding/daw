@@ -18,7 +18,7 @@ pub fn full_screen_button(on: bool) -> El {
 /// flow, the project's other instances, and full screen.
 pub fn frame(s: &State, owner: Option<TrackId>, slot: usize, display: El, bar: El, cards: El) -> El {
     let (name, bypass) = s.chain(owner).get(slot).map_or((String::new(), false), |f| (f.name.clone(), f.bypass));
-    let width = s.fx_ui.fx_lives.room.get()[0];
+    let [width, height] = s.fx_ui.fx_lives.room.get();
     let narrow = width > 0.0 && width < 820.0;
     let presets = super::fx_chrome::head(s, owner, slot);
     let head = row()
@@ -44,7 +44,25 @@ pub fn frame(s: &State, owner: Option<TrackId>, slot: usize, display: El, bar: E
         None => cards,
     };
     let flow = super::modulation_flow::overlay(s, owner, slot);
-    col().key(super::modulation_flow::HOST).grow(1.0).min_w(0.0).gap(GAP).child(head).child(display).child(super::modulation::tabs(s, owner, slot)).child(cards).children(flow)
+    let focused = s.fx_ui.graph_focus;
+    let graph = crate::kit::text_button("fx-graph-focus", if focused { "Show controls" } else { "Expand graph" }, focused.then_some(CYAN()))
+        .help("Toggle the full-height graph")
+        .on_press(|s: &mut State| s.fx_ui.graph_focus = !s.fx_ui.graph_focus);
+    let nav = row().key("fx-navigation").w_full().h(TABS_H).center_y().gap(8.0)
+        .child(graph)
+        .child(row().key("fx-sources").min_w(0.0).grow(1.0).scroll_x().scroll_edge_fade(14.0)
+            .child(super::modulation::tabs(s, owner, slot)))
+        .children((width >= 640.0).then(|| {
+            let live = &s.fx_ui.fx_lives;
+            row().center_y().gap(7.0)
+                .child(text("IN").font(TINY).color(FAINT()))
+                .child(crate::kit::meter::horizontal(&live.input_level, 60.0, 5.0, CYAN()))
+                .child(text("OUT").font(TINY).color(FAINT()))
+                .child(crate::kit::meter::horizontal(&live.out.mono, 60.0, 5.0, TEAL()))
+                .child(text("−∞").w(46.0).font(MONO).color(TEXT_2()).live_text(&live.out.readout))
+        }));
+    col().key(super::modulation_flow::HOST).grow(1.0).min_w(0.0).gap(editor_gap(height))
+        .child(head).child(display).child(nav).children((!focused).then_some(cards)).children(flow)
 }
 
 pub fn key_button(s: &State, id: TrackId, slot: usize) -> El {

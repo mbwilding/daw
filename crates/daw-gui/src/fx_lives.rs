@@ -236,6 +236,7 @@ pub struct FxLives {
     hist: RefCell<History>,
     /// The watched effect's output level on each channel.
     pub out: Meter,
+    pub input_level: Level,
     /// The watched limiter's loudest true peak since its readings were reset.
     pub peak: LiveText,
     /// The colours of the watched limiter's momentary, short-term, integrated, loudest momentary
@@ -293,6 +294,7 @@ impl Default for FxLives {
                 ..History::default()
             }),
             out: Meter::default(),
+            input_level: Level::default(),
             peak: LiveText::new("−∞".to_string()),
             tones: std::array::from_fn(|_| Live::new(crate::theme::TEXT())),
             stats: std::array::from_fn(|_| LiveText::new("−∞".to_string())),
@@ -343,6 +345,7 @@ impl FxLives {
 
     pub fn apply_watch(&self, watch: Option<(&[f32], &[f32], f32)>) {
         let (spectrum, changes, input) = watch.unwrap_or((&[], &[], 0.0));
+        self.input_level.set(crate::kit::scale::fill(daw_core::mix::gain_to_db(input)));
         self.follow_dynamics(input, changes.first().copied().unwrap_or(0.0));
         follow_curve(&mut self.held.borrow_mut(), spectrum, &self.curve, self.span.get());
         let full = crate::fx_kit::CHANGE_DB;

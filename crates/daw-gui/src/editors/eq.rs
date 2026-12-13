@@ -822,6 +822,14 @@ pub fn view<S: FxHost>(s: &S, owner: Option<TrackId>, slot: usize, e: &Eq) -> El
         }
         if over.is_some() || ghost.is_some() { Cursor::Grab } else { Cursor::Default }
     });
-    editor(s, owner, slot, shown, eq_bar(s, owner, slot, e), band_panel(s, owner, slot, e))
+    let cards = if s.ui().graph_focus { el() } else { band_panel(s, owner, slot, e) };
+    let shown = if let Some(i) = selected.filter(|_| s.ui().graph_focus && s.ui().eq_grab.is_none() && s.ui().eq_sketch.is_none()) {
+        let b = e.bands[i];
+        let origin = [v.x(b.freq, w), node_y(&b, h, range)];
+        let indices = [true, b.shape.has_gain(), b.shape.has_q()].into_iter().enumerate().filter_map(|(j, on)| on.then_some(3 * i + j));
+        let knobs = fx_kit::knobs_in::<S>(owner, slot, &Builtin::Eq(*e), indices, band_color(i));
+        fx_kit::band_tools(shown, knobs, [w, h], origin, band_color(i))
+    } else { shown };
+    editor(s, owner, slot, shown, eq_bar(s, owner, slot, e), cards)
 }
 

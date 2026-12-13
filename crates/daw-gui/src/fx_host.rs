@@ -24,6 +24,8 @@ pub struct CaptureTools {
 
 pub trait FxHost: Sized + 'static {
     /// What the editors keep while shown.
+    /// Standalone plug-in windows omit the dock navigation and modulation tabs.
+    const DOCKED: bool = false;
     fn ui(&self) -> &FxUi<Self>;
     fn ui_mut(&mut self) -> &mut FxUi<Self>;
     /// The built-in effect in slot `slot` of `owner`'s chain.

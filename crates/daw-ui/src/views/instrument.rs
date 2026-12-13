@@ -144,10 +144,6 @@ pub fn empty(id: TrackId) -> El {
 
 /// A built-in instrument's editor, with its name and the full screen button above.
 pub fn view(s: &State, at: Inst, f: &FxSlot, i: &Instrument) -> El {
-    let body = match i {
-        Instrument::Synthesiser(syn) => super::synthesiser::view(s, at, syn),
-        Instrument::Sampler(x) => sampler_panel(at, x),
-    };
     let head = row()
         .gap(8.0)
         .center_y()
@@ -155,5 +151,8 @@ pub fn view(s: &State, at: Inst, f: &FxSlot, i: &Instrument) -> El {
         .children(f.bypass.then(|| text("Bypassed").font(TINY).color(AMBER_TEXT())))
         .child(el().grow(1.0))
         .child(super::fx_kit::full_screen_button(s.fx_full));
-    col().gap(8.0).min_w(0.0).child(head).child(body)
+    match i {
+        Instrument::Synthesiser(syn) => super::synthesiser::view(s, at, syn, head),
+        Instrument::Sampler(x) => col().gap(8.0).min_w(0.0).child(head).child(sampler_panel(at, x)),
+    }
 }

@@ -481,7 +481,10 @@ fn editor(s: &State, owner: Option<TrackId>, focus: Option<usize>) -> El {
     let Some(f) = s.chain(owner).get(k) else { return el() };
     if let (Some(i), Some(track)) = (&f.instrument, owner) {
         let at = super::instrument::Inst { track, slot: k };
-        return col().key("fx-editor").grow(1.0).min_w(0.0).min_h(0.0).scroll(rune_ui::ScrollSpec::default()).child(super::instrument::view(s, at, f, i));
+        let viewport = col().key("fx-editor").grow(1.0).min_w(0.0).min_h(0.0);
+        let body = super::instrument::view(s, at, f, i);
+        return if matches!(i, daw_core::Instrument::Synthesiser(_)) { viewport.child(body) }
+            else { viewport.scroll(rune_ui::ScrollSpec::default()).child(body) };
     }
     s.fx_ui.fx_lives.graph.set([0.0, -60.0, 0.0]);
     let learning = s.midi.learning.filter(|t| t.owner == owner && t.fx == f.id).map(|t| t.param);
@@ -519,6 +522,11 @@ pub fn panel(s: &State) -> El {
         return crate::kit::empty_state(crate::kit::icon::PLUG, "No track selected", "Select a track to see its FX chain, or open the master's.");
     };
     let focus = s.focused_fx(owner);
+    let serial_master = owner.is_none() && s.fx_path(None).is_empty() && daw_core::flow::is_plain(&s.project.master.fx);
+    if s.mastering && serial_master && !s.project.master.fx.is_empty() {
+        return col().key("fx-panel").grow(1.0).min_h(0.0).min_w(0.0).gap(8.0).padding(12.0)
+            .child(super::mastering::header(s, focus)).child(editor(s, owner, focus));
+    }
     if s.fx_full {
         return col().key("fx-full").grow(1.0).w_full().h_full().min_h(0.0).padding(14.0).child(editor(s, owner, focus));
     }
@@ -558,13 +566,17 @@ pub fn panel(s: &State) -> El {
     let blocks = row().key("fx-blocks").grow(1.0).min_w(0.0).max_h(220.0).scroll(rune_ui::ScrollSpec::default()).child(super::blocks::view(s, owner, focus, tall));
     // Keep the header short when the dock has little vertical space.
     let width = s.lives.fx_panel.get()[0];
-    let buttons = if width > 0.0 && width < 1200.0 && (width < 600.0 || room >= 480.0) { col() } else { row() }.gap(6.0).child(add).children(parallel).child(rigs);
+    let buttons = if width > 0.0 && width < 1200.0 && (width < 600.0 || room >= 480.0) { col() } else { row() }.gap(6.0).child(add).children(parallel)
+        .children(serial_master.then(|| text_button("master-workspace", "Mastering", Some(CYAN())).on_press(|s: &mut State| {
+            if s.project.master.fx.is_empty() { s.mastering_chain(); } else { s.mastering = true; }
+        }))).child(rigs);
     let board = row().key("fx-header").w_full().gap(12.0).child(title).child(blocks).child(buttons);
     let board = if s.device_hover == Some(target) { board.radius(10.0).fill(CYAN().alpha(0.05)).border(1.5, CYAN().alpha(0.6)) } else { board };
     col().key("fx-panel").grow(1.0).min_h(0.0).gap(8.0).padding(12.0).child(super::devices::target(board, target)).children(super::capture_bar::bar(s)).children(super::pins::view(s, owner)).child(editor(s, owner, focus))
 }
 
 impl daw_gui::fx_host::FxHost for State {
+    const DOCKED: bool = true;
     fn ui(&self) -> &daw_gui::fx_ui::FxUi<State> {
         &self.fx_ui
     }
@@ -761,6 +773,29 @@ mod tests {
     use super::*;
 
     #[test]
+    fn expanding_graph_keeps_band_controls_and_preserves_sound() {
+        let mut s = State::new();
+        s.add_fx(None, "EQ");
+        s.show_fx(None, 0);
+        s.fx_full = true;
+        if let Some(Builtin::Eq(eq)) = s.project.master.fx[0].builtin.as_mut() {
+            s.fx_ui.eq_band = eq.add(daw_core::fx::EqBand::at(1000.0, 3.0));
+        }
+        let before = s.project.clone();
+        let mut rt = crate::cursor::window(s);
+        let mut clock = 0.1;
+        rt.frame(clock);
+        crate::cursor::click_with(&mut rt, "fx-graph-focus", Default::default(), &mut clock);
+        rt.frame(clock + 0.01);
+        assert!(rt.state.fx_ui.graph_focus);
+        let [x, y, w, h] = crate::cursor::rect(&rt, "fx-band-tools");
+        assert!(x >= 0.0 && y >= 0.0 && w > 0.0 && h > 0.0);
+        crate::cursor::click_with(&mut rt, "fx-graph-focus", Default::default(), &mut clock);
+        assert!(!rt.state.fx_ui.graph_focus);
+        assert_eq!(rt.state.project, before);
+    }
+
+    #[test]
     fn builtin_chain_controls_fit_a_laptop_window() {
         for kind in Builtin::KINDS {
             let mut s = State::new();
@@ -769,7 +804,7 @@ mod tests {
             let mut rt = rune_ui::Runtime::new(s, crate::app::view, (1280.0, 720.0), rune_ui::Env::new(true, 1.0));
             rt.frame(0.0);
             rt.frame(1.0 / 60.0);
-            for key in ["fx-chain-power", "fx-add", "fx-blocks"] {
+            for key in ["fx-chain-power", "fx-add", "fx-blocks", "fx-graph-focus"] {
                 let [x,y,w,h] = crate::cursor::rect(&rt, key);
                 assert!(x >= 0.0 && y >= 0.0 && w > 0.0 && h > 0.0 && x+w <= 1281.0 && y+h <= 721.0, "{kind} {key} {x} {y} {w} {h}");
             }

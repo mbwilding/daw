@@ -20,6 +20,7 @@ use rune_ui::{Color, Drag, El, Phase, PopupItem, PopupMenu, Shape, Tx, WheelEven
 pub enum SynthTab {
     #[default]
     Sound,
+    Sources,
     Matrix,
     Effects,
     Voicing,
@@ -27,11 +28,12 @@ pub enum SynthTab {
 }
 
 impl SynthTab {
-    const ALL: [SynthTab; 5] = [SynthTab::Sound, SynthTab::Mixer, SynthTab::Matrix, SynthTab::Effects, SynthTab::Voicing];
+    const ALL: [SynthTab; 6] = [SynthTab::Sound, SynthTab::Sources, SynthTab::Mixer, SynthTab::Matrix, SynthTab::Effects, SynthTab::Voicing];
 
     fn name(self) -> &'static str {
         match self {
             SynthTab::Sound => "Sound",
+            SynthTab::Sources => "Modulate",
             SynthTab::Matrix => "Matrix",
             SynthTab::Effects => "Effects",
             SynthTab::Voicing => "Voicing",
@@ -628,7 +630,6 @@ fn more_sources(syn: &Synthesiser) -> impl Iterator<Item = ModSource> + '_ {
 /// beneath, one big editor for the source picked and the macros beside it. Every tab is also a
 /// handle to drag onto a dial.
 fn modulation(s: &State, syn: &Synthesiser, id: Inst) -> El {
-    let tabs = (0..ENVS as u8).map(ModSource::Env).chain((0..LFOS as u8).map(ModSource::Lfo)).map(|src| handle(s, src, 56.0));
     let more = more_sources(syn).map(|src| handle(s, src, (src.label().len() as f32 * 6.5 + 20.0).max(56.0))).collect::<Vec<_>>();
     let panel = match s.synth_source {
         ModSource::Env(i) => env_panel(syn, id, i as usize),
@@ -649,7 +650,6 @@ fn modulation(s: &State, syn: &Synthesiser, id: Inst) -> El {
         .radius(10.0)
         .fill(fg(0.025))
         .border(1.0, fg(0.06))
-        .child(row().gap(4.0).min_w(0.0).scroll_x().scroll_edge_fade(28.0).children(tabs))
         .child(row().gap(4.0).min_w(0.0).scroll_x().scroll_edge_fade(28.0).children(more))
         .child(
             row()
@@ -1722,7 +1722,7 @@ fn sound(s: &State, syn: &Synthesiser, id: Inst) -> El {
     }
 }
 
-pub fn view(s: &State, id: Inst, syn: &Synthesiser) -> El {
+pub fn view(s: &State, id: Inst, syn: &Synthesiser, title: El) -> El {
     let fx = s.project.track(id.track).and_then(|t| t.fx.get(id.slot)).map(|f| f.id);
     MIDI.with(|m| {
         *m.borrow_mut() = match fx {
@@ -1730,7 +1730,7 @@ pub fn view(s: &State, id: Inst, syn: &Synthesiser) -> El {
             None => (Vec::new(), None),
         }
     });
-    let tabs = row().key("syn-tabs").min_w(0.0).w_full().gap(4.0).flex_wrap().children(SynthTab::ALL.map(|t| {
+    let tabs = row().key("syn-tabs").min_w(0.0).grow(1.0).gap(4.0).scroll_x().scroll_edge_fade(14.0).children(SynthTab::ALL.map(|t| {
         let name = if t == SynthTab::Matrix && !syn.matrix.is_empty() { format!("Matrix ({})", syn.matrix.len()) } else { t.name().to_string() };
         chip(&format!("syn-tab-{}", t.name()), &name, s.synth_tab == t, CYAN(), t.name(), if t == SynthTab::Matrix { 94.0 } else { 76.0 })
             .on_press(move |s: &mut State| s.synth_tab = t)
@@ -1739,16 +1739,34 @@ pub fn view(s: &State, id: Inst, syn: &Synthesiser) -> El {
         SynthTab::Sound => col()
             .gap(10.0)
             .min_w(0.0)
-            .child(sound(s, syn, id))
-            .children(s.synth_osc_focus.filter(|&o| syn.oscs.has(o)).map(|o| super::synth_oscillator::details(s, syn, id, o)))
             .children(s.wt_editor.as_ref().filter(|e| e.at == id).map(|e| super::wavetable_edit::panel(s, e, fx_kit::band_color(e.osc))))
-            .child(modulation(s, syn, id)),
-        SynthTab::Matrix => col().gap(10.0).child(matrix(syn, id)).child(modulation(s, syn, id)),
-        SynthTab::Effects => col().gap(10.0).child(effects(s, syn, id)).child(modulation(s, syn, id)),
+            .child(sound(s, syn, id))
+            .children(s.synth_osc_focus.filter(|&o| syn.oscs.has(o)).map(|o| super::synth_oscillator::details(s, syn, id, o))),
+        SynthTab::Sources => modulation(s, syn, id),
+        SynthTab::Matrix => matrix(syn, id),
+        SynthTab::Effects => effects(s, syn, id),
         SynthTab::Voicing => voicing(s, syn, id),
-        SynthTab::Mixer => col().gap(10.0).child(super::synth_mixer::view(s, syn, id)).child(modulation(s, syn, id)),
+        SynthTab::Mixer => super::synth_mixer::view(s, syn, id),
     };
-    col().gap(10.0).min_w(0.0).child(tabs).child(body)
+    let sources = (0..ENVS as u8).map(ModSource::Env)
+        .chain((0..LFOS as u8).map(ModSource::Lfo))
+        .chain((0..MACROS as u8).map(ModSource::Macro))
+        .chain(more_sources(syn));
+    let strip = row().key("syn-source-strip").w_full().min_w(0.0).center_y().gap(6.0)
+        .child(text("DRAG TO MODULATE").font(TINY).color(FAINT()))
+        .child(row().key("syn-source-scroll").grow(1.0).min_w(0.0).gap(4.0).scroll_x().scroll_edge_fade(16.0)
+            .children(sources.map(|src| {
+                let name = src.label();
+                chip(&format!("syn-quick-{name}"), &name, s.synth_source == src, source_color(src),
+                    format!("Edit {name} or drag onto a dial"), (name.len() as f32 * 6.5 + 16.0).max(52.0))
+                    .on_press(move |s: &mut State| { s.synth_source = src; s.synth_tab = SynthTab::Sources; })
+                    .drag_payload(SourceDrag(src)).drag_preview_label(name)
+            })));
+    let nav = row().w_full().center_y().gap(12.0).child(title).child(tabs);
+    col().gap(8.0).min_w(0.0).min_h(0.0).grow(1.0).child(nav)
+        .child(col().key(format!("syn-page-{}", s.synth_tab.name())).min_w(0.0).min_h(0.0).grow(1.0)
+            .scroll(rune_ui::ScrollSpec::default()).child(body))
+        .child(strip)
 }
 
 #[cfg(test)]
@@ -1826,6 +1844,6 @@ mod tests {
         s.undo();
         s.undo();
         assert_eq!(s.synthesiser(id).unwrap().matrix.len(), before);
-        let _ = view(&s, id, s.synthesiser(id).unwrap());
+        let _ = view(&s, id, s.synthesiser(id).unwrap(), el());
     }
 }

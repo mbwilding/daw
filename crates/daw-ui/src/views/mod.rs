@@ -59,6 +59,8 @@ pub mod js_gfx;
 #[cfg(test)]
 mod limiter;
 pub mod matrix;
+pub mod mastering;
+pub mod master_audition;
 #[cfg(test)]
 mod multiband_level;
 pub mod mixer;

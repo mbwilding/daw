@@ -46,6 +46,8 @@ pub struct State {
     pub dock: Dock,
     /// The FX tab shows the master's chain rather than the selected track's.
     pub fx_master: bool,
+    pub mastering: bool,
+    pub audition: Option<views::master_audition::Audition>,
     /// A take's or the track's input chain the FX tab shows in place of the track's own, while
     /// the track holding it stays selected.
     pub fx_extra: Option<TrackId>,
@@ -589,6 +591,8 @@ impl State {
             fx_ui: Default::default(),
             dock: Dock::Mixer,
             fx_master: false,
+            mastering: false,
+            audition: None,
             fx_extra: None,
             fx_focus: Some(0),
             fx_place: None,
@@ -1476,6 +1480,7 @@ impl State {
         self.freezing = None;
         self.gluing = None;
         self.matching = None;
+        self.audition = None;
         self.fx_picker = None;
         self.project = project;
         for slot in self.project.tracks.iter_mut().flat_map(|t| t.fx.iter_mut()) {
@@ -1851,7 +1856,7 @@ pub(crate) fn tick(s: &mut State, t: f64) -> bool {
     s.fit_piano();
     let mut rebuild = s.poll_project_io() | s.poll_missing() | s.notice_tick(t) | s.pace_effects(dt) | s.collab_tick(t);
     rebuild |= s.surfaces_tick(t, dt) | s.colour_poll();
-    rebuild |= s.media_poll() | s.render_poll() | s.freeze_poll() | s.glue_poll() | s.transients_poll() | s.split_preview_tick() | s.subproject_poll() | s.resolve_param_lanes() | s.eq_match_poll() | s.palette_poll() | s.panels_poll() | s.record_poll() | s.plugin_scan_poll() | s.code_poll() | s.capture_poll() | s.models_poll() | s.browser.poll() | s.pictures_poll() | s.thumbs.poll();
+    rebuild |= s.media_poll() | s.render_poll() | s.freeze_poll() | s.glue_poll() | s.transients_poll() | s.split_preview_tick() | s.subproject_poll() | s.resolve_param_lanes() | s.eq_match_poll() | views::master_audition::poll(s) | s.palette_poll() | s.panels_poll() | s.record_poll() | s.plugin_scan_poll() | s.code_poll() | s.capture_poll() | s.models_poll() | s.browser.poll() | s.pictures_poll() | s.thumbs.poll();
     let routing = s.ease_slots(dt);
     rebuild |= routing;
     if s.engine.is_some() {
@@ -2849,6 +2854,11 @@ pub fn run(options: Options) {
                 s.mod_tab = None;
             }),
             ("fx-modulation-envelope", |s| mod_scene(s, 1)),
+            ("mastering", |s| {
+                crate::demo::items(s);
+                s.mastering_chain();
+                s.fx_full = true;
+            }),
             ("fx-limiter", |s| builtin_scene(s, "Limiter")),
             ("fx-limiter-compact", |s| {
                 builtin_scene(s, "Limiter");
@@ -3125,6 +3135,13 @@ pub fn run(options: Options) {
                 let id = s.selected;
                 crate::views::fx_kit::change::<daw_core::fx::Tone>(s, id, 0, "Tone", crate::kit::Gesture::Step, |t| (t.wave, t.freq, t.level_db) = (daw_core::fx::ToneWave::Saw, 220.0, -12.0));
             }),
+            ("fx-eq-focus", |s| {
+                fx_scene(s);
+                s.fx_full = true;
+                s.fx_ui.graph_focus = true;
+                s.fx_ui.eq_band = Some(2);
+            }),
+            ("synthesiser-modulate", |s| synth_scene(s, crate::views::synthesiser::SynthTab::Sources)),
             ("fx-eq-dynamic", |s| {
                 fx_scene(s);
                 let id = s.project.tracks[1].id;
