@@ -628,9 +628,9 @@ pub fn view(s: &State, p: &Prefs) -> El {
                         .h_full()
                         .gap(8.0)
                         .child(kit::field::search(&format!("{key}-search"), &p.search, "Find an option", search_edit))
-                        .child(col().key(format!("{key}-pages")).grow(1.0).min_h(0.0).radius(10.0).fill(fg(0.03)).padding(6.0).scroll(ScrollSpec::default()).child(list)),
+                        .child(crate::kit::scroll_bar(col().key(format!("{key}-pages")).grow(1.0).min_h(0.0).radius(10.0).fill(fg(0.03)).padding(6.0).scroll(ScrollSpec::default()).child(list))),
                 )
-                .child(col().key(format!("{key}-body-{}", if searching { usize::MAX } else { p.page })).grow(1.0).min_w(0.0).h_full().radius(10.0).fill(fg(0.03)).scroll(ScrollSpec::default()).child(body)),
+                .child(crate::kit::scroll_bar(col().key(format!("{key}-body-{}", if searching { usize::MAX } else { p.page })).grow(1.0).min_w(0.0).h_full().radius(10.0).fill(fg(0.03)).scroll(ScrollSpec::default()).child(body))),
         )
         .child(
             row()

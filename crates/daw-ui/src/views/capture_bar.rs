@@ -154,7 +154,7 @@ pub fn bar(s: &State) -> Option<El> {
     let close = fx_kit::action("capture-close", "✕", "Don't capture", 30.0).on_press(|s: &mut State| s.capture_setup = None);
     let runs = setup.knobs.iter().map(|k| k.values.len().max(1)).product::<usize>().min(setup.passes.max(1));
     let total = (runs > 1).then(|| text(format!("{runs} settings · {:.0} min", runs as f32 * setup.secs / 60.0)).font(SMALL).color(FAINT()));
-    Some(row().gap(8.0).center_y().scroll_x().scroll_edge_fade(24.0).child(text(format!("Capture {} as", setup.name.trim_end_matches(" capture"))).font(SMALL).color(TEXT_2())).child(gear).child(chain).child(bass).child(size).child(length).child(di).children(di_clear).children(knobs).children(total).child(el().grow(1.0)).child(start).child(close))
+    Some(crate::kit::scroll_bar_x(row().gap(8.0).center_y().scroll_x().scroll_edge_fade(24.0).child(text(format!("Capture {} as", setup.name.trim_end_matches(" capture"))).font(SMALL).color(TEXT_2())).child(gear).child(chain).child(bass).child(size).child(length).child(di).children(di_clear).children(knobs).children(total).child(el().grow(1.0)).child(start).child(close)))
 }
 
 /// The bar setting up a capture of real gear on a loop: the channels it's patched between, the
@@ -175,5 +175,5 @@ fn gear_bar(s: &State, setup: &Setup, l: &crate::reamp::Loop) -> El {
     let size = picker("capture-size", &Size::ALL, Size::name, setup.size, Some(AMBER()), |s: &mut State, v| edit(s, |c| c.size = v));
     let start = fx_kit::action("capture-start", "Capture", "Check the level, time the loop, play the signal through the gear and train a model of it", 80.0).fill(AMBER().alpha(0.18)).on_press(|s: &mut State| begin(s, false));
     let close = fx_kit::action("capture-close", "\u{2715}", "Don't capture", 30.0).on_press(|s: &mut State| s.capture_setup = None);
-    row().gap(8.0).center_y().scroll_x().scroll_edge_fade(24.0).child(text("Capture gear on").font(SMALL).color(TEXT_2())).child(output).child(input).child(level).child(check).children(heard).child(gear).child(size).child(el().grow(1.0)).child(start).child(close)
+    crate::kit::scroll_bar_x(row().gap(8.0).center_y().scroll_x().scroll_edge_fade(24.0).child(text("Capture gear on").font(SMALL).color(TEXT_2())).child(output).child(input).child(level).child(check).children(heard).child(gear).child(size).child(el().grow(1.0)).child(start).child(close))
 }

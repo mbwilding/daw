@@ -241,7 +241,7 @@ pub fn view(s: &State) -> El {
         .child(save)
         .child(text_button("code-close", "Close", None).on_press(|s: &mut State| s.close_code()));
     let failed = d.failed.as_ref().map(|e| text(format!("The last save didn't compile, so its slots still run the code before it: {e}")).key("code-failed").font(SMALL).color(REC()).wrap().w_full().px(10.0).py(4.0));
-    let code = col().key(SCROLL).grow(1.0).min_w(0.0).h_full().scroll_xy().child(editor(s, d));
+    let code = crate::kit::scroll_bars_xy(col().key(SCROLL).grow(1.0).min_w(0.0).h_full().scroll_xy().child(editor(s, d)));
     col().w_full().h_full().min_h(0.0).child(bar).child(kit::hairline()).children(failed).child(row().grow(1.0).min_h(0.0).child(code).child(problems(d)))
 }
 
@@ -406,5 +406,5 @@ fn problems(d: &Doc) -> El {
         .h_full()
         .min_h(0.0)
         .child(text(head).font(LABEL).color(FAINT()).px(10.0).py(8.0))
-        .child(col().key("code-problem-list").grow(1.0).min_h(0.0).gap(1.0).px(4.0).scroll(rune_ui::ScrollSpec::default()).children(rows))
+        .child(crate::kit::scroll_bar(col().key("code-problem-list").grow(1.0).min_h(0.0).gap(1.0).px(4.0).scroll(rune_ui::ScrollSpec::default()).children(rows)))
 }

@@ -133,7 +133,7 @@ pub fn view(s: &State) -> El {
         .gap(8.0)
         .padding(16.0)
         .child(row().justify_between().center_y().child(kit::caption("Routing matrix")).child(text("Rows send to columns: click to add or remove").font(SMALL).color(FAINT())))
-        .child(col().key("matrix-scroll").grow(1.0).min_h(0.0).scroll_xy().child(grid))
+        .child(crate::kit::scroll_bars_xy(col().key("matrix-scroll").grow(1.0).min_h(0.0).scroll_xy().child(grid)))
 }
 
 #[cfg(test)]

@@ -17,7 +17,7 @@ pub fn view(s: &State) -> El {
             .child(text_button("panels-new", "New panel script", Some(TEAL())).on_press_tx(|s: &mut State, tx: &mut Tx| super::menus::pick(s, "script-panel-new", tx)));
     }
     let panels = s.panels.iter().map(|p| panel(s, p));
-    col().key("script-panels").grow(1.0).min_h(0.0).padding(18.0).gap(22.0).scroll(rune_ui::ScrollSpec::default()).children(panels)
+    crate::kit::scroll_bar(col().key("script-panels").grow(1.0).min_h(0.0).padding(18.0).gap(22.0).scroll(rune_ui::ScrollSpec::default()).children(panels))
 }
 
 fn panel(s: &State, p: &Panel) -> El {

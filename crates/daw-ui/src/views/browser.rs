@@ -611,7 +611,7 @@ pub(crate) fn section(name: &str, rows: Vec<El>) -> Option<El> {
 }
 
 pub(crate) fn list(key: &str, body: El) -> El {
-    col().key(key).grow(1.0).min_h(0.0).scroll(rune_ui::ScrollSpec::default()).child(body)
+    crate::kit::scroll_bar(col().key(key).grow(1.0).min_h(0.0).scroll(rune_ui::ScrollSpec::default()).child(body))
 }
 
 fn searching(b: &Browser) -> Option<El> {
@@ -736,7 +736,7 @@ pub fn view(s: &State) -> El {
         .child(places)
         .child(drives)
         .child(heading)
-        .child(col().key("browser-list").grow(1.0).min_h(0.0).gap(2.0).scroll(rune_ui::ScrollSpec::default()).children(parent).child(body));
+        .child(crate::kit::scroll_bar(col().key("browser-list").grow(1.0).min_h(0.0).gap(2.0).scroll(rune_ui::ScrollSpec::default()).children(parent).child(body)));
     if let Some(sel) = b.selected.as_ref().and_then(|p| b.entries.iter().find(|e| &e.path == p)) {
         let ext = sel.path.extension().map(|e| e.to_string_lossy().to_uppercase()).unwrap_or_default();
         panel = panel.child(

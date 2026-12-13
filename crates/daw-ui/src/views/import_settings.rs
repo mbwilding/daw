@@ -211,7 +211,7 @@ pub fn view(s: &State, d: &Dialog) -> El {
                 .child(text_button("import-select-all", "Select all", None).on_press(|s: &mut State| select(s, true)))
                 .child(text_button("import-clear-all", "Clear all", None).on_press(|s: &mut State| select(s, false)))
                 .child(text(format!("{selected} selected")).font(SMALL).color(DIM())))
-            .child(list);
+            .child(kit::scroll_bar(list));
     }
     card = card.child(kit::dialog_actions([
         text_button("import-browse", "Browse…", None).on_press_tx(browse),
@@ -257,6 +257,30 @@ mod tests {
         before.save(&settings).unwrap();
         assert!(Dialog::startup(&settings, || panic!("existing profiles skip detection")).is_none());
         assert!(!load().first_launch);
+    }
+
+    #[test]
+    fn long_import_lists_have_a_draggable_bar_and_stationary_actions() {
+        let ini = daw_core::scratch::path("many-settings.ini");
+        let root = ini.parent().unwrap();
+        let mut data = String::from("[recent]\n");
+        for i in 1..=60 {
+            data.push_str(&format!("recent{i:02}={}/song{i}.rpp\n", root.display()));
+        }
+        std::fs::write(&ini, data).unwrap();
+        let mut s = State::new();
+        s.settings_import = Some(Dialog::load(Some(ini)));
+        let mut rt = crate::cursor::window(s);
+        rt.frame(0.5);
+        let before = crate::cursor::rect(&rt, "import-apply");
+        let top = crate::cursor::rect(&rt, "import-choice-0")[1];
+        let bar = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("scroll-bar")
+            && e.path.contains("import-settings-list-scroll-area")).expect("import scrollbar").rect;
+        assert!(bar[2] > 0.0 && bar[3] > 100.0);
+        let mut clock = 1.0;
+        crate::cursor::drag_with(&mut rt, (bar[0]+bar[2]/2.0, bar[1]+12.0), (0.0, 120.0), Default::default(), &mut clock);
+        assert!(crate::cursor::rect(&rt, "import-choice-0")[1] < top - 20.0);
+        assert_eq!(crate::cursor::rect(&rt, "import-apply"), before);
     }
 
     #[test]

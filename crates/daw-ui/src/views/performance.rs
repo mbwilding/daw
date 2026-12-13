@@ -190,7 +190,7 @@ fn table(s: &State, p: &Performance) -> El {
     let top = p.tracks.iter().map(|t| t.cpu).fold(0.0f32, f32::max);
     let head = cells(caption("Track"), el().w(BAR_W), "CPU".into(), "Latency".into(), "Held back".into()).px(10.0).opacity(0.7);
     let order = kit::segmented(&[(false, "Busiest first"), (true, "Track order")], s.perf.in_order, |s: &mut State, v| s.perf.in_order = v);
-    let rows = col().key("perf-rows").grow(1.0).min_h(0.0).gap(2.0).scroll(rune_ui::ScrollSpec::default()).children(tracks.into_iter().chain(master).map(|t| track_row(s, t, top, p.sample_rate)));
+    let rows = crate::kit::scroll_bar(col().key("perf-rows").grow(1.0).min_h(0.0).gap(2.0).scroll(rune_ui::ScrollSpec::default()).children(tracks.into_iter().chain(master).map(|t| track_row(s, t, top, p.sample_rate))));
     well()
         .grow(1.0)
         .min_h(0.0)

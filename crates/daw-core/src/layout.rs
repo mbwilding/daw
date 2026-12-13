@@ -74,7 +74,6 @@ impl Panel {
         Panel::ALL.into_iter().find(|p| p.id() == id)
     }
 
-    /// Its height docked under the arrange view, until it's dragged taller or shorter.
     /// The size its window opens at the first time, in points.
     pub fn window_size(self) -> (f32, f32) {
         match self {
@@ -127,9 +126,6 @@ pub const DOCK_MIN: f32 = 160.0;
 /// How tall the bottom panel is until it's dragged, whichever tab shows.
 pub const DOCK_H: f32 = 440.0;
 
-/// The FX chain starts taller, so its editors have room under the blocks.
-pub const FX_DOCK_H: f32 = 560.0;
-
 /// Panel sizes dragged away from their defaults.
 #[derive(Clone, PartialEq, Debug, Default, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct Sizes {
@@ -138,6 +134,9 @@ pub struct Sizes {
     /// The bottom panel's height, for tabs without one of their own.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dock: Option<f32>,
+    /// Keep saved individual heights available while the shared height is active.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub per_tab: bool,
     /// Each tab's own height, once it's been dragged.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub docks: BTreeMap<Panel, f32>,
@@ -145,7 +144,7 @@ pub struct Sizes {
 
 impl Sizes {
     pub fn is_empty(&self) -> bool {
-        self.browser.is_none() && self.dock.is_none() && self.docks.is_empty()
+        !self.per_tab && self.browser.is_none() && self.dock.is_none() && self.docks.is_empty()
     }
 
     pub fn browser(&self) -> f32 {
@@ -158,11 +157,17 @@ impl Sizes {
 
     /// How tall the bottom panel is while it shows `p`.
     pub fn dock_for(&self, p: Panel) -> f32 {
-        match self.docks.get(&p) {
-            Some(h) => h.max(DOCK_MIN),
-            None if p == Panel::Fx => self.dock().max(FX_DOCK_H),
-            None => self.dock(),
-        }
+        self.saved_height(p).unwrap_or(DOCK_H).max(DOCK_MIN)
+    }
+
+    pub fn saved_height(&self, p: Panel) -> Option<f32> {
+        if self.per_tab { self.docks.get(&p).copied().or(self.dock) }
+        else { self.dock.or_else(|| self.docks.get(&Panel::Mixer).copied()) }
+    }
+
+    pub fn resize_dock(&mut self, p: Panel, height: f32) {
+        if self.per_tab { self.docks.insert(p, height); }
+        else { self.dock = Some(height); }
     }
 }
 

@@ -418,7 +418,7 @@ pub fn view(s: &State, a: &Actions) -> El {
         .max_h(580.0)
         .gap(10.0)
         .child(kit::field::search("actions-search", &a.query, "Search actions", |s: &mut State| &mut s.actions.get_or_insert_with(Default::default).query))
-        .child(col().key("actions-list").w_full().max_h(420.0).gap(2.0).scroll(rune_ui::ScrollSpec::default()).children(rows).children(empty))
+        .child(crate::kit::scroll_bar(col().key("actions-list").w_full().max_h(420.0).gap(2.0).scroll(rune_ui::ScrollSpec::default()).children(rows).children(empty)))
         .child(
             row()
                 .w_full()
@@ -490,13 +490,13 @@ pub fn custom_view(s: &State, c: &Custom) -> El {
         .child(row().w_full().child(kit::field::plain("custom-name", &c.name, "Name", |s: &mut State| &mut s.custom.get_or_insert_with(Default::default).name)))
         .child(kit::field::check("custom-one-undo", "Undo everything it changes as one step", c.one_undo).on_press(|s: &mut State| s.custom_mut(|c| c.one_undo = !c.one_undo)))
         .child(kit::label("Runs, in order"))
-        .child(col().key("custom-steps").w_full().max_h(320.0).gap(3.0).scroll(rune_ui::ScrollSpec::default()).children(steps).children(none));
+        .child(crate::kit::scroll_bar(col().key("custom-steps").w_full().max_h(320.0).gap(3.0).scroll(rune_ui::ScrollSpec::default()).children(steps).children(none)));
     let right = col()
         .grow(1.0)
         .min_w(0.0)
         .gap(8.0)
         .child(kit::field::search("custom-search", &c.query, "Search actions to add", |s: &mut State| &mut s.custom.get_or_insert_with(Default::default).query))
-        .child(col().key("custom-pick").w_full().max_h(380.0).gap(1.0).scroll(rune_ui::ScrollSpec::default()).children(pick));
+        .child(crate::kit::scroll_bar(col().key("custom-pick").w_full().max_h(380.0).gap(1.0).scroll(rune_ui::ScrollSpec::default()).children(pick)));
     let remove = c.was.clone().map(|was| {
         kit::text_button("custom-delete", "Remove", Some(REC())).on_press(move |s: &mut State| {
             s.custom = None;

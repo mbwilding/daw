@@ -236,8 +236,8 @@ pub fn view(s: &State, width: f32) -> El {
         .child(el().grow(1.0)).children(crate::views::collab::pill(s)).child(status(s, summarise, compact));
     col().key("toolbar").w_full().px(if compact { 8.0 } else { 16.0 }).py(if compact { 5.0 } else { 9.0 })
         .gap(4.0).fill(PANEL().alpha(0.78)).backdrop_blur(crate::theme::blur(18.0)).child(head)
-        .children(stacked.then(|| row().key("transport-row").w_full().center_y().gap(8.0).scroll_x()
-            .child(transport(s, true)).child(el().grow(1.0)).child(time(s, true))))
+        .children(stacked.then(|| crate::kit::scroll_bar_x(row().key("transport-row").w_full().center_y().gap(8.0).scroll_x()
+            .child(transport(s, true)).child(el().grow(1.0)).child(time(s, true)))))
 }
 
 #[cfg(test)]

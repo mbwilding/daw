@@ -357,7 +357,7 @@ fn view(v: &View, cx: &mut Cx<View>) -> El {
     }
     v.ui.fx_lives.graph.set([0.0, -60.0, 0.0]);
     let body = daw_gui::editors::view(v, None, 0, &v.builtin);
-    let editor = col().key("fx-editor").w_full().h_full().padding(14.0).fill(PANEL()).scroll(ScrollSpec::default()).child(body);
+    let editor = daw_gui::kit::scroll_bar(col().key("fx-editor").w_full().h_full().padding(14.0).fill(PANEL()).scroll(ScrollSpec::default()).child(body));
     rune_plugin::el().w_full().h_full().child(editor).children(daw_gui::popup::layer(v))
 }
 

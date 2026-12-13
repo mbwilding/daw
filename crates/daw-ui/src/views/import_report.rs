@@ -38,9 +38,9 @@ pub fn view(s: &State) -> El {
         check(Some(t.id), &t.name, &t.fx);
         check(Some(t.id.input_chain()), &format!("{} input", t.name), &t.input_fx);
     }
-    let list = col().key("report-entries").max_h(360.0).w_full().gap(6.0).scroll(ScrollSpec::default())
+    let list = crate::kit::scroll_bar(col().key("report-entries").max_h(360.0).w_full().gap(6.0).scroll(ScrollSpec::default())
         .children(replace)
-        .children(rows(s).into_iter().map(|row| text(row).font(BODY).color(TEXT_2()).wrap().max_w(610.0)));
+        .children(rows(s).into_iter().map(|row| text(row).font(BODY).color(TEXT_2()).wrap().max_w(610.0))));
     let card = kit::dialog::<State>("import-report-dialog", "Import report", 660.0, 20.0)
         .gap(12.0).child(text("Import report").font(TITLE).color(TEXT())).child(list)
         .child(kit::dialog_actions([kit::text_button("report-close", "Close", Some(CYAN())).on_press(close)]));

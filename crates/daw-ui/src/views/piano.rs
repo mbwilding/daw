@@ -2980,7 +2980,7 @@ fn event_list(s: &State, item: &Item, anchor: f64) -> El {
                 }
             })
     });
-    col().key("event-list").grow(1.0).min_h(0.0).child(head).child(col().grow(1.0).min_h(0.0).gap(1.0).scroll(rune_ui::ScrollSpec::default()).children(rows))
+    col().key("event-list").grow(1.0).min_h(0.0).child(head).child(crate::kit::scroll_bar(col().grow(1.0).min_h(0.0).gap(1.0).scroll(rune_ui::ScrollSpec::default()).children(rows)))
 }
 
 /// REAPER's MIDI filter window (F): which notes show and can be edited.

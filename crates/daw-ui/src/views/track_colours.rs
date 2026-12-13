@@ -35,8 +35,8 @@ pub fn view(s: &State) -> El {
         .child(text("Track colour").font(SMALL).color(TEXT_2()))
         .child(tools)
         .child(el().w(1.0).h(18.0).fill(fg(0.12)))
-        .child(row().key("track-swatches").grow(1.0).min_w(0.0).center_y().gap(5.0).scroll_x().scroll_edge_fade(14.0)
-            .children(colours).children(custom))
+        .child(crate::kit::scroll_bar_x(row().key("track-swatches").grow(1.0).min_w(0.0).center_y().gap(5.0).scroll_x().scroll_edge_fade(14.0)
+            .children(colours).children(custom)))
 }
 
 #[cfg(test)]

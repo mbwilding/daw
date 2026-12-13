@@ -118,7 +118,7 @@ pub fn header(s: &State, focus: Option<usize>) -> El {
     let stat = |title: &str, value: &rune_ui::LiveText, w| row().center_y().gap(6.0)
         .child(text(title.to_string()).font(TINY).color(FAINT()))
         .child(text("−∞").font(MONO).color(TEXT()).w(w).live_text(value));
-    let tools = row().key("master-tools").min_w(0.0).w_full().gap(10.0).center_y().scroll_x().scroll_edge_fade(16.0)
+    let tools = crate::kit::scroll_bar_x(row().key("master-tools").min_w(0.0).w_full().gap(10.0).center_y().scroll_x().scroll_edge_fade(16.0)
         .child(text("MASTERING").font(NAME).color(TEAL()))
         .child(stat("Integrated", &live.integrated, 86.0))
         .child(stat("Short LUFS", &live.short_term, 48.0))
@@ -131,9 +131,9 @@ pub fn header(s: &State, focus: Option<usize>) -> El {
         .child(text_button("master-routing", "Routing", None).on_press_tx(|s: &mut State, tx: &mut Tx| {
             if s.fx_full { super::menus::pick(s, "fx-full", tx); }
             s.mastering = false;
-        }));
+        })));
     col().w_full().gap(5.0).child(tools).child(row().w_full().center_y().gap(6.0)
-        .child(row().key("master-modules").grow(1.0).min_w(0.0).scroll_x().scroll_edge_fade(16.0).gap(10.0).children(modules_row))
+        .child(crate::kit::scroll_bar_x(row().key("master-modules").grow(1.0).min_w(0.0).scroll_x().scroll_edge_fade(16.0).gap(10.0).children(modules_row)))
         .child(text_button("master-left-slot", "←", None).help("Move module earlier").on_press(|s: &mut State| shift(s, false)))
         .child(text_button("master-right-slot", "→", None).help("Move module later").on_press(|s: &mut State| shift(s, true)))
         .child(add))

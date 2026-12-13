@@ -221,7 +221,7 @@ pub fn view(s: &State) -> El {
                 .min_w(0.0)
                 .min_h(0.0)
                 .gap(6.0)
-                .child(col().key("groups-rows").grow(1.0).min_h(0.0).gap(6.0).scroll_xy().child(head).child(rows))
+                .child(crate::kit::scroll_bars_xy(col().key("groups-rows").grow(1.0).min_h(0.0).gap(6.0).scroll_xy().child(head).child(rows)))
                 .child(text("Click a cell to step through Both (leads and follows), Lead and Follow. A VCA lead's fader scales its followers without moving theirs; VCA pre scales a follower before its effects. No lead keeps a member that follows from leading. Hold Shift as you take a control to move it alone.").font(SMALL).color(FAINT()).wrap())
         }
     };

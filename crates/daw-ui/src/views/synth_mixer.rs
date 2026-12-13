@@ -213,5 +213,5 @@ pub fn view(s: &State, syn: &Synthesiser, id: Inst) -> El {
         .child(row().h(26.0).gap(8.0).center_y().child(text("ROUTING").font(TINY).color(FAINT())).child(el().grow(1.0)).children(unsolo).child(text("Pan law").font(SMALL).color(TEXT_2())).child(law))
         .child(flow(syn, &gates));
     let strips = row().gap(8.0).items_start().children((0..STRIPS).filter(|&k| shown(syn, k)).map(|k| strip(s, syn, id, k, &gates)));
-    col().key("syn-mixer").gap(10.0).child(routing).child(row().key("syn-mix-strips").w_full().scroll_x().scroll_edge_fade(28.0).child(strips))
+    col().key("syn-mixer").gap(10.0).child(routing).child(crate::kit::scroll_bar_x(row().key("syn-mix-strips").w_full().scroll_x().scroll_edge_fade(28.0).child(strips)))
 }

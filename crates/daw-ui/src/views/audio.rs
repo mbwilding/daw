@@ -253,7 +253,7 @@ fn channels(c: &Channels) -> El {
         }))));
     if c.naming {
         out = out.child(
-            col()
+            crate::kit::scroll_bar(col()
                 .key("audio-names")
                 .max_h(240.0)
                 .gap(6.0)
@@ -261,7 +261,7 @@ fn channels(c: &Channels) -> El {
                 .children((ins > 0).then(|| kit::caption("Inputs")))
                 .children(names(true, ins))
                 .child(kit::caption("Outputs"))
-                .children(names(false, outs)),
+                .children(names(false, outs))),
         );
     }
     out
@@ -306,7 +306,7 @@ pub fn view(s: &State, d: &AudioDialog) -> El {
     let card = kit::dialog::<State>("audio-dialog", "Audio device", 480.0, 20.0)
         .gap(14.0)
         .child(text("Audio device").font(TITLE).color(TEXT()))
-        .child(col().key("audio-options").w_full().gap(14.0)
+        .child(crate::kit::scroll_bar(col().key("audio-options").w_full().gap(14.0)
         .max_h((s.lives.work_h.get() - 104.0).clamp(170.0, 1000.0)).scroll(rune_ui::ScrollSpec::default())
         .child(label("Output"))
         .child(field("Audio system", picker("audio-host", &host_name, d.hosts.len() + 1, d.draft.host.clone().unwrap_or(DEFAULT.into()), hosts, |d, id| {
@@ -322,7 +322,7 @@ pub fn view(s: &State, d: &AudioDialog) -> El {
         .children(note.map(|n| text(format!("Note: {n}")).font(SMALL).color(AMBER_TEXT())))
         .children(fixed.map(|f| text(f).font(SMALL).color(DIM()).wrap().max_w(440.0)))
         .children(panel.then(|| row().child(kit::text_button("audio-driver-panel", "Driver settings", None).on_press(|s: &mut State| s.open_driver_panel()))))
-        .child(text("Smaller buffers lower latency but need more CPU headroom. Working ahead plays heavy sessions without dropouts while nothing is armed, at the cost of controls taking that long to be heard. Changing the sample rate reloads audio files.").font(SMALL).color(GHOST()).wrap().max_w(440.0)))
+        .child(text("Smaller buffers lower latency but need more CPU headroom. Working ahead plays heavy sessions without dropouts while nothing is armed, at the cost of controls taking that long to be heard. Changing the sample rate reloads audio files.").font(SMALL).color(GHOST()).wrap().max_w(440.0))))
         .child(kit::dialog_actions([kit::cancel("audio-cancel", close), kit::text_button("audio-apply", "Apply", Some(CYAN())).on_press(|s: &mut State| s.apply_audio())]));
     kit::scrim("audio-scrim", card, close)
 }

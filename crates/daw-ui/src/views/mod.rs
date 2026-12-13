@@ -382,7 +382,7 @@ impl State {
         // Keep the default arrangement viewport when the palette is visible.
         // Explicit panel heights always win.
         let mut h = sizes.dock_for(self.dock);
-        if sizes.dock.is_none() && !sizes.docks.contains_key(&self.dock) {
+        if sizes.saved_height(self.dock).is_none() {
             if !self.settings.hide_track_colours { h -= track_colours::HEIGHT; }
             if self.timing_height() > 0.0 { h -= self.timing_height() + arrange::ROW_H; }
         }

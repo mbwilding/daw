@@ -443,7 +443,7 @@ fn queue(s: &State) -> Option<El> {
             .w_full()
             .gap(6.0)
             .child(label(&format!("Queue, {}", s.render_queue.len())))
-            .child(col().w_full().gap(6.0).max_h(160.0).scroll(rune_ui::ScrollSpec::default()).children(rows))
+            .child(crate::kit::scroll_bar(col().w_full().gap(6.0).max_h(160.0).scroll(rune_ui::ScrollSpec::default()).children(rows)))
             .child(row().w_full().gap(10.0).justify_end().child(kit::text_button("render-queue-clear", "Clear", None).on_press(|s: &mut State| s.clear_render_queue())).child(run)),
     )
 }
@@ -734,7 +734,7 @@ fn matrix(s: &State) -> El {
         .gap(4.0)
         .child(section("Region render matrix"))
         .child(text(if ticked == 0 { "Tick what each region renders: the master mix, tracks, or both. Regions with nothing ticked aren't rendered; the entire project row renders across the whole project.".to_string() } else { format!("{ticked} files from {rows_ticked} rows") }).font(SMALL).color(DIM()).wrap())
-        .child(col().key("render-matrix-scroll").w_full().gap(2.0).max_h(220.0).scroll_xy().child(head).child(whole).children(rows))
+        .child(crate::kit::scroll_bars_xy(col().key("render-matrix-scroll").w_full().gap(2.0).max_h(220.0).scroll_xy().child(head).child(whole).children(rows)))
 }
 
 pub fn view(s: &State, d: &RenderDialog) -> El {
@@ -922,7 +922,7 @@ pub fn view(s: &State, d: &RenderDialog) -> El {
         vec![toggle("render-keep", spec.keep_existing, "Keep existing files, number new ones", true, |d| d.spec.keep_existing = !d.spec.keep_existing)],
     );
     let tall = (s.lives.work_h.get() + 40.0).clamp(360.0, 900.0);
-    let body = col()
+    let body = crate::kit::scroll_bar(col()
         .key("render-body")
         .w_full()
         .max_h(tall - 130.0)
@@ -951,7 +951,7 @@ pub fn view(s: &State, d: &RenderDialog) -> El {
         .child(col().w_full().gap(3.0).pt(6.0).children(names))
         .children((replaces > 0).then(|| text(if replaces == 1 { "One file is already there and will be replaced.".to_string() } else { format!("{replaces} files are already there and will be replaced.") }).key("render-replaces").font(SMALL).color(AMBER_TEXT())))
         .children(stats(s).map(|e| e.key("render-stats")))
-        .children(queue(s).map(|e| e.key("render-queue-list")));
+        .children(queue(s).map(|e| e.key("render-queue-list"))));
     let card = kit::dialog::<State>("render-dialog", "Render", 720.0, 20.0)
         .max_h(tall)
         .gap(10.0)

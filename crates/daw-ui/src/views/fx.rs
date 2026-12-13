@@ -415,7 +415,7 @@ fn plugin_body(s: &State, owner: Option<TrackId>, slot: usize, f: &FxSlot) -> El
             .min_h(0.0)
             .gap(10.0)
             .child(text(format!("{} isn't installed here, so you hear {host}'s render of this track. Its settings still change for everyone, and the render follows a moment later.", f.name)).font(SMALL).color(FAINT()).wrap().w_full())
-            .child(col().key("plugin-params").w_full().max_h(360.0).gap(6.0).scroll(rune_ui::ScrollSpec::default()).children(knobs));
+            .child(crate::kit::scroll_bar(col().key("plugin-params").w_full().max_h(360.0).gap(6.0).scroll(rune_ui::ScrollSpec::default()).children(knobs)));
     }
     let code = (f.format == PluginFormat::Js).then(|| {
         text_button("fx-plugin-code", "Edit code", Some(JS())).help("Open its code in the code editor; saving swaps every slot running it to the new code").on_press(move |s: &mut State| {
@@ -462,7 +462,7 @@ fn plugin_body(s: &State, owner: Option<TrackId>, slot: usize, f: &FxSlot) -> El
     let params = match (panel.params.is_empty(), panel.gfx.is_some()) {
         (true, _) => text("No parameters to show.").font(SMALL).color(FAINT()),
         (false, true) => col().key("plugin-params").gap(6.0).children(rows),
-        (false, false) => col().key("plugin-params").grow(1.0).min_h(0.0).gap(6.0).scroll(rune_ui::ScrollSpec::default()).children(rows),
+        (false, false) => crate::kit::scroll_bar(col().key("plugin-params").grow(1.0).min_h(0.0).gap(6.0).scroll(rune_ui::ScrollSpec::default()).children(rows)),
     };
     let sliders = panel.gfx.is_none() || s.js_gfx.sliders(key);
     let toggle = panel.gfx.map(|_| text_button("fx-js-sliders", "Sliders", sliders.then(TEAL)).help("Show its sliders beside its drawing").on_press(move |s: &mut State| s.toggle_js_sliders(key)));
@@ -484,7 +484,7 @@ fn editor(s: &State, owner: Option<TrackId>, focus: Option<usize>) -> El {
         let viewport = col().key("fx-editor").grow(1.0).min_w(0.0).min_h(0.0);
         let body = super::instrument::view(s, at, f, i);
         return if matches!(i, daw_core::Instrument::Synthesiser(_)) { viewport.child(body) }
-            else { viewport.scroll(rune_ui::ScrollSpec::default()).child(body) };
+            else { crate::kit::scroll_bar(viewport.scroll(rune_ui::ScrollSpec::default()).child(body)) };
     }
     s.fx_ui.fx_lives.graph.set([0.0, -60.0, 0.0]);
     let learning = s.midi.learning.filter(|t| t.owner == owner && t.fx == f.id).map(|t| t.param);
@@ -505,13 +505,13 @@ fn editor(s: &State, owner: Option<TrackId>, focus: Option<usize>) -> El {
         }
         Some(b) => daw_gui::editors::view(s, owner, k, b),
     });
-    col().key("fx-editor").grow(1.0).min_w(0.0).min_h(0.0).scroll(rune_ui::ScrollSpec::default()).child(body).on_layout_tx(|s: &mut State, r, tx| {
+    crate::kit::scroll_bar(col().key("fx-editor").grow(1.0).min_w(0.0).min_h(0.0).scroll(rune_ui::ScrollSpec::default()).child(body).on_layout_tx(|s: &mut State, r, tx| {
         s.embedded.viewport = Some(r);
         s.place_embedded();
         if !s.js_gfx.set_page(r[3]) {
             tx.live_only();
         }
-    })
+    }))
 }
 
 /// The height an editor wants, with the panel's padding and the gap above it.
@@ -563,7 +563,7 @@ pub fn panel(s: &State) -> El {
     let rigs = text_button("fx-rigs", "Rigs", Some(AMBER())).help("Insert a saved FX chain, replace this chain with a rig, or keep it as a rig").on_press_tx(move |s: &mut State, tx: &mut Tx| super::rigs::menu(s, owner, "fx-rigs", tx));
     let room = s.lives.fx_panel.get()[1];
     let tall = room <= 0.0 || room - super::blocks::tall_height(s.chain(owner)) >= EDITOR_H;
-    let blocks = row().key("fx-blocks").grow(1.0).min_w(0.0).max_h(220.0).scroll(rune_ui::ScrollSpec::default()).child(super::blocks::view(s, owner, focus, tall));
+    let blocks = crate::kit::scroll_bar(row().key("fx-blocks").grow(1.0).min_w(0.0).max_h(220.0).scroll(rune_ui::ScrollSpec::default()).child(super::blocks::view(s, owner, focus, tall)));
     // Keep the header short when the dock has little vertical space.
     let width = s.lives.fx_panel.get()[0];
     let buttons = if width > 0.0 && width < 1200.0 && (width < 600.0 || room >= 480.0) { col() } else { row() }.gap(6.0).child(add).children(parallel)

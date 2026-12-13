@@ -4504,7 +4504,8 @@ mod tests {
             let mut rt = crate::cursor::window(s);
             rt.frame(0.5);
             let arrange = crate::cursor::rect(&rt, "arrange");
-            let bar = crate::cursor::rect(&rt, "scroll-bar");
+            let bar = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("scroll-bar")
+                && e.path.contains("rows-scroll-area")).expect("arrange scrollbar").rect;
             assert!(bar[0] >= arrange[0] && bar[0] + bar[2] <= arrange[0] + arrange[2], "{n} tracks: the bar {bar:?} is inside the arranger {arrange:?}, not clipped off its edge");
             let rows = crate::cursor::rect(&rt, "rows");
             let below = crate::cursor::rect(&rt, "arrange-empty");

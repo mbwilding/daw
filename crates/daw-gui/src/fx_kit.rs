@@ -229,7 +229,7 @@ pub fn action(key: &str, label: &str, help: &str, w: f32) -> El {
 /// The bar under a display: how the effect works on the left, its sidechain key on the right.
 pub fn bar(left: impl IntoIterator<Item = El>, right: impl IntoIterator<Item = El>) -> El {
     let inner = row().w_full().gap(6.0).center_y().children(left).child(el().grow(1.0)).children(right);
-    row().key("fx-bar").grow(1.0).min_w(0.0).h(HEAD_H).center_y().scroll_x().scroll_edge_fade(24.0).child(inner)
+    crate::kit::scroll_bar_x(row().key("fx-bar").grow(1.0).min_w(0.0).h(HEAD_H).center_y().scroll_x().scroll_edge_fade(24.0).child(inner))
 }
 
 /// A card of controls, titled.
@@ -254,7 +254,7 @@ pub fn card(title: El, children: impl IntoIterator<Item = El>) -> El {
 
 /// The cards under an editor's display, on one row that scrolls sideways when too narrow.
 pub fn controls(groups: impl IntoIterator<Item = El>) -> El {
-    row().key("fx-cards").w_full().h(CARDS_H).scroll_x().scroll_edge_fade(28.0).child(row().w_full().h(CARDS_H).gap(GAP).children(groups))
+    crate::kit::scroll_bar_x(row().key("fx-cards").w_full().h(CARDS_H).scroll_x().scroll_edge_fade(28.0).child(row().w_full().h(CARDS_H).gap(GAP).children(groups)))
 }
 
 /// Keep the selected band's main dials next to the node in graph focus.

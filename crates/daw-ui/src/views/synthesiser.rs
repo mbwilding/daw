@@ -650,7 +650,7 @@ fn modulation(s: &State, syn: &Synthesiser, id: Inst) -> El {
         .radius(10.0)
         .fill(fg(0.025))
         .border(1.0, fg(0.06))
-        .child(row().gap(4.0).min_w(0.0).scroll_x().scroll_edge_fade(28.0).children(more))
+        .child(crate::kit::scroll_bar_x(row().gap(4.0).min_w(0.0).scroll_x().scroll_edge_fade(28.0).children(more)))
         .child(
             row()
                 .gap(16.0)
@@ -1705,7 +1705,7 @@ const BESIDE_W: f32 = 1150.0;
 /// noise to their left and the filter to their right, or below them when the editor is narrow.
 fn sound(s: &State, syn: &Synthesiser, id: Inst) -> El {
     let count = syn.oscs.count();
-    let oscs = row()
+    let oscs = crate::kit::scroll_bar_x(row()
         .key("syn-oscs")
         .gap(10.0)
         .items_start()
@@ -1713,7 +1713,7 @@ fn sound(s: &State, syn: &Synthesiser, id: Inst) -> El {
         .scroll_x()
         .scroll_edge_fade(28.0)
         .children(syn.oscs.slots().map(|o| super::synth_oscillator::panel(s, syn, id, o)))
-        .children((count < OSCS).then(|| super::synth_oscillator::add_panel(id, count)));
+        .children((count < OSCS).then(|| super::synth_oscillator::add_panel(id, count))));
     let room = s.fx_ui.fx_lives.room.get()[0];
     if room <= 0.0 || room >= BESIDE_W {
         row().gap(10.0).items_start().min_w(0.0).child(col().gap(10.0).child(sub_card(syn, id)).child(noise_card(syn, id))).child(oscs).child(filter_card(s, syn, id))
@@ -1730,11 +1730,11 @@ pub fn view(s: &State, id: Inst, syn: &Synthesiser, title: El) -> El {
             None => (Vec::new(), None),
         }
     });
-    let tabs = row().key("syn-tabs").min_w(0.0).grow(1.0).gap(4.0).scroll_x().scroll_edge_fade(14.0).children(SynthTab::ALL.map(|t| {
+    let tabs = crate::kit::scroll_bar_x(row().key("syn-tabs").min_w(0.0).grow(1.0).gap(4.0).scroll_x().scroll_edge_fade(14.0).children(SynthTab::ALL.map(|t| {
         let name = if t == SynthTab::Matrix && !syn.matrix.is_empty() { format!("Matrix ({})", syn.matrix.len()) } else { t.name().to_string() };
         chip(&format!("syn-tab-{}", t.name()), &name, s.synth_tab == t, CYAN(), t.name(), if t == SynthTab::Matrix { 94.0 } else { 76.0 })
             .on_press(move |s: &mut State| s.synth_tab = t)
-    }));
+    })));
     let body = match s.synth_tab {
         SynthTab::Sound => col()
             .gap(10.0)
@@ -1754,18 +1754,18 @@ pub fn view(s: &State, id: Inst, syn: &Synthesiser, title: El) -> El {
         .chain(more_sources(syn));
     let strip = row().key("syn-source-strip").w_full().min_w(0.0).center_y().gap(6.0)
         .child(text("DRAG TO MODULATE").font(TINY).color(FAINT()))
-        .child(row().key("syn-source-scroll").grow(1.0).min_w(0.0).gap(4.0).scroll_x().scroll_edge_fade(16.0)
+        .child(crate::kit::scroll_bar_x(row().key("syn-source-scroll").grow(1.0).min_w(0.0).gap(4.0).scroll_x().scroll_edge_fade(16.0)
             .children(sources.map(|src| {
                 let name = src.label();
                 chip(&format!("syn-quick-{name}"), &name, s.synth_source == src, source_color(src),
                     format!("Edit {name} or drag onto a dial"), (name.len() as f32 * 6.5 + 16.0).max(52.0))
                     .on_press(move |s: &mut State| { s.synth_source = src; s.synth_tab = SynthTab::Sources; })
                     .drag_payload(SourceDrag(src)).drag_preview_label(name)
-            })));
+            }))));
     let nav = row().w_full().center_y().gap(12.0).child(title).child(tabs);
     col().gap(8.0).min_w(0.0).min_h(0.0).grow(1.0).child(nav)
-        .child(col().key(format!("syn-page-{}", s.synth_tab.name())).min_w(0.0).min_h(0.0).grow(1.0)
-            .scroll(rune_ui::ScrollSpec::default()).child(body))
+        .child(crate::kit::scroll_bar(col().key(format!("syn-page-{}", s.synth_tab.name())).min_w(0.0).min_h(0.0).grow(1.0)
+            .scroll(rune_ui::ScrollSpec::default()).child(body)))
         .child(strip)
 }
 

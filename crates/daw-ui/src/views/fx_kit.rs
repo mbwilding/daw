@@ -30,7 +30,7 @@ pub fn frame(s: &State, owner: Option<TrackId>, slot: usize, display: El, bar: E
             .help(if bypass { "Enable this effect" } else { "Bypass this effect" })
             .on_press(move |s: &mut State| super::blocks::toggle_bypass(s, owner, slot)))
         .child(text(name).font(NAME).max_w(135.0).truncate().color(if bypass { FAINT() } else { TEXT() }))
-        .child(if narrow { row().key("fx-presets-scroll").grow(1.0).min_w(0.0).scroll_x().child(presets) } else { presets });
+        .child(if narrow { crate::kit::scroll_bar_x(row().key("fx-presets-scroll").grow(1.0).min_w(0.0).scroll_x().child(presets)) } else { presets });
     let full = full_screen_button(s.fx_full);
     let head = if narrow {
         col().w_full().child(head.child(full)).child(row().w_full().h(HEAD_H).center_y().child(bar))
@@ -50,8 +50,8 @@ pub fn frame(s: &State, owner: Option<TrackId>, slot: usize, display: El, bar: E
         .on_press(|s: &mut State| s.fx_ui.graph_focus = !s.fx_ui.graph_focus);
     let nav = row().key("fx-navigation").w_full().h(TABS_H).center_y().gap(8.0)
         .child(graph)
-        .child(row().key("fx-sources").min_w(0.0).grow(1.0).scroll_x().scroll_edge_fade(14.0)
-            .child(super::modulation::tabs(s, owner, slot)))
+        .child(crate::kit::scroll_bar_x(row().key("fx-sources").min_w(0.0).grow(1.0).scroll_x().scroll_edge_fade(14.0)
+            .child(super::modulation::tabs(s, owner, slot))))
         .children((width >= 640.0).then(|| {
             let live = &s.fx_ui.fx_lives;
             row().center_y().gap(7.0)

@@ -703,7 +703,7 @@ fn insert_list(s: &State, fx: &[FxSlot], owner: &str, id: Option<TrackId>, g: Ge
             .label(format!("Add insert to {owner}"))
             .child(text("+").font(SMALL).color(GHOST()))
             .on_press_tx(move |s: &mut State, tx: &mut rune_ui::Tx| s.open_fx_picker(id, tx));
-    let list = col().key(g.key(&format!("inserts-{}", id.map_or(0, |t| t.0)))).gap(4.0).grow(1.0).min_h(0.0).scroll(rune_ui::ScrollSpec::default()).children(slots).child(add);
+    let list = crate::kit::scroll_bar(col().key(g.key(&format!("inserts-{}", id.map_or(0, |t| t.0)))).gap(4.0).grow(1.0).min_h(0.0).scroll(rune_ui::ScrollSpec::default()).children(slots).child(add));
     let power = super::fx_chain::chain_switch(s, id, &g.key(&format!("inserts-power-{}", id.map_or(0, |t| t.0))));
     let title = row().h(22.0).center_y().justify_between().child(caption("Inserts")).children(power);
     col().gap(4.0).h(g.inserts as f32 * 28.0 + 22.0).child(title).child(list)
@@ -978,7 +978,7 @@ pub fn view(s: &State, g: Geo) -> El {
             kit::empty_state(icon::ROUTE, "Only the master so far", "Tracks you add show up here as channel strips.").grow(0.0).w(360.0).child(kit::text_button("mixer-add", "Add track", Some(CYAN())).on_press(|s: &mut State| s.add_track())),
         );
     }
-    col()
+    crate::kit::scroll_bar_x(col()
         .key(g.key("mixer"))
         .grow(1.0)
         .min_h(0.0)
@@ -988,7 +988,7 @@ pub fn view(s: &State, g: Geo) -> El {
         .label("Mixer: double click empty space to add a track, right click for the mixer's options")
         .on_double_press(|s: &mut State| s.add_track())
         .on_secondary_press(|s: &mut State, at, tx: &mut Tx| menus::show(s, menus::mixer_empty_menu(s), at, tx))
-        .child(col().gap(10.0).grow(1.0).min_h(0.0).items_center().children((!tracks.is_empty()).then(|| if s.settings.mixer_routing { routing(s, &tracks, g) } else { routing_folded() })).child(strip_row))
+        .child(col().gap(10.0).grow(1.0).min_h(0.0).items_center().children((!tracks.is_empty()).then(|| if s.settings.mixer_routing { routing(s, &tracks, g) } else { routing_folded() })).child(strip_row)))
 }
 
 fn track_spec<'a>(t: &'a Track, meter: &'a Meter, key: String, sub: String, index: usize) -> StripSpec<'a> {
@@ -1072,7 +1072,7 @@ pub fn compact(s: &State, g: Geo) -> El {
     }
     let g = g.arranged(s);
     let Drawn { at, .. } = drawn(s);
-    col().key("dock-mixer").w_full().grow(1.0).min_h(0.0).scroll_xy().scroll_edge_fade(24.0).label("Mixer: double click empty space to add a track").on_double_press(|s: &mut State| s.add_track()).child(
+    crate::kit::scroll_bars_xy(col().key("dock-mixer").w_full().grow(1.0).min_h(0.0).scroll_xy().scroll_edge_fade(24.0).label("Mixer: double click empty space to add a track").on_double_press(|s: &mut State| s.add_track()).child(
         row()
             .key("dock-mixer-strips")
             .min_h(g.height)
@@ -1082,7 +1082,7 @@ pub fn compact(s: &State, g: Geo) -> El {
             .items_stretch()
             .children(strips(s, g, at.clone()))
             .children(ghost(s, &at, 16.0 + g.lead(), 12.0, 16.0, g)),
-    )
+    ))
 }
 
 #[cfg(test)]

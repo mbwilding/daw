@@ -13,12 +13,26 @@ pub mod scale;
 pub mod surface;
 pub mod tabs;
 
-/// `viewport`, a vertical [`rune_ui::El::scroll`] viewport with a key, with a scroll bar always
-/// showing inside its right edge.
+// All standard viewports use the same overflow rule. Rune hides each
+// thumb when its contents fit and updates it without rebuilding the view.
+fn bar_style() -> rune_kit::ScrollBarStyle {
+    use crate::theme::fg;
+    rune_kit::ScrollBarStyle::native(fg(0.38), fg(0.65)).inside().always_visible()
+}
+
 #[track_caller]
 pub fn scroll_bar(viewport: rune_ui::El) -> rune_ui::El {
-    use crate::theme::fg;
-    rune_kit::ScrollBar::scroll_bar_styled(viewport, rune_kit::ScrollBarStyle::native(fg(0.22), fg(0.4)).inside().always_visible())
+    rune_kit::ScrollBar::scroll_bar_styled(viewport, bar_style())
+}
+
+#[track_caller]
+pub fn scroll_bar_x(viewport: rune_ui::El) -> rune_ui::El {
+    rune_kit::ScrollBar::scroll_bar_styled(viewport, bar_style().horizontal())
+}
+
+#[track_caller]
+pub fn scroll_bars_xy(viewport: rune_ui::El) -> rune_ui::El {
+    rune_kit::ScrollBar::scroll_bars_xy_styled(viewport, bar_style(), bar_style().horizontal())
 }
 
 /// Whether a press is the second of a pair, as [`rune_ui::El::on_double_press`] counts them:

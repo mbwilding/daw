@@ -2741,7 +2741,7 @@ pub enum LayoutAction {
     Float,
     /// Put `panel` back under the arrange view.
     Dock,
-    /// Set `browser_width` and `dock_height`, the bottom panel's height for every tab.
+    /// Set `browser_width` and `dock_height`, the bottom panel's shared height or the active tab's height in per-tab mode.
     Resize,
     /// Save the arrangement as `name`, replacing a layout of that name.
     Save,
@@ -2781,8 +2781,7 @@ fn layout(s: &mut State, a: LayoutArgs, cx: &mut Ctx) -> Result<Value, String> {
             }
             if let Some(h) = a.dock_height {
                 let h = h.min(s.dock_most()).max(DOCK_MIN);
-                s.settings.sizes.dock = Some(h);
-                s.settings.sizes.docks.insert(s.dock, h);
+                s.settings.sizes.resize_dock(s.dock, h);
             }
             s.save_settings();
         }

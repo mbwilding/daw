@@ -79,6 +79,12 @@ The render dialog can also add a render to the queue, which keeps the project as
 
 Settings, autosaves and crash reports live in `%APPDATA%\daw` on Windows, `~/Library/Application Support/daw` on macOS and `~/.local/share/daw` on Linux. Put an empty file named `portable` next to the program to keep them in a `data` folder beside it instead. If daw ever panics it writes a report with a backtrace and the latest log to the `crashes` folder there, says so on the next start, and Help > Show crash reports opens the folder. Reports stay on your machine.
 
+## Scrollbars and panel height
+
+Scrollbars stay visible on each axis where content extends beyond the viewport. Drag the thumb to move through a long list or across a wide editor. In the settings import window the actions stay in place while the choices scroll.
+
+Drag the top edge of the bottom panel to resize all tabs together. The Mixer, MIDI Editor, FX Chain and Analyser share a height by default. For separate heights, enable **More → Remember height per tab** or right-click a tab. Turning this off keeps the current height across tabs and retains your individual heights for later.
+
 ## Importing settings
 
 On first launch with a new profile, daw shows **REAPER detected** if it finds a REAPER configuration in the standard user folder. Choose **Not now** to skip the import. If the configuration cannot be read, choose **Browse** to locate another copy. Existing profiles skip automatic detection. Open **File → Import settings** or **Preferences → Plug-ins → Import settings from another DAW** to do this later. **Browse** also accepts a portable installation’s `reaper.ini`.

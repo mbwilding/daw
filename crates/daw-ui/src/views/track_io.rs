@@ -22,7 +22,7 @@ pub fn view(s: &State, owner: Option<TrackId>) -> El {
     let card = kit::dialog::<State>("io-window", &title, 780.0, 18.0)
         .gap(12.0)
         .child(row().w_full().center_y().justify_between().child(text(title.clone()).font(TITLE).color(TEXT())).child(close))
-        .child(col().key("io-body").max_h(640.0).scroll(rune_ui::ScrollSpec::default()).child(body(s, owner, "io")));
+        .child(crate::kit::scroll_bar(col().key("io-body").max_h(640.0).scroll(rune_ui::ScrollSpec::default()).child(body(s, owner, "io"))));
     kit::scrim("io-scrim", card, |s: &mut State| s.io_window = None)
 }
 

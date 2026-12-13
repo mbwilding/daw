@@ -89,6 +89,22 @@ pub(crate) fn add_send_menu(s: &State, id: daw_core::TrackId, anchor: &str, tx: 
     });
 }
 
+fn height_option(s: &State) -> PopupItem {
+    PopupItem::new("height-per-tab", "Remember height per tab").checked(s.settings.sizes.per_tab)
+}
+
+fn toggle_heights(s: &mut State) {
+    let height = s.dock_h();
+    let sizes = &mut s.settings.sizes;
+    sizes.per_tab = !sizes.per_tab;
+    if sizes.per_tab {
+        sizes.docks.entry(s.dock).or_insert(height);
+    } else {
+        sizes.dock = Some(height);
+    }
+    s.save_settings();
+}
+
 /// The dock's tabs: one per docked panel. Dragging a tab up out of the bar gives its panel a
 /// window of its own.
 fn tabs(s: &State) -> El {
@@ -102,10 +118,11 @@ fn tabs(s: &State) -> El {
                     s.float_panel(p, Some(tx));
                 }
             })
-            .on_secondary_press_local(move |_: &mut State, e: rune_ui::PointerEvent, tx: &mut Tx| {
-                let menu = PopupMenu::new().item(PopupItem::new("float", "Open in a window"));
+            .on_secondary_press_local(move |s: &mut State, e: rune_ui::PointerEvent, tx: &mut Tx| {
+                let menu = PopupMenu::new().item(PopupItem::new("float", "Open in a window")).item(height_option(s));
                 let menu = if p.core() { menu } else { menu.item(PopupItem::new("close", "Close tab")) };
                 tx.popup_menu(menu, e.window(), move |s: &mut State, id: Option<&str>, tx: &mut Tx| match id {
+                    Some("height-per-tab") => toggle_heights(s),
                     Some("float") => s.float_panel(p, Some(tx)),
                     Some("close") => s.close_tab(p),
                     _ => {}
@@ -135,7 +152,7 @@ fn edge() -> El {
                         rune_ui::Phase::Move => {
                             if let Some(from) = s.resize_from {
                                 let h = (from - d.dy).clamp(daw_core::layout::DOCK_MIN, s.dock_most());
-                                s.settings.sizes.docks.insert(s.dock, h);
+                                s.settings.sizes.resize_dock(s.dock, h);
                             }
                         }
                         _ => {
@@ -199,17 +216,19 @@ pub fn view(s: &State, mixer_geo: mixer::Geo) -> El {
         .py(6.0)
         .gap(6.0)
         .center_y()
-        .child(tabs(s))
-        .children(s.more_panels().next().is_some().then(|| {
-            kit::text_button("dock-more", "More ▾", None).help("Open another panel; it keeps a tab until you close it").on_press_tx(|s: &mut State, tx: &mut Tx| {
+        .child(kit::scroll_bar_x(tabs(s).key("dock-tab-list").min_w(0.0).shrink().scroll_x()))
+        .child({
+            kit::text_button("dock-more", "More ▾", None).help("Open another panel or change how tab heights are remembered").on_press_tx(|s: &mut State, tx: &mut Tx| {
                 let menu = s.more_panels().fold(PopupMenu::new(), |m, p| m.item(PopupItem::new(p.id(), p.name())));
+                let menu = menu.separator().item(height_option(s));
                 tx.popup_menu(menu, "dock-more", |s: &mut State, id: Option<&str>, _| {
-                    if let Some(p) = id.and_then(crate::app::Dock::parse) {
+                    if id == Some("height-per-tab") { toggle_heights(s); }
+                    else if let Some(p) = id.and_then(crate::app::Dock::parse) {
                         s.show_dock(p);
                     }
                 });
             })
-        }))
+        })
         .children((floating > 0).then(|| text(format!("{floating} in {}", if floating == 1 { "a window" } else { "windows" })).font(SMALL).color(FAINT()).px(8.0)))
         .child(el().grow(1.0))
         .children(shown.then(|| {
@@ -314,13 +333,14 @@ fn console(s: &State) -> El {
         .child(if empty {
             el().grow(1.0).center().child(text("Nothing logged yet").font(SMALL).color(FAINT()))
         } else {
-            col().key("console-lines").grow(1.0).min_h(0.0).scroll(rune_ui::ScrollSpec::stick_bottom()).child(rows)
+            crate::kit::scroll_bar(col().key("console-lines").grow(1.0).min_h(0.0).scroll(rune_ui::ScrollSpec::stick_bottom()).child(rows))
         });
     row().grow(1.0).min_h(0.0).gap(12.0).px(16.0).pb(12.0).child(facts).child(log)
 }
 
 #[cfg(test)]
 mod tests {
+    use super::{Dock, toggle_heights};
     use crate::app::State;
 
     #[test]
@@ -350,6 +370,28 @@ mod tests {
         for i in 0..4 {
             rt.frame(1.0 + i as f64 / 60.0);
         }
+    }
+
+    #[test]
+    fn shared_height_stays_put_and_independent_heights_survive_switching_modes() {
+        let mut s = State::new();
+        let initial = s.dock_h();
+        for panel in Dock::ALL {
+            s.dock = panel;
+            assert_eq!(s.dock_h(), initial);
+        }
+        s.settings.sizes.resize_dock(Dock::Mixer, 350.0);
+        s.dock = Dock::Fx;
+        assert_eq!(s.dock_h(), 350.0);
+        toggle_heights(&mut s);
+        s.settings.sizes.resize_dock(Dock::Fx, 515.0);
+        s.dock = Dock::Midi;
+        assert_eq!(s.dock_h(), 350.0);
+        toggle_heights(&mut s);
+        s.dock = Dock::Fx;
+        assert_eq!(s.dock_h(), 350.0);
+        toggle_heights(&mut s);
+        assert_eq!(s.dock_h(), 515.0);
     }
 
     #[test]

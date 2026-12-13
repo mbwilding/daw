@@ -193,7 +193,7 @@ pub fn view(s: &State, owner: Option<TrackId>) -> Option<El> {
         .children(pager(1, cols_what, s.routing_page[1], n))
         .child(text_button("routing-reset", "Each to its own", None).on_press(move |s: &mut State| s.reset_routing(owner, routing)))
         .child(text_button("routing-close", "Close", None).on_press(|s: &mut State| s.routing = None));
-    Some(col().key("routing").w_full().gap(8.0).padding(10.0).radius(10.0).fill(fg(0.025)).border(1.0, fg(0.07)).child(header).child(row().key("routing-grids").w_full().scroll(rune_ui::ScrollSpec::default()).child(body)))
+    Some(col().key("routing").w_full().gap(8.0).padding(10.0).radius(10.0).fill(fg(0.025)).border(1.0, fg(0.07)).child(header).child(crate::kit::scroll_bar(row().key("routing-grids").w_full().scroll(rune_ui::ScrollSpec::default()).child(body))))
 }
 
 #[cfg(test)]

@@ -1256,7 +1256,7 @@ impl State {
     /// The mixer docked and as tall as the window lets it be, so it lays out in full.
     pub fn big_mixer(&mut self) {
         self.show_dock(Dock::Mixer);
-        self.settings.sizes.docks.insert(Dock::Mixer, self.dock_most());
+        self.settings.sizes.resize_dock(Dock::Mixer, self.dock_most());
     }
 
     pub fn toggle_loop(&mut self) {
