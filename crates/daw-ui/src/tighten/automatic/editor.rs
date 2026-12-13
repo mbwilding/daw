@@ -71,6 +71,7 @@ impl Timing {
 
 impl State {
     pub(crate) fn cancel_timing(&mut self) {
+        self.timing.scope = None;
         self.timing.selection = None;
         self.timing.preview = None;
         self.timing.drag = None;
@@ -96,6 +97,7 @@ impl State {
     }
 
     pub(super) fn apply_timing(&mut self) -> Result<(), String> {
+        if let Some(reason) = self.timing_changed() { return Err(format!("{reason}. Reanalyse before applying.")) }
         let p = self.timing.preview.as_ref().ok_or("No timing preview")?;
         let items = p.items(self)?;
         if items.is_empty() { return Err("No timing changes at this strength".into()); }
@@ -109,6 +111,7 @@ impl State {
             self.timing.listening = listening;
             return Err(e.to_string())
         }
+        self.timing.scope = None;
         self.timing.preview = None;
         self.timing.drag = None;
         self.notice = Some(format!("Applied timing to {count} passes"));
@@ -178,6 +181,7 @@ impl State {
 
     pub(crate) fn timing_handles(&self, item: &Item, x: f32, w: f32, top: f32, h: f32) -> Option<El> {
         let p = self.timing.preview.as_ref()?;
+        if self.timing_changed().is_some() { return None }
         let (k,v) = p.passes.iter().enumerate().find(|(_,v)| v.id == item.id && v.take == item.active_take)?;
         if w <= 0.0 || h <= top { return None }
         let start = item.position;

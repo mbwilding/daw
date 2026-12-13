@@ -69,8 +69,8 @@ fn mixed_recording_profiles_respect_off_and_preview_even_in_a_linked_batch() {
         for (i, after) in [AfterRecording::Apply, AfterRecording::Preview, AfterRecording::Off].into_iter().enumerate() {
             let name = format!("rec{i}.wav");
             plucks(&mut s, &name, 480 + i * 200);
-            files.push(name.into());
             let t = s.project.tracks.last_mut().unwrap();
+            files.push((t.id, 0, name.into()));
             t.timing = Some(TimingProfile { after, ..Default::default() });
             if linked { t.items[0].group = 1; }
         }
@@ -83,6 +83,94 @@ fn mixed_recording_profiles_respect_off_and_preview_even_in_a_linked_batch() {
         assert!(s.project.tracks[2].items[0].stretch.is_empty());
         if linked { assert_eq!(s.project.tracks[0].items[0].stretch, s.project.tracks[1].items[0].stretch); }
     }
+}
+
+#[test]
+fn stale_panel_cannot_apply_to_the_old_selection_or_with_old_settings() {
+    let mut s = State::new();
+    plucks(&mut s, "first.wav", 480);
+    plucks(&mut s, "second.wav", 880);
+    let a = s.project.tracks[0].id;
+    let b = s.project.tracks[1].id;
+    s.open_timing_panel(a);
+    s.preview_selected().unwrap();
+    finish(&mut s);
+    s.toggle_timing_audio();
+    assert!(s.timing.listening.is_some());
+    s.timing.draft.sensitivity += 1;
+    s.timing_poll();
+    assert!(s.timing.listening.is_none());
+    assert!(s.apply_timing().is_err());
+    s.timing.draft.sensitivity -= 1;
+    assert_eq!(s.timing_changed(), None);
+    s.select_tracks(&[b]);
+    assert!(s.apply_timing().is_err());
+    s.preview_selected().unwrap();
+    finish(&mut s);
+    s.apply_timing().unwrap();
+    assert!(s.project.tracks[0].items[0].stretch.is_empty());
+    assert!(!s.project.tracks[1].items[0].stretch.is_empty());
+}
+
+fn amp_before_di() -> State {
+    use daw_core::group::{Group, GroupId, Membership, Role};
+    let mut s = State::new();
+    plucks(&mut s, "amp.wav", 900);
+    plucks(&mut s, "di.wav", 480);
+    let g = GroupId(s.project.alloc_id().0);
+    s.edit("Group", Edit::PutGroup { index: 0, group: Group { id: g, name: "Guitar".into(), color: daw_core::Rgb(0), on: true } });
+    for (i, role) in [Role::Follow, Role::Lead].into_iter().enumerate() {
+        let id = s.project.tracks[i].id;
+        s.edit("Role", Edit::SetMembership { id, membership: Membership { media: Some(role), ..Membership::new(g) } });
+    }
+    s
+}
+
+#[test]
+fn explicit_media_lead_wins_over_track_order_and_focus() {
+    let mut s = amp_before_di();
+    let amp = s.project.tracks[0].id;
+    let di = s.project.tracks[1].id;
+    s.select_tracks(&[di, amp]);
+    s.open_timing_panel(amp);
+    s.preview_selected().unwrap();
+    finish(&mut s);
+    let p = s.timing.preview.as_ref().unwrap();
+    assert_eq!(p.passes.len(), 2);
+    assert!(p.passes.iter().all(|pass| pass.link.0 == s.project.tracks[1].items[0].id));
+    s.apply_timing().unwrap();
+    assert_eq!(s.project.tracks[0].items[0].stretch, s.project.tracks[1].items[0].stretch);
+}
+
+#[test]
+fn recording_uses_pass_numbers_across_different_lane_histories_and_respects_lead_preview() {
+    let mut s = amp_before_di();
+    s.settings.record.guitar_timing = GuitarTiming::SurgicalApply;
+    s.project.tracks[1].timing = Some(TimingProfile { after: AfterRecording::Preview, ..Default::default() });
+    let mut files = Vec::new();
+    for (i, names) in [["amp.wav", "amp2.wav"], ["di.wav", "di2.wav"]].into_iter().enumerate() {
+        plucks(&mut s, names[1], 1000+i*200);
+        let second = s.project.tracks.pop().unwrap().items.remove(0);
+        let t = &mut s.project.tracks[i];
+        t.items.push(second);
+        for (pass, name) in names.into_iter().enumerate() {
+            t.items[pass].lane = (pass + 3*i) as u16;
+            files.push((t.id, pass, name.into()));
+        }
+    }
+    let original = s.project.clone();
+    s.queue_guitar_timing(files);
+    finish(&mut s);
+    assert_eq!(s.project, original);
+    let p = s.timing.preview.as_ref().unwrap();
+    assert_eq!(p.passes.len(), 4);
+    for it in &s.project.tracks[1].items {
+        assert_eq!(p.passes.iter().filter(|v| v.link.0 == it.id).count(), 2);
+    }
+    s.apply_timing().unwrap();
+    let tracks = &s.project.tracks;
+    for pass in 0..2 { assert_eq!(tracks[0].items[pass].stretch, tracks[1].items[pass].stretch); }
+    assert_ne!(tracks[0].items[0].stretch, tracks[0].items[1].stretch);
 }
 
 fn session() -> State {

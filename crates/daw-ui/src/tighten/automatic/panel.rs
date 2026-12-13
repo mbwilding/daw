@@ -48,7 +48,11 @@ impl State {
     }
 
     pub(crate) fn preview_selected(&mut self) -> Result<(), String> {
-        let track = self.timing.panel.ok_or("Choose a track")?;
+        let mut track = self.timing.panel.ok_or("Choose a track")?;
+        if let Some(id) = self.selected && !self.track_selected(track) {
+            track = id;
+            self.timing.panel = Some(id);
+        }
         if self.recording.is_some() || self.timing.pending.is_some() { return Err("Wait for recording to finish".into()) }
         let tracks = self.group_of(track);
         let mut ids = Vec::new();
@@ -60,8 +64,15 @@ impl State {
                 ids.extend(t.items.iter().filter(|it| it.audio_path().is_some()).map(|it| it.id));
             }
         }
-        // The focused DI leads its group even if the amp is earlier in track order.
-        ids.sort_by_key(|id| self.project.find_item(*id).is_none_or(|(t, _)| t != track));
+        // Prefer explicit media leads. For symmetric groups the focused
+        // track is the reference. Compute the reach once per selected track.
+        let mut reach = BTreeMap::new();
+        ids.sort_by_cached_key(|id| {
+            let owner = self.project.find_item(*id).map_or(track, |(t, _)| t);
+            let count = *reach.entry(owner).or_insert_with(|| if self.settings.no_item_grouping { 0 }
+                else { daw_core::group::media_tracks(&self.project, owner).len() });
+            (std::cmp::Reverse(count), owner != track)
+        });
         let mut seen = std::collections::BTreeSet::new();
         let mut jobs: Vec<Vec<(Item, Arc<Clip>)>> = Vec::new();
         let mut copies = BTreeMap::<_, Vec<usize>>::new();
@@ -116,7 +127,7 @@ impl State {
             }
             passes
         })?;
-        self.timing.selection = Some(Selection { revision: self.history.revision(), style, result, _keep_alive: keep_alive });
+        self.timing.selection = Some(Selection { scope: PanelScope::capture(self), revision: self.history.revision(), style, result, _keep_alive: keep_alive });
         Ok(())
     }
 }

@@ -31,11 +31,36 @@ pub struct Timing {
     listening: Option<Vec<(TrackId, usize, Item)>>,
     drag: Option<(usize, f64)>,
     selection: Option<Selection>,
+    scope: Option<PanelScope>,
     pending: Option<Job>,
     preview: Option<Preview>,
 }
 
+// Only panel previews follow selection and detector settings. Recording
+// previews always belong to the recorded passes, including hidden takes.
+struct PanelScope {
+    selected: Option<TrackId>,
+    tracks: std::collections::HashSet<TrackId>,
+    item: Option<ItemRef>,
+    items: Vec<ItemId>,
+    grouping_off: bool,
+    rule: daw_core::group::MediaMatch,
+}
+
+impl PanelScope {
+    fn capture(s: &State) -> Self {
+        Self { selected: s.selected, tracks: s.picked.clone(), item: s.item, items: s.picked_items.clone(),
+            grouping_off: s.settings.no_item_grouping, rule: s.settings.media_match }
+    }
+
+    fn matches(&self, s: &State) -> bool {
+        self.selected == s.selected && self.tracks == s.picked && self.item == s.item && self.items == s.picked_items
+            && self.grouping_off == s.settings.no_item_grouping && self.rule == s.settings.media_match
+    }
+}
+
 struct Selection {
+    scope: PanelScope,
     revision: u64,
     style: Style,
     result: Receiver<Vec<Pass>>,
@@ -47,7 +72,7 @@ struct Job {
     revision: u64,
     mode: GuitarTiming,
     style: Style,
-    files: Vec<PathBuf>,
+    files: Vec<(TrackId, usize, PathBuf)>,
     result: Option<Receiver<Vec<Pass>>>,
 }
 
@@ -145,7 +170,7 @@ impl State {
         self.project.track(id).and_then(|t| t.timing).map_or(self.settings.record.guitar_timing != GuitarTiming::Off, |p| p.after != AfterRecording::Off)
     }
 
-    pub(crate) fn queue_guitar_timing(&mut self, files: Vec<PathBuf>) {
+    pub(crate) fn queue_guitar_timing(&mut self, files: Vec<(TrackId, usize, PathBuf)>) {
         self.cancel_timing();
         self.timing.pending = Some(Job {
             revision: self.history.revision(), mode: self.settings.record.guitar_timing,
@@ -156,7 +181,20 @@ impl State {
         });
     }
 
+    fn timing_changed(&self) -> Option<&'static str> {
+        let scope = self.timing.scope.as_ref()?;
+        if !scope.matches(self) { return Some("Selection changed") }
+        let Style::Custom(profile, grid) = self.timing.preview.as_ref()?.style else { return None };
+        let draft = self.timing.draft;
+        (grid != self.grid || TimingProfile { strength: draft.strength, after: draft.after, ..profile } != draft)
+            .then_some("Settings changed")
+    }
+
     pub(crate) fn timing_poll(&mut self) -> bool {
+        if self.timing.listening.is_some() && self.timing_changed().is_some() {
+            self.toggle_timing_audio();
+            return true
+        }
         if let Some(track) = self.timing.panel {
             if self.project.track(track).is_none() {
                 self.timing.panel = None;
@@ -184,7 +222,10 @@ impl State {
                     Err(_) => self.notice = Some("Timing analysis stopped".into()),
                     Ok(passes) => {
                         let p = Preview { revision, style, passes, mixed: false, strength: style.strength() };
-                        if let Err(e) = self.show_timing(p, false) { self.notice = Some(e); }
+                        match self.show_timing(p, false) {
+                            Ok(()) => self.timing.scope = Some(selection.scope),
+                            Err(e) => self.notice = Some(e),
+                        }
                     }
                 }
             }
@@ -222,19 +263,21 @@ impl State {
             return true;
         }
         let mut clips = BTreeMap::new();
-        for file in &job.files {
+        for (track, slot, file) in &job.files {
             match self.media.status(file) {
                 Some(Status::Loading) => { self.timing.pending = Some(job); return false }
-                Some(Status::Ready(clip)) => { clips.insert(file.clone(), clip); }
+                Some(Status::Ready(clip)) => { clips.insert(file.clone(), (*track, *slot, clip)); }
                 _ => { self.notice = Some("Recording kept. Could not load every guitar pass.".into()); return true }
             }
         }
         let mut items = Vec::new();
         for track in &self.project.tracks {
+            if !self.timing_enabled(track.id) { continue }
+            let style = track.timing.map_or(job.style, |p| Style::Custom(p, self.grid));
             for it in &track.items {
-                if !self.timing_enabled(track.id) || it.locked || !it.takes.iter().any(|t| matches!(&t.source, Source::Audio { path, .. } if clips.contains_key(path))) { continue }
-                let style = track.timing.map_or(job.style, |p| Style::Custom(p, self.grid));
-                items.push((it.clone(), style, self.grouped_items(&[it.id])));
+                if it.locked || !it.takes.iter().any(|t| matches!(&t.source, Source::Audio { path, .. }
+                    if clips.get(path).is_some_and(|(owner, ..)| *owner == track.id))) { continue }
+                items.push((track.id, it.clone(), style, self.grouped_items(&[it.id])));
             }
         }
         let tempo = self.project.tempo.clone();
@@ -243,15 +286,18 @@ impl State {
             let map = TempoMap::new(tempo);
             let mut passes: Vec<Pass> = Vec::new();
             let mut linked = BTreeMap::new();
-            for (mut it, style, group) in items {
+            // A directional lead reaches its followers transitively. Process that
+            // superset first, even when the follower is above it in the project.
+            items.sort_by_key(|(_, _, _, group)| std::cmp::Reverse(group.len()));
+            for (track, mut it, style, group) in items {
                 let sensitivity = if let Style::Custom(p, _) = style { p.sensitivity.min(100) as f32 / 100.0 } else { sensitivity };
-                let mut slot = 0usize;
                 for i in 0..it.takes.len() {
                     it.select_take(i);
-                    let Some(clip) = it.audio_path().and_then(|p| clips.get(p)) else { continue };
+                    let Some((owner, slot, clip)) = it.audio_path().and_then(|p| clips.get(p)) else { continue };
+                    if track != *owner { continue }
                     if it.reversed.is_some() || it.section().is_some() || it.stretch.iter().any(|m| m.slope != 0.0) { continue }
-                    let key = (slot, it.lane, it.position.to_bits(), it.length.to_bits());
-                    slot += 1;
+                    // Lane numbers and take indices include older material on each track.
+                    let key = (*slot, it.position.to_bits(), it.length.to_bits());
                     if let Some(&index) = linked.get(&(it.id, key)) {
                         let lead: &Pass = &passes[index];
                         passes.push(Pass { id: it.id, take: i, style, link: lead.link,
@@ -284,6 +330,7 @@ impl State {
 
     pub(crate) fn timing_moves(&self, item: &Item, take: usize) -> Option<impl Iterator<Item=(f64, f64, bool)> + '_> {
         let p = self.timing.preview.as_ref()?;
+        if self.timing_changed().is_some() { return None }
         let pass = p.passes.iter().find(|v| v.id == item.id && v.take == take)?;
         Some(pass.points.iter().filter(|a| included(a)).map(|a| (a.at, a.at + a.movement(p.amount(pass)), a.excluded || (matches!(a.pin, Pin::Held) && a.manual.is_none()))))
     }
@@ -317,6 +364,11 @@ fn strength_slider(value: f64, mixed: bool) -> El {
 
 pub fn controls(s: &State) -> Option<El> {
     let p = s.timing.preview.as_ref()?;
+    if let Some(reason) = s.timing_changed() {
+        return Some(row().key("timing-preview").h(36.0).w_full().center_y().gap(8.0).px(10.0).fill(SIDE())
+            .child(text(format!("{reason} • Reanalyse to update the preview")).font(NAME).color(AMBER()))
+            .child(text_button("timing-cancel", "Cancel", None).on_press(|s: &mut State| s.cancel_timing())));
+    }
     let n: usize = p.passes.iter().map(|v| v.points.iter().filter(|a| a.movement(p.amount(v)) != 0.0).count()).sum();
     let width = s.lives.lane_width.get() + crate::views::arrange::PANEL_W;
     let compact = width < 880.0;

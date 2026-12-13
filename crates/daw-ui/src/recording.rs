@@ -205,7 +205,7 @@ impl State {
         let mut files = Vec::new();
         if dropouts == 0 && overruns == 0
             && let Some(Ok(list)) = &done {
-            files.extend(list.iter().filter(|r| self.timing_enabled(r.track)).flat_map(|r| r.files.iter().cloned()));
+            files.extend(list.iter().filter(|r| self.timing_enabled(r.track)).flat_map(|r| r.files.iter().cloned().enumerate().map(move |(pass, path)| (r.track, pass, path))));
         }
         match done {
             Some(Ok(list)) => edits.extend(self.audio_edits(list, rate, &rec)),
