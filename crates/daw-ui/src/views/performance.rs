@@ -69,15 +69,19 @@ fn ms(frames: usize, rate: f64) -> String {
     if frames == 0 { "–".into() } else { format!("{:.1} ms", frames as f64 * 1000.0 / rate.max(1.0)) }
 }
 
-fn bar(share: f32, w: f32, color: Color) -> El {
-    el().w(w).h(6.0).radius(3.0).fill(fg(0.05)).child(el().w(w * share.clamp(0.0, 1.0)).h(6.0).radius(3.0).fill(color).box_shadow(glow(color, 6.0, 0.35)))
+fn bar(share: f32, color: Color) -> El {
+    let filled = share.clamp(0.0, 1.0);
+    row().h(6.0).radius(3.0).fill(fg(0.05))
+        .child(el().w(0.0).grow(filled).h(6.0).radius(3.0).fill(color).box_shadow(glow(color, 6.0, 0.35)))
+        .child(el().w(0.0).grow(1.0 - filled))
 }
 
 /// A line of the last readings, scaled so 100% is the top.
-fn spark(history: &VecDeque<[f32; 2]>, which: usize, [w, h]: [f32; 2], color: Color) -> El {
+fn spark(history: &VecDeque<[f32; 2]>, color: Color) -> El {
+    let (w, h) = (HISTORY as f32, 22.0);
     let n = HISTORY.max(2) - 1;
     let skip = HISTORY - history.len();
-    let pts: Vec<[f32; 2]> = history.iter().enumerate().map(|(i, r)| [(skip + i) as f32 / n as f32 * w, h - r[which].clamp(0.0, 1.0) * (h - 2.0) - 1.0]).collect();
+    let pts: Vec<[f32; 2]> = history.iter().enumerate().map(|(i, r)| [(skip + i) as f32 / n as f32 * w, h - r[0].clamp(0.0, 1.0) * (h - 2.0) - 1.0]).collect();
     let mut sh = Shape::new();
     if pts.len() > 1 {
         let mut area = pts.clone();
@@ -85,11 +89,11 @@ fn spark(history: &VecDeque<[f32; 2]>, which: usize, [w, h]: [f32; 2], color: Co
         area.push([pts[0][0], h]);
         sh = sh.fill(area, color.alpha(0.14)).stroke(pts, 1.5, color);
     }
-    canvas(sh.view_box(w, h)).size(w, h)
+    canvas(sh.view_box(w, h)).key("perf-spark").w_full().h(h)
 }
 
 fn tile(name: &str, value: String, color: Color, foot: El) -> El {
-    well().grow(1.0).min_w(150.0).gap(4.0).px(14.0).py(10.0).child(row().w_full().center_y().justify_between().child(label(name)).child(text(value).font(MONO_MID).color(color))).child(foot)
+    well().w(0.0).grow(1.0).min_w(150.0).gap(4.0).px(14.0).py(10.0).child(row().w_full().center_y().justify_between().child(label(name)).child(text(value).font(MONO_MID).color(color))).child(foot)
 }
 
 fn note(s: String) -> El {
@@ -100,38 +104,37 @@ fn tiles(s: &State, p: &Performance) -> El {
     let h = &s.perf.history;
     let buffer = p.buffer.unwrap_or(0) as usize;
     let block = ms(buffer, p.sample_rate);
-    let load = tile("DSP load", percent(p.load), heat(p.load), spark(h, 0, [180.0, 22.0], heat(p.load)));
+    let load = tile("DSP load", percent(p.load), heat(p.load), spark(h, heat(p.load)));
     let worst = tile(
         "Longest block",
         percent(p.worst),
         heat(p.worst),
-        col().gap(5.0).child(bar(p.worst, 180.0, heat(p.worst))).child(note(format!("of the {block} each block has"))),
+        col().w_full().gap(5.0).child(bar(p.worst, heat(p.worst)).key("perf-worst").w_full()).child(note(format!("Block budget {block}"))),
     );
     let latency = tile(
         "Latency",
         ms(buffer + p.latency, p.sample_rate),
         TEXT(),
-        note(format!("Buffer {block} · plugins {}", ms(p.latency, p.sample_rate))),
+        col().w_full().gap(1.0).child(note(format!("Buffer {block}"))).child(note(format!("Plugins {}", ms(p.latency, p.sample_rate)))),
     );
     let dropouts = tile("Dropouts", p.dropouts.to_string(), if p.dropouts > 0 { AMBER() } else { TEXT() }, note(format!("Late reads {} · {} threads", p.late, p.threads)));
     row().w_full().gap(10.0).child(load).child(worst).child(latency).child(dropouts)
 }
 
-const NAME_W: f32 = 200.0;
-const BAR_W: f32 = 280.0;
-
 /// A share drawn against the busiest track's.
 fn against(share: f32, top: f32) -> El {
-    bar(if top > 0.0 { share / top } else { 0.0 }, BAR_W, heat(share * 4.0))
+    bar(if top > 0.0 { share / top } else { 0.0 }, heat(share * 4.0))
 }
 
 fn cells(name: El, meter: El, cpu: String, latency: String, held: String) -> El {
     row()
         .w_full()
+        .pl(10.0)
+        .pr(18.0)
         .gap(12.0)
         .center_y()
-        .child(name.w(NAME_W))
-        .child(meter)
+        .child(name.w(0.0).grow(1.0).min_w(150.0).max_w(420.0))
+        .child(meter.w(0.0).grow(2.0).min_w(64.0))
         .child(text(cpu).font(READOUT).color(TEXT_2()).w(64.0).align(rune_ui::Align::End))
         .child(text(latency).font(MONO).color(DIM()).w(72.0).align(rune_ui::Align::End))
         .child(text(held).font(MONO).color(DIM()).w(72.0).align(rune_ui::Align::End))
@@ -157,9 +160,8 @@ fn track_row(s: &State, t: &TrackCost, top: f32, rate: f64) -> El {
         Some(id) => format!("perf-track-{}", id.0),
         None => "perf-master".into(),
     };
-    let line = cells(head, against(t.cpu, top), percent(t.cpu), ms(t.latency, rate), ms(t.compensation, rate))
+    let line = cells(head, against(t.cpu, top).key(format!("{key}-meter")), percent(t.cpu), ms(t.latency, rate), ms(t.compensation, rate))
         .key(key)
-        .px(10.0)
         .py(7.0)
         .radius(9.0)
         .fill(if open { fg(0.04) } else { fg(0.0) })
@@ -172,10 +174,10 @@ fn track_row(s: &State, t: &TrackCost, top: f32, rate: f64) -> El {
             }
         });
     let effects = open.then(|| {
-        col().gap(1.0).children(t.fx.iter().map(|f| {
+        col().w_full().gap(1.0).children(t.fx.iter().map(|f| {
             let fx = chain.get(f.slot).map_or("Effect", |c| c.name.as_str());
-            let name = row().gap(8.0).pl(32.0).center_y().child(text(fx).font(SMALL).color(TEXT_2()).truncate().min_w(0.0));
-            cells(name, against(f.cpu, top), percent(f.cpu), ms(f.latency, rate), String::new()).px(10.0).py(4.0)
+            let name = row().center_y().child(el().w(32.0)).child(text(fx).font(SMALL).color(TEXT_2()).truncate().min_w(0.0));
+            cells(name, against(f.cpu, top).key(format!("perf-fx-{}-{}", id.map_or(0, |id| id.0), f.slot)), percent(f.cpu), ms(f.latency, rate), String::new()).py(4.0)
         }))
     });
     col().w_full().child(line).children(effects)
@@ -188,10 +190,11 @@ fn table(s: &State, p: &Performance) -> El {
     }
     let master = p.tracks.iter().find(|t| t.track.is_none());
     let top = p.tracks.iter().map(|t| t.cpu).fold(0.0f32, f32::max);
-    let head = cells(caption("Track"), el().w(BAR_W), "CPU".into(), "Latency".into(), "Held back".into()).px(10.0).opacity(0.7);
+    let head = cells(caption("Track").key("perf-heading"), el().key("perf-scale"), "CPU".into(), "Latency".into(), "Held back".into()).opacity(0.7);
     let order = kit::segmented(&[(false, "Busiest first"), (true, "Track order")], s.perf.in_order, |s: &mut State, v| s.perf.in_order = v);
-    let rows = crate::kit::scroll_bar(col().key("perf-rows").grow(1.0).min_h(0.0).gap(2.0).scroll(rune_ui::ScrollSpec::default()).children(tracks.into_iter().chain(master).map(|t| track_row(s, t, top, p.sample_rate))));
+    let rows = crate::kit::scroll_bar(col().key("perf-rows").w_full().grow(1.0).min_h(0.0).gap(2.0).scroll(rune_ui::ScrollSpec::default()).children(tracks.into_iter().chain(master).map(|t| track_row(s, t, top, p.sample_rate))));
     well()
+        .w_full()
         .grow(1.0)
         .min_h(0.0)
         .gap(8.0)
@@ -300,6 +303,31 @@ mod tests {
         let json = report(&s);
         assert!(json["performance"]["load"].is_number());
         assert!(!json.to_string().contains("PRIVATE"));
+    }
+
+    #[test]
+    fn performance_meters_share_the_available_width() {
+        use crate::cursor::rect;
+        let mut last = 0.0;
+        for width in [1100.0, 1600.0, 2400.0] {
+            let mut s = State::new();
+            crate::demo::items(&mut s);
+            demo(&mut s);
+            let id = s.project.tracks[1].id.0;
+            let mut rt = rune_ui::Runtime::new(s, crate::app::view, (width, 960.0), rune_ui::Env::new(true, 1.0));
+            for i in 0..6 { rt.frame(i as f64 / 60.0); }
+            let graph = rect(&rt, "perf-spark");
+            let worst = rect(&rt, "perf-worst");
+            assert!((graph[2] - worst[2]).abs() < 1.0 && graph[2] > last);
+            last = graph[2];
+            let scale = rect(&rt, "perf-scale");
+            let meter = rect(&rt, &format!("perf-track-{id}-meter"));
+            let effect = rect(&rt, &format!("perf-fx-{id}-0"));
+            for r in [meter, effect] {
+                assert!((scale[0] - r[0]).abs() < 1.0 && (scale[2] - r[2]).abs() < 1.0, "{width}: {scale:?} vs {r:?}");
+            }
+            assert!(width - scale[0] - scale[2] < 320.0);
+        }
     }
 
     #[test]
