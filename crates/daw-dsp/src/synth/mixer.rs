@@ -1,7 +1,7 @@
-//! The Synthesiser's mixer: which of its channels' sends sound once mutes and solos are
+//! The Synthesizer's mixer: which of its channels' sends sound once mutes and solos are
 //! counted, and each channel's polarity.
 
-use daw_core::synthesiser::*;
+use daw_core::synthesizer::*;
 
 /// What Main and Direct feed: what's heard.
 pub const OUT: usize = STRIPS;
@@ -24,7 +24,7 @@ pub struct Gates {
 
 /// Call `f` with each send in `s` and how much it sends, 0 to 1, by parameter values `vals`:
 /// a channel's index, then the channel's it feeds or [`OUT`].
-pub fn each_send(s: &Synthesiser, vals: &[f32; PARAM_COUNT], mut f: impl FnMut(usize, usize, f32)) {
+pub fn each_send(s: &Synthesizer, vals: &[f32; PARAM_COUNT], mut f: impl FnMut(usize, usize, f32)) {
     let mut source = |from: usize, out: Out, b: usize, [balance, bus1, bus2]: [usize; 3]| {
         let bal = vals[b + balance].clamp(0.0, 1.0);
         match out {
@@ -95,7 +95,7 @@ impl Gates {
     /// The gates `s` makes with parameter values `vals`. While anything is soloed, a send
     /// sounds only on a path through a soloed channel: into one, or on from one. A muted
     /// channel sends nothing.
-    pub fn new(s: &Synthesiser, vals: &[f32; PARAM_COUNT]) -> Gates {
+    pub fn new(s: &Synthesizer, vals: &[f32; PARAM_COUNT]) -> Gates {
         let on = |strip: usize, which: usize| vals[strip_switch(strip, which)] >= 0.5;
         let mut edges = [0u32; STRIPS];
         each_send(s, vals, |from, to, amount| {
@@ -139,13 +139,13 @@ impl Gates {
 mod tests {
     use super::*;
 
-    fn gates(s: &Synthesiser) -> Gates {
+    fn gates(s: &Synthesizer) -> Gates {
         Gates::new(s, &s.values())
     }
 
     #[test]
     fn a_solo_keeps_only_the_paths_through_it() {
-        let mut s = Synthesiser::default();
+        let mut s = Synthesizer::default();
         s.add_osc();
         s.oscs[0].out = Out::Filter;
         s.oscs[1].out = Out::Main;
@@ -168,7 +168,7 @@ mod tests {
 
     #[test]
     fn an_empty_slot_sends_nothing() {
-        let mut s = Synthesiser::default();
+        let mut s = Synthesizer::default();
         s.add_osc();
         s.remove_osc(1);
         let g = gates(&s);
@@ -179,7 +179,7 @@ mod tests {
 
     #[test]
     fn a_soloed_source_is_heard_through_its_filter_alone() {
-        let mut s = Synthesiser::default();
+        let mut s = Synthesizer::default();
         s.add_osc();
         s.oscs[1].out = Out::Filter;
         s.set(strip_switch(0, SOLO), 1.0);
@@ -193,8 +193,8 @@ mod tests {
     const RATE: f32 = 48_000.0;
 
     /// Two oscillators straight to Main, the second an octave up, starting in phase.
-    fn pair() -> Synthesiser {
-        let mut s = Synthesiser::default();
+    fn pair() -> Synthesizer {
+        let mut s = Synthesizer::default();
         s.add_osc();
         for o in 0..2 {
             s.oscs[o] = Osc { on: true, out: Out::Main, random_phase: 0.0, ..Osc::default() };
@@ -203,7 +203,7 @@ mod tests {
         s
     }
 
-    fn play(s: &Synthesiser) -> Vec<f32> {
+    fn play(s: &Synthesizer) -> Vec<f32> {
         let mut e = super::super::SynthEngine::new(s, RATE);
         e.message([0x90, 57, 100]);
         let mut out = vec![0.0; 9600 * 2];
@@ -271,7 +271,7 @@ mod tests {
         let mut s = pair();
         s.oscs[1].on = false;
         s.oscs[0].pan = -1.0;
-        let side = |s: &Synthesiser| {
+        let side = |s: &Synthesizer| {
             let out = play(s);
             [peak(&out.iter().step_by(2).copied().collect::<Vec<_>>()), peak(&out.iter().skip(1).step_by(2).copied().collect::<Vec<_>>())]
         };
@@ -293,13 +293,13 @@ mod tests {
     }
 
     #[test]
-    fn the_pan_law_sets_the_centre() {
+    fn the_pan_law_sets_the_center() {
         let mut s = pair();
         s.oscs[1].on = false;
         let loud = peak(&play(&s));
         s.pan_law = daw_core::strip::PanLaw::Minus6;
         let quiet = peak(&play(&s));
-        assert!((quiet / loud - 0.5).abs() < 0.05, "−6 dB at the centre against unity: {}", quiet / loud);
+        assert!((quiet / loud - 0.5).abs() < 0.05, "−6 dB at the center against unity: {}", quiet / loud);
     }
 
     #[test]

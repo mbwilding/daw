@@ -1,9 +1,9 @@
-//! The filter's settings: up to four analogue styled filters routed in series, in parallel or
+//! The filter's settings: up to four analog styled filters routed in series, in parallel or
 //! in mixes of both, on both channels, left and right or mid and side, each with its own drive,
 //! delay, level and pan; or a compact one or two filter view.
 
 use super::{FilterStyle, Oversampling, Param, Slot, Unit, p, placed};
-use crate::synthesiser::FilterKind;
+use crate::synthesizer::FilterKind;
 use serde::{Deserialize, Serialize};
 
 pub const FILTERS: usize = 4;
@@ -26,7 +26,7 @@ pub enum FilterFxShape {
     HighShelf,
     Notch,
     AllPass,
-    /// One of the Synthesiser's filter types, chosen by the filter's `kind`.
+    /// One of the Synthesizer's filter types, chosen by the filter's `kind`.
     Synth,
 }
 
@@ -61,7 +61,7 @@ impl FilterFxShape {
         matches!(self, FilterFxShape::Bell | FilterFxShape::LowShelf | FilterFxShape::HighShelf)
     }
 
-    /// The slopes it takes: none for a Synthesiser type, and no 6 dB for a band pass or notch.
+    /// The slopes it takes: none for a Synthesizer type, and no 6 dB for a band pass or notch.
     pub fn slopes(self) -> &'static [u8] {
         match self {
             FilterFxShape::Synth => &[],
@@ -220,7 +220,7 @@ pub struct FilterBand {
     pub level_db: f32,
     /// The filter's output balance. Stereo mode only.
     pub out_pan: f32,
-    /// The Synthesiser filter type a Synth type filter runs.
+    /// The Synthesizer filter type a Synth type filter runs.
     pub kind: FilterKind,
     /// That type's own control.
     pub var: f32,
@@ -335,7 +335,7 @@ impl FilterFx {
     }
 
     /// What changes how the running filter is built: how many times the rate it runs at, and
-    /// which filters are Synthesiser types, which need lines made for them.
+    /// which filters are Synthesizer types, which need lines made for them.
     pub fn layout(&self) -> u32 {
         let synth = self.filters.iter().enumerate().filter(|(_, f)| f.used && f.shape == FilterFxShape::Synth).fold(0, |m, (i, _)| m | 1 << i);
         self.factor() as u32 | synth << 5

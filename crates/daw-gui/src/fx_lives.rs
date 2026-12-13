@@ -41,11 +41,11 @@ pub const REDUCTION_DB: f32 = 24.0;
 const HISTORY_FRAMES: u32 = 3;
 /// How many reduction peaks a limiter's history labels at once.
 pub const LABELS: usize = 4;
-/// The least reduction, in dB, a peak needs to be labelled.
+/// The least reduction, in dB, a peak needs to be labeled.
 const LABEL_DB: f32 = 1.0;
-/// How near, in points, two labelled peaks may be.
+/// How near, in points, two labeled peaks may be.
 const LABEL_GAP: usize = 6;
-/// A reduction label's width, to centre it on its peak.
+/// A reduction label's width, to center it on its peak.
 pub const LABEL_W: f32 = 32.0;
 
 /// The biggest peaks in a history's reductions, no two nearer than [`LABEL_GAP`], as (point,
@@ -137,7 +137,7 @@ pub struct FxMeters {
     /// What loudness readings are read against: the target in relative mode, else 0.
     pub zero: f32,
     pub scale: MeterScale,
-    /// The loudness target, if any, and the ceiling, that the readings are coloured against.
+    /// The loudness target, if any, and the ceiling, that the readings are colored against.
     pub target: Option<f32>,
     pub ceiling: f32,
 }
@@ -239,7 +239,7 @@ pub struct FxLives {
     pub input_level: Level,
     /// The watched limiter's loudest true peak since its readings were reset.
     pub peak: LiveText,
-    /// The colours of the watched limiter's momentary, short-term, integrated, loudest momentary
+    /// The colors of the watched limiter's momentary, short-term, integrated, loudest momentary
     /// and loudest short-term readings against its target, and its loudest peak against its ceiling.
     pub tones: [Live<Color>; 6],
     /// Where the input sits on a dynamics editor's transfer curve, as an offset, and what the
@@ -481,17 +481,17 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_biggest_reduction_peaks_are_labelled_apart() {
+    fn the_biggest_reduction_peaks_are_labeled_apart() {
         let mut r = VecDeque::from(vec![0.0; HISTORY]);
         for (at, db) in [(10, 6.0), (12, 9.0), (30, 3.0), (50, 0.5), (63, 4.0)] {
             r[at] = db / REDUCTION_DB;
         }
         let peaks = label_peaks(&r).map(|p| p.map(|(i, v)| (i, (v * REDUCTION_DB).round())));
-        assert_eq!(peaks, [Some((12, 9.0)), Some((63, 4.0)), Some((30, 3.0)), None], "the one beside a bigger peak and the one under 1 dB go unlabelled");
+        assert_eq!(peaks, [Some((12, 9.0)), Some((63, 4.0)), Some((30, 3.0)), None], "the one beside a bigger peak and the one under 1 dB go unlabeled");
     }
 
     #[test]
-    fn readings_are_coloured_against_the_target_and_the_ceiling() {
+    fn readings_are_colored_against_the_target_and_the_ceiling() {
         let t = Some(-14.0);
         assert_eq!([-30.0, -14.5, -12.5, -10.0, f32::NEG_INFINITY].map(|v| Tone::loudness(v, t)), [Tone::Plain, Tone::Good, Tone::Over, Tone::Hot, Tone::Plain]);
         assert_eq!(Tone::loudness(-10.0, None), Tone::Plain);

@@ -86,8 +86,8 @@ pub struct State {
     /// The MIDI editor was clicked last, so its keys act on notes, as a REAPER window's do.
     pub midi_focus: bool,
     pub note_tool: Option<crate::views::note_tools::NoteTool>,
-    pub quantise_options: Option<crate::views::note_tools::Options>,
-    pub humanise_options: Option<crate::views::note_tools::Humanise>,
+    pub quantize_options: Option<crate::views::note_tools::Options>,
+    pub humanize_options: Option<crate::views::note_tools::Humanize>,
     /// Notes copied, from the timeline beat the first started on.
     pub note_clip_at: f64,
     pub nudge_open: bool,
@@ -124,22 +124,22 @@ pub struct State {
     pub midi: crate::midi_learn::MidiLearn,
     /// The control surfaces that are on, and what they last showed.
     pub surfaces: crate::surfaces::Surfaces,
-    pub synth_tab: crate::views::synthesiser::SynthTab,
-    /// Which part of the oscillator whose settings show in full the Synthesiser shows.
+    pub synth_tab: crate::views::synthesizer::SynthTab,
+    /// Which part of the oscillator whose settings show in full the Synthesizer shows.
     pub synth_osc_page: crate::views::synth_oscillator::OscPage,
-    /// The oscillator whose settings the Synthesiser shows in full under the panels, by slot.
+    /// The oscillator whose settings the Synthesizer shows in full under the panels, by slot.
     pub synth_osc_focus: Option<usize>,
-    /// The filter the Synthesiser's filter panel shows.
+    /// The filter the Synthesizer's filter panel shows.
     pub synth_filter: usize,
-    /// The clip shown in the Synthesiser's sequencer.
+    /// The clip shown in the Synthesizer's sequencer.
     pub synth_clip: usize,
     /// The notes chosen in the shown clip, by index.
     pub synth_notes: Vec<usize>,
     /// Notes copied from a clip, and a whole clip copied from its slot.
-    pub synth_board: Vec<daw_core::synthesiser::ClipNote>,
-    pub synth_clip_copy: Option<daw_core::synthesiser::Clip>,
-    /// The clips started from the Synthesiser's own buttons.
-    pub synth_playing: [bool; daw_core::synthesiser::CLIPS],
+    pub synth_board: Vec<daw_core::synthesizer::ClipNote>,
+    pub synth_clip_copy: Option<daw_core::synthesizer::Clip>,
+    /// The clips started from the Synthesizer's own buttons.
+    pub synth_playing: [bool; daw_core::synthesizer::CLIPS],
     /// The clip being renamed, and its name so far.
     pub synth_naming: Option<usize>,
     pub synth_name: TextEdit,
@@ -153,10 +153,10 @@ pub struct State {
     pub synth_record_mode: crate::views::clip_record::RecordMode,
     pub synth_arp_all: bool,
     pub wt_formula: TextEdit,
-    /// The Synthesiser source shown under its sound.
-    pub synth_source: daw_core::synthesiser::ModSource,
+    /// The Synthesizer source shown under its sound.
+    pub synth_source: daw_core::synthesizer::ModSource,
     pub synth_step: Option<usize>,
-    /// The Synthesiser effect shown: its rack and place.
+    /// The Synthesizer effect shown: its rack and place.
     pub synth_fx: Option<(usize, usize)>,
     pub selected: Option<TrackId>,
     /// The master was clicked last, so it's selected while no track is: see
@@ -210,10 +210,10 @@ pub struct State {
     pub lyrics_editor: Option<views::midi_extras::LyricsEditor>,
     pub track_lyrics: Option<views::midi_extras::TrackLyricsDialog>,
     pub notes_editor: Option<views::notes::NotesEditor>,
-    /// The colour picker, while it's open.
-    pub colour_picker: Option<crate::colour::ColourPicker>,
-    /// Where random colours go next, or 0 before the first.
-    pub colour_seed: u64,
+    /// The color picker, while it's open.
+    pub color_picker: Option<crate::color::ColorPicker>,
+    /// Where random colors go next, or 0 before the first.
+    pub color_seed: u64,
     /// Panels open in windows of their own.
     pub windows: Vec<(Dock, rune_ui::WindowHandle)>,
     /// The pop-up menu open in the main window, drawn there.
@@ -240,8 +240,8 @@ pub struct State {
     pub custom: Option<crate::views::actions::Custom>,
     /// How many custom actions are running inside one another.
     pub macro_depth: usize,
-    /// The colours file in use.
-    pub colours: Option<crate::palette::Watch>,
+    /// The colors file in use.
+    pub colors: Option<crate::palette::Watch>,
     /// The actions run so far while a macro records.
     pub macro_steps: Option<Vec<String>>,
     /// The script file made last, to open.
@@ -617,10 +617,10 @@ impl State {
             note_clipboard: Vec::new(),
             midi_focus: true,
             note_tool: None,
-            humanise_options: None,
+            humanize_options: None,
             note_clip_at: 0.0,
             nudge_open: false,
-            quantise_options: None,
+            quantize_options: None,
             eq_match_bands: crate::eq_match::MOST,
             fx_chrome: Default::default(),
             fx_full: false,
@@ -650,7 +650,7 @@ impl State {
             synth_notes: Vec::new(),
             synth_board: Vec::new(),
             synth_clip_copy: None,
-            synth_playing: [false; daw_core::synthesiser::CLIPS],
+            synth_playing: [false; daw_core::synthesizer::CLIPS],
             synth_naming: None,
             synth_name: TextEdit::new(""),
             synth_fold: false,
@@ -660,7 +660,7 @@ impl State {
             synth_record_mode: crate::views::clip_record::RecordMode::Overdub,
             synth_arp_all: false,
             wt_formula: TextEdit::new(""),
-            synth_source: daw_core::synthesiser::ModSource::Env(1),
+            synth_source: daw_core::synthesizer::ModSource::Env(1),
             synth_step: None,
             synth_fx: None,
             selected: None,
@@ -687,8 +687,8 @@ impl State {
             lyrics_editor: None,
             track_lyrics: None,
             notes_editor: None,
-            colour_picker: None,
-            colour_seed: 0,
+            color_picker: None,
+            color_seed: 0,
             windows: Vec::new(),
             popup: None,
             menu_sources: Default::default(),
@@ -704,7 +704,7 @@ impl State {
             midi_imports: std::collections::VecDeque::new(),
             custom: None,
             macro_depth: 0,
-            colours: None,
+            colors: None,
             macro_steps: None,
             last_script: None,
             panels: Vec::new(),
@@ -916,7 +916,7 @@ impl State {
     /// list, once each plugin has loaded and listed them, scaling their values to the
     /// parameter's range. Returns whether any changed.
     pub fn resolve_param_lanes(&mut self) -> bool {
-        let waiting = |lanes: &[daw_core::Lane]| lanes.iter().any(|l| l.normalised);
+        let waiting = |lanes: &[daw_core::Lane]| lanes.iter().any(|l| l.normalized);
         let owners: Vec<Option<TrackId>> = self.project.tracks.iter().filter(|t| waiting(&t.automation)).map(|t| Some(t.id)).chain(waiting(&self.project.master.automation).then_some(None)).collect();
         if owners.is_empty() {
             return false;
@@ -929,7 +929,7 @@ impl State {
                 None => (&self.project.master.fx, &self.project.master.automation),
             };
             let mut resolved = None;
-            for (index, l) in lanes.iter().enumerate().filter(|(_, l)| l.normalised) {
+            for (index, l) in lanes.iter().enumerate().filter(|(_, l)| l.normalized) {
                 let daw_core::Target::Param { fx: slot, param } = l.target else { continue };
                 let Some(r) = daw_core::container::find(fx, slot).and_then(|s| s.plugin.as_ref()) else { continue };
                 let Some(info) = engine.plugin(r.instance).and_then(|p| p.params().get(param as usize)) else { continue };
@@ -1709,7 +1709,7 @@ impl State {
         });
     }
 
-    /// The path a file dialog gave, or `None` when cancelled. A dialog that couldn't show
+    /// The path a file dialog gave, or `None` when canceled. A dialog that couldn't show
     /// says why.
     pub fn chosen(&mut self, r: Result<Option<PathBuf>, rune_ui::FileDialogError>) -> Option<PathBuf> {
         r.unwrap_or_else(|e| {
@@ -1895,7 +1895,7 @@ pub(crate) fn tick(s: &mut State, t: f64) -> bool {
     s.autosave_tick();
     s.fit_piano();
     let mut rebuild = s.poll_project_io() | s.poll_missing() | s.notice_tick(t) | s.pace_effects(dt) | s.collab_tick(t);
-    rebuild |= s.surfaces_tick(t, dt) | s.colour_poll();
+    rebuild |= s.surfaces_tick(t, dt) | s.color_poll();
     rebuild |= s.media_poll() | s.render_poll() | s.freeze_poll() | s.glue_poll() | s.transients_poll() | s.split_preview_tick() | s.subproject_poll() | s.resolve_param_lanes() | s.eq_match_poll() | views::master_audition::poll(s) | s.palette_poll() | s.panels_poll() | s.record_poll() | s.timing_poll() | s.plugin_scan_poll() | s.code_poll() | s.capture_poll() | s.models_poll() | s.browser.poll() | s.pictures_poll() | s.thumbs.poll();
     let routing = s.ease_slots(dt);
     rebuild |= routing;
@@ -1915,7 +1915,7 @@ pub(crate) fn tick(s: &mut State, t: f64) -> bool {
         rebuild = true;
     }
     let watch = s.watch_target();
-    let (wanted, other) = (views::fx_view::analyser_wanted(s), views::fx_view::other_target(s));
+    let (wanted, other) = (views::fx_view::analyzer_wanted(s), views::fx_view::other_target(s));
     let Some(engine) = s.engine.as_mut() else {
         s.lane_seen = lane;
         s.lives.place_playhead(&s.project, s.clock_shown(), s.cursor, s.bars);
@@ -1949,7 +1949,7 @@ pub(crate) fn tick(s: &mut State, t: f64) -> bool {
     if editors {
         rebuild |= s.keep_editor_pictures();
     }
-    let show_wave = s.panel_shown(Dock::Analyser) && !s.wave_hold;
+    let show_wave = s.panel_shown(Dock::Analyzer) && !s.wave_hold;
     let perf = s.perf_shown() && s.perf.due(t);
     let Some(engine) = s.engine.as_mut() else { return rebuild };
     let generation = engine.generation();
@@ -1985,7 +1985,7 @@ pub(crate) fn tick(s: &mut State, t: f64) -> bool {
         }
     }
     engine.watch(watch);
-    engine.set_analyser(wanted);
+    engine.set_analyzer(wanted);
     engine.set_rate(s.play_rate, s.project.preserve_pitch);
     engine.watch_other(other);
     let (changes, n_changes) = engine.changes();
@@ -2193,8 +2193,8 @@ pub(crate) fn view(s: &State, cx: &mut Cx<State>) -> El {
     if let Some(size) = cx.layout_size("piano-grid") {
         s.lives.piano_size.set(size);
     }
-    if let Some(size) = cx.layout_size("analyser-scroll") {
-        s.lives.analyser_size.set(size);
+    if let Some(size) = cx.layout_size("analyzer-scroll") {
+        s.lives.analyzer_size.set(size);
     }
     if let Some(size) = cx.layout_size("spectrum-area") {
         s.lives.spectrum_size.set(size);
@@ -2274,13 +2274,13 @@ fn mod_scene(s: &mut State, tab: usize) {
     s.mod_out[2] = 0.7;
 }
 
-fn synth_scene(s: &mut State, tab: crate::views::synthesiser::SynthTab) {
-    use daw_core::synthesiser::*;
+fn synth_scene(s: &mut State, tab: crate::views::synthesizer::SynthTab) {
+    use daw_core::synthesizer::*;
     crate::demo::items(s);
     let id = s.project.tracks[1].id;
     s.selected = Some(id);
     s.dock = Dock::Fx;
-    let mut syn = Synthesiser::default();
+    let mut syn = Synthesizer::default();
     syn.add_osc();
     syn.add_osc();
     syn.oscs[0] = Osc { on: true, table: Table::Basic, position: 0.62, unison: 7, detune: 0.22, warps: [Warp::BendPlus, Warp::Off], warp_amounts: [0.35, 0.0], ..Osc::default() };
@@ -2311,7 +2311,7 @@ fn synth_scene(s: &mut State, tab: crate::views::synthesiser::SynthTab) {
     syn.effects.racks[2] = vec![rack("EQ"), rack("Multiband")];
     syn.effects.splits[1] = Split::LowHigh;
     syn.sequencer.on = true;
-    let sixteenth = daw_core::synthesiser::TICKS / 4;
+    let sixteenth = daw_core::synthesizer::TICKS / 4;
     for (step, pitch) in [(0, 0), (3, 7), (6, 12), (8, -5), (10, 3), (12, 0), (14, 10)] {
         syn.sequencer.clips[0].toggle(step * sixteenth, pitch, 100);
     }
@@ -2325,7 +2325,7 @@ fn synth_scene(s: &mut State, tab: crate::views::synthesiser::SynthTab) {
     syn.arp.slots[1] = ArpSlot { mode: ArpMode::Pattern, ..ArpSlot::default() };
     syn.keyboard = Keyboard { root: 9, scale: Scale::Minor, ..Keyboard::default() };
     syn.oscs[1].keys = [36, 72];
-    s.change_chain(Some(id), "Synthesiser", Gesture::Step, |fx| fx.insert(0, daw_core::FxSlot::instrument(daw_core::Instrument::Synthesiser(Box::new(syn)))));
+    s.change_chain(Some(id), "Synthesizer", Gesture::Step, |fx| fx.insert(0, daw_core::FxSlot::instrument(daw_core::Instrument::Synthesizer(Box::new(syn)))));
     s.fx_focus = Some(0);
     (s.settings.sizes.dock, s.settings.sizes.docks) = (Some(900.0), Default::default());
     s.synth_tab = tab;
@@ -2334,11 +2334,11 @@ fn synth_scene(s: &mut State, tab: crate::views::synthesiser::SynthTab) {
     s.synth_fx = Some((0, 2));
 }
 
-/// The Synthesiser's mixer with a channel muted, one flipped, the buses feeding each other and
+/// The Synthesizer's mixer with a channel muted, one flipped, the buses feeding each other and
 /// made up meter levels; with `solo`, Bus 1 soloed too.
 fn synth_mixer_scene(s: &mut State, solo: bool) {
-    use daw_core::synthesiser::*;
-    synth_scene(s, crate::views::synthesiser::SynthTab::Mixer);
+    use daw_core::synthesizer::*;
+    synth_scene(s, crate::views::synthesizer::SynthTab::Mixer);
     let at = crate::views::instrument::Inst { track: s.project.tracks[1].id, slot: 0 };
     s.change_synth(at, "Mixer", Gesture::Step, |x| {
         x.set(strip_switch(2, MUTE), 1.0);
@@ -2600,7 +2600,7 @@ pub fn run(options: Options) {
                 let shaped = vec![daw_core::Point::new(a, -18.0), daw_core::Point::new(a + (b - a) * 0.2, 0.0), daw_core::Point::new(mid, -6.0), daw_core::Point::new(b - (b - a) * 0.15, 2.0), daw_core::Point::new(b, -24.0)];
                 s.lane_set(lane, shaped, crate::kit::Gesture::Step);
             }),
-            ("colours", |s| {
+            ("colors", |s| {
                 crate::demo::items(s);
                 let text = "dark:
   BG: '#120B10'
@@ -2612,7 +2612,7 @@ pub fn run(options: Options) {
   STRIP: '#1C111A'
 ";
                 if let Ok(c) = crate::palette::read(text) {
-                    crate::theme::customise(&c);
+                    crate::theme::customize(&c);
                 }
             }),
             ("mixer-routing", |s| {
@@ -2690,8 +2690,8 @@ pub fn run(options: Options) {
                 s.plugin_out_tracks(id, 0, 2);
                 s.io_window = Some(Some(s.project.tracks[1].id));
             }),
-            ("analyser", |s| {
-                s.dock = Dock::Analyser;
+            ("analyzer", |s| {
+                s.dock = Dock::Analyzer;
                 for (i, live) in s.lives.master_wave.iter().enumerate() {
                     let v = i as f32;
                     let hit = (-(v % 26.0) * 0.15).exp();
@@ -2779,9 +2779,9 @@ pub fn run(options: Options) {
                 s.float_panel(Dock::Mixer, None);
                 s.snap_window = Some(Dock::Mixer);
             }),
-            ("window-analyser", |s| {
+            ("window-analyzer", |s| {
                 crate::demo::items(s);
-                s.snap_window = Some(Dock::Analyser);
+                s.snap_window = Some(Dock::Analyzer);
             }),
             ("layout-save", |s| {
                 crate::demo::items(s);
@@ -2825,7 +2825,7 @@ pub fn run(options: Options) {
                 let id = s.project.tracks[1].id;
                 s.edit("FX", daw_core::Edit::SetFx { owner: Some(id), fx: vec![daw_core::FxSlot::builtin(daw_core::Builtin::new("Saturation").unwrap())] });
                 let fx = s.project.tracks[1].fx[0].id;
-                let lane = |target, points| Lane { target, curve: Curve::new(points), off: false, items: Vec::new(), trim: false, normalised: false };
+                let lane = |target, points| Lane { target, curve: Curve::new(points), off: false, items: Vec::new(), trim: false, normalized: false };
                 let lanes = vec![
                     lane(Target::Volume, vec![Point::new(0.0, -12.0).shaped(Shape::Slow), Point::new(4.0, 0.0), Point::new(10.0, 0.0).shaped(Shape::FastEnd), Point::new(16.0, -40.0)]),
                     lane(Target::Pan, Vec::new()),
@@ -3016,7 +3016,7 @@ pub fn run(options: Options) {
                 crate::demo::items(s);
                 let ids: Vec<_> = s.project.tracks.iter().map(|t| t.id).collect();
                 s.select_tracks(&ids);
-                s.random_colours(&s.track_target());
+                s.random_colors(&s.track_target());
                 (s.settings.tint.track_label, s.settings.tint.track_panel) = (true, true);
                 s.select_tracks(&ids[1..2]);
             }),
@@ -3087,33 +3087,33 @@ pub fn run(options: Options) {
                 s.fx_ui.reverb_post = true;
                 s.fx_ui.reverb_band = Some(0);
             }),
-            ("synthesiser", |s| synth_scene(s, crate::views::synthesiser::SynthTab::Sound)),
-            ("synthesiser-details", |s| {
-                synth_scene(s, crate::views::synthesiser::SynthTab::Sound);
+            ("synthesizer", |s| synth_scene(s, crate::views::synthesizer::SynthTab::Sound)),
+            ("synthesizer-details", |s| {
+                synth_scene(s, crate::views::synthesizer::SynthTab::Sound);
                 s.synth_osc_focus = Some(1);
                 s.synth_osc_page = crate::views::synth_oscillator::OscPage::Mode;
                 s.fx_full = true;
             }),
-            ("synthesiser-eight", |s| {
-                synth_scene(s, crate::views::synthesiser::SynthTab::Sound);
+            ("synthesizer-eight", |s| {
+                synth_scene(s, crate::views::synthesizer::SynthTab::Sound);
                 let at = crate::views::instrument::Inst { track: s.project.tracks[1].id, slot: 0 };
                 while s.add_synth_osc(at).is_some() {}
-                s.synth_source = daw_core::synthesiser::ModSource::Env(0);
+                s.synth_source = daw_core::synthesizer::ModSource::Env(0);
                 s.fx_full = true;
             }),
-            ("synthesiser-matrix", |s| synth_scene(s, crate::views::synthesiser::SynthTab::Matrix)),
-            ("synthesiser-effects", |s| synth_scene(s, crate::views::synthesiser::SynthTab::Effects)),
-            ("synthesiser-rack-eq", |s| {
-                synth_scene(s, crate::views::synthesiser::SynthTab::Effects);
+            ("synthesizer-matrix", |s| synth_scene(s, crate::views::synthesizer::SynthTab::Matrix)),
+            ("synthesizer-effects", |s| synth_scene(s, crate::views::synthesizer::SynthTab::Effects)),
+            ("synthesizer-rack-eq", |s| {
+                synth_scene(s, crate::views::synthesizer::SynthTab::Effects);
                 s.synth_fx = Some((2, 0));
             }),
-            ("synthesiser-rack-mb", |s| {
-                synth_scene(s, crate::views::synthesiser::SynthTab::Effects);
+            ("synthesizer-rack-mb", |s| {
+                synth_scene(s, crate::views::synthesizer::SynthTab::Effects);
                 s.synth_fx = Some((2, 1));
             }),
-            ("synthesiser-voicing", |s| synth_scene(s, crate::views::synthesiser::SynthTab::Voicing)),
-            ("synthesiser-mixer", |s| synth_mixer_scene(s, false)),
-            ("synthesiser-mixer-solo", |s| synth_mixer_scene(s, true)),
+            ("synthesizer-voicing", |s| synth_scene(s, crate::views::synthesizer::SynthTab::Voicing)),
+            ("synthesizer-mixer", |s| synth_mixer_scene(s, false)),
+            ("synthesizer-mixer-solo", |s| synth_mixer_scene(s, true)),
             ("fx-deesser", |s| builtin_scene(s, "De-esser")),
             ("fx-chorus", |s| {
                 sweep_scene(
@@ -3236,7 +3236,7 @@ pub fn run(options: Options) {
                 s.fx_ui.graph_focus = true;
                 s.fx_ui.eq_band = Some(2);
             }),
-            ("synthesiser-modulate", |s| synth_scene(s, crate::views::synthesiser::SynthTab::Sources)),
+            ("synthesizer-modulate", |s| synth_scene(s, crate::views::synthesizer::SynthTab::Sources)),
             ("fx-eq-dynamic", |s| {
                 fx_scene(s);
                 let id = s.project.tracks[1].id;
@@ -3457,7 +3457,7 @@ pub fn run(options: Options) {
                 crate::demo::midi(s);
                 s.project.key = Some(daw_midi::Key { root: 0, scale: daw_midi::Scale::HarmonicMinor });
                 s.project.key_snap = true;
-                s.dock = Dock::Analyser;
+                s.dock = Dock::Analyzer;
                 s.toggle_inline();
                 s.piano.selected = vec![1];
                 s.bars = 6.0;
@@ -3490,7 +3490,7 @@ pub fn run(options: Options) {
                 s.add_track();
                 let keys = s.project.tracks.last().map(|t| t.id).expect("a track was added");
                 s.edit("Rename", daw_core::Edit::Rename { id: keys, name: "Keys".into() });
-                s.add_instrument(keys, "Synthesiser");
+                s.add_instrument(keys, "Synthesizer");
                 let rate = 48_000.0;
                 let mut events = Vec::new();
                 for (k, (at, len, pitch)) in [(12.0, 0.9, 60u8), (12.0, 0.9, 64), (13.0, 0.4, 67), (13.5, 0.4, 72), (14.0, 1.8, 62), (14.0, 1.8, 65), (16.0, 0.0, 69)].into_iter().enumerate() {

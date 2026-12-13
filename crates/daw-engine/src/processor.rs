@@ -299,18 +299,18 @@ pub(crate) struct Shared {
     pub reset_watch: AtomicBool,
     pub auto_reset_watch: AtomicBool,
     pub pause_watch: AtomicBool,
-    /// Packed analyser settings: which of the watched effect's signals to send and how the
-    /// analyser measures them.
-    pub analyser: AtomicU32,
+    /// Packed analyzer settings: which of the watched effect's signals to send and how the
+    /// analyzer measures them.
+    pub analyzer: AtomicU32,
     /// A second signal the UI compares the watched effect's with: [`watch_code`] of an effect,
     /// or with [`OUT`] for a track's output after its chain, or 0 for none.
     pub other: AtomicU64,
-    /// The loudest peak of each of the watched Synthesiser's mixer channels on each side since
+    /// The loudest peak of each of the watched Synthesizer's mixer channels on each side since
     /// the UI last looked.
-    pub synth_meters: [AtomicU32; 2 * daw_core::synthesiser::STRIPS],
-    /// The watched synthesiser's mixer channels' squares summed over the frames since the UI
+    pub synth_meters: [AtomicU32; 2 * daw_core::synthesizer::STRIPS],
+    /// The watched synthesizer's mixer channels' squares summed over the frames since the UI
     /// last read them, and those frames, for RMS readings.
-    pub synth_power: [AtomicU32; 2 * daw_core::synthesiser::STRIPS],
+    pub synth_power: [AtomicU32; 2 * daw_core::synthesizer::STRIPS],
     pub synth_frames: AtomicU32,
     /// Where a scrub or jog of a short looped segment is heading, in timeline frames as f64
     /// bits, or NaN when nothing scrubs; and which of [`ScrubMode`] it is.
@@ -377,7 +377,7 @@ impl Shared {
             reset_watch: AtomicBool::new(false),
             auto_reset_watch: AtomicBool::new(false),
             pause_watch: AtomicBool::new(false),
-            analyser: AtomicU32::new(crate::analyser::packed_default()),
+            analyzer: AtomicU32::new(crate::analyzer::packed_default()),
             other: AtomicU64::new(0),
             synth_meters: Default::default(),
             synth_power: Default::default(),
@@ -549,13 +549,13 @@ fn run_chain((chain, wet, overs, quiet): (&mut [(usize, crate::graph::Stage)], &
         if watch == node | *k as u64 {
             let peak = key.unwrap_or(buf).iter().fold(0.0f32, |m, s| m.max(s.abs()));
             shared.watch_in.fetch_max(peak.to_bits(), Ordering::Relaxed);
-            let (pre, keyed) = crate::analyser::wants(shared.analyser.load(Ordering::Relaxed));
+            let (pre, keyed) = crate::analyzer::wants(shared.analyzer.load(Ordering::Relaxed));
             if let Some(taps) = taps.as_mut() {
                 if pre {
-                    tap(taps, crate::analyser::PRE, buf);
+                    tap(taps, crate::analyzer::PRE, buf);
                 }
                 if let Some(key) = key.filter(|_| keyed) {
-                    tap(taps, crate::analyser::KEY, key);
+                    tap(taps, crate::analyzer::KEY, key);
                 }
             }
         }
@@ -729,14 +729,14 @@ fn run_chain((chain, wet, overs, quiet): (&mut [(usize, crate::graph::Stage)], &
     true
 }
 
-/// Send what a stage gave, at the project's rate, to the comparison and the analyser when
+/// Send what a stage gave, at the project's rate, to the comparison and the analyzer when
 /// they follow it.
 fn heard_out(buf: &[f32], (compared, other): (bool, Option<&mut rtrb::Producer<f32>>), (watched, taps): (bool, Option<&mut rtrb::Producer<f32>>)) {
     if compared && let Some(o) = other {
         crate::record::push(o, buf.len(), buf.iter().copied());
     }
     if watched && let Some(t) = taps {
-        tap(t, crate::analyser::POST, buf);
+        tap(t, crate::analyzer::POST, buf);
     }
 }
 
@@ -752,7 +752,7 @@ fn lower_extras(stage: &crate::graph::Stage, o: &mut crate::over::Over, frames: 
 }
 
 /// What an instrument measured over a block: its mixer's meters and power.
-type Measures = (Option<[[f32; 2]; daw_core::synthesiser::STRIPS]>, Option<[[f32; 2]; daw_core::synthesiser::STRIPS]>);
+type Measures = (Option<[[f32; 2]; daw_core::synthesizer::STRIPS]>, Option<[[f32; 2]; daw_core::synthesizer::STRIPS]>);
 
 /// Run one stage over a block in place: pair 1/2 in `buf` and the pairs past it in `pairs`,
 /// the key as a slice for a built-in and as a plugin takes it, and the block's MIDI.
@@ -784,7 +784,7 @@ fn play<P: AsMut<[f32]> + AsRef<[f32]>>(stage: &mut crate::graph::Stage, (buf, p
     }
 }
 
-/// Send a block of the watched effect's signal to the analyser, tagged with what it is.
+/// Send a block of the watched effect's signal to the analyzer, tagged with what it is.
 fn tap(taps: &mut rtrb::Producer<f32>, tag: f32, buf: &[f32]) {
     daw_dsp::analysis::tap(taps, tag, buf);
 }
@@ -2516,7 +2516,7 @@ fn add_into(dst: &mut [f32], src: &[f32]) {
     }
 }
 
-/// Analogue emulations can generate a permanent noise floor. Allow a second
+/// Analog emulations can generate a permanent noise floor. Allow a second
 /// of silence, or two below -60 dBFS, before resting the stopped graph.
 #[derive(Default)]
 struct Idle {
@@ -2587,7 +2587,7 @@ fn playhead_keeps_loop_wraps_and_rate_changes_in_device_time() {
 }
 
 #[test]
-fn a_tail_restarts_the_idle_timer_but_analogue_noise_eventually_rests() {
+fn a_tail_restarts_the_idle_timer_but_analog_noise_eventually_rests() {
     let mut idle = Idle::default();
     idle.observe(&[0.0003; 100], 100);
     assert!(!idle.resting(100));

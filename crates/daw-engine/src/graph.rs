@@ -221,7 +221,7 @@ pub struct Node {
     /// before the fader in between, for the audio thread to read the meters from.
     pub(crate) faded: Option<crate::processor::Measured>,
     /// Nanoseconds its threads spent on its sources and its chain this block, for the audio
-    /// thread to add to its cost cell: neighbouring cells share a cache line, which threads
+    /// thread to add to its cost cell: neighboring cells share a cache line, which threads
     /// would fight over.
     pub(crate) took: (u64, u64),
     /// Holds back the track's own items and input to line up with folder children
@@ -381,30 +381,30 @@ pub struct NodeMix {
     pub fx: Vec<Option<daw_core::Builtin>>,
     /// Each chain slot's modulation, where it changed.
     pub mods: Vec<Modulation>,
-    /// Each chain slot's synthesiser parameter values, where they changed.
+    /// Each chain slot's synthesizer parameter values, where they changed.
     pub synths: Vec<Option<Box<SynthValues>>>,
     /// The levels of the chain's cables, when it's a graph.
     pub flow: Option<Box<[f32]>>,
 }
 
-pub type SynthValues = [f32; daw_core::synthesiser::PARAM_COUNT];
+pub type SynthValues = [f32; daw_core::synthesizer::PARAM_COUNT];
 
-/// The parameter values of each synthesiser in `slots` that differs from `before`'s.
+/// The parameter values of each synthesizer in `slots` that differs from `before`'s.
 fn synth_values(slots: &[daw_core::FxSlot], before: &[daw_core::FxSlot]) -> Vec<Option<Box<SynthValues>>> {
     slots
         .iter()
         .zip(before)
         .map(|(s, b)| match (&s.instrument, &b.instrument) {
-            (Some(daw_core::Instrument::Synthesiser(x)), Some(daw_core::Instrument::Synthesiser(y))) if x != y => Some(Box::new(x.values())),
+            (Some(daw_core::Instrument::Synthesizer(x)), Some(daw_core::Instrument::Synthesizer(y))) if x != y => Some(Box::new(x.values())),
             _ => None,
         })
         .collect()
 }
 
-/// Whether two slots' instruments are the same, or synthesisers differing only in values.
+/// Whether two slots' instruments are the same, or synthesizers differing only in values.
 fn instrument_light(a: &Option<daw_core::Instrument>, b: &Option<daw_core::Instrument>) -> bool {
     match (a, b) {
-        (Some(daw_core::Instrument::Synthesiser(x)), Some(daw_core::Instrument::Synthesiser(y))) => x == y || x.differs_only_in_values(y),
+        (Some(daw_core::Instrument::Synthesizer(x)), Some(daw_core::Instrument::Synthesizer(y))) => x == y || x.differs_only_in_values(y),
         _ => a == b,
     }
 }
@@ -1988,7 +1988,7 @@ mod tests {
         t.fx = vec![daw_core::FxSlot::builtin(daw_core::Builtin::new("Compressor").unwrap())];
         daw_core::FxSlot::number(&mut t.fx);
         let fx = t.fx[0].id;
-        let lane = |target, points| Lane { target, curve: daw_core::Curve::new(points), off: false, items: Vec::new(), trim: false, normalised: false };
+        let lane = |target, points| Lane { target, curve: daw_core::Curve::new(points), off: false, items: Vec::new(), trim: false, normalized: false };
         t.automation = vec![
             lane(Target::Volume, vec![Point::new(0.0, 0.0), Point::new(1.0, -6.0)]),
             lane(Target::Mute, vec![Point::new(0.0, 0.0).shaped(Shape::Square), Point::new(2.0, 1.0)]),
@@ -2002,9 +2002,9 @@ mod tests {
         let Stage::Builtin(master) = &g.master_fx[0].1 else { panic!() };
         assert_eq!(master.settings().get(0), Some(-32.0));
         let n = &mut g.nodes[0];
-        let centre = mix::pan_gains(0.0)[0];
-        assert!((n.gain_at(0.0, 48000.0)[0][0] - centre).abs() < 1e-5);
-        assert!((n.gain_at(1.0, 48000.0)[0][0] - mix::db_to_gain(-6.0) * centre).abs() < 1e-5);
+        let center = mix::pan_gains(0.0)[0];
+        assert!((n.gain_at(0.0, 48000.0)[0][0] - center).abs() < 1e-5);
+        assert!((n.gain_at(1.0, 48000.0)[0][0] - mix::db_to_gain(-6.0) * center).abs() < 1e-5);
         assert_eq!(n.gain_at(2.5, 48000.0), daw_core::strip::SILENT, "muted from 2s");
         n.automate_fx(0.0);
         let Stage::Builtin(c) = &n.fx[0].1 else { panic!() };
@@ -2016,7 +2016,7 @@ mod tests {
         use daw_core::{Expr, ExprPoint, Item, Note};
         let mut p = Project::default();
         let mut t = p.new_track();
-        t.fx.push(daw_core::FxSlot::instrument(daw_core::Instrument::Synthesiser(Default::default())));
+        t.fx.push(daw_core::FxSlot::instrument(daw_core::Instrument::Synthesizer(Default::default())));
         let n = |start, pitch| Note { start, length: 1.0, pitch, velocity: 100, id: 0, muted: false, channel: 0 };
         let mut item = Item::midi(0.0, 4.0, vec![n(0.0, 60), n(0.0, 64), n(2.0, 67)]);
         let (notes, expr) = item.expression_mut().unwrap();

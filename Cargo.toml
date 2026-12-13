@@ -51,11 +51,11 @@ windows-sys = "0.101"
 opt-level = 3
 debug = false
 
-# The DSP is unusably slow unoptimised, in tests and in the debug app alike.
+# The DSP is unusably slow unoptimized, in tests and in the debug app alike.
 [profile.dev.package.daw-dsp]
 opt-level = 2
 
-# Signalsmith Stretch, vendored, is C++ that's as slow unoptimised.
+# Signalsmith Stretch, vendored, is C++ that's as slow unoptimized.
 [profile.dev.package.signalsmith-stretch]
 opt-level = 3
 debug = false

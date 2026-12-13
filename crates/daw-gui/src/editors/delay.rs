@@ -55,7 +55,7 @@ pub fn x_t(x: f32, span: f32, w: f32) -> f32 {
     (x - PAD) / (w - 2.0 * PAD).max(1.0) * span
 }
 
-/// How far from the centre line a level reaches, up for the left line and down for the right.
+/// How far from the center line a level reaches, up for the left line and down for the right.
 pub fn reach(v: f32, h: f32) -> f32 {
     (1.0 - db(v) / FLOOR).clamp(0.0, 1.0) * (h / 2.0 - TOP)
 }
@@ -476,7 +476,7 @@ pub fn set_taps<S: FxHost>(s: &mut S, owner: Option<TrackId>, slot: usize, how: 
                     t.level_db = -30.0 + 30.0 * if how == "ramp" { rise } else { 1.0 - rise + 1.0 / k as f32 };
                 }
             }
-            "centre" => d.taps.iter_mut().for_each(|t| t.pan = 0.0),
+            "center" => d.taps.iter_mut().for_each(|t| t.pan = 0.0),
             "random" => {
                 let mut seed = 0x9e37_79b9u32 ^ (n as u32 * 2_654_435_761);
                 let mut next = || {
@@ -563,7 +563,7 @@ pub fn taps_card<S: FxHost>(s: &S, owner: Option<TrackId>, slot: usize, b: &Buil
     let actions = col()
         .gap(5.0)
         .child(row().gap(5.0).child(act("even", "Even", "Space the taps evenly")).child(act("ramp", "Ramp up", "Even taps rising to the echo")).child(act("fall", "Ramp down", "Even taps falling to the echo")))
-        .child(row().gap(5.0).child(act("random", "Random", "Scatter the taps")).child(act("centre", "Centre", "Put every tap in the middle")).child(act("clear", "Clear", "Remove every tap")))
+        .child(row().gap(5.0).child(act("random", "Random", "Scatter the taps")).child(act("center", "Center", "Put every tap in the middle")).child(act("clear", "Clear", "Remove every tap")))
         .child(row().gap(5.0).center_y().child(fx_kit::hint("Tap patterns")).children(S::part_button(owner, slot, daw_core::preset::Part::DelayTaps, 0)));
     let chosen = s.ui().delay_tap.filter(|&i| i < TAPS && d.taps[i].used);
     let Some(i) = chosen else {

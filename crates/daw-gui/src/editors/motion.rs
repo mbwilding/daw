@@ -82,7 +82,7 @@ pub fn apply(b: &mut Builtin, _: u8, from: [f32; 2], by: [f32; 2], [w, h]: [f32;
     for (i, t) in [x, y].into_iter().zip(along) {
         if let Some(i) = i {
             let p = b.params()[i];
-            b.set(i, p.denormalise(t.clamp(0.0, 1.0)));
+            b.set(i, p.denormalize(t.clamp(0.0, 1.0)));
         }
     }
 }
@@ -134,14 +134,14 @@ pub fn utility_shape(u: &Utility, [w, h]: [f32; 2]) -> Shape {
     };
     let mut sh = Shape::new().stroke(arc(0.0, PI), 1.0, fg(0.12)).rect([c[0], c[1] - r, 1.0, r], fg(0.08));
     let pan = if u.swap { -u.pan } else { u.pan };
-    let centre = PI / 2.0 - pan * PI / 4.0;
+    let center = PI / 2.0 - pan * PI / 4.0;
     let half = if u.mono { 0.0 } else { u.width.min(2.0) * PI / 4.0 };
-    let (from, to) = ((centre - half).max(0.0), (centre + half).min(PI));
+    let (from, to) = ((center - half).max(0.0), (center + half).min(PI));
     let mut wedge = vec![c];
     wedge.extend(arc(from, to));
     let tint = if u.invert_left != u.invert_right { AMBER() } else { TEAL() };
     sh = sh.fill(wedge, tint.alpha(0.18)).stroke(arc(from, to), 2.0, tint);
-    circle(sh, [c[0] + r * 0.6 * centre.cos(), c[1] - r * 0.6 * centre.sin()], 4.0, TEXT())
+    circle(sh, [c[0] + r * 0.6 * center.cos(), c[1] - r * 0.6 * center.sin()], 4.0, TEXT())
 }
 
 /// Two cycles of the wave at its level, or a stretch of noise, across the display; a sweep

@@ -11,9 +11,9 @@ pub fn gain_to_db(gain: f32) -> f32 {
     if gain <= 1e-8 { f32::NEG_INFINITY } else { 20.0 * gain.log10() }
 }
 
-/// Constant power pan law (-3 dB at centre), normalised so centre is unity.
+/// Constant power pan law (-3 dB at center), normalized so center is unity.
 pub fn pan_gains(pan: f32) -> [f32; 2] {
-    // Exact unity keeps a centred output transparent and eligible for direct copy.
+    // Exact unity keeps a centered output transparent and eligible for direct copy.
     if pan == 0.0 { return [1.0; 2] }
     let k = std::f32::consts::SQRT_2;
     if pan <= -1.0 { return [k, 0.0] }
@@ -174,7 +174,7 @@ mod tests {
     }
 
     #[test]
-    fn pan_law_is_unity_at_centre() {
+    fn pan_law_is_unity_at_center() {
         assert_eq!(pan_gains(0.0), [1.0; 2]);
         assert_eq!(pan_gains(1.0), [0.0, std::f32::consts::SQRT_2]);
         assert_eq!(pan_gains(-1.0), [std::f32::consts::SQRT_2, 0.0]);

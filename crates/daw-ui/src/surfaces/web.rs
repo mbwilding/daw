@@ -242,7 +242,7 @@ fn clean(out: &mut String, name: &str) {
     out.extend(name.chars().map(|c| if c == '\t' || c == '\n' || c == '\r' { ' ' } else { c }));
 }
 
-/// REAPER's colour: Windows' byte order with a flag saying it's set, or 0 for none.
+/// REAPER's color: Windows' byte order with a flag saying it's set, or 0 for none.
 fn color(rgb: Option<u32>) -> u32 {
     rgb.map_or(0, |rgb| 0x0100_0000 | (rgb >> 16 & 0xFF) | (rgb & 0xFF00) | (rgb & 0xFF) << 16)
 }

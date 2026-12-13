@@ -11,7 +11,7 @@ pub const WATCH_BANDS: usize = 160;
 /// How the watched effect's spectrum is measured and which signals it shows. Each setting
 /// indexes its list of choices.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct AnalyserSettings {
+pub struct AnalyzerSettings {
     pub pre: bool,
     pub post: bool,
     pub key: bool,
@@ -23,7 +23,7 @@ pub struct AnalyserSettings {
     pub freeze: bool,
 }
 
-impl AnalyserSettings {
+impl AnalyzerSettings {
     /// The levels the spectrum spans below 0 dB.
     pub const RANGES: [f32; 3] = [60.0, 90.0, 120.0];
     /// The points each spectrum takes at 48 kHz.
@@ -40,7 +40,7 @@ impl AnalyserSettings {
 
     pub fn unpack(v: u32) -> Self {
         let pick = |shift: u32, len: usize| (((v >> shift) & 15) as usize).min(len - 1) as u8;
-        AnalyserSettings {
+        AnalyzerSettings {
             pre: v & 1 != 0,
             post: v & 2 != 0,
             key: v & 4 != 0,
@@ -53,9 +53,9 @@ impl AnalyserSettings {
     }
 }
 
-impl Default for AnalyserSettings {
+impl Default for AnalyzerSettings {
     fn default() -> Self {
-        AnalyserSettings { pre: false, post: true, key: false, range: 1, resolution: 3, speed: 2, tilt: 3, freeze: false }
+        AnalyzerSettings { pre: false, post: true, key: false, range: 1, resolution: 3, speed: 2, tilt: 3, freeze: false }
     }
 }
 
@@ -136,12 +136,12 @@ const fn p(name: &'static str, min: f32, max: f32, default: f32, unit: Unit, log
 
 impl Param {
     /// `value` as 0 to 1 along the parameter's scale.
-    pub fn normalise(&self, value: f32) -> f32 {
+    pub fn normalize(&self, value: f32) -> f32 {
         let v = value.clamp(self.min, self.max);
         if self.log && self.min > 0.0 { (v / self.min).ln() / (self.max / self.min).ln() } else { (v - self.min) / (self.max - self.min) }
     }
 
-    pub fn denormalise(&self, t: f32) -> f32 {
+    pub fn denormalize(&self, t: f32) -> f32 {
         let t = t.clamp(0.0, 1.0);
         if self.log && self.min > 0.0 { self.min * (self.max / self.min).powf(t) } else { self.min + (self.max - self.min) * t }
     }
@@ -531,7 +531,7 @@ pub struct EqBand {
     /// the local reference toward the band's average power per bin.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub adaptive: bool,
-    /// A bell narrows as its gain grows and widens as it shrinks, as on an analogue desk.
+    /// A bell narrows as its gain grows and widens as it shrinks, as on an analog desk.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub gain_q: bool,
     /// A dynamic band's threshold follows its own long term level, the threshold setting how
@@ -699,7 +699,7 @@ pub enum EqPhase {
     /// Digital filters with no delay, whose response cramps a little near the top.
     #[default]
     ZeroLatency,
-    /// The analogue filters' own magnitude and phase, all the way up, with a short delay.
+    /// The analog filters' own magnitude and phase, all the way up, with a short delay.
     Natural,
     /// No phase shift at all, with a delay set by the resolution.
     Linear,
@@ -777,7 +777,7 @@ pub enum MbPhase {
     /// Only bands that are acting touch the sound: at rest it passes with no phase shift.
     Dynamic,
     /// Each band is a shelf or bell whose gain follows it, so only the phase shift of an
-    /// analogue EQ comes with the change, and none at rest.
+    /// analog EQ comes with the change, and none at rest.
     Minimum,
     /// Bands split with no phase shift at all, with a delay set by the resolution.
     Linear,
@@ -1240,7 +1240,7 @@ impl Multiband {
         self.bands[i].lookahead_ms.clamp(0.0, MB_LOOKAHEAD).min(self.lookahead_ms)
     }
 
-    /// Move band `i`'s edge on the side `high` to `f`, carrying a neighbour snapped to it.
+    /// Move band `i`'s edge on the side `high` to `f`, carrying a neighbor snapped to it.
     pub fn move_edge(&mut self, i: usize, high: bool, f: f32) {
         let old = if high { self.bands[i].high } else { self.bands[i].low };
         let (lo, hi) = (self.bands[i].low, self.bands[i].high);
@@ -1567,7 +1567,7 @@ impl SideChain {
     }
 }
 
-/// Colour a compressor adds, driven before or after it.
+/// Color a compressor adds, driven before or after it.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum CompCharacter {
@@ -1641,18 +1641,18 @@ pub enum Shaping {
     #[default]
     Basic,
     /// Error feedback that tilts the noise up toward the top.
-    Optimised,
+    Optimized,
     /// Error feedback that follows the ear's curve, quietest in the middle.
     Weighted,
 }
 
 impl Shaping {
-    pub const ALL: [Shaping; 3] = [Shaping::Basic, Shaping::Optimised, Shaping::Weighted];
+    pub const ALL: [Shaping; 3] = [Shaping::Basic, Shaping::Optimized, Shaping::Weighted];
 
     pub const fn name(self) -> &'static str {
         match self {
             Shaping::Basic => "Basic noise shaping",
-            Shaping::Optimised => "Optimised noise shaping",
+            Shaping::Optimized => "Optimized noise shaping",
             Shaping::Weighted => "Weighted noise shaping",
         }
     }
@@ -1905,7 +1905,7 @@ pub struct Compressor {
     /// How hard the character is driven.
     #[serde(default = "six")]
     pub drive_db: f32,
-    /// Colour after compressing rather than before.
+    /// Color after compressing rather than before.
     #[serde(default = "crate::serde_util::yes")]
     pub character_after: bool,
     /// Move the threshold with the input's long term level, so it compresses about as much
@@ -2842,7 +2842,7 @@ pub struct Saturation {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub unrestricted: bool,
     /// Turn each band down by what its drive adds at a moderate level, so more drive changes
-    /// the colour more than the loudness.
+    /// the color more than the loudness.
     #[serde(default = "crate::serde_util::yes")]
     pub compensate: bool,
     /// Moves level to the second channel (right or side) above 0, the first below.
@@ -3743,7 +3743,7 @@ mod tests {
             assert!(b.field(params.len() - 1).is_some() && b.field(params.len()).is_none(), "{kind}");
             for (i, p) in params.iter().enumerate() {
                 assert_eq!(b.get(i), Some(p.default), "{kind} {}", p.name);
-                assert!((p.denormalise(p.normalise(p.default)) - p.default).abs() < p.default.abs() * 1e-4 + 1e-4);
+                assert!((p.denormalize(p.normalize(p.default)) - p.default).abs() < p.default.abs() * 1e-4 + 1e-4);
             }
         }
         let mut c = Builtin::new("Compressor").unwrap();

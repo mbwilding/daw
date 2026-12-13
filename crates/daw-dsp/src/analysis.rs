@@ -1,8 +1,8 @@
-//! What the analysers read from a signal, off the audio thread: its spectrum, EBU R128
+//! What the analyzers read from a signal, off the audio thread: its spectrum, EBU R128
 //! loudness and true peak, and where two spectra crowd each other. The app's engine and the
 //! plugins' editors share them, fed tagged blocks of the watched effect's signal.
 
-use daw_core::fx::{AnalyserSettings, WATCH_BANDS, WATCH_HIGH, WATCH_LOW};
+use daw_core::fx::{AnalyzerSettings, WATCH_BANDS, WATCH_HIGH, WATCH_LOW};
 use rustfft::num_complex::Complex;
 use std::collections::VecDeque;
 use std::sync::Arc;
@@ -258,7 +258,7 @@ pub struct Spectrum {
     fft: Arc<dyn rustfft::Fft<f32>>,
     scratch: Vec<Complex<f32>>,
     window: Vec<f32>,
-    /// For each band: its FFT bins, the bin at its centre, and its octaves from 1 kHz.
+    /// For each band: its FFT bins, the bin at its center, and its octaves from 1 kHz.
     bins: Vec<(usize, usize, f32, f32)>,
     /// The tilt in dB per octave, the floor in dB, how much stays as a band falls, and whether
     /// it holds its peaks.
@@ -278,9 +278,9 @@ impl Spectrum {
             .map(|b| {
                 let edge = |t: f32| WATCH_LOW * (WATCH_HIGH / WATCH_LOW).powf(t);
                 let (lo, hi) = (edge(b as f32 / WATCH_BANDS as f32), edge((b + 1) as f32 / WATCH_BANDS as f32));
-                let centre = (lo * hi).sqrt();
+                let center = (lo * hi).sqrt();
                 let (a, z) = ((lo / hz) as usize, (hi / hz).ceil() as usize);
-                (a.min(last), z.clamp(a.min(last) + 1, last + 1), (centre / hz).min(last as f32), (centre / 1000.0).log2())
+                (a.min(last), z.clamp(a.min(last) + 1, last + 1), (center / hz).min(last as f32), (center / 1000.0).log2())
             })
             .collect();
         Self {
@@ -298,10 +298,10 @@ impl Spectrum {
     }
 
     /// Take the tilt, range, speed and freeze from `s`.
-    pub fn follow(&mut self, s: AnalyserSettings) {
-        self.tilt = AnalyserSettings::TILTS[s.tilt as usize];
-        self.floor = -AnalyserSettings::RANGES[s.range as usize];
-        self.decay = AnalyserSettings::SPEEDS[s.speed as usize];
+    pub fn follow(&mut self, s: AnalyzerSettings) {
+        self.tilt = AnalyzerSettings::TILTS[s.tilt as usize];
+        self.floor = -AnalyzerSettings::RANGES[s.range as usize];
+        self.decay = AnalyzerSettings::SPEEDS[s.speed as usize];
         self.freeze = s.freeze;
     }
 
@@ -326,11 +326,11 @@ impl Spectrum {
         }
         self.fft.process(&mut self.scratch);
         let full_scale = n as f32 / 4.0;
-        for (b, &(lo, hi, centre, octaves)) in self.bins.iter().enumerate() {
+        for (b, &(lo, hi, center, octaves)) in self.bins.iter().enumerate() {
             let mag = if hi - lo > 1 {
                 self.scratch[lo..hi].iter().map(|c| c.norm()).fold(0.0f32, f32::max)
             } else {
-                let (i, t) = (centre.floor() as usize, centre.fract());
+                let (i, t) = (center.floor() as usize, center.fract());
                 self.scratch[i].norm() * (1.0 - t) + self.scratch[(i + 1).min(n / 2)].norm() * t
             } / full_scale;
             let db = if mag > 1e-9 { 20.0 * mag.log10() + self.tilt * octaves } else { self.floor };
@@ -407,9 +407,9 @@ mod tests {
         sp.run(&mut flat);
         let at = |out: &[f32; WATCH_BANDS]| out.iter().copied().fold(0.0f32, f32::max);
         let loud = at(&flat);
-        sp.follow(AnalyserSettings { freeze: true, ..AnalyserSettings::default() });
+        sp.follow(AnalyzerSettings { freeze: true, ..AnalyzerSettings::default() });
         assert!(!sp.fade(&mut flat) && at(&flat) == loud, "frozen, nothing falls");
-        sp.follow(AnalyserSettings { range: 2, ..AnalyserSettings::default() });
+        sp.follow(AnalyzerSettings { range: 2, ..AnalyzerSettings::default() });
         let mut wide = [0.0f32; WATCH_BANDS];
         sp.run(&mut wide);
         assert!(at(&wide) > loud, "a deeper range puts the same level higher up");

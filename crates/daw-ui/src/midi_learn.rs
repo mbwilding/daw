@@ -108,7 +108,7 @@ impl State {
         let MidiTarget { owner, fx, param } = target;
         if let Some(key) = self.project.chain_of(owner).and_then(|c| c.iter().find(|s| s.id == fx)?.plugin.as_ref()).map(|r| r.instance) {
             let Some(p) = self.engine.as_mut().and_then(|e| e.plugin(key)) else { return false };
-            let Some(value) = p.params().get(param as usize).map(|i| i.denormalise(norm as f64)) else { return false };
+            let Some(value) = p.params().get(param as usize).map(|i| i.denormalize(norm as f64)) else { return false };
             if p.values().get(param as usize) == Some(&value) {
                 return false;
             }
@@ -116,7 +116,7 @@ impl State {
             return true;
         }
         let Some((slot, p)) = self.project.target_param(target) else { return false };
-        let value = p.denormalise(norm);
+        let value = p.denormalize(norm);
         if slot.get_param(param as usize) == Some(value) {
             return false;
         }
@@ -196,7 +196,7 @@ pub fn menu(s: &State, target: MidiTarget) -> PopupMenu {
 
 /// Do what a MIDI learn item picked from [`menu`] asks.
 pub fn pick(s: &mut State, target: MidiTarget, id: &str) {
-    let here = s.project.target_param(target).and_then(|(slot, p)| Some(p.normalise(slot.get_param(target.param as usize)?)));
+    let here = s.project.target_param(target).and_then(|(slot, p)| Some(p.normalize(slot.get_param(target.param as usize)?)));
     let Some(m) = s.project.midi_map(target).copied() else {
         if id == "midi-learn" {
             s.start_learning((s.midi.learning != Some(target)).then_some(target));
@@ -272,7 +272,7 @@ mod tests {
         let control = Control::PitchBend { channel: 0 };
         s.edit("Map", Edit::MapMidi { map: MidiMap { min: 0.25, max: 0.75, invert: true, ..MidiMap::new(target, control) } });
         s.midi_messages([[0xE0, 0x7F, 0x7F]], 0.0);
-        let norm = |s: &State| p.normalise(s.project.target_param(target).and_then(|(slot, _)| slot.get_param(0)).unwrap());
+        let norm = |s: &State| p.normalize(s.project.target_param(target).and_then(|(slot, _)| slot.get_param(0)).unwrap());
         assert!((norm(&s) - 0.25).abs() < 1e-3, "the top of an inverted controller is its minimum");
         s.midi_messages([[0xE0, 0, 0]], 0.1);
         assert!((norm(&s) - 0.75).abs() < 1e-3);

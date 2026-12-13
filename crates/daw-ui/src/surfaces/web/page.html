@@ -129,7 +129,7 @@ const fill = db => 1 - dbToTop(db);
 const gainDb = g => g > 0 ? 20 * Math.log10(g) : -150;
 const dbText = db => db <= -149 ? "-inf" : (Math.abs(db) < 0.05 ? "0.0" : (db > 0 ? "+" : "") + db.toFixed(1));
 const panText = p => Math.abs(p) < 0.005 ? "C" : (p < 0 ? "L" : "R") + Math.round(Math.abs(p) * 100);
-const colour = c => {
+const color = c => {
   c = parseInt(c, 10) || 0;
   if (!(c & 0x1000000)) return "";
   return `rgb(${c & 255},${(c >> 8) & 255},${(c >> 16) & 255})`;
@@ -236,7 +236,7 @@ function parse(text) {
         if (held !== s) { s.db = gainDb(+t[4]); s.pan = +t[5]; draw(s); }
         s.name.textContent = t[2];
         s.num.textContent = n === 0 ? "" : n;
-        s.tint.style.background = colour(t[13]) || (n === 0 ? "var(--cyan)" : "var(--ghost)");
+        s.tint.style.background = color(t[13]) || (n === 0 ? "var(--cyan)" : "var(--ghost)");
         const peak = fill(+t[6] / 10);
         s.meters.forEach(m => m.style.height = (Math.max(0, peak) * 100) + "%");
         s.el.classList.toggle("sel", !!(s.flags & 2));
@@ -275,7 +275,7 @@ function showMarks(marks, regions) {
     el.className = "item";
     const dot = document.createElement("div");
     dot.className = "dot";
-    dot.style.background = colour(m.color) || (m.kind === "Marker" ? "var(--amber)" : "var(--teal)");
+    dot.style.background = color(m.color) || (m.kind === "Marker" ? "var(--amber)" : "var(--teal)");
     const name = document.createElement("div");
     name.textContent = `${m.kind} ${m.id}${m.name ? ": " + m.name : ""}`;
     const t = document.createElement("div");

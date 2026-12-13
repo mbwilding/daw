@@ -583,7 +583,7 @@ mod tests {
     }
 
     #[test]
-    fn at_the_centre_the_shifter_moves_each_side_its_own_way() {
+    fn at_the_center_the_shifter_moves_each_side_its_own_way() {
         let s = Shifter { shift: 1.0, direction: 0.0, ..Shifter::default() };
         let out = run(Builtin::Shifter(s), sine(1000.0), 48_000);
         let (l, r) = (crossings_of(&channel(&out, 0)[12_000..]), crossings_of(&channel(&out, 1)[12_000..]));

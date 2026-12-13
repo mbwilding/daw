@@ -52,25 +52,25 @@ pub enum AudioValue {
     Plain,
     /// From 0 to 1 across the range, as VST3 takes: the value held at evenly spaced points from
     /// 0 to 1, read back between them, or snapped to the nearest when the parameter has steps.
-    Normalised { at: Box<[f64]>, stepped: bool },
+    Normalized { at: Box<[f64]>, stepped: bool },
 }
 
 impl AudioValue {
-    /// The points a [`AudioValue::Normalised`] keeps of `plain`, the value held at a point
+    /// The points a [`AudioValue::Normalized`] keeps of `plain`, the value held at a point
     /// from 0 to 1: as few as describe it, two for a straight line.
-    pub fn normalised(steps: u32, plain: impl Fn(f64) -> f64) -> AudioValue {
+    pub fn normalized(steps: u32, plain: impl Fn(f64) -> f64) -> AudioValue {
         let stepped = (1..=256).contains(&steps);
         let n = if stepped { steps as usize + 1 } else { 129 };
         let at: Vec<f64> = (0..n).map(|k| plain(k as f64 / (n - 1) as f64)).collect();
         let (a, b) = (at[0], at[n - 1]);
         let span = (b - a).abs().max(1e-12);
         let straight = !stepped && at.iter().enumerate().all(|(k, v)| (v - (a + (b - a) * k as f64 / (n - 1) as f64)).abs() <= span * 1e-6);
-        AudioValue::Normalised { at: if straight { vec![a, b] } else { at }.into_boxed_slice(), stepped }
+        AudioValue::Normalized { at: if straight { vec![a, b] } else { at }.into_boxed_slice(), stepped }
     }
 
     /// What the audio half takes for `plain`.
     pub fn of(&self, plain: f64) -> f64 {
-        let AudioValue::Normalised { at, stepped } = self else { return plain };
+        let AudioValue::Normalized { at, stepped } = self else { return plain };
         let n = at.len();
         if n < 2 {
             return 0.0;

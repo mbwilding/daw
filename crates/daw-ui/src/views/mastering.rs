@@ -26,7 +26,7 @@ fn modules() -> [(&'static str, Builtin); 8] {
     }
     [
         ("Stereo image", Builtin::Utility(Utility::default())),
-        ("Centre bass", Builtin::Utility(Utility { mono_below: 100.0, ..Default::default() })),
+        ("Center bass", Builtin::Utility(Utility { mono_below: 100.0, ..Default::default() })),
         ("Exciter", Builtin::Saturation(sat)),
         ("Spectral balance", Builtin::Eq(eq)),
         ("Adaptive balance", Builtin::Eq(balance)),

@@ -323,14 +323,14 @@ impl Phaser {
         ((self.stages * 0.5).round() as usize * 2).clamp(2, PHASER_STAGES)
     }
 
-    /// How far the notches have moved from the centre, in octaves, with the LFO at `lfo` and
+    /// How far the notches have moved from the center, in octaves, with the LFO at `lfo` and
     /// the envelope at `env`.
     #[inline]
     pub fn sweep_octaves(&self, lfo: f32, env: f32) -> f32 {
         self.depth * lfo + self.env_amount * PHASER_ENV_OCTAVES * env
     }
 
-    /// Stage `k` of `n`'s frequency with the notches moved `octaves` from the centre.
+    /// Stage `k` of `n`'s frequency with the notches moved `octaves` from the center.
     #[inline]
     pub fn stage_hz(&self, octaves: f32, k: usize, n: usize) -> f32 {
         let spacing = if n > 1 { self.depth2 / (n - 1) as f32 } else { 0.0 };
@@ -346,7 +346,7 @@ pub struct Shifter {
     pub shift: f32,
     /// The most it shifts, in Hz.
     pub range_hz: f32,
-    /// −1 both sides down, 1 both up, and at the centre the left goes up and the right down.
+    /// −1 both sides down, 1 both up, and at the center the left goes up and the right down.
     pub direction: f32,
     /// 0 plays the up and down shifts on both sides alike, 1 keeps them apart.
     pub width: f32,

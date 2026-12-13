@@ -206,7 +206,7 @@ pub fn view(s: &State) -> El {
                 .child(lead("count-in", "Count-in", m.count_in, |m| &mut m.count_in).help("Click alone for these bars, then start"))
                 .child(lead("pre-roll", "Pre-roll", m.pre_roll, |m| &mut m.pre_roll).help("Start playing these bars early; recording still begins at the cursor")),
         )
-        .child(text("For every project. It plays straight to the output, so the master bus, its meter and the analyser never hear it.").font(SMALL).color(GHOST()).wrap().max_w(384.0))
+        .child(text("For every project. It plays straight to the output, so the master bus, its meter and the analyzer never hear it.").font(SMALL).color(GHOST()).wrap().max_w(384.0))
         .child(row().w_full().justify_end().child(kit::text_button("metronome-reset", "Reset", None).on_press(|s: &mut State| s.set_metronome(Metronome::default()))));
     kit::clear_scrim("metronome-scrim", card, |s: &mut State| s.metronome_open = false)
 }

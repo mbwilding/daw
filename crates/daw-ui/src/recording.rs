@@ -30,8 +30,8 @@ pub struct Rec {
     /// The MIDI played so far, drawn while recording.
     pub notes: Vec<LiveNote>,
     pub reader: NoteReader,
-    /// The one random colour this pass's takes get, when Preferences ask for it.
-    pub colour: Option<daw_core::Rgb>,
+    /// The one random color this pass's takes get, when Preferences ask for it.
+    pub color: Option<daw_core::Rgb>,
 }
 
 /// MIDI recorded over `span` (seconds), as passes from `zero` quarter notes, played into the
@@ -155,8 +155,8 @@ impl State {
         engine.record_midi(!midi.is_empty());
         engine.play_lead(lead);
         self.playing = true;
-        let colour = self.settings.colour_recording_pass.then(|| self.random_colour());
-        self.recording = Some(Rec { from, looping, tracks, midi, audio, cursor, colour, ..Default::default() });
+        let color = self.settings.color_recording_pass.then(|| self.random_color());
+        self.recording = Some(Rec { from, looping, tracks, midi, audio, cursor, color, ..Default::default() });
     }
 
     /// Stop recording; audio items appear once the files are closed.
@@ -254,7 +254,7 @@ impl State {
             return Some(edit);
         }
         let mut item = Item::midi(position, length, Vec::new());
-        item.takes = takes.into_iter().map(|p| Take { name: "MIDI".into(), source: Source::Midi { notes: p.notes, cc: p.cc, pool: None, expression: p.expression, text: Vec::new(), tempo: None, length: 0.0 }, color: rec.colour, ..Take::midi(Vec::new()) }).collect();
+        item.takes = takes.into_iter().map(|p| Take { name: "MIDI".into(), source: Source::Midi { notes: p.notes, cc: p.cc, pool: None, expression: p.expression, text: Vec::new(), tempo: None, length: 0.0 }, color: rec.color, ..Take::midi(Vec::new()) }).collect();
         item.active_take = item.takes.len() - 1;
         let beats = item.midi_extent(tempo);
         for k in 0..item.takes.len() {
@@ -294,7 +294,7 @@ impl State {
                 self.media.request(f);
             }
             let track = r.track;
-            let Some(item) = r.into_item(rate, self.project.preserve_pitch, rec.colour, self.settings.loop_defaults.recorded) else { continue };
+            let Some(item) = r.into_item(rate, self.project.preserve_pitch, rec.color, self.settings.loop_defaults.recorded) else { continue };
             let punched = daw_session::recording::punched(item, self.punch_range(rec)).map(|mut i| {
                 if self.settings.loop_defaults.punch_section && self.settings.record.punch && rec.looping.is_none() && self.selection.is_some() && i.loop_section(f64::INFINITY) {
                     i.looped = true;

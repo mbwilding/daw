@@ -356,7 +356,7 @@ fn capture(setup: &Setup, blocks: &[FxSlot], rate: u32, catalog: &daw_engine::da
     let knobs: Vec<Knob> = setup.knobs.iter().map(|k| Knob { fx: setup.fx, param: k.param, values: k.values.clone() }).collect();
     let recording = daw_engine::capture::record(blocks, signal, rate, catalog, &knobs, setup.passes, |p| send(tx, Status::Recording(p)))?;
     if stop.load(Ordering::Relaxed) {
-        return Err("cancelled".into());
+        return Err("canceled".into());
     }
     let json = learn(setup, signal, &recording, rate, tx, stop)?;
     keep(dir, &setup.name, json)
@@ -428,7 +428,7 @@ pub(crate) fn learn(setup: &Setup, signal: impl Fn(usize) -> daw_dsp::capture::S
         !stop.load(Ordering::Relaxed)
     })?;
     if stop.load(Ordering::Relaxed) {
-        return Err("cancelled".into());
+        return Err("canceled".into());
     }
     Ok((trained.to_nam_json(), trained.esr()))
 }

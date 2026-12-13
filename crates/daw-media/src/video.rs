@@ -188,11 +188,11 @@ pub fn fit(aspect: f32, max: (u32, u32)) -> (u32, u32) {
     ((w.round() as u32).max(2) & !1, (h.round() as u32).max(2) & !1)
 }
 
-/// A scaler's source format, size and colour standard, the size it scales to and whether it
+/// A scaler's source format, size and color standard, the size it scales to and whether it
 /// filters smoothly.
 type ScaleKey = (Pixel, u32, u32, u32, u32, ff::color::Space, bool);
 
-/// swscale's coefficients for a colour standard.
+/// swscale's coefficients for a color standard.
 fn coefficients(space: ff::color::Space) -> *const i32 {
     use ff::color::Space;
     let cs = match space {
@@ -206,7 +206,7 @@ fn coefficients(space: ff::color::Space) -> *const i32 {
     unsafe { ff::ffi::sws_getCoefficients(cs) }
 }
 
-/// Make `ctx` convert between YUV in the colour standard `space` (on whichever side is YUV)
+/// Make `ctx` convert between YUV in the color standard `space` (on whichever side is YUV)
 /// and RGB, with full range YUV when `full`.
 fn set_matrix(ctx: &mut scaling::Context, space: ff::color::Space, yuv_in: bool, full: bool) {
     let table = coefficients(space);
@@ -223,7 +223,7 @@ fn jpeg_range(p: Pixel) -> bool {
     matches!(p, Pixel::YUVJ420P | Pixel::YUVJ422P | Pixel::YUVJ444P | Pixel::YUVJ440P | Pixel::YUVJ411P)
 }
 
-/// Whether `p` holds YUV, which a colour matrix applies to.
+/// Whether `p` holds YUV, which a color matrix applies to.
 fn is_yuv(p: Pixel) -> bool {
     !matches!(p, Pixel::RGBA | Pixel::RGB24 | Pixel::BGR24 | Pixel::BGRA | Pixel::GBRP | Pixel::RGB8 | Pixel::BGR8 | Pixel::PAL8 | Pixel::GRAY8 | Pixel::ARGB | Pixel::ABGR | Pixel::RGBZ | Pixel::BGRZ | Pixel::ZRGB | Pixel::ZBGR)
 }
@@ -436,7 +436,7 @@ pub struct VideoOut {
     /// of `kbps`.
     pub quality: Option<u8>,
     pub codec: VideoCodec,
-    pub colourspace: Colourspace,
+    pub colorspace: Colorspace,
     pub gamut: Gamut,
     /// The sound's codec; none, or one the file can't hold, takes the codec's usual one.
     pub audio: Option<VideoSound>,
@@ -444,7 +444,7 @@ pub struct VideoOut {
     pub audio_kbps: Option<u32>,
     /// How much wider than tall each pixel is shown.
     pub pixel_aspect: Rational,
-    /// A GIF ignores colour changes in this many low bits of each channel.
+    /// A GIF ignores color changes in this many low bits of each channel.
     pub gif_low_bits: u8,
     /// A GIF leaves pixels less than half opaque transparent.
     pub gif_transparency: bool,
@@ -459,7 +459,7 @@ impl Default for VideoOut {
             kbps: None,
             quality: None,
             codec: VideoCodec::H264,
-            colourspace: Colourspace::Auto,
+            colorspace: Colorspace::Auto,
             gamut: Gamut::Bt709,
             audio: None,
             audio_kbps: None,
@@ -470,29 +470,29 @@ impl Default for VideoOut {
     }
 }
 
-pub use daw_core::video::{Colourspace, Gamut, VideoCodec, VideoSound};
+pub use daw_core::video::{Colorspace, Gamut, VideoCodec, VideoSound};
 
-/// The encoder for `codec` and the pixels it takes, stored as `colourspace` says where the
+/// The encoder for `codec` and the pixels it takes, stored as `colorspace` says where the
 /// codec can be, for pictures `height` tall.
-fn video_encoder(c: VideoCodec, colourspace: Colourspace, height: u32) -> Option<(ff::Codec, Pixel)> {
+fn video_encoder(c: VideoCodec, colorspace: Colorspace, height: u32) -> Option<(ff::Codec, Pixel)> {
     let by_name = |name: &str| encoder::find_by_name(name);
     Some(match c {
         VideoCodec::H264 => (by_name("libopenh264").or_else(|| encoder::find(codec::Id::H264)).or_else(|| encoder::find(codec::Id::MPEG4))?, Pixel::YUV420P),
         VideoCodec::Mjpeg => (
             encoder::find(codec::Id::MJPEG)?,
-            match colourspace {
-                Colourspace::Yuv422 => Pixel::YUVJ422P,
-                Colourspace::Rgb => Pixel::YUVJ444P,
+            match colorspace {
+                Colorspace::Yuv422 => Pixel::YUVJ422P,
+                Colorspace::Rgb => Pixel::YUVJ444P,
                 _ => Pixel::YUVJ420P,
             },
         ),
         VideoCodec::Ffv1 => (
             encoder::find(codec::Id::FFV1)?,
-            match colourspace {
-                Colourspace::Yuv420 => Pixel::YUV420P,
-                Colourspace::Yuv422 => Pixel::YUV422P,
-                Colourspace::Rgb => Pixel::BGRZ,
-                Colourspace::Auto => Pixel::YUV444P,
+            match colorspace {
+                Colorspace::Yuv420 => Pixel::YUV420P,
+                Colorspace::Yuv422 => Pixel::YUV422P,
+                Colorspace::Rgb => Pixel::BGRZ,
+                Colorspace::Auto => Pixel::YUV444P,
             },
         ),
         VideoCodec::ProRes => (by_name("prores_ks").or_else(|| encoder::find(codec::Id::PRORES))?, Pixel::YUV422P10LE),
@@ -501,7 +501,7 @@ fn video_encoder(c: VideoCodec, colourspace: Colourspace, height: u32) -> Option
         VideoCodec::Gif => (encoder::find(codec::Id::GIF)?, Pixel::RGB8),
         VideoCodec::Mpeg4 => (by_name("mpeg4")?, Pixel::YUV420P),
         VideoCodec::Dv => (by_name("dvvideo")?, if height == 480 { Pixel::YUV411P } else { Pixel::YUV420P }),
-        VideoCodec::Huffyuv => (by_name("huffyuv")?, if colourspace == Colourspace::Rgb { Pixel::RGB24 } else { Pixel::YUV422P }),
+        VideoCodec::Huffyuv => (by_name("huffyuv")?, if colorspace == Colorspace::Rgb { Pixel::RGB24 } else { Pixel::YUV422P }),
         VideoCodec::Mpeg1 => (by_name("mpeg1video")?, Pixel::YUV420P),
         VideoCodec::Mpeg2 => (by_name("mpeg2video")?, Pixel::YUV420P),
         VideoCodec::Flv1 => (by_name("flv")?, Pixel::YUV420P),
@@ -512,11 +512,11 @@ fn video_encoder(c: VideoCodec, colourspace: Colourspace, height: u32) -> Option
 /// Whether this build has an encoder for `codec`.
 pub fn writes(codec: VideoCodec) -> bool {
     init();
-    video_encoder(codec, Colourspace::Auto, 576).is_some()
+    video_encoder(codec, Colorspace::Auto, 576).is_some()
 }
 
-/// FFmpeg's names for a colour standard: its matrix, primaries and transfer.
-fn colour_tags(g: Gamut) -> (ff::color::Space, ff::color::Primaries, ff::color::TransferCharacteristic) {
+/// FFmpeg's names for a color standard: its matrix, primaries and transfer.
+fn color_tags(g: Gamut) -> (ff::color::Space, ff::color::Primaries, ff::color::TransferCharacteristic) {
     use ff::color::{Primaries, Space, TransferCharacteristic as Trc};
     match g {
         Gamut::Bt601 => (Space::SMPTE170M, Primaries::SMPTE170M, Trc::SMPTE170M),
@@ -525,7 +525,7 @@ fn colour_tags(g: Gamut) -> (ff::color::Space, ff::color::Primaries, ff::color::
     }
 }
 
-/// The H.264 quantiser for REAPER's quality factor: 100 % the finest (0), 0 % the coarsest
+/// The H.264 quantizer for REAPER's quality factor: 100 % the finest (0), 0 % the coarsest
 /// (51), in even steps.
 pub fn h264_qp(quality: u8) -> i32 {
     ((100 - quality.min(100) as i32) * 51 + 50) / 100
@@ -537,7 +537,7 @@ pub fn av1_crf(quality: u8) -> i32 {
     1 + ((100 - quality.min(100) as i32) * 62 + 50) / 100
 }
 
-/// The Motion JPEG quantiser scale for REAPER's quality factor: 100 % the finest (2), 0 % the
+/// The Motion JPEG quantizer scale for REAPER's quality factor: 100 % the finest (2), 0 % the
 /// coarsest (31).
 pub fn mjpeg_qscale(quality: u8) -> i32 {
     2 + ((100 - quality.min(100) as i32) * 29 + 50) / 100
@@ -603,7 +603,7 @@ fn steady(buf: &mut [u8], prev: &mut Vec<u8>, bits: u8) {
 }
 
 /// `indices` (RGB 3:3:2) as a paletted picture whose pixels `rgba` leaves less than half opaque
-/// are transparent: the least used colour gives up its slot, its pixels moving to the nearest
+/// are transparent: the least used color gives up its slot, its pixels moving to the nearest
 /// blue.
 fn transparent(indices: &frame::Video, rgba: &[u8], w: usize, h: usize) -> frame::Video {
     let mut out = frame::Video::new(Pixel::PAL8, w as u32, h as u32);
@@ -757,7 +757,7 @@ pub fn write_video(path: &Path, rate: u32, audio: &[f32], out: VideoOut, mut pic
     let global = octx.format().flags().contains(ff::format::Flags::GLOBAL_HEADER);
 
     let gif_alpha = out.codec == VideoCodec::Gif && out.gif_transparency;
-    let (vcodec, scaled) = video_encoder(out.codec, out.colourspace, h).ok_or_else(|| MediaError::Unsupported(format!("no {} encoder in this build", out.codec.label())))?;
+    let (vcodec, scaled) = video_encoder(out.codec, out.colorspace, h).ok_or_else(|| MediaError::Unsupported(format!("no {} encoder in this build", out.codec.label())))?;
     let pixel = if gif_alpha { Pixel::PAL8 } else { scaled };
     let frame_tb = Rational(out.fps.denominator(), out.fps.numerator());
     let mut venc = codec::context::Context::new_with_codec(vcodec).encoder().video().map_err(fail("video encoder"))?;
@@ -775,7 +775,7 @@ pub fn write_video(path: &Path, rate: u32, audio: &[f32], out: VideoOut, mut pic
     });
     venc.set_gop(f64::from(out.fps).round().max(1.0) as u32 * 2);
     let yuv = is_yuv(scaled);
-    let (space, primaries, trc) = colour_tags(out.gamut);
+    let (space, primaries, trc) = color_tags(out.gamut);
     if yuv {
         venc.set_colorspace(space);
         venc.set_color_primaries(primaries);
@@ -927,7 +927,7 @@ pub fn write_video(path: &Path, rate: u32, audio: &[f32], out: VideoOut, mut pic
 mod tests {
     use super::*;
 
-    const COLOURS: [[u8; 3]; 3] = [[220, 30, 30], [30, 200, 40], [40, 60, 230]];
+    const COLORS: [[u8; 3]; 3] = [[220, 30, 30], [30, 200, 40], [40, 60, 230]];
 
     fn made(name: &str) -> std::path::PathBuf {
         made_with(name, VideoCodec::H264)
@@ -940,7 +940,7 @@ mod tests {
     fn made_out(name: &str, out: VideoOut) -> std::path::PathBuf {
         let w = (out.width.max(2) & !1) as usize;
         made_pic(name, out, |t, buf| {
-            let c = COLOURS[(t as usize).min(2)];
+            let c = COLORS[(t as usize).min(2)];
             for (i, px) in buf.as_chunks_mut::<4>().0.iter_mut().enumerate() {
                 let (x, y) = (i % w, i / w);
                 let grain = if x < w / 4 { ((x * 37 + y * 101 + (t * 25.0) as usize * 53) % 97) as u8 } else { 0 };
@@ -997,9 +997,9 @@ mod tests {
             for t in [2.5, 0.5, 1.5, 0.1, 2.9] {
                 let img = f.at(t, (80, 80)).unwrap();
                 assert_eq!((img.width, img.height), (80, 44));
-                assert!(near(&img, COLOURS[t as usize]), "{ext} at {t}");
+                assert!(near(&img, COLORS[t as usize]), "{ext} at {t}");
             }
-            assert!(near(&f.near(0.3, 32).unwrap(), COLOURS[0]), "{ext}");
+            assert!(near(&f.near(0.3, 32).unwrap(), COLORS[0]), "{ext}");
             let Decoded { planes, source_rate, channels, .. } = decode_audio(&path, 44_100, [0, 1], &|_| {}).unwrap();
             assert!((probe_secs(&path).unwrap() - 3.0).abs() < 0.2);
             assert_eq!((source_rate, channels), (48_000, 2));
@@ -1025,7 +1025,7 @@ mod tests {
                 let shown = if dv { (768, 576) } else { (160, 90) };
                 assert_eq!((f.info.width, f.info.height), shown, "{codec:?} in {ext}");
                 for t in [0.5, 1.5, 2.5, 0.3] {
-                    assert!(near(&f.at(t, (80, 80)).unwrap(), COLOURS[t as usize]), "{codec:?} in {ext} at {t}");
+                    assert!(near(&f.at(t, (80, 80)).unwrap(), COLORS[t as usize]), "{codec:?} in {ext} at {t}");
                 }
                 if codec.sound(ext) == VideoSound::None {
                     assert!(decode_audio(&path, 48_000, [0, 1], &|_| {}).is_err(), "a GIF has no sound");
@@ -1088,7 +1088,7 @@ mod tests {
             let size = |q: u8| {
                 let path = made_out(&format!("quality-{q}.{ext}"), VideoOut { width: 160, height: 90, fps: Rational(25, 1), codec, quality: Some(q), ..Default::default() });
                 let mut f = Frames::open(&path).unwrap();
-                assert!(near(&f.at(1.5, (160, 90)).unwrap(), COLOURS[1]), "{codec:?} at {q} %");
+                assert!(near(&f.at(1.5, (160, 90)).unwrap(), COLORS[1]), "{codec:?} at {q} %");
                 let n = std::fs::metadata(&path).unwrap().len();
                 let _ = std::fs::remove_file(path);
                 n
@@ -1110,13 +1110,13 @@ mod tests {
     }
 
     /// REAPER's GIF options: transparency leaves what no picture covers see-through from frame
-    /// to frame, and ignoring low bits of colour keeps frames that only flicker in them from
+    /// to frame, and ignoring low bits of color keeps frames that only flicker in them from
     /// being written again.
     #[test]
     fn gif_transparency_and_low_bits() {
         let out = || VideoOut { width: 64, height: 36, fps: Rational(10, 1), codec: VideoCodec::Gif, ..Default::default() };
         let half = |t: f64, buf: &mut [u8]| {
-            let c = COLOURS[(t as usize).min(2)];
+            let c = COLORS[(t as usize).min(2)];
             for (i, px) in buf.as_chunks_mut::<4>().0.iter_mut().enumerate() {
                 if i % 64 >= 32 {
                     *px = [c[0], c[1], c[2], 255];
@@ -1136,7 +1136,7 @@ mod tests {
                     (0..3).for_each(|k| sum[k] += at(x, y)[k] as u32);
                 }
             }
-            let c = COLOURS[t as usize];
+            let c = COLORS[t as usize];
             assert!(sum.iter().zip(c).all(|(a, b)| (*a as i32 / 256 - b as i32).abs() < 40), "{t}: {sum:?}");
         }
         let _ = std::fs::remove_file(path);
@@ -1159,29 +1159,29 @@ mod tests {
         let (all, steady) = (size(0), size(3));
         assert!(steady * 2 < all, "{steady} bytes ignoring 3 low bits, {all} keeping them");
     }
-    /// REAPER's gamut and colourspace: pictures are converted with the standard's matrix and
-    /// tagged with it, so they read back in their own colours, and FFV1 and Motion JPEG store
-    /// the pixels the colourspace asks for.
+    /// REAPER's gamut and colorspace: pictures are converted with the standard's matrix and
+    /// tagged with it, so they read back in their own colors, and FFV1 and Motion JPEG store
+    /// the pixels the colorspace asks for.
     #[test]
-    fn gamut_and_colourspace_reach_the_file() {
+    fn gamut_and_colorspace_reach_the_file() {
         use ff::color::Space;
         for (gamut, space) in [(Gamut::Bt601, Space::SMPTE170M), (Gamut::Bt709, Space::BT709), (Gamut::Bt2020, Space::BT2020NCL)] {
-            let path = made_out(&format!("gamut-{gamut:?}.mkv"), VideoOut { width: 160, height: 90, fps: Rational(25, 1), codec: VideoCodec::Ffv1, colourspace: Colourspace::Yuv420, gamut, ..Default::default() });
+            let path = made_out(&format!("gamut-{gamut:?}.mkv"), VideoOut { width: 160, height: 90, fps: Rational(25, 1), codec: VideoCodec::Ffv1, colorspace: Colorspace::Yuv420, gamut, ..Default::default() });
             let mut f = Frames::open(&path).unwrap();
             assert_eq!((f.decoder.color_space(), f.decoder.format()), (space, Pixel::YUV420P), "{gamut:?}");
             for t in [0.5, 1.5, 2.5] {
                 let img = f.at(t, (160, 90)).unwrap();
                 let mid = ((45 * 160 + 80) * 4) as usize;
                 let got = &img.rgba[mid..mid + 3];
-                assert!(got.iter().zip(COLOURS[t as usize]).all(|(a, b)| (*a as i32 - b as i32).abs() < 12), "{gamut:?} at {t}: {got:?}");
+                assert!(got.iter().zip(COLORS[t as usize]).all(|(a, b)| (*a as i32 - b as i32).abs() < 12), "{gamut:?} at {t}: {got:?}");
             }
             let _ = std::fs::remove_file(path);
         }
-        for (codec, colourspace, pixel) in [(VideoCodec::Ffv1, Colourspace::Rgb, Pixel::BGRZ), (VideoCodec::Ffv1, Colourspace::Yuv422, Pixel::YUV422P), (VideoCodec::Ffv1, Colourspace::Auto, Pixel::YUV444P), (VideoCodec::Mjpeg, Colourspace::Yuv422, Pixel::YUVJ422P), (VideoCodec::Mjpeg, Colourspace::Auto, Pixel::YUVJ420P)] {
-            let path = made_out(&format!("cs-{codec:?}-{colourspace:?}.mkv"), VideoOut { width: 160, height: 90, fps: Rational(25, 1), codec, colourspace, ..Default::default() });
+        for (codec, colorspace, pixel) in [(VideoCodec::Ffv1, Colorspace::Rgb, Pixel::BGRZ), (VideoCodec::Ffv1, Colorspace::Yuv422, Pixel::YUV422P), (VideoCodec::Ffv1, Colorspace::Auto, Pixel::YUV444P), (VideoCodec::Mjpeg, Colorspace::Yuv422, Pixel::YUVJ422P), (VideoCodec::Mjpeg, Colorspace::Auto, Pixel::YUVJ420P)] {
+            let path = made_out(&format!("cs-{codec:?}-{colorspace:?}.mkv"), VideoOut { width: 160, height: 90, fps: Rational(25, 1), codec, colorspace, ..Default::default() });
             let mut f = Frames::open(&path).unwrap();
-            assert_eq!(f.decoder.format(), pixel, "{codec:?} as {colourspace:?}");
-            assert!(near(&f.at(0.5, (160, 90)).unwrap(), COLOURS[0]), "{codec:?} as {colourspace:?}");
+            assert_eq!(f.decoder.format(), pixel, "{codec:?} as {colorspace:?}");
+            assert!(near(&f.at(0.5, (160, 90)).unwrap(), COLORS[0]), "{codec:?} as {colorspace:?}");
             let _ = std::fs::remove_file(path);
         }
     }
@@ -1191,9 +1191,9 @@ mod tests {
         let path = made("filter.mp4");
         let mut f = Frames::open(&path).unwrap();
         f.smooth = false;
-        assert!(near(&f.at(0.5, (100, 100)).unwrap(), COLOURS[0]));
+        assert!(near(&f.at(0.5, (100, 100)).unwrap(), COLORS[0]));
         f.smooth = true;
-        assert!(near(&f.at(0.6, (100, 100)).unwrap(), COLOURS[0]));
+        assert!(near(&f.at(0.6, (100, 100)).unwrap(), COLORS[0]));
         let _ = std::fs::remove_file(path);
     }
 

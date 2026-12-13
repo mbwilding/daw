@@ -1,5 +1,5 @@
-//! The filter effect: up to four state variable filters in an analogue style, each driven into
-//! its own saturation, delayed, levelled and panned, routed in series, in parallel or mixes of
+//! The filter effect: up to four state variable filters in an analog style, each driven into
+//! its own saturation, delayed, leveled and panned, routed in series, in parallel or mixes of
 //! both on both channels, left and right or mid and side, optionally at four times the rate.
 
 use crate::multiband::balance;
@@ -58,7 +58,7 @@ struct Design {
     /// The delay in samples and each side's output gain.
     delay: f32,
     gain: [f32; 2],
-    /// Each side's frequency, for a Synthesiser type.
+    /// Each side's frequency, for a Synthesizer type.
     fc: [f32; 2],
 }
 
@@ -272,7 +272,7 @@ impl Band {
         }
         self.channels = if split { [FilterFx::channel(i) == 0, FilterFx::channel(i) == 1] } else { [true; 2] };
         if d.shape == FilterFxShape::Synth {
-            let f = daw_core::synthesiser::Filter { on: true, kind: b.kind, cutoff: tracked.freq, resonance: b.peak, drive: b.drive, mix: 1.0, var: b.var, ..Default::default() };
+            let f = daw_core::synthesizer::Filter { on: true, kind: b.kind, cutoff: tracked.freq, resonance: b.peak, drive: b.drive, mix: 1.0, var: b.var, ..Default::default() };
             let pan = if split { 0.0 } else { -b.pan };
             self.tuned = Tuned::new(&f, tracked.freq, b.peak, b.drive, 1.0, pan, rate);
         }
@@ -489,7 +489,7 @@ fn band_response(b: &FilterBand, split: bool, rate: f32, freqs: &[f32], c: usize
     }
     let d = design(b, split, rate);
     let synth = (d.shape == Synth).then(|| {
-        let f = daw_core::synthesiser::Filter { on: true, kind: b.kind, cutoff: d.fc[c], resonance: b.peak, var: b.var, mix: 1.0, ..Default::default() };
+        let f = daw_core::synthesizer::Filter { on: true, kind: b.kind, cutoff: d.fc[c], resonance: b.peak, var: b.var, mix: 1.0, ..Default::default() };
         crate::synth::filter_response(&f, freqs)
     });
     freqs

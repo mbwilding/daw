@@ -97,7 +97,7 @@ pub struct Settings {
     /// How much blur and glow the window draws.
     #[serde(default, skip_serializing_if = "Effects::is_auto")]
     pub effects: Effects,
-    /// A colours file in the themes folder, by name, laid over the theme.
+    /// A colors file in the themes folder, by name, laid over the theme.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub palette: Option<String>,
     /// Draw a shader behind the arrange view: the theme's, or the built-in glow.
@@ -106,12 +106,12 @@ pub struct Settings {
     /// The file browser beside the arrange view is folded away.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub hide_browser: bool,
-    /// Hide the quick colour palette alongside the track view.
+    /// Hide the quick color palette alongside the track view.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub hide_track_colours: bool,
-    /// Colour a folder's descendants unless a child has its own override.
+    pub hide_track_colors: bool,
+    /// Color a folder's descendants unless a child has its own override.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub parent_colours: bool,
+    pub parent_colors: bool,
     /// The panel under the arrange view shows only its tabs.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub hide_dock: bool,
@@ -240,14 +240,14 @@ pub struct Settings {
     /// The control surfaces this machine drives, as REAPER's Control/OSC/web preferences.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub surfaces: Vec<crate::control_surface::ControlSurface>,
-    /// What colour new tracks get: none, as REAPER, a random one or the palette's in turn.
+    /// What color new tracks get: none, as REAPER, a random one or the palette's in turn.
     #[serde(default, skip_serializing_if = "crate::serde_util::is_default")]
-    pub new_track_colour: crate::colour::NewTrackColour,
-    /// Give the items each recording pass adds one random colour, as REAPER's "Automatically
+    pub new_track_color: crate::color::NewTrackColor,
+    /// Give the items each recording pass adds one random color, as REAPER's "Automatically
     /// color any recording pass that adds takes or lanes".
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub colour_recording_pass: bool,
-    /// What custom colours tint, as REAPER's appearance preferences.
+    pub color_recording_pass: bool,
+    /// What custom colors tint, as REAPER's appearance preferences.
     #[serde(default, skip_serializing_if = "crate::serde_util::is_default")]
     pub tint: Tint,
     /// How far REAPER's number pad item moves go, in seconds: its 10 ms when unset.
@@ -257,18 +257,18 @@ pub struct Settings {
     /// finished".
     #[serde(default, skip_serializing_if = "crate::serde_util::is_default")]
     pub close_render_window: bool,
-    /// Colours picked lately, newest first.
+    /// Colors picked lately, newest first.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub recent_colours: Vec<crate::Rgb>,
-    /// The colour picker's own palette, as REAPER's custom colours.
+    pub recent_colors: Vec<crate::Rgb>,
+    /// The color picker's own palette, as REAPER's custom colors.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub custom_colours: Vec<crate::Rgb>,
+    pub custom_colors: Vec<crate::Rgb>,
 }
 
-/// How many colours the picker keeps as recent.
-pub const RECENT_COLOURS: usize = 10;
-/// How many colours the picker's own palette holds, as REAPER's 16 custom colours.
-pub const CUSTOM_COLOURS: usize = 16;
+/// How many colors the picker keeps as recent.
+pub const RECENT_COLORS: usize = 10;
+/// How many colors the picker's own palette holds, as REAPER's 16 custom colors.
+pub const CUSTOM_COLORS: usize = 16;
 
 impl Settings {
     pub fn nudge(&self) -> f64 {
@@ -276,7 +276,7 @@ impl Settings {
     }
 }
 
-/// Which custom colours tint something: the track's, the item's and the take's, the most
+/// Which custom colors tint something: the track's, the item's and the take's, the most
 /// particular winning.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(default)]
@@ -292,7 +292,7 @@ impl Default for TintBy {
     }
 }
 
-/// REAPER's colour tinting preferences, with its defaults, except the track label, which it
+/// REAPER's color tinting preferences, with its defaults, except the track label, which it
 /// has on and we leave as an option.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(default)]
@@ -527,7 +527,7 @@ pub struct DynamicSplit {
     pub fade_ms: f32,
     /// Make a MIDI item on a new track with a note for each slice, up the chromatic scale.
     pub chromatic_midi: bool,
-    /// Give that track a Synthesiser playing the slices, each on its note.
+    /// Give that track a Synthesizer playing the slices, each on its note.
     pub slice_sampler: bool,
 }
 
@@ -815,23 +815,23 @@ impl Settings {
         self.recent.truncate(self.recent_max());
     }
 
-    /// Put `c` first among the recent colours, once.
-    pub fn add_recent_colour(&mut self, c: crate::Rgb) {
-        self.recent_colours.retain(|&x| x != c);
-        self.recent_colours.insert(0, c);
-        self.recent_colours.truncate(RECENT_COLOURS);
+    /// Put `c` first among the recent colors, once.
+    pub fn add_recent_color(&mut self, c: crate::Rgb) {
+        self.recent_colors.retain(|&x| x != c);
+        self.recent_colors.insert(0, c);
+        self.recent_colors.truncate(RECENT_COLORS);
     }
 
     /// Keep `c` in the picker's own palette, the oldest going when it's full. Returns whether
     /// it wasn't there already.
-    pub fn add_custom_colour(&mut self, c: crate::Rgb) -> bool {
-        if self.custom_colours.contains(&c) {
+    pub fn add_custom_color(&mut self, c: crate::Rgb) -> bool {
+        if self.custom_colors.contains(&c) {
             return false;
         }
-        if self.custom_colours.len() >= CUSTOM_COLOURS {
-            self.custom_colours.remove(0);
+        if self.custom_colors.len() >= CUSTOM_COLORS {
+            self.custom_colors.remove(0);
         }
-        self.custom_colours.push(c);
+        self.custom_colors.push(c);
         true
     }
 

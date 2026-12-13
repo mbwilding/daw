@@ -74,7 +74,7 @@ fn hello_sets_the_keyboard_up_and_goodbye_clears_it() {
     assert_eq!(
         reply,
         [vec![0xBF, 0x22, 1], vec![0xBF, 0x18, 1], vec![0xBF, 0x32, 3], sysex(0x03, 1, 0, b"track_orientation"), vec![0xBF, 0x06, 1]],
-        "quantise and tempo lit, clips both ways, tracks up and down, parameters by SysEx"
+        "quantize and tempo lit, clips both ways, tracks up and down, parameters by SysEx"
     );
     let (_, older) = shaken(2);
     assert!(!older.contains(&vec![0xBF, 0x06, 1]), "before protocol 4 parameters don't come by SysEx");

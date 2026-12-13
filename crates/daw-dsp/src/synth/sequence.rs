@@ -2,7 +2,7 @@
 //! starting and stopping for the engine to play.
 
 use super::random;
-use daw_core::synthesiser::*;
+use daw_core::synthesizer::*;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) enum Ev {
@@ -14,7 +14,7 @@ pub(super) enum Ev {
 pub(super) struct Timing {
     pub step: f64,
     pub beat: f64,
-    /// Frames until a quantised start may begin.
+    /// Frames until a quantized start may begin.
     pub start_in: f64,
     pub swing: f64,
 }
@@ -821,9 +821,9 @@ pub fn start_tick(c: &Clip, song_ticks: f64) -> f64 {
     (song_ticks * c.speed as f64).rem_euclid(loop_ticks.max(1.0)) + (s0 * grid) as f64
 }
 
-/// Quarter notes from song position `beats` to the next multiple of `q`, for a quantised start:
+/// Quarter notes from song position `beats` to the next multiple of `q`, for a quantized start:
 /// none when the song isn't playing, `q` is off or it's already on one.
-pub fn quantise_wait(beats: f64, q: f64, playing: bool) -> f64 {
+pub fn quantize_wait(beats: f64, q: f64, playing: bool) -> f64 {
     if q <= 0.0 || !playing {
         return 0.0;
     }
@@ -939,7 +939,7 @@ mod tests {
         assert!(c.notes[0].muted);
         let mut c = Clip::default();
         c.notes.push(ClipNote { at: 10, length: 20, pitch: 0, velocity: 100, muted: false });
-        c.apply(ClipOp::Quantise(1.0), &[], &kb);
+        c.apply(ClipOp::Quantize(1.0), &[], &kb);
         assert_eq!(c.notes[0].at, 0);
         c.apply(ClipOp::ScaleClip(2.0), &[], &kb);
         assert_eq!((c.length, c.notes[0].length), (8 * TICKS, 40));

@@ -55,7 +55,7 @@ The menu bar, left to right. In a narrow window they fold into one menu, so ever
 | MIDI notes > Delete | `notes-delete` |
 | MIDI notes > Mute or unmute | `notes-mute` |
 | MIDI notes > Set note ends to start of next note (legato) | `notes-legato` |
-| MIDI notes > Quantise | `notes-quantise` |
+| MIDI notes > Quantize | `notes-quantize` |
 | MIDI notes > Clear note pitch | `notes-clear-pitch` |
 | MIDI notes > Up a semitone | `notes-up` |
 | MIDI notes > Down a semitone | `notes-down` |
@@ -124,11 +124,11 @@ The menu bar, left to right. In a narrow window they fold into one menu, so ever
 | --- | --- |
 | Master track (Ctrl+Alt+M) | `toggle-master-track` |
 | Tempo track | `toggle-tempo` |
-| Track colours | `toggle-track-colours` |
+| Track colors | `toggle-track-colors` |
 | Browser | `toggle-browser` |
 | Bottom panel | `toggle-dock` |
 | Bottom panel shows > Mixer | `dock-mixer` |
-| Bottom panel shows > Analyser | `dock-analyser` |
+| Bottom panel shows > Analyzer | `dock-analyzer` |
 | Bottom panel shows > Video | `dock-video` |
 | Bottom panel shows > Script panels | `dock-scripts` |
 | Bottom panel shows > Track groups | `dock-groups` |
@@ -137,7 +137,7 @@ The menu bar, left to right. In a narrow window they fold into one menu, so ever
 | Panels in windows > Mixer | `float-mixer` |
 | Panels in windows > MIDI Editor | `float-midi` |
 | Panels in windows > FX Chain | `float-fx` |
-| Panels in windows > Analyser | `float-analyser` |
+| Panels in windows > Analyzer | `float-analyzer` |
 | Panels in windows > Video | `float-video` |
 | Panels in windows > Scripts | `float-scripts` |
 | Panels in windows > Performance | `float-performance` |
@@ -223,15 +223,15 @@ The menu bar, left to right. In a narrow window they fold into one menu, so ever
 | Take > Add take marker at play position or edit cursor | `take-marker-add` |
 | Take > Delete take markers | `take-markers-delete` |
 | Take > Take FX… | `item-take-fx` |
-| Item and take colours > Set items to custom colour… | `item-colour` |
-| Item and take colours > Set items to random colours | `item-colour-random` |
-| Item and take colours > Set items to one random colour | `item-colour-one-random` |
-| Item and take colours > Set items to default colour | `item-colour-default` |
-| Item and take colours > Set active takes to custom colour… | `item-take-colour` |
-| Item and take colours > Set active takes to one random colour | `item-take-colour-one-random` |
-| Item and take colours > Set active takes to default colour | `item-take-colour-default` |
-| Item and take colours > Set all takes of selected items to default colour | `item-takes-colour-default` |
-| Item and take colours > Set all items that share the same source media to the same random colour | `item-colour-same-source` |
+| Item and take colors > Set items to custom color… | `item-color` |
+| Item and take colors > Set items to random colors | `item-color-random` |
+| Item and take colors > Set items to one random color | `item-color-one-random` |
+| Item and take colors > Set items to default color | `item-color-default` |
+| Item and take colors > Set active takes to custom color… | `item-take-color` |
+| Item and take colors > Set active takes to one random color | `item-take-color-one-random` |
+| Item and take colors > Set active takes to default color | `item-take-color-default` |
+| Item and take colors > Set all takes of selected items to default color | `item-takes-color-default` |
+| Item and take colors > Set all items that share the same source media to the same random color | `item-color-same-source` |
 | Item processing > Dynamic split items… | `dynamic-split` |
 | Item processing > Transient detection settings… | `transient-settings` |
 | Item processing > Explode multichannel audio to new one-channel items | `explode` |
@@ -258,7 +258,7 @@ The menu bar, left to right. In a narrow window they fold into one menu, so ever
 | Stretch markers > Align attacks to grid > Use transient settings > 50% | `stretch-tighten-settings-50` |
 | Stretch markers > Align attacks to grid > Use transient settings > 75% | `stretch-tighten-settings-75` |
 | Stretch markers > Align attacks to grid > Use transient settings > 100% | `stretch-tighten-settings-100` |
-| Stretch markers > Quantise stretch markers to grid | `stretch-quantise` |
+| Stretch markers > Quantize stretch markers to grid | `stretch-quantize` |
 | Stretch markers > Remove stretch markers | `stretch-clear` |
 | Stretch markers > Calculate transient guides | `stretch-guides` |
 | Stretch markers > Clear transient guides | `stretch-clear-guides` |
@@ -306,24 +306,24 @@ The menu bar, left to right. In a narrow window they fold into one menu, so ever
 | Pan mode > Stereo balance | `pan-mode-balance` |
 | Pan mode > Stereo pan | `pan-mode-stereo` |
 | Pan mode > Dual pan | `pan-mode-dual` |
-| Pan law > Project default (−3 dB, centre at unity) | `pan-law-project` |
+| Pan law > Project default (−3 dB, center at unity) | `pan-law-project` |
 | Pan law > 0 dB | `pan-law-flat` |
 | Pan law > −3 dB | `pan-law-minus3` |
 | Pan law > −4.5 dB | `pan-law-minus4_5` |
 | Pan law > −6 dB | `pan-law-minus6` |
-| Pan law > −3 dB, centre at unity | `pan-law-minus3compensated` |
-| Pan law > −6 dB, centre at unity | `pan-law-minus6compensated` |
+| Pan law > −3 dB, center at unity | `pan-law-minus3compensated` |
+| Pan law > −6 dB, center at unity | `pan-law-minus6compensated` |
 | Track timebase > Project default (Time) | `track-timebase-project` |
 | Track timebase > Time | `track-timebase-time` |
 | Track timebase > Beats (position only) | `track-timebase-beats` |
 | Track timebase > Beats (position, length, rate) | `track-timebase-beats-stretch` |
 | Track timebase > Beats (auto-stretch at tempo changes) | `track-timebase-auto-stretch` |
-| Track colour > Set tracks to custom colour… | `track-colour` |
-| Track colour > Set tracks to random colours | `track-colour-random` |
-| Track colour > Set tracks to one random colour | `track-colour-one-random` |
-| Track colour > Set tracks to default colour | `track-colour-default` |
-| Track colour > Set tracks to colour gradient | `track-colour-gradient` |
-| Track colour > Set children to folder colour | `track-colour-children` |
+| Track color > Set tracks to custom color… | `track-color` |
+| Track color > Set tracks to random colors | `track-color-random` |
+| Track color > Set tracks to one random color | `track-color-one-random` |
+| Track color > Set tracks to default color | `track-color-default` |
+| Track color > Set tracks to color gradient | `track-color-gradient` |
+| Track color > Set children to folder color | `track-color-children` |
 | Invert polarity | `polarity` |
 | Mono | `mono` |
 | Show track automation | `automation` |
@@ -338,7 +338,7 @@ The menu bar, left to right. In a narrow window they fold into one menu, so ever
 | MIDI output > Each MIDI output port | `out:{port}` |
 | MIDI output > Channel > Channel 1 to 16 | `ch:{n}` |
 | FX > Input FX… | `track-input-fx` |
-| FX > Add instrument > Synthesiser | `inst-synth` |
+| FX > Add instrument > Synthesizer | `inst-synth` |
 | FX > Add instrument > Sampler | `inst-sampler` |
 | FX > Bypass all FX | `fx-bypass-all` |
 | FX > Remove all FX | `fx-clear` |
@@ -458,10 +458,10 @@ The menu bar, left to right. In a narrow window they fold into one menu, so ever
 | Themes > Follow the system | `theme-system` |
 | Themes > Dark | `theme-dark` |
 | Themes > Light | `theme-light` |
-| Themes > Colours file > Built-in colours | `palette-none` |
-| Themes > Colours file > Each colours file | `palette-{name}` |
-| Themes > New colours file… | `palette-new` |
-| Themes > Show colours files | `palette-folder` |
+| Themes > Colors file > Built-in colors | `palette-none` |
+| Themes > Colors file > Each colors file | `palette-{name}` |
+| Themes > New colors file… | `palette-new` |
+| Themes > Show colors files | `palette-folder` |
 | Preferences… | `preferences` |
 
 ### Actions
@@ -547,7 +547,7 @@ Options > Preferences… (`preferences`, Ctrl+P). Pages on the left, a search bo
 | Count in before recording | `count-in` |
 | Pre-roll before recording | `pre-roll` |
 
-### Editing behaviour
+### Editing behavior
 
 | Option | Cmd |
 | --- | --- |
@@ -606,9 +606,9 @@ Options > Preferences… (`preferences`, Ctrl+P). Pages on the left, a search bo
 | Theme > Follow the system | `theme-system` |
 | Theme > Dark | `theme-dark` |
 | Theme > Light | `theme-light` |
-| Colours file > Built-in | `palette-none` |
-| New colours file… | `palette-new` |
-| Show colours files | `palette-folder` |
+| Colors file > Built-in | `palette-none` |
+| New colors file… | `palette-new` |
+| Show colors files | `palette-folder` |
 | Interface size > 75% | `ui-scale-75` |
 | Interface size > 90% | `ui-scale-90` |
 | Interface size > 100% | `ui-scale-100` |
@@ -624,10 +624,10 @@ Options > Preferences… (`preferences`, Ctrl+P). Pages on the left, a search bo
 | Blur and glow > Full | `effects-full` |
 | Blur and glow > Low, to save power | `effects-low` |
 | Ambient background | `ambient` |
-| New tracks get > Default colour | `new-track-colour-default` |
-| New tracks get > A random colour each | `new-track-colour-random` |
-| New tracks get > Palette colours in turn | `new-track-colour-palette` |
-| Automatically colour any recording pass that adds takes or lanes | `colour-recording-pass` |
+| New tracks get > Default color | `new-track-color-default` |
+| New tracks get > A random color each | `new-track-color-random` |
+| New tracks get > Palette colors in turn | `new-track-color-palette` |
+| Automatically color any recording pass that adds takes or lanes | `color-recording-pass` |
 
 ### Control/OSC/web
 
@@ -731,8 +731,8 @@ File > Project settings… (`project-settings`, Alt+Enter). Saved with the proje
 | Default pan law > −3 dB | `default-pan-law-minus3` |
 | Default pan law > −4.5 dB | `default-pan-law-minus4_5` |
 | Default pan law > −6 dB | `default-pan-law-minus6` |
-| Default pan law > −3 dB, centre at unity | `default-pan-law-minus3compensated` |
-| Default pan law > −6 dB, centre at unity | `default-pan-law-minus6compensated` |
+| Default pan law > −3 dB, center at unity | `default-pan-law-minus3compensated` |
+| Default pan law > −6 dB, center at unity | `default-pan-law-minus6compensated` |
 | Soloed senders play only through soloed tracks | `solo-cuts-parent` |
 
 ### Video
@@ -766,10 +766,10 @@ File > Project settings… (`project-settings`, Alt+Enter). Saved with the proje
 | Use high quality filtering when resizing | `video-smooth` |
 | Video is affected by the solo state of other tracks | `video-solo-hides` |
 | Video is affected by muted parent tracks | `video-muted-parents` |
-| Video colourspace > Auto | `video-colourspace-auto` |
-| Video colourspace > I420/YV12 | `video-colourspace-yuv420` |
-| Video colourspace > YUY2 | `video-colourspace-yuv422` |
-| Video colourspace > RGB | `video-colourspace-rgb` |
+| Video colorspace > Auto | `video-colorspace-auto` |
+| Video colorspace > I420/YV12 | `video-colorspace-yuv420` |
+| Video colorspace > YUY2 | `video-colorspace-yuv422` |
+| Video colorspace > RGB | `video-colorspace-rgb` |
 | Gamut > BT.601 (SDTV) | `video-gamut-bt601` |
 | Gamut > BT.709 (HDTV) | `video-gamut-bt709` |
 | Gamut > BT.2020 (UHDTV) | `video-gamut-bt2020` |
@@ -925,21 +925,21 @@ The Track menu, then:
 | Take (n) > Take envelopes > Take mute envelope | `take-mute-envelope` (local) |
 | Take (n) > Take envelopes > Take pitch envelope | `take-pitch-envelope` (local) |
 | Take (n) > Take FX… (n) | `item-take-fx` (local) |
-| Item and take colours > Set items to custom colour… | `item-colour` |
-| Item and take colours > Set items to random colours | `item-colour-random` |
-| Item and take colours > Set items to one random colour | `item-colour-one-random` |
-| Item and take colours > Set items to default colour | `item-colour-default` |
-| Item and take colours > Set active takes to custom colour… | `item-take-colour` |
-| Item and take colours > Set active takes to one random colour | `item-take-colour-one-random` |
-| Item and take colours > Set active takes to default colour | `item-take-colour-default` |
-| Item and take colours > Set all takes of selected items to default colour | `item-takes-colour-default` |
-| Item and take colours > Set all items that share the same source media to the same random colour | `item-colour-same-source` |
+| Item and take colors > Set items to custom color… | `item-color` |
+| Item and take colors > Set items to random colors | `item-color-random` |
+| Item and take colors > Set items to one random color | `item-color-one-random` |
+| Item and take colors > Set items to default color | `item-color-default` |
+| Item and take colors > Set active takes to custom color… | `item-take-color` |
+| Item and take colors > Set active takes to one random color | `item-take-color-one-random` |
+| Item and take colors > Set active takes to default color | `item-take-color-default` |
+| Item and take colors > Set all takes of selected items to default color | `item-takes-color-default` |
+| Item and take colors > Set all items that share the same source media to the same random color | `item-color-same-source` |
 | Item processing > Dynamic split items… | `dynamic-split` (local) |
 | Item processing > Transient detection settings… | `transient-settings` (local) |
 | Item processing > Explode multichannel audio to new one-channel items | `explode` (local) |
 | Stretch markers, rate and pitch > Add stretch marker at edit cursor | `stretch-cursor` (local) |
 | Stretch markers, rate and pitch > Add stretch markers at transients | `stretch-transients` (local) |
-| Stretch markers, rate and pitch > Quantise stretch markers to grid | `stretch-quantise` (local) |
+| Stretch markers, rate and pitch > Quantize stretch markers to grid | `stretch-quantize` (local) |
 | Stretch markers, rate and pitch > Remove stretch markers | `stretch-clear` (local) |
 | Stretch markers, rate and pitch > Calculate transient guides | `stretch-guides` (local) |
 | Stretch markers, rate and pitch > Clear transient guides | `stretch-clear-guides` (local) |
@@ -1001,8 +1001,8 @@ The Track menu, then:
 | Marker timebase > Project default (Time) | `marker-timebase-project` (local) |
 | Marker timebase > Time | `marker-timebase-time` (local) |
 | Marker timebase > Beats | `marker-timebase-beats` (local) |
-| Set marker colour… | `mark-colour` (local) |
-| Set marker to default colour | `mark-colour-default` (local) |
+| Set marker color… | `mark-color` (local) |
+| Set marker to default color | `mark-color-default` (local) |
 
 ### Tempo marker
 
@@ -1023,8 +1023,8 @@ The Track menu, then:
 | Region timebase > Project default (Time) | `region-timebase-project` (local) |
 | Region timebase > Time | `region-timebase-time` (local) |
 | Region timebase > Beats | `region-timebase-beats` (local) |
-| Set region colour… | `mark-colour` (local) |
-| Set region to default colour | `mark-colour-default` (local) |
+| Set region color… | `mark-color` (local) |
+| Set region to default color | `mark-color-default` (local) |
 
 ### Automation lane head
 
@@ -1075,7 +1075,7 @@ The Track menu, then:
 | Delete | `notes-delete` |
 | Mute or unmute | `notes-mute` |
 | Set note ends to start of next note (legato) | `notes-legato` |
-| Quantise | `notes-quantise` |
+| Quantize | `notes-quantize` |
 | Clear note pitch | `notes-clear-pitch` |
 | Up a semitone | `notes-up` |
 | Down a semitone | `notes-down` |
@@ -1244,8 +1244,8 @@ Every dialog is laid out the same way: a title, its controls, then a footer with
 ## What moved, and why
 
 - **Item menu.** Item commands left Edit for their own Item menu, as REAPER's: Item settings (mute, loop source, lock, loop section, preserve pitch, reverse, timebase), then group, take, processing, stretch markers, pitch and lanes. The item's right click menu follows the same order.
-- **Preferences.** The app's own settings left the menus for a searchable Preferences window with REAPER's pages: General (file type, recent projects), Project (item loop defaults, which was its own dialog), Audio (device, driver, metronome), Recording (count in, pre-roll), Editing behaviour (edge limits, transients, grouping matches), Mouse modifiers (was View > Mouse modifiers), Appearance (theme, colours, interface size, effects, was View), Plug-ins (rescan, pictures, the modulation flow's options) and Video (the video window's options, also its right click menu).
-- **Project settings.** Sample rate, frame rate, video, timebases, follow tempo, default pan law and solo behaviour left Options for File > Project settings…, as REAPER keeps them.
+- **Preferences.** The app's own settings left the menus for a searchable Preferences window with REAPER's pages: General (file type, recent projects), Project (item loop defaults, which was its own dialog), Audio (device, driver, metronome), Recording (count in, pre-roll), Editing behavior (edge limits, transients, grouping matches), Mouse modifiers (was View > Mouse modifiers), Appearance (theme, colors, interface size, effects, was View), Plug-ins (rescan, pictures, the modulation flow's options) and Video (the video window's options, also its right click menu).
+- **Project settings.** Sample rate, frame rate, video, timebases, follow tempo, default pan law and solo behavior left Options for File > Project settings…, as REAPER keeps them.
 - **Options** keeps what REAPER's does: record mode, auto-crossfade, ripple, grouping, snap and grid, metronome, themes and Preferences.
 - **Track menu.** Track options gathered into submenus in REAPER's order: lanes and spacers, meters, pan, timebase, automation, routing, FX, mute and solo, where it shows, then the master track (its automation and outputs, which were in Options).
 - **Actions** holds scripts and JS effect code beside custom actions, as REAPER keeps ReaScripts there.

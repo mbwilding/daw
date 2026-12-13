@@ -330,7 +330,7 @@ fn the_wheel_turns_effect_knobs_and_sends_with_ctrl_and_shift_fine() {
     settle(&mut rt, &mut clock);
     let norm = |rt: &Runtime<State>| {
         let b = rt.state.chain(Some(id))[0].builtin.unwrap();
-        b.params()[0].normalise(b.get(0).unwrap())
+        b.params()[0].normalize(b.get(0).unwrap())
     };
     let before = norm(&rt);
     let dial = format!("fx-{}-0-0", id.0);

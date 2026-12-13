@@ -113,9 +113,9 @@ pub fn search(dir: &Path, missing: &[PathBuf]) -> file::Found {
     search_until(dir, missing, &std::sync::atomic::AtomicBool::new(false))
 }
 
-pub fn search_until(dir: &Path, missing: &[PathBuf], cancelled: &std::sync::atomic::AtomicBool) -> file::Found {
-    let finder = daw_core::paths::Finder::scan(dir, cancelled);
-    missing.iter().take_while(|_| !cancelled.load(std::sync::atomic::Ordering::Relaxed)).filter_map(|p| finder.find(p).map(|to| (p.clone(), to))).collect()
+pub fn search_until(dir: &Path, missing: &[PathBuf], canceled: &std::sync::atomic::AtomicBool) -> file::Found {
+    let finder = daw_core::paths::Finder::scan(dir, canceled);
+    missing.iter().take_while(|_| !canceled.load(std::sync::atomic::Ordering::Relaxed)).filter_map(|p| finder.find(p).map(|to| (p.clone(), to))).collect()
 }
 
 pub fn relink(project: &mut Project, history: &mut History, found: &file::Found) {

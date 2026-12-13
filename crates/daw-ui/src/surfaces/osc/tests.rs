@@ -271,10 +271,10 @@ fn any_tracks_effect_parameters_by_track_effect_and_parameter() {
 #[test]
 fn rotary_values_turn_as_reapers_do() {
     assert_eq!(turn(Some(1.0), 0.0), Some(1.0));
-    assert_eq!(turn(Some(-3.0), 0.0), Some(-3.0), "how far from a centre of 0 is how far it turns");
-    assert_eq!(turn(Some(0.0), 0.0), None, "at the centre it doesn't turn");
+    assert_eq!(turn(Some(-3.0), 0.0), Some(-3.0), "how far from a center of 0 is how far it turns");
+    assert_eq!(turn(Some(0.0), 0.0), None, "at the center it doesn't turn");
     assert_eq!(turn(None, 0.0), None);
-    assert_eq!(turn(Some(0.7), 0.5), Some(1.0), "from a centre of 0.5, a step each way");
+    assert_eq!(turn(Some(0.7), 0.5), Some(1.0), "from a center of 0.5, a step each way");
     assert_eq!(turn(Some(0.2), 0.5), Some(-1.0));
     assert_eq!(turn(Some(0.5), 0.5), None);
 
@@ -286,7 +286,7 @@ fn rotary_values_turn_as_reapers_do() {
     assert!((bpm(&s) - start - 1.0).abs() < 1e-6, "the built-in pattern's tempo rotary");
     device(&s, id).say(&msg("/tempo/rotary", Some(Arg::Float(0.0))));
     s.surfaces_tick(1.1, 0.0);
-    assert!((bpm(&s) - start - 1.0).abs() < 1e-6, "its centre leaves it");
+    assert!((bpm(&s) - start - 1.0).abs() < 1e-6, "its center leaves it");
 
     let dir = daw_core::scratch::path("osc-rotary");
     std::fs::create_dir_all(&dir).unwrap();
@@ -299,7 +299,7 @@ fn rotary_values_turn_as_reapers_do() {
     let start = bpm(&s);
     device(&s, id).say(&msg("/tempo/rotary", Some(Arg::Float(0.5))));
     s.surfaces_tick(2.2, 0.0);
-    assert_eq!(bpm(&s), start, "0.5 is no change when it's the centre");
+    assert_eq!(bpm(&s), start, "0.5 is no change when it's the center");
     device(&s, id).say(&msg("/tempo/rotary", Some(Arg::Float(0.2))));
     s.surfaces_tick(2.3, 0.0);
     assert!((bpm(&s) - start + 1.0).abs() < 1e-6, "below it turns down: {}", bpm(&s));

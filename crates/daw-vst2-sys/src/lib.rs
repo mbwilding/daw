@@ -1,4 +1,4 @@
-//! Clean room definitions of the VST 2.4 interface, from its publicly documented behaviour.
+//! Clean room definitions of the VST 2.4 interface, from its publicly documented behavior.
 //! No Steinberg headers were used.
 
 #![allow(non_upper_case_globals)]

@@ -572,7 +572,7 @@ fn timed(format: Format, apart: bool) {
     let mut plugin = open(&info, apart);
     let (index, gain, to_audio) = plugin.audio_target(0).expect("the gain");
     assert_eq!(index, 0);
-    assert_eq!(matches!(to_audio, daw_host::AudioValue::Normalised { .. }), format == Format::Vst3, "only VST3 takes values from 0 to 1 from the host");
+    assert_eq!(matches!(to_audio, daw_host::AudioValue::Normalized { .. }), format == Format::Vst3, "only VST3 takes values from 0 to 1 from the host");
     let mut p = start(&mut plugin, 48_000.0, 512);
     plugin.set(0, if format == Format::Vst2 { 60.0 / 72.0 } else { 0.0 });
     plugin.settle();

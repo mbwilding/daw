@@ -18,11 +18,11 @@ pub use write::{Cue, WavFormat, speaker_mask, write_wav, write_wav_with};
 pub use encode::{Codec, write_audio};
 pub use video::{Frames, Image, Info as VideoInfo, RENDER_EXTENSIONS, VideoOut, fit, probe_secs, write_video};
 
-/// A native library linked into daw, with its licence.
+/// A native library linked into daw, with its license.
 pub struct Native {
     pub name: &'static str,
     pub version: &'static str,
-    pub licence: &'static str,
+    pub license: &'static str,
     pub url: &'static str,
     pub text: &'static str,
 }

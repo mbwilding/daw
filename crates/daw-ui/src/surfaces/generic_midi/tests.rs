@@ -76,7 +76,7 @@ fn feedback_sends_values_back_when_they_change() {
     let mut md = Model::default();
     md.build(&s, 0.0);
     let unity = (crate::kit::scale::fill(0.0) * 127.0).round() as u8;
-    assert_eq!(show(&mut g, &md), [vec![0xB0, 7, unity], vec![0x90, 36, 0], vec![0xE1, 0x00, 0x40]], "a level, a mute and a centred pan; the mapping without feedback sends nothing");
+    assert_eq!(show(&mut g, &md), [vec![0xB0, 7, unity], vec![0x90, 36, 0], vec![0xE1, 0x00, 0x40]], "a level, a mute and a centered pan; the mapping without feedback sends nothing");
     assert!(show(&mut g, &md).is_empty());
     s.edit("Mute", Edit::Mute { id: a, on: true });
     md.build(&s, 0.0);

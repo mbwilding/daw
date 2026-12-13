@@ -104,7 +104,7 @@ impl State {
         let rate = legs.rate;
         if job.cancel.load(Ordering::Relaxed) {
             engine.stop_reamp();
-            return self.loop_failed("cancelled".into());
+            return self.loop_failed("canceled".into());
         }
         if let (Leg::Ready { trip }, Some(signal)) = (legs.leg, legs.signal.as_ref()) {
             legs.takes = Duration::from_secs_f32(signal.audio.len() as f32 / rate as f32);

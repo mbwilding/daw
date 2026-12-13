@@ -82,7 +82,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn dense_straight_and_triplet_runs_do_not_change_a_sparse_neighbour() {
+    fn dense_straight_and_triplet_runs_do_not_change_a_sparse_neighbor() {
         let map = TempoMap::new(crate::Tempo::new(120.0, 4, 4));
         let times = [0.063, 0.125, 0.187, 0.25, 0.542, 0.583, 0.708, 1.064];
         let r = Rhythm::new(&map, 16, &times);

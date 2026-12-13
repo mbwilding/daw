@@ -1,4 +1,4 @@
-//! REAPER's quantise, humanise and transpose dialogs for notes, heard in place while open:
+//! REAPER's quantize, humanize and transpose dialogs for notes, heard in place while open:
 //! Enter or OK keeps the change as one step, Escape or Cancel puts the notes back.
 
 use crate::app::State;
@@ -23,7 +23,7 @@ pub struct Options {
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
-pub struct Humanise {
+pub struct Humanize {
     /// How far notes may move, as a share of half a grid step.
     pub timing: f64,
     /// How far velocities may move, as a share of half their range.
@@ -31,16 +31,16 @@ pub struct Humanise {
     pub seed: u32,
 }
 
-impl Default for Humanise {
+impl Default for Humanize {
     fn default() -> Self {
-        Humanise { timing: 0.1, velocity: 0.1, seed: 1 }
+        Humanize { timing: 0.1, velocity: 0.1, seed: 1 }
     }
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Tool {
-    Quantise(Options),
-    Humanise(Humanise),
+    Quantize(Options),
+    Humanize(Humanize),
     /// Semitones.
     Transpose(i32),
 }
@@ -48,8 +48,8 @@ pub enum Tool {
 impl Tool {
     fn label(self) -> &'static str {
         match self {
-            Tool::Quantise(_) => "Quantise notes",
-            Tool::Humanise(_) => "Humanise notes",
+            Tool::Quantize(_) => "Quantize notes",
+            Tool::Humanize(_) => "Humanize notes",
             Tool::Transpose(_) => "Transpose notes",
         }
     }
@@ -82,7 +82,7 @@ impl NoteTool {
         let anchor = self.anchor;
         let Some((notes, expr)) = item.expression_mut() else { return self.original.clone() };
         match self.tool {
-            Tool::Quantise(o) => {
+            Tool::Quantize(o) => {
                 let snapped = |beat: f64| {
                     let t = anchor + beat;
                     let pair = (t / (2.0 * o.grid)).floor() * 2.0 * o.grid;
@@ -105,7 +105,7 @@ impl NoteTool {
                     }
                 }
             }
-            Tool::Humanise(h) => {
+            Tool::Humanize(h) => {
                 for &i in &self.which {
                     let Some(n) = notes.get_mut(i) else { continue };
                     let k = i as u32 * 2;
@@ -140,13 +140,13 @@ impl State {
         self.note_tool = Some(t);
     }
 
-    pub fn open_quantise(&mut self) {
-        let o = self.quantise_options.unwrap_or(Options { grid: self.grid.qn(), strength: 1.0, starts: true, ends: false, swing: 0.0, lengths: false });
-        self.open_note_tool(Tool::Quantise(o));
+    pub fn open_quantize(&mut self) {
+        let o = self.quantize_options.unwrap_or(Options { grid: self.grid.qn(), strength: 1.0, starts: true, ends: false, swing: 0.0, lengths: false });
+        self.open_note_tool(Tool::Quantize(o));
     }
 
-    pub fn open_humanise(&mut self) {
-        self.open_note_tool(Tool::Humanise(self.humanise_options.unwrap_or_default()));
+    pub fn open_humanize(&mut self) {
+        self.open_note_tool(Tool::Humanize(self.humanize_options.unwrap_or_default()));
     }
 
     pub fn open_transpose(&mut self) {
@@ -164,24 +164,24 @@ impl State {
         let Some(t) = self.note_tool.as_mut() else { return };
         f(&mut t.tool);
         match t.tool {
-            Tool::Quantise(o) => self.quantise_options = Some(o),
-            Tool::Humanise(h) => self.humanise_options = Some(h),
+            Tool::Quantize(o) => self.quantize_options = Some(o),
+            Tool::Humanize(h) => self.humanize_options = Some(h),
             Tool::Transpose(_) => {}
         }
         self.note_tool_apply(Gesture::Update);
     }
 
-    fn change_quantise(&mut self, f: impl FnOnce(&mut Options)) {
+    fn change_quantize(&mut self, f: impl FnOnce(&mut Options)) {
         self.change_tool(|t| {
-            if let Tool::Quantise(o) = t {
+            if let Tool::Quantize(o) = t {
                 f(o);
             }
         });
     }
 
-    fn change_humanise(&mut self, f: impl FnOnce(&mut Humanise)) {
+    fn change_humanize(&mut self, f: impl FnOnce(&mut Humanize)) {
         self.change_tool(|t| {
-            if let Tool::Humanise(h) = t {
+            if let Tool::Humanize(h) = t {
                 f(h);
             }
         });
@@ -219,26 +219,26 @@ fn percents(key: &str, at: f64, steps: &[u32], color: rune_ui::Color, help: &str
 
 pub fn view(t: &NoteTool) -> El {
     let body = match t.tool {
-        Tool::Quantise(o) => {
+        Tool::Quantize(o) => {
             let grids = row().gap(3.0).children(GRIDS.iter().map(|&(qn, name)| {
-                kit::chip(&format!("quantise-grid-{name}"), name, (o.grid - qn).abs() < 1e-9, VIOLET(), format!("Quantise to {name}"), 46.0).on_press(move |s: &mut State| s.change_quantise(|o| o.grid = qn))
+                kit::chip(&format!("quantize-grid-{name}"), name, (o.grid - qn).abs() < 1e-9, VIOLET(), format!("Quantize to {name}"), 46.0).on_press(move |s: &mut State| s.change_quantize(|o| o.grid = qn))
             }));
             let ends = row()
                 .gap(3.0)
-                .child(kit::chip("quantise-starts", "Starts", o.starts, CYAN(), "Move where notes start", 70.0).on_press(|s: &mut State| s.change_quantise(|o| o.starts = !o.starts)))
-                .child(kit::chip("quantise-ends", "Ends", o.ends, CYAN(), "Move where notes end", 70.0).on_press(|s: &mut State| s.change_quantise(|o| o.ends = !o.ends)))
-                .child(kit::chip("quantise-lengths", "Lengths", o.lengths, CYAN(), "Make lengths whole grid steps", 76.0).on_press(|s: &mut State| s.change_quantise(|o| o.lengths = !o.lengths)));
+                .child(kit::chip("quantize-starts", "Starts", o.starts, CYAN(), "Move where notes start", 70.0).on_press(|s: &mut State| s.change_quantize(|o| o.starts = !o.starts)))
+                .child(kit::chip("quantize-ends", "Ends", o.ends, CYAN(), "Move where notes end", 70.0).on_press(|s: &mut State| s.change_quantize(|o| o.ends = !o.ends)))
+                .child(kit::chip("quantize-lengths", "Lengths", o.lengths, CYAN(), "Make lengths whole grid steps", 76.0).on_press(|s: &mut State| s.change_quantize(|o| o.lengths = !o.lengths)));
             vec![
                 line("Grid", grids),
-                line("Strength", percents("quantise-strength", o.strength, &[25, 50, 75, 100], VIOLET(), "Move notes", |s, v| s.change_quantise(|o| o.strength = v))),
-                line("Swing", percents("quantise-swing", o.swing, &[0, 25, 50, 75, 100], AMBER(), "Swing every second step late by", |s, v| s.change_quantise(|o| o.swing = v))),
-                line("Quantise", ends),
+                line("Strength", percents("quantize-strength", o.strength, &[25, 50, 75, 100], VIOLET(), "Move notes", |s, v| s.change_quantize(|o| o.strength = v))),
+                line("Swing", percents("quantize-swing", o.swing, &[0, 25, 50, 75, 100], AMBER(), "Swing every second step late by", |s, v| s.change_quantize(|o| o.swing = v))),
+                line("Quantize", ends),
             ]
         }
-        Tool::Humanise(h) => vec![
-            line("Timing", percents("humanise-timing", h.timing, &[0, 5, 10, 25, 50], VIOLET(), "Move notes up to", |s, v| s.change_humanise(|h| h.timing = v))),
-            line("Velocity", percents("humanise-velocity", h.velocity, &[0, 5, 10, 25, 50], VIOLET(), "Change velocities up to", |s, v| s.change_humanise(|h| h.velocity = v))),
-            line("", kit::text_button("humanise-again", "Again", None).help("Another random take on the same amounts").on_press(|s: &mut State| s.change_humanise(|h| h.seed = h.seed.wrapping_add(1)))),
+        Tool::Humanize(h) => vec![
+            line("Timing", percents("humanize-timing", h.timing, &[0, 5, 10, 25, 50], VIOLET(), "Move notes up to", |s, v| s.change_humanize(|h| h.timing = v))),
+            line("Velocity", percents("humanize-velocity", h.velocity, &[0, 5, 10, 25, 50], VIOLET(), "Change velocities up to", |s, v| s.change_humanize(|h| h.velocity = v))),
+            line("", kit::text_button("humanize-again", "Again", None).help("Another random take on the same amounts").on_press(|s: &mut State| s.change_humanize(|h| h.seed = h.seed.wrapping_add(1)))),
         ],
         Tool::Transpose(by) => {
             let step = |key: &str, label: &str, d: i32| kit::text_button(key, label, None).on_press(move |s: &mut State| s.change_tool(|t| {
@@ -270,7 +270,7 @@ mod tests {
     }
 
     #[test]
-    fn quantise_previews_and_cancel_puts_the_notes_back() {
+    fn quantize_previews_and_cancel_puts_the_notes_back() {
         let mut s = State::new();
         crate::demo::items(&mut s);
         s.new_midi_item();
@@ -278,13 +278,13 @@ mod tests {
         s.insert_note();
         let start = |s: &State| notes(s)[0].start;
         let was = start(&s);
-        s.quantise_options = Some(Options { grid: 1.0, strength: 1.0, starts: true, ends: false, swing: 0.0, lengths: false });
-        s.open_quantise();
+        s.quantize_options = Some(Options { grid: 1.0, strength: 1.0, starts: true, ends: false, swing: 0.0, lengths: false });
+        s.open_quantize();
         assert!(start(&s) != was, "heard at once");
         s.close_note_tool(false);
         assert_eq!(start(&s), was);
-        s.open_quantise();
-        s.change_quantise(|o| o.strength = 0.5);
+        s.open_quantize();
+        s.change_quantize(|o| o.strength = 0.5);
         s.close_note_tool(true);
         assert!((start(&s) - was / 2.0).abs() < 1e-6);
         s.undo();
@@ -292,14 +292,14 @@ mod tests {
         s.seek(target(&s).unwrap().1.position + 0.35);
         s.insert_note();
         s.piano.selected = vec![1];
-        s.quantise_options = Some(Options { grid: 0.5, strength: 1.0, starts: true, ends: false, swing: 1.0, lengths: false });
-        s.open_quantise();
+        s.quantize_options = Some(Options { grid: 0.5, strength: 1.0, starts: true, ends: false, swing: 1.0, lengths: false });
+        s.open_quantize();
         s.close_note_tool(true);
         assert!(notes(&s).iter().any(|n| (n.start - 0.75).abs() < 1e-9), "the second step swings late");
     }
 
     #[test]
-    fn humanise_and_transpose_change_the_notes_as_one_step() {
+    fn humanize_and_transpose_change_the_notes_as_one_step() {
         let mut s = State::new();
         crate::demo::items(&mut s);
         s.new_midi_item();
@@ -309,8 +309,8 @@ mod tests {
         }
         let was = notes(&s);
         s.piano.selected.clear();
-        s.humanise_options = Some(Humanise { timing: 0.5, velocity: 0.5, seed: 7 });
-        s.open_humanise();
+        s.humanize_options = Some(Humanize { timing: 0.5, velocity: 0.5, seed: 7 });
+        s.open_humanize();
         s.close_note_tool(true);
         let after = notes(&s);
         assert!(after.iter().zip(&was).any(|(a, b)| a.velocity != b.velocity) && after.iter().zip(&was).any(|(a, b)| a.start != b.start));

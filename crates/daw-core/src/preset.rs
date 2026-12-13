@@ -177,7 +177,7 @@ pub fn same(slot: &FxSlot, content: &Content, index: usize) -> bool {
 }
 
 /// Load `content` into `slot`, at band or source `index` for a part. A whole preset keeps
-/// what `locks` keep; a saturation band keeps where it starts, as its neighbours meet it there.
+/// what `locks` keep; a saturation band keeps where it starts, as its neighbors meet it there.
 pub fn apply(slot: &mut FxSlot, content: &Content, index: usize, locks: Locks) -> Result<(), String> {
     let kind = slot.builtin.as_ref().map_or("this effect", |b| b.kind());
     let wrong = || format!("a {} preset doesn't fit {kind}", content.part().bank(kind));

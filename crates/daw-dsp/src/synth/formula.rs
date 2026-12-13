@@ -536,11 +536,11 @@ impl Formula {
         let mut v = Vars::default();
         if self.uses_bins() {
             let mut fourier = Fourier::new();
-            let sel = fourier.analyse(&table[selected]);
+            let sel = fourier.analyze(&table[selected]);
             for f in frames {
                 v.y = f as f64 / span;
                 v.z = v.y * 2.0 - 1.0;
-                let mut spec = fourier.analyse(&table[f]);
+                let mut spec = fourier.analyze(&table[f]);
                 for b in 0..BINS {
                     v.q = (b + 1) as f64;
                     v.w = b as f64 / BINS as f64;
@@ -554,7 +554,7 @@ impl Formula {
                         spec.phase[b] = (spec.phase[b] + 0.5).fract();
                     }
                 }
-                fourier.synthesise(&spec, &mut table[f]);
+                fourier.synthesize(&spec, &mut table[f]);
             }
         } else {
             let sel = table[selected];

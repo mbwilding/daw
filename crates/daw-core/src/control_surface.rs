@@ -331,7 +331,7 @@ pub enum ControlMode {
     Absolute,
     /// An endless encoder: 1 is a step up and 127 a step down (two's complement).
     Relative,
-    /// An endless encoder centred on 64: 65 is a step up and 63 a step down.
+    /// An endless encoder centered on 64: 65 is a step up and 63 a step down.
     RelativeOffset,
     /// An endless encoder with a sign bit: 1 is a step up and 65 a step down.
     RelativeSigned,

@@ -956,10 +956,10 @@ fn erase_at(s: &mut State, f: &Frame, r: ItemRef, x: f32, y: f32, label: &str, g
     s.gesture(label, Edit::SetItem { track: r.track, index: r.index, item: Box::new(item) }, g);
 }
 
-fn finish(s: &mut State, cancelled: bool) {
+fn finish(s: &mut State, canceled: bool) {
     let Some(drag) = s.piano.drag.take() else { return };
     sound_all(s, drag.item, &drag.sounding, 0);
-    if cancelled {
+    if canceled {
         return;
     }
     if let Some(n) = drag.notes.get(drag.lead) {
@@ -1488,8 +1488,8 @@ pub fn on_key(s: &mut State, e: &KeyEvent) -> bool {
         _ if e.is_command('d') => s.duplicate_notes(),
         _ if e.is_command('i') => s.invert_note_selection(),
         _ if letter("m") && m.alt && !m.cmd => s.mute_notes(),
-        _ if letter("q") && plain => s.open_quantise(),
-        _ if letter("h") && plain => s.open_humanise(),
+        _ if letter("q") && plain => s.open_quantize(),
+        _ if letter("h") && plain => s.open_humanize(),
         _ if letter("t") && plain => s.open_transpose(),
         _ if letter("f") && plain => s.piano.filter_open = true,
         _ if letter("v") && m.cmd && m.shift && !m.alt => s.paste_notes_in_place(),
@@ -1777,9 +1777,9 @@ fn pick_boxed(picked: &mut Vec<usize>, boxed: impl IntoIterator<Item = usize>, h
     }
 }
 
-fn cc_marquee_up(s: &mut State, f: &Frame, cc: &[Cc], controller: u8, h: f32, cancelled: bool) {
+fn cc_marquee_up(s: &mut State, f: &Frame, cc: &[Cc], controller: u8, h: f32, canceled: bool) {
     let Some(([x0, y0, x1, y1], how)) = s.piano.cc_marquee.take() else { return };
-    if cancelled {
+    if canceled {
         return;
     }
     let (xs, ys) = (x0.min(x1)..=x0.max(x1), y0.min(y1)..=y0.max(y1));
@@ -2200,9 +2200,9 @@ fn expr_drag(s: &mut State, d: &mut Drag, kind: Expr) {
 }
 
 /// Keep the curve a drag drew on its note, as one undo step.
-fn expr_commit(s: &mut State, r: ItemRef, kind: Expr, cancelled: bool) {
+fn expr_commit(s: &mut State, r: ItemRef, kind: Expr, canceled: bool) {
     let Some(drag) = s.piano.expr_drag.take() else { return };
-    if cancelled {
+    if canceled {
         return;
     }
     let Some(mut item) = s.item(r).cloned() else { return };
@@ -2596,7 +2596,7 @@ fn roll_canvas(s: &State, id: String, r: ItemRef, item: &Item, notes: &[Note], s
     memo(id, k.finish(), || canvas(roll(s, item, notes, &ghosts, selected, color, [w, h], view, live)).absolute(0.0, 0.0).size(w, h))
 }
 
-/// A note's colour by its velocity, as REAPER colours them: cool and quiet to hot and loud.
+/// A note's color by its velocity, as REAPER colors them: cool and quiet to hot and loud.
 pub fn velocity_tone(v: u8) -> rune_ui::Color {
     const STOPS: [(f32, u32); 5] = [(1.0, 0x3b6fd8), (48.0, 0x2fb8a8), (80.0, 0x8cc63f), (104.0, 0xf2b134), (127.0, 0xe8483b)];
     let v = v as f32;
@@ -2810,7 +2810,7 @@ fn toolbar(s: &State, item: &Item, count: usize) -> El {
         .child(chords)
         .child(text_button("piano-rows", rows, (s.piano.rows != RowView::All).then(CYAN)).help("Which note rows show, as REAPER's note row views").on_press_tx(|s: &mut State, tx: &mut Tx| popup(tx, super::menus::rows_menu(s), "piano-rows")))
         .child(text_button("piano-channel", &format!("Ch {}", s.piano.channel + 1), None).help("The channel new notes take and names show for").on_press_tx(|s: &mut State, tx: &mut Tx| popup(tx, super::menus::channel_menu(s), "piano-channel")))
-        .child(text_button("midi-notes-menu", "Notes ▾", None).help("Quantise, humanise, transpose and the rest, on the picked notes or all of them").on_press_tx(|s: &mut State, tx: &mut Tx| {
+        .child(text_button("midi-notes-menu", "Notes ▾", None).help("Quantize, humanize, transpose and the rest, on the picked notes or all of them").on_press_tx(|s: &mut State, tx: &mut Tx| {
             let menu = crate::keys::hint(&s.settings, super::menus::notes_menu(s));
             tx.popup_menu(menu, "midi-notes-menu", |s: &mut State, picked, tx| {
                 if let Some(id) = picked {
@@ -3450,7 +3450,7 @@ mod tests {
         s.set_key(Some(MusicKey { root: 0, scale: Scale::Major }), true);
         s.transpose_notes(1);
         assert_eq!(pitches(&s), vec![(0.1, 62), (1.0, 64), (2.0, 69)]);
-        s.open_quantise();
+        s.open_quantize();
         s.close_note_tool(true);
         s.select_all_notes();
         assert_eq!(pitches(&s)[0], (0.0, 62));

@@ -19,7 +19,7 @@ impl Track {
         self.fixed_lanes.as_ref().is_some_and(|f| f.mask)
     }
 
-    /// Every item that plays, as it's heard: whole, with its fades (crossfaded with its neighbours
+    /// Every item that plays, as it's heard: whole, with its fades (crossfaded with its neighbors
     /// when `crossfade`), or with masking on, in the pieces later lanes leave it, fading out as a
     /// masking item fades in and back in as it fades out.
     pub fn heard(&self, crossfade: bool) -> Vec<Heard<'_>> {

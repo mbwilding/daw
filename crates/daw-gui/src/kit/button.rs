@@ -11,13 +11,13 @@ fn named(e: El, aria: impl Into<Cow<'static, str>>) -> El {
     }
 }
 
-/// A square transport-style button. `accent` lights it up in that colour.
+/// A square transport-style button. `accent` lights it up in that color.
 pub fn icon_button(key: &str, icon: Icon, size: [f32; 2], accent: Option<Color>, aria: impl Into<Cow<'static, str>>) -> El {
     let tint = accent.map(|c| c.mix(TEXT(), 0.4)).unwrap_or(TEXT_2());
     named(base(key, size, accent), aria).child(icon.el(16.0, tint))
 }
 
-/// A text button. `accent` fills it with a soft tint of that colour.
+/// A text button. `accent` fills it with a soft tint of that color.
 pub fn text_button(key: &str, label: &str, accent: Option<Color>) -> El {
     let ink = accent.map(|c| c.mix(TEXT(), 0.5)).unwrap_or(TEXT_2());
     row()

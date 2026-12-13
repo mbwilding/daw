@@ -24,7 +24,7 @@ pub fn link_ceiling(l: &mut Limiter, was: &Limiter) {
 pub fn gain_apply(b: &mut Builtin, _: u8, _: [f32; 2], [_, dy]: [f32; 2], _: [f32; 2], _: bool) {
     let p = b.params()[0];
     if let Builtin::Limiter(l) = b {
-        l.gain_db = p.denormalise(p.normalise(l.gain_db) - dy * 0.004);
+        l.gain_db = p.denormalize(p.normalize(l.gain_db) - dy * 0.004);
     }
 }
 

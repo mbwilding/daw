@@ -1,38 +1,38 @@
-//! Custom colours for tracks, items, takes, markers and regions: picking random ones as REAPER's
+//! Custom colors for tracks, items, takes, markers and regions: picking random ones as REAPER's
 //! "Set to one random color" does, gradients, and the hue, saturation and value a picker shows.
 
 use crate::project::Rgb;
 use serde::{Deserialize, Serialize};
 
-/// What a new track's colour is.
+/// What a new track's color is.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "snake_case")]
-pub enum NewTrackColour {
-    /// None of its own, drawn in the theme's track colour, as REAPER.
+pub enum NewTrackColor {
+    /// None of its own, drawn in the theme's track color, as REAPER.
     #[default]
     Default,
-    /// A random colour each.
+    /// A random color each.
     Random,
-    /// The palette's colours in turn.
+    /// The palette's colors in turn.
     Palette,
 }
 
-impl NewTrackColour {
-    pub const ALL: [NewTrackColour; 3] = [NewTrackColour::Default, NewTrackColour::Random, NewTrackColour::Palette];
+impl NewTrackColor {
+    pub const ALL: [NewTrackColor; 3] = [NewTrackColor::Default, NewTrackColor::Random, NewTrackColor::Palette];
 
     pub fn label(self) -> &'static str {
         match self {
-            NewTrackColour::Default => "Default colour",
-            NewTrackColour::Random => "A random colour each",
-            NewTrackColour::Palette => "Palette colours in turn",
+            NewTrackColor::Default => "Default color",
+            NewTrackColor::Random => "A random color each",
+            NewTrackColor::Palette => "Palette colors in turn",
         }
     }
 
     pub fn key(self) -> &'static str {
         match self {
-            NewTrackColour::Default => "default",
-            NewTrackColour::Random => "random",
-            NewTrackColour::Palette => "palette",
+            NewTrackColor::Default => "default",
+            NewTrackColor::Random => "random",
+            NewTrackColor::Palette => "palette",
         }
     }
 }
@@ -49,7 +49,7 @@ pub fn from_hsv(h: f32, s: f32, v: f32) -> Rgb {
     Rgb(byte(k(5.0)) << 16 | byte(k(3.0)) << 8 | byte(k(1.0)))
 }
 
-/// A colour's hue in turns, saturation and value.
+/// A color's hue in turns, saturation and value.
 pub fn to_hsv(c: Rgb) -> [f32; 3] {
     let [r, g, b] = [c.0 >> 16 & 255, c.0 >> 8 & 255, c.0 & 255].map(|x| x as f32 / 255.0);
     let (max, min) = (r.max(g).max(b), r.min(g).min(b));
@@ -66,19 +66,19 @@ pub fn to_hsv(c: Rgb) -> [f32; 3] {
     [h / 6.0, if max == 0.0 { 0.0 } else { d / max }, max]
 }
 
-/// The colour `t` of the way from `a` to `b`, mixed in RGB.
+/// The color `t` of the way from `a` to `b`, mixed in RGB.
 pub fn mix(a: Rgb, b: Rgb, t: f32) -> Rgb {
     let ch = |c: Rgb, k: u32| (c.0 >> k & 255) as f32;
     let at = |k: u32| (ch(a, k) + (ch(b, k) - ch(a, k)) * t.clamp(0.0, 1.0)).round() as u32;
     Rgb(at(16) << 16 | at(8) << 8 | at(0))
 }
 
-/// `n` colours stepping evenly from `a` to `b`, as SWS's colour gradient.
+/// `n` colors stepping evenly from `a` to `b`, as SWS's color gradient.
 pub fn gradient(a: Rgb, b: Rgb, n: usize) -> impl Iterator<Item = Rgb> {
     (0..n).map(move |k| if n < 2 { a } else { mix(a, b, k as f32 / (n - 1) as f32) })
 }
 
-/// A random colour bright enough to read on both themes, from `seed`, which moves on.
+/// A random color bright enough to read on both themes, from `seed`, which moves on.
 pub fn random(seed: &mut u64) -> Rgb {
     let mut next = || {
         *seed ^= *seed << 13;
@@ -96,7 +96,7 @@ pub fn seed() -> u64 {
     (t ^ 0x9E37_79B9_7F4A_7C15).max(1)
 }
 
-/// `text` as a colour: `#RRGGBB`, `RRGGBB` or the short `#RGB`.
+/// `text` as a color: `#RRGGBB`, `RRGGBB` or the short `#RGB`.
 pub fn parse_hex(text: &str) -> Option<Rgb> {
     let hex = text.trim();
     let hex = hex.strip_prefix('#').unwrap_or(hex);
@@ -140,7 +140,7 @@ mod tests {
     }
 
     #[test]
-    fn random_colours_differ_and_stay_readable() {
+    fn random_colors_differ_and_stay_readable() {
         let mut seed = 12345;
         let picks: Vec<Rgb> = (0..32).map(|_| random(&mut seed)).collect();
         assert!(picks.windows(2).all(|w| w[0] != w[1]));

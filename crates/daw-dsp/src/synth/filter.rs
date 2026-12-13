@@ -2,7 +2,7 @@
 //! combs, flangers and phasers with filters in their loops, shelves, ring modulators, sample and
 //! hold, comb and allpass smearing, formants and a set of characterful circuits.
 
-use daw_core::synthesiser::{Filter, FilterKind};
+use daw_core::synthesizer::{Filter, FilterKind};
 use std::f32::consts::{PI, TAU};
 
 pub const LINE: usize = 8192;

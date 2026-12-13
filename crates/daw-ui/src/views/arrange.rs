@@ -253,8 +253,8 @@ fn marker_flag(s: &State, index: usize) -> El {
             tx.popup_menu(crate::keys::hint(&s.settings, menu), at, move |s: &mut State, picked, tx| match picked {
                 Some("go") => s.goto_marker(index),
                 Some("edit") => s.edit_mark(Mark::Marker(index), Some(tx)),
-                Some("mark-colour") => s.open_colour_picker(crate::colour::Target::Marker(index), Some(format!("marker-{index}"))),
-                Some("mark-colour-default") => s.set_colour(&crate::colour::Target::Marker(index), None),
+                Some("mark-color") => s.open_color_picker(crate::color::Target::Marker(index), Some(format!("marker-{index}"))),
+                Some("mark-color-default") => s.set_color(&crate::color::Target::Marker(index), None),
                 Some("delete") => {
                     if !(s.mark_picked(Mark::Marker(index)) && s.delete_picked_marks()) {
                         s.delete_marker(index);
@@ -323,8 +323,8 @@ pub fn marker_menu(s: &State) -> PopupMenu {
         .item(PopupItem::new("edit", "Edit marker…"))
         .item(PopupItem::new("delete", "Remove marker"))
         .separator()
-        .item(PopupItem::new("mark-colour", "Set marker colour…"))
-        .item(PopupItem::new("mark-colour-default", "Set marker to default colour"))
+        .item(PopupItem::new("mark-color", "Set marker color…"))
+        .item(PopupItem::new("mark-color-default", "Set marker to default color"))
         .separator()
         .submenu("Marker timebase", super::menus::anchor_menu(s, "marker", s.project.marker_timebase))
 }
@@ -518,8 +518,8 @@ pub fn region_context_menu(s: &State, name: &str) -> PopupMenu {
         .item(PopupItem::new("render", "Render region…"))
         .item(PopupItem::new("remove", "Remove region"))
         .separator()
-        .item(PopupItem::new("mark-colour", "Set region colour…"))
-        .item(PopupItem::new("mark-colour-default", "Set region to default colour"))
+        .item(PopupItem::new("mark-color", "Set region color…"))
+        .item(PopupItem::new("mark-color-default", "Set region to default color"))
         .separator()
         .submenu("Region timebase", super::menus::anchor_menu(s, "region", s.project.region_timebase))
 }
@@ -536,8 +536,8 @@ fn region_menu(s: &mut State, k: usize, at: rune_ui::PointerPress, tx: &mut Tx) 
             s.render(tx);
         }
         Some("remove") => s.remove_region(k),
-        Some("mark-colour") => s.open_colour_picker(crate::colour::Target::Region(k), Some(format!("region-{k}"))),
-        Some("mark-colour-default") => s.set_colour(&crate::colour::Target::Region(k), None),
+        Some("mark-color") => s.open_color_picker(crate::color::Target::Region(k), Some(format!("region-{k}"))),
+        Some("mark-color-default") => s.set_color(&crate::color::Target::Region(k), None),
         Some(id) => run_id(s, id),
         None => {}
     });
@@ -839,10 +839,10 @@ struct RowInfo {
     layout: RowLayout,
 }
 
-/// The track's colour down its panel's edge: click it to colour the track, or every selected
+/// The track's color down its panel's edge: click it to color the track, or every selected
 /// track when it's one of them.
-fn colour_bar(id: TrackId, name: &str, color: Color, audible: bool, selected: bool) -> El {
-    let key = format!("track-colour-{}", id.0);
+fn color_bar(id: TrackId, name: &str, color: Color, audible: bool, selected: bool) -> El {
+    let key = format!("track-color-{}", id.0);
     let anchor = key.clone();
     el().key(key)
         .w(6.0)
@@ -854,9 +854,9 @@ fn colour_bar(id: TrackId, name: &str, color: Color, audible: bool, selected: bo
         .hover_fill(color.mix(fg(1.0), 0.3))
         .cursor(Cursor::Pointer)
         .role("button")
-        .label(format!("{name} colour"))
-        .help("Click to colour this track, or every selected track when it's one of them; Ctrl or Shift click selects")
-        .on_press_tx(move |s: &mut State, tx: &mut Tx| s.colour_bar_press(id, anchor.clone(), tx.mods()))
+        .label(format!("{name} color"))
+        .help("Click to color this track, or every selected track when it's one of them; Ctrl or Shift click selects")
+        .on_press_tx(move |s: &mut State, tx: &mut Tx| s.color_bar_press(id, anchor.clone(), tx.mods()))
 }
 
 fn header(s: &State, t: &Track, info: RowInfo) -> El {
@@ -1014,7 +1014,7 @@ fn header(s: &State, t: &Track, info: RowInfo) -> El {
         })
         .fill(if selected { PANEL().mix(color, 0.14) } else if s.settings.tint.track_panel && t.color.is_some() { PANEL().mix(color, 0.035) } else { PANEL().alpha(0.55) })
         .children(selected.then(|| el().key(format!("track-picked-{}", id.0)).absolute(0.0, 0.0).w(PANEL_W).h_full().border(1.0, color.alpha(0.55))))
-        .child(col().w(6.0).h_full().py(3.0).child(colour_bar(id, &t.name, color, audible, selected)))
+        .child(col().w(6.0).h_full().py(3.0).child(color_bar(id, &t.name, color, audible, selected)))
         .child(
             col()
                 .grow(1.0)
@@ -1636,7 +1636,7 @@ fn swipe(s: &mut State, r: ItemRef, take: usize, x: f32, d: &mut Drag) {
 }
 
 /// A MIDI item's notes squeezed into its body, spread over the pitches it uses.
-/// A key that changes whenever the tempo map does, for memoised drawing.
+/// A key that changes whenever the tempo map does, for memoized drawing.
 pub fn tempo_key(t: &daw_core::Tempo) -> u64 {
     let mut h = t.bpm.to_bits() ^ (t.num as u64) << 40 ^ (t.den as u64) << 48 ^ t.shape as u64;
     for p in &t.changes {
@@ -2220,7 +2220,7 @@ fn rate_text(rate: f64) -> String {
 /// How far a rate is from the source's own speed before it counts as stretched.
 const UNSTRETCHED: f64 = 0.0005;
 
-/// The colour of a stretch played at `speed`: red faster than the source, blue slower, as in
+/// The color of a stretch played at `speed`: red faster than the source, blue slower, as in
 /// Reaper, or none when it plays as recorded.
 fn speed_color(speed: f64) -> Option<rune_ui::Color> {
     if (speed - 1.0).abs() < UNSTRETCHED {
@@ -2788,7 +2788,7 @@ pub fn stretch_menu(s: &State, item: &Item) -> PopupMenu {
         .item(PopupItem::new("stretch-cursor", "Add stretch marker at edit cursor").enabled(audio && inside))
         .item(PopupItem::new("stretch-transients", "Add stretch markers at transients").enabled(audio))
         .submenu_enabled("Align attacks to grid", crate::tighten::menu(), audio)
-        .item(PopupItem::new("stretch-quantise", "Quantise stretch markers to grid").enabled(markers))
+        .item(PopupItem::new("stretch-quantize", "Quantize stretch markers to grid").enabled(markers))
         .item(PopupItem::new("stretch-clear", "Remove stretch markers").enabled(markers))
         .item(PopupItem::new("stretch-guides", "Calculate transient guides").enabled(audio))
         .item(PopupItem::new("stretch-clear-guides", "Clear transient guides").enabled(item.take().is_some_and(|t| !t.guides.is_empty())))
@@ -2799,7 +2799,7 @@ pub fn stretch_menu(s: &State, item: &Item) -> PopupMenu {
         .submenu_enabled("Nudge rate", super::menus::rate_menu(), audio)
 }
 
-/// An item's right click menu, in REAPER's order: its settings and properties, takes, colour,
+/// An item's right click menu, in REAPER's order: its settings and properties, takes, color,
 /// processing and stretch markers, then duplicating and gluing, then splitting and removing.
 pub fn item_context_menu(s: &State, r: ItemRef, item: &Item) -> PopupMenu {
     let audio = item.audio_path().is_some();
@@ -2838,7 +2838,7 @@ pub fn item_context_menu(s: &State, r: ItemRef, item: &Item) -> PopupMenu {
         .item(PopupItem::new("edit-inline", "Edit MIDI notes in place").checked(s.piano.inline == Some(item.id)).enabled(item.notes().is_some()))
         .separator()
         .submenu(format!("Take ({})", item.takes.len()), takes)
-        .submenu("Item and take colours", super::menus::item_colour_menu())
+        .submenu("Item and take colors", super::menus::item_color_menu())
         .submenu("Item processing", processing)
         .submenu_enabled("Stretch markers, rate and pitch", stretch_menu(s, item), audio)
         .separator()
@@ -3187,7 +3187,7 @@ fn lane(s: &State, t: &Track, info: &RowInfo, rows: &Rc<[TrackId]>, dragged: Opt
     if let Some(c) = &s.collab {
         for r in c.live.iter().filter(|r| r.track == id && r.done.is_none()) {
             let who = c.person(r.by);
-            let colour = who.map_or(VIOLET(), |p| rgb(p.colour));
+            let color = who.map_or(VIOLET(), |p| rgb(p.color));
             let end = r.notes.iter().map(|n| n.end).fold(r.start + r.per * r.peaks.len() as f64, f64::max);
             let (x0, x1) = (pos_x(s, r.start), pos_x(s, end));
             let wave_h = base_h(t) - 4.0 - 24.0;
@@ -3197,12 +3197,12 @@ fn lane(s: &State, t: &Track, info: &RowInfo, rows: &Rc<[TrackId]>, dragged: Opt
                     .size((x1 - x0).max(2.0), base_h(t) - 4.0)
                     .radius(6.0)
                     .clip_rounded(6.0)
-                    .fill(PANEL().mix(colour, 0.22).alpha(0.88))
-                    .border(1.0, colour.alpha(0.7))
+                    .fill(PANEL().mix(color, 0.22).alpha(0.88))
+                    .border(1.0, color.alpha(0.7))
                     .label(format!("{} recording", who.map_or("Someone", |p| p.name.as_str())))
-                    .child(row().gap(5.0).center_y().absolute(8.0, 4.0).child(kit::dot(REC(), 6.0)).child(text(who.map_or("Someone", |p| p.name.as_str()).to_string()).font(SMALL).color(colour).truncate()))
-                    .children(peaks_wave(s, r.start, r.per, &r.peaks, x0, wave_h, colour.mix(fg(1.0), 0.45)).map(|w| el().absolute(0.0, 20.0).w_full().h(wave_h).child(w)))
-                    .children((!r.notes.is_empty()).then(|| live_notes(s, &r.notes, x0, x1 - x0, wave_h, colour.mix(fg(1.0), 0.45)))),
+                    .child(row().gap(5.0).center_y().absolute(8.0, 4.0).child(kit::dot(REC(), 6.0)).child(text(who.map_or("Someone", |p| p.name.as_str()).to_string()).font(SMALL).color(color).truncate()))
+                    .children(peaks_wave(s, r.start, r.per, &r.peaks, x0, wave_h, color.mix(fg(1.0), 0.45)).map(|w| el().absolute(0.0, 20.0).w_full().h(wave_h).child(w)))
+                    .children((!r.notes.is_empty()).then(|| live_notes(s, &r.notes, x0, x1 - x0, wave_h, color.mix(fg(1.0), 0.45)))),
             ));
         }
     }
@@ -4000,7 +4000,7 @@ fn across_bar(s: &State, width: f32) -> El {
     )
 }
 
-/// Where everyone else in the session is playing, as a line in their colour with their name.
+/// Where everyone else in the session is playing, as a line in their color with their name.
 fn others(s: &State, width: f32, grid_h: f32) -> Vec<El> {
     let Some(c) = &s.collab else { return Vec::new() };
     c.presence
@@ -4010,16 +4010,16 @@ fn others(s: &State, width: f32, grid_h: f32) -> Vec<El> {
             let p = c.person(*peer)?;
             let at = pos_x(s, x.playhead);
             (0.0..=width).contains(&at).then(|| {
-                let colour = rgb(p.colour);
+                let color = rgb(p.color);
                 [
-                    exact(el().key(format!("playhead-{peer}")).absolute(PANEL_W + at, header_h(s)).size(1.5, grid_h).fill(colour.alpha(if x.playing { 0.85 } else { 0.45 }))),
+                    exact(el().key(format!("playhead-{peer}")).absolute(PANEL_W + at, header_h(s)).size(1.5, grid_h).fill(color.alpha(if x.playing { 0.85 } else { 0.45 }))),
                     exact(
                         el().key(format!("playhead-name-{peer}"))
                             .absolute(PANEL_W + at + 1.5, header_h(s))
                             .px(5.0)
                             .py(1.0)
                             .radius(3.0)
-                            .fill(colour.alpha(0.9))
+                            .fill(color.alpha(0.9))
                             .child(text(p.name.clone()).font(TINY).color(BG()).max_w(110.0).truncate()),
                     ),
                 ]

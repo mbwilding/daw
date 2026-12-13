@@ -1,7 +1,7 @@
 //! The multi resolution spectral loss NAM's trainer adds to its MSE: auraloss's
-//! `MultiResolutionSTFTLoss` with its defaults, taken of the pre-emphasised output and target,
+//! `MultiResolutionSTFTLoss` with its defaults, taken of the pre-emphasized output and target,
 //! with its gradient written out. Each resolution scores spectral convergence plus the mean L1
-//! distance of log magnitudes over a centred, reflect padded STFT with a periodic Hann window,
+//! distance of log magnitudes over a centered, reflect padded STFT with a periodic Hann window,
 //! and the resolutions are averaged.
 
 use rustfft::num_complex::Complex32 as C;
@@ -18,7 +18,7 @@ const EPS: f32 = 1e-8;
 struct Res {
     n: usize,
     hop: usize,
-    /// The Hann window, centred in a frame of `n`.
+    /// The Hann window, centered in a frame of `n`.
     window: Box<[f32]>,
     fwd: Arc<dyn Fft<f32>>,
     inv: Arc<dyn Fft<f32>>,
@@ -69,7 +69,7 @@ impl Spectral {
         Spectral { res }
     }
 
-    /// The loss of output `y` against target `t`, pre-emphasised by `coef`, times `scale`, with
+    /// The loss of output `y` against target `t`, pre-emphasized by `coef`, times `scale`, with
     /// its gradient times `scale` added to `dy`. Spectral convergence is taken over this one
     /// segment; auraloss takes it over the whole batch at once, which a batch split across
     /// threads can't see. The log magnitude term's mean is the same either way.

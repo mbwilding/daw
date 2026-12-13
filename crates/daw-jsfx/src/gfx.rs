@@ -1,4 +1,4 @@
-//! `@gfx` drawing: the `gfx_*` functions over RGBA images, rasterised here as REAPER's LICE
+//! `@gfx` drawing: the `gfx_*` functions over RGBA images, rasterized here as REAPER's LICE
 //! draws them. It runs on the UI thread, never the audio thread: a machine without a [`Gfx`]
 //! draws nothing.
 
@@ -152,7 +152,7 @@ impl Image {
         (x >= 0 && y >= 0 && (x as usize) < self.w && (y as usize) < self.h).then(|| self.px[y as usize * self.w + x as usize])
     }
 
-    /// The colour at a point between pixels, from 0 to 1, blending the four around it.
+    /// The color at a point between pixels, from 0 to 1, blending the four around it.
     fn sample(&self, x: f64, y: f64, filter: bool) -> [f64; 4] {
         let at = |x: i64, y: i64| {
             let p = self.px[y.clamp(0, self.h as i64 - 1) as usize * self.w + x.clamp(0, self.w as i64 - 1) as usize];
@@ -177,7 +177,7 @@ impl Image {
     }
 }
 
-/// How drawing mixes into what's there: the colour and alpha from `gfx_r` and the rest.
+/// How drawing mixes into what's there: the color and alpha from `gfx_r` and the rest.
 #[derive(Clone, Copy, Debug)]
 struct Pen {
     rgb: [f64; 3],
@@ -303,7 +303,7 @@ impl Canvas<'_> {
         }
     }
 
-    /// A circle centred on a pixel, filled or as a ring a pixel wide.
+    /// A circle centered on a pixel, filled or as a ring a pixel wide.
     fn circle(&mut self, cx: f64, cy: f64, r: f64, fill: bool, aa: bool) {
         if !(r.is_finite() && cx.is_finite() && cy.is_finite()) || r < 0.0 {
             return;
@@ -358,7 +358,7 @@ impl Canvas<'_> {
         }
     }
 
-    /// A filled polygon, by the nonzero rule at each pixel's centre.
+    /// A filled polygon, by the nonzero rule at each pixel's center.
     fn polygon(&mut self, pts: &[(f64, f64)]) {
         if pts.len() < 3 || pts.iter().any(|p| !p.0.is_finite() || !p.1.is_finite()) {
             return;
@@ -390,7 +390,7 @@ impl Canvas<'_> {
         }
     }
 
-    /// Fill a rectangle with a colour that changes across and down it.
+    /// Fill a rectangle with a color that changes across and down it.
     fn gradrect(&mut self, (x, y, w, h): (f64, f64, f64, f64), c: [f64; 4], dx: [f64; 4], dy: [f64; 4]) {
         let (x0, y0, x1, y1) = self.clip(x.floor(), y.floor(), (x + w).floor(), (y + h).floor());
         let pen = self.pen;
@@ -556,20 +556,20 @@ pub struct MenuItem {
     /// What `gfx_showmenu` returns for it, or 0 for a submenu's title or a separator.
     pub id: usize,
     pub checked: bool,
-    pub greyed: bool,
+    pub grayed: bool,
 }
 
-/// Read `gfx_showmenu`'s text: items split by `|`, each led by `#` to grey it, `!` to check
+/// Read `gfx_showmenu`'s text: items split by `|`, each led by `#` to gray it, `!` to check
 /// it, `>` to start a submenu with it as the title and `<` to end one after it. An empty item
 /// is a separator.
 pub fn menu_items(s: &str) -> Vec<MenuItem> {
     let (mut out, mut depth, mut id) = (Vec::new(), 0, 0);
     for part in s.split('|') {
-        let (mut checked, mut greyed, mut opens, mut closes) = (false, false, false, false);
+        let (mut checked, mut grayed, mut opens, mut closes) = (false, false, false, false);
         let mut label = part;
         while let Some(c) = label.chars().next().filter(|c| "#!><".contains(*c)) {
             match c {
-                '#' => greyed = true,
+                '#' => grayed = true,
                 '!' => checked = true,
                 '>' => opens = true,
                 _ => closes = true,
@@ -582,7 +582,7 @@ pub fn menu_items(s: &str) -> Vec<MenuItem> {
             id += 1;
             id
         };
-        out.push(MenuItem { label: label.to_string(), depth, id: item_id, checked, greyed });
+        out.push(MenuItem { label: label.to_string(), depth, id: item_id, checked, grayed });
         if opens {
             depth += 1;
         }
@@ -652,7 +652,7 @@ pub struct Gfx {
     pub held: Vec<u32>,
     pub focused: bool,
     pub hovered: bool,
-    /// The colour `gfx_getsyscol` gives, as packed RGB.
+    /// The color `gfx_getsyscol` gives, as packed RGB.
     pub syscol: u32,
 }
 
@@ -1102,7 +1102,7 @@ pub fn call(m: &mut Machine, op: Op, v: &[Node], p: &[Place]) -> f64 {
 }
 
 /// Draw text at `gfx_x`, `gfx_y`, moving `gfx_x` past it. `flags`, `right` and `bottom` place
-/// it in a box as `gfx_drawstr` does: 1 centres it across, 2 puts it at the right, 4 centres
+/// it in a box as `gfx_drawstr` does: 1 centers it across, 2 puts it at the right, 4 centers
 /// it down, 8 puts it at the bottom.
 fn draw_text(m: &mut Machine, s: &[u8], (flags, right, bottom): (u32, Option<f64>, Option<f64>)) {
     let pen = Pen::of(m);

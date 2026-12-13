@@ -17,7 +17,7 @@ const fn rgb(c: u32) -> [f32; 3] {
     [((c >> 16) & 255) as f32 / 255.0, ((c >> 8) & 255) as f32 / 255.0, (c & 255) as f32 / 255.0]
 }
 
-/// Signed distance from `p` to a rounded box centred on `c` with half size `h`.
+/// Signed distance from `p` to a rounded box centered on `c` with half size `h`.
 fn rounded(p: [f32; 2], c: [f32; 2], h: [f32; 2], r: f32) -> f32 {
     let q = [(p[0] - c[0]).abs() - h[0] + r, (p[1] - c[1]).abs() - h[1] + r];
     let outside = (q[0].max(0.0).powi(2) + q[1].max(0.0).powi(2)).sqrt();

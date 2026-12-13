@@ -200,7 +200,7 @@ impl Clip {
         self.analysis_samples(range, daw_core::ChannelMode::Normal)
     }
 
-    /// Analyse the channels the take plays. Multichannel picks have already
+    /// Analyze the channels the take plays. Multichannel picks have already
     /// been decoded into this clip by the media pool.
     pub fn analysis_samples(self: &Arc<Self>, range: std::ops::Range<usize>, mode: daw_core::ChannelMode) -> Vec<f32> {
         let range = range.start.min(self.frames)..range.end.min(self.frames);

@@ -6,7 +6,7 @@
 use crate::fx_host::FxHost;
 use crate::fx_kit::FreqView;
 use daw_core::TrackId;
-use daw_core::fx::{AnalyserSettings, Eq, WATCH_BANDS, WATCH_HIGH, WATCH_LOW};
+use daw_core::fx::{AnalyzerSettings, Eq, WATCH_BANDS, WATCH_HIGH, WATCH_LOW};
 use rune_ui::TextEdit;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -39,16 +39,16 @@ pub struct Reference {
 }
 
 impl Reference {
-    /// The spectrum the analyser shows now, `levels` 0 to 1 over its range, kept as `name`.
-    pub fn take(name: String, levels: &[f32], a: AnalyserSettings) -> Reference {
-        let floor = -AnalyserSettings::RANGES[a.range as usize];
-        Reference { name, db: levels.iter().map(|v| floor - v * floor).collect(), tilt: AnalyserSettings::TILTS[a.tilt as usize], shown: true }
+    /// The spectrum the analyzer shows now, `levels` 0 to 1 over its range, kept as `name`.
+    pub fn take(name: String, levels: &[f32], a: AnalyzerSettings) -> Reference {
+        let floor = -AnalyzerSettings::RANGES[a.range as usize];
+        Reference { name, db: levels.iter().map(|v| floor - v * floor).collect(), tilt: AnalyzerSettings::TILTS[a.tilt as usize], shown: true }
     }
 
-    /// Each band's centre and height 0 to 1 as the analyser set as `a` would show it.
-    pub fn levels(&self, a: AnalyserSettings) -> impl Iterator<Item = (f32, f32)> + '_ {
-        let floor = -AnalyserSettings::RANGES[a.range as usize];
-        let tilt = AnalyserSettings::TILTS[a.tilt as usize] - self.tilt;
+    /// Each band's center and height 0 to 1 as the analyzer set as `a` would show it.
+    pub fn levels(&self, a: AnalyzerSettings) -> impl Iterator<Item = (f32, f32)> + '_ {
+        let floor = -AnalyzerSettings::RANGES[a.range as usize];
+        let tilt = AnalyzerSettings::TILTS[a.tilt as usize] - self.tilt;
         let n = self.db.len().max(1) as f32;
         self.db.iter().enumerate().map(move |(i, db)| {
             let f = WATCH_LOW * (WATCH_HIGH / WATCH_LOW).powf((i as f32 + 0.5) / n);
@@ -185,16 +185,16 @@ mod tests {
     }
 
     #[test]
-    fn a_reference_keeps_its_levels_across_analyser_ranges_and_tilts() {
-        let a = AnalyserSettings::default();
+    fn a_reference_keeps_its_levels_across_analyzer_ranges_and_tilts() {
+        let a = AnalyzerSettings::default();
         let levels: Vec<f32> = (0..WATCH_BANDS).map(|i| i as f32 / WATCH_BANDS as f32).collect();
         let r = Reference::take("Vocal".into(), &levels, a);
         let back: Vec<f32> = r.levels(a).map(|(_, v)| v).collect();
         assert!(back.iter().zip(&levels).all(|(x, y)| (x - y).abs() < 1e-4), "read back as taken");
-        let wide = AnalyserSettings { range: 2, ..a };
+        let wide = AnalyzerSettings { range: 2, ..a };
         let (_, mid) = r.levels(wide).nth(WATCH_BANDS / 2).unwrap();
         assert!(mid > levels[WATCH_BANDS / 2], "a deeper range draws the same level higher");
-        let flat = AnalyserSettings { tilt: 0, ..a };
+        let flat = AnalyzerSettings { tilt: 0, ..a };
         let (f, top) = r.levels(flat).last().unwrap();
         assert!(f > 10_000.0 && top < levels[WATCH_BANDS - 1], "less tilt draws the highs lower");
         let json = serde_json::to_string(&vec![r.clone()]).unwrap();

@@ -42,7 +42,7 @@ pub fn hit(m: &Saturation, x: f32, w: f32) -> Option<(usize, bool)> {
     m.band_at(fx_kit::x_freq(x, w)).map(|i| (i, false))
 }
 
-/// Where the crossover at band `i`'s low edge may go, keeping clear of its neighbours.
+/// Where the crossover at band `i`'s low edge may go, keeping clear of its neighbors.
 pub fn edge_room(m: &Saturation, i: usize) -> (f32, f32) {
     let (spans, n) = m.spans();
     let Some(k) = spans[..n].iter().position(|s| s.0 == i) else { return (20.0, 20_000.0) };
@@ -345,7 +345,7 @@ pub fn sat_bar<S: FxHost>(owner: Option<TrackId>, slot: usize, m: &Saturation) -
     let unrestricted = toggle("sat-unrestricted", "Unrestricted", m.unrestricted, AMBER(), "Let feedback ring on through silence and grow past where it holds still", move |s: &mut S| {
         change::<Saturation>(s, owner, slot, "Unrestricted feedback", Gesture::Step, |m| m.unrestricted = !m.unrestricted)
     });
-    let compensate = toggle("sat-compensate", "Level comp", m.compensate, TEAL(), "Turn each band down by what its drive adds, so drive changes the colour more than the loudness", move |s: &mut S| {
+    let compensate = toggle("sat-compensate", "Level comp", m.compensate, TEAL(), "Turn each band down by what its drive adds, so drive changes the color more than the loudness", move |s: &mut S| {
         change::<Saturation>(s, owner, slot, "Level compensation", Gesture::Step, |m| m.compensate = !m.compensate)
     });
     bar([os, slope, channels, linear, filter, compensate, unrestricted], [])

@@ -1,4 +1,4 @@
-//! Finds the licences of the native libraries linked into daw (FFmpeg and the codecs
+//! Finds the licenses of the native libraries linked into daw (FFmpeg and the codecs
 //! vcpkg builds with it) and writes them to `$OUT_DIR/native.rs` for the About page.
 
 use std::env;
@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 struct Native {
     name: &'static str,
     version: String,
-    licence: &'static str,
+    license: &'static str,
     url: &'static str,
     text: String,
 }
@@ -21,18 +21,18 @@ fn main() {
     let natives = vcpkg(&out);
     let mut code = String::from("&[\n");
     for n in &natives {
-        code += &format!("    Native {{ name: {:?}, version: {:?}, licence: {:?}, url: {:?}, text: {:?} }},\n", n.name, n.version, n.licence, n.url, n.text);
+        code += &format!("    Native {{ name: {:?}, version: {:?}, license: {:?}, url: {:?}, text: {:?} }},\n", n.name, n.version, n.license, n.url, n.text);
     }
     code += "]\n";
     fs::write(out.join("native.rs"), code).unwrap();
 }
 
 fn ffmpeg(version: String, text: String) -> Native {
-    Native { name: "FFmpeg", version, licence: "LGPL-2.1-or-later", url: "https://ffmpeg.org/download.html", text: format!("{LGPL_NOTE}{text}") }
+    Native { name: "FFmpeg", version, license: "LGPL-2.1-or-later", url: "https://ffmpeg.org/download.html", text: format!("{LGPL_NOTE}{text}") }
 }
 
 fn missing(what: &str) -> Vec<Native> {
-    println!("cargo:warning=No licence found for {what}; the About page will only name it");
+    println!("cargo:warning=No license found for {what}; the About page will only name it");
     vec![ffmpeg(String::new(), "FFmpeg is licensed under the GNU Lesser General Public License, version 2.1 or later: https://www.gnu.org/licenses/old-licenses/lgpl-2.1.html".into())]
 }
 
@@ -58,7 +58,7 @@ fn vcpkg(out: &Path) -> Vec<Native> {
     };
     let Some((version, text)) = port("ffmpeg") else { return missing("FFmpeg") };
     let mut natives = vec![ffmpeg(version, text)];
-    for (name, licence, url) in [
+    for (name, license, url) in [
         ("dav1d", "BSD-2-Clause", "https://code.videolan.org/videolan/dav1d"),
         ("openh264", "BSD-2-Clause", "https://github.com/cisco/openh264"),
         ("libvpx", "BSD-3-Clause", "https://chromium.googlesource.com/webm/libvpx"),
@@ -66,7 +66,7 @@ fn vcpkg(out: &Path) -> Vec<Native> {
         ("fastfeat", "BSD-3-Clause", "https://github.com/edrosten/fast-C-src"),
     ] {
         if let Some((version, text)) = port(name) {
-            natives.push(Native { name, version, licence, url, text });
+            natives.push(Native { name, version, license, url, text });
         }
     }
     natives

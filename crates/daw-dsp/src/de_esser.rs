@@ -129,8 +129,8 @@ impl LinearSplit {
             low[0] += t * s[0];
             low[1] += t * s[1];
         }
-        let centre = window[(n - 1) / 2];
-        (low, [centre[0] - low[0], centre[1] - low[1]])
+        let center = window[(n - 1) / 2];
+        (low, [center[0] - low[0], center[1] - low[1]])
     }
 }
 

@@ -47,7 +47,7 @@ fn find<'a>(a: &'a Analysis, text: &'a str, msg: &str) -> (&'a Diagnostic, &'a s
 }
 
 #[test]
-fn a_good_effect_reads_cleanly_with_every_kind_coloured() {
+fn a_good_effect_reads_cleanly_with_every_kind_colored() {
     let a = Analysis::new(EFFECT);
     assert!(a.diagnostics.is_empty(), "{:?}", messages(&a));
     let k = |needle, nth| kind_of(&a, EFFECT, needle, nth);
@@ -264,7 +264,7 @@ fn the_runtime_catches_what_the_checks_miss() {
 }
 
 #[test]
-fn preprocessor_blocks_are_coloured_and_left_out_of_checks() {
+fn preprocessor_blocks_are_colored_and_left_out_of_checks() {
     let text = "desc:x\n<? n = 4; ?>\n@init\n<? loop(n, printf(\"v%d = 0;\", i)) ?>\nx = v0;\n";
     let a = Analysis::new(text);
     assert!(a.errors().next().is_none(), "{:?}", messages(&a));

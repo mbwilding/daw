@@ -327,9 +327,9 @@ pub struct Imported {
 }
 
 /// How to find imported files, with what was found kept between runs. Hold one per open
-/// file on the thread that analyses it.
+/// file on the thread that analyzes it.
 pub struct Env {
-    /// The file being analysed, which imports are looked for beside.
+    /// The file being analyzed, which imports are looked for beside.
     pub path: Option<PathBuf>,
     pub roots: Vec<PathBuf>,
     /// Also compile with the effect runtime, to catch anything it rejects that the checks
@@ -1117,7 +1117,7 @@ impl Build<'_> {
         self.a.sliders.push(SliderInfo { index, var, name: if name.is_empty() { format!("Slider {index}") } else { name }, line: (ts, end), key: (ts, key_end), text: rest.to_string() });
     }
 
-    /// Resolve calls and variables, check them, and colour every name.
+    /// Resolve calls and variables, check them, and color every name.
     fn finish(mut self, env: Option<&mut Env>) -> Analysis {
         let text = self.text;
         let mut complete = self.a.imports.is_empty();
@@ -1174,7 +1174,7 @@ impl Build<'_> {
             self.check_vars(&imported_writes);
         }
         self.check_sliders(&imported_names);
-        self.colour();
+        self.color();
         let comments = std::mem::take(&mut self.comments);
         self.a.tokens.extend(comments.into_iter().map(|(s, e)| Token { start: s, end: e, kind: Kind::Comment }));
         if let Some(env) = env
@@ -1315,7 +1315,7 @@ impl Build<'_> {
         self.a.diagnostics.extend(problems);
     }
 
-    fn colour(&mut self) {
+    fn color(&mut self) {
         let text = self.text;
         let mut toks = Vec::with_capacity(self.lexemes.len());
         let mut words = Vec::new();

@@ -103,7 +103,7 @@ impl State {
                 if unchanged && !self.is_recording() {
                     self.accept_open(&job.path, *opened);
                 } else {
-                    self.notice = Some("Opening cancelled because the current project changed or recording started.".into());
+                    self.notice = Some("Opening canceled because the current project changed or recording started.".into());
                 }
             }
             Ok(ResultOfJob::Save(saved)) => {

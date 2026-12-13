@@ -1,4 +1,4 @@
-//! Peak history on the analyser worker. The audio callback only writes its existing stereo tap.
+//! Peak history on the analyzer worker. The audio callback only writes its existing stereo tap.
 const HZ: usize = 500;
 const CAPACITY: usize = 20 * HZ;
 type Peaks = [f32; 4];

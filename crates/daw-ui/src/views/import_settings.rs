@@ -59,7 +59,7 @@ impl Dialog {
         Self::startup(&crate::dirs::settings()?, || Self::load(None))
     }
 
-    // Decide before boot, which can create the profile while initialising audio.
+    // Decide before boot, which can create the profile while initializing audio.
     fn startup(settings: &std::path::Path, detect: impl FnOnce() -> Self) -> Option<Self> {
         if settings.try_exists().unwrap_or(true) { return None }
         let mut dialog = detect();

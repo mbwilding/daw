@@ -54,7 +54,7 @@ pub struct Spectra {
 }
 
 impl Spectra {
-    pub fn analyse(a: &SourceAudio) -> Spectra {
+    pub fn analyze(a: &SourceAudio) -> Spectra {
         let mono = a.mono((a.rate * 20.0) as usize);
         let window = crate::hann(FFT);
         let fft = FftPlanner::<f32>::new().plan_fft_forward(FFT);
@@ -165,7 +165,7 @@ pub fn wavetable_of(a: &Arc<SourceAudio>, cycle: Option<u32>) -> Option<Arc<Wave
 /// `a`'s spectrum over time, made once while `a` lives.
 pub fn spectra_of(a: &Arc<SourceAudio>) -> Arc<Spectra> {
     static CACHE: Cache<Spectra> = Mutex::new(Vec::new());
-    cached(&CACHE, a, || Some(Spectra::analyse(a))).unwrap_or_else(|| Arc::new(Spectra::analyse(a)))
+    cached(&CACHE, a, || Some(Spectra::analyze(a))).unwrap_or_else(|| Arc::new(Spectra::analyze(a)))
 }
 
 type Keyed<K, T> = Mutex<Vec<(Weak<SourceAudio>, K, Arc<T>)>>;
@@ -181,18 +181,18 @@ fn keyed<K: PartialEq + Copy, T>(cache: &Keyed<K, T>, a: &Arc<SourceAudio>, key:
     t
 }
 
-/// `a` with fades of `fade_ms` at its ends, normalised and reversed as asked, made once.
-pub fn prepared(a: &Arc<SourceAudio>, fade_ms: f32, normalise: bool, reverse: bool) -> Arc<SourceAudio> {
-    if fade_ms <= 0.0 && !normalise && !reverse {
+/// `a` with fades of `fade_ms` at its ends, normalized and reversed as asked, made once.
+pub fn prepared(a: &Arc<SourceAudio>, fade_ms: f32, normalize: bool, reverse: bool) -> Arc<SourceAudio> {
+    if fade_ms <= 0.0 && !normalize && !reverse {
         return a.clone();
     }
     static CACHE: Keyed<(u32, bool, bool), SourceAudio> = Mutex::new(Vec::new());
-    keyed(&CACHE, a, (fade_ms.to_bits(), normalise, reverse), || {
+    keyed(&CACHE, a, (fade_ms.to_bits(), normalize, reverse), || {
         let mut frames = a.frames.clone();
         if reverse {
             frames.reverse();
         }
-        if normalise {
+        if normalize {
             let peak = frames.iter().fold(0.0f32, |m, f| m.max(f[0].abs()).max(f[1].abs()));
             if peak > 1e-9 {
                 frames.iter_mut().for_each(|f| *f = f.map(|x| x / peak));

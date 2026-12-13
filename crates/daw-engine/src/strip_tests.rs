@@ -27,7 +27,7 @@ fn near(a: [f32; 2], b: [f32; 2]) -> bool {
 }
 
 fn lane(target: Target, v: f64) -> Lane {
-    Lane { target, curve: daw_core::Curve::new(vec![Point::new(0.0, v)]), off: false, items: Vec::new(), trim: false, normalised: false }
+    Lane { target, curve: daw_core::Curve::new(vec![Point::new(0.0, v)]), off: false, items: Vec::new(), trim: false, normalized: false }
 }
 
 #[test]
@@ -56,7 +56,7 @@ fn polarity_width_and_dual_pan_reach_the_running_graph_without_building_it() {
     p.tracks[0].pan_mode = PanMode::Balance;
     p.tracks[0].pan_law = None;
     p.pan_law = PanLaw::Minus6;
-    assert!(near(sync(&p, &mut proc), [0.25, 0.05]), "the project's law, 6 dB down at the centre");
+    assert!(near(sync(&p, &mut proc), [0.25, 0.05]), "the project's law, 6 dB down at the center");
     drop(sync);
     assert_eq!(engine.builds(), 1, "all on the light path");
 }
@@ -128,7 +128,7 @@ fn the_master_mutes_folds_to_mono_flips_and_follows_its_automation() {
     let g = daw_core::mix::db_to_gain(-6.0);
     assert!(near(sync(&p, &mut proc), [0.5 * g, 0.1 * g]));
     p.master.automation.push(lane(Target::Pan, 1.0));
-    assert!(near(sync(&p, &mut proc), [0.0, 0.1 * g * std::f32::consts::SQRT_2]), "panned hard right by its lane, the centre at unity");
+    assert!(near(sync(&p, &mut proc), [0.0, 0.1 * g * std::f32::consts::SQRT_2]), "panned hard right by its lane, the center at unity");
     p.master.automation[1].off = true;
     assert!(near(sync(&p, &mut proc), [0.5 * g, 0.1 * g]), "a lane turned off is ignored");
     p.master.automation.push(lane(Target::Mute, 1.0));

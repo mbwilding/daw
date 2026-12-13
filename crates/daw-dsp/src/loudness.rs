@@ -5,8 +5,8 @@
 /// Third-octave bands the method reads, 25 Hz to 12.5 kHz.
 pub const BANDS: usize = 28;
 
-/// Centre of third-octave band `k`, 0 being 25 Hz and 16 being 1 kHz.
-pub fn band_centre(k: usize) -> f64 {
+/// Center of third-octave band `k`, 0 being 25 Hz and 16 being 1 kHz.
+pub fn band_center(k: usize) -> f64 {
     1000.0 * 10f64.powf((k as f64 - 16.0) / 10.0)
 }
 
@@ -179,7 +179,7 @@ mod tests {
 
     #[test]
     fn bands_run_from_25_hz_to_12_5_khz() {
-        assert!((band_centre(0) - 25.1).abs() < 0.1 && (band_centre(27) - 12589.0).abs() < 1.0);
+        assert!((band_center(0) - 25.1).abs() < 0.1 && (band_center(27) - 12589.0).abs() < 1.0);
         assert_eq!((band_of(1000.0), band_of(1100.0), band_of(20.0)), (Some(16), Some(16), None));
     }
 

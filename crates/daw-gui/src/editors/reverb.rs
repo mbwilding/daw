@@ -320,7 +320,7 @@ pub fn freeze_latches(held: Option<(Instant, bool)>, now: Instant) -> bool {
 }
 
 /// Freeze while the button is held down, without an undo step or automation.
-pub fn freeze_drag<S: FxHost>(s: &mut S, phase: Phase, cancelled: bool, owner: Option<TrackId>, slot: usize) {
+pub fn freeze_drag<S: FxHost>(s: &mut S, phase: Phase, canceled: bool, owner: Option<TrackId>, slot: usize) {
     match phase {
         Phase::Down => {
             s.ui_mut().reverb_freeze_held = Some((Instant::now(), false));
@@ -336,7 +336,7 @@ pub fn freeze_drag<S: FxHost>(s: &mut S, phase: Phase, cancelled: bool, owner: O
         Phase::Up => {
             fx_kit::unlisten(s);
             let long = s.ui_mut().reverb_freeze_held.is_some_and(|(at, _)| at.elapsed().as_secs_f32() >= HOLD_SECS);
-            s.ui_mut().reverb_freeze_held = (!cancelled).then(|| (Instant::now(), long));
+            s.ui_mut().reverb_freeze_held = (!canceled).then(|| (Instant::now(), long));
         }
     }
 }

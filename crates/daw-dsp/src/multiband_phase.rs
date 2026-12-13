@@ -54,7 +54,7 @@ impl Split {
 }
 
 /// How much of the sound at `f` belongs to a band from `lo` to `hi`: a Linkwitz–Riley
-/// magnitude of `order` at each edge, so neighbours and the gaps add up to one.
+/// magnitude of `order` at each edge, so neighbors and the gaps add up to one.
 fn share(f: f32, lo: f32, hi: f32, (low_order, high_order): (usize, usize), rate: f32) -> f32 {
     let high = if low_edge(lo) { 1.0 - 1.0 / (1.0 + (f / lo).powi(low_order as i32)) } else { 1.0 };
     let low = if high_edge(hi, rate) { 1.0 / (1.0 + (f / hi).powi(high_order as i32)) } else { 1.0 };

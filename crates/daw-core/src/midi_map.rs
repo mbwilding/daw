@@ -89,7 +89,7 @@ impl FxSlot {
     pub fn params(&self) -> &'static [Param] {
         match (&self.builtin, &self.instrument) {
             (Some(b), _) => b.params(),
-            (None, Some(Instrument::Synthesiser(_))) => crate::Synthesiser::params(),
+            (None, Some(Instrument::Synthesizer(_))) => crate::Synthesizer::params(),
             _ => &[],
         }
     }
@@ -97,7 +97,7 @@ impl FxSlot {
     pub fn get_param(&self, i: usize) -> Option<f32> {
         match (&self.builtin, &self.instrument) {
             (Some(b), _) => b.get(i),
-            (None, Some(Instrument::Synthesiser(s))) => s.get(i),
+            (None, Some(Instrument::Synthesizer(s))) => s.get(i),
             _ => None,
         }
     }
@@ -105,7 +105,7 @@ impl FxSlot {
     pub fn set_param(&mut self, i: usize, v: f32) {
         match (&mut self.builtin, &mut self.instrument) {
             (Some(b), _) => b.set(i, v),
-            (None, Some(Instrument::Synthesiser(s))) => s.set(i, v),
+            (None, Some(Instrument::Synthesizer(s))) => s.set(i, v),
             _ => {}
         }
     }

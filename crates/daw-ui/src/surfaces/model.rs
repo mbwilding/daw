@@ -37,7 +37,7 @@ pub struct Strip {
     pub hw: usize,
     /// The sends from other tracks to it, in the project's order.
     pub receives: Vec<RouteView>,
-    /// Its colour, as 0xRRGGBB, or none for the theme's.
+    /// Its color, as 0xRRGGBB, or none for the theme's.
     pub color: Option<u32>,
 }
 
@@ -504,7 +504,7 @@ impl ParamView {
         match plugin {
             Some(p) => {
                 let (Some(info), Some(&value)) = (p.params().get(index), p.values().get(index)) else { return };
-                let norm = info.normalise(value) as f32;
+                let norm = info.normalize(value) as f32;
                 if self.name != info.name {
                     self.name.clone_from(&info.name);
                 }
@@ -516,7 +516,7 @@ impl ParamView {
             }
             None => {
                 let (Some(param), Some(value)) = (slot.params().get(index), slot.get_param(index)) else { return };
-                let norm = param.normalise(value);
+                let norm = param.normalize(value);
                 if self.name != param.name {
                     self.name.clear();
                     self.name.push_str(param.name);
@@ -538,11 +538,11 @@ pub fn reached_param(s: &State, slot: &daw_core::FxSlot, k: usize) -> Option<(us
         Some(r) => {
             let p = s.engine.as_ref()?.plugin_ref(r.instance)?;
             let (index, info) = p.params().iter().enumerate().filter(|(_, i)| !i.hidden).nth(k)?;
-            Some((index, info.normalise(*p.values().get(index)?) as f32))
+            Some((index, info.normalize(*p.values().get(index)?) as f32))
         }
         None => {
             let param = slot.params().get(k)?;
-            Some((k, param.normalise(slot.get_param(k)?)))
+            Some((k, param.normalize(slot.get_param(k)?)))
         }
     }
 }
@@ -595,7 +595,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn ni_instance_names_are_recognised() {
+    fn ni_instance_names_are_recognized() {
         assert!(ni_instance("NIKB01") && ni_instance("NIKontakt12"));
         assert!(!ni_instance("NIK1") && !ni_instance("NIKB") && !ni_instance("Gain") && !ni_instance("NIKB01x"));
     }

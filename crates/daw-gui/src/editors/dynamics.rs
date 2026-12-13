@@ -293,9 +293,9 @@ pub fn compressor_controls<S: FxHost>(s: &S, b: &Builtin, c: &Compressor, owner:
         key_bar(s, owner, slot),
     );
     let on = c.character != CompCharacter::Off;
-    let after = on.then(|| toggle("comp-after", "After", c.character_after, CYAN(), "Colour after compressing rather than before", set("Character after", |c| c.character_after = !c.character_after)));
+    let after = on.then(|| toggle("comp-after", "After", c.character_after, CYAN(), "Color after compressing rather than before", set("Character after", |c| c.character_after = !c.character_after)));
     let pickers = rune_ui::col().gap(6.0).w(170.0).child(character).child(oversampling).children(after);
-    let colour = group("Character", std::iter::once(pickers).chain(on.then(|| crate::fx_kit::knobs::<S>(owner, slot, b, [14])).into_iter().flatten()));
+    let color = group("Character", std::iter::once(pickers).chain(on.then(|| crate::fx_kit::knobs::<S>(owner, slot, b, [14])).into_iter().flatten()));
     let limit = c.limits().then(|| rune_ui::text("LIMIT").font(TINY).color(AMBER()).help("The ratio at its top limits: nothing passes the threshold"));
     let curve = group("Curve", crate::fx_kit::knobs::<S>(owner, slot, b, [0, 1, 4, 6]).into_iter().chain(limit));
     let max = (c.style == CompressorStyle::ToTheMax).then(|| {
@@ -311,7 +311,7 @@ pub fn compressor_controls<S: FxHost>(s: &S, b: &Builtin, c: &Compressor, owner:
             .chain(max.into_iter().flatten())
             .chain([timing, side_card::<S>(b, c.side, owner, slot, COMPRESSOR_EXTRA), knob_group::<S>("Detector", owner, slot, b, [9, 10, 11])])
             .chain(side_bands::<S>(b, owner, slot))
-            .chain([knob_group::<S>("Gain", owner, slot, b, [13, 5, COMPRESSOR_MORE + 1, 12, 15, COMPRESSOR_MORE, COMPRESSOR_MORE + 2, COMPRESSOR_MORE + 3]), colour]),
+            .chain([knob_group::<S>("Gain", owner, slot, b, [13, 5, COMPRESSOR_MORE + 1, 12, 15, COMPRESSOR_MORE, COMPRESSOR_MORE + 2, COMPRESSOR_MORE + 3]), color]),
     );
     (top, cards)
 }

@@ -712,7 +712,7 @@ impl crate::Driver for Driver {
                 (ok(unsafe { c.getParameterInfo(i, &mut info) }) && info.id == id).then_some(info.stepCount.max(0) as u32)
             })
             .unwrap_or(0);
-        crate::AudioValue::normalised(steps, |n| self.to_plain(id, n))
+        crate::AudioValue::normalized(steps, |n| self.to_plain(id, n))
     }
 
     fn show_value(&mut self, id: u32, value: f64) {

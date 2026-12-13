@@ -86,7 +86,7 @@ pub fn append(m: PopupMenu, more: &PopupMenu) -> PopupMenu {
     })
 }
 
-/// The colour themes, a colours file over them, and ways to make and find those files, as
+/// The color themes, a colors file over them, and ways to make and find those files, as
 /// REAPER's Options > Themes.
 fn themes_menu(s: &State) -> PopupMenu {
     let theme = match s.settings.theme {
@@ -95,15 +95,15 @@ fn themes_menu(s: &State) -> PopupMenu {
         daw_core::Theme::Light => "theme-light",
     };
     let current = s.settings.palette.as_deref();
-    let colours = s.menu_sources.names.palettes.iter().fold(PopupMenu::new().item(item("palette-none", "Built-in colours").checked(current.is_none())), |m, n| {
+    let colors = s.menu_sources.names.palettes.iter().fold(PopupMenu::new().item(item("palette-none", "Built-in colors").checked(current.is_none())), |m, n| {
         let on = current == Some(n.as_str());
         m.item(item(&format!("palette-{n}"), n).checked(on))
     });
     PopupMenu::picker([("theme-system", "Follow the system"), ("theme-dark", "Dark"), ("theme-light", "Light")], theme)
         .separator()
-        .submenu("Colours file", colours)
-        .item(item("palette-new", "New colours file…"))
-        .item(item("palette-folder", "Show colours files"))
+        .submenu("Colors file", colors)
+        .item(item("palette-new", "New colors file…"))
+        .item(item("palette-folder", "Show colors files"))
 }
 
 /// Each script to run, and ways to make and find them.
@@ -284,7 +284,7 @@ const TINTS: [&str; 9] = ["pooled", "track-label", "track-panel", "peaks-track",
 fn view_menu(s: &State) -> PopupMenu {
     let panels = PopupMenu::new()
         .item(item("dock-mixer", "Mixer").checked(s.dock == Dock::Mixer))
-        .item(item("dock-analyser", "Analyser").checked(s.dock == Dock::Analyser))
+        .item(item("dock-analyzer", "Analyzer").checked(s.dock == Dock::Analyzer))
         .item(item("dock-video", "Video").checked(s.dock == Dock::Video))
         .item(item("dock-scripts", "Script panels").checked(s.dock == Dock::Scripts))
         .item(item("dock-groups", "Track groups").checked(s.dock == Dock::Groups))
@@ -296,7 +296,7 @@ fn view_menu(s: &State) -> PopupMenu {
         .item(item("toggle-tempo", "Tempo track").checked(s.settings.show_tempo))
         .submenu("MIDI editor", midi_view_menu(s))
         .separator()
-        .item(item("toggle-track-colours", "Track colours").checked(!s.settings.hide_track_colours))
+        .item(item("toggle-track-colors", "Track colors").checked(!s.settings.hide_track_colors))
         .item(item("toggle-browser", "Browser").checked(!s.settings.hide_browser))
         .item(item("toggle-dock", "Bottom panel").checked(!s.settings.hide_dock))
         .submenu("Bottom panel shows", panels)
@@ -392,7 +392,7 @@ fn item_menu(s: &State) -> PopupMenu {
         .item(item("stretch-cursor", "Add stretch marker at edit cursor").enabled(audio))
         .item(item("stretch-transients", "Add stretch markers at transients").enabled(audio))
         .submenu_enabled("Align attacks to grid", crate::tighten::menu(), audio)
-        .item(item("stretch-quantise", "Quantise stretch markers to grid").enabled(audio))
+        .item(item("stretch-quantize", "Quantize stretch markers to grid").enabled(audio))
         .item(item("stretch-clear", "Remove stretch markers").enabled(audio))
         .separator()
         .item(item("stretch-guides", "Calculate transient guides").enabled(audio))
@@ -411,7 +411,7 @@ fn item_menu(s: &State) -> PopupMenu {
         .separator()
         .submenu("Group", group)
         .submenu_enabled("Take", take, any)
-        .submenu_enabled("Item and take colours", item_colour_menu(), any)
+        .submenu_enabled("Item and take colors", item_color_menu(), any)
         .submenu_enabled("Item processing", processing, any)
         .submenu_enabled("Stretch markers", stretch, audio)
         .submenu_enabled("Pitch", pitch_menu(), audio)
@@ -464,7 +464,7 @@ pub fn track_menu(s: &State) -> PopupMenu {
     let auto_mode = PopupMenu::picker(daw_core::Mode::ALL.map(|m| (format!("auto-mode-{}", m.label().to_lowercase()), m.label().to_string())), &format!("auto-mode-{}", track.map_or(daw_core::Mode::Read, |t| t.auto_mode).label().to_lowercase()));
     let fx = PopupMenu::new()
         .item(item("track-input-fx", "Input FX…").enabled(has).checked(track.is_some_and(|t| !t.input_fx.is_empty())))
-        .submenu_enabled("Add instrument", PopupMenu::new().item(item("inst-synth", "Synthesiser")).item(item("inst-sampler", "Sampler")), has)
+        .submenu_enabled("Add instrument", PopupMenu::new().item(item("inst-synth", "Synthesizer")).item(item("inst-sampler", "Sampler")), has)
         .separator()
         .item(item("fx-bypass-all", "Bypass all FX").enabled(track.is_some_and(|t| !t.fx.is_empty())).checked(track.is_some_and(|t| !t.fx.is_empty() && t.fx.iter().all(|f| f.bypass))))
         .item(item("fx-clear", "Remove all FX").enabled(track.is_some_and(|t| !t.fx.is_empty())))
@@ -506,7 +506,7 @@ pub fn track_menu(s: &State) -> PopupMenu {
         .submenu_enabled("Pan mode", pan_mode, has)
         .submenu_enabled("Pan law", pan_law, has)
         .submenu_enabled("Track timebase", timebase, has)
-        .submenu_enabled("Track colour", colour_menu(&TRACK_COLOURS, s.selected_tracks().len() > 1), has)
+        .submenu_enabled("Track color", color_menu(&TRACK_COLORS, s.selected_tracks().len() > 1), has)
         .item(item("polarity", "Invert polarity").enabled(has).checked(track.is_some_and(|t| t.polarity)))
         .item(item("mono", "Mono").enabled(has).checked(track.is_some_and(|t| t.mono)))
         .separator()
@@ -528,29 +528,29 @@ pub fn track_menu(s: &State) -> PopupMenu {
         .submenu("Master track", master_menu(s))
 }
 
-const TRACK_COLOURS: [crate::colour::Action; 6] = {
-    use crate::colour::Action::*;
+const TRACK_COLORS: [crate::color::Action; 6] = {
+    use crate::color::Action::*;
     [TrackCustom, TrackRandom, TrackOneRandom, TrackDefault, TrackGradient, TrackChildren]
 };
 
-const ITEM_COLOURS: [crate::colour::Action; 9] = {
-    use crate::colour::Action::*;
+const ITEM_COLORS: [crate::color::Action; 9] = {
+    use crate::color::Action::*;
     [ItemCustom, ItemRandom, ItemOneRandom, ItemDefault, TakeCustom, TakeOneRandom, TakeDefault, AllTakesDefault, SameSource]
 };
 
-/// REAPER's Track colour and Item and take colours submenus: a line before take colours
+/// REAPER's Track color and Item and take colors submenus: a line before take colors
 /// and the extras.
-pub fn colour_menu(actions: &[crate::colour::Action], many: bool) -> PopupMenu {
-    use crate::colour::Action;
+pub fn color_menu(actions: &[crate::color::Action], many: bool) -> PopupMenu {
+    use crate::color::Action;
     actions.iter().fold(PopupMenu::new(), |m, &a| {
         let m = if matches!(a, Action::TrackGradient | Action::TakeCustom | Action::SameSource) { m.separator() } else { m };
         m.item(item(a.id(), a.title()).enabled(a != Action::TrackGradient || many))
     })
 }
 
-/// The Item and take colours submenu.
-pub fn item_colour_menu() -> PopupMenu {
-    colour_menu(&ITEM_COLOURS, true)
+/// The Item and take colors submenu.
+pub fn item_color_menu() -> PopupMenu {
+    color_menu(&ITEM_COLORS, true)
 }
 
 /// Add the global preview actions once in the compact menu.
@@ -712,7 +712,7 @@ pub enum Cmd {
     NewMidi,
     InsertClick,
     ToggleBrowser,
-    ToggleTrackColours,
+    ToggleTrackColors,
     ToggleDock,
     ToggleTempo,
     Automation,
@@ -857,13 +857,13 @@ pub enum Cmd {
     Fx(super::fx_chain::FxCmd),
     /// Delete the selected MIDI notes.
     NotesDelete,
-    /// Quantise the selected MIDI notes, or every note when none are.
-    NotesQuantise,
+    /// Quantize the selected MIDI notes, or every note when none are.
+    NotesQuantize,
     NotesLegato,
     NotesSplit,
     NotesJoin,
     NotesInsert,
-    NotesHumanise,
+    NotesHumanize,
     NotesTransposeDialog,
     MidiFilter,
     NotesPasteInPlace,
@@ -1016,9 +1016,9 @@ pub enum Cmd {
     VideoSoloHides,
     /// Whether a muted folder hides its tracks' pictures.
     VideoMutedParents,
-    /// How a render stores its pictures' colours.
-    VideoColourspace(daw_core::video::Colourspace),
-    /// The colour standard a render converts and tags its pictures with.
+    /// How a render stores its pictures' colors.
+    VideoColorspace(daw_core::video::Colorspace),
+    /// The color standard a render converts and tags its pictures with.
     VideoGamut(daw_core::video::Gamut),
     /// The Video panel keeps pictures' aspect ratio, or stretches them.
     VideoPanelAspect,
@@ -1092,12 +1092,12 @@ pub enum Cmd {
     ProjectTimebase(Timebase),
     /// The selected tracks' own timebase, or the project's with `None`.
     TrackTimebase(Option<Timebase>),
-    /// A colour command for the selected tracks, items or takes.
-    Colour(crate::colour::Action),
-    /// What colour new tracks get.
-    NewTrackColour(daw_core::colour::NewTrackColour),
-    /// Colour each recording pass's items with one random colour, or stop.
-    ColourRecordingPass,
+    /// A color command for the selected tracks, items or takes.
+    Color(crate::color::Action),
+    /// What color new tracks get.
+    NewTrackColor(daw_core::color::NewTrackColor),
+    /// Color each recording pass's items with one random color, or stop.
+    ColorRecordingPass,
     /// The chosen item's own timebase, or its track's with `None`.
     ItemTimebase(Option<Timebase>),
     /// What later tempo changes keep when an earlier one changes.
@@ -1195,7 +1195,7 @@ impl Cmd {
             "new-midi" | "track-new-midi" => Cmd::NewMidi,
             "insert-click" => Cmd::InsertClick,
             "dock-mixer" => Cmd::Dock(Dock::Mixer),
-            "dock-analyser" => Cmd::Dock(Dock::Analyser),
+            "dock-analyzer" => Cmd::Dock(Dock::Analyzer),
             "dock-video" => Cmd::Dock(Dock::Video),
             "dock-scripts" => Cmd::Dock(Dock::Scripts),
             "dock-console" => Cmd::Dock(Dock::Console),
@@ -1215,7 +1215,7 @@ impl Cmd {
             "mixer-routing" => Cmd::MixerRouting,
             "show-all-tracks" => Cmd::ShowAllTracks,
             "group-new" => Cmd::NewGroup,
-            "toggle-track-colours" => Cmd::ToggleTrackColours,
+            "toggle-track-colors" => Cmd::ToggleTrackColors,
             "toggle-browser" => Cmd::ToggleBrowser,
             "toggle-dock" => Cmd::ToggleDock,
             "toggle-tempo" => Cmd::ToggleTempo,
@@ -1343,12 +1343,12 @@ impl Cmd {
             o if o.starts_with("fx-oversample-") => Cmd::ChainOversample(super::blocks::parse_chain_oversample(o)?),
             o if super::fx_chain::FxCmd::parse(o).is_some() => Cmd::Fx(super::fx_chain::FxCmd::parse(o)?),
             "notes-delete" => Cmd::NotesDelete,
-            "notes-quantise" => Cmd::NotesQuantise,
+            "notes-quantize" => Cmd::NotesQuantize,
             "notes-legato" => Cmd::NotesLegato,
             "notes-split" => Cmd::NotesSplit,
             "notes-join" => Cmd::NotesJoin,
             "notes-insert" => Cmd::NotesInsert,
-            "notes-humanise" => Cmd::NotesHumanise,
+            "notes-humanize" => Cmd::NotesHumanize,
             "notes-transpose" => Cmd::NotesTransposeDialog,
             "midi-filter" => Cmd::MidiFilter,
             "notes-paste-in-place" => Cmd::NotesPasteInPlace,
@@ -1473,7 +1473,7 @@ impl Cmd {
             "video-smooth" => Cmd::VideoSmooth,
             "video-solo-hides" => Cmd::VideoSoloHides,
             "video-muted-parents" => Cmd::VideoMutedParents,
-            c if c.starts_with("video-colourspace-") => Cmd::VideoColourspace(daw_core::video::Colourspace::ALL.into_iter().find(|x| super::prefs::snake(x) == c[18..])?),
+            c if c.starts_with("video-colorspace-") => Cmd::VideoColorspace(daw_core::video::Colorspace::ALL.into_iter().find(|x| super::prefs::snake(x) == c[18..])?),
             g if g.starts_with("video-gamut-") => Cmd::VideoGamut(daw_core::video::Gamut::ALL.into_iter().find(|x| super::prefs::snake(x) == g[12..])?),
             "video-panel-aspect" => Cmd::VideoPanelAspect,
             "video-fit-window" => Cmd::VideoFitWindow,
@@ -1509,7 +1509,7 @@ impl Cmd {
             m if m.starts_with("auto-override-") => Cmd::AutoOverride(Some(daw_core::Mode::ALL.into_iter().find(|x| x.label().eq_ignore_ascii_case(&m[14..]))?)),
             m if m.starts_with("touch-return-") => Cmd::TouchReturn(m[13..].parse::<u32>().ok()?.min(5000)),
             m if m.starts_with("auto-mode-") => Cmd::AutoMode(daw_core::Mode::ALL.into_iter().find(|x| x.label().eq_ignore_ascii_case(&m[10..]))?),
-            "inst-synth" => Cmd::Instrument("Synthesiser"),
+            "inst-synth" => Cmd::Instrument("Synthesizer"),
             "inst-sampler" => Cmd::Instrument("Sampler"),
             "recent-clear" => Cmd::RecentClear,
             r if r.starts_with("recent-max-") => Cmd::RecentMax(r[11..].parse().ok()?),
@@ -1530,9 +1530,9 @@ impl Cmd {
             m if m.starts_with("pan-mode-") => Cmd::PanMode(daw_core::strip::PanMode::ALL.into_iter().find(|x| format!("{x:?}").eq_ignore_ascii_case(&m[9..]))?),
             m if m.starts_with("pan-law-") => Cmd::PanLaw(Some(daw_core::strip::PanLaw::ALL.into_iter().find(|x| format!("{x:?}").eq_ignore_ascii_case(&m[8..]))?)),
             "track-timebase-project" => Cmd::TrackTimebase(None),
-            c if crate::colour::Action::parse(c).is_some() => Cmd::Colour(crate::colour::Action::parse(c)?),
-            c if c.starts_with("new-track-colour-") => Cmd::NewTrackColour(daw_core::colour::NewTrackColour::ALL.into_iter().find(|x| x.key() == &c[17..])?),
-            "colour-recording-pass" => Cmd::ColourRecordingPass,
+            c if crate::color::Action::parse(c).is_some() => Cmd::Color(crate::color::Action::parse(c)?),
+            c if c.starts_with("new-track-color-") => Cmd::NewTrackColor(daw_core::color::NewTrackColor::ALL.into_iter().find(|x| x.key() == &c[17..])?),
+            "color-recording-pass" => Cmd::ColorRecordingPass,
             t if t.starts_with("tint-") && matches!(&t[5..], "pooled" | "track-label" | "track-panel" | "peaks-track" | "peaks-item" | "peaks-take" | "back-track" | "back-item" | "back-take") => Cmd::Tint(&TINTS[TINTS.iter().position(|x| *x == &t[5..])?]),
             "item-timebase-track" => Cmd::ItemTimebase(None),
             m if m.starts_with("track-timebase-") => Cmd::TrackTimebase(Some(Timebase::parse(&m[15..])?)),
@@ -1600,9 +1600,9 @@ pub enum Ui {
     CrashReports,
     Actions,
     InsertMedia,
-    /// Open the colours file in use in the system's editor.
+    /// Open the colors file in use in the system's editor.
     PaletteFile,
-    /// Open the folder of colours files.
+    /// Open the folder of colors files.
     PaletteFolder,
     /// Open the script just made in the system's editor.
     ScriptFile,
@@ -1672,13 +1672,13 @@ pub fn run(s: &mut State, cmd: Cmd) -> Ran {
         Cmd::Quit => return Ran::Ui(Ui::Quit),
         Cmd::Recent(i) => return Ran::Ui(Ui::Recent(i)),
         Cmd::RecentClear => s.clear_recent(),
-        Cmd::Colour(a) => s.colour_action(a),
-        Cmd::NewTrackColour(c) => {
-            s.settings.new_track_colour = c;
+        Cmd::Color(a) => s.color_action(a),
+        Cmd::NewTrackColor(c) => {
+            s.settings.new_track_color = c;
             s.save_settings();
         }
-        Cmd::ColourRecordingPass => {
-            s.settings.colour_recording_pass = !s.settings.colour_recording_pass;
+        Cmd::ColorRecordingPass => {
+            s.settings.color_recording_pass = !s.settings.color_recording_pass;
             s.save_settings();
         }
         Cmd::RecentMax(n) => s.set_recent_max(n),
@@ -1770,8 +1770,8 @@ pub fn run(s: &mut State, cmd: Cmd) -> Ran {
         Cmd::NewMidi => s.new_midi_item(),
         Cmd::InsertClick => s.insert_click_source(),
         Cmd::Dock(d) => s.show_dock(d),
-        Cmd::ToggleTrackColours => {
-            s.settings.hide_track_colours = !s.settings.hide_track_colours;
+        Cmd::ToggleTrackColors => {
+            s.settings.hide_track_colors = !s.settings.hide_track_colors;
             s.save_settings();
         }
         Cmd::ToggleBrowser => s.toggle_browser(),
@@ -1920,7 +1920,7 @@ pub fn run(s: &mut State, cmd: Cmd) -> Ran {
         }
         Cmd::PaletteNew => {
             if s.new_palette().is_none() {
-                s.notice = Some("Couldn't write a colours file".into());
+                s.notice = Some("Couldn't write a colors file".into());
             }
             return Ran::Ui(Ui::PaletteFile);
         }
@@ -1994,7 +1994,7 @@ pub fn run(s: &mut State, cmd: Cmd) -> Ran {
             }
         }
         Cmd::NotesDelete => s.delete_notes(),
-        Cmd::NotesQuantise => s.open_quantise(),
+        Cmd::NotesQuantize => s.open_quantize(),
         Cmd::NotesLegato => s.legato_notes(),
         Cmd::NotesSplit => {
             s.split_notes();
@@ -2003,7 +2003,7 @@ pub fn run(s: &mut State, cmd: Cmd) -> Ran {
             s.join_notes();
         }
         Cmd::NotesInsert => s.insert_note(),
-        Cmd::NotesHumanise => s.open_humanise(),
+        Cmd::NotesHumanize => s.open_humanize(),
         Cmd::NotesTransposeDialog => s.open_transpose(),
         Cmd::MidiFilter => s.piano.filter_open = true,
         Cmd::NotesPasteInPlace => s.paste_notes_in_place(),
@@ -2195,7 +2195,7 @@ pub fn run(s: &mut State, cmd: Cmd) -> Ran {
         Cmd::VideoSmooth => s.edit("High quality video filtering", Edit::ProjectVideo { video: daw_core::video::ProjectVideo { smooth: !s.project.video.smooth, ..s.project.video } }),
         Cmd::VideoSoloHides => s.edit("Video follows solo", Edit::ProjectVideo { video: daw_core::video::ProjectVideo { solo_hides: !s.project.video.solo_hides, ..s.project.video } }),
         Cmd::VideoMutedParents => s.edit("Video follows muted folders", Edit::ProjectVideo { video: daw_core::video::ProjectVideo { muted_parents_hide: !s.project.video.muted_parents_hide, ..s.project.video } }),
-        Cmd::VideoColourspace(colourspace) => s.edit("Video colourspace", Edit::ProjectVideo { video: daw_core::video::ProjectVideo { colourspace, ..s.project.video } }),
+        Cmd::VideoColorspace(colorspace) => s.edit("Video colorspace", Edit::ProjectVideo { video: daw_core::video::ProjectVideo { colorspace, ..s.project.video } }),
         Cmd::VideoGamut(gamut) => s.edit("Video gamut", Edit::ProjectVideo { video: daw_core::video::ProjectVideo { gamut, ..s.project.video } }),
         Cmd::VideoPanelAspect => {
             s.settings.video_stretch = !s.settings.video_stretch;
@@ -2704,7 +2704,7 @@ pub fn notes_menu(s: &State) -> PopupMenu {
         .item(item("notes-insert", "Insert note at edit cursor (I)"))
         .item(item("notes-split", "Split notes at edit cursor (S)"))
         .item(item("notes-join", "Join notes (J)"))
-        .item(item("notes-humanise", "Humanise… (H)"))
+        .item(item("notes-humanize", "Humanize… (H)"))
         .item(item("notes-transpose", "Transpose… (T)"))
         .item(item("midi-filter", "Filter… (F)"))
         .item(item("notes-paste-in-place", "Paste preserving position in measure (Ctrl+Shift+V)"))
@@ -2737,7 +2737,7 @@ pub fn notes_menu(s: &State) -> PopupMenu {
         .item(item("notes-mute", "Mute or unmute"))
         .separator()
         .item(item("notes-legato", "Set note ends to start of next note (legato)"))
-        .item(item("notes-quantise", "Quantise"))
+        .item(item("notes-quantize", "Quantize"))
         .item(item("notes-clear-pitch", "Clear note pitch"))
         .separator()
         .item(item("notes-up", "Up a semitone"))
@@ -2900,12 +2900,12 @@ mod tests {
         run(&mut s, Cmd::parse("video-letterbox").unwrap());
         let want = daw_core::video::ProjectVideo { size: Some((1280, 720)), top_covers: false, resize_output: true, letterbox: false, ..Default::default() };
         assert_eq!(s.project.video, want);
-        for id in ["video-smooth", "video-solo-hides", "video-muted-parents", "video-colourspace-yuv422", "video-gamut-bt2020"] {
+        for id in ["video-smooth", "video-solo-hides", "video-muted-parents", "video-colorspace-yuv422", "video-gamut-bt2020"] {
             assert!(all(&s).iter().any(|(_, i)| i.id() == id), "{id} is in Project settings > Video");
             run(&mut s, Cmd::parse(id).unwrap());
         }
         let v = s.project.video;
-        assert_eq!((v.smooth, v.solo_hides, v.muted_parents_hide, v.colourspace, v.gamut), (false, true, true, daw_core::video::Colourspace::Yuv422, daw_core::video::Gamut::Bt2020));
+        assert_eq!((v.smooth, v.solo_hides, v.muted_parents_hide, v.colorspace, v.gamut), (false, true, true, daw_core::video::Colorspace::Yuv422, daw_core::video::Gamut::Bt2020));
         s.undo();
         assert_eq!(s.project.video.gamut, daw_core::video::Gamut::Bt709, "one undo step each");
         for id in ["video-panel-aspect", "video-fit-window"] {
@@ -2914,7 +2914,7 @@ mod tests {
         }
         assert!(s.settings.video_stretch && s.settings.video_fit_window);
         s.undo();
-        assert_eq!(s.project.video.colourspace, daw_core::video::Colourspace::Auto, "the panel's options are personal, not undo steps");
+        assert_eq!(s.project.video.colorspace, daw_core::video::Colorspace::Auto, "the panel's options are personal, not undo steps");
         assert!(all(&s).iter().any(|(_, i)| i.id() == "video-size-1280x720"));
         run(&mut s, Cmd::parse("video-size-none").unwrap());
         assert_eq!(s.project.video.size, None);

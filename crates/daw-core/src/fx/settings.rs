@@ -1,7 +1,7 @@
 //! The settings of a built-in effect that aren't dials: its choices and switches.
 
 use super::*;
-use crate::synthesiser::FilterKind;
+use crate::synthesizer::FilterKind;
 
 /// A choice among `options`, or a switch when there are none.
 #[derive(Clone, Debug, PartialEq)]
@@ -305,7 +305,7 @@ fn walk(b: &mut Builtin, w: &mut Walk) {
                 f.set_compact(compact);
             }
         }
-        Builtin::Amp(a) => w.switch("Normalise", &mut a.normalise),
+        Builtin::Amp(a) => w.switch("Normalize", &mut a.normalize),
         Builtin::Cab(c) => {
             pick!(w, "Speaker", Speaker, c.speaker);
             pick!(w, "Mic", Mic, c.mic);

@@ -38,7 +38,7 @@ Use an isolated test project. The test source is eight seconds of 48 kHz stereo 
 
 1. Put two four-second takes from that source on track 1 at offsets 0 and 4 seconds. Choose the second take and mono left. Expect 880 Hz on both outputs.
 2. Put both passes on separate fixed lanes on track 2. Enable only the first lane and use mono right. Expect 440 Hz on both outputs.
-3. Set track gains to 0.25. Use zero fades. Render the project in REAPER and import the same RPP into daw. Compare the first 192,000 stereo frames at 48 kHz, without time shifting or normalising. Exclude daw's additional one-second tail.
+3. Set track gains to 0.25. Use zero fades. Render the project in REAPER and import the same RPP into daw. Compare the first 192,000 stereo frames at 48 kHz, without time shifting or normalizing. Exclude daw's additional one-second tail.
 4. For the level check, isolate track 1 and step its volume envelope from 1 to 0.2 at 1.25075 seconds and back at 1.2515 seconds. The change must start at frame 60,036 and end at frame 60,072. Repeat with a smooth ramp and with separate track, send and master balance tests. For the latter, set the static pan and the RPP pan envelope to 0.25. Their opposing directions should leave both channels at 75% of their previous levels.
 
 The following residuals are RMS levels of the sample-by-sample difference. REAPER wrote 24-bit PCM and daw wrote 32-bit floating point. These measurements apply to this synthetic input only.
@@ -54,11 +54,11 @@ The following residuals are RMS levels of the sample-by-sample difference. REAPE
 | Send balance and level | −189.7 |
 | Master balance and level | −189.7 |
 
-For the three ramps, place linear points at 0, 1 and 2 seconds. Use `VOLTYPE 1` for the fader test only. Repeat with both hosts exporting 32-bit float to remove the 24-bit quantisation difference. The respective residuals were −183.5, −184.0 and −188.0 dBFS RMS. The original eight-segment approximation measured −109.7 dBFS against the 24-bit gain ramp. Reimport the RPP to use the new interpolation. Previously saved native projects retain their existing points. Imported volume curves retain their authored points and tension. Processing interpolates gain between evaluations within each curved segment.
+For the three ramps, place linear points at 0, 1 and 2 seconds. Use `VOLTYPE 1` for the fader test only. Repeat with both hosts exporting 32-bit float to remove the 24-bit quantization difference. The respective residuals were −183.5, −184.0 and −188.0 dBFS RMS. The original eight-segment approximation measured −109.7 dBFS against the 24-bit gain ramp. Reimport the RPP to use the new interpolation. Previously saved native projects retain their existing points. Imported volume curves retain their authored points and tension. Processing interpolates gain between evaluations within each curved segment.
 
 ## Repeatable float comparison
 
-On Windows with REAPER installed, build with `cargo build --locked --profile fast -p daw`. Use a disposable REAPER profile that has completed first-run setup. REAPER can write to the profile during the test. An uninitialised profile can open a first-run dialog and time out.
+On Windows with REAPER installed, build with `cargo build --locked --profile fast -p daw`. Use a disposable REAPER profile that has completed first-run setup. REAPER can write to the profile during the test. An uninitialized profile can open a first-run dialog and time out.
 
 ```powershell
 python scripts/compare_reaper.py --config target/compare/test.ini
@@ -82,11 +82,11 @@ These checks cover the specified shapes, levels and timing. They do not establis
 
 ## Panning, mute and summing
 
-New projects use stereo balance with a flat 0 dB pan law. Native files that omit their pan law still load with the original compensated law. Older stereo matrices remain selectable. Track PANMODE 0 applies an independent balance trim, mode 3 adds the pan envelope to static pan, mode 5 narrows the image as it moves and mode 6 places two independent channels. The tests use PANLAW 1, full scale at centre. They do not cover every pan-law flag combination.
+New projects use stereo balance with a flat 0 dB pan law. Native files that omit their pan law still load with the original compensated law. Older stereo matrices remain selectable. Track PANMODE 0 applies an independent balance trim, mode 3 adds the pan envelope to static pan, mode 5 narrows the image as it moves and mode 6 places two independent channels. The tests use PANLAW 1, full scale at center. They do not cover every pan-law flag combination.
 
-The channel tests use left-only and right-only audio in alternating seconds. At width 0.4 and pan +0.25, the modern balance and stereo pan cases both measured −174.60 dBFS RMS against REAPER. The dual pan and opposing balance trim cases matched exactly. The width envelope multiplies the static width. At 48 kHz the 36-frame track mute measured −174.58 dBFS RMS against REAPER with its default 5 ms transition. Imported track and master mute points use this fade. Native mute lanes, take mutes and pooled mute patterns retain their own switching behaviour.
+The channel tests use left-only and right-only audio in alternating seconds. At width 0.4 and pan +0.25, the modern balance and stereo pan cases both measured −174.60 dBFS RMS against REAPER. The dual pan and opposing balance trim cases matched exactly. The width envelope multiplies the static width. At 48 kHz the 36-frame track mute measured −174.58 dBFS RMS against REAPER with its default 5 ms transition. Imported track and master mute points use this fade. Native mute lanes, take mutes and pooled mute patterns retain their own switching behavior.
 
-For the moving pan test the reference is the per-sample mathematical pan law with slow and fast-start segments. REAPER's default offline interpolation rounds off the centre crossing in this fixture. The script prints the inter-host residual alongside the two errors relative to the mathematical curve. The measured difference between hosts was −87.80 dBFS RMS. Against the authored shape daw measured −141.55 dBFS and REAPER measured −87.80 dBFS.
+For the moving pan test the reference is the per-sample mathematical pan law with slow and fast-start segments. REAPER's default offline interpolation rounds off the center crossing in this fixture. The script prints the inter-host residual alongside the two errors relative to the mathematical curve. The measured difference between hosts was −87.80 dBFS RMS. Against the authored shape daw measured −141.55 dBFS and REAPER measured −87.80 dBFS.
 
 The cancellation check sums +0.5, 2⁻²⁷ and −0.5 in that order. Both float exports preserved 2⁻²⁷ on every sample. The previous single-precision sum produced silence. Master pairs now accumulate in double precision before the master chain. Plug-in buses and track audio remain single precision at engine boundaries. Offline VST3 processing requests double precision when the plug-in supports and accepts it.
 
@@ -221,7 +221,7 @@ One set of 15 renders in REAPER 7.86 at 48 kHz, using two instances of Plini 2.0
 
 The reverb-enabled differences ranged from −51.19 to −42.13 dBFS RMS. A separate earlier batch with reverb enabled showed much less variation, with a median of −86.67 dBFS RMS. This is consistent with different initial states or modulation inside the effect. The measurements cannot establish the plug-in's internal mechanism. Keep the bypass and reverb-off controls when evaluating host changes. A single wet render is an unreliable target for a null test.
 
-For timing, extend both looping items to 24 seconds without parameter automation. Render to stereo 48 kHz 24-bit WAV, rotating the order of the three executables across three runs. Include process startup, plug-in loading, file output and exit. The median times on this machine were 2.189 seconds before export optimisation, 2.174 seconds afterwards and 3.454 seconds in REAPER. The daw files include a one-second tail, the REAPER files end at 24 seconds. Startup costs and plug-in variability limit how far these results generalise.
+For timing, extend both looping items to 24 seconds without parameter automation. Render to stereo 48 kHz 24-bit WAV, rotating the order of the three executables across three runs. Include process startup, plug-in loading, file output and exit. The median times on this machine were 2.189 seconds before export optimization, 2.174 seconds afterwards and 3.454 seconds in REAPER. The daw files include a one-second tail, the REAPER files end at 24 seconds. Startup costs and plug-in variability limit how far these results generalize.
 
 ## Built-in processor checks
 
@@ -243,7 +243,7 @@ Each processor gets opposing left and right sines at amplitude 0.25, 48 kHz, in 
 | Utility at 50% width | -6.02 | -6.02 | -6.02 | -6.02 | -6.02 | -6.02 |
 | Ozone 12 Imager at -50% | -6.02 | -6.02 | -6.02 | -6.02 | -6.02 | -6.02 |
 
-Both bells used 1 kHz, +6 dB and displayed Q of 1. The curves differ away from the centre. The width comparison covers the global setting only.
+Both bells used 1 kHz, +6 dB and displayed Q of 1. The curves differ away from the center. The width comparison covers the global setting only.
 
 At 11 kHz, the third harmonic folds to 15 kHz. With +18 dB drive the built-in Saturation measured -15.5 dBc there at normal quality and -125.8 dBc at 4x, adding 39 frames of latency. Saturn 2 at its initial settings measured -47.3 dBc. Its transfer curve and drive differ, so these values cannot rank the processors. This test isolates one frequency component. It does not establish full-band alias rejection or mix equivalence.
 

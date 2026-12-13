@@ -187,7 +187,7 @@ impl Plugin {
     /// Set a parameter by its place in the list to `t` of its range, from 0 to 1, as
     /// modulation moves it, without marking the plugin changed.
     pub fn modulate(&mut self, index: usize, t: f64) {
-        let Some(v) = self.params.get(index).map(|p| p.denormalise(t)) else { return };
+        let Some(v) = self.params.get(index).map(|p| p.denormalize(t)) else { return };
         if (self.values[index] - v).abs() > 1e-9 {
             self.automate(index, v);
         }
@@ -215,16 +215,16 @@ impl Plugin {
     }
 
     /// [`Plugin::show_id`] by its place in the list, at `t` of its range.
-    pub fn show_normalised(&mut self, index: usize, t: f64) {
+    pub fn show_normalized(&mut self, index: usize, t: f64) {
         if let Some(p) = self.params.get(index) {
-            let (id, v) = (p.id, p.denormalise(t));
+            let (id, v) = (p.id, p.denormalize(t));
             self.show_id(id, v);
         }
     }
 
     /// A parameter's value from 0 to 1 across its range, by its place in the list.
-    pub fn normalised(&self, index: usize) -> Option<f64> {
-        Some(self.params.get(index)?.normalise(*self.values.get(index)?))
+    pub fn normalized(&self, index: usize) -> Option<f64> {
+        Some(self.params.get(index)?.normalize(*self.values.get(index)?))
     }
 
     fn automate(&mut self, index: usize, value: f64) {

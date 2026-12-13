@@ -166,7 +166,7 @@ pub struct Designer {
 }
 
 impl Designer {
-    /// Kernels of `len` taps, a multiple of [`BLOCK`], whose response is centred `delay` taps in.
+    /// Kernels of `len` taps, a multiple of [`BLOCK`], whose response is centered `delay` taps in.
     pub fn new(len: usize, delay: usize) -> Designer {
         let mut planner = FftPlanner::new();
         let ifft = planner.plan_fft_inverse(len);

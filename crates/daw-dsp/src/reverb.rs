@@ -550,9 +550,9 @@ pub fn reverb_fit(ir: &[f32], rate: f32, base: &Reverb) -> Result<Reverb, String
     for (shape, freq, _) in spots {
         r.add_decay(shape, freq);
     }
-    let centres: Vec<f32> = spots.iter().map(|s| OCTAVES[s.2]).collect();
+    let centers: Vec<f32> = spots.iter().map(|s| OCTAVES[s.2]).collect();
     for _ in 0..6 {
-        let ours = reverb_decay_curve(&r, rate, &centres);
+        let ours = reverb_decay_curve(&r, rate, &centers);
         for (k, s) in spots.iter().enumerate() {
             let want = theirs[s.2].1.unwrap_or(mid);
             r.decay[k].ratio = (r.decay[k].ratio * (want / ours[k]).powf(0.8)).clamp(0.25, 4.0);

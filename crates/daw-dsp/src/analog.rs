@@ -1,11 +1,11 @@
-//! The analogue filters the EQ's digital ones are drawn from, as responses in frequency. Natural
+//! The analog filters the EQ's digital ones are drawn from, as responses in frequency. Natural
 //! and linear phase are designed from these, so they keep their shape all the way to the top.
 
 use daw_core::fx::{BRICKWALL, EqBand, FilterShape};
 use rustfft::num_complex::Complex32 as C;
 use std::f32::consts::{FRAC_1_SQRT_2, PI};
 
-/// A second order section in s, normalised to its frequency: (b0 + b1 s + b2 s²) / (a0 + a1 s + a2 s²).
+/// A second order section in s, normalized to its frequency: (b0 + b1 s + b2 s²) / (a0 + a1 s + a2 s²).
 #[derive(Clone, Copy, Default)]
 pub(crate) struct Section {
     pub(crate) freq: f32,
@@ -32,7 +32,7 @@ pub(crate) const MOST: usize = 14;
 /// The most first order corners a fractional slope's ladder takes, two to a section.
 const LADDER: usize = 10;
 
-/// The highest corner of an analogue flat tilt.
+/// The highest corner of an analog flat tilt.
 const TILT_TOP: f32 = 60_000.0;
 
 /// Pole and zero pairs in a flat tilt's ladder, two to a section.
@@ -277,7 +277,7 @@ pub(crate) fn sections_to(b: &EqBand, gain_db: f32, top: f32) -> ([Section; MOST
     (s, n)
 }
 
-/// The analogue response of `b` with its gain at `gain_db`, at each frequency of `freqs`,
+/// The analog response of `b` with its gain at `gain_db`, at each frequency of `freqs`,
 /// multiplied into `out`.
 pub fn apply(b: &EqBand, gain_db: f32, freqs: impl Iterator<Item = f32>, out: &mut [C]) {
     let (s, n) = sections(b, gain_db);
@@ -299,7 +299,7 @@ fn brickwall(b: &EqBand, f: f32) -> f32 {
     if b.shape == FilterShape::LowCut { pass } else { 1.0 - pass }
 }
 
-/// The analogue response of `b` at `f`.
+/// The analog response of `b` at `f`.
 pub fn response(b: &EqBand, gain_db: f32, f: f32) -> C {
     let mut out = [C::new(1.0, 0.0)];
     apply(b, gain_db, std::iter::once(f), &mut out);
@@ -326,7 +326,7 @@ mod tests {
     use daw_core::fx::EqPhase;
 
     #[test]
-    fn analogue_matches_digital_low_down_and_holds_its_shape_up_top() {
+    fn analog_matches_digital_low_down_and_holds_its_shape_up_top() {
         for shape in FilterShape::ALL {
             for slope in [12, 30] {
             let b = EqBand { used: true, shape, freq: 500.0, gain_db: 9.0, q: 1.3, slope, ..EqBand::default() };

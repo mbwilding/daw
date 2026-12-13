@@ -145,7 +145,7 @@ fn menu_of(items: &[MenuItem]) -> PopupMenu {
                 let title = i.label.clone();
                 m = m.submenu(title, level(items, at, depth + 1));
             } else {
-                m = m.item(PopupItem::new(i.id.to_string(), i.label.clone()).enabled(!i.greyed).checked(i.checked));
+                m = m.item(PopupItem::new(i.id.to_string(), i.label.clone()).enabled(!i.grayed).checked(i.checked));
             }
         }
         m

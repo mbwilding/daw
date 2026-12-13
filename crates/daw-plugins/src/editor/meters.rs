@@ -1,8 +1,8 @@
 //! An open editor's meters and spectra: what the audio thread sends while it's watched, read
-//! through the same analysers the app runs, into the editor's displays.
+//! through the same analyzers the app runs, into the editor's displays.
 
 use crate::effect::{SHOWING, Watch};
-use daw_core::fx::{AnalyserSettings, WATCH_BANDS};
+use daw_core::fx::{AnalyzerSettings, WATCH_BANDS};
 use daw_dsp::analysis::{Loudness, Spectrum, blocks};
 use daw_gui::fx_lives::FxLives;
 use std::sync::atomic::Ordering;
@@ -26,11 +26,11 @@ const QUIET: [f32; 4] = [f32::NEG_INFINITY; 4];
 const NO_STATS: [f32; 4] = [f32::NEG_INFINITY, f32::NEG_INFINITY, 0.0, f32::NEG_INFINITY];
 
 fn spectra(rate: f64, resolution: u8) -> [Spectrum; 3] {
-    std::array::from_fn(|_| Spectrum::points(rate, AnalyserSettings::RESOLUTIONS[resolution as usize]))
+    std::array::from_fn(|_| Spectrum::points(rate, AnalyzerSettings::RESOLUTIONS[resolution as usize]))
 }
 
 impl Meters {
-    pub(crate) fn new(rate: f64, settings: AnalyserSettings) -> Meters {
+    pub(crate) fn new(rate: f64, settings: AnalyzerSettings) -> Meters {
         Meters { taps: None, rate, resolution: settings.resolution, spectra: spectra(rate, settings.resolution), shown: [[0.0; WATCH_BANDS]; 3], loudness: Loudness::new(rate), readings: QUIET, stats: NO_STATS, paused: false, last: Instant::now() }
     }
 
@@ -44,8 +44,8 @@ impl Meters {
     }
 
     /// Read what the audio thread sent since the last frame into `lives`, at `rate` with the
-    /// analyser set as `settings`. Returns whether anything shown is still moving.
-    pub(crate) fn follow(&mut self, w: &Watch, settings: AnalyserSettings, rate: f64, lives: &FxLives) -> bool {
+    /// analyzer set as `settings`. Returns whether anything shown is still moving.
+    pub(crate) fn follow(&mut self, w: &Watch, settings: AnalyzerSettings, rate: f64, lives: &FxLives) -> bool {
         w.asked.store(settings.pack() | SHOWING, Ordering::Relaxed);
         if rate != self.rate || settings.resolution != self.resolution {
             (self.rate, self.resolution) = (rate, settings.resolution);
@@ -116,7 +116,7 @@ mod tests {
     fn an_open_editor_sees_the_effects_sound_and_a_closed_one_costs_nothing() {
         let shared = Shared::new(kind_by_id("rs.daw.compressor").unwrap());
         let mut runner = Runner::new(shared.clone(), 48_000.0);
-        let settings = AnalyserSettings { pre: true, ..AnalyserSettings::default() };
+        let settings = AnalyzerSettings { pre: true, ..AnalyzerSettings::default() };
         let mut meters = Meters::new(48_000.0, settings);
         let lives = FxLives::default();
         let sine: Vec<f32> = (0..4096).map(|i| (i as f32 / 48_000.0 * 1000.0 * std::f32::consts::TAU).sin() * 0.5).collect();

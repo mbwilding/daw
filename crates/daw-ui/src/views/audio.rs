@@ -268,7 +268,7 @@ fn channels(c: &Channels) -> El {
 }
 
 fn field(name: &str, control: El) -> El {
-    kit::field::labelled(name, 16.0, control)
+    kit::field::labeled(name, 16.0, control)
 }
 
 const DEFAULT: &str = "default";

@@ -69,9 +69,9 @@ pub struct TrainConfig {
     pub esr: bool,
     /// Coefficient of the first-order high-pass the second loss term sees.
     pub pre_emphasis: f32,
-    /// Weight of the pre-emphasised term; zero leaves it out.
+    /// Weight of the pre-emphasized term; zero leaves it out.
     pub pre_weight: f32,
-    /// Weight of NAM's multi resolution spectral term on the pre-emphasised signals, taken
+    /// Weight of NAM's multi resolution spectral term on the pre-emphasized signals, taken
     /// over the target's energy too when `esr` is on, so it weighs against the ESR as NAM's
     /// weighs against its MSE. Zero leaves it out.
     pub spectral_weight: f32,
@@ -291,7 +291,7 @@ impl Adam {
 }
 
 /// The loss of one segment, scaled for the whole batch: mean squared error plus a weighted
-/// mean squared error of the pre-emphasised error, each over the target's energy for ESR, plus
+/// mean squared error of the pre-emphasized error, each over the target's energy for ESR, plus
 /// NAM's weighted spectral term.
 #[derive(Clone, Copy)]
 struct Objective {

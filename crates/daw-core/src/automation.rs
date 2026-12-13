@@ -125,7 +125,7 @@ pub struct Lane {
     /// `param` is the parameter's place in the plugin's list and the values run from 0 to 1.
     /// It doesn't play until the plugin names the parameter's id and range.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub normalised: bool,
+    pub normalized: bool,
 }
 
 /// A stretch of a lane that plays its own pattern in place of the lane's line, repeating it
@@ -255,7 +255,7 @@ impl AutoItem {
 
 impl Lane {
     pub fn new(target: Target) -> Lane {
-        Lane { target, curve: Curve::default(), off: false, items: Vec::new(), trim: false, normalised: false }
+        Lane { target, curve: Curve::default(), off: false, items: Vec::new(), trim: false, normalized: false }
     }
 
     /// REAPER's default track mute transition starts one sample after the point.

@@ -166,7 +166,7 @@ WAK 0 0
         assert_eq!((r[1].id.as_str(), r[1].instrument, r[1].state["state"].as_bytes()), ("org.surge-synth-team.surge-xt", true, b"surge".as_slice()));
         assert_eq!((r[2].id.as_str(), std::str::from_utf8(r[2].state["sliders"].as_bytes()).unwrap()), ("Guitar/tremolo", "slider1=4
 slider3=0.5
-".to_string()));
+"));
     }
 
     #[test]

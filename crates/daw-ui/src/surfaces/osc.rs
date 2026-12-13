@@ -116,9 +116,9 @@ fn place(at: Option<&str>) -> Result<Option<usize>, ()> {
     }
 }
 
-/// How far a rotary message `v` turns, as REAPER reads one: up when above the pattern's centre
-/// and down when below, by how far from a centre of 0 (so a device can send several steps at
-/// once), or one step from a centre of 0.5. At the centre, or with no value, it doesn't turn.
+/// How far a rotary message `v` turns, as REAPER reads one: up when above the pattern's center
+/// and down when below, by how far from a center of 0 (so a device can send several steps at
+/// once), or one step from a center of 0.5. At the center, or with no value, it doesn't turn.
 pub fn turn(v: Option<f32>, center: f32) -> Option<f32> {
     let d = v? - center;
     (d != 0.0 && d.is_finite()).then(|| if center == 0.0 { d } else { d.signum() })

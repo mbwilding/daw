@@ -1,5 +1,5 @@
 //! Shaders: an ambient background behind the arrange view, and WGSL a theme can ship beside its
-//! colours file to restyle that background and the meters. They're read again as they change
+//! colors file to restyle that background and the meters. They're read again as they change
 //! and see only what Rune hands a shader: their element, the clock and the values below.
 
 use rune_ui::{Color, ElementShader, Live, ShaderSpec};
@@ -10,7 +10,7 @@ use std::cell::RefCell;
 pub const AMBIENT: &str = r#"// The arrange view's background. Saving this file changes the open window straight away.
 // u_rune.params[0]: the master level (0 to 1), the balance (-1 left to 1 right), the
 //   position in the beat (counting beats), and 1 while playing.
-// u_rune.params[1] and [2]: the theme's CYAN and VIOLET colours.
+// u_rune.params[1] and [2]: the theme's CYAN and VIOLET colors.
 // u_rune.time counts seconds while playing.
 @fragment
 fn fs_main(in: RuneShaderIn) -> @location(0) vec4<f32> {

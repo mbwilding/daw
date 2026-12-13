@@ -1,6 +1,6 @@
 //! An editor's view on macOS: an `NSView` inside the one the host gives, backed by a
 //! `CAMetalLayer` rune draws into, AppKit's events passed on from the view's methods, and frames
-//! signalled to the main run loop when there's something to show (`pace`, timed by a
+//! signaled to the main run loop when there's something to show (`pace`, timed by a
 //! `CVDisplayLink`). Sizes are in points, as hosts give them on macOS.
 //!
 //! Type-checked and linted from Windows but not yet run on a Mac.
@@ -70,13 +70,13 @@ pub(crate) fn scale_of(_: *mut c_void) -> f32 {
     1.0
 }
 
-/// A source on the main run loop that draws one editor's frame when signalled.
+/// A source on the main run loop that draws one editor's frame when signaled.
 struct Source {
     source: *mut c_void,
     main: *mut c_void,
 }
 
-// SAFETY: signalling a source and waking a run loop are thread-safe in CoreFoundation.
+// SAFETY: signaling a source and waking a run loop are thread-safe in CoreFoundation.
 unsafe impl Send for Source {}
 unsafe impl Sync for Source {}
 

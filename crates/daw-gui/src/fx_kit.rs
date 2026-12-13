@@ -840,7 +840,7 @@ pub fn phase_pickers<T: Copy + PartialEq + 'static, S: FxHost>(
 pub const KNOB_WHEEL: &str = "knob-wheel";
 pub const KNOB_NOTCH: f64 = 0.04;
 
-/// The colour a kind of modulation source draws in.
+/// The color a kind of modulation source draws in.
 pub fn mod_color(kind: &daw_core::modulation::SourceKind) -> Color {
     use daw_core::modulation::SourceKind;
     match kind {
@@ -886,7 +886,7 @@ pub fn drawn() -> Option<(Option<TrackId>, usize)> {
 }
 
 
-/// Where each slot moving `target` takes it, as (colour, amount, live offset) in normalised units.
+/// Where each slot moving `target` takes it, as (color, amount, live offset) in normalized units.
 pub fn rings(owner: Option<TrackId>, slot: usize, target: daw_core::modulation::ModTarget) -> Vec<(Color, f32, f32, bool)> {
     MODS.with(|v| {
         let v = v.borrow();
@@ -961,7 +961,7 @@ pub fn dial<S: FxHost>(owner: Option<TrackId>, slot: usize, b: &Builtin, index: 
 }
 
 
-/// The dial for parameter `index`, labelled `name`.
+/// The dial for parameter `index`, labeled `name`.
 pub fn named_dial<S: FxHost>(owner: Option<TrackId>, slot: usize, b: &Builtin, index: usize, color: Color, name: &'static str) -> El {
     shown_dial::<S>(owner, slot, b, index, color, name, None)
 }
@@ -987,8 +987,8 @@ pub fn mod_dial<S: FxHost>(key: String, p: Param, value: f32, label: &'static st
 
 #[allow(clippy::too_many_arguments)]
 pub fn dial_reading<S: FxHost>(key: String, p: Param, value: f32, label: &'static str, color: Color, target: Option<(Option<TrackId>, usize, daw_core::modulation::ModTarget)>, text: Option<String>, set: impl Fn(&mut S, f32, Gesture) + Clone + 'static) -> El {
-    let norm = p.normalise(value);
-    let range = NumberRange { per_point: 0.004, min: 0.0, max: 1.0, reset: p.normalise(p.default) as f64 };
+    let norm = p.normalize(value);
+    let range = NumberRange { per_point: 0.004, min: 0.0, max: 1.0, reset: p.normalize(p.default) as f64 };
     if let Some((o, sl, t)) = target {
         note_drawn(o, sl, t, &key);
     }
@@ -1000,7 +1000,7 @@ pub fn dial_reading<S: FxHost>(key: String, p: Param, value: f32, label: &'stati
     let name = label;
     let set_norm = {
         let set = set.clone();
-        move |s: &mut S, v: f64, g: Gesture| set(s, p.denormalise(v as f32), g)
+        move |s: &mut S, v: f64, g: Gesture| set(s, p.denormalize(v as f32), g)
     };
     let param = target.and_then(|(o, sl, t)| match t {
         daw_core::modulation::ModTarget::Param(i) => Some((o, sl, i)),
@@ -1095,7 +1095,7 @@ pub fn knob_row<S: FxHost>(s: &S, b: &Builtin, owner: Option<TrackId>, slot: usi
 }
 
 
-/// The selected band's card: its colour and number with switches to turn it on and off and solo
+/// The selected band's card: its color and number with switches to turn it on and off and solo
 /// it and a button to delete it, then where in the stereo signal it works with `under` stacked
 /// below and `beside` in columns to the right.
 pub fn band_head<B: Banded, S: FxHost>(prefix: &str, i: usize, band: B, act: impl Fn(&mut S, &str) + Clone + 'static, under: impl IntoIterator<Item = El>, beside: impl IntoIterator<Item = El>) -> El {
@@ -1144,53 +1144,53 @@ thread_local! {
 }
 
 
-/// The spectrum shader in other colours, low to high.
+/// The spectrum shader in other colors, low to high.
 pub fn tinted(low: [f32; 3], high: [f32; 3]) -> String {
     let rgb = |c: [f32; 3]| format!("vec3<f32>({:.2}, {:.2}, {:.2})", c[0], c[1], c[2]);
     SPECTRUM_WGSL.replace("vec3<f32>(0.42, 0.50, 1.00)", &rgb(low)).replace("vec3<f32>(0.36, 0.92, 1.00)", &rgb(high))
 }
 
 
-pub const ANALYSER_RANGES: [&str; 3] = ["60 dB", "90 dB", "120 dB"];
+pub const ANALYZER_RANGES: [&str; 3] = ["60 dB", "90 dB", "120 dB"];
 
-pub const ANALYSER_RESOLUTIONS: [&str; 4] = ["Low", "Medium", "High", "Maximum"];
+pub const ANALYZER_RESOLUTIONS: [&str; 4] = ["Low", "Medium", "High", "Maximum"];
 
-pub const ANALYSER_SPEEDS: [&str; 5] = ["Very slow", "Slow", "Medium", "Fast", "Very fast"];
+pub const ANALYZER_SPEEDS: [&str; 5] = ["Very slow", "Slow", "Medium", "Fast", "Very fast"];
 
-pub const ANALYSER_TILTS: [&str; 5] = ["0 dB/oct", "1.5 dB/oct", "3 dB/oct", "4.5 dB/oct", "6 dB/oct"];
+pub const ANALYZER_TILTS: [&str; 5] = ["0 dB/oct", "1.5 dB/oct", "3 dB/oct", "4.5 dB/oct", "6 dB/oct"];
 
 
-/// The analyser's settings, as a menu in an effect's bar: which signals it shows, its range,
+/// The analyzer's settings, as a menu in an effect's bar: which signals it shows, its range,
 /// resolution, speed and tilt, and freezing it.
-pub fn analyser_menu<S: FxHost>(s: &S, keyed: bool) -> El {
-    let a = s.ui().analyser;
+pub fn analyzer_menu<S: FxHost>(s: &S, keyed: bool) -> El {
+    let a = s.ui().analyzer;
     let pick = |names: &'static [&'static str], what: &str, at: u8| PopupMenu::picker(names.iter().enumerate().map(|(i, v)| (format!("{what}:{i}"), *v)), &format!("{what}:{at}"));
-    let label = if a.freeze { "Analyser (frozen)" } else { "Analyser" };
-    let face = action("fx-analyser", label, "What the analyser shows and how", 96.0);
+    let label = if a.freeze { "Analyzer (frozen)" } else { "Analyzer" };
+    let face = action("fx-analyzer", label, "What the analyzer shows and how", 96.0);
     crate::kit::on_menu(
         face,
-        "fx-analyser",
+        "fx-analyzer",
         move |s: &S| {
-            let a = s.ui().analyser;
+            let a = s.ui().analyzer;
             PopupMenu::new()
                 .item(PopupItem::new("pre", "Input").checked(a.pre))
                 .item(PopupItem::new("post", "Output").checked(a.post))
                 .item(PopupItem::new("key", "Side chain").checked(a.key).enabled(keyed))
                 .separator()
-                .submenu("Range", pick(&ANALYSER_RANGES, "range", a.range))
-                .submenu("Resolution", pick(&ANALYSER_RESOLUTIONS, "resolution", a.resolution))
-                .submenu("Speed", pick(&ANALYSER_SPEEDS, "speed", a.speed))
-                .submenu("Tilt", pick(&ANALYSER_TILTS, "tilt", a.tilt))
+                .submenu("Range", pick(&ANALYZER_RANGES, "range", a.range))
+                .submenu("Resolution", pick(&ANALYZER_RESOLUTIONS, "resolution", a.resolution))
+                .submenu("Speed", pick(&ANALYZER_SPEEDS, "speed", a.speed))
+                .submenu("Tilt", pick(&ANALYZER_TILTS, "tilt", a.tilt))
                 .separator()
                 .item(PopupItem::new("freeze", "Freeze").checked(a.freeze))
         },
-        |s: &mut S, id: &str| set_analyser(&mut s.ui_mut().analyser, id),
+        |s: &mut S, id: &str| set_analyzer(&mut s.ui_mut().analyzer, id),
     )
 }
 
 
-/// Change one analyser setting by its menu id, such as `pre` or `speed:3`.
-pub fn set_analyser(a: &mut daw_core::fx::AnalyserSettings, id: &str) {
+/// Change one analyzer setting by its menu id, such as `pre` or `speed:3`.
+pub fn set_analyzer(a: &mut daw_core::fx::AnalyzerSettings, id: &str) {
     let (what, n) = id.split_once(':').unwrap_or((id, ""));
     let n: u8 = n.parse().unwrap_or(0);
     match what {
@@ -1198,10 +1198,10 @@ pub fn set_analyser(a: &mut daw_core::fx::AnalyserSettings, id: &str) {
         "post" => a.post = !a.post,
         "key" => a.key = !a.key,
         "freeze" => a.freeze = !a.freeze,
-        "range" => a.range = n.min(ANALYSER_RANGES.len() as u8 - 1),
-        "resolution" => a.resolution = n.min(ANALYSER_RESOLUTIONS.len() as u8 - 1),
-        "speed" => a.speed = n.min(ANALYSER_SPEEDS.len() as u8 - 1),
-        "tilt" => a.tilt = n.min(ANALYSER_TILTS.len() as u8 - 1),
+        "range" => a.range = n.min(ANALYZER_RANGES.len() as u8 - 1),
+        "resolution" => a.resolution = n.min(ANALYZER_RESOLUTIONS.len() as u8 - 1),
+        "speed" => a.speed = n.min(ANALYZER_SPEEDS.len() as u8 - 1),
+        "tilt" => a.tilt = n.min(ANALYZER_TILTS.len() as u8 - 1),
         _ => {}
     }
 }
@@ -1229,7 +1229,7 @@ pub fn display_in<S: FxHost>(s: &S, key: &str, size: [f32; 2], v: FreqView, db: 
         let uniforms = lives.iter().fold(ShaderUniforms::new(), |u, l| u.live_vec4(l));
         el().absolute(0.0, 0.0).size(w, h).fill(fg(0.0).alpha(0.001)).shader(ElementShader::new(shader.with(|s| s.clone())).uniforms(uniforms))
     };
-    let a = s.ui().analyser;
+    let a = s.ui().analyzer;
     let pre = a.pre.then(|| curve(&s.ui().fx_lives.pre, &SPECTRUM_PRE));
     let spectrum = a.post.then(|| curve(&s.ui().fx_lives.curve, &SPECTRUM));
     let side = a.key.then(|| curve(&s.ui().fx_lives.key, &SPECTRUM_KEY));
@@ -1268,7 +1268,7 @@ pub fn display_key<S: FxHost>(s: &S, key: &str, size: [f32; 2], db: f32, step: f
 }
 
 
-/// The colours a spectrum is drawn in besides the effect's output.
+/// The colors a spectrum is drawn in besides the effect's output.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Tint {
     Key,
@@ -1332,10 +1332,10 @@ pub fn zoom_drag<S: FxHost>(s: &mut S, d: &Drag, owner: Option<TrackId>, slot: u
 pub fn wheel_param<S: FxHost>(s: &mut S, owner: Option<TrackId>, slot: usize, index: usize, e: &WheelEvent) {
     let Some(b) = s.builtin(owner, slot) else { return };
     let Some(p) = b.params().get(index).copied() else { return };
-    let norm = p.normalise(b.get(index).unwrap_or(p.default));
+    let norm = p.normalize(b.get(index).unwrap_or(p.default));
     let to = (norm + e.dy * if e.mods.shift { 0.0005 } else { 0.004 }).clamp(0.0, 1.0);
     let name = p.name.rsplit_once(' ').filter(|_| p.name.starts_with("Band ")).map_or(p.name, |(_, n)| n);
-    s.change_builtin(owner, slot, name, Gesture::Step, |b| b.set(index, p.denormalise(to)));
+    s.change_builtin(owner, slot, name, Gesture::Step, |b| b.set(index, p.denormalize(to)));
 }
 
 

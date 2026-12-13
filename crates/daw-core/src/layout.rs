@@ -12,7 +12,7 @@ pub enum Panel {
     Mixer,
     Midi,
     Fx,
-    Analyser,
+    Analyzer,
     /// The picture of the video at the playhead.
     Video,
     /// Controls that scripts lay out.
@@ -21,7 +21,7 @@ pub enum Panel {
     Performance,
     /// The log and engine numbers. Only debug builds show its tab.
     Console,
-    /// Track groups: making, naming, colouring and who's in them.
+    /// Track groups: making, naming, coloring and who's in them.
     Groups,
     /// Every track's sends and outputs as a grid.
     #[serde(alias = "routing")]
@@ -33,17 +33,17 @@ pub enum Panel {
 impl Panel {
     /// Whether its tab is always in the dock, rather than only once opened.
     pub fn core(self) -> bool {
-        matches!(self, Panel::Mixer | Panel::Midi | Panel::Fx | Panel::Analyser)
+        matches!(self, Panel::Mixer | Panel::Midi | Panel::Fx | Panel::Analyzer)
     }
 
-    pub const ALL: [Panel; 11] = [Panel::Mixer, Panel::Midi, Panel::Fx, Panel::Analyser, Panel::Video, Panel::Scripts, Panel::Performance, Panel::Groups, Panel::Matrix, Panel::Code, Panel::Console];
+    pub const ALL: [Panel; 11] = [Panel::Mixer, Panel::Midi, Panel::Fx, Panel::Analyzer, Panel::Video, Panel::Scripts, Panel::Performance, Panel::Groups, Panel::Matrix, Panel::Code, Panel::Console];
 
     pub fn name(self) -> &'static str {
         match self {
             Panel::Mixer => "Mixer",
             Panel::Midi => "MIDI Editor",
             Panel::Fx => "FX Chain",
-            Panel::Analyser => "Analyser",
+            Panel::Analyzer => "Analyzer",
             Panel::Video => "Video",
             Panel::Scripts => "Scripts",
             Panel::Performance => "Performance",
@@ -59,7 +59,7 @@ impl Panel {
             Panel::Mixer => "mixer",
             Panel::Midi => "midi",
             Panel::Fx => "fx",
-            Panel::Analyser => "analyser",
+            Panel::Analyzer => "analyzer",
             Panel::Video => "video",
             Panel::Scripts => "scripts",
             Panel::Performance => "performance",
@@ -80,7 +80,7 @@ impl Panel {
             Panel::Mixer => (1280.0, 760.0),
             Panel::Midi => (1100.0, 560.0),
             Panel::Fx => (1100.0, 520.0),
-            Panel::Analyser => (980.0, 420.0),
+            Panel::Analyzer => (980.0, 420.0),
             Panel::Video => (960.0, 580.0),
             Panel::Scripts => (520.0, 480.0),
             Panel::Performance => (980.0, 560.0),
@@ -96,7 +96,7 @@ impl Panel {
 pub type Rect = ((i32, i32), (u32, u32));
 
 /// A window's frame on the desktop in physical pixels: the frame's top left and the content's
-/// size, as the window had it when not maximised.
+/// size, as the window had it when not maximized.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct Frame {
     pub x: i32,

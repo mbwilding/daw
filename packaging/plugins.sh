@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Zip the built-in effects as plugins for this platform: daw.vst3 and daw.clap, each holding
 # every effect. With the app's signing secrets they're signed as the app is (and on macOS
-# notarised); without them, ad hoc on macOS and unsigned elsewhere.
+# notarized); without them, ad hoc on macOS and unsigned elsewhere.
 set -euo pipefail
 version=$1
 asset=$2

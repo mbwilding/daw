@@ -1,5 +1,5 @@
-//! Collects the licence of every crate in Cargo.lock whose source this build downloaded or the
-//! workspace vendors, and writes them to `$OUT_DIR/crates.rs` for the About page. Licence files shared by several crates
+//! Collects the license of every crate in Cargo.lock whose source this build downloaded or the
+//! workspace vendors, and writes them to `$OUT_DIR/crates.rs` for the About page. License files shared by several crates
 //! are stored once.
 
 use std::collections::HashMap;
@@ -7,9 +7,9 @@ use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-const LICENCE_FILES: [&str; 6] = ["LICENSE", "LICENCE", "COPYING", "UNLICENSE", "NOTICE", "COPYRIGHT"];
+const LICENSE_FILES: [&str; 6] = ["LICENSE", "LICENSE", "COPYING", "UNLICENSE", "NOTICE", "COPYRIGHT"];
 
-/// Crates that compile libraries bundled in these folders of theirs, under their own licences.
+/// Crates that compile libraries bundled in these folders of theirs, under their own licenses.
 const VENDORED: [(&str, &[&str]); 4] = [
     ("signalsmith-stretch", &["signalsmith-stretch", "signalsmith-linear"]),
     ("mp3lame-sys", &["lame-4.0"]),
@@ -20,7 +20,7 @@ const VENDORED: [(&str, &[&str]); 4] = [
 struct Entry {
     name: String,
     version: String,
-    licence: String,
+    license: String,
     texts: Vec<usize>,
 }
 
@@ -47,16 +47,16 @@ fn main() {
             None
         };
         let Some(dir) = dir else { continue };
-        let mut files: Vec<PathBuf> = licence_files(&dir);
+        let mut files: Vec<PathBuf> = license_files(&dir);
         let short = source.rsplit('#').next().and_then(|s| s.get(..7)).unwrap_or_default();
         let mut up = dir.as_path();
         while files.is_empty() && source.starts_with("git+") && !up.ends_with(short) {
             let Some(parent) = up.parent() else { break };
             up = parent;
-            files = licence_files(up);
+            files = license_files(up);
         }
         for (_, dirs) in VENDORED.iter().filter(|(n, _)| *n == name) {
-            files.extend(dirs.iter().flat_map(|d| licence_files(&dir.join(d))));
+            files.extend(dirs.iter().flat_map(|d| license_files(&dir.join(d))));
         }
         files.sort();
         let ids = files
@@ -71,12 +71,12 @@ fn main() {
                 })
             })
             .collect();
-        entries.push(Entry { name: name.into(), version: version.into(), licence: licence(&dir), texts: ids });
+        entries.push(Entry { name: name.into(), version: version.into(), license: license(&dir), texts: ids });
     }
     entries.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()).then(a.version.cmp(&b.version)));
     let mut code = String::from("pub static CRATES: &[Crate] = &[\n");
     for e in &entries {
-        code += &format!("    Crate {{ name: {:?}, version: {:?}, licence: {:?}, texts: &{:?} }},\n", e.name, e.version, e.licence, e.texts);
+        code += &format!("    Crate {{ name: {:?}, version: {:?}, license: {:?}, texts: &{:?} }},\n", e.name, e.version, e.license, e.texts);
     }
     code += "];\npub static TEXTS: &[&str] = &[\n";
     for t in &texts {
@@ -124,11 +124,11 @@ fn gz_files(dir: &Path, files: &mut Vec<PathBuf>) {
     }
 }
 
-fn licence_files(dir: &Path) -> Vec<PathBuf> {
+fn license_files(dir: &Path) -> Vec<PathBuf> {
     let mut files = Vec::new();
     for e in fs::read_dir(dir).into_iter().flatten().flatten() {
         let upper = e.file_name().to_string_lossy().to_uppercase();
-        if !LICENCE_FILES.iter().any(|p| upper.starts_with(p)) {
+        if !LICENSE_FILES.iter().any(|p| upper.starts_with(p)) {
             continue;
         }
         let path = e.path();
@@ -142,7 +142,7 @@ fn licence_files(dir: &Path) -> Vec<PathBuf> {
 }
 
 /// The `license` from a crate's manifest, or from its workspace's when it inherits it.
-fn licence(dir: &Path) -> String {
+fn license(dir: &Path) -> String {
     for d in dir.ancestors().take(4) {
         let Ok(manifest) = fs::read_to_string(d.join("Cargo.toml")) else { continue };
         if let Some(l) = manifest.lines().find_map(|l| l.trim().strip_prefix("license = \"")?.strip_suffix('"').map(str::to_string)) {

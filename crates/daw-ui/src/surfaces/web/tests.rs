@@ -175,13 +175,13 @@ fn undo_points_and_blocks_make_one_step() {
 }
 
 #[test]
-fn a_track_with_no_colour_sends_reapers_zero() {
+fn a_track_with_no_color_sends_reapers_zero() {
     let (mut s, id) = serving(2);
     s.project.tracks[0].color = None;
     s.project.tracks[1].color = Some(daw_core::Rgb(0xFF0000));
     let a = ask(&mut s, id, 1, "TRACK/1;TRACK/2", 0.1);
-    let colour = |line: &str| line.split('\t').nth(13).unwrap().to_string();
+    let color = |line: &str| line.split('\t').nth(13).unwrap().to_string();
     let lines: Vec<&str> = a.lines().collect();
-    assert_eq!(colour(lines[0]), "0", "{a}");
-    assert_eq!(colour(lines[1]), (0x0100_0000u32 | 0xFF).to_string(), "REAPER's 0x01BBGGRR: {a}");
+    assert_eq!(color(lines[0]), "0", "{a}");
+    assert_eq!(color(lines[1]), (0x0100_0000u32 | 0xFF).to_string(), "REAPER's 0x01BBGGRR: {a}");
 }

@@ -38,7 +38,7 @@ const TEMPO: u8 = 0x18;
 const SET_TEMPO: u8 = 0x19;
 const UNDO: u8 = 0x20;
 const REDO: u8 = 0x21;
-const QUANTISE: u8 = 0x22;
+const QUANTIZE: u8 = 0x22;
 const AUTO: u8 = 0x23;
 const NAV_TRACKS: u8 = 0x30;
 const NAV_BANKS: u8 = 0x31;
@@ -183,7 +183,7 @@ impl KompleteKontrol {
         self.version = version.clamp(1, VERSION);
         self.ccs = [None; 128];
         self.sent.clear();
-        self.cc(out, QUANTISE, 1);
+        self.cc(out, QUANTIZE, 1);
         self.cc(out, TEMPO, 1);
         self.cc(out, NAV_CLIPS, 3);
         self.sysex(out, SURFACE_CONFIG, 1, 0, |b| b.extend_from_slice(b"track_orientation"));
@@ -338,7 +338,7 @@ impl Surface for KompleteKontrol {
             TEMPO => cmd("tap-tempo"),
             UNDO => cmd("undo"),
             REDO => cmd("redo"),
-            QUANTISE => cmd("notes-quantise"),
+            QUANTIZE => cmd("notes-quantize"),
             AUTO => cmd(if view.transport().writing { "auto-mode-read" } else { "auto-mode-latch" }),
             NAV_TRACKS if self.fx_mixer => acts.push(Act::FxStep(step.signum())),
             NAV_TRACKS => acts.push(Act::Track(step.signum())),

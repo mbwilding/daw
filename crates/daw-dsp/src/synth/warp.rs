@@ -1,7 +1,7 @@
 //! An oscillator's warps: bending where its cycle is read, or shaping what's read.
 
 use daw_core::curve::Curve;
-use daw_core::synthesiser::{FmKind, Warp};
+use daw_core::synthesizer::{FmKind, Warp};
 use std::f32::consts::{FRAC_PI_2, PI, TAU};
 
 /// A cycle bent from point `t` by `w` at `a`, with `src` the source's level and `remap` the
@@ -19,7 +19,7 @@ fn bent(w: Warp, a: f32, t: f32, src: f32, remap: &Curve) -> f32 {
     let asym = |m: f32| if t < m { 0.5 * t / m } else { 0.5 + 0.5 * (t - m) / (1.0 - m) };
     match w {
         Warp::Sync | Warp::WindowSync => (t * (1.0 + a * 15.0)).fract(),
-        Warp::Quantise => {
+        Warp::Quantize => {
             let q = 2.0 + (1.0 - a) * (1.0 - a) * 254.0;
             (t * q).floor() / q
         }
@@ -169,7 +169,7 @@ mod tests {
         }
         let st = &mut 0.0;
         assert!((out(Warp::Drive, 1.0, 0.0, 1.0, 0.0, st, 48_000.0) - 1.0).abs() < 1e-5);
-        let stepped = (0..1000).map(|i| phase(Warp::Quantise, 0.9, i as f32 / 1000.0, 0.0, &line)).collect::<Vec<_>>();
+        let stepped = (0..1000).map(|i| phase(Warp::Quantize, 0.9, i as f32 / 1000.0, 0.0, &line)).collect::<Vec<_>>();
         assert!(stepped.windows(2).filter(|w| w[0] != w[1]).count() < 10);
     }
 

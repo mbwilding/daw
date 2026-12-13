@@ -6,7 +6,7 @@ use super::instrument::Inst;
 use crate::app::State;
 use crate::kit::{Gesture, on_menu, text_button};
 use crate::theme::*;
-use daw_core::synthesiser::{OscMode, Synthesiser};
+use daw_core::synthesizer::{OscMode, Synthesizer};
 use daw_dsp::synth::formula;
 use daw_dsp::synth::tables::CYCLE;
 use daw_dsp::synth::wavetable_edit::{self, BinDraw, Frame, Import, MAX_FRAMES, Morph, Part, Process, SortBy, SpectrumOp, Tool};
@@ -122,7 +122,7 @@ impl WtEditor {
 }
 
 /// The frames an oscillator plays now, to start editing from.
-fn frames_of(s: &State, syn: &Synthesiser, o: usize) -> Vec<Frame> {
+fn frames_of(s: &State, syn: &Synthesizer, o: usize) -> Vec<Frame> {
     let osc = &syn.oscs[o];
     let audio = syn.oscs.audio[o].as_ref().and_then(|p| s.media.get(p)).map(|c| daw_engine::source_audio(&c));
     let table = match audio.as_ref() {
@@ -135,7 +135,7 @@ fn frames_of(s: &State, syn: &Synthesiser, o: usize) -> Vec<Frame> {
 
 impl State {
     pub fn open_table_editor(&mut self, at: Inst, osc: usize) {
-        let Some(syn) = self.synthesiser(at).filter(|x| x.oscs.has(osc)) else { return };
+        let Some(syn) = self.synthesizer(at).filter(|x| x.oscs.has(osc)) else { return };
         let frames = frames_of(self, syn, osc);
         let selected = ((syn.oscs[osc].position * (frames.len() - 1) as f32).round() as usize).min(frames.len() - 1);
         self.wt_editor = Some(Box::new(WtEditor {
@@ -178,7 +178,7 @@ impl State {
     pub fn save_table(&mut self) -> Result<PathBuf, String> {
         let Some(e) = self.wt_editor.as_ref() else { return Err("no table is open".into()) };
         let (at, o) = (e.at, e.osc);
-        if !self.synthesiser(at).is_some_and(|x| x.oscs.has(o)) {
+        if !self.synthesizer(at).is_some_and(|x| x.oscs.has(o)) {
             return Err("that oscillator isn't there any more".into());
         }
         let samples = wavetable_edit::export(&e.frames);
@@ -499,7 +499,7 @@ fn draw_at(e: &mut WtEditor, x: f32, y: f32) {
 }
 
 pub const PROCESSES: [(&str, &str); 10] = [
-        ("normalise", "Normalise"),
+        ("normalize", "Normalize"),
         ("dc", "Remove DC"),
         ("flipv", "Flip upside down"),
         ("fliph", "Flip back to front"),
@@ -521,7 +521,7 @@ fn process_menu() -> PopupMenu {
 
 fn process_of(id: &str, cell: usize, grid: usize) -> Option<Process> {
     Some(match id {
-        "normalise" => Process::Normalise,
+        "normalize" => Process::Normalize,
         "dc" => Process::RemoveDc,
         "flipv" => Process::FlipVertical,
         "fliph" => Process::FlipHorizontal,
@@ -538,7 +538,7 @@ fn process_of(id: &str, cell: usize, grid: usize) -> Option<Process> {
 pub const SORTS: [(&str, &str); 8] = [("s-peak", "By loudest harmonic"), ("s-centroid", "By brightness"), ("s-amount", "By peak level"), ("s-count", "By harmonics used"), ("s-high", "By highest harmonic"), ("s-fund", "By fundamental"), ("s-random", "Shuffle"), ("s-reverse", "Reverse")];
 pub const MORPHS: [(&str, &str); 5] = [("m-cross", "Crossfade"), ("m-spec", "Spectral"), ("m-specf", "Spectral, no fundamental"), ("m-specp", "Spectral, phases zeroed"), ("m-undo", "Take the morph out")];
 pub const MORE: [(&str, &str); 12] = [
-        ("same", "Normalise all alike"),
+        ("same", "Normalize all alike"),
         ("nofund", "Remove the fundamental"),
         ("nolow", "Remove harmonics under the grid"),
         ("nudge", "Nudge the fundamental"),
@@ -577,8 +577,8 @@ pub const SPECTRUM_OPS: [(&str, &str); 11] = [
         ("clear-hf", "Clear above the grid"),
         ("clear-lf", "Clear below the grid"),
         ("saw", "Saw"),
-        ("rand-low", "Randomise the grid's harmonics"),
-        ("rand-all", "Randomise every harmonic"),
+        ("rand-low", "Randomize the grid's harmonics"),
+        ("rand-all", "Randomize every harmonic"),
         ("gaps", "Random gaps"),
         ("fade", "Fade upwards"),
         ("oct-up", "Octave up"),
@@ -638,7 +638,7 @@ fn run_all(s: &mut State, id: &str) {
                     wavetable_edit::remove_morph(t, &keys);
                 }
             }
-            "same" => wavetable_edit::normalise_same(t),
+            "same" => wavetable_edit::normalize_same(t),
             "nofund" => wavetable_edit::remove_fundamental(t),
             "nolow" => wavetable_edit::remove_low_spectra(t, grid),
             "nudge" => wavetable_edit::nudge_fundamental(t),
@@ -703,8 +703,8 @@ fn run_spectrum(s: &mut State, id: &str) {
             "clear-hf" => SpectrumOp::ClearHf(grid),
             "clear-lf" => SpectrumOp::ClearLf(grid),
             "saw" => SpectrumOp::Saw,
-            "rand-low" => SpectrumOp::RandomiseLow { bins: grid, half: true, seed },
-            "rand-all" => SpectrumOp::RandomiseAll(seed),
+            "rand-low" => SpectrumOp::RandomizeLow { bins: grid, half: true, seed },
+            "rand-all" => SpectrumOp::RandomizeAll(seed),
             "gaps" => SpectrumOp::Gaps(seed),
             "fade" => SpectrumOp::ProgressiveFade,
             "oct-up" => SpectrumOp::OctaveUp,

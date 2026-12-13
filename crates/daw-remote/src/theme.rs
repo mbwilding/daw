@@ -62,7 +62,7 @@ pub fn glow(color: Color, blur: f32, alpha: f32) -> Shadow {
     Shadow { blur, color: color.alpha(alpha), ..Shadow::default() }
 }
 
-/// REAPER's track colour (Windows byte order with a flag for set), or `None` for none.
+/// REAPER's track color (Windows byte order with a flag for set), or `None` for none.
 pub fn reaper_color(c: u32) -> Option<Color> {
     (c & 0x0100_0000 != 0).then(|| hex((c & 0xFF) << 16 | (c & 0xFF00) | (c >> 16 & 0xFF)))
 }

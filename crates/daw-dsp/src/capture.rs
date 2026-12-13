@@ -267,7 +267,7 @@ pub fn level(back: &[f32]) -> Level {
 
 /// What measures the round trip: a quarter second of silence, then half a second of sweep
 /// from 50 Hz to 10 kHz, then silence for it to come back in. Its sharp autocorrelation pins
-/// the delay to a frame even through gear that colours it.
+/// the delay to a frame even through gear that colors it.
 pub fn ping(rate: f32) -> Vec<f32> {
     let mut out = Vec::with_capacity(rate as usize);
     silence(&mut out, rate, 0.25);

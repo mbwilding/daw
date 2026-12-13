@@ -290,7 +290,7 @@ mod tests {
         let mut s = State::new();
         assert!(!call(&mut s, "command", json!({ "id": "add-track" })).0);
         let id = s.project.tracks[0].id;
-        s.add_instrument(id, "Synthesiser");
+        s.add_instrument(id, "Synthesizer");
         s.add_fx(Some(id), "Compressor");
         let (err, text) = call(&mut s, "midi_learn", json!({ "action": "set", "track": id.0, "slot": 1, "param": "threshold", "control": { "cc": { "channel": 0, "number": 74 } }, "min": 0.2 }));
         assert!(!err, "{text}");
@@ -300,7 +300,7 @@ mod tests {
         assert_eq!(listed["mappings"].as_array().unwrap().len(), 2, "{text}");
         assert_eq!(listed["mappings"][0]["param_name"], "Threshold");
         assert_eq!(listed["mappings"][0]["min"], 0.2f32 as f64);
-        assert!(s.midi_messages([[0xE1, 0, 0]], 0.0), "pitch bend moves the synthesiser");
+        assert!(s.midi_messages([[0xE1, 0, 0]], 0.0), "pitch bend moves the synthesizer");
         assert!(s.midi_messages([[0xB0, 74, 127]], 0.0), "the controller moves the compressor");
         let (err, _) = call(&mut s, "midi_learn", json!({ "action": "remove", "track": id.0, "slot": 1, "param": "Threshold" }));
         assert!(!err);
@@ -318,10 +318,10 @@ mod tests {
         s.path = Some(dir.join("song.daw"));
         assert!(!call(&mut s, "command", json!({ "id": "add-track" })).0);
         let id = s.project.tracks[0].id;
-        s.add_instrument(id, "Synthesiser");
+        s.add_instrument(id, "Synthesizer");
         let steps = json!([
             { "do": "formula", "text": "sin(pi*x*(1+z*3))" },
-            { "do": "menu", "menu": "all", "item": "normalise" },
+            { "do": "menu", "menu": "all", "item": "normalize" },
             { "do": "menu", "menu": "frames", "item": "reduce" },
             { "do": "export", "path": dir.join("out.wav").display().to_string() },
         ]);
@@ -332,7 +332,7 @@ mod tests {
         let (err, text) = call(&mut s, "synth_wavetable", json!({ "track": id.0, "osc": 1, "steps": steps }));
         assert!(!err, "{text}");
         assert!(text.contains("\"frames\": 32"), "{text}");
-        let syn = s.synthesiser(crate::views::instrument::Inst { track: id, slot: 0 }).unwrap();
+        let syn = s.synthesizer(crate::views::instrument::Inst { track: id, slot: 0 }).unwrap();
         assert_eq!(syn.oscs[1].cycle, Some(2048));
         let file = syn.oscs.audio[1].clone().unwrap();
         assert!(file.starts_with(dir.join("Wavetables")) && file.exists());
@@ -568,7 +568,7 @@ mod tests {
     }
 
     #[test]
-    fn hits_become_stretch_markers_that_quantise_and_render_stretched() {
+    fn hits_become_stretch_markers_that_quantize_and_render_stretched() {
         let dir = daw_core::scratch::path("daw-mcp-stretch");
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
@@ -609,7 +609,7 @@ mod tests {
         s.lives.lane_width.set(4000.0);
         s.bars = 2.0;
         s.grid = crate::grid::Grid::parse("1/16").unwrap();
-        assert!(!call(&mut s, "command", json!({ "id": "stretch-quantise" })).0);
+        assert!(!call(&mut s, "command", json!({ "id": "stretch-quantize" })).0);
         let item = s.project.tracks[0].items[0].clone();
         let on_grid = |t: f64| (crate::views::arrange::grid_snap(&s, t) - t).abs() < 1e-9;
         assert!(item.stretch[1..4].iter().all(|m| on_grid(item.take_to_time(m.pos))), "{:?}", item.stretch);
@@ -701,7 +701,7 @@ mod tests {
         let at = |k: usize| slices.items[0].note_secs(&s.project.tempo, notes[k].start);
         assert!((at(1) - 0.3).abs() < 0.005 && (at(2) - 0.8).abs() < 0.005, "{} {}", at(1), at(2));
         assert!(notes[0].velocity < notes[3].velocity && notes[3].velocity < notes[1].velocity, "velocity follows each slice's peak: {notes:?}");
-        let Some(daw_core::instrument::Instrument::Synthesiser(synth)) = &slices.fx[0].instrument else { panic!("a sampler on the slices track") };
+        let Some(daw_core::instrument::Instrument::Synthesizer(synth)) = &slices.fx[0].instrument else { panic!("a sampler on the slices track") };
         assert_eq!((synth.oscs.audio[0].as_deref(), synth.oscs.slices[0].len()), (Some(wav.as_path()), 4));
         assert!(!call(&mut s, "edit", json!({ "edit": { "Mute": { "id": id, "on": true } } })).0);
         let heard = daw_engine::render_range(&s.project, rate, &s.catalog, |p| s.media.get(p), (0.0, 1.0), 0.0, |_| {});
@@ -851,7 +851,7 @@ mod tests {
         };
         let spec = json!({
             "path": dir.join("$project $regionnumber $region"), "bounds": { "kind": "regions" }, "format": "wav24", "tail": 0.0,
-            "rate": 44100, "mono": true, "fade_out": 0.1, "normalise": { "measure": "lufs", "target": -20.0 }, "limit": -1.0,
+            "rate": 44100, "mono": true, "fade_out": 0.1, "normalize": { "measure": "lufs", "target": -20.0 }, "limit": -1.0,
             "dither": true, "metadata": { "artist": "Tester" }, "cues": true, "keep_existing": true, "wait": true,
         });
         let mut dry = spec.clone();

@@ -267,7 +267,7 @@ mod tests {
     }
 
     #[test]
-    fn master_preserves_quiet_audio_between_cancelling_tracks() {
+    fn master_preserves_quiet_audio_between_canceling_tracks() {
         let tracks = ["positive", "quiet", "negative"].map(|name| format!("<TRACK
           <ITEM
             LENGTH 1

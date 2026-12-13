@@ -1,4 +1,4 @@
-//! The Synthesiser's voices. Runs on the audio thread: never allocates once built.
+//! The Synthesizer's voices. Runs on the audio thread: never allocates once built.
 
 pub mod audio;
 pub(crate) mod filter;
@@ -15,7 +15,7 @@ pub use tables::{Wavetable, builtin as wavetable};
 
 use crate::modulate::lfo_at;
 use daw_core::curve::Curve;
-use daw_core::synthesiser::*;
+use daw_core::synthesizer::*;
 use daw_core::strip::{Gains, PanMode, Stage as StripStage, apply, scaled};
 use filter::{Tuned, VoiceFilter, soft};
 use mixer::{Gates, OUT};
@@ -412,7 +412,7 @@ impl LfoRun {
 struct NoiseRun {
     begun: bool,
     head: f64,
-    colour: [[f32; 4]; 2],
+    color: [[f32; 4]; 2],
     tilt: [f32; 2],
 }
 
@@ -661,35 +661,35 @@ fn unison_spread(mode: UnisonMode, j: usize, n: usize, r: f32) -> f32 {
         }
 }
 
-/// How loud unison voice `j` of `n` is by `blend`: the centre one (two for an even count)
+/// How loud unison voice `j` of `n` is by `blend`: the center one (two for an even count)
 /// against the rest, all alike at 0.75.
 fn unison_weight(blend: f32, j: usize, n: usize) -> f32 {
     if n < 3 {
         return 1.0;
     }
-    let centre = if n % 2 == 1 { j == n / 2 } else { j + 1 == n / 2 || j == n / 2 };
+    let center = if n % 2 == 1 { j == n / 2 } else { j + 1 == n / 2 || j == n / 2 };
     let b = blend.clamp(0.0, 1.0);
-    match (centre, b <= 0.75) {
+    match (center, b <= 0.75) {
         (true, true) | (false, false) => 1.0,
         (true, false) => 1.0 - (b - 0.75) * 4.0,
         (false, true) => b / 0.75,
     }
 }
 
-fn colour_noise(c: NoiseColour, st: &mut [f32; 4], white: f32) -> f32 {
+fn color_noise(c: NoiseColor, st: &mut [f32; 4], white: f32) -> f32 {
     match c {
-        NoiseColour::White => white,
-        NoiseColour::Pink => {
+        NoiseColor::White => white,
+        NoiseColor::Pink => {
             st[0] = 0.99765 * st[0] + white * 0.099046;
             st[1] = 0.963 * st[1] + white * 0.2965164;
             st[2] = 0.57 * st[2] + white * 1.0526913;
             (st[0] + st[1] + st[2] + white * 0.1848) * 0.25
         }
-        NoiseColour::Brown => {
+        NoiseColor::Brown => {
             st[3] = (st[3] + white * 0.04).clamp(-1.0, 1.0) * 0.998;
             st[3] * 2.5
         }
-        NoiseColour::Crackle => {
+        NoiseColor::Crackle => {
             if white.abs() > 0.9985 {
                 white.signum()
             } else {
@@ -752,9 +752,9 @@ impl Bounds {
     }
 }
 
-/// One track's Synthesiser and its sounding voices.
+/// One track's Synthesizer and its sounding voices.
 pub struct SynthEngine {
-    s: Synthesiser,
+    s: Synthesizer,
     tables: [Arc<Wavetable>; OSCS],
     audio: [Option<Arc<SourceAudio>>; OSCS],
     spectra: [Option<Arc<Spectra>>; OSCS],
@@ -922,18 +922,18 @@ struct Zone {
 }
 
 impl SynthEngine {
-    pub fn new(s: &Synthesiser, rate: f32) -> SynthEngine {
+    pub fn new(s: &Synthesizer, rate: f32) -> SynthEngine {
         SynthEngine::with_audio(s, rate, Default::default())
     }
 
     /// An engine whose oscillators have `audio`, each from its file.
-    pub fn with_audio(s: &Synthesiser, rate: f32, audio: [Option<Arc<SourceAudio>>; OSCS]) -> SynthEngine {
+    pub fn with_audio(s: &Synthesizer, rate: f32, audio: [Option<Arc<SourceAudio>>; OSCS]) -> SynthEngine {
         let base = s.values();
-        let params = Synthesiser::params();
-        let base_n = std::array::from_fn(|i| params[i].normalise(base[i]));
+        let params = Synthesizer::params();
+        let base_n = std::array::from_fn(|i| params[i].normalize(base[i]));
         let audio: [Option<Arc<SourceAudio>>; OSCS] = std::array::from_fn(|o| {
             let osc = &s.oscs[o];
-            audio[o].as_ref().filter(|a| s.oscs.has(o) && !a.is_empty()).map(|a| audio::prepared(a, osc.fade_ms, osc.normalise, osc.reverse))
+            audio[o].as_ref().filter(|a| s.oscs.has(o) && !a.is_empty()).map(|a| audio::prepared(a, osc.fade_ms, osc.normalize, osc.reverse))
         });
         let slices = std::array::from_fn(|o| match (&audio[o], s.oscs[o].slice_mode) {
             (Some(a), SliceMode::Auto) => audio::onsets(a, s.oscs[o].slice_threshold).to_vec(),
@@ -1090,11 +1090,11 @@ impl SynthEngine {
 
     /// Take new parameter values in place, as when only they changed. Never allocates.
     pub fn set_values(&mut self, values: &[f32; PARAM_COUNT]) {
-        let params = Synthesiser::params();
+        let params = Synthesizer::params();
         for (i, &v) in values.iter().enumerate() {
             self.s.set(i, v);
             self.base[i] = v;
-            self.base_n[i] = params[i].normalise(v);
+            self.base_n[i] = params[i].normalize(v);
         }
     }
 
@@ -1260,7 +1260,7 @@ impl SynthEngine {
     fn note_on(&mut self, channel: u8, pitch: u8, velocity: u8) {
         if self.s.sequencer.on && !self.through {
             if let Some(k) = self.s.sequencer.clip_for(pitch) {
-                let start_in = self.start_in(self.s.sequencer.clips[k].quantise);
+                let start_in = self.start_in(self.s.sequencer.clips[k].quantize);
                 let mut ev = std::mem::take(&mut self.events);
                 self.seq.trigger(k, velocity, &self.s.sequencer, start_in, self.beats * TICKS as f64, &mut ev);
                 return self.play_events(ev);
@@ -1321,9 +1321,9 @@ impl SynthEngine {
         self.events = ev;
     }
 
-    /// Frames until the next of `beats` while the song plays, for a quantised start.
+    /// Frames until the next of `beats` while the song plays, for a quantized start.
     fn start_in(&self, beats: f32) -> f64 {
-        sequence::quantise_wait(self.beats, beats as f64, self.playing) * 60.0 / self.bpm as f64 * self.out_rate as f64
+        sequence::quantize_wait(self.beats, beats as f64, self.playing) * 60.0 / self.bpm as f64 * self.out_rate as f64
     }
 
     fn arp_release(&mut self) {
@@ -1354,7 +1354,7 @@ impl SynthEngine {
                 Some(hz) => self.out_rate as f64 / hz.max(0.01) as f64,
                 None => slot.rate.max(1.0 / 64.0) as f64 * beat,
             };
-            let t = Timing { step, beat, start_in: self.start_in(self.s.arp.quantise), swing: self.s.keyboard.swing as f64 };
+            let t = Timing { step, beat, start_in: self.start_in(self.s.arp.quantize), swing: self.s.keyboard.swing as f64 };
             self.arp.tick(slot, &t, n, &mut ev);
         } else if !self.arp.playing.is_empty() {
             self.arp.release(&mut ev);
@@ -1736,7 +1736,7 @@ impl SynthEngine {
         r.amount * r.scale * x * self.aux_value(v, r)
     }
 
-    /// The audio routes' offset to parameter `target` at each frame, in its normalised units.
+    /// The audio routes' offset to parameter `target` at each frame, in its normalized units.
     fn audio_offsets(&self, v: &Voice, target: usize, n: usize) -> Option<[f32; CTRL]> {
         let mut out: Option<[f32; CTRL]> = None;
         for r in self.audio_routes.iter().filter(|r| r.target as usize == target) {
@@ -1769,8 +1769,8 @@ impl SynthEngine {
                 for r in &self.rack_routes {
                     if let Some((_, _, p)) = rack_param(r.target).filter(|t| t.0 == k && t.1 == i) {
                         let Some(param) = b.params().get(p).copied() else { continue };
-                        let now = param.normalise(b.get(p).unwrap_or(param.default));
-                        b.set(p, param.denormalise((now + self.route_value(&self.voices[newest], r)).clamp(0.0, 1.0)));
+                        let now = param.normalize(b.get(p).unwrap_or(param.default));
+                        b.set(p, param.denormalize((now + self.route_value(&self.voices[newest], r)).clamp(0.0, 1.0)));
                         touched = true;
                     }
                 }
@@ -1802,7 +1802,7 @@ impl SynthEngine {
                 v.lfos[k].tick(l, &a, h, v.held || v.sustained);
             }
         }
-        let params = Synthesiser::params();
+        let params = Synthesizer::params();
         v.vals = self.base;
         let mut acc = [0.0f32; PARAM_COUNT];
         for (i, r) in self.routes.iter().enumerate() {
@@ -1817,7 +1817,7 @@ impl SynthEngine {
         }
         for r in &self.routes {
             let t = r.target as usize;
-            v.vals[t] = params[t].denormalise(self.base_n[t] + acc[t]);
+            v.vals[t] = params[t].denormalize(self.base_n[t] + acc[t]);
         }
         let vc = &self.s.voice_control;
         if vc.cutoff > 0.0 {
@@ -1829,7 +1829,7 @@ impl SynthEngine {
         for (o, osc) in self.s.oscs.iter() {
             if let Some(p) = osc.xy_target.param().filter(|_| osc.manual && matches!(osc.mode, OscMode::Granular | OscMode::Spectral)) {
                 let b = OSC_START + o * OSC_PARAMS;
-                v.vals[b + p] = params[b + p].denormalise(v.vals[b + OSC_XY]);
+                v.vals[b + p] = params[b + p].denormalize(v.vals[b + OSC_XY]);
             }
         }
         if self.s.glide > 0.0 && v.glide_p < 1.0 {
@@ -1934,7 +1934,7 @@ impl SynthEngine {
             for f in x.iter_mut().take(n) {
                 let w0 = random(&mut self.seed) * 2.0 - 1.0;
                 let w1 = w0 + (random(&mut self.seed) * 2.0 - 1.0 - w0) * stereo;
-                *f = [colour_noise(nz.colour, &mut st.colour[0], w0), colour_noise(nz.colour, &mut st.colour[1], w1)];
+                *f = [color_noise(nz.color, &mut st.color[0], w0), color_noise(nz.color, &mut st.color[1], w1)];
             }
         }
         let tilt = vals[b + NOISE_FILTER];
@@ -1980,7 +1980,7 @@ impl SynthEngine {
 
     /// How much the audio routes to an oscillator's tuning speed it up, each frame.
     fn pitch_offsets(&self, v: &Voice, b: usize, n: usize) -> Ramp {
-        let params = Synthesiser::params();
+        let params = Synthesizer::params();
         let mut bend = [1.0f32; CTRL];
         let parts = [(OSC_SEMITONES, 1.0), (OSC_FINE, 0.01), (OSC_COARSE, 1.0)].map(|(p, scale)| (self.audio_offsets(v, b + p, n), (params[b + p].max - params[b + p].min) * scale));
         if parts.iter().all(|p| p.0.is_none()) {
@@ -2542,7 +2542,7 @@ mod tests {
 
     #[test]
     fn a_note_sounds_at_its_pitch_then_fades_after_release() {
-        let mut s = Synthesiser::default();
+        let mut s = Synthesizer::default();
         s.oscs[0].position = 0.0;
         s.oscs[0].random_phase = 0.0;
         s.filters[0].on = false;
@@ -2562,14 +2562,14 @@ mod tests {
     fn parts_reach_their_bus_and_its_rack_and_a_delay_rings_on_after_the_notes() {
         use daw_core::fx::{Builtin, Delay, Utility};
         let quiet = RackFx::new(Builtin::Utility(Utility { gain_db: -48.0, ..Utility::default() }));
-        let level = |f: &dyn Fn(&mut Synthesiser)| {
-            let mut s = Synthesiser::default();
+        let level = |f: &dyn Fn(&mut Synthesizer)| {
+            let mut s = Synthesizer::default();
             f(&mut s);
             let mut e = SynthEngine::new(&s, RATE);
             e.message([0x90, 60, 100]);
             peak(&run(&mut e, 0.3)[4800..])
         };
-        let to_bus = |s: &mut Synthesiser| {
+        let to_bus = |s: &mut Synthesizer| {
             s.oscs[0].out = Out::None;
             s.oscs[0].bus[0] = 1.0;
         };
@@ -2596,7 +2596,7 @@ mod tests {
         assert!(level(&|s| s.effects.filter_outs[0] = FilterOut::None) < 1e-6, "a filter going nowhere is silent");
         assert!(level(&|s| s.effects.racks_on[0] = false) > 0.0);
 
-        let mut s = Synthesiser::default();
+        let mut s = Synthesizer::default();
         s.effects.racks[0].push(RackFx::new(Builtin::Delay(Delay { mix: 0.5, feedback: 0.6, ..Delay::default() })));
         let mut e = SynthEngine::new(&s, RATE);
         e.message([0x90, 60, 100]);
@@ -2614,7 +2614,7 @@ mod tests {
     fn the_chorus_flanger_and_phaser_each_run_in_a_rack() {
         use daw_core::fx::Builtin;
         let render = |kind: Option<&str>| {
-            let mut s = Synthesiser::default();
+            let mut s = Synthesizer::default();
             if let Some(kind) = kind {
                 s.effects.racks[0].push(RackFx::new(Builtin::new(kind).unwrap()));
             }
@@ -2633,7 +2633,7 @@ mod tests {
 
         #[test]
     fn the_arpeggiator_climbs_its_octaves_in_time_and_stops_or_latches() {
-        let mut s = Synthesiser { arp: Arp { on: true, ..Arp::default() }, ..Synthesiser::default() };
+        let mut s = Synthesizer { arp: Arp { on: true, ..Arp::default() }, ..Synthesizer::default() };
         s.arp.slots[0] = ArpSlot { rate: 0.25, octaves: 2, gate: 0.5, ..ArpSlot::default() };
         let mut e = SynthEngine::new(&s, RATE);
         e.set_tempo(120.0);
@@ -2676,7 +2676,7 @@ mod tests {
     fn a_multisample_plays_the_region_for_each_note_and_velocity_at_its_pitch() {
         let tone = |hz: f32| Arc::new(SourceAudio { rate: RATE, frames: (0..48_000).map(|i| [(i as f32 * std::f32::consts::TAU * hz / RATE).sin(); 2]).collect() });
         let region = |root: u8, keys: [u8; 2], velocities: [u8; 2]| Region { path: "x.wav".into(), root, keys, velocities, tune: 0.0, gain_db: 0.0, looped: false, loop_frames: None };
-        let mut s = Synthesiser::default();
+        let mut s = Synthesizer::default();
         s.oscs[0].mode = OscMode::Multisample;
         s.oscs[0].position = 0.0;
         s.filters[0].on = false;
@@ -2703,7 +2703,7 @@ mod tests {
     fn a_macro_linked_to_a_rack_effect_moves_it() {
         use daw_core::fx::{Builtin, Utility};
         let level = |amount: f32| {
-            let mut s = Synthesiser::default();
+            let mut s = Synthesizer::default();
             s.effects.racks[0].push(RackFx::new(Builtin::Utility(Utility::default())));
             s.macros[0] = 1.0;
             s.connect(ModSource::Macro(0), rack_target(0, 0, 0), amount);
@@ -2718,8 +2718,8 @@ mod tests {
     #[test]
     fn oscillators_move_pitch_and_cutoff_at_audio_rate() {
         let rms = |b: &[f32]| (b.iter().map(|x| x * x).sum::<f32>() / b.len() as f32).sqrt();
-        let render = |f: &dyn Fn(&mut Synthesiser)| {
-            let mut s = Synthesiser::default();
+        let render = |f: &dyn Fn(&mut Synthesizer)| {
+            let mut s = Synthesizer::default();
             s.oscs[0].position = 0.0;
             s.oscs[0].random_phase = 0.0;
             s.add_osc();
@@ -2761,7 +2761,7 @@ mod tests {
 
     #[test]
     fn a_trigger_key_loops_its_clip_and_other_keys_move_it() {
-        let mut s = Synthesiser::default();
+        let mut s = Synthesizer::default();
         s.sequencer.on = true;
         let clip = &mut s.sequencer.clips[2];
         clip.set_length(TICKS);
@@ -2793,7 +2793,7 @@ mod tests {
     #[test]
     fn clips_play_in_their_order_and_toggle_when_not_held() {
         let steps = |order: StepOrder, hold: bool, n: usize| {
-            let mut s = Synthesiser::default();
+            let mut s = Synthesizer::default();
             s.sequencer.on = true;
             let clip = &mut s.sequencer.clips[0];
             clip.set_length(TICKS);
@@ -2829,7 +2829,7 @@ mod tests {
 
     #[test]
     fn recording_through_plays_keys_as_played_past_the_clips() {
-        let mut s = Synthesiser::default();
+        let mut s = Synthesizer::default();
         s.sequencer.on = true;
         s.sequencer.clips[0].notes.push(ClipNote { at: 0, length: TICKS, pitch: 7, velocity: 100, muted: false });
         s.sequencer.clips[0].keys = KeySpan::Mono;
@@ -2852,7 +2852,7 @@ mod tests {
         use daw_core::fx::{Builtin, Utility};
         let tone = |hz: f32, i: usize| (i as f32 * std::f32::consts::TAU * hz / RATE).sin();
         let run_split = |split: Split, lanes: &[(u8, f32)], l: f32, r: f32, hz: f32| {
-            let mut s = Synthesiser::default();
+            let mut s = Synthesizer::default();
             s.effects.splits[0] = split;
             s.effects.crossovers[0] = [300.0, 3000.0];
             for &(lane, gain_db) in lanes {
@@ -2889,7 +2889,7 @@ mod tests {
     fn the_direct_bus_waits_for_the_main_racks_delay_and_the_synth_reports_it() {
         use daw_core::fx::Builtin;
         let onset = |rack: bool| {
-            let mut s = Synthesiser::default();
+            let mut s = Synthesizer::default();
             s.oscs[0].out = Out::Direct;
             if rack {
                 s.effects.racks[0].push(RackFx::new(Builtin::new("Limiter").unwrap()));
@@ -2910,7 +2910,7 @@ mod tests {
     fn an_eq_and_a_multiband_in_a_rack_shape_the_sound() {
         use daw_core::fx::Builtin;
         let level = |kind: &str, cut: bool| {
-            let mut s = Synthesiser::default();
+            let mut s = Synthesizer::default();
             s.filters[0].on = false;
             let mut fx = Builtin::new(kind).unwrap();
             fx.seed();
@@ -2935,7 +2935,7 @@ mod tests {
 
     #[test]
     fn a_ratio_multiplies_the_pitch() {
-        let mut s = Synthesiser::default();
+        let mut s = Synthesizer::default();
         s.oscs[0].position = 0.0;
         s.oscs[0].random_phase = 0.0;
         s.oscs[0].pitch_mode = PitchMode::Ratio;
@@ -2949,7 +2949,7 @@ mod tests {
 
     #[test]
     fn an_oscillator_is_silent_outside_its_keys_and_velocities() {
-        let mut s = Synthesiser::default();
+        let mut s = Synthesizer::default();
         s.oscs[0].keys = [0, 59];
         let mut e = SynthEngine::new(&s, RATE);
         e.message([0x90, 60, 100]);
@@ -2965,7 +2965,7 @@ mod tests {
 
     #[test]
     fn unison_spreads_voices_across_the_stereo_field() {
-        let mut s = Synthesiser::default();
+        let mut s = Synthesizer::default();
         s.oscs[0].unison = 7;
         s.oscs[0].detune = 0.3;
         let mut e = SynthEngine::new(&s, RATE);
@@ -2983,7 +2983,7 @@ mod tests {
 
     #[test]
     fn an_lfo_routed_to_pitch_wobbles_it_and_a_macro_moves_the_cutoff() {
-        let mut s = Synthesiser::default();
+        let mut s = Synthesizer::default();
         s.oscs[0].position = 0.0;
         s.filters[0].on = false;
         s.lfos[0].lfo.rate_hz = 1.0;
@@ -2996,7 +2996,7 @@ mod tests {
         assert!(first.abs_diff(second) > 20, "{first} {second}");
 
         let bright = |m: f32| {
-            let mut s = Synthesiser::default();
+            let mut s = Synthesizer::default();
             s.filters[0].cutoff = 200.0;
             s.matrix.clear();
             s.connect(ModSource::Macro(0), (FILTER_START + FILTER_CUTOFF) as u16, 0.5);
@@ -3011,7 +3011,7 @@ mod tests {
 
     #[test]
     fn mono_legato_glides_without_starting_the_envelope_again() {
-        let mut s = Synthesiser::default();
+        let mut s = Synthesizer::default();
         s.voicing.mono = true;
         s.voicing.legato = true;
         s.glide = 0.2;
@@ -3028,7 +3028,7 @@ mod tests {
         assert!(mid > 60.0 && mid < 67.0, "{mid}");
         e.message([0x80, 67, 0]);
         assert_eq!(e.voices[0].note, 60.0, "back to the held note");
-        let mut poly = Synthesiser::default();
+        let mut poly = Synthesizer::default();
         poly.voicing.polyphony = 2;
         let mut e = SynthEngine::new(&poly, RATE);
         for p in [60, 64, 67] {
@@ -3039,12 +3039,12 @@ mod tests {
 
     #[test]
     fn only_the_oscillators_there_are_run() {
-        let play = |s: &Synthesiser| {
+        let play = |s: &Synthesizer| {
             let mut e = SynthEngine::new(s, RATE);
             e.message([0x90, 57, 100]);
             run(&mut e, 0.1)
         };
-        let mut one = Synthesiser::default();
+        let mut one = Synthesizer::default();
         one.oscs[0].random_phase = 0.0;
         let want = play(&one);
         let mut ghost = one.clone();
@@ -3064,7 +3064,7 @@ mod tests {
     fn every_filter_and_warp_stays_finite() {
         for kind in FilterKind::ALL {
             for warp in Warp::ALL {
-                let mut s = Synthesiser::default();
+                let mut s = Synthesizer::default();
                 s.oscs[0].warps = [warp, Warp::Off];
                 s.oscs[0].warp_amounts = [0.7, 0.0];
                 s.add_osc();
@@ -3072,7 +3072,7 @@ mod tests {
                 s.filters[0] = Filter { on: true, kind, resonance: 0.9, drive: 0.5, ..Filter::default() };
                 s.sub.on = true;
                 s.noise.on = true;
-                s.noise.colour = NoiseColour::Pink;
+                s.noise.color = NoiseColor::Pink;
                 let mut e = SynthEngine::new(&s, RATE);
                 e.message([0x90, 48, 127]);
                 let out = run(&mut e, 0.05);
@@ -3085,8 +3085,8 @@ mod tests {
         Arc::new(SourceAudio { rate: RATE, frames: (0..(secs * RATE) as usize).map(|i| [(i as f32 * std::f32::consts::TAU * hz_ / RATE).sin() * 0.8; 2]).collect() })
     }
 
-    fn audio_osc(mode: OscMode) -> Synthesiser {
-        let mut s = Synthesiser::default();
+    fn audio_osc(mode: OscMode) -> Synthesizer {
+        let mut s = Synthesizer::default();
         s.filters[0].on = false;
         s.oscs[0] = Osc { on: true, mode, root: 57, loop_mode: LoopMode::Forward, position: 0.0, random_phase: 0.0, ..Osc::default() };
         s
@@ -3136,10 +3136,10 @@ mod tests {
     }
 
     #[test]
-    fn blend_weighs_the_centre_against_the_outer_voices() {
+    fn blend_weighs_the_center_against_the_outer_voices() {
         assert!((0..5).all(|j| unison_weight(0.75, j, 5) == 1.0), "all alike at 0.75");
         assert_eq!((0..5).map(|j| unison_weight(0.0, j, 5)).collect::<Vec<_>>(), [0.0, 0.0, 1.0, 0.0, 0.0]);
-        assert_eq!((0..4).map(|j| unison_weight(1.0, j, 4)).collect::<Vec<_>>(), [1.0, 0.0, 0.0, 1.0], "two centre voices for an even count");
+        assert_eq!((0..4).map(|j| unison_weight(1.0, j, 4)).collect::<Vec<_>>(), [1.0, 0.0, 0.0, 1.0], "two center voices for an even count");
         assert!((0..2).all(|j| unison_weight(0.0, j, 2) == 1.0), "two voices are always alike");
         assert_eq!(unison_spread(UnisonMode::Exp, 0, 3, 0.5), -1.0);
         assert!(unison_spread(UnisonMode::Inv, 1, 5, 0.5).abs() > unison_spread(UnisonMode::Exp, 1, 5, 0.5).abs());
@@ -3147,7 +3147,7 @@ mod tests {
 
     #[test]
     fn harmonics_and_the_sub_tune_by_their_own_rules() {
-        let mut s = Synthesiser::default();
+        let mut s = Synthesizer::default();
         s.oscs[0] = Osc { on: true, position: 0.0, random_phase: 0.0, pitch_mode: PitchMode::Harmonics, harmonic: 3, ..s.oscs[0] };
         s.filters[0].on = false;
         let mut e = SynthEngine::new(&s, RATE);
@@ -3155,7 +3155,7 @@ mod tests {
         let got = hz_of(&run(&mut e, 0.5)[24_000..]);
         assert!((got - 330.0).abs() < 4.0, "the third harmonic of 110 Hz: {got}");
 
-        let mut s = Synthesiser::default();
+        let mut s = Synthesizer::default();
         s.oscs[0].on = false;
         s.sub = Sub { on: true, shape: SubShape::Sine, octave: -1, ..Sub::default() };
         let mut e = SynthEngine::new(&s, RATE);
@@ -3166,8 +3166,8 @@ mod tests {
 
     #[test]
     fn each_filter_sends_its_output_where_it_is_told() {
-        let level = |f: &dyn Fn(&mut Synthesiser)| {
-            let mut s = Synthesiser::default();
+        let level = |f: &dyn Fn(&mut Synthesizer)| {
+            let mut s = Synthesizer::default();
             s.oscs[0].balance = 1.0;
             s.filters[1] = Filter { on: true, cutoff: 8000.0, ..Filter::default() };
             f(&mut s);
@@ -3186,7 +3186,7 @@ mod tests {
     #[test]
     fn without_the_envelope_a_source_plays_at_once() {
         let first = |env: bool| {
-            let mut s = Synthesiser::default();
+            let mut s = Synthesizer::default();
             s.envs[0].attack = 1.0;
             s.oscs[0].out = Out::Main;
             s.oscs[0].env = env;
@@ -3248,10 +3248,10 @@ mod tests {
 
     #[test]
     fn the_noise_plays_its_file_once_or_round_and_round() {
-        let mut s = Synthesiser::default();
+        let mut s = Synthesizer::default();
         s.oscs[0].on = false;
         s.noise = Noise { on: true, out: Out::Main, random: 0.0, ..Noise::default() };
-        let play = |s: &Synthesiser| {
+        let play = |s: &Synthesizer| {
             let mut e = SynthEngine::new(s, RATE);
             e.set_noise(Some(tone(440.0, 0.1)));
             e.message([0x90, 60, 100]);
@@ -3298,7 +3298,7 @@ mod tests {
     #[test]
     fn the_tuning_moves_the_pitch() {
         let pitch_at = |t: Tuning| {
-            let mut s = Synthesiser::default();
+            let mut s = Synthesizer::default();
             s.oscs[0] = Osc { position: 0.0, random_phase: 0.0, ..s.oscs[0] };
             s.filters[0].on = false;
             s.tuning = t;
@@ -3317,7 +3317,7 @@ mod tests {
     #[test]
     fn oversampling_keeps_the_pitch_and_level() {
         let play = |q: Quality| {
-            let mut s = Synthesiser::default();
+            let mut s = Synthesizer::default();
             s.oscs[0] = Osc { position: 0.0, random_phase: 0.0, ..s.oscs[0] };
             s.quality = q;
             let mut e = SynthEngine::new(&s, RATE);
@@ -3336,7 +3336,7 @@ mod tests {
     #[test]
     fn the_steal_priority_picks_which_note_gives_way() {
         let left = |steal: Steal| {
-            let mut s = Synthesiser::default();
+            let mut s = Synthesizer::default();
             s.voicing.polyphony = 2;
             s.voicing.steal = steal;
             let mut e = SynthEngine::new(&s, RATE);
@@ -3359,7 +3359,7 @@ mod tests {
 
     #[test]
     fn one_voice_per_key_takes_the_old_one_over() {
-        let mut s = Synthesiser::default();
+        let mut s = Synthesizer::default();
         s.voicing.one_per_note = true;
         let mut e = SynthEngine::new(&s, RATE);
         for _ in 0..3 {
@@ -3373,7 +3373,7 @@ mod tests {
 
     #[test]
     fn the_new_sources_give_what_they_say() {
-        let mut s = Synthesiser::default();
+        let mut s = Synthesizer::default();
         s.voice_control.steps[0] = vec![0.25, 0.75];
         let mut e = SynthEngine::new(&s, RATE);
         let mut seen = Vec::new();
@@ -3397,7 +3397,7 @@ mod tests {
 
     #[test]
     fn a_route_slews_scales_and_follows_its_drawn_curve() {
-        let mut s = Synthesiser::default();
+        let mut s = Synthesizer::default();
         let mut r = Route::new(ModSource::Fixed, (OSC_START + OSC_LEVEL) as u16, 1.0);
         r.scale = 0.5;
         r.shape = Some([0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.5]);
@@ -3406,7 +3406,7 @@ mod tests {
         let v = Voice::new(e.base);
         assert!((e.route_value(&v, &e.routes[0]) - 0.25).abs() < 1e-6);
 
-        let mut s = Synthesiser::default();
+        let mut s = Synthesizer::default();
         s.oscs[0].level = 0.0;
         let mut r = Route::new(ModSource::Fixed, (OSC_START + OSC_LEVEL) as u16, 1.0);
         r.slew = [0.5, 0.0];
@@ -3423,7 +3423,7 @@ mod tests {
     #[test]
     fn lfos_run_by_their_kind_direction_and_delay() {
         let at = |f: &dyn Fn(&mut SynthLfo), secs: f32| {
-            let mut s = Synthesiser::default();
+            let mut s = Synthesizer::default();
             s.lfos[0].lfo.rate_hz = 1.0;
             f(&mut s.lfos[0]);
             let mut e = SynthEngine::new(&s, RATE);
@@ -3448,7 +3448,7 @@ mod tests {
     #[test]
     fn beats_envelopes_follow_the_tempo() {
         let level = |bpm: f32| {
-            let mut s = Synthesiser::default();
+            let mut s = Synthesizer::default();
             s.envs[0].attack = 1.0;
             s.envs[0].bpm = true;
             let mut e = SynthEngine::new(&s, RATE);
@@ -3462,7 +3462,7 @@ mod tests {
 
     #[test]
     fn legato_with_mono_off_shares_the_envelope() {
-        let mut s = Synthesiser::default();
+        let mut s = Synthesizer::default();
         s.voicing.legato = true;
         s.envs[0].attack = 1.0;
         let mut e = SynthEngine::new(&s, RATE);

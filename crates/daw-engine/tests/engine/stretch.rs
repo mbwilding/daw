@@ -45,8 +45,8 @@ fn item(position: f64, length: f64) -> Item {
     Item::audio("chord.wav", position, length)
 }
 
-/// The master's gain on a centred track.
-fn centre() -> f32 {
+/// The master's gain on a centered track.
+fn center() -> f32 {
     daw_core::mix::pan_gains(0.0)[0]
 }
 
@@ -174,11 +174,11 @@ fn live_stretched_playback_matches_a_whole_take_stretched_at_once() {
         let want = reference(&src, &warp, frames);
         let span = (480, frames - 480);
         let live = play(&p, &src, start as usize + frames, 256);
-        let heard: Vec<f32> = live[start as usize * 2..].iter().map(|s| s / centre()).collect();
+        let heard: Vec<f32> = live[start as usize * 2..].iter().map(|s| s / center()).collect();
         let e = error(&heard, &want, span);
         assert!(e < 1e-3, "rate {rate}, pitch {pitch}: {e}");
         let odd = play(&p, &src, start as usize + frames, 100);
-        let heard: Vec<f32> = odd[start as usize * 2..].iter().map(|s| s / centre()).collect();
+        let heard: Vec<f32> = odd[start as usize * 2..].iter().map(|s| s / center()).collect();
         let e = error(&heard, &want, span);
         assert!(e < 0.1, "in callbacks of 100 frames, rate {rate}, pitch {pitch}: {e}");
         let rendered = daw_engine::render_range(&p, RATE, &Default::default(), |_| Some(src.clone()), (0.0, (start as usize + frames) as f64 / R), 0.0, |_| {});
@@ -195,7 +195,7 @@ fn a_rate_change_without_preserved_pitch_resamples() {
     let out = play(&project(vec![i]), &src, (1.5 * R) as usize, 256);
     let body = &out[(0.2 * R) as usize * 2..(1.2 * R) as usize * 2];
     assert!(power(body, 220.0) > 100.0 * power(body, 440.0), "an octave down, as on tape");
-    assert!((rms(body) / centre() - 0.5 / 2f32.sqrt()).abs() < 0.01, "at full level: {}", rms(body));
+    assert!((rms(body) / center() - 0.5 / 2f32.sqrt()).abs() < 0.01, "at full level: {}", rms(body));
 }
 
 #[test]
@@ -322,7 +322,7 @@ fn seeking_into_a_stretched_item_plays_it_at_once_in_full() {
     });
     let want = reference(&src, &warp, at as usize + 4800);
     let want = &want[at as usize * 2..];
-    let heard: Vec<f32> = heard.iter().map(|s| s / centre()).collect();
+    let heard: Vec<f32> = heard.iter().map(|s| s / center()).collect();
     let shift = 2f64.powf(2.0 / 12.0);
     for hz in [220.0, 330.0, 495.0] {
         let db = 10.0 * (power(&heard[960..], hz * shift) / power(&want[960..], hz * shift)).log10();
@@ -382,7 +382,7 @@ fn the_play_rate_reads_items_at_the_rate_without_allocating_or_clicking() {
             for _ in 0..40 {
                 assert_no_alloc::assert_no_alloc(|| proc.process(&mut out, 2));
                 engine.poll();
-                left.extend(out.iter().step_by(2).map(|s| s / centre()));
+                left.extend(out.iter().step_by(2).map(|s| s / center()));
             }
         }
         left
@@ -411,7 +411,7 @@ fn reapers_simple_windowed_stretch_plays_live_on_time_and_in_tune() {
     let out = play(&project(vec![slow]), &src, (2.2 * R) as usize, 256);
     let body = &out[(0.3 * R) as usize * 2..(1.8 * R) as usize * 2];
     assert!(power(body, 441.0) > 100.0 * power(body, 220.5), "half speed keeps the pitch");
-    assert!((rms(body) / centre() - 0.5 / 2f32.sqrt()).abs() < 0.05, "at about full level: {}", rms(body) / centre());
+    assert!((rms(body) / center() - 0.5 / 2f32.sqrt()).abs() < 0.05, "at about full level: {}", rms(body) / center());
 
     let mut up = windowed(item(0.0, 2.0));
     up.pitch = 12.0;

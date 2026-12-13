@@ -121,7 +121,7 @@ pub fn amp_view<S: FxHost>(s: &S, owner: Option<TrackId>, slot: usize, a: &Amp) 
         .cursor(if s.ui().fx_grab.is_some() { Cursor::Grabbing } else { Cursor::ResizeNs })
         .on_drag(move |s: &mut S, d: &mut Drag, tx: &mut Tx| grab(s, d, tx, owner, slot, "Drive", hit_amp, drive))
         .mod_drops::<S>(owner, slot, |b, _, _| fx_kit::param_named(b, "Input"));
-    let norm = toggle(&format!("amp-norm-{slot}"), "Normalise", a.normalise, AMBER(), "Bring the capture to a common loudness, from what its file says it plays at", move |s: &mut S| change::<Amp>(s, owner, slot, "Normalise", Gesture::Step, |a| a.normalise = !a.normalise));
+    let norm = toggle(&format!("amp-norm-{slot}"), "Normalize", a.normalize, AMBER(), "Bring the capture to a common loudness, from what its file says it plays at", move |s: &mut S| change::<Amp>(s, owner, slot, "Normalize", Gesture::Step, |a| a.normalize = !a.normalize));
     let b = Builtin::Amp(*a);
     let ok = info.as_ref().and_then(|i| i.as_ref().ok());
     let slim = ok.is_some_and(|i| i.slimmable);

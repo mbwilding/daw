@@ -58,8 +58,8 @@ fn each_shape_passes_and_stops_what_it_should() {
     let shelf = |shape, hz| gain_at(&fx(&[FilterBand { gain_db: 6.0, ..band(shape, 1000.0) }]), hz);
     assert!((shelf(LowShelf, 60.0) - 6.0).abs() < 0.6 && shelf(LowShelf, 12_000.0).abs() < 0.6, "low shelf");
     assert!((shelf(HighShelf, 12_000.0) - 6.0).abs() < 0.6 && shelf(HighShelf, 60.0).abs() < 0.6, "high shelf");
-    let synth = fx(&[FilterBand { kind: daw_core::synthesiser::FilterKind::LowPass24, ..band(Synth, 300.0) }]);
-    assert!(gain_at(&synth, 5000.0) < -20.0, "a Synthesiser type runs too");
+    let synth = fx(&[FilterBand { kind: daw_core::synthesizer::FilterKind::LowPass24, ..band(Synth, 300.0) }]);
+    assert!(gain_at(&synth, 5000.0) < -20.0, "a Synthesizer type runs too");
 }
 
 #[test]

@@ -92,7 +92,7 @@ pub enum Kind {
     Press,
     /// Text, sent only.
     Text,
-    /// REAPER's rotary: above the pattern's rotary centre goes up, below goes down, by how
+    /// REAPER's rotary: above the pattern's rotary center goes up, below goes down, by how
     /// far; nothing is sent back.
     Step,
     /// A whole number.
@@ -264,7 +264,7 @@ impl Pattern {
     }
 
     /// A REAPER `.ReaperOSC` file as a pattern of ours: the actions we have, with their
-    /// addresses, and its rotary centre. Actions we don't have are left out.
+    /// addresses, and its rotary center. Actions we don't have are left out.
     pub fn from_reaper(text: &str) -> Pattern {
         let mut map: BTreeMap<Control, Vec<String>> = BTreeMap::new();
         let mut rotary_center = 0.0;
@@ -441,7 +441,7 @@ mod tests {
         assert_eq!(p.controls[&Control::FxParamValue], ["norm /track/@/fx/@/fxparam/@/value", "norm /fxparam/@/value"], "addresses with several wildcards come in");
         assert_eq!(p.controls[&Control::TrackSendVolume], ["norm /track/@/send/@/volume"]);
         assert_eq!(p.controls.len(), 4, "actions we don't have are left out");
-        assert_eq!(p.rotary_center, 0.5, "the rotary centre comes too");
+        assert_eq!(p.rotary_center, 0.5, "the rotary center comes too");
         let text = daw_core::yaml::to_string(&p).unwrap();
         assert_eq!(Pattern::parse(&text).unwrap(), p, "it's kept as our own YAML");
         assert!(!text.contains("t/play") && text.contains("rotary_center: 0.5"), "{text}");

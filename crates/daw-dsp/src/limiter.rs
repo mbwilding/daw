@@ -13,7 +13,7 @@ use daw_core::fx::{self, LimiterStyle, Shaping};
 /// Error feedback taps for each noise shaping: a gentle notch around 3.5 kHz, an ear weighted
 /// five tap curve, and a nine tap curve after the ear at low levels.
 const BASIC: [f32; 2] = [1.229, -0.49];
-const OPTIMISED: [f32; 5] = [2.033, -2.165, 1.959, -1.590, 0.6149];
+const OPTIMIZED: [f32; 5] = [2.033, -2.165, 1.959, -1.590, 0.6149];
 const WEIGHTED: [f32; 9] = [2.412, -3.370, 3.937, -4.174, 3.353, -2.205, 1.281, -0.569, 0.0847];
 const TAPS: usize = WEIGHTED.len();
 
@@ -21,7 +21,7 @@ const TAPS: usize = WEIGHTED.len();
 pub fn noise_shape(s: Shaping) -> &'static [f32] {
     match s {
         Shaping::Basic => &BASIC,
-        Shaping::Optimised => &OPTIMISED,
+        Shaping::Optimized => &OPTIMIZED,
         Shaping::Weighted => &WEIGHTED,
     }
 }
@@ -711,7 +711,7 @@ mod tests {
             assert!(mid < flat.0 * 0.6, "{s:?} takes noise out of the middle: {mid}");
             assert!(top > flat.1, "{s:?} and puts it at the top: {top}");
         }
-        assert!(shaped(fx::Shaping::Optimised).0 < shaped(fx::Shaping::Basic).0, "optimised goes further than basic");
+        assert!(shaped(fx::Shaping::Optimized).0 < shaped(fx::Shaping::Basic).0, "optimized goes further than basic");
     }
 
     #[test]

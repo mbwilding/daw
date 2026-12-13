@@ -95,7 +95,7 @@ impl Param {
 
     /// From its value to 0 to 1, on a log scale where it's dragged on one, in full precision
     /// so a value survives the trip through VST3's 0 to 1 unchanged.
-    pub fn normalise(&self, v: f64) -> f64 {
+    pub fn normalize(&self, v: f64) -> f64 {
         let span = (self.max - self.min).max(1e-12);
         match &self.what {
             What::Number { def, .. } if self.steps() == 0 && def.log && self.min > 0.0 => ((v.clamp(self.min, self.max) / self.min).ln() / (self.max / self.min).ln()).clamp(0.0, 1.0),
@@ -103,7 +103,7 @@ impl Param {
         }
     }
 
-    pub fn denormalise(&self, n: f64) -> f64 {
+    pub fn denormalize(&self, n: f64) -> f64 {
         let n = n.clamp(0.0, 1.0);
         match &self.what {
             What::Number { def, .. } if self.steps() == 0 && def.log && self.min > 0.0 => self.min * (self.max / self.min).powf(n),
@@ -406,7 +406,7 @@ pub enum ParamEdit {
 
 /// What the audio thread tells an open editor about the sound, never waiting on it.
 pub struct Watch {
-    /// What the editor's analyser asks for, packed, with the top bit set while one shows.
+    /// What the editor's analyzer asks for, packed, with the top bit set while one shows.
     pub asked: AtomicU32,
     /// The loudest input and output on each side since the editor last read them, linear,
     /// as `f32` bits: never negative, so they order as the numbers do.
@@ -417,7 +417,7 @@ pub struct Watch {
     pub count: AtomicU32,
     /// Counts blocks heard while watched, so an editor draws as sound flows.
     pub heard: AtomicU32,
-    /// The tagged blocks of the effect's sound for the analysers, while an editor holds them.
+    /// The tagged blocks of the effect's sound for the analyzers, while an editor holds them.
     pub taps: Mutex<Option<rtrb::Consumer<f32>>>,
 }
 

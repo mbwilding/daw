@@ -25,7 +25,7 @@ pub enum Edit {
     /// How an armed track records, as REAPER's record modes.
     SetRecordMode { id: TrackId, mode: crate::project::RecordMode },
     Rename { id: TrackId, name: String },
-    /// A track's custom colour, or none to draw it in the theme's, as REAPER's track colour.
+    /// A track's custom color, or none to draw it in the theme's, as REAPER's track color.
     Color { id: TrackId, color: Option<Rgb>, #[serde(default)] independent: bool },
     Parent { id: TrackId, parent: Option<TrackId> },
     Collapse { id: TrackId, on: bool },
@@ -75,7 +75,7 @@ pub enum Edit {
     /// A track's own timebase for its items and automation, or the project's with `None`.
     TrackTimebase { id: TrackId, timebase: Option<crate::Timebase> },
     /// What later tempo changes keep when an earlier one changes: their beats, or their time.
-    /// Changing the start tempo honours it here; a whole new map is taken as it comes.
+    /// Changing the start tempo honors it here; a whole new map is taken as it comes.
     TempoTimebase { timebase: crate::Anchor },
     /// What markers keep when the tempo changes, or the project's timebase with `None`.
     MarkerTimebase { timebase: Option<crate::Anchor> },
@@ -209,9 +209,9 @@ pub enum Edit {
     /// trim together; 0 takes them out of their groups. A new group's number is any unused one
     /// (get_state's next_id).
     GroupItems { ids: Vec<ItemId>, group: u64 },
-    /// An item's custom colour, by its id, over its track's, or none.
+    /// An item's custom color, by its id, over its track's, or none.
     ItemColor { id: ItemId, color: Option<Rgb> },
-    /// The custom colour of an item's take, by the item's id and the take's place, over the
+    /// The custom color of an item's take, by the item's id and the take's place, over the
     /// item's, or none.
     TakeColor { id: ItemId, take: usize, color: Option<Rgb> },
     /// Whether the play rate, the transport's and the master's play rate lane, keeps the pitch.
@@ -246,7 +246,7 @@ pub enum Scope {
 }
 
 impl Edit {
-    /// The variant's name, as the edit's JSON keys it, read from its serialisation without
+    /// The variant's name, as the edit's JSON keys it, read from its serialization without
     /// building it.
     pub fn name(&self) -> &'static str {
         use serde::Serialize;
@@ -526,7 +526,7 @@ impl Edit {
 
     /// The shown tracks either side of `gap` among the shown (not folded away) tracks, passing
     /// over track `id` and those inside it.
-    fn neighbours(project: &Project, id: TrackId, gap: usize) -> (Option<TrackId>, Option<TrackId>) {
+    fn neighbors(project: &Project, id: TrackId, gap: usize) -> (Option<TrackId>, Option<TrackId>) {
         let inside = |t: TrackId| t == id || project.is_ancestor(id, t);
         let shown: Vec<TrackId> = project.tracks.iter().filter(|t| !project.hidden(t.id)).map(|t| t.id).collect();
         let above = shown[..gap.min(shown.len())].iter().rev().copied().find(|&t| !inside(t));
@@ -538,7 +538,7 @@ impl Edit {
     /// goes by itself, and the most, as REAPER lets a drag sideways choose. Going one deeper
     /// than the track above puts it in that track, making it a folder.
     pub fn nest_range(project: &Project, id: TrackId, gap: usize) -> (usize, usize, usize) {
-        let (above, below) = Self::neighbours(project, id, gap);
+        let (above, below) = Self::neighbors(project, id, gap);
         let Some(above) = above else { return (0, 0, 0) };
         let deep = project.depth(above);
         let open = project.track(above).is_some_and(|t| !t.collapsed);
@@ -552,7 +552,7 @@ impl Edit {
     /// by itself, kept to [`Edit::nest_range`].
     pub fn move_track_nested(project: &Project, id: TrackId, gap: usize, levels: i32) -> Option<Edit> {
         let inside = |t: TrackId| t == id || project.is_ancestor(id, t);
-        let (above, below) = Self::neighbours(project, id, gap);
+        let (above, below) = Self::neighbors(project, id, gap);
         let (least, alone, most) = Self::nest_range(project, id, gap);
         let depth = (alone as i64 + levels as i64).clamp(least as i64, most as i64) as usize;
         let parent = above.and_then(|a| {
@@ -1594,7 +1594,7 @@ mod tests {
         let mut p = with_tracks(2);
         let (a, b) = (p.tracks[0].id, p.tracks[1].id);
         p.tracks[1].input = Input::Audio { channel: 2, stereo: true };
-        let synth = || vec![FxSlot::instrument(crate::Instrument::Synthesiser(Default::default()))];
+        let synth = || vec![FxSlot::instrument(crate::Instrument::Synthesizer(Default::default()))];
         for owner in [a, b] {
             Edit::SetFx { owner: Some(owner), fx: synth() }.apply(&mut p).unwrap();
         }
@@ -2053,7 +2053,7 @@ mod tests {
     }
 
     #[test]
-    fn colours_set_by_id_and_undo() {
+    fn colors_set_by_id_and_undo() {
         let mut p = with_tracks(1);
         let id = p.tracks[0].id;
         let mut item = Item::audio("a.wav", 0.0, 1.0);
@@ -2063,9 +2063,9 @@ mod tests {
         let item = p.tracks[0].items[0].id;
         let before = p.clone();
         let mut h = History::default();
-        h.apply(&mut p, "Set track colour", Edit::Color { id, color: Some(Rgb(0x112233)), independent: false }).unwrap();
-        h.apply(&mut p, "Set item colour", Edit::ItemColor { id: item, color: Some(Rgb(0x445566)) }).unwrap();
-        h.apply(&mut p, "Set take colour", Edit::TakeColor { id: item, take: 1, color: Some(Rgb(0x778899)) }).unwrap();
+        h.apply(&mut p, "Set track color", Edit::Color { id, color: Some(Rgb(0x112233)), independent: false }).unwrap();
+        h.apply(&mut p, "Set item color", Edit::ItemColor { id: item, color: Some(Rgb(0x445566)) }).unwrap();
+        h.apply(&mut p, "Set take color", Edit::TakeColor { id: item, take: 1, color: Some(Rgb(0x778899)) }).unwrap();
         let t = &p.tracks[0];
         assert_eq!((t.color, t.items[0].color, t.items[0].takes[0].color, t.items[0].takes[1].color), (Some(Rgb(0x112233)), Some(Rgb(0x445566)), None, Some(Rgb(0x778899))));
         assert!(Edit::TakeColor { id: item, take: 2, color: None }.apply(&mut p.clone()).is_err(), "no such take");

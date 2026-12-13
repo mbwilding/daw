@@ -106,14 +106,14 @@ fn session(tracks: usize, synths: usize, secs: f64, rate: u32) -> (Project, Hash
         }
         if k % 3 == 0 {
             let points = (0..=(secs as usize)).map(|s| daw_core::Point::new(s as f64, if s % 2 == 0 { -6.0 } else { 0.0 })).collect();
-            t.automation.push(daw_core::Lane { target: daw_core::Target::Volume, curve: daw_core::Curve::new(points), off: false, items: Vec::new(), trim: false, normalised: false });
+            t.automation.push(daw_core::Lane { target: daw_core::Target::Volume, curve: daw_core::Curve::new(points), off: false, items: Vec::new(), trim: false, normalized: false });
         }
         p.tracks.push(t);
     }
     for k in 0..synths {
         let mut t = p.new_track();
         t.name = format!("Synth {}", k + 1);
-        t.fx.push(daw_core::FxSlot::instrument(daw_core::Instrument::Synthesiser(Default::default())));
+        t.fx.push(daw_core::FxSlot::instrument(daw_core::Instrument::Synthesizer(Default::default())));
         let beats = secs * p.tempo.bpm / 60.0;
         let notes = (0..(beats * 2.0) as usize).flat_map(|n| [0u8, 4, 7, 11].map(|i| Note { start: n as f64 * 0.5, length: 0.45, pitch: 48 + ((k % 24) * 5 % 24) as u8 + i, velocity: 100, id: 0, muted: false, channel: 0 })).collect();
         t.items.push(Item::midi(0.0, secs, notes));

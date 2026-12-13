@@ -74,6 +74,6 @@ pub fn check(key: &str, label: &str, on: bool) -> El {
 }
 
 /// A form row: `name` on the left, `control` on the right, `gap` points apart at least.
-pub fn labelled(name: &str, gap: f32, control: El) -> El {
+pub fn labeled(name: &str, gap: f32, control: El) -> El {
     row().w_full().gap(gap).center_y().justify_between().child(text(name).font(BODY).color(TEXT_2()).truncate().min_w(0.0)).child(control)
 }

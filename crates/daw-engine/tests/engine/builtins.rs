@@ -167,6 +167,6 @@ fn the_limiters_soft_clip_and_emphasis_change_what_it_plays() {
     assert!(rms(window(&clipped, 0.3, 1.2)) > rms(window(&plain, 0.3, 1.2)) * 1.01, "the soft clip shaves peaks first, so it plays louder");
     let source = hits();
     let flat = punch(&through(Some(limiter(0.0, 0.0)), &source));
-    let emphasised = punch(&through(Some(limiter(0.0, 1.0)), &source));
-    assert!(emphasised > flat * 1.05, "emphasis keeps more of the attacks through the limiting: {emphasised} {flat}");
+    let emphasized = punch(&through(Some(limiter(0.0, 1.0)), &source));
+    assert!(emphasized > flat * 1.05, "emphasis keeps more of the attacks through the limiting: {emphasized} {flat}");
 }

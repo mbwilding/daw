@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct GroupId(pub u64);
 
-/// A named, coloured group of tracks. Membership is on each track.
+/// A named, colored group of tracks. Membership is on each track.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct Group {
     /// 0 for a new group: it gets an id when added.
@@ -322,7 +322,7 @@ pub fn linked_items(p: &Project, seeds: &[ItemId], rule: MediaMatch) -> Vec<Item
 
 /// `other` with the change from `old` to `new` made to it as well: the same moves of its start,
 /// end and offset, the same lane step when it has `lanes` to step through, and the same value
-/// of anything else that changed (fades, gain, mute, colour, rate and the rest). Its takes
+/// of anything else that changed (fades, gain, mute, color, rate and the rest). Its takes
 /// stay its own.
 pub fn mirror(old: &Item, new: &Item, other: &Item, lanes: Option<usize>) -> Item {
     let mut o = other.clone();

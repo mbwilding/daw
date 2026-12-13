@@ -1,5 +1,5 @@
 //! The hot loops: a matrix product over frames and the transcendental activations. Each has a
-//! plain body the compiler vectorises and, on x86, an AVX2 and FMA copy picked at run time.
+//! plain body the compiler vectorizes and, on x86, an AVX2 and FMA copy picked at run time.
 
 const NATIVE_FMA: bool = cfg!(target_arch = "aarch64");
 
@@ -222,7 +222,7 @@ slice_op!(silu, silu_wide, silu1);
 
 const MAGIC: f32 = 12_582_912.0;
 
-/// `e^x` to within a couple of units in the last place, branch free so it vectorises.
+/// `e^x` to within a couple of units in the last place, branch free so it vectorizes.
 #[inline(always)]
 fn exp1<const F: bool>(x: f32) -> f32 {
     let x = x.clamp(-87.0, 88.0);

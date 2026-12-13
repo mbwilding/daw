@@ -1,6 +1,6 @@
-//! The EQ's natural and linear phase paths. The bands' analogue responses are multiplied
+//! The EQ's natural and linear phase paths. The bands' analog responses are multiplied
 //! together for each part of the stereo signal they work on and played through FFT
-//! convolution: natural phase keeps the analogue phase, linear phase drops it.
+//! convolution: natural phase keeps the analog phase, linear phase drops it.
 
 use crate::analog;
 use crate::detect::Lookahead;

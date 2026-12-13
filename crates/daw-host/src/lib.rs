@@ -75,19 +75,19 @@ impl ParamInfo {
     /// Bind a REAPER lane once, including every repeat's underlying pattern.
     pub fn resolve_lane(&self, lane: &mut daw_core::Lane) {
         let daw_core::Target::Param { param, .. } = &mut lane.target else { return };
-        if !lane.normalised { return }
+        if !lane.normalized { return }
         *param = self.id;
         for point in lane.curve.points.iter_mut().chain(lane.items.iter_mut().flat_map(|i| &mut i.pattern.points)) {
-            point.value = self.denormalise(point.value);
+            point.value = self.denormalize(point.value);
         }
-        lane.normalised = false;
+        lane.normalized = false;
     }
 
-    pub fn normalise(&self, v: f64) -> f64 {
+    pub fn normalize(&self, v: f64) -> f64 {
         if self.max > self.min { ((v - self.min) / (self.max - self.min)).clamp(0.0, 1.0) } else { 0.0 }
     }
 
-    pub fn denormalise(&self, t: f64) -> f64 {
+    pub fn denormalize(&self, t: f64) -> f64 {
         let t = t.clamp(0.0, 1.0);
         let t = if self.steps > 0 { (t * self.steps as f64).round() / self.steps as f64 } else { t };
         self.min + (self.max - self.min) * t

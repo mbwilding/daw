@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct TrackId(pub u64);
 
-/// A colour, saved as `#RRGGBB`.
+/// A color, saved as `#RRGGBB`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct Rgb(pub u32);
 
@@ -23,7 +23,7 @@ impl schemars::JsonSchema for Rgb {
     }
 
     fn json_schema(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
-        schemars::json_schema!({ "type": "string", "pattern": "^#[0-9A-Fa-f]{6}$", "description": "A colour as #RRGGBB." })
+        schemars::json_schema!({ "type": "string", "pattern": "^#[0-9A-Fa-f]{6}$", "description": "A color as #RRGGBB." })
     }
 }
 
@@ -31,7 +31,7 @@ impl<'de> Deserialize<'de> for Rgb {
     fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
         let text = String::deserialize(d)?;
         let hex = text.strip_prefix('#').unwrap_or(&text);
-        u32::from_str_radix(hex, 16).map(Rgb).map_err(|_| serde::de::Error::custom(format!("not a colour: {text}")))
+        u32::from_str_radix(hex, 16).map(Rgb).map_err(|_| serde::de::Error::custom(format!("not a color: {text}")))
     }
 }
 
@@ -457,7 +457,7 @@ pub struct Note {
 }
 
 /// A controller value at a beat from the start of its source. Controllers 0 to 127 are MIDI
-/// CCs; [`Cc::PITCH_BEND`] is the pitch wheel, centred at 64.
+/// CCs; [`Cc::PITCH_BEND`] is the pitch wheel, centered at 64.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct Cc {
     pub beat: f64,
@@ -804,7 +804,7 @@ pub struct Take {
     /// over the item without splitting or stretching it.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub guides: Vec<f64>,
-    /// Its custom colour, over its item's and track's, as REAPER's take colour.
+    /// Its custom color, over its item's and track's, as REAPER's take color.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub color: Option<Rgb>,
 }
@@ -936,7 +936,7 @@ pub struct Item {
     pub takes: Vec<Take>,
     pub active_take: usize,
     pub muted: bool,
-    /// Overrides the track colour.
+    /// Overrides the track color.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub color: Option<Rgb>,
     /// What a tempo change does to it, or its track's choice.
@@ -1750,9 +1750,9 @@ impl Item {
         self.takes.get(self.active_take)
     }
 
-    /// The custom colour it's drawn in: its playing take's, its own, then its track's `track`,
-    /// as REAPER's take colours override item colours, which override track colours.
-    /// [`Item::shown_color`] from only the colours `by` allows.
+    /// The custom color it's drawn in: its playing take's, its own, then its track's `track`,
+    /// as REAPER's take colors override item colors, which override track colors.
+    /// [`Item::shown_color`] from only the colors `by` allows.
     pub fn tinted(&self, track: Option<Rgb>, by: crate::settings::TintBy) -> Option<Rgb> {
         self.take().and_then(|t| t.color).filter(|_| by.take).or(self.color.filter(|_| by.item)).or(track.filter(|_| by.track))
     }
@@ -2060,10 +2060,10 @@ pub fn hears((port, channel): (u32, u8), key: u32, status: u8) -> bool {
 pub struct Track {
     pub id: TrackId,
     pub name: String,
-    /// Its custom colour, or none to draw in the theme's, as REAPER's.
+    /// Its custom color, or none to draw in the theme's, as REAPER's.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub color: Option<Rgb>,
-    /// A direct colour choice on a nested track survives folder recolouring.
+    /// A direct color choice on a nested track survives folder recoloring.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub color_override: bool,
     pub volume_db: f32,
@@ -2655,7 +2655,7 @@ pub struct Master {
 }
 
 impl Master {
-    /// The master's gain stage, balanced with the centre at unity whatever the tracks' law,
+    /// The master's gain stage, balanced with the center at unity whatever the tracks' law,
     /// then its mono mode and mute.
     pub fn strip(&self) -> crate::strip::MasterStage {
         let stage = crate::strip::Stage { mode: self.pan_mode, law: self.pan_law, db: self.volume_db, pan: self.pan, polarity: self.polarity, ..Default::default() };
@@ -2683,7 +2683,7 @@ pub struct Region {
     pub name: String,
     pub start: f64,
     pub end: f64,
-    /// Its custom colour, or none for the theme's.
+    /// Its custom color, or none for the theme's.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub color: Option<Rgb>,
     /// Its row of the region render matrix.
@@ -2757,7 +2757,7 @@ pub struct Marker {
     /// Which of the ruler's marker lanes it sits in, from the top, as REAPER 7's ruler lanes.
     #[serde(default, skip_serializing_if = "crate::serde_util::is_default")]
     pub lane: u16,
-    /// Its custom colour, or none for the theme's.
+    /// Its custom color, or none for the theme's.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub color: Option<Rgb>,
 }

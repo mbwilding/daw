@@ -111,12 +111,12 @@ impl State {
         let style = Style::Custom(draft, self.grid);
         let tempo = self.project.tempo.clone();
         self.cancel_timing();
-        let (keep_alive, cancelled) = std::sync::mpsc::channel();
+        let (keep_alive, canceled) = std::sync::mpsc::channel();
         let result = self.on_thread("timing-selection", move || {
             let map = TempoMap::new(tempo);
             let mut passes = Vec::new();
             for group in jobs {
-                if matches!(cancelled.try_recv(), Err(TryRecvError::Disconnected)) { break }
+                if matches!(canceled.try_recv(), Err(TryRecvError::Disconnected)) { break }
                 let (lead, clip) = &group[0];
                 let link = (lead.id, lead.active_take);
                 let fixed: Vec<_> = group.iter().skip(1).flat_map(|(it,_)| it.stretch.iter().map(|m| it.take_to_time(m.pos))).collect();
@@ -225,7 +225,7 @@ pub(crate) fn panel(s: &State) -> Option<El> {
     } else { policy(s, track) };
     let record = row().center_y().gap(6.0).child(label("After recording"))
         .child(picker("timing-after", policy_label, 151.0, |_| policy_menu(), choose));
-    let action = if s.timing.selection.is_some() { "Stop" } else if s.timing.preview.is_some() { "Reanalyse" } else { "Preview" };
+    let action = if s.timing.selection.is_some() { "Stop" } else if s.timing.preview.is_some() { "Reanalyze" } else { "Preview" };
     let preview = text_button("timing-preview-item", action, Some(CYAN())).on_press(|s: &mut State| {
         if s.timing.selection.is_some() { s.cancel_timing(); return }
         if let Err(e) = s.preview_selected() { s.notice = Some(e); }

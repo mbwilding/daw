@@ -72,7 +72,7 @@ impl Drop for Staged {
 
 impl Staged {
     /// The destination project is durable. Its media must survive even when the UI closes
-    /// before accepting the result. Only the live session can authorise source removal.
+    /// before accepting the result. Only the live session can authorize source removal.
     pub fn published(mut self) -> Self {
         self.committed = true;
         self

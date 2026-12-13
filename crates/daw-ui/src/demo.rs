@@ -1,4 +1,4 @@
-//! Synthesised clips for headless scenes, so screenshots show real waveforms without files.
+//! Synthesized clips for headless scenes, so screenshots show real waveforms without files.
 
 use crate::app::State;
 use daw_media::Clip;
@@ -112,7 +112,7 @@ pub fn video(s: &mut State) {
     s.video.show_now(&s.project, s.cursor);
 }
 
-/// Write a 24-bit BMP, `f` giving each pixel's colour from the top left.
+/// Write a 24-bit BMP, `f` giving each pixel's color from the top left.
 pub fn bmp(path: &std::path::Path, w: u32, h: u32, f: impl Fn(u32, u32) -> [u8; 3]) -> std::io::Result<()> {
     let row = (w * 3).div_ceil(4) * 4;
     let size = 54 + row * h;
@@ -259,7 +259,7 @@ pub fn render(s: &mut State) {
     s.edit("Regions", daw_core::Edit::SetRegions { regions });
     s.selection = Some((4.0, 12.0));
     s.render_name = rune_ui::TextEdit::new("Demo song");
-    let spec = daw_core::render::RenderSpec { bounds: daw_core::render::Bounds::Regions, format: daw_core::render::RenderFormat::Flac24, normalise: Some(daw_core::render::Normalise { measure: daw_core::render::Measure::Lufs, target: -14.0, only_louder: false, together: true }), limit: Some(-1.0), dither: true, cues: true, ..Default::default() };
+    let spec = daw_core::render::RenderSpec { bounds: daw_core::render::Bounds::Regions, format: daw_core::render::RenderFormat::Flac24, normalize: Some(daw_core::render::Normalize { measure: daw_core::render::Measure::Lufs, target: -14.0, only_louder: false, together: true }), limit: Some(-1.0), dither: true, cues: true, ..Default::default() };
     s.render_tags[1] = rune_ui::TextEdit::new("The Demo Band");
     s.render_stats = vec![crate::media::Rendered { path: std::env::temp_dir().join("Renders").join("Demo song - Verse.flac"), start: 0.0, secs: 8.0, levels: daw_engine::finish::Levels { overs: 0, bands: [-20.1, -17.2, -27.0], peak: -1.2, true_peak: -1.0, lufs: -14.0, short_term: -12.6, momentary: -10.9, rms: -15.8 }, gain: 2.5 }];
     let folder = std::env::temp_dir().join("Renders");
@@ -332,7 +332,7 @@ pub fn midi(s: &mut State) {
     s.edit("Rename", daw_core::Edit::Rename { id, name: "Keys".into() });
     s.selected = Some(id);
     s.cursor = 0.0;
-    s.add_instrument(id, "Synthesiser");
+    s.add_instrument(id, "Synthesizer");
     s.new_midi_item();
     let chords: [[u8; 3]; 4] = [[57, 60, 64], [53, 57, 60], [48, 52, 55], [55, 59, 62]];
     let mut notes = Vec::new();

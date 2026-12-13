@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Make daw.app and a .dmg to drag it into Applications from. With the MACOS_CERTIFICATE secrets
-# it signs with a Developer ID and, with the APPLE_ID ones too, notarises and staples the .dmg;
+# it signs with a Developer ID and, with the APPLE_ID ones too, notarizes and staples the .dmg;
 # without them it signs ad hoc.
 set -euo pipefail
 version=$1
@@ -48,6 +48,6 @@ if [ -n "${MACOS_CERTIFICATE:-}" ]; then
     xcrun notarytool submit "$dmg" --apple-id "$APPLE_ID" --team-id "$APPLE_TEAM_ID" --password "$APPLE_APP_PASSWORD" --wait
     xcrun stapler staple "$dmg"
   else
-    echo "No APPLE_ID secret: not notarising"
+    echo "No APPLE_ID secret: not notarizing"
   fi
 fi

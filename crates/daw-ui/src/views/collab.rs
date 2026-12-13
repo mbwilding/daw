@@ -147,7 +147,7 @@ fn people(s: &State, c: &crate::collab::Collab) -> El {
             .center_y()
             .radius(8.0)
             .fill(fg(0.04))
-            .child(kit::dot(rgb(p.colour), 10.0))
+            .child(kit::dot(rgb(p.color), 10.0))
             .child(text(name).font(BODY).color(TEXT()).truncate().grow(1.0).min_w(0.0))
             .children((p.peer == 0).then(|| text("host").font(SMALL).color(DIM())))
             .child(text(format!("{what}{track}")).font(SMALL).color(TEXT_2()).truncate().max_w(220.0))
@@ -211,7 +211,7 @@ pub fn pill(s: &State) -> Option<El> {
             .label(format!("Collaborate: {label}"))
             .hover_fill(fg(0.06))
             .on_press_tx(|s: &mut State, tx: &mut Tx| s.open_collab(false, tx))
-            .child(row().gap(3.0).children(c.people.iter().take(6).map(|p| kit::dot(rgb(p.colour), 8.0))))
+            .child(row().gap(3.0).children(c.people.iter().take(6).map(|p| kit::dot(rgb(p.color), 8.0))))
             .child(text(if c.ready() { c.people.len().to_string() } else { "…".into() }).font(MONO).color(TEXT_2())),
     )
 }

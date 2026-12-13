@@ -3,11 +3,11 @@
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
-pub use crate::synthesiser::Synthesiser;
+pub use crate::synthesizer::Synthesizer;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 pub enum Instrument {
-    Synthesiser(Box<Synthesiser>),
+    Synthesizer(Box<Synthesizer>),
     Sampler(Sampler),
 }
 
@@ -15,7 +15,7 @@ impl Instrument {
     /// Every audio file it plays.
     pub fn files(&self) -> impl Iterator<Item = &std::path::Path> {
         let (synth, sampler) = match self {
-            Instrument::Synthesiser(s) => (Some(s.files()), None),
+            Instrument::Synthesizer(s) => (Some(s.files()), None),
             Instrument::Sampler(s) => (None, Some(s.zones.iter().map(|z| z.path.as_path()))),
         };
         synth.into_iter().flatten().chain(sampler.into_iter().flatten())
@@ -23,7 +23,7 @@ impl Instrument {
 
     pub fn files_mut(&mut self) -> impl Iterator<Item = &mut PathBuf> {
         let (synth, sampler) = match self {
-            Instrument::Synthesiser(s) => (Some(s.files_mut()), None),
+            Instrument::Synthesizer(s) => (Some(s.files_mut()), None),
             Instrument::Sampler(s) => (None, Some(s.zones.iter_mut().map(|z| &mut z.path))),
         };
         synth.into_iter().flatten().chain(sampler.into_iter().flatten())
@@ -31,7 +31,7 @@ impl Instrument {
 
     pub fn name(&self) -> &'static str {
         match self {
-            Instrument::Synthesiser(_) => "Synthesiser",
+            Instrument::Synthesizer(_) => "Synthesizer",
             Instrument::Sampler(_) => "Sampler",
         }
     }

@@ -104,7 +104,7 @@ pub fn record(chain: &[FxSlot], signal: impl Fn(usize) -> daw_dsp::capture::Sign
         wet.fx.clone_from(&fx);
         for (knob, &v) in knobs.iter().zip(pass) {
             let at = Point::new(0.0, knob.values.get(v).copied().unwrap_or_default()).shaped(Shape::Square);
-            wet.automation.push(Lane { target: Target::Param { fx: knob.fx, param: knob.param }, curve: Curve::new(vec![at]), off: false, items: Vec::new(), trim: false, normalised: false });
+            wet.automation.push(Lane { target: Target::Param { fx: knob.fx, param: knob.param }, curve: Curve::new(vec![at]), off: false, items: Vec::new(), trim: false, normalized: false });
         }
         let mut ids = vec![wet.id];
         project.tracks.push(wet);

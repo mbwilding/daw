@@ -17,7 +17,7 @@ mod de_esser;
 mod delay;
 pub mod browser;
 pub mod collab;
-pub mod colour_picker;
+pub mod color_picker;
 pub mod devices;
 pub mod code;
 pub mod dock;
@@ -78,14 +78,14 @@ mod motion;
 mod sweep;
 pub mod reverb;
 pub mod rigs;
-pub mod synthesiser;
+pub mod synthesizer;
 #[cfg(test)]
 mod saturation;
 pub mod strip;
 pub mod missing;
 pub mod import_settings;
 pub mod import_report;
-pub mod track_colours;
+pub mod track_colors;
 pub mod save;
 pub mod toolbar;
 pub mod wavetable_edit;
@@ -390,7 +390,7 @@ impl State {
 
     /// How wide the browser can be: until the arrange is down to its track panel and some lanes.
     pub fn browser_most(&self) -> f32 {
-        let palette = if self.settings.hide_track_colours { 0.0 } else { track_colours::WIDTH };
+        let palette = if self.settings.hide_track_colors { 0.0 } else { track_colors::WIDTH };
         (self.lives.screen_w.get() - arrange::LEAST_W - palette).max(daw_core::layout::BROWSER_MIN)
     }
 
@@ -444,7 +444,7 @@ pub fn root(s: &State, z: Sizes) -> El {
         .min_h(0.0)
         .child(browser::view(s))
         .child(browser_edge(s.settings.hide_browser))
-        .children((!s.settings.hide_track_colours).then(|| track_colours::view(s)))
+        .children((!s.settings.hide_track_colors).then(|| track_colors::view(s)))
         .child(col().key("work").grow(1.0).min_w(0.0).min_h(0.0)
                 .children(crate::tighten::panel(s))
                 .children(crate::tighten::controls(s))
@@ -518,8 +518,8 @@ pub fn root(s: &State, z: Sizes) -> El {
     if let Some(d) = &s.notes_editor {
         root = root.child(notes::view(s, d));
     }
-    if let Some(p) = &s.colour_picker {
-        root = root.child(colour_picker::view(s, p));
+    if let Some(p) = &s.color_picker {
+        root = root.child(color_picker::view(s, p));
     }
     if let Some(name) = &s.layout_name {
         root = root.child(crate::windows::name_dialog(s, name));

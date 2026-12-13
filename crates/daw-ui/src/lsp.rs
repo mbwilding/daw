@@ -219,7 +219,7 @@ impl Server {
         Ok(f(d, at))
     }
 
-    fn analyse(&mut self, uri: &str, text: String) -> Vec<Value> {
+    fn analyze(&mut self, uri: &str, text: String) -> Vec<Value> {
         let path = uri_path(uri);
         let mut env = match self.docs.remove(uri) {
             Some(d) => d.env,
@@ -239,13 +239,13 @@ impl Server {
     fn open(&mut self, doc: &Value) -> Vec<Value> {
         let uri = doc["uri"].as_str().unwrap_or("").to_string();
         let text = doc["text"].as_str().unwrap_or("").to_string();
-        self.analyse(&uri, text)
+        self.analyze(&uri, text)
     }
 
     fn change(&mut self, p: &Value) -> Vec<Value> {
         let uri = p["textDocument"]["uri"].as_str().unwrap_or("").to_string();
         let Some(text) = p["contentChanges"].as_array().and_then(|c| c.last()).and_then(|c| c["text"].as_str()) else { return Vec::new() };
-        self.analyse(&uri, text.to_string())
+        self.analyze(&uri, text.to_string())
     }
 }
 

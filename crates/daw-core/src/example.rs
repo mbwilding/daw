@@ -3,7 +3,7 @@
 
 use crate::fx::Builtin;
 use crate::instrument::{Instrument, Wave};
-use crate::synthesiser::{Env, Filter, Osc, Synthesiser};
+use crate::synthesizer::{Env, Filter, Osc, Synthesizer};
 use crate::project::{FxSlot, Item, Marker, Note, Project, Region, TrackSend};
 
 const BPM: f64 = 112.0;
@@ -40,7 +40,7 @@ fn synth(wave: Wave, detune: f32, tone: [f32; 3], amp: [f32; 4], filter: [f32; 4
     };
     let unison = if detune > 0.0 { 2 } else { 1 };
     let osc = Osc { position, unison, detune: detune / 200.0, ..Osc::default() };
-    Instrument::Synthesiser(Box::new(Synthesiser::patch(osc, Filter { cutoff, resonance, ..Filter::default() }, filter_env / 9.97, env(amp), env(filter), gain_db)))
+    Instrument::Synthesizer(Box::new(Synthesizer::patch(osc, Filter { cutoff, resonance, ..Filter::default() }, filter_env / 9.97, env(amp), env(filter), gain_db)))
 }
 
 fn fx(kind: &str, set: impl FnOnce(&mut Builtin)) -> FxSlot {

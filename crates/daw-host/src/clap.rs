@@ -54,7 +54,7 @@ impl Drop for Entry {
 
 static ENTRIES: Mutex<Vec<(PathBuf, Weak<Entry>)>> = Mutex::new(Vec::new());
 
-/// The library's entry, initialised once however many instances share it.
+/// The library's entry, initialized once however many instances share it.
 fn entry(path: &Path) -> Result<Arc<Entry>> {
     let mut cache = ENTRIES.lock().unwrap_or_else(|e| e.into_inner());
     cache.retain(|(_, w)| w.strong_count() > 0);

@@ -56,7 +56,7 @@ fn muted_notes_are_kept_but_not_played() {
     let clip = dc(0.0);
     let note = |muted| daw_core::Note { start: 0.0, length: 2.0, pitch: 60, velocity: 110, id: 0, muted, channel: 0 };
     let mut p = one_item(Item::midi(0.0, 1.0, vec![note(true)]));
-    p.tracks[0].fx.push(daw_core::FxSlot::instrument(daw_core::Instrument::Synthesiser(Default::default())));
+    p.tracks[0].fx.push(daw_core::FxSlot::instrument(daw_core::Instrument::Synthesizer(Default::default())));
     let loud = |p: &Project| daw_engine::render(p, RATE, &Default::default(), |_: &Path| Some(clip.clone()), |_| {})[..RATE as usize].iter().fold(0.0f32, |m, s| m.max(s.abs()));
     assert_eq!(loud(&p), 0.0);
     p.tracks[0].items[0].notes_mut().unwrap()[0].muted = false;
@@ -107,7 +107,7 @@ fn a_looped_midi_item_sounds_in_every_pass() {
     item.set_looped(true, &daw_core::Tempo::default());
     item.trim_end(3.0, &daw_core::Tempo::default());
     let mut p = one_item(item);
-    p.tracks[0].fx.push(daw_core::FxSlot::instrument(daw_core::Instrument::Synthesiser(Default::default())));
+    p.tracks[0].fx.push(daw_core::FxSlot::instrument(daw_core::Instrument::Synthesizer(Default::default())));
     let out = daw_engine::render(&p, RATE, &Default::default(), |_: &Path| Some(clip.clone()), |_| {});
     let loud = |a: f64, b: f64| out[(a * RATE as f64) as usize * 2..(b * RATE as f64) as usize * 2].iter().fold(0.0f32, |m, s| m.max(s.abs()));
     for pass in 0..3 {
@@ -379,7 +379,7 @@ fn real_projects_with_looped_items_open_with_them_repeating() {
                     midi_heard += 1;
                     let mut alone = Project { metronome: false, tempo: p.tempo.clone(), ..Default::default() };
                     let mut t = alone.new_track();
-                    t.fx.push(daw_core::FxSlot::instrument(Instrument::Synthesiser(Default::default())));
+                    t.fx.push(daw_core::FxSlot::instrument(Instrument::Synthesizer(Default::default())));
                     t.items.push(Item { muted: false, midi_channel: daw_core::MidiChannel::ALL, ..i.clone() });
                     alone.tracks.push(t);
                     alone.assign_item_ids();

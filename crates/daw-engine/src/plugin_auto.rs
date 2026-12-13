@@ -179,7 +179,7 @@ pub fn fill(g: &mut crate::graph::Graph, project: &daw_core::Project, rate: f64,
                     daw_core::Target::Param { fx, param } if fx == slot.id => {
                         // Offline rendering and the first live block may precede UI resolution.
                         let mut lane = l.clone();
-                        let id = if lane.normalised {
+                        let id = if lane.normalized {
                             let info = p.params().get(param as usize)?;
                             info.resolve_lane(&mut lane);
                             info.id
@@ -401,13 +401,13 @@ mod tests {
 
     #[test]
     fn values_become_what_the_audio_half_takes() {
-        let t = Target { id: 0, min: 20.0, max: 20_000.0, steps: 0, to_audio: AudioValue::normalised(0, |n| 20.0 * 1000f64.powf(n)) };
+        let t = Target { id: 0, min: 20.0, max: 20_000.0, steps: 0, to_audio: AudioValue::normalized(0, |n| 20.0 * 1000f64.powf(n)) };
         assert!((t.audio(632.455_532) - 0.5).abs() < 1e-3, "a log range reads back from its table");
         assert!((t.audio(1e9) - 1.0).abs() < 1e-12, "held in range");
-        let lin = AudioValue::normalised(0, |n| -60.0 + 72.0 * n);
-        assert!(matches!(&lin, AudioValue::Normalised { at, .. } if at.len() == 2), "a straight line keeps two points");
+        let lin = AudioValue::normalized(0, |n| -60.0 + 72.0 * n);
+        assert!(matches!(&lin, AudioValue::Normalized { at, .. } if at.len() == 2), "a straight line keeps two points");
         assert!((lin.of(-24.0) - 0.5).abs() < 1e-12);
-        let stepped = AudioValue::normalised(2, |n| (n * 2.0).round());
+        let stepped = AudioValue::normalized(2, |n| (n * 2.0).round());
         assert_eq!((stepped.of(0.9), stepped.of(1.2), stepped.of(2.0)), (0.5, 0.5, 1.0));
     }
 }

@@ -97,7 +97,7 @@ impl State {
     }
 
     pub(super) fn apply_timing(&mut self) -> Result<(), String> {
-        if let Some(reason) = self.timing_changed() { return Err(format!("{reason}. Reanalyse before applying.")) }
+        if let Some(reason) = self.timing_changed() { return Err(format!("{reason}. Reanalyze before applying.")) }
         let p = self.timing.preview.as_ref().ok_or("No timing preview")?;
         let items = p.items(self)?;
         if items.is_empty() { return Err("No timing changes at this strength".into()); }

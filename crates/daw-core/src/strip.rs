@@ -69,22 +69,22 @@ impl PanMode {
     }
 }
 
-/// How loud a sound panned to the centre is against one panned to a side.
+/// How loud a sound panned to the center is against one panned to a side.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum PanLaw {
     /// The near side stays at unity and the far side fades: plain balance.
     Flat,
-    /// Constant power: the centre is 3 dB down.
+    /// Constant power: the center is 3 dB down.
     Minus3,
     /// Halfway between constant power and constant gain.
     Minus4_5,
-    /// Constant gain: the centre is 6 dB down.
+    /// Constant gain: the center is 6 dB down.
     Minus6,
-    /// Constant power raised so the centre is unity, 3 dB up at the sides.
+    /// Constant power raised so the center is unity, 3 dB up at the sides.
     #[default]
     Minus3Compensated,
-    /// Constant gain raised so the centre is unity, 6 dB up at the sides.
+    /// Constant gain raised so the center is unity, 6 dB up at the sides.
     Minus6Compensated,
 }
 
@@ -97,8 +97,8 @@ impl PanLaw {
             PanLaw::Minus3 => "−3 dB",
             PanLaw::Minus4_5 => "−4.5 dB",
             PanLaw::Minus6 => "−6 dB",
-            PanLaw::Minus3Compensated => "−3 dB, centre at unity",
-            PanLaw::Minus6Compensated => "−6 dB, centre at unity",
+            PanLaw::Minus3Compensated => "−3 dB, center at unity",
+            PanLaw::Minus6Compensated => "−6 dB, center at unity",
         }
     }
 
@@ -307,10 +307,10 @@ mod tests {
     }
 
     #[test]
-    fn each_law_puts_the_centre_where_it_says() {
-        let centre = |law: PanLaw| crate::mix::gain_to_db(law.gains(0.0)[0]);
+    fn each_law_puts_the_center_where_it_says() {
+        let center = |law: PanLaw| crate::mix::gain_to_db(law.gains(0.0)[0]);
         for (law, db) in [(PanLaw::Flat, 0.0), (PanLaw::Minus3, -3.01), (PanLaw::Minus4_5, -4.52), (PanLaw::Minus6, -6.02), (PanLaw::Minus3Compensated, 0.0), (PanLaw::Minus6Compensated, 0.0)] {
-            assert!((centre(law) - db).abs() < 0.02, "{law:?}: {}", centre(law));
+            assert!((center(law) - db).abs() < 0.02, "{law:?}: {}", center(law));
         }
         assert_eq!(PanLaw::Flat.gains(1.0), [0.0, 1.0]);
         assert!((PanLaw::Minus6Compensated.gains(1.0)[1] - 2.0).abs() < 1e-6);
@@ -319,7 +319,7 @@ mod tests {
     #[test]
     fn stereo_pan_narrows_with_width_and_moves_the_image() {
         let at = |pan, width| Stage { mode: PanMode::Stereo, pan, width, ..Stage::default() }.gains();
-        assert!(near(at(0.0, 1.0), UNITY), "full width at the centre leaves it alone");
+        assert!(near(at(0.0, 1.0), UNITY), "full width at the center leaves it alone");
         assert!(near(at(0.0, 0.0), [[0.5, 0.5], [0.5, 0.5]]), "no width is mono, no louder");
         assert!(near(at(0.0, -1.0), [[0.0, 1.0], [1.0, 0.0]]), "negative width swaps the sides");
         let right = at(1.0, 1.0);
@@ -330,8 +330,8 @@ mod tests {
     fn dual_pan_places_each_side_and_polarity_flips_everything() {
         let s = Stage { mode: PanMode::Dual, dual: [1.0, -1.0], law: PanLaw::Minus3, ..Stage::default() };
         assert!(near(s.gains(), [[0.0, 1.0], [1.0, 0.0]]));
-        let centred = Stage { dual: [0.0, 0.0], ..s }.gains();
-        assert!((centred[0][0] - std::f32::consts::FRAC_1_SQRT_2).abs() < 1e-5, "a mono source at the centre is the law's centre");
+        let centered = Stage { dual: [0.0, 0.0], ..s }.gains();
+        assert!((centered[0][0] - std::f32::consts::FRAC_1_SQRT_2).abs() < 1e-5, "a mono source at the center is the law's center");
         let flipped = Stage { polarity: true, db: -6.0, ..Stage::default() }.gains();
         assert!((flipped[0][0] + db_to_gain(-6.0)).abs() < 1e-6 && flipped[0][1] == 0.0);
     }
@@ -339,7 +339,7 @@ mod tests {
     #[test]
     fn automation_moves_width_and_mute_silences() {
         use crate::curve::{Curve, Point};
-        let lane = |target, v| Lane { target, curve: Curve::new(vec![Point::new(0.0, v)]), off: false, items: Vec::new(), trim: false, normalised: false };
+        let lane = |target, v| Lane { target, curve: Curve::new(vec![Point::new(0.0, v)]), off: false, items: Vec::new(), trim: false, normalized: false };
         let s = Stage { mode: PanMode::Stereo, ..Stage::default() };
         assert!(near(s.gains_at(&[lane(Target::Width, 0.0)], 1.0), [[0.5, 0.5], [0.5, 0.5]]));
         assert_eq!(s.gains_at(&[lane(Target::Mute, 1.0)], 1.0), SILENT);

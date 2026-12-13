@@ -66,7 +66,7 @@ impl Biquad {
         self.active = true;
     }
 
-    /// The bilinear transform of (b0 + b1 s + b2 s²) / (a0 + a1 s + a2 s²), s normalised to
+    /// The bilinear transform of (b0 + b1 s + b2 s²) / (a0 + a1 s + a2 s²), s normalized to
     /// `freq`, where it is exact.
     pub fn set_analog(&mut self, num: [f32; 3], den: [f32; 3], freq: f32, rate: f32) {
         let k = (PI * freq.min(rate * 0.49) / rate).tan();
@@ -208,7 +208,7 @@ fn single(s: &mut [Biquad; SECTIONS], shape: Shape, b: &EqBand, rate: f32) -> us
     1
 }
 
-/// The analogue design brought over section by section, each exact at its own frequency.
+/// The analog design brought over section by section, each exact at its own frequency.
 fn from_analog(s: &mut [Biquad; SECTIONS], b: &EqBand, rate: f32) -> usize {
     let (sections, n) = crate::analog::sections_to(b, b.gain_db, rate * 0.45);
     let n = n.min(SECTIONS);
@@ -239,7 +239,7 @@ fn cut(s: &mut [Biquad; SECTIONS], two: Shape, one: Shape, b: &EqBand, rate: f32
 }
 
 /// The response of one band in dB at each of `freqs`, ignoring its placement: the digital
-/// filter's at zero latency, the analogue one's otherwise.
+/// filter's at zero latency, the analog one's otherwise.
 pub fn band_response(b: &EqBand, phase: EqPhase, rate: f32, freqs: &[f32]) -> Vec<f32> {
     if phase != EqPhase::ZeroLatency {
         return freqs.iter().map(|&f| 20.0 * crate::analog::response(b, b.gain_db, f).norm().max(1e-9).log10()).collect();
@@ -847,7 +847,7 @@ mod tests {
         let fall = at(&steeper, 2000.0 / 4.0) - at(&steeper, 2000.0 / 16.0);
         assert!((fall - 19.0).abs() < 2.0, "9.5 dB per octave: {fall}");
         for f in [60.0, 300.0, 1500.0] {
-            assert!((at(&steeper, f) - analog(&steeper, f)).abs() < 0.3, "the digital cut follows the analogue one at {f} Hz");
+            assert!((at(&steeper, f) - analog(&steeper, f)).abs() < 0.3, "the digital cut follows the analog one at {f} Hz");
         }
     }
 

@@ -42,8 +42,8 @@ pub struct Lives {
     /// The height of the arrange view's track rows as shown.
     pub rows_h: Cell<f32>,
     pub piano_size: Cell<[f32; 2]>,
-    /// The analyser's spectrum area, so its bars fill it.
-    pub analyser_size: Cell<[f32; 2]>,
+    /// The analyzer's spectrum area, so its bars fill it.
+    pub analyzer_size: Cell<[f32; 2]>,
     pub spectrum_size: Cell<[f32; 2]>,
     /// The size of the docked FX panel, which says whether its blocks can be shown full height.
     pub fx_panel: Cell<[f32; 2]>,
@@ -55,9 +55,9 @@ pub struct Lives {
     pub pulse: Live<[f32; 4]>,
     tracks: RefCell<HashMap<TrackId, Rc<Meter>>>,
     shown: Shown,
-    /// The watched Synthesiser's mixer channels' levels, and their RMS levels.
-    pub syn_meters: [Meter; daw_core::synthesiser::STRIPS],
-    pub syn_rms: [Meter; daw_core::synthesiser::STRIPS],
+    /// The watched Synthesizer's mixer channels' levels, and their RMS levels.
+    pub syn_meters: [Meter; daw_core::synthesizer::STRIPS],
+    pub syn_rms: [Meter; daw_core::synthesizer::STRIPS],
 }
 
 /// The texts as last set, to set them again only when they change.
@@ -108,7 +108,7 @@ impl Lives {
             screen_w: Cell::new(f32::MAX),
             rows_h: Cell::new(400.0),
             piano_size: Cell::new([900.0, 160.0]),
-            analyser_size: Cell::new([960.0, 260.0]),
+            analyzer_size: Cell::new([960.0, 260.0]),
             spectrum_size: Cell::new([900.0, 150.0]),
             fx_panel: Cell::new([0.0; 2]),
             view: Cell::new(0.0),

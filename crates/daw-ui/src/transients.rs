@@ -115,11 +115,11 @@ fn velocity(peak: f32) -> u8 {
     (((db + 48.0) / 48.0).clamp(0.0, 1.0) * 126.0 + 1.0).round() as u8
 }
 
-/// A Synthesiser playing `path` cut at `starts` (0 to 1 through it), each slice on its own key
+/// A Synthesizer playing `path` cut at `starts` (0 to 1 through it), each slice on its own key
 /// from `root` up, at its own speed and once through.
-fn slice_synth(path: PathBuf, starts: Vec<f32>, root: u8) -> daw_core::Synthesiser {
-    use daw_core::synthesiser::{LoopMode, Osc, OscMode, SliceMode, SlicePlay};
-    let mut s = daw_core::Synthesiser::default();
+fn slice_synth(path: PathBuf, starts: Vec<f32>, root: u8) -> daw_core::Synthesizer {
+    use daw_core::synthesizer::{LoopMode, Osc, OscMode, SliceMode, SlicePlay};
+    let mut s = daw_core::Synthesizer::default();
     s.filters[0].on = false;
     s.oscs[0] = Osc { on: true, mode: OscMode::Sample, loop_mode: LoopMode::Off, position: 0.0, random_phase: 0.0, slice_mode: SliceMode::Manual, slice_play: SlicePlay::Single, slice_root: root, ..s.oscs[0] };
     s.oscs.audio[0] = Some(path);
@@ -564,7 +564,7 @@ impl State {
 
     /// A new track below `below` with a MIDI item holding a note for each of `slices`, going up
     /// the chromatic scale as REAPER's "Create chromatic MIDI item from slices" does, and, when
-    /// `sampler` is set and they all play one file, a Synthesiser slicing that file so each note
+    /// `sampler` is set and they all play one file, a Synthesizer slicing that file so each note
     /// plays its slice. Gives the edits, the new track and whether it got the sampler.
     fn slice_track(&mut self, mut slices: Vec<Slice>, below: TrackId, sampler: bool) -> (Vec<Edit>, Option<TrackId>, bool) {
         if slices.is_empty() {
@@ -609,7 +609,7 @@ impl State {
         let with_sampler = match (file, secs) {
             (Some(path), Some(secs)) => {
                 let starts = order.iter().map(|&k| (slices[k].from / secs).clamp(0.0, 1.0) as f32).collect();
-                track.fx.push(daw_core::FxSlot::instrument(daw_core::instrument::Instrument::Synthesiser(Box::new(slice_synth(path, starts, root)))));
+                track.fx.push(daw_core::FxSlot::instrument(daw_core::instrument::Instrument::Synthesizer(Box::new(slice_synth(path, starts, root)))));
                 true
             }
             _ => false,

@@ -218,13 +218,13 @@ impl Modulator {
     fn param(&self, source: usize, index: usize) -> f32 {
         let kind = &self.m.sources[source].kind;
         let (Some(p), Some(v)) = (kind.params().get(index), kind.get(index)) else { return 0.0 };
-        let mut norm = p.normalise(v);
+        let mut norm = p.normalize(v);
         for (k, slot) in self.m.slots.iter().enumerate() {
             if slot.on && slot.target == (ModTarget::Source { source: source as u8, param: index as u8 }) {
                 norm += self.amounts.get(k).copied().unwrap_or(slot.amount) * self.out[slot.source as usize][slot.output as usize & 1];
             }
         }
-        p.denormalise(norm)
+        p.denormalize(norm)
     }
 
     /// Move every source on by `frames`, `input` and `key` being the audio it hears.
@@ -408,7 +408,7 @@ impl Modulator {
             for (k, s) in self.m.slots.iter().enumerate().filter(|(_, s)| s.target == slot.target) {
                 let by = self.amounts[k] * self.out[s.source as usize % SOURCES][s.output as usize & 1];
                 if by != 0.0 {
-                    v = p.denormalise(p.normalise(v) + by).clamp(p.min, p.max);
+                    v = p.denormalize(p.normalize(v) + by).clamp(p.min, p.max);
                 }
             }
             running.get(i as usize) != Some(v)
@@ -424,7 +424,7 @@ impl Modulator {
             let (Some(p), Some(v)) = (params.get(i as usize), b.get(i as usize)) else { continue };
             let by = self.amounts[k] * self.out[slot.source as usize % SOURCES][slot.output as usize & 1];
             if by != 0.0 {
-                b.set(i as usize, p.denormalise(p.normalise(v) + by));
+                b.set(i as usize, p.denormalize(p.normalize(v) + by));
             }
         }
         b
@@ -449,7 +449,7 @@ mod tests {
         let mut md = Modulator::new(&m, 48_000.0);
         let mut base = Builtin::new("Compressor").unwrap();
         let p = base.params()[0];
-        base.set(0, p.denormalise(0.5));
+        base.set(0, p.denormalize(0.5));
         let (mut lo, mut hi) = (f32::MAX, f32::MIN);
         let silent = [0.0f32; CHUNK * 2];
         for _ in 0..48_000 / CHUNK {
@@ -458,9 +458,9 @@ mod tests {
             lo = lo.min(v);
             hi = hi.max(v);
         }
-        let centre = base.get(0).unwrap();
-        assert!(p.normalise(hi) - p.normalise(centre) > 0.45, "up to half the range: {hi}");
-        assert!(p.normalise(centre) - p.normalise(lo) > 0.45, "and down: {lo}");
+        let center = base.get(0).unwrap();
+        assert!(p.normalize(hi) - p.normalize(center) > 0.45, "up to half the range: {hi}");
+        assert!(p.normalize(center) - p.normalize(lo) > 0.45, "and down: {lo}");
     }
 
     #[test]
@@ -523,7 +523,7 @@ mod tests {
         let mut base = Builtin::new("Compressor").unwrap();
         let out = base.params().iter().position(|p| p.name == "Makeup").unwrap();
         let p = base.params()[out];
-        base.set(out, p.denormalise(0.5));
+        base.set(out, p.denormalize(0.5));
         let mut fx = crate::Fx::new(&base, 48_000.0, 120.0);
         let mut m = modulation("LFO", ModTarget::Param(out as u16));
         m.slots[0].amount = 0.3;
@@ -533,7 +533,7 @@ mod tests {
         for _ in 0..200 {
             let mut buf = vec![0.0f32; 512];
             fx.run_block(&mut buf, None, [], ctx);
-            let v = p.normalise(fx.applied().get(out).unwrap());
+            let v = p.normalize(fx.applied().get(out).unwrap());
             lo = lo.min(v);
             hi = hi.max(v);
         }

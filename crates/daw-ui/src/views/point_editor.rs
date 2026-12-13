@@ -50,7 +50,7 @@ impl State {
         }
     }
 
-    /// Change the edited point with `f`, kept between its neighbours, as part of gesture `g`.
+    /// Change the edited point with `f`, kept between its neighbors, as part of gesture `g`.
     pub fn point_change(&mut self, g: Gesture, f: impl FnOnce(&mut Point)) {
         let Some((lane, index)) = self.point_editor.as_ref().map(|e| (e.lane, e.index)) else { return };
         let mut pts = self.lane_points(lane).into_owned();

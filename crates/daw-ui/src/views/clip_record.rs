@@ -4,7 +4,7 @@
 use super::instrument::Inst;
 use crate::app::State;
 use crate::kit::Gesture;
-use daw_core::synthesiser::{CLIP_BEATS, Clip, ClipNote, TICKS};
+use daw_core::synthesizer::{CLIP_BEATS, Clip, ClipNote, TICKS};
 use daw_engine::Captured;
 use schemars::JsonSchema;
 use serde::Deserialize;
@@ -24,7 +24,7 @@ pub struct ClipRecording {
     pub clip: usize,
     pub mode: RecordMode,
     /// The clip's position, unwrapped, at stream clock `since` when it starts, after any
-    /// quantised wait; `None` until its trigger comes through.
+    /// quantized wait; `None` until its trigger comes through.
     from: Option<(f64, i64)>,
     trigger: u8,
     held: Vec<(u8, f64, u8)>,
@@ -56,7 +56,7 @@ impl ClipRecording {
             let on = status & 0xF0 == 0x90 && velocity > 0;
             if !m.live {
                 if on && pitch == self.trigger && self.from.is_none() {
-                    let wait = daw_dsp::synth::sequence::quantise_wait(m.beats, c.quantise as f64, m.playing) * 60.0 / bpm * rate;
+                    let wait = daw_dsp::synth::sequence::quantize_wait(m.beats, c.quantize as f64, m.playing) * 60.0 / bpm * rate;
                     self.from = Some((daw_dsp::synth::sequence::start_tick(c, m.beats * TICKS as f64), m.clock + wait.round() as i64));
                 }
                 continue;
@@ -117,11 +117,11 @@ impl State {
         self.project.tempo.bpm_at(at)
     }
 
-    /// Start recording into clip `clip` of the Synthesiser at `at`: it plays from its start and
+    /// Start recording into clip `clip` of the Synthesizer at `at`: it plays from its start and
     /// the notes played on MIDI inputs go into it.
     pub fn start_clip_record(&mut self, at: Inst, clip: usize, mode: RecordMode) -> Result<(), String> {
-        let syn = self.synthesiser(at).ok_or("that slot isn't a Synthesiser")?;
-        if clip >= daw_core::synthesiser::CLIPS {
+        let syn = self.synthesizer(at).ok_or("that slot isn't a Synthesizer")?;
+        if clip >= daw_core::synthesizer::CLIPS {
             return Err("there are 16 clips, from 0".into());
         }
         let trigger = syn.sequencer.key_of(clip);
@@ -156,7 +156,7 @@ impl State {
         }
         let rate = self.engine.as_ref().map_or(48_000.0, |e| e.sample_rate());
         let bpm = self.bpm_now();
-        if let Some(syn) = self.synthesiser(r.at) {
+        if let Some(syn) = self.synthesizer(r.at) {
             let (c, root) = (syn.sequencer.clips[r.clip].clone(), syn.sequencer.root);
             r.take(&c, root, bpm, rate);
         }
@@ -168,7 +168,7 @@ impl State {
         let clock = self.engine.as_ref().and_then(|e| e.clock_now());
         let rate = self.engine.as_ref().map_or(48_000.0, |e| e.sample_rate());
         let bpm = self.bpm_now();
-        if let Some(c) = self.synthesiser(r.at).map(|x| x.sequencer.clips[r.clip].clone()) {
+        if let Some(c) = self.synthesizer(r.at).map(|x| x.sequencer.clips[r.clip].clone()) {
             r.switch(&c, mode, clock, bpm, rate);
         }
         self.clip_record = Some(r);
@@ -183,7 +183,7 @@ impl State {
         if notes.is_empty() {
             return 0;
         }
-        let Some(done) = self.synthesiser(at).map(|x| committed(&x.sequencer.clips[k], &notes)) else { return 0 };
+        let Some(done) = self.synthesizer(at).map(|x| committed(&x.sequencer.clips[k], &notes)) else { return 0 };
         let n = notes.len();
         self.change_synth(at, "Record clip", Gesture::Step, |x| x.sequencer.clips[k] = done);
         n
@@ -250,9 +250,9 @@ mod tests {
     }
 
     #[test]
-    fn a_clip_waiting_for_its_quantised_start_records_from_when_it_starts() {
+    fn a_clip_waiting_for_its_quantized_start_records_from_when_it_starts() {
         let mut c = clip();
-        c.quantise = 4.0;
+        c.quantize = 4.0;
         let mut r = rec(RecordMode::Overdub);
         trigger_at(&mut r, &c, 0, 3.0, true);
         played(&mut r, &c, &[(12_000, true, [0x90, 60, 100]), (24_000 + 24_000, true, [0x80, 60, 0]), (24_000 + 24_000, true, [0x90, 62, 100]), (24_000 + 36_000, true, [0x80, 62, 0])]);

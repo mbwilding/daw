@@ -1,7 +1,7 @@
 //! What a render does to its mix before it's written: the rate and channels, fades, a level,
 //! a brickwall limit and dither, and the levels of the result.
 
-use crate::analyser::Loudness;
+use crate::analyzer::Loudness;
 use daw_core::fx::{self, Shaping};
 use daw_core::render::{Measure, RenderSpec};
 
@@ -91,7 +91,7 @@ pub fn measure(audio: &[f32], rate: u32) -> Levels {
 pub struct Shaped {
     /// The rate it's now at.
     pub rate: u32,
-    /// The gain normalising gave, in dB.
+    /// The gain normalizing gave, in dB.
     pub gain: f32,
     /// Seconds later than its span's start that it now starts: what trimming cut from the
     /// front, less the silence padded there (negative when padding outweighs it).
@@ -101,7 +101,7 @@ pub struct Shaped {
 /// Bring the interleaved stereo `audio`, rendered at `rate`, to what `spec` asks: silence
 /// trimmed and padded, its rate and channels, fades, level and limit. Dither waits for the
 /// format each file is written in ([`dither_channels`]). `together` is the gain in dB an
-/// earlier file of the same render took, for normalising files alike.
+/// earlier file of the same render took, for normalizing files alike.
 pub fn finish(audio: &mut Vec<f32>, rate: u32, spec: &RenderSpec, together: Option<f32>) -> Result<Shaped, String> {
     let shift = trim_and_pad(audio, 2, rate, spec);
     let to = spec.format.rate_for(spec.rate.unwrap_or(rate));
@@ -114,7 +114,7 @@ pub fn finish(audio: &mut Vec<f32>, rate: u32, spec: &RenderSpec, together: Opti
     }
     fade(audio, rate, spec.fade_in, spec.fade_out);
     let mut gain = 0.0;
-    if let Some(n) = spec.normalise {
+    if let Some(n) = spec.normalize {
         gain = match together.filter(|_| n.together) {
             Some(g) => g,
             None => {
@@ -158,7 +158,7 @@ pub fn trim_and_pad(audio: &mut Vec<f32>, channels: usize, rate: u32, spec: &Ren
 }
 
 /// [`finish`] for `audio` interleaved with `channels` channels, an even count: trimmed as one,
-/// then each pair through it on its own, normalised by one gain from every pair's lefts and
+/// then each pair through it on its own, normalized by one gain from every pair's lefts and
 /// rights summed.
 pub fn finish_wide(audio: &mut Vec<f32>, channels: usize, rate: u32, spec: &RenderSpec, together: Option<f32>) -> Result<Shaped, String> {
     if channels <= 2 {
@@ -167,7 +167,7 @@ pub fn finish_wide(audio: &mut Vec<f32>, channels: usize, rate: u32, spec: &Rend
     let shift = trim_and_pad(audio, channels, rate, spec);
     let pairs = channels / 2;
     let mut each: Vec<Vec<f32>> = (0..pairs).map(|p| audio.chunks_exact(channels).flat_map(|f| [f[2 * p], f[2 * p + 1]]).collect()).collect();
-    let gain = match spec.normalise {
+    let gain = match spec.normalize {
         Some(n) => match together.filter(|_| n.together) {
             Some(g) => Some(g),
             None => {
@@ -183,7 +183,7 @@ pub fn finish_wide(audio: &mut Vec<f32>, channels: usize, rate: u32, spec: &Rend
         },
         None => None,
     };
-    let spec = RenderSpec { mono: false, trim_start: None, trim_end: None, pad_start: 0.0, pad_end: 0.0, normalise: spec.normalise.map(|n| daw_core::render::Normalise { together: true, ..n }), ..spec.clone() };
+    let spec = RenderSpec { mono: false, trim_start: None, trim_end: None, pad_start: 0.0, pad_end: 0.0, normalize: spec.normalize.map(|n| daw_core::render::Normalize { together: true, ..n }), ..spec.clone() };
     let mut out = Shaped { rate, gain: 0.0, shift };
     for p in &mut each {
         out = Shaped { shift, ..finish(p, rate, &spec, gain)? };
@@ -262,7 +262,7 @@ pub fn limit(audio: &mut Vec<f32>, rate: u32, ceiling_db: f32) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use daw_core::render::{Normalise, RenderFormat};
+    use daw_core::render::{Normalize, RenderFormat};
 
     const RATE: u32 = 48_000;
 
@@ -293,25 +293,25 @@ mod tests {
     }
 
     #[test]
-    fn each_measure_normalises_to_its_target() {
+    fn each_measure_normalizes_to_its_target() {
         for measure in Measure::ALL {
             let mut audio = tone(0.1, 4.0);
-            let spec = RenderSpec { normalise: Some(Normalise { measure, target: -14.0, only_louder: false, together: false }), ..Default::default() };
+            let spec = RenderSpec { normalize: Some(Normalize { measure, target: -14.0, only_louder: false, together: false }), ..Default::default() };
             finish(&mut audio, RATE, &spec, None).unwrap();
             let got = super::measure(&audio, RATE).of(measure);
             assert!((got + 14.0).abs() < 0.1, "{measure:?} reads {got}");
         }
         let mut quiet = tone(0.1, 1.0);
-        let spec = RenderSpec { normalise: Some(Normalise { measure: Measure::Peak, target: -1.0, only_louder: true, together: false }), ..Default::default() };
+        let spec = RenderSpec { normalize: Some(Normalize { measure: Measure::Peak, target: -1.0, only_louder: true, together: false }), ..Default::default() };
         assert_eq!(finish(&mut quiet, RATE, &spec, None).unwrap().gain, 0.0, "only louder leaves a quiet file alone");
-        assert_eq!(finish(&mut quiet, RATE, &RenderSpec { normalise: Some(Normalise { together: true, ..spec.normalise.unwrap() }), ..spec.clone() }, Some(-4.0)).unwrap().gain, -4.0);
+        assert_eq!(finish(&mut quiet, RATE, &RenderSpec { normalize: Some(Normalize { together: true, ..spec.normalize.unwrap() }), ..spec.clone() }, Some(-4.0)).unwrap().gain, -4.0);
     }
 
     #[test]
     fn the_limit_holds_the_true_peak_and_keeps_the_timing() {
         let mut audio = tone(0.5, 1.0);
         audio[48_000] = 1.5;
-        let spec = RenderSpec { normalise: Some(Normalise { measure: Measure::Peak, target: 6.0, only_louder: false, together: false }), limit: Some(-1.0), ..Default::default() };
+        let spec = RenderSpec { normalize: Some(Normalize { measure: Measure::Peak, target: 6.0, only_louder: false, together: false }), limit: Some(-1.0), ..Default::default() };
         finish(&mut audio, RATE, &spec, None).unwrap();
         assert_eq!(audio.len(), 96_000);
         let l = measure(&audio, RATE);

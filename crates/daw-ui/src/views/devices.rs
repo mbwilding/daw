@@ -11,7 +11,7 @@ use rune_ui::{El, PayloadHover, col, el, row, text};
 use std::cell::RefCell;
 use std::rc::Rc;
 
-pub const INSTRUMENTS: [&str; 2] = ["Synthesiser", "Sampler"];
+pub const INSTRUMENTS: [&str; 2] = ["Synthesizer", "Sampler"];
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Kind {

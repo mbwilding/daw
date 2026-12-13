@@ -15,7 +15,7 @@ fn bessel_i0(x: f32) -> f32 {
     sum
 }
 
-/// The nonzero taps off the centre of a half band low pass of `n` taps, `n` being 3 more than a
+/// The nonzero taps off the center of a half band low pass of `n` taps, `n` being 3 more than a
 /// multiple of 4, scaled so they sum to a half.
 fn half_band(n: usize, beta: f32) -> Vec<f32> {
     let c = (n - 1) / 2;
@@ -69,8 +69,8 @@ fn dot(taps: &[f32], line: &[[f32; 2]]) -> [f32; 2] {
 struct Stage {
     /// The even taps, oldest first.
     taps: Vec<f32>,
-    /// How far back the centre tap reads, in input frames.
-    centre: usize,
+    /// How far back the center tap reads, in input frames.
+    center: usize,
     up: Line,
     down: Line,
     odd: Line,
@@ -80,13 +80,13 @@ impl Stage {
     fn new(n: usize, beta: f32) -> Stage {
         let taps = half_band(n, beta);
         let len = taps.len();
-        let centre = (n - 3) / 4;
-        Stage { taps, centre, up: Line::new(len), down: Line::new(len), odd: Line::new(centre + 2) }
+        let center = (n - 3) / 4;
+        Stage { taps, center, up: Line::new(len), down: Line::new(len), odd: Line::new(center + 2) }
     }
 
     /// The delay of going up and back down, in frames at the stage's lower rate.
     fn latency(&self) -> usize {
-        2 * self.centre + 1
+        2 * self.center + 1
     }
 
     #[inline]
@@ -94,7 +94,7 @@ impl Stage {
         let len = self.taps.len();
         let line = self.up.push(x);
         let a = dot(&self.taps, line);
-        let b = line[len - 1 - self.centre];
+        let b = line[len - 1 - self.center];
         [[2.0 * a[0], 2.0 * a[1]], b]
     }
 

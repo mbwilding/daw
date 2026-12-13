@@ -42,7 +42,7 @@ fn measure(name: &str, latency: usize, mut process: impl FnMut(&mut [f32])) {
     println!("{name}: {latency} frames, {} dB, folded third {spur:.1} dBc, {:.1} ms for 6 s", gains.iter().map(|v| format!("{v:+.2}")).collect::<Vec<_>>().join(" "), elapsed * 1000.0);
 }
 
-/// Fixed broadband programme with a narrow 2.4 kHz peak. Compare the
+/// Fixed broadband program with a narrow 2.4 kHz peak. Compare the
 /// coherent tone against everything left after projecting it out. Use the
 /// final second so latency and startup transients do not skew the reading.
 fn resonance(name: &str, latency: usize, mut process: impl FnMut(&mut [f32])) {

@@ -9,7 +9,7 @@ use crate::theme::*;
 use daw_core::TrackId;
 use daw_core::fx::{Builtin, FILTER_FX_FILTERS as FILTERS, FILTER_QUALITIES, FilterBand, FilterFx, FilterFxShape, FilterMode, FilterRouting, FilterStyle, Param, filter_band as k, filter_param as param, filter_quality_name as quality_name, slope_name};
 use daw_core::modulation::ModTarget;
-use daw_core::synthesiser::FilterKind;
+use daw_core::synthesizer::FilterKind;
 use rune_ui::{Cursor, Drag, El, Key, KeyEvent, Phase, PointerEvent, PopupItem, PopupMenu, Shape, Tx, WheelEvent, canvas, col, el, row, text};
 
 /// How far either side of 0 dB the display can show, and how far it does at first.
@@ -106,7 +106,7 @@ pub fn modulated(f: &FilterFx, owner: Option<TrackId>, slot: usize) -> Option<Fi
         if by != 0.0
             && let Some(v) = b.get(i)
         {
-            b.set(i, p.denormalise(p.normalise(v) + by));
+            b.set(i, p.denormalize(p.normalize(v) + by));
             moved = true;
         }
     }
@@ -158,9 +158,9 @@ pub fn reach(f: &FilterFx, owner: Option<TrackId>, slot: usize, a: Area) -> Shap
     let p = Builtin::Filter(*f).params()[param(0, k::FREQ)];
     for (i, b) in f.used() {
         let y = dot(b, a)[1];
-        let norm = p.normalise(b.freq);
+        let norm = p.normalize(b.freq);
         for (j, (c, amount, live, bipolar)) in fx_kit::rings(owner, slot, ModTarget::Param(param(i, k::FREQ) as u16)).into_iter().enumerate() {
-            let at = |n: f32| a.x(p.denormalise(n));
+            let at = |n: f32| a.x(p.denormalize(n));
             let (lo, hi) = if bipolar { (norm - amount.abs(), norm + amount.abs()) } else { (norm.min(norm + amount), norm.max(norm + amount)) };
             let yy = y + 12.0 + 6.0 * j as f32;
             sh = sh.rect([at(lo), yy - 1.5, (at(hi) - at(lo)).max(1.0), 3.0], c.alpha(0.45));
@@ -479,7 +479,7 @@ pub fn drop_target(b: &Builtin, v: FreqView, at: [f32; 2], [w, _]: [f32; 2]) -> 
     Some(param(i, k::FREQ))
 }
 
-/// Boxes for the filters as the routing joins them, numbered and in their colours.
+/// Boxes for the filters as the routing joins them, numbered and in their colors.
 pub fn diagram(f: &FilterFx) -> El {
     const BW: f32 = 18.0;
     const BH: f32 = 13.0;
@@ -636,7 +636,7 @@ pub fn filter_bar<S: FxHost>(s: &S, owner: Option<TrackId>, slot: usize, f: &Fil
         .into_iter()
         .chain(quality)
         .chain([flip("mute", "Auto mute", f.auto_mute, "Quieten filters singing by themselves once the input has been silent a moment", |f| f.auto_mute = !f.auto_mute), range, piano]),
-        [fx_kit::analyser_menu(s, false)],
+        [fx_kit::analyzer_menu(s, false)],
     )
 }
 

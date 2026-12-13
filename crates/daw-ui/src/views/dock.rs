@@ -56,9 +56,9 @@ fn waveform(s: &State, width: f32) -> El {
         .child(times)
 }
 
-fn analyser(s: &State) -> El {
+fn analyzer(s: &State) -> El {
     let lives = &s.lives;
-    let [width, height] = lives.analyser_size.get();
+    let [width, height] = lives.analyzer_size.get();
     let width = width.max(920.0);
     let height = height.max(228.0);
     let wave_width = 272.0 + ((width - 960.0) * 0.54).floor();
@@ -115,8 +115,8 @@ fn analyser(s: &State) -> El {
                         .child(stat("Phase", text("+0.00").key("phase").font(MONO_MID).color(TEAL()).w(90.0).live_text(&lives.correlation)).grow(1.0)),
                 ),
         )
-        .child(meter::stereo_labelled(&lives.master, (height - 74.0).max(MASTER_H - 16.0), 12.0, &kit::Palette::master()));
-    kit::scroll_bars_xy(row().key("analyser-scroll").grow(1.0).min_h(0.0).min_w(0.0).scroll_xy()
+        .child(meter::stereo_labeled(&lives.master, (height - 74.0).max(MASTER_H - 16.0), 12.0, &kit::Palette::master()));
+    kit::scroll_bars_xy(row().key("analyzer-scroll").grow(1.0).min_h(0.0).min_w(0.0).scroll_xy()
         .child(row().size(width, height).gap(12.0).padding(12.0).items_stretch()
             .child(waveform(s, wave_width)).child(spectrum).child(loudness.key("master-loudness"))))
 }
@@ -222,7 +222,7 @@ const TEAR: f32 = 40.0;
 pub fn body(s: &State, panel: Dock, mixer_geo: mixer::Geo) -> El {
     match panel {
         Dock::Mixer => mixer::compact(s, mixer_geo),
-        Dock::Analyser => analyser(s),
+        Dock::Analyzer => analyzer(s),
         Dock::Midi => super::piano::view(s),
         Dock::Fx => super::fx::panel(s),
         Dock::Video => video(s),
@@ -395,13 +395,13 @@ mod tests {
     use crate::app::State;
 
     #[test]
-    fn analyser_fits_the_meter_next_to_both_plots_at_desktop_sizes() {
+    fn analyzer_fits_the_meter_next_to_both_plots_at_desktop_sizes() {
         for size in [(1280.0, 720.0), (1536.0, 864.0), (1920.0, 1080.0)] {
             let mut s = State::new();
-            s.dock = Dock::Analyser;
+            s.dock = Dock::Analyzer;
             let mut rt = rune_ui::Runtime::new(s, crate::app::view, size, rune_ui::Env::new(true, 1.0));
             for i in 0..8 { rt.frame(i as f64 / 60.0); }
-            let [x, _, w, _] = crate::cursor::rect(&rt, "analyser-scroll");
+            let [x, _, w, _] = crate::cursor::rect(&rt, "analyzer-scroll");
             let [mx, _, mw, _] = crate::cursor::rect(&rt, "master-loudness");
             assert!((x + w - mx - mw - 12.0).abs() < 2.0, "{size:?}: {x} {w} {mx} {mw}");
         }
@@ -410,7 +410,7 @@ mod tests {
     #[test]
     fn master_waveform_remembers_duration_but_hold_is_temporary() {
         let mut s = State::new();
-        s.dock = Dock::Analyser;
+        s.dock = Dock::Analyzer;
         assert_eq!(super::wave_seconds(None), 5);
         assert_eq!(super::wave_seconds(Some(255)), 5);
         let mut rt = crate::cursor::window(s);

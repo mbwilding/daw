@@ -1,4 +1,4 @@
-//! The code editor panel for JS effects: the open files as tabs, the code coloured by what
+//! The code editor panel for JS effects: the open files as tabs, the code colored by what
 //! each word is, problems underlined and listed, completion and hover documentation.
 
 use crate::app::State;
@@ -146,7 +146,7 @@ impl Palette {
     }
 }
 
-fn colour(text: &str, p: &Palette) -> Vec<Span> {
+fn color(text: &str, p: &Palette) -> Vec<Span> {
     lang::tokens(text)
         .into_iter()
         .filter_map(|t| {
@@ -156,7 +156,7 @@ fn colour(text: &str, p: &Palette) -> Vec<Span> {
         .collect()
 }
 
-fn severity_colour(s: Severity) -> Color {
+fn severity_color(s: Severity) -> Color {
     match s {
         Severity::Error => REC(),
         Severity::Warning => AMBER(),
@@ -170,7 +170,7 @@ pub(crate) fn marks(d: &Doc) -> (Vec<Span>, Vec<LineFill>, Shape) {
     let mut waves = Shape::new();
     let mut lines: Vec<(usize, usize, bool)> = Vec::new();
     for p in &d.problems {
-        let c = severity_colour(p.severity);
+        let c = severity_color(p.severity);
         let (mut a, mut b) = (p.start.min(text.len()), p.end.min(text.len()));
         if a == b {
             match text[a..].chars().next().filter(|c| *c != '\n') {
@@ -262,7 +262,7 @@ fn editor(s: &State, d: &Doc) -> El {
         .rows(30)
         .label(d.name())
         .read_only(d.read_only)
-        .highlight_spans(move |t| colour(t, &palette))
+        .highlight_spans(move |t| color(t, &palette))
         .highlight_key((generation(), is_light()))
         .spans(spans)
         .line_fills(fills)
@@ -395,7 +395,7 @@ fn problems(d: &Doc) -> El {
             .py(4.0)
             .radius(4.0)
             .items_start()
-            .child(el().w(7.0).h(7.0).mt(4.0).radius(4.0).fill(severity_colour(p.severity)))
+            .child(el().w(7.0).h(7.0).mt(4.0).radius(4.0).fill(severity_color(p.severity)))
             .child(text(line.to_string()).font(MONO).color(FAINT()).w(34.0))
             .child(text(p.message.clone()).font(SMALL).color(TEXT_2()).wrap().grow(1.0).min_w(0.0))
             .on_press_tx(move |s: &mut State, tx: &mut Tx| s.jump_to_problem(i, tx))

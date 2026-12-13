@@ -104,9 +104,9 @@ impl AmpFx {
         self.model.as_deref()
     }
 
-    fn loudness_gain(&self, normalise: bool) -> f32 {
+    fn loudness_gain(&self, normalize: bool) -> f32 {
         match self.model.as_deref().and_then(Model::loudness) {
-            Some(l) if normalise => crate::db((TARGET_DB - l).clamp(-36.0, 36.0)),
+            Some(l) if normalize => crate::db((TARGET_DB - l).clamp(-36.0, 36.0)),
             _ => 1.0,
         }
     }
@@ -117,7 +117,7 @@ impl AmpFx {
         }
         self.want = a.knobs;
         self.gate = if a.gate_db <= -99.0 { 0.0 } else { crate::db(a.gate_db) };
-        self.level = self.loudness_gain(a.normalise);
+        self.level = self.loudness_gain(a.normalize);
         if self.size != a.size {
             self.size = a.size;
             if let Some(m) = self.model.as_deref_mut() {
@@ -223,8 +223,8 @@ impl AmpFx {
     }
 
     /// Level and tone each side into `chunk`: the left from `mono`, the right from the right
-    /// capture's buffer when `modelled`, else from `scratch`, or the left again when not `both`.
-    fn finish(&mut self, chunk: &mut [f32], n: usize, both: bool, modelled: bool) {
+    /// capture's buffer when `modeled`, else from `scratch`, or the left again when not `both`.
+    fn finish(&mut self, chunk: &mut [f32], n: usize, both: bool, modeled: bool) {
         for (k, f) in chunk.as_chunks_mut::<2>().0.iter_mut().enumerate().take(n) {
             let mut l = self.mono[k] * self.level;
             for b in &mut self.tone {
@@ -235,7 +235,7 @@ impl AmpFx {
                 continue;
             }
             let x = match self.right.as_deref() {
-                Some(r) if modelled => r.buf[k],
+                Some(r) if modeled => r.buf[k],
                 _ => self.scratch[k],
             };
             let mut r = x * self.level;
@@ -271,16 +271,16 @@ mod tests {
             }
             buf
         };
-        let mut fx = AmpFx::new(&Amp { normalise: false, ..Amp::default() }, RATE);
+        let mut fx = AmpFx::new(&Amp { normalize: false, ..Amp::default() }, RATE);
         fx.set_model(model());
         let mono = run(&mut fx, &|i| [tone(i, 220.0); 2]);
         assert!(mono.chunks(2).all(|f| f[0] == f[1]));
         assert!(!fx.right.as_ref().unwrap().live, "a mono signal leaves the right capture asleep");
 
-        let mut split = AmpFx::new(&Amp { normalise: false, ..Amp::default() }, RATE);
+        let mut split = AmpFx::new(&Amp { normalize: false, ..Amp::default() }, RATE);
         split.set_model(model());
         let both = run(&mut split, &|i| [tone(i, 220.0), tone(i, 330.0)]);
-        let mut left = AmpFx::new(&Amp { normalise: false, ..Amp::default() }, RATE);
+        let mut left = AmpFx::new(&Amp { normalize: false, ..Amp::default() }, RATE);
         left.set_model(model());
         let alone = run(&mut left, &|i| [tone(i, 330.0); 2]);
         assert!(split.right.as_ref().unwrap().live);
@@ -293,7 +293,7 @@ mod tests {
     fn a_model_made_at_another_rate_sounds_the_same_through_the_bridge() {
         let model = || Model::parse(include_str!("../tests/nam/models/linear_short.nam")).unwrap();
         let level = |rate: f32| {
-            let mut fx = AmpFx::new(&Amp { normalise: false, ..Amp::default() }, rate);
+            let mut fx = AmpFx::new(&Amp { normalize: false, ..Amp::default() }, rate);
             fx.set_model(model());
             let mut buf: Vec<f32> = (0..rate as usize).flat_map(|i| {
                 let v = (std::f32::consts::TAU * 5000.0 * i as f32 / rate).sin() * 0.1;

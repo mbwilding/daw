@@ -25,7 +25,7 @@ mod tests {
         });
         change::<Multiband>(&mut s, id, 0, "Move band", Gesture::Step, |m| m.move_edge(0, true, 2000.0));
         let m = read::<Multiband>(&s, id, 0).unwrap();
-        assert_eq!((m.bands[0].high, m.bands[1].low), (2000.0, 2000.0), "the neighbour follows");
+        assert_eq!((m.bands[0].high, m.bands[1].low), (2000.0, 2000.0), "the neighbor follows");
         act(&mut s, id, 0, 0, "split");
         let m = read::<Multiband>(&s, id, 0).unwrap();
         assert_eq!(m.bands.iter().filter(|b| b.used).count(), 3);

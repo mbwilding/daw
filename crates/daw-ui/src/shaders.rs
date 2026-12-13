@@ -4,7 +4,7 @@
 pub use daw_gui::shaders::*;
 use std::path::PathBuf;
 
-/// The file a theme keeps a shader in, beside its colours.
+/// The file a theme keeps a shader in, beside its colors.
 pub fn path(theme: &str, kind: Kind) -> Option<PathBuf> {
     crate::palette::folder().map(|f| f.join(format!("{theme}.{}.wgsl", kind.name())))
 }

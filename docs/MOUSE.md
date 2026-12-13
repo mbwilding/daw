@@ -113,7 +113,7 @@ A time signature change without a tempo point beside it drags by bars. A combine
 | | Ctrl+Alt click | Add stretch marker | Same | same (new) |
 | Item (`item-double`) | double click | Open (MIDI editor or properties) | Same | same |
 | | Shift / Ctrl double click | Time selection / loop points to the item | Same (one thing here) | same (new) |
-| | Alt double click | Open in external editor | Same: the editor chosen in Preferences > Editing behaviour, or what the system opens the file with | same (new) |
+| | Alt double click | Open in external editor | Same: the editor chosen in Preferences > Editing behavior, or what the system opens the file with | same (new) |
 | | Shift+Alt double click | Take list | Same: a menu of the takes, the playing one ticked | same (new) |
 | | Ctrl+Alt double click | Take comps list | The track's fixed lanes, those playing ticked, to play one alone; says so when it has none | same (new) |
 | Item edge (`edge`) | every combination | Trim, ignoring snap, ignoring selection, stretch | Same | same |

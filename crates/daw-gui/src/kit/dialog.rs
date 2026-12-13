@@ -18,7 +18,7 @@ pub fn dialog<S: 'static>(key: &str, title: &str, w: f32, padding: f32) -> El {
         .on_press(|_: &mut S| {})
 }
 
-/// The dimmed backdrop behind a dialog, centring it. A press on it or Escape closes the dialog,
+/// The dimmed backdrop behind a dialog, centering it. A press on it or Escape closes the dialog,
 /// and Tab stays inside it.
 pub fn scrim<S: 'static>(key: &str, card: El, close: impl Fn(&mut S) + 'static) -> El {
     clear_scrim(key, card, close).fill(hex(0x000000).alpha(0.45)).center()

@@ -2,7 +2,7 @@
 //! pass values in and get changes back through closures.
 
 pub mod button;
-pub mod colour;
+pub mod color;
 pub mod control;
 pub mod dialog;
 pub mod field;

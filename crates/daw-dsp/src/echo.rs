@@ -129,7 +129,7 @@ fn soft(x: f32, drive: f32) -> f32 {
     if drive <= 0.0 { x } else { (x * drive).tanh() / drive }
 }
 
-/// The centre frequency each side hears: below zero pan the left is lower and the right higher.
+/// The center frequency each side hears: below zero pan the left is lower and the right higher.
 pub fn side_freqs(f: &EchoFilter) -> [f32; 2] {
     let spread = 4f32.powf(f.pan.clamp(-1.0, 1.0));
     [f.freq * spread, f.freq / spread]
@@ -702,7 +702,7 @@ mod tests {
         e.process(&mut buf);
         let half = (RATE * 0.125) as usize;
         let want = 10f32.powf(-6.0 / 20.0);
-        assert!((buf[half * 2] - want).abs() < 0.02, "a centred tap at half the time: {}", buf[half * 2]);
+        assert!((buf[half * 2] - want).abs() < 0.02, "a centered tap at half the time: {}", buf[half * 2]);
     }
 
     #[test]

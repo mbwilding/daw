@@ -52,7 +52,7 @@ impl PluginPanel {
             .enumerate()
             .filter(|(_, i)| !i.hidden)
             .take(MAX_PARAMS)
-            .map(|(index, i)| PanelParam { index, name: i.name.clone(), text: p.text(index), value: i.normalise(values[index]), default: i.normalise(i.default) })
+            .map(|(index, i)| PanelParam { index, name: i.name.clone(), text: p.text(index), value: i.normalize(values[index]), default: i.normalize(i.default) })
             .collect();
         PluginPanel { key, has_editor, editor_open, keyed, extra_pairs, gfx, values, params }
     }
@@ -156,7 +156,7 @@ impl State {
 
     pub fn set_plugin_param(&mut self, key: u64, index: usize, value: f64) {
         let Some(p) = self.engine.as_mut().and_then(|e| e.plugin(key)) else { return };
-        let Some((param, v)) = p.params().get(index).map(|i| (i.id, i.denormalise(value))) else { return };
+        let Some((param, v)) = p.params().get(index).map(|i| (i.id, i.denormalize(value))) else { return };
         if self.playing {
             let owners = self.project.tracks.iter().filter(|t| self.autorec.override_mode.unwrap_or(t.auto_mode) == daw_core::Mode::LatchPreview).map(|t| (Some(t.id), &t.fx))
                 .chain((self.autorec.override_mode.unwrap_or(self.project.master.auto_mode) == daw_core::Mode::LatchPreview).then_some((None, &self.project.master.fx)));
@@ -487,7 +487,7 @@ fn editor(s: &State, owner: Option<TrackId>, focus: Option<usize>) -> El {
         let at = super::instrument::Inst { track, slot: k };
         let viewport = col().key("fx-editor").grow(1.0).min_w(0.0).min_h(0.0);
         let body = super::instrument::view(s, at, f, i);
-        return if matches!(i, daw_core::Instrument::Synthesiser(_)) { viewport.child(body) }
+        return if matches!(i, daw_core::Instrument::Synthesizer(_)) { viewport.child(body) }
             else { crate::kit::scroll_bar(viewport.scroll(rune_ui::ScrollSpec::default()).child(body)) };
     }
     s.fx_ui.fx_lives.graph.set([0.0, -60.0, 0.0]);
@@ -541,11 +541,11 @@ pub fn panel(s: &State) -> El {
         Some(id) if id.input_track().is_some() => (track.map_or_else(String::new, |t| t.name.clone()), "Input FX"),
         _ => (track.map_or("Master".to_string(), |t| t.name.clone()), "FX chain"),
     };
-    let colour = track.map_or(fg(0.7), |t| track_rgb(t.color));
+    let color = track.map_or(fg(0.7), |t| track_rgb(t.color));
     let title = col()
         .gap(4.0)
         .max_w(220.0)
-        .child(row().gap(8.0).center_y().child(el().size(10.0, 10.0).radius(5.0).fill(colour)).child(text(name).font(NAME).color(TEXT()).truncate().min_w(0.0)))
+        .child(row().gap(8.0).center_y().child(el().size(10.0, 10.0).radius(5.0).fill(color)).child(text(name).font(NAME).color(TEXT()).truncate().min_w(0.0)))
         .child(
             row()
                 .gap(5.0)
@@ -803,12 +803,12 @@ mod tests {
     }
 
     #[test]
-    fn synth_node_centres_its_switch_and_keeps_the_scrollbar_clear_of_sources() {
+    fn synth_node_centers_its_switch_and_keeps_the_scrollbar_clear_of_sources() {
         for size in [(1280.0, 720.0), (1600.0, 1050.0)] {
             let mut s = State::new();
             s.add_track();
             let id = s.project.tracks[0].id;
-            s.add_instrument(id, "Synthesiser");
+            s.add_instrument(id, "Synthesizer");
             s.show_fx(Some(id), 0);
             let mut rt = rune_ui::Runtime::new(s, crate::app::view, size, rune_ui::Env::new(true, 1.0));
             for i in 0..4 { rt.frame(i as f64 / 60.0); }
@@ -845,11 +845,11 @@ mod tests {
         let id = s.project.tracks[0].id;
         assert!(!s.project.plays_midi(id));
         s.add_fx(Some(id), "Reverb");
-        s.add_instrument(id, "Synthesiser");
+        s.add_instrument(id, "Synthesizer");
         s.selected = Some(id);
         crate::views::menus::run(&mut s, crate::views::menus::Cmd::parse("inst-sampler").unwrap());
         let names: Vec<_> = s.chain(Some(id)).iter().map(|f| f.name.as_str()).collect();
-        assert_eq!(names, ["Reverb", "Synthesiser", "Sampler"]);
+        assert_eq!(names, ["Reverb", "Synthesizer", "Sampler"]);
         assert_eq!(s.focused_fx(Some(id)), Some(2));
         assert!(s.project.plays_midi(id) && !s.project.tracks[0].items.is_empty(), "audio stays beside them");
         s.undo();

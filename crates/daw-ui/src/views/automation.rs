@@ -23,7 +23,7 @@ pub fn master_height(m: &daw_core::Master) -> f32 {
     if m.show_automation { m.automation.len() as f32 * LANE_H + ADD_H } else { 0.0 }
 }
 
-/// The master's colour in the arrange view, as its mixer strip draws it.
+/// The master's color in the arrange view, as its mixer strip draws it.
 pub fn master_color() -> rune_ui::Color {
     TEXT()
 }
@@ -195,7 +195,7 @@ impl State {
             return match kind {
                 daw_core::TakeEnv::Volume if v <= daw_core::automation::VOLUME_MIN => "−∞ dB".into(),
                 daw_core::TakeEnv::Volume => crate::kit::scale::db_unit(v as f32),
-                daw_core::TakeEnv::Pan if v.abs() < 0.005 => "Centre".into(),
+                daw_core::TakeEnv::Pan if v.abs() < 0.005 => "Center".into(),
                 daw_core::TakeEnv::Pan => format!("{} {:.0}", if v < 0.0 { "L" } else { "R" }, v.abs() * 100.0),
                 daw_core::TakeEnv::Mute => if v >= 0.5 { "Muted" } else { "On" }.into(),
                 daw_core::TakeEnv::Pitch => format!("{v:+.2} st"),
@@ -206,7 +206,7 @@ impl State {
         match lanes.get(i).map(|l| l.target) {
             Some(Target::Volume | Target::PreFxVolume | Target::SendVolume { .. }) if v <= daw_core::automation::VOLUME_MIN => "−∞ dB".into(),
             Some(Target::Volume | Target::PreFxVolume | Target::SendVolume { .. }) => crate::kit::scale::db_unit(v as f32),
-            Some(Target::Pan | Target::PreFxPan | Target::SendPan { .. }) if v.abs() < 0.005 => "Centre".into(),
+            Some(Target::Pan | Target::PreFxPan | Target::SendPan { .. }) if v.abs() < 0.005 => "Center".into(),
             Some(Target::Pan | Target::PreFxPan | Target::SendPan { .. }) => format!("{} {:.0}", if v < 0.0 { "L" } else { "R" }, v.abs() * 100.0),
             Some(Target::Mute | Target::SendMute { .. }) => if v >= 0.5 { "Muted" } else { "On" }.into(),
             Some(Target::Width | Target::PreFxWidth) => format!("{:.0}%", v * 100.0),
@@ -497,7 +497,7 @@ fn add_row(owner: Owner, panel: f32) -> El {
     row().w_full().h(ADD_H).child(row().w(panel).h_full().pl(30.0).center_y().fill(SIDE().alpha(0.35)).child(add)).child(el().absolute(0.0, ADD_H - 1.0).w_full().h(1.0).fill(fg(0.05)))
 }
 
-/// A lane's head: its colour, then its name; callers add its buttons.
+/// A lane's head: its color, then its name; callers add its buttons.
 fn lane_head(panel: f32, tint: rune_ui::Color, name: String, ink: rune_ui::Color) -> El {
     row()
         .w(panel)

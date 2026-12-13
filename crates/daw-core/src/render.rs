@@ -54,8 +54,8 @@ pub struct RenderSpec {
     pub tail: f64,
     /// Bring each file to a level.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub normalise: Option<Normalise>,
-    /// Hold the true peak under this many dBTP with a brickwall limiter, after normalising.
+    pub normalize: Option<Normalize>,
+    /// Hold the true peak under this many dBTP with a brickwall limiter, after normalizing.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub limit: Option<f32>,
     /// Add dither when writing 16 or 24 bit samples.
@@ -281,7 +281,7 @@ impl Default for RenderSpec {
             mono: false,
             all_channels: false,
             tail: tail(),
-            normalise: None,
+            normalize: None,
             limit: None,
             dither: false,
             shaping: Shaping::default(),
@@ -370,7 +370,7 @@ impl StemSound {
 
 /// How a file is brought to a level.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
-pub struct Normalise {
+pub struct Normalize {
     pub measure: Measure,
     /// The level aimed at: dBFS for peaks and RMS, LUFS for loudness.
     pub target: f32,
@@ -383,7 +383,7 @@ pub struct Normalise {
     pub together: bool,
 }
 
-/// What normalising measures.
+/// What normalizing measures.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum Measure {
@@ -1252,7 +1252,7 @@ mod tests {
         p.tracks[1].pan = 0.5;
         p.tracks[1].sends.push(crate::project::TrackSend::new(a));
         p.tracks[1].fx.push(crate::FxSlot::builtin(crate::Builtin::new("Saturation").unwrap()));
-        p.tracks[1].fx.insert(0, crate::FxSlot::instrument(crate::Instrument::Synthesiser(Box::default())));
+        p.tracks[1].fx.insert(0, crate::FxSlot::instrument(crate::Instrument::Synthesizer(Box::default())));
         p.master.volume_db = -6.0;
         let spec = RenderSpec { mix: false, stems: vec![b], stem_sound: StemSound::Raw, ..Default::default() };
         let heard = plan(&p, &spec, Path::new("a.wav"), &Stamp::default()).unwrap()[0].project(&p);

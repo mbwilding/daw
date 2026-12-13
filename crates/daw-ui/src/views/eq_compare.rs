@@ -26,7 +26,7 @@ pub fn layers(s: &State, v: FreqView, size: [f32; 2]) -> Vec<El> {
     let mut tags = Vec::new();
     for (k, r) in shown {
         let c = ref_color(k);
-        let line: Vec<[f32; 2]> = r.levels(s.fx_ui.analyser).filter(|(f, _)| (v.lo..=v.hi).contains(f)).map(|(f, l)| [v.x(f, w), h * (1.0 - l)]).collect();
+        let line: Vec<[f32; 2]> = r.levels(s.fx_ui.analyzer).filter(|(f, _)| (v.lo..=v.hi).contains(f)).map(|(f, l)| [v.x(f, w), h * (1.0 - l)]).collect();
         if let Some(&[x, y]) = line.iter().max_by(|a, b| b[1].total_cmp(&a[1])) {
             tags.push(fx_kit::tag(r.name.clone(), c, (x + 6.0).min(w - 90.0), (y - 18.0).max(0.0)));
         }
@@ -76,7 +76,7 @@ fn menu(s: &State) -> PopupMenu {
         .item(PopupItem::new("collide", "Show collisions").checked(v.collide).enabled(v.external.is_some()))
         .item(PopupItem::new("grab-hover", "Spectrum Grab on hover").checked(v.grab_on_hover))
         .separator()
-        .item(PopupItem::new("save", "Save spectrum…").enabled(s.fx_ui.analyser.post));
+        .item(PopupItem::new("save", "Save spectrum…").enabled(s.fx_ui.analyzer.post));
     if !v.refs.is_empty() {
         let shown = v.refs.iter().enumerate().fold(PopupMenu::new(), |m, (k, r)| m.item(PopupItem::new(format!("show:{k}"), r.name.clone()).checked(r.shown)));
         let gone = v.refs.iter().enumerate().fold(PopupMenu::new(), |m, (k, r)| m.item(PopupItem::new(format!("delete:{k}"), r.name.clone())));

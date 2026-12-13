@@ -1,14 +1,14 @@
-//! The Synthesiser's oscillators: a tall panel each, side by side, its picture on top and its
+//! The Synthesizer's oscillators: a tall panel each, side by side, its picture on top and its
 //! controls grouped under it, a panel to add another, and every setting of the one picked.
 
 use super::fx_kit::{self, circle, picker, picker_w};
 use super::instrument::Inst;
-use super::synthesiser::{Power, dial, dials, field, flag, gesture, head, number, out_row, panel_card, param, well_at};
+use super::synthesizer::{Power, dial, dials, field, flag, gesture, head, number, out_row, panel_card, param, well_at};
 use crate::app::State;
 use crate::kit::{Gesture, chip, ghost_button, icon, on_menu, text_button};
 use crate::theme::*;
 use daw_core::fx::{Param, Unit};
-use daw_core::synthesiser::*;
+use daw_core::synthesizer::*;
 use rune_ui::{Color, Drag, El, PopupItem, PopupMenu, Shape, Tx, col, row, text};
 
 /// How wide an oscillator's panel is.
@@ -22,7 +22,7 @@ const MODE_W: f32 = 116.0;
 impl State {
     /// Add an oscillator in the first empty slot, as one undo step. Returns the slot.
     pub fn add_synth_osc(&mut self, id: Inst) -> Option<usize> {
-        let o = self.synthesiser(id)?.oscs.free()?;
+        let o = self.synthesizer(id)?.oscs.free()?;
         self.change_synth(id, "Add oscillator", Gesture::Step, |x| {
             x.add_osc();
         });
@@ -31,7 +31,7 @@ impl State {
 
     /// Take out oscillator `o` with whatever pointed at it, as one undo step.
     pub fn remove_synth_osc(&mut self, id: Inst, o: usize) -> bool {
-        if !self.synthesiser(id).is_some_and(|x| x.oscs.has(o)) {
+        if !self.synthesizer(id).is_some_and(|x| x.oscs.has(o)) {
             return false;
         }
         self.change_synth(id, "Remove oscillator", Gesture::Step, |x| {
@@ -51,7 +51,7 @@ impl State {
 
     /// Copy oscillator `o` into the first empty slot, as one undo step. Returns the slot.
     pub fn duplicate_synth_osc(&mut self, id: Inst, o: usize) -> Option<usize> {
-        let to = self.synthesiser(id).filter(|x| x.oscs.has(o))?.oscs.free()?;
+        let to = self.synthesizer(id).filter(|x| x.oscs.has(o))?.oscs.free()?;
         self.change_synth(id, "Duplicate oscillator", Gesture::Step, |x| {
             x.duplicate_osc(o);
         });
@@ -169,7 +169,7 @@ fn section(name: &str, items: impl IntoIterator<Item = El>) -> El {
 }
 
 /// What the oscillator plays: its table or file, and what loads or edits it.
-fn source_row(s: &State, syn: &Synthesiser, id: Inst, o: usize) -> El {
+fn source_row(s: &State, syn: &Synthesizer, id: Inst, o: usize) -> El {
     let osc = syn.oscs[o];
     let key = |k: &str| format!("syn-{k}-{o}");
     let file = syn.oscs.audio[o].as_ref().map(|p| p.file_name().map_or_else(|| p.display().to_string(), |n| n.to_string_lossy().into_owned()));
@@ -206,7 +206,7 @@ fn source_row(s: &State, syn: &Synthesiser, id: Inst, o: usize) -> El {
 }
 
 /// The oscillator's picture: its table, file or regions. Drag across it to move the position.
-fn display(s: &State, syn: &Synthesiser, id: Inst, o: usize, c: Color) -> El {
+fn display(s: &State, syn: &Synthesizer, id: Inst, o: usize, c: Color) -> El {
     let osc = syn.oscs[o];
     let size = [SHOW_W, SHOW_H];
     let audio = syn.oscs.audio[o].as_ref().and_then(|p| s.media.get(p)).map(|c| daw_engine::source_audio(&c));
@@ -231,7 +231,7 @@ fn display(s: &State, syn: &Synthesiser, id: Inst, o: usize, c: Color) -> El {
         .children((osc.mode != OscMode::Multisample).then(|| text(tag).font(TINY).color(FAINT()).absolute(8.0, SHOW_H - 16.0)))
 }
 
-fn osc_menu(syn: Option<&Synthesiser>, o: usize, focus: bool) -> PopupMenu {
+fn osc_menu(syn: Option<&Synthesizer>, o: usize, focus: bool) -> PopupMenu {
     let room = syn.is_some_and(|x| x.oscs.free().is_some());
     let table = syn.is_some_and(|x| x.oscs[o].mode == OscMode::Wavetable);
     PopupMenu::new()
@@ -243,7 +243,7 @@ fn osc_menu(syn: Option<&Synthesiser>, o: usize, focus: bool) -> PopupMenu {
 }
 
 /// Oscillator `o`'s panel.
-pub fn panel(s: &State, syn: &Synthesiser, id: Inst, o: usize) -> El {
+pub fn panel(s: &State, syn: &Synthesizer, id: Inst, o: usize) -> El {
     let osc = syn.oscs[o];
     let c = fx_kit::band_color(o);
     let b = osc_param(o, 0);
@@ -253,7 +253,7 @@ pub fn panel(s: &State, syn: &Synthesiser, id: Inst, o: usize) -> El {
     let mode = picker_w(&key("mode"), &OscMode::ALL, OscMode::name, osc.mode, Some(c), MODE_W, move |s: &mut State, m| set(s, "Oscillator mode", Box::new(move |x| x.mode = m)));
     let more = chip(&key("more"), "More", focus, c, "Show every setting of this oscillator under the panels", 44.0).on_press(move |s: &mut State| s.synth_osc_focus = if s.synth_osc_focus == Some(o) { None } else { Some(o) });
     let menu_key = key("menu");
-    let menu = on_menu(ghost_button(&menu_key, icon::MENU, 24.0, format!("{} menu", OSC_NAMES[o])), menu_key, move |s: &State| osc_menu(s.synthesiser(id), o, s.synth_osc_focus == Some(o)), move |s: &mut State, p| match p {
+    let menu = on_menu(ghost_button(&menu_key, icon::MENU, 24.0, format!("{} menu", OSC_NAMES[o])), menu_key, move |s: &State| osc_menu(s.synthesizer(id), o, s.synth_osc_focus == Some(o)), move |s: &mut State, p| match p {
         "duplicate" => {
             s.duplicate_synth_osc(id, o);
         }
@@ -316,12 +316,12 @@ pub fn add_panel(id: Inst, count: usize) -> El {
 }
 
 /// What another oscillator reads in ratio mode: the note, or one of the others there are.
-fn ratio_of(syn: &Synthesiser, id: Inst, o: usize) -> El {
+fn ratio_of(syn: &Synthesizer, id: Inst, o: usize) -> El {
     let key = format!("syn-ratio-of-{o}");
     let name = syn.oscs[o].ratio_of.map_or("Note", |k| OSC_NAMES[k as usize]);
     let menu = move |s: &State| {
-        let now = s.synthesiser(id).and_then(|x| x.oscs[o].ratio_of);
-        let others: Vec<usize> = s.synthesiser(id).map(|x| x.oscs.slots().filter(|&k| k != o).collect()).unwrap_or_default();
+        let now = s.synthesizer(id).and_then(|x| x.oscs[o].ratio_of);
+        let others: Vec<usize> = s.synthesizer(id).map(|x| x.oscs.slots().filter(|&k| k != o).collect()).unwrap_or_default();
         others.into_iter().fold(PopupMenu::new().item(PopupItem::new("note", "Note").checked(now.is_none())), |m, k| m.item(PopupItem::new(k.to_string(), OSC_NAMES[k]).checked(now == Some(k as u8))))
     };
     fx_kit::dropdown_w(&key, PICK_W, name, None, menu, move |s: &mut State, p| {
@@ -331,7 +331,7 @@ fn ratio_of(syn: &Synthesiser, id: Inst, o: usize) -> El {
 }
 
 /// Every setting of oscillator `o` the panel leaves out, a page at a time.
-pub fn details(s: &State, syn: &Synthesiser, id: Inst, o: usize) -> El {
+pub fn details(s: &State, syn: &Synthesizer, id: Inst, o: usize) -> El {
     let osc = syn.oscs[o];
     let c = fx_kit::band_color(o);
     let b = osc_param(o, 0);
@@ -380,11 +380,11 @@ pub fn details(s: &State, syn: &Synthesiser, id: Inst, o: usize) -> El {
                     let at = choices.iter().position(|v| *v == osc.warp_sources[k]);
                     let src_key = format!("syn-wsrc-{o}-{k}");
                     let menu = move |s: &State| {
-                        let Some(x) = s.synthesiser(id) else { return PopupMenu::new() };
+                        let Some(x) = s.synthesizer(id) else { return PopupMenu::new() };
                         WarpSource::choices(&x.oscs, o, w == Warp::Pd).iter().enumerate().fold(PopupMenu::new(), |m, (i, v)| m.item(PopupItem::new(format!("{i}"), v.name()).checked(Some(i) == at)))
                     };
                     on_menu(text_button(&src_key, &format!("From {} ▾", osc.warp_sources[k].name()), None), src_key, menu, move |s: &mut State, p| {
-                        let v = s.synthesiser(id).and_then(|x| p.parse::<usize>().ok().and_then(|i| WarpSource::choices(&x.oscs, o, w == Warp::Pd).get(i).copied()));
+                        let v = s.synthesizer(id).and_then(|x| p.parse::<usize>().ok().and_then(|i| WarpSource::choices(&x.oscs, o, w == Warp::Pd).get(i).copied()));
                         if let Some(v) = v {
                             set(s, "Warp source", Box::new(move |x| x.warp_sources[k] = v));
                         }
@@ -429,7 +429,7 @@ pub fn details(s: &State, syn: &Synthesiser, id: Inst, o: usize) -> El {
 }
 
 /// The settings only an oscillator's mode has.
-fn mode_page(syn: &Synthesiser, id: Inst, o: usize, c: Color) -> Vec<El> {
+fn mode_page(syn: &Synthesizer, id: Inst, o: usize, c: Color) -> Vec<El> {
     let osc = syn.oscs[o];
     let b = osc_param(o, 0);
     let set = move |s: &mut State, label: &str, f: Box<dyn FnOnce(&mut Osc)>| s.change_synth(id, label, Gesture::Step, |x| f(&mut x.oscs[o]));
@@ -474,7 +474,7 @@ fn mode_page(syn: &Synthesiser, id: Inst, o: usize, c: Color) -> Vec<El> {
             }
             v.push(dials([
                 ofield("fade", param("Fade", 0.0, 500.0, 0.0, Unit::Ms), osc.fade_ms, |x, v| x.fade_ms = v),
-                oflag("norm", "Normalise", osc.normalise, "Raise the sample to full level", |x| x.normalise = !x.normalise),
+                oflag("norm", "Normalize", osc.normalize, "Raise the sample to full level", |x| x.normalize = !x.normalize),
                 oflag("rev", "Flip", osc.reverse, "Reverse the sample itself", |x| x.reverse = !x.reverse),
             ]));
             v
@@ -559,7 +559,7 @@ mod tests {
         let mut s = State::new();
         crate::demo::items(&mut s);
         let track = s.project.tracks[1].id;
-        s.add_instrument(track, "Synthesiser");
+        s.add_instrument(track, "Synthesizer");
         let id = Inst { track, slot: s.chain(Some(track)).len() - 1 };
         (s, id)
     }
@@ -567,7 +567,7 @@ mod tests {
     #[test]
     fn adding_duplicating_and_removing_an_oscillator_are_each_one_undo_step() {
         let (mut s, id) = synth();
-        assert_eq!(s.synthesiser(id).unwrap().oscs.count(), 1);
+        assert_eq!(s.synthesizer(id).unwrap().oscs.count(), 1);
         assert_eq!(s.add_synth_osc(id), Some(1));
         assert_eq!(s.history.undo_label(), Some("Add oscillator"));
         let position = |o: usize| osc_param(o, OSC_POSITION) as u16;
@@ -575,7 +575,7 @@ mod tests {
         s.synth_connect(id, ModSource::Osc(1), position(0));
         assert_eq!(s.duplicate_synth_osc(id, 1), Some(2));
         assert_eq!(s.history.undo_label(), Some("Duplicate oscillator"));
-        assert!(s.synthesiser(id).unwrap().matrix.iter().any(|r| r.target == position(2) && r.source == ModSource::Lfo(0)), "the copy keeps what moves it");
+        assert!(s.synthesizer(id).unwrap().matrix.iter().any(|r| r.target == position(2) && r.source == ModSource::Lfo(0)), "the copy keeps what moves it");
 
         s.open_table_editor(id, 1);
         s.synth_osc_focus = Some(1);
@@ -583,20 +583,20 @@ mod tests {
         assert!(s.remove_synth_osc(id, 1));
         assert_eq!(s.history.undo_label(), Some("Remove oscillator"));
         assert!(s.wt_editor.is_none() && s.synth_osc_focus.is_none() && s.synth_source == ModSource::Env(1));
-        let syn = s.synthesiser(id).unwrap();
+        let syn = s.synthesizer(id).unwrap();
         assert!(!syn.oscs.has(1) && syn.oscs.has(2));
         assert!(syn.matrix.iter().all(|r| r.source != ModSource::Osc(1) && r.target != position(1)));
         assert!(!s.remove_synth_osc(id, 1), "it's gone already");
 
         s.undo();
-        let syn = s.synthesiser(id).unwrap();
+        let syn = s.synthesizer(id).unwrap();
         assert!(syn.oscs.has(1) && syn.matrix.iter().any(|r| r.source == ModSource::Osc(1)));
         s.undo();
-        assert_eq!(s.synthesiser(id).unwrap().oscs.count(), 2);
+        assert_eq!(s.synthesizer(id).unwrap().oscs.count(), 2);
         s.undo();
         s.undo();
         s.undo();
-        assert_eq!(s.synthesiser(id).unwrap().oscs.count(), 1);
+        assert_eq!(s.synthesizer(id).unwrap().oscs.count(), 1);
     }
 
     #[test]
@@ -611,7 +611,7 @@ mod tests {
         assert!(keys(&rt).iter().any(|k| k == "syn-osc-0"));
         rt.click("syn-osc-add");
         rt.update(move |s, _| {
-            assert_eq!(s.synthesiser(id).unwrap().oscs.count(), 2);
+            assert_eq!(s.synthesizer(id).unwrap().oscs.count(), 2);
             while s.add_synth_osc(id).is_some() {}
         });
         rt.frame(1.0);

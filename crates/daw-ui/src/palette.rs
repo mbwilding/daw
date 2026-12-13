@@ -1,4 +1,4 @@
-//! Colours files: YAML in the themes folder giving tokens new colours for the dark and light
+//! Colors files: YAML in the themes folder giving tokens new colors for the dark and light
 //! themes, read again whenever the file changes.
 
 use crate::app::State;
@@ -16,7 +16,7 @@ struct File {
     light: BTreeMap<String, String>,
 }
 
-/// The colours file in use, and when it and the theme's shaders last changed.
+/// The colors file in use, and when it and the theme's shaders last changed.
 pub struct Watch {
     name: String,
     stamps: [Option<SystemTime>; 3],
@@ -33,7 +33,7 @@ fn path(name: &str) -> Option<PathBuf> {
     folder().map(|f| f.join(format!("{name}.yaml")))
 }
 
-/// The colours files there are, by name.
+/// The colors files there are, by name.
 pub fn names() -> Vec<String> {
     let Some(dir) = folder() else { return Vec::new() };
     let mut out: Vec<String> = std::fs::read_dir(dir)
@@ -49,7 +49,7 @@ pub fn names() -> Vec<String> {
 }
 
 /// `#RRGGBB` or `#RRGGBBAA`.
-pub fn colour(s: &str) -> Option<Color> {
+pub fn color(s: &str) -> Option<Color> {
     let h = s.trim().trim_start_matches('#');
     let v = u32::from_str_radix(h, 16).ok()?;
     match h.len() {
@@ -59,26 +59,26 @@ pub fn colour(s: &str) -> Option<Color> {
     }
 }
 
-/// A colours file's colours, by base (light or not) and token.
+/// A colors file's colors, by base (light or not) and token.
 pub fn read(text: &str) -> Result<Vec<(bool, String, Color)>, String> {
     let f: File = serde_yaml_ng::from_str(text).map_err(|e| e.to_string())?;
     let mut out = Vec::new();
     for (light, map) in [(false, &f.dark), (true, &f.light)] {
         for (k, v) in map {
-            out.push((light, k.clone(), colour(v).ok_or_else(|| format!("{k}: {v} isn't a colour"))?));
+            out.push((light, k.clone(), color(v).ok_or_else(|| format!("{k}: {v} isn't a color"))?));
         }
     }
     Ok(out)
 }
 
-/// Every built-in colour, as a file to start from.
+/// Every built-in color, as a file to start from.
 pub fn template() -> String {
     let f = File {
         dark: TOKENS.iter().map(|(n, d, _)| (n.to_string(), format!("#{d:06X}"))).collect(),
         light: TOKENS.iter().map(|(n, _, l)| (n.to_string(), format!("#{l:06X}"))).collect(),
     };
     let body = daw_core::yaml::to_string(&f).unwrap_or_default();
-    format!("# Colours for daw's dark and light themes, as #RRGGBB or #RRGGBBAA. Remove any to keep the\n# built-in one. Saving this file changes the open window straight away.\n{body}")
+    format!("# Colors for daw's dark and light themes, as #RRGGBB or #RRGGBBAA. Remove any to keep the\n# built-in one. Saving this file changes the open window straight away.\n{body}")
 }
 
 /// Frames below this rate while playing drop automatic effects to low.
@@ -111,30 +111,30 @@ impl State {
         changed
     }
 
-    /// Load the colours file the settings name when it's new or has changed.
+    /// Load the colors file the settings name when it's new or has changed.
     pub fn palette_poll(&mut self) -> bool {
         use crate::shaders::{self, Kind};
         let Some(name) = self.settings.palette.clone() else {
-            if self.colours.take().is_some() {
-                crate::theme::customise(&[]);
+            if self.colors.take().is_some() {
+                crate::theme::customize(&[]);
                 Kind::ALL.into_iter().for_each(|k| shaders::set(k, None));
                 return true;
             }
             return false;
         };
-        let same = self.colours.as_ref().filter(|w| w.name == name);
+        let same = self.colors.as_ref().filter(|w| w.name == name);
         if same.is_some_and(|w| w.checked.elapsed() < EVERY) {
             return false;
         }
         let file = path(&name);
         let stamp = |p: Option<PathBuf>| p.and_then(|p| std::fs::metadata(p).ok()).and_then(|m| m.modified().ok());
         let stamps = [stamp(file.clone()), stamp(shaders::path(&name, Kind::Background)), stamp(shaders::path(&name, Kind::Meter))];
-        if let Some(w) = self.colours.as_mut().filter(|w| w.name == name && w.stamps == stamps) {
+        if let Some(w) = self.colors.as_mut().filter(|w| w.name == name && w.stamps == stamps) {
             w.checked = Instant::now();
             return false;
         }
-        let before = self.colours.as_ref().filter(|w| w.name == name).map(|w| w.stamps);
-        self.colours = Some(Watch { name: name.clone(), stamps, checked: Instant::now() });
+        let before = self.colors.as_ref().filter(|w| w.name == name).map(|w| w.stamps);
+        self.colors = Some(Watch { name: name.clone(), stamps, checked: Instant::now() });
         for (k, kind) in Kind::ALL.into_iter().enumerate() {
             if before.is_some_and(|b| b[k + 1] == stamps[k + 1]) {
                 continue;
@@ -160,25 +160,25 @@ impl State {
         }
         let text = file.and_then(|p| std::fs::read_to_string(p).ok());
         match text.ok_or_else(|| "the file isn't there".to_string()).and_then(|t| read(&t)) {
-            Ok(colours) => {
-                let unknown = crate::theme::customise(&colours);
+            Ok(colors) => {
+                let unknown = crate::theme::customize(&colors);
                 if !unknown.is_empty() {
-                    self.notice = Some(format!("{name} names colours there aren't: {}", unknown.join(", ")));
+                    self.notice = Some(format!("{name} names colors there aren't: {}", unknown.join(", ")));
                 }
             }
             Err(e) => {
-                crate::theme::customise(&[]);
-                self.notice = Some(format!("Can't use the colours in {name}: {e}"));
+                crate::theme::customize(&[]);
+                self.notice = Some(format!("Can't use the colors in {name}: {e}"));
             }
         }
         true
     }
 
-    /// Write the built-in colours to a new file and use it. Returns the file.
+    /// Write the built-in colors to a new file and use it. Returns the file.
     pub fn new_palette(&mut self) -> Option<PathBuf> {
         let dir = folder()?;
         std::fs::create_dir_all(&dir).ok()?;
-        let name = crate::dirs::free_name(&dir, "My colours", ".yaml", |k| format!("My colours {k}"));
+        let name = crate::dirs::free_name(&dir, "My colors", ".yaml", |k| format!("My colors {k}"));
         let file = dir.join(format!("{name}.yaml"));
         std::fs::write(&file, template()).ok()?;
         self.menu_files_changed();
@@ -198,11 +198,11 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_template_reads_back_as_every_built_in_colour() {
-        let colours = read(&template()).unwrap();
-        assert_eq!(colours.len(), TOKENS.len() * 2);
-        assert!(crate::theme::customise(&colours).is_empty());
-        crate::theme::customise(&[]);
+    fn the_template_reads_back_as_every_built_in_color() {
+        let colors = read(&template()).unwrap();
+        assert_eq!(colors.len(), TOKENS.len() * 2);
+        assert!(crate::theme::customize(&colors).is_empty());
+        crate::theme::customize(&[]);
     }
 
     #[test]
@@ -223,10 +223,10 @@ mod tests {
     }
 
     #[test]
-    fn colours_parse_with_and_without_alpha() {
-        assert_eq!(colour("#FF0000"), Some(hex(0xFF0000)));
-        assert!((colour("#FF000080").unwrap().a - 0.502).abs() < 0.01);
-        assert_eq!(colour("red"), None);
+    fn colors_parse_with_and_without_alpha() {
+        assert_eq!(color("#FF0000"), Some(hex(0xFF0000)));
+        assert!((color("#FF000080").unwrap().a - 0.502).abs() < 0.01);
+        assert_eq!(color("red"), None);
         assert!(read("dark:\n  CYAN: nope\n").is_err());
     }
 }

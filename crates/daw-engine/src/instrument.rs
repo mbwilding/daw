@@ -101,7 +101,7 @@ struct ZoneClip {
 }
 
 enum Kind {
-    Synthesiser(Box<SynthEngine>),
+    Synthesizer(Box<SynthEngine>),
     Sampler { zones: Vec<ZoneClip>, one_shot: bool, amp: Rates },
 }
 
@@ -175,7 +175,7 @@ impl<'a> Reader<'a> {
     }
 }
 
-/// A clip as the Synthesiser reads it, copied once while the clip lives.
+/// A clip as the Synthesizer reads it, copied once while the clip lives.
 pub fn source_audio(clip: &Arc<Clip>) -> Arc<SourceAudio> {
     static CACHE: Mutex<Vec<(Weak<Clip>, Arc<SourceAudio>)>> = Mutex::new(Vec::new());
     let mut c = CACHE.lock().unwrap_or_else(|e| e.into_inner());
@@ -193,14 +193,14 @@ pub fn source_audio(clip: &Arc<Clip>) -> Arc<SourceAudio> {
 impl Voices {
     pub fn new(instrument: &Instrument, rate: f32, clips: &dyn Fn(&Path) -> Option<Arc<Clip>>) -> Self {
         let (kind, gain_db) = match instrument {
-            Instrument::Synthesiser(s) => {
+            Instrument::Synthesizer(s) => {
                 let audio = std::array::from_fn(|o| s.oscs.audio[o].as_deref().and_then(clips).map(|c| source_audio(&c)));
                 let mut e = SynthEngine::with_audio(s, rate, audio);
                 for (o, regions) in s.oscs.regions.iter().enumerate() {
                     e.set_zones(o, regions.iter().filter_map(|r| clips(&r.path).map(|c| (r.clone(), source_audio(&c)))).collect());
                 }
                 e.set_noise(s.noise_audio.as_deref().and_then(clips).map(|c| source_audio(&c)));
-                (Kind::Synthesiser(Box::new(e)), 0.0)
+                (Kind::Synthesizer(Box::new(e)), 0.0)
             }
             Instrument::Sampler(s) => (
                 Kind::Sampler {
@@ -217,7 +217,7 @@ impl Voices {
     pub fn clips(&self) -> impl Iterator<Item = &Arc<Clip>> {
         let zones: &[ZoneClip] = match &self.kind {
             Kind::Sampler { zones, .. } => zones,
-            Kind::Synthesiser(_) => &[],
+            Kind::Synthesizer(_) => &[],
         };
         zones.iter().filter_map(|z| z.clip.as_ref())
     }
@@ -225,7 +225,7 @@ impl Voices {
     /// Take over the voices sounding in the instrument this one replaces, so editing the
     /// project doesn't cut notes off.
     pub fn adopt(&mut self, old: &mut Voices) {
-        if let (Kind::Synthesiser(new), Kind::Synthesiser(old)) = (&mut self.kind, &mut old.kind) {
+        if let (Kind::Synthesizer(new), Kind::Synthesizer(old)) = (&mut self.kind, &mut old.kind) {
             return new.adopt(old);
         }
         if !matches!((&self.kind, &old.kind), (Kind::Sampler { .. }, Kind::Sampler { .. })) {
@@ -259,7 +259,7 @@ impl Voices {
             return self.note_off_channel(channel, pitch);
         }
         let (zone, step) = match &self.kind {
-            Kind::Synthesiser(_) => return,
+            Kind::Synthesizer(_) => return,
             Kind::Sampler { zones, .. } => {
                 let Some((i, z)) = zones.iter().enumerate().filter(|(_, z)| (z.low..=z.high).contains(&pitch)).min_by_key(|(_, z)| z.high - z.low) else { return };
                 let Some(clip) = &z.clip else { return };
@@ -295,7 +295,7 @@ impl Voices {
     /// Play a note, controller or pitch bend message. Channels 2 to 16 are MPE members: their
     /// pitch bend (48 semitones each way), pressure and CC 74 move only their own notes.
     pub fn message(&mut self, [status, a, b]: [u8; 3]) {
-        if let Kind::Synthesiser(e) = &mut self.kind {
+        if let Kind::Synthesizer(e) = &mut self.kind {
             return e.message([status, a, b]);
         }
         let (a, b) = (a & 0x7F, b & 0x7F);
@@ -337,7 +337,7 @@ impl Voices {
 
     /// Back to no pedal, no bend and full level, as before a transport jump replays them.
     pub fn reset_controllers(&mut self) {
-        if let Kind::Synthesiser(e) = &mut self.kind {
+        if let Kind::Synthesizer(e) = &mut self.kind {
             e.reset_controllers();
         }
         self.set_sustain(false);
@@ -347,7 +347,7 @@ impl Voices {
 
     /// Release every held note, as when the transport stops or jumps.
     pub fn release_all(&mut self) {
-        if let Kind::Synthesiser(e) = &mut self.kind {
+        if let Kind::Synthesizer(e) = &mut self.kind {
             e.release_all();
         }
         for v in self.voices.iter_mut().filter(|v| v.active()) {
@@ -358,25 +358,25 @@ impl Voices {
     }
 
     /// Add `out.len() / 2` frames of the voices into interleaved stereo `out`.
-    /// Take a synthesiser's new parameter values in place.
-    pub fn set_values(&mut self, values: &[f32; daw_core::synthesiser::PARAM_COUNT]) {
-        if let Kind::Synthesiser(e) = &mut self.kind {
+    /// Take a synthesizer's new parameter values in place.
+    pub fn set_values(&mut self, values: &[f32; daw_core::synthesizer::PARAM_COUNT]) {
+        if let Kind::Synthesizer(e) = &mut self.kind {
             e.set_values(values);
         }
     }
 
-    /// A synthesiser's mixer channels' loudest frames since this was last asked.
-    pub fn take_meters(&mut self) -> Option<[[f32; 2]; daw_core::synthesiser::STRIPS]> {
+    /// A synthesizer's mixer channels' loudest frames since this was last asked.
+    pub fn take_meters(&mut self) -> Option<[[f32; 2]; daw_core::synthesizer::STRIPS]> {
         match &mut self.kind {
-            Kind::Synthesiser(e) => Some(e.take_meters()),
+            Kind::Synthesizer(e) => Some(e.take_meters()),
             _ => None,
         }
     }
 
-    /// A synthesiser's mixer channels' mean squares since this was last asked.
-    pub fn take_power(&mut self) -> Option<[[f32; 2]; daw_core::synthesiser::STRIPS]> {
+    /// A synthesizer's mixer channels' mean squares since this was last asked.
+    pub fn take_power(&mut self) -> Option<[[f32; 2]; daw_core::synthesizer::STRIPS]> {
         match &mut self.kind {
-            Kind::Synthesiser(e) => Some(e.take_power()),
+            Kind::Synthesizer(e) => Some(e.take_power()),
             _ => None,
         }
     }
@@ -384,7 +384,7 @@ impl Voices {
     /// The delay it adds to what it plays, in frames.
     pub fn latency(&self) -> usize {
         match &self.kind {
-            Kind::Synthesiser(e) => e.latency(),
+            Kind::Synthesizer(e) => e.latency(),
             Kind::Sampler { .. } => 0,
         }
     }
@@ -396,7 +396,7 @@ impl Voices {
         let members = self.members;
         let bend = |v: &Voice| ((c.bend + members[v.channel as usize].bend) / 12.0).exp2();
         match &mut self.kind {
-            Kind::Synthesiser(e) => e.render(out),
+            Kind::Synthesizer(e) => e.render(out),
             Kind::Sampler { zones, amp, .. } => {
                 for v in self.voices.iter_mut().filter(|v| v.active()) {
                     let Some(clip) = zones.get(v.zone).and_then(|z| z.clip.as_ref()) else {
@@ -432,7 +432,7 @@ impl Voices {
     }
 
     pub fn set_transport(&mut self, ctx: daw_dsp::modulate::Ctx) {
-        if let Kind::Synthesiser(e) = &mut self.kind {
+        if let Kind::Synthesizer(e) = &mut self.kind {
             e.set_tempo(ctx.bpm);
             e.set_position(ctx.beats, ctx.playing);
         }
@@ -441,7 +441,7 @@ impl Voices {
     #[cfg(test)]
     pub fn sounding(&self) -> usize {
         match &self.kind {
-            Kind::Synthesiser(e) => e.sounding(),
+            Kind::Synthesizer(e) => e.sounding(),
             _ => self.voices.iter().filter(|v| v.active()).count(),
         }
     }
@@ -453,7 +453,7 @@ mod tests {
 
     #[test]
     fn a_synth_note_sounds_then_fades_after_release() {
-        let mut v = Voices::new(&Instrument::Synthesiser(Default::default()), 48_000.0, &|_| None);
+        let mut v = Voices::new(&Instrument::Synthesizer(Default::default()), 48_000.0, &|_| None);
         v.note_on(69, 100);
         let mut out = vec![0.0; 9600];
         v.render(&mut out);
@@ -468,7 +468,7 @@ mod tests {
 
     #[test]
     fn the_sustain_pedal_holds_released_notes_until_it_lifts() {
-        let mut v = Voices::new(&Instrument::Synthesiser(Default::default()), 48_000.0, &|_| None);
+        let mut v = Voices::new(&Instrument::Synthesizer(Default::default()), 48_000.0, &|_| None);
         let mut buf = vec![0.0; 2 * 4800];
         v.message([0xB0, 64, 127]);
         v.message([0x90, 60, 100]);
@@ -486,11 +486,11 @@ mod tests {
 
     #[test]
     fn an_mpe_bend_moves_only_the_note_on_its_channel() {
-        let mut s = daw_core::Synthesiser::default();
+        let mut s = daw_core::Synthesizer::default();
         s.oscs[0].position = 0.0;
         s.oscs[0].random_phase = 0.0;
         s.filters[0].on = false;
-        let mut v = Voices::new(&Instrument::Synthesiser(Box::new(s)), 48_000.0, &|_| None);
+        let mut v = Voices::new(&Instrument::Synthesizer(Box::new(s)), 48_000.0, &|_| None);
         let pitch = |v: &mut Voices| {
             let mut out = vec![0.0; 2 * 4800];
             v.render(&mut out);

@@ -1,4 +1,4 @@
-//! The Synthesiser: up to eight oscillators, a sub and a noise source through two filters,
+//! The Synthesizer: up to eight oscillators, a sub and a noise source through two filters,
 //! moved by envelopes, LFOs and macros through a modulation matrix.
 
 use crate::curve::{Curve, Point};
@@ -67,7 +67,7 @@ pub enum OscMode {
     Sample,
     /// Short grains of its audio file, layered.
     Granular,
-    /// Its audio file's spectrum, resynthesised at the note's pitch.
+    /// Its audio file's spectrum, resynthesized at the note's pitch.
     Spectral,
     /// Several samples, each played across its own keys and velocities, as from an SFZ file.
     Multisample,
@@ -203,7 +203,7 @@ choice! {
         Remap2 => "Remap mirrored",
         Remap3 => "Remap sine",
         Remap4 => "Remap ×4",
-        Quantise => "Quantise",
+        Quantize => "Quantize",
         Bits => "Bit crush",
         OddEven => "Odd · even",
         LowPass => "Low pass",
@@ -234,7 +234,7 @@ impl Warp {
     /// Whether it bends where the cycle is read, rather than the level read.
     pub fn bends_phase(self) -> bool {
         use Warp::*;
-        matches!(self, Sync | WindowSync | BendPlus | BendMinus | BendBoth | Pwm | Asym | AsymMinus | AsymBoth | Mirror | Remap1 | Remap2 | Remap3 | Remap4 | Quantise | Pd)
+        matches!(self, Sync | WindowSync | BendPlus | BendMinus | BendBoth | Pwm | Asym | AsymMinus | AsymBoth | Mirror | Remap1 | Remap2 | Remap3 | Remap4 | Quantize | Pd)
     }
 
     /// Whether it reads another sound, picked by its source.
@@ -322,7 +322,7 @@ choice! {
 }
 
 choice! {
-    /// Unison voices stacked at octaves and fifths, or the centre ones dropped.
+    /// Unison voices stacked at octaves and fifths, or the center ones dropped.
     Stack {
         Off => "Off",
         Octave1 => "12 · 1×",
@@ -331,15 +331,15 @@ choice! {
         Fifth1 => "12+7 · 1×",
         Fifth2 => "12+7 · 2×",
         Fifth3 => "12+7 · 3×",
-        CentreDown1 => "Centre −12",
-        CentreDown2 => "Centre −24",
+        Centeredown1 => "Center −12",
+        Centeredown2 => "Center −24",
     }
 }
 
 impl Stack {
     /// The semitones unison voice `j` of `n` is moved by.
     pub fn offset(self, j: usize, n: usize) -> f32 {
-        let centre = if n.is_multiple_of(2) { j + 1 == n / 2 || j == n / 2 } else { j == n / 2 };
+        let center = if n.is_multiple_of(2) { j + 1 == n / 2 || j == n / 2 } else { j == n / 2 };
         let up = |steps: &[f32]| steps[j % steps.len()];
         match self {
             Stack::Off => 0.0,
@@ -349,8 +349,8 @@ impl Stack {
             Stack::Fifth1 => up(&[0.0, 12.0, 19.0]),
             Stack::Fifth2 => up(&[0.0, 12.0, 19.0, 24.0, 31.0]),
             Stack::Fifth3 => up(&[0.0, 12.0, 19.0, 24.0, 31.0, 36.0, 43.0]),
-            Stack::CentreDown1 if centre => -12.0,
-            Stack::CentreDown2 if centre => -24.0,
+            Stack::Centeredown1 if center => -12.0,
+            Stack::Centeredown2 if center => -24.0,
             _ => 0.0,
         }
     }
@@ -542,7 +542,7 @@ pub struct Osc {
     pub range: f32,
     pub unison_mode: UnisonMode,
     pub stack: Stack,
-    /// The outer unison voices against the centre ones; at 0.75 they're all as loud.
+    /// The outer unison voices against the center ones; at 0.75 they're all as loud.
     pub blend: f32,
     pub width: f32,
     /// How far each unison voice's table position fans out.
@@ -608,7 +608,7 @@ pub struct Osc {
     pub slice_root: u8,
     /// Fades at the sample's ends, in milliseconds.
     pub fade_ms: f32,
-    pub normalise: bool,
+    pub normalize: bool,
     pub reverse: bool,
     pub window: GrainWindow,
     pub grain_ms: f32,
@@ -790,7 +790,7 @@ impl Default for Osc {
             slice_threshold: 0.3,
             slice_root: 36,
             fade_ms: 0.0,
-            normalise: false,
+            normalize: false,
             reverse: false,
             window: GrainWindow::Hann,
             grain_ms: 80.0,
@@ -880,7 +880,7 @@ impl Default for Sub {
 }
 
 choice! {
-    NoiseColour {
+    NoiseColor {
         White => "White",
         Pink => "Pink",
         Brown => "Brown",
@@ -892,7 +892,7 @@ choice! {
 pub struct Noise {
     pub on: bool,
     /// What it plays without a file.
-    pub colour: NoiseColour,
+    pub color: NoiseColor,
     pub level: f32,
     pub pan: f32,
     /// A file's speed: 0.5 plays it as recorded, each side reaching two octaves.
@@ -920,7 +920,7 @@ pub struct Noise {
 
 impl Default for Noise {
     fn default() -> Self {
-        Noise { on: false, colour: NoiseColour::White, level: 0.3, pan: 0.0, pitch: 0.5, fine: 0.0, start: 0.0, random: 1.0, stereo: 1.0, filter: 0.0, one_shot: false, keytrack: false, out: Out::Filter, balance: 0.0, bus: [0.0; 2], env: true, switches: Switches::default() }
+        Noise { on: false, color: NoiseColor::White, level: 0.3, pan: 0.0, pitch: 0.5, fine: 0.0, start: 0.0, random: 1.0, stereo: 1.0, filter: 0.0, one_shot: false, keytrack: false, out: Out::Filter, balance: 0.0, bus: [0.0; 2], env: true, switches: Switches::default() }
     }
 }
 
@@ -1110,7 +1110,7 @@ pub struct Filter {
     /// Drop the input 24 dB going in and raise it again coming out, so drive stays clean.
     pub clean: bool,
     pub mix: f32,
-    /// Moves the cutoff apart between the channels: left of centre raises the left one.
+    /// Moves the cutoff apart between the channels: left of center raises the left one.
     pub pan: f32,
     /// How far the cutoff follows the note, 0 to 1.
     pub key_track: f32,
@@ -1372,7 +1372,7 @@ impl ModSource {
 pub struct Route {
     pub on: bool,
     pub source: ModSource,
-    /// The parameter it moves, by its index in [`Synthesiser::params`].
+    /// The parameter it moves, by its index in [`Synthesizer::params`].
     pub target: u16,
     /// −1 to 1, in units of the parameter's whole range.
     pub amount: f32,
@@ -1750,12 +1750,12 @@ pub struct Arp {
     /// The keys play as they are too.
     pub thru: bool,
     /// A new arpeggio waits for the next of these many beats while the song plays; 0 starts at once.
-    pub quantise: f32,
+    pub quantize: f32,
 }
 
 impl Default for Arp {
     fn default() -> Self {
-        Arp { on: false, slots: Default::default(), slot: 0, trigger: None, latch: false, pedal_latch: true, thru: false, quantise: 0.0 }
+        Arp { on: false, slots: Default::default(), slot: 0, trigger: None, latch: false, pedal_latch: true, thru: false, quantize: 0.0 }
     }
 }
 
@@ -1892,7 +1892,7 @@ pub struct Clip {
     /// How fast it plays, 1 being as written.
     pub speed: f32,
     /// It waits for the next of these many beats to start while the song plays; 0 starts at once.
-    pub quantise: f32,
+    pub quantize: f32,
     /// Its key starts it from the beginning; otherwise it carries on from where the song is.
     pub restart: bool,
     /// Its key's velocity scales its notes.
@@ -1919,7 +1919,7 @@ impl Default for Clip {
             order: StepOrder::Forward,
             grid: TICKS / 4,
             speed: 1.0,
-            quantise: 0.0,
+            quantize: 0.0,
             restart: true,
             velocity: false,
             hold: true,
@@ -1946,7 +1946,7 @@ pub enum ClipOp {
     /// Mutes the chosen notes, or unmutes them if they're all muted.
     Mute,
     /// Moves each chosen note's start to the grid, by the share given, 0 to 1.
-    Quantise(f32),
+    Quantize(f32),
     /// Plays the chosen notes backwards in the span they cover.
     Reverse,
     /// Scales the chosen notes' timing from the first of them.
@@ -2043,7 +2043,7 @@ impl Clip {
                 let all_muted = picked.iter().all(|n| n.muted);
                 picked.iter().map(|n| ClipNote { muted: !all_muted, ..*n }).collect()
             }
-            ClipOp::Quantise(share) => picked.iter().map(|n| {
+            ClipOp::Quantize(share) => picked.iter().map(|n| {
                 let to = ((n.at as f32 / grid as f32).round() * grid as f32) as i64;
                 ClipNote { at: (n.at as i64 + ((to - n.at as i64) as f32 * share.clamp(0.0, 1.0)).round() as i64).max(0) as u32, ..*n }
             }).collect(),
@@ -2472,7 +2472,7 @@ impl<'de> Deserialize<'de> for Oscs {
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
-pub struct Synthesiser {
+pub struct Synthesizer {
     /// The oscillators there are, each with its slot.
     #[schemars(with = "Vec<SavedOsc>")]
     pub oscs: Oscs,
@@ -2505,7 +2505,7 @@ pub struct Synthesiser {
     pub pan_law: crate::strip::PanLaw,
 }
 
-impl Default for Synthesiser {
+impl Default for Synthesizer {
     fn default() -> Self {
         let mut oscs = Oscs::default();
         oscs.used[0] = true;
@@ -2514,7 +2514,7 @@ impl Default for Synthesiser {
         filters[0] = Filter { on: true, ..Filter::default() };
         let mut envs = [Env::default(); ENVS];
         envs[1] = Env { attack: 0.002, decay: 0.5, sustain: 0.2, release: 0.3, ..Env::default() };
-        Synthesiser {
+        Synthesizer {
             oscs,
             sub: Sub::default(),
             noise: Noise::default(),
@@ -2760,7 +2760,7 @@ pub static PARAMS: std::sync::LazyLock<Vec<Param>> = std::sync::LazyLock::new(||
     v
 });
 
-impl Synthesiser {
+impl Synthesizer {
     pub fn params() -> &'static [Param] {
         &PARAMS
     }
@@ -2819,7 +2819,7 @@ impl Synthesiser {
     }
 
     /// Whether `other` differs from it only in parameter values.
-    pub fn differs_only_in_values(&self, other: &Synthesiser) -> bool {
+    pub fn differs_only_in_values(&self, other: &Synthesizer) -> bool {
         let mut c = other.clone();
         for (i, v) in self.values().into_iter().enumerate() {
             c.set(i, v);
@@ -2980,8 +2980,8 @@ impl Synthesiser {
 
     /// A simple patch: one oscillator through one filter that `env_amount` of the second
     /// envelope opens.
-    pub fn patch(osc: Osc, filter: Filter, env_amount: f32, amp: Env, filter_env: Env, gain_db: f32) -> Synthesiser {
-        let mut s = Synthesiser::default();
+    pub fn patch(osc: Osc, filter: Filter, env_amount: f32, amp: Env, filter_env: Env, gain_db: f32) -> Synthesizer {
+        let mut s = Synthesizer::default();
         s.oscs[0] = Osc { on: true, ..osc };
         s.filters[0] = Filter { on: true, ..filter };
         s.envs[0] = amp;
@@ -2998,7 +2998,7 @@ mod tests {
 
     #[test]
     fn links_to_a_rack_effect_follow_it_when_it_moves_and_go_with_it() {
-        let mut s = Synthesiser::default();
+        let mut s = Synthesizer::default();
         let fx = |k: &str| RackFx::new(crate::fx::Builtin::new(k).unwrap());
         s.effects.racks[1] = vec![fx("Chorus"), fx("Delay"), fx("Phaser")];
         assert!(s.connect(ModSource::Lfo(0), rack_target(1, 1, 8), 0.5).is_some());
@@ -3025,7 +3025,7 @@ mod tests {
 
     #[test]
     fn every_parameter_has_a_field_starting_at_its_default() {
-        let s = Synthesiser::default();
+        let s = Synthesizer::default();
         let values = s.values();
         assert_eq!(values.len(), PARAMS.len());
         for (i, p) in PARAMS.iter().enumerate() {
@@ -3043,7 +3043,7 @@ mod tests {
 
     #[test]
     fn each_mixer_channel_has_its_switches_as_parameters_on_the_value_path() {
-        let mut s = Synthesiser::default();
+        let mut s = Synthesizer::default();
         while s.add_osc().is_some() {}
         for (k, name) in STRIP_NAMES.iter().enumerate() {
             for (w, what) in ["mute", "solo", "polarity"].into_iter().enumerate() {
@@ -3059,7 +3059,7 @@ mod tests {
 
     #[test]
     fn the_matrix_links_once_and_holds_at_most_its_slots() {
-        let mut s = Synthesiser { matrix: Vec::new(), ..Synthesiser::default() };
+        let mut s = Synthesizer { matrix: Vec::new(), ..Synthesizer::default() };
         assert_eq!(s.connect(ModSource::Lfo(0), 0, 0.5), Some(0));
         assert_eq!(s.connect(ModSource::Lfo(0), 0, 0.2), Some(0));
         for t in 1..ROUTES {
@@ -3069,8 +3069,8 @@ mod tests {
     }
 
     #[test]
-    fn a_new_synthesiser_has_one_oscillator_and_takes_up_to_eight() {
-        let mut s = Synthesiser::default();
+    fn a_new_synthesizer_has_one_oscillator_and_takes_up_to_eight() {
+        let mut s = Synthesizer::default();
         assert_eq!(s.oscs.slots().collect::<Vec<_>>(), [0]);
         assert!(s.oscs[0].on);
         for o in 1..OSCS {
@@ -3085,7 +3085,7 @@ mod tests {
 
     #[test]
     fn removing_an_oscillator_drops_what_pointed_at_it_and_keeps_the_rest_in_their_slots() {
-        let mut s = Synthesiser { matrix: Vec::new(), ..Synthesiser::default() };
+        let mut s = Synthesizer { matrix: Vec::new(), ..Synthesizer::default() };
         s.add_osc();
         s.add_osc();
         assert!(s.connect(ModSource::Lfo(0), osc_param(1, OSC_POSITION) as u16, 0.5).is_some());
@@ -3117,7 +3117,7 @@ mod tests {
 
     #[test]
     fn duplicating_an_oscillator_copies_it_with_its_links_into_the_first_empty_slot() {
-        let mut s = Synthesiser { matrix: Vec::new(), ..Synthesiser::default() };
+        let mut s = Synthesizer { matrix: Vec::new(), ..Synthesizer::default() };
         s.oscs[0].table = Table::Formant;
         s.oscs.audio[0] = Some("a.wav".into());
         s.connect(ModSource::Lfo(0), osc_param(0, OSC_POSITION) as u16, 0.4);
@@ -3133,7 +3133,7 @@ mod tests {
 
     #[test]
     fn only_the_oscillators_there_are_are_saved_and_load_back_in_their_slots() {
-        let mut s = Synthesiser::default();
+        let mut s = Synthesizer::default();
         s.add_osc();
         s.add_osc();
         s.remove_osc(1);
@@ -3143,10 +3143,10 @@ mod tests {
         let saved = json["oscs"].as_array().unwrap();
         assert_eq!(saved.iter().map(|o| o["slot"].as_u64().unwrap()).collect::<Vec<_>>(), [0, 2]);
         assert!(saved[0].get("audio").is_none() && saved[0]["osc"]["table"] == "Basic", "{}", saved[0]);
-        let back: Synthesiser = serde_json::from_value(json).unwrap();
+        let back: Synthesizer = serde_json::from_value(json).unwrap();
         assert_eq!(back, s);
         let yaml = serde_yaml_ng::to_string(&s).unwrap();
-        assert_eq!(serde_yaml_ng::from_str::<Synthesiser>(&yaml).unwrap(), s);
+        assert_eq!(serde_yaml_ng::from_str::<Synthesizer>(&yaml).unwrap(), s);
         assert!(serde_json::from_str::<Oscs>(r#"[{"slot": 9}]"#).is_err());
     }
 

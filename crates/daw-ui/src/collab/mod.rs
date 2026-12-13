@@ -238,7 +238,7 @@ impl Collab {
     }
 
     /// Point the host's paths in `e` at this computer's copies.
-    fn localise(&mut self, e: &mut Edit) {
+    fn localize(&mut self, e: &mut Edit) {
         let mut found = Vec::new();
         edit_files_mut(e, &mut |p| found.push(p.clone()));
         let map: HashMap<PathBuf, PathBuf> = found.into_iter().map(|p| (p.clone(), self.local_path(&p))).collect();
@@ -274,7 +274,7 @@ pub(crate) fn folder(name: &str) -> PathBuf {
     crate::dirs::data().unwrap_or_else(|| std::env::temp_dir().join(format!("daw-{}", std::process::id()))).join("collab").join(name)
 }
 
-fn colour(peer: u16) -> daw_core::project::Rgb {
+fn color(peer: u16) -> daw_core::project::Rgb {
     let p = daw_core::project::PALETTE;
     p[(peer as usize * 3 + 1) % p.len()]
 }
@@ -313,7 +313,7 @@ impl State {
             net::map_port(port, c.tx.clone(), wake);
         }
         c.role = Role::Host { listener, guests: Vec::new(), invite: Invite { addrs, password }, mapped: None };
-        c.people = vec![Person { peer: 0, name: my_name(self), colour: colour(0) }];
+        c.people = vec![Person { peer: 0, name: my_name(self), color: color(0) }];
         c.status = format!("Hosting on port {port}");
         let code = c.invite().unwrap_or_default();
         self.collab = Some(c);
@@ -568,7 +568,7 @@ impl State {
         let Some(c) = self.collab.as_mut() else { return };
         c.seen.name.clone_from(&self.project.name);
         let name = hello.name.clone();
-        c.people.push(Person { peer, name: name.clone(), colour: colour(peer) });
+        c.people.push(Person { peer, name: name.clone(), color: color(peer) });
         let project = Box::new(Project { midi_maps: Vec::new(), ..c.seen.clone() });
         conn.send(Msg::Welcome { peer, next_id: self.project.first_id(peer as u64), project, people: c.people.clone() });
         if let Role::Host { guests, .. } = &mut c.role {
@@ -748,7 +748,7 @@ impl State {
             }
             Role::Guest { .. } => {
                 for e in &mut edits {
-                    c.localise(e);
+                    c.localize(e);
                 }
                 let me = c.me;
                 let Role::Guest { base: Some(base), pending, .. } = &mut c.role else { return false };
@@ -942,7 +942,7 @@ pub fn hosting_scene(s: &mut State) {
 /// A session with others in it, to see how it looks.
 pub fn scene(s: &mut State) {
     let mut c = Collab::new(1, Role::Guest { conn: None, base: Some(Box::new(s.project.clone())), pending: VecDeque::new() }, String::new(), s.project.clone());
-    c.people = ["Sam", "Alex", "Jo"].iter().enumerate().map(|(k, n)| Person { peer: k as u16, name: n.to_string(), colour: colour(k as u16) }).collect();
+    c.people = ["Sam", "Alex", "Jo"].iter().enumerate().map(|(k, n)| Person { peer: k as u16, name: n.to_string(), color: color(k as u16) }).collect();
     s.settings.collab.name = "Alex".into();
     let tracks: Vec<TrackId> = s.project.tracks.iter().map(|t| t.id).collect();
     let bar = s.project.tempo.bar_start(1.0);

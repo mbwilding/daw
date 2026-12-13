@@ -10,7 +10,7 @@ use crate::freeze::Frozen;
 use crate::instrument::{Instrument, Sampler, Zone};
 use crate::project::{FxSlot, Item, Master, Project, Source, Take, Track};
 use crate::settings::ClickSound;
-use crate::synthesiser::{Oscs, Region, Synthesiser};
+use crate::synthesizer::{Oscs, Region, Synthesizer};
 use std::cell::OnceCell;
 use std::collections::{HashMap, VecDeque};
 use std::path::{Component, Path, PathBuf};
@@ -92,8 +92,8 @@ macro_rules! walkers {
                 f(Kind::Model, path);
             }
             match instrument {
-                Some(Instrument::Synthesiser(synth)) => {
-                    let Synthesiser { oscs, noise_audio, sub: _, noise: _, filters: _, envs: _, lfos: _, macros: _, matrix: _, voicing: _, glide: _, gain_db: _, effects: _, arp: _, keyboard: _, sequencer: _, velocity_curve: _, note_curve: _, voice_control: _, quality: _, tuning: _, pan_law: _ } = & $($m)? **synth;
+                Some(Instrument::Synthesizer(synth)) => {
+                    let Synthesizer { oscs, noise_audio, sub: _, noise: _, filters: _, envs: _, lfos: _, macros: _, matrix: _, voicing: _, glide: _, gain_db: _, effects: _, arp: _, keyboard: _, sequencer: _, velocity_curve: _, note_curve: _, voice_control: _, quality: _, tuning: _, pan_law: _ } = & $($m)? **synth;
                     let Oscs { audio, regions, used: _, osc: _, remaps: _, slices: _, masks: _ } = oscs;
                     for path in audio.into_iter().flatten() {
                         f(Kind::Sample, path);
@@ -254,8 +254,8 @@ impl Finder {
     }
 
     /// Stop enumerating promptly when the dialog closes or switches projects.
-    pub fn scan(dir: &Path, cancelled: &std::sync::atomic::AtomicBool) -> Self {
-        Self { dir: dir.to_owned(), names: OnceCell::from(names(dir, || cancelled.load(std::sync::atomic::Ordering::Relaxed))) }
+    pub fn scan(dir: &Path, canceled: &std::sync::atomic::AtomicBool) -> Self {
+        Self { dir: dir.to_owned(), names: OnceCell::from(names(dir, || canceled.load(std::sync::atomic::Ordering::Relaxed))) }
     }
 
     /// Where the file `missing` names is now: of the files with its name, the one sharing the
@@ -276,16 +276,16 @@ impl Finder {
 }
 
 /// Every file under `dir` by its name in lower case, shallowest first.
-fn names(dir: &Path, cancelled: impl Fn() -> bool) -> HashMap<String, Vec<PathBuf>> {
+fn names(dir: &Path, canceled: impl Fn() -> bool) -> HashMap<String, Vec<PathBuf>> {
     let mut out: HashMap<String, Vec<PathBuf>> = HashMap::new();
     let mut queue = VecDeque::from([(dir.to_path_buf(), 0)]);
     let mut read = 0;
     while let Some((at, depth)) = queue.pop_front() {
-        if cancelled() { break; }
+        if canceled() { break; }
         let Ok(entries) = std::fs::read_dir(&at) else { continue };
         for e in entries.flatten() {
             read += 1;
-            if read > MOST || cancelled() {
+            if read > MOST || canceled() {
                 return out;
             }
             let Ok(kind) = e.file_type() else { continue };
@@ -431,14 +431,14 @@ pub(crate) mod tests {
         };
         let mut p = Project::default();
         let mut t = p.new_track();
-        let mut synth = Synthesiser::default();
+        let mut synth = Synthesizer::default();
         synth.oscs.audio[0] = Some(next("osc"));
         synth.noise_audio = Some(next("noise"));
         synth.add_osc();
         synth.oscs.regions[1].push(Region { path: next("region"), root: 60, keys: [0, 127], velocities: [0, 127], tune: 0.0, gain_db: 0.0, looped: false, loop_frames: None });
         let mut sampler = Sampler::default();
         sampler.add(next("zone"), 60);
-        let mut slot = FxSlot::instrument(Instrument::Synthesiser(Box::new(synth)));
+        let mut slot = FxSlot::instrument(Instrument::Synthesizer(Box::new(synth)));
         slot.impulse = Some(next("impulse"));
         slot.model = Some(next("model"));
         t.fx.push(slot);

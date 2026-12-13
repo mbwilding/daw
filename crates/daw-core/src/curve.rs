@@ -32,7 +32,7 @@ pub enum Shape {
     FastEndFader,
     BezierGain,
     BezierFader,
-    /// Imported parameter or pan curve with time handles and neighbouring tangents.
+    /// Imported parameter or pan curve with time handles and neighboring tangents.
     ReaperBezier,
 }
 
@@ -177,7 +177,7 @@ impl Point {
         Point { at, value, shape: Shape::Linear, tension: 0.0 }
     }
 
-    /// Both the editor and engine use neighbouring points for Bézier tangents.
+    /// Both the editor and engine use neighboring points for Bézier tangents.
     pub fn interpolate(points: &[Point], i: usize, u: f64) -> f64 {
         use Shape::*;
         let (p, q) = (points[i], points[i + 1]);

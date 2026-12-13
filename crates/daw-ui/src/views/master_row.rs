@@ -136,7 +136,7 @@ mod tests {
         assert!(s.project.tracks.iter().all(|t| t.automation.is_empty()));
         s.lane_set(LaneId::Auto(None, 0), vec![Point::new(0.0, -12.0), Point::new(4.0, 0.0)], Gesture::Step);
         assert_eq!(master_points(&s, 0), vec![(0.0, -12.0), (4.0, 0.0)]);
-        assert_eq!(s.auto_text(LaneId::Auto(None, 1), 0.0), "Centre");
+        assert_eq!(s.auto_text(LaneId::Auto(None, 1), 0.0), "Center");
         s.selection = Some((1.0, 2.0));
         s.insert_auto_item(None, 0, 0.0);
         assert_eq!(s.auto_item(None, 0, 0).map(|it| (it.position, it.length)), Some((1.0, 1.0)));

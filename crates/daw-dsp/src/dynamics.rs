@@ -135,15 +135,15 @@ impl Splitter {
     }
 }
 
-/// Colour before or after the gain change, at a higher rate when asked.
-struct Colour {
+/// Color before or after the gain change, at a higher rate when asked.
+struct Color {
     kind: Character,
     drive: f32,
     over: Oversampler,
     /// One pole low pass state, per channel, for the bright character.
     low: [f32; 2],
     low_k: f32,
-    /// Holds back the dry work and rest to meet a wet coloured after the gain change.
+    /// Holds back the dry work and rest to meet a wet colored after the gain change.
     align: [Lookahead; 2],
     /// Each channel's slow wander of drive, as a circuit warms and settles, toward a target
     /// picked afresh every so often.
@@ -158,9 +158,9 @@ struct Colour {
 /// How far the character's drive wanders either way, as a part of itself.
 const DRIFT: f32 = 0.03;
 
-impl Colour {
-    fn new() -> Colour {
-        Colour {
+impl Color {
+    fn new() -> Color {
+        Color {
             kind: Character::Off,
             drive: 1.0,
             over: Oversampler::new(1),
@@ -414,7 +414,7 @@ pub struct Compressor {
     bands: Option<Box<([Band; 3], Splitter, Splitter)>>,
     /// The three band style's gains, low to high, in dB.
     band_db: [f32; 3],
-    colour: Colour,
+    color: Color,
     after: bool,
     /// Applies the gain change at a higher rate, when oversampling and nothing else does.
     os: Option<Box<GainStage>>,
@@ -447,7 +447,7 @@ impl Compressor {
             last: [0.0; 2],
             bands: None,
             band_db: [0.0; 3],
-            colour: Colour::new(),
+            color: Color::new(),
             after: false,
             os: None,
             side: Box::new(Side::new(rate)),
@@ -501,7 +501,7 @@ impl Compressor {
         let (delay, ahead) = (frames(c.delay_ms()), frames(c.lookahead()));
         self.look.set_len(delay);
         self.hear_late.set_len(delay - ahead.min(delay));
-        self.colour.set(c, rate);
+        self.color.set(c, rate);
         self.after = c.character_after;
         let gain_os = !(c.character != Character::Off && c.character_after) && c.style != CompressorStyle::ToTheMax;
         GainStage::follow(&mut self.os, if gain_os { c.oversampling } else { fx::Oversampling::Off });
@@ -509,7 +509,7 @@ impl Compressor {
     }
 
     pub fn latency(&self) -> usize {
-        self.look.latency() + self.colour.latency() + self.os.as_ref().map_or(0, |o| o.latency())
+        self.look.latency() + self.color.latency() + self.os.as_ref().map_or(0, |o| o.latency())
     }
 
     /// The block about to run: the MIDI reaching it, the tempo and where the song is.
@@ -535,10 +535,10 @@ impl Compressor {
     pub fn process_keyed(&mut self, buf: &mut [f32], key: Option<&[f32]>) {
         let deeper = self.mix.max(1.0);
         let mix = self.mix.min(1.0);
-        let colour_first = self.colour.on() && !self.after;
-        let colour_last = self.colour.on() && self.after;
+        let color_first = self.color.on() && !self.after;
+        let color_last = self.color.on() && self.after;
         for (i, frame) in buf.as_chunks_mut::<2>().0.iter_mut().enumerate() {
-            let input = if colour_first { self.colour.run(*frame) } else { *frame };
+            let input = if color_first { self.color.run(*frame) } else { *frame };
             let fed_back = key.is_none() && self.feedback;
             let sound = match key {
                 Some(k) => [k[2 * i], k[2 * i + 1]],
@@ -602,8 +602,8 @@ impl Compressor {
                 }
             }
             self.last = wet;
-            if colour_last || self.bands.is_some() {
-                let (wet, work, rest) = if colour_last { (self.colour.run(wet), self.colour.align[0].push(work), self.colour.align[1].push(rest)) } else { (wet, work, rest) };
+            if color_last || self.bands.is_some() {
+                let (wet, work, rest) = if color_last { (self.color.run(wet), self.color.align[0].push(work), self.color.align[1].push(rest)) } else { (wet, work, rest) };
                 for c in 0..2 {
                     frame[c] = if self.listen { work[c] * (mix - self.dry) - wet[c] * mix } else { rest[c] + work[c] * (1.0 + self.dry - mix) + wet[c] * mix };
                 }
@@ -901,7 +901,7 @@ mod tests {
     }
 
     #[test]
-    fn character_colours_without_changing_quiet_levels() {
+    fn character_colors_without_changing_quiet_levels() {
         let mut tube = compressor(|c| (c.threshold_db, c.character, c.drive_db) = (0.0, Character::Tube, 12.0));
         assert!((settle(&mut tube, 0.001, 1000.0) - to_db(0.001)).abs() < 0.3, "unity for small signals");
         let mut buf = sine(1000.0, 0.7, 4800);
@@ -911,7 +911,7 @@ mod tests {
         assert!(diff > 0.05, "loud parts bend: {diff}");
         let over = compressor(|c| (c.character, c.oversampling) = (Character::Diode, fx::Oversampling::X4));
         assert!(over.latency() > 0);
-        assert_eq!(compressor(|c| (c.character, c.oversampling) = (Character::Tube, fx::Oversampling::X4)).latency(), over.latency(), "coloured after, only the colour is oversampled");
+        assert_eq!(compressor(|c| (c.character, c.oversampling) = (Character::Tube, fx::Oversampling::X4)).latency(), over.latency(), "colored after, only the color is oversampled");
     }
 
     #[test]

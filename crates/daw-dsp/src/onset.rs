@@ -34,7 +34,7 @@ impl Default for Params {
 /// What a sound was measured as, to choose its detector.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Features {
-    /// Where the spectrum's energy is centred, in Hz.
+    /// Where the spectrum's energy is centered, in Hz.
     pub centroid_hz: f32,
     /// The share of the energy under 300 Hz.
     pub low_ratio: f32,
@@ -67,7 +67,7 @@ pub fn detect(x: &[f32], rate: f32, p: &Params) -> Onsets {
 }
 
 /// Supply the minimum string attack spacing in source seconds at a given
-/// offset in the analysed audio. This lets a take follow a changing tempo.
+/// offset in the analyzed audio. This lets a take follow a changing tempo.
 pub fn detect_with_gap(x: &[f32], rate: f32, p: &Params, spacing: &dyn Fn(f64) -> f32) -> Onsets {
     let peak = x.iter().fold(0.0f32, |m, v| m.max(v.abs()));
     if x.len() < (rate * 0.05) as usize || peak <= 1e-6 {
@@ -356,7 +356,7 @@ impl Picking {
 }
 
 /// `v` divided by its mean, so thresholds read the same for loud and quiet sounds.
-fn normalised(v: &[f32]) -> Vec<f32> {
+fn normalized(v: &[f32]) -> Vec<f32> {
     let mean = v.iter().sum::<f32>() / v.len().max(1) as f32;
     let k = if mean > 1e-12 { 1.0 / mean } else { 0.0 };
     v.iter().map(|x| x * k).collect()
@@ -364,7 +364,7 @@ fn normalised(v: &[f32]) -> Vec<f32> {
 
 /// The frames where `odf`, divided by its mean, peaks above its moving median, with how high.
 fn pick(odf: &[f32], p: &Picking) -> Vec<(usize, f32)> {
-    let odf = normalised(odf);
+    let odf = normalized(odf);
     let len = odf.len();
     let mut window: Vec<f32> = Vec::with_capacity(2 * p.median + 1);
     let mut out = Vec::new();
@@ -394,7 +394,7 @@ fn note_gap(bpm: f64) -> f32 {
 fn mix(parts: &[(&[f32], f32)]) -> Vec<f32> {
     let mut out = vec![0.0f32; parts.first().map_or(0, |p| p.0.len())];
     for &(v, w) in parts {
-        for (o, x) in out.iter_mut().zip(normalised(v)) {
+        for (o, x) in out.iter_mut().zip(normalized(v)) {
             *o += w * x;
         }
     }
@@ -405,11 +405,11 @@ fn mix(parts: &[(&[f32], f32)]) -> Vec<f32> {
 /// waveform's curvature against its peak over the preceding string cycles
 /// so a repeated pick can be found under a much louder ringing note.
 /// Return the leading edge, never the loudest part of the burst.
-fn pick_edge(x: &[f32], rate: f32, centre: usize, half: usize, peak: f32, sensitivity: f32) -> Option<usize> {
+fn pick_edge(x: &[f32], rate: f32, center: usize, half: usize, peak: f32, sensitivity: f32) -> Option<usize> {
     let lag = ((rate / 24000.0).round() as usize).max(1);
     let ms = ((rate * 0.001) as usize).max(1);
-    let from = centre.saturating_sub(half).max(2 * lag);
-    let to = (centre + half).min(x.len());
+    let from = center.saturating_sub(half).max(2 * lag);
+    let to = (center + half).min(x.len());
     if from >= to { return None }
     let edge = |i: usize| (x[i] - 2.0 * x[i - lag] + x[i - 2 * lag]).abs();
     let bed = (from.saturating_sub(24 * ms).max(2 * lag)..from).map(edge).fold(peak * 0.0001, f32::max);
@@ -423,10 +423,10 @@ fn pick_edge(x: &[f32], rate: f32, centre: usize, half: usize, peak: f32, sensit
 /// Low notes can put most of their energy into just a few milliseconds
 /// per cycle. Compare the peaks across complete cycles to avoid mistaking
 /// the recovery from a trough for a fresh pluck.
-fn bass_rise(x: &[f32], rate: f32, centre: usize, half: usize, peak: f32) -> f32 {
-    let from = centre.saturating_sub(half);
+fn bass_rise(x: &[f32], rate: f32, center: usize, half: usize, peak: f32) -> f32 {
+    let from = center.saturating_sub(half);
     let before = from.saturating_sub((rate * 0.045) as usize);
-    let after = (centre + (rate * 0.02) as usize).min(x.len());
+    let after = (center + (rate * 0.02) as usize).min(x.len());
     let maximum = |v: &[f32]| v.iter().map(|x| x.abs()).fold(peak * 0.001, f32::max);
     maximum(&x[from..after]) / maximum(&x[before..from])
 }
@@ -447,32 +447,32 @@ fn find(x: &[f32], rate: f32, f: &Frames, material: Material, p: &Params, peak: 
     let mut hits: Vec<Attack> = Vec::with_capacity(peaks.len());
     let mut after = 0usize;
     for (k, strength) in peaks {
-        let centre = k * f.hop;
-        let gap = gap_at(centre);
+        let center = k * f.hop;
+        let gap = gap_at(center);
         let half = if material == Material::Bass { f.n / 2 + f.hop } else { f.n / 2 };
         if matches!(material, Material::Guitar | Material::Bass)
-            && let Some(at) = pick_edge(x, rate, centre, half, peak, s) {
+            && let Some(at) = pick_edge(x, rate, center, half, peak, s) {
             hits.push(Attack { at, strength });
             after = at + gap / 4;
             continue;
         }
         let at = if let Some(track) = &bass {
-            let rise = bass_rise(x, rate, centre, f.n / 2, peak);
+            let rise = bass_rise(x, rate, center, f.n / 2, peak);
             if rise < 1.5 - 0.5 * s.clamp(0.0, 1.0) {
                 continue;
             }
-            let (at, _) = refine.attack(x, centre, f.n, after, peak);
+            let (at, _) = refine.attack(x, center, f.n, after, peak);
             after = at + gap / 4;
             // For a soft finger attack the change of pitch often gives
             // a better location than a slow rise in amplitude.
-            let near = if rise < 2.0 { centre } else { at };
+            let near = if rise < 2.0 { center } else { at };
             if rise < 4.0 && let Some((before, next)) = track.periods_around(near, rate) {
                 changepoint(x, near, before, next, (0.04 * rate) as usize)
             } else {
                 at
             }
         } else {
-            let (at, sharp) = refine.attack(x, centre, f.n, after, peak);
+            let (at, sharp) = refine.attack(x, center, f.n, after, peak);
             if material == Material::Guitar && sharp < 0.35 {
                 continue;
             }
@@ -483,7 +483,7 @@ fn find(x: &[f32], rate: f32, f: &Frames, material: Material, p: &Params, peak: 
     }
     if let Some(track) = bass {
         // Check the nearest attack in the original list. The final spacing
-        // pass handles neighbouring pitch changes with equal strength.
+        // pass handles neighboring pitch changes with equal strength.
         hits.sort_by_key(|h| h.at);
         let attacks = hits.len();
         for c in track.changes(x, rate, s) {
@@ -581,15 +581,15 @@ impl Refine {
         Refine { diff: false, release: None, hold: (0.025 * rate) as usize, lookback: (0.08 * rate) as usize, rise: (0.04 * rate) as usize, share: 0.05 }
     }
 
-    /// Where the attack detected in the frame centred on `centre` starts, no earlier than
+    /// Where the attack detected in the frame centered on `center` starts, no earlier than
     /// `after`, and the fraction of the rise reached in its first millisecond
     /// for sharp attacks (four milliseconds for bass).
-    fn attack(&self, x: &[f32], centre: usize, n: usize, after: usize, peak: f32) -> (usize, f32) {
-        let end = (centre + n / 2).min(x.len());
-        let from = centre.saturating_sub(n / 2);
+    fn attack(&self, x: &[f32], center: usize, n: usize, after: usize, peak: f32) -> (usize, f32) {
+        let end = (center + n / 2).min(x.len());
+        let from = center.saturating_sub(n / 2);
         let start = from.saturating_sub(self.lookback).max(after.min(from));
         if end <= start + 2 {
-            return (centre.min(x.len().saturating_sub(1)), 1.0);
+            return (center.min(x.len().saturating_sub(1)), 1.0);
         }
         let signal = (start..end).map(|i| if self.diff { x[i] - x[i.saturating_sub(1)] } else { x[i] }.abs());
         let env: Vec<f32> = match self.release {
@@ -661,7 +661,7 @@ struct Pitch {
     frames: Vec<PitchFrame>,
     /// Samples of the original between frames.
     hop: usize,
-    /// Samples of the original each frame's window starts before its centre.
+    /// Samples of the original each frame's window starts before its center.
     half: usize,
 }
 
@@ -722,7 +722,7 @@ impl Pitch {
                     run += s;
                     d[tau] = if run > 0.0 { s * tau as f32 / run } else { 1.0 };
                     // Stop once YIN's first qualifying minimum and its right
-                    // neighbour are known. Only weak frames need the full search.
+                    // neighbor are known. Only weak frames need the full search.
                     if tau > shortest && d[tau - 1] < 0.3 && (tau == longest || d[tau] >= d[tau - 1]) {
                         chosen = Some(tau - 1);
                         break;
@@ -785,22 +785,22 @@ impl Pitch {
             .into_iter()
             .map(|(k, _, before, after)| {
                 let period = |semi: f32| (rate / (440.0 * (semi / 12.0).exp2())).round() as usize;
-                let centre = k * self.hop + self.half;
-                changepoint(x, centre, period(before), period(after), (0.06 * rate) as usize)
+                let center = k * self.hop + self.half;
+                changepoint(x, center, period(before), period(after), (0.06 * rate) as usize)
             })
             .collect()
     }
 }
 
-/// The sample near `centre` where the signal stops repeating every `before` samples and starts
+/// The sample near `center` where the signal stops repeating every `before` samples and starts
 /// repeating every `after`: the split that leaves the least error either side.
-fn changepoint(x: &[f32], centre: usize, before: usize, after: usize, reach: usize) -> usize {
-    let before = fit_period(x, centre.saturating_sub(reach + 3 * before), centre.saturating_sub(reach), before);
-    let after = fit_period(x, centre + reach, centre + reach + 3 * after, after);
-    let a = centre.saturating_sub(reach + before).max(before);
-    let b = (centre + reach + after).min(x.len().saturating_sub(after));
+fn changepoint(x: &[f32], center: usize, before: usize, after: usize, reach: usize) -> usize {
+    let before = fit_period(x, center.saturating_sub(reach + 3 * before), center.saturating_sub(reach), before);
+    let after = fit_period(x, center + reach, center + reach + 3 * after, after);
+    let a = center.saturating_sub(reach + before).max(before);
+    let b = (center + reach + after).min(x.len().saturating_sub(after));
     if b <= a + 2 {
-        return centre.min(x.len().saturating_sub(1));
+        return center.min(x.len().saturating_sub(1));
     }
     let (mut left, mut right) = (0.0f64, 0.0f64);
     let (mut best, mut score) = (a, 0.0);

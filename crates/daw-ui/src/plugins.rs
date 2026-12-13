@@ -63,7 +63,7 @@ pub(crate) fn watch_parent() {
 pub fn scan_one(format: &str, path: &Path) -> ExitCode {
     watch_parent();
     // The parent can exit while a background scan is still loading a plug-in.
-    // A closed result pipe is a cancelled scan and should never trigger a crash report.
+    // A closed result pipe is a canceled scan and should never trigger a crash report.
     let result = match PluginFormat::ALL.into_iter().find(|f| format_name(*f) == format) {
         Some(f) => daw_host::describe(f, path).map_err(|e| e.0)
             .and_then(|found| daw_core::yaml::to_string(&found).map_err(|e| e.to_string())),

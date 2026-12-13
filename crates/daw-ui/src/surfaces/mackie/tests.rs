@@ -134,7 +134,7 @@ fn buttons_do_what_reaper_has_them_do() {
     assert_eq!(press(&mut m, &md, 0x19), [Act::SelectToggle(1)], "select adds to the selection");
     assert_eq!(press(&mut m, &md, 0x19), [Act::Select(1)], "a double press selects it alone");
     m.tick(2.0, &mut Vec::new());
-    assert_eq!(press(&mut m, &md, 0x20), [Act::SetPan(Some(0), 0.0)], "a V-pot's press centres its pan");
+    assert_eq!(press(&mut m, &md, 0x20), [Act::SetPan(Some(0), 0.0)], "a V-pot's press centers its pan");
     assert_eq!(press(&mut m, &md, 0x2E), [Act::Bank(-1)]);
     assert_eq!(press(&mut m, &md, 0x2F), [Act::Bank(1)]);
     assert_eq!(press(&mut m, &md, 0x31), [Act::Channel(1)]);

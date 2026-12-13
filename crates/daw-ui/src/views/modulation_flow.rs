@@ -140,7 +140,7 @@ pub fn panels(s: &State, owner: Option<TrackId>, slot: usize, first: usize) -> E
 }
 
 /// Where the dial for `t` sits, from 0 to 1 of `host`.
-fn centre(host: [f32; 4], key: &str) -> Option<[f32; 2]> {
+fn center(host: [f32; 4], key: &str) -> Option<[f32; 2]> {
     let [x, y, w, h] = rune_ui::memo::window_layout(key)?;
     Some([(x + w / 2.0 - host[0]) / host[2].max(1.0), (y + h / 2.0 - host[1]) / host[3].max(1.0)])
 }
@@ -155,7 +155,7 @@ pub fn overlay(s: &State, owner: Option<TrackId>, slot: usize) -> Option<El> {
     let host = rune_ui::memo::window_layout(HOST)?;
     let [x, y, w, h] = rune_ui::memo::window_layout(&format!("mod-tab-{i}"))?;
     let from = [(x + w / 2.0 - host[0]) / host[2].max(1.0), (y + h - host[1]) / host[3].max(1.0)];
-    let ends: Vec<[f32; 2]> = targets(m, i).filter_map(|t| centre(host, &drawn_key(t)?)).take(LINES).collect();
+    let ends: Vec<[f32; 2]> = targets(m, i).filter_map(|t| center(host, &drawn_key(t)?)).take(LINES).collect();
     if ends.is_empty() {
         return None;
     }

@@ -205,7 +205,7 @@ mod tests {
     }
 
     #[test]
-    fn cancelling_replace_never_replaces_the_next_effect_added() {
+    fn canceling_replace_never_replaces_the_next_effect_added() {
         let mut s = State::new();
         s.add_fx(None, "EQ");
         s.fx_replace = Some(0);

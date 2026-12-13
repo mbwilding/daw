@@ -186,8 +186,8 @@ pub fn stereo(m: &Meter, h: f32, w: f32, gap: f32, p: &Palette) -> El {
     row().gap(gap).child(bar(&m.level[0], Some(&m.hold[0]), w, h, p)).child(bar(&m.level[1], Some(&m.hold[1]), w, h, p))
 }
 
-/// Two labelled bars for a master section.
-pub fn stereo_labelled(m: &Meter, h: f32, w: f32, p: &Palette) -> El {
+/// Two labeled bars for a master section.
+pub fn stereo_labeled(m: &Meter, h: f32, w: f32, p: &Palette) -> El {
     row().gap(6.0).children((0..2).map(|k| {
         col().gap(6.0).items_center().child(bar(&m.level[k], Some(&m.hold[k]), w, h, p)).child(text(if k == 0 { "L" } else { "R" }).font(MONO).color(FAINT()))
     }))

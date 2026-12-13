@@ -6,7 +6,7 @@ use crate::render::{RenderFormat, RenderSpec, Stamp};
 use std::path::{Path, PathBuf};
 
 /// The wildcards a render's name can hold, as REAPER's, and what each becomes. A `/` in a name
-/// makes folders. As in REAPER, a capital first letter (`$Track`) capitalises the first letter,
+/// makes folders. As in REAPER, a capital first letter (`$Track`) capitalizes the first letter,
 /// the first two (`$TRack`) each word's, all of them every letter, and a small first and capital
 /// second letter (`$tRack`) none. After a wildcard, `[01]` pads a number to that many digits
 /// (counters start at the number given), `[<N]` keeps the first N characters and `<XY>` puts Y

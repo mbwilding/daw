@@ -690,7 +690,7 @@ fn imported_master_items_run_before_the_ui_resolves_the_plugin() {
     project.master.fx.push(FxSlot::plugin(&info.name, PluginFormat::Clap, info.reference()));
     FxSlot::number(&mut project.master.fx);
     let mut lane = Lane::new(Target::Param { fx: project.master.fx[0].id, param: 0 });
-    lane.normalised = true;
+    lane.normalized = true;
     lane.curve = Curve::new(vec![Point::new(0.0, 60.0 / 72.0)]);
     let time = |frame: f64| frame / 48000.0;
     let pattern = Curve::new(vec![Point::new(0.0, 0.0).shaped(Shape::Square), Point::new(time(5.0), 1.0)]);

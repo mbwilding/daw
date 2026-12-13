@@ -551,12 +551,12 @@ fn eq_bar<S: FxHost>(s: &S, owner: Option<TrackId>, slot: usize, e: &Eq) -> El {
         ui.eq_sketch = if ui.eq_sketch.is_some() { None } else { Some(Vec::new()) };
     });
     let key = owner.filter(|_| e.keyed()).map(|id| fx_kit::key_inline(s, id, slot));
-    let analyser = fx_kit::analyser_menu(s, e.keyed());
+    let analyzer = fx_kit::analyzer_menu(s, e.keyed());
     let piano = toggle("eq-piano", "Piano", s.ui().eq_piano, TEAL(), "A piano along the bottom: press a band's dot to tune it to the nearest note, or drag it from note to note", |s: &mut S| {
         let ui = s.ui_mut();
         ui.eq_piano = !ui.eq_piano;
     });
-    let left = phase.into_iter().chain([character, auto, invert, pan_mode, scale, sketch, analyser]).chain(s.compare_button()).chain([piano]).chain(s.match_button(owner, slot));
+    let left = phase.into_iter().chain([character, auto, invert, pan_mode, scale, sketch, analyzer]).chain(s.compare_button()).chain([piano]).chain(s.match_button(owner, slot));
     bar(left, key)
 }
 
@@ -576,7 +576,7 @@ fn band_panel<S: FxHost>(s: &S, owner: Option<TrackId>, slot: usize, e: &Eq) -> 
     let head = band_head("eq", i, band, move |s: &mut S, id: &str| act(s, owner, slot, i, id), std::iter::once(shape).chain(slope), []);
     let gain: Vec<usize> = [(0, true), (1, band.shape.has_gain()), (2, band.shape.has_q())].into_iter().filter(|(_, on)| *on).map(|(k, _)| 3 * i + k).collect();
     let mut toggles = vec![toggle("eq-dynamic", "Dynamic", band.dynamic, c, "Move the band's gain with the level it hears (D)", move |s: &mut S| act(s, owner, slot, i, "dynamic"))];
-    let gain_q = (band.shape == FilterShape::Bell).then(|| switches(vec![toggle("eq-gain-q", "Gain Q", band.gain_q, c, "Narrow the bell as its gain grows and widen it as it shrinks, as an analogue desk does", move |s: &mut S| act(s, owner, slot, i, "gain-q"))]));
+    let gain_q = (band.shape == FilterShape::Bell).then(|| switches(vec![toggle("eq-gain-q", "Gain Q", band.gain_q, c, "Narrow the bell as its gain grows and widen it as it shrinks, as an analog desk does", move |s: &mut S| act(s, owner, slot, i, "gain-q"))]));
     let fine = band.shape.has_slope().then(|| fine_slope::<S>(owner, slot, i, &band, c));
     let solo_level = band.solo.then(|| {
         let p = Param { name: "Solo level", min: -30.0, max: 30.0, default: 0.0, unit: Unit::Db, log: false };
@@ -599,7 +599,7 @@ fn band_panel<S: FxHost>(s: &S, owner: Option<TrackId>, slot: usize, e: &Eq) -> 
             more.push(toggle("eq-free", "Free", band.free, CYAN(), "Listen through a band pass of its own instead of the band", move |s: &mut S| act(s, owner, slot, i, "free")));
             more.push(toggle("eq-audition", "Audition", band.audition, AMBER(), "Hear what the band's detector hears", move |s: &mut S| act(s, owner, slot, i, "audition")));
         } else {
-            more.push(toggle("eq-adaptive", "Adaptive", band.adaptive, c, "Target peaks above neighbouring frequencies. Raise Density to compare with the wider band.", move |s: &mut S| act(s, owner, slot, i, "adaptive")));
+            more.push(toggle("eq-adaptive", "Adaptive", band.adaptive, c, "Target peaks above neighboring frequencies. Raise Density to compare with the wider band.", move |s: &mut S| act(s, owner, slot, i, "adaptive")));
         }
     }
     let mut dynamic = vec![switches(toggles)];
@@ -684,7 +684,7 @@ fn note_freq(f: f32) -> f32 {
 }
 
 /// A piano's 88 keys along the bottom of the display, from A0 to C8, with a dot for each band
-/// to quantise it to the nearest note or drag it from note to note.
+/// to quantize it to the nearest note or drag it from note to note.
 fn piano(e: &Eq, v: FreqView, w: f32, h: f32) -> El {
     let top = h - PIANO_H;
     let mut sh = Shape::new().rect([0.0, top, w, PIANO_H], WELL().alpha(0.85));
@@ -727,12 +727,12 @@ pub fn peaks(spectrum: &[f32]) -> Vec<[f32; 3]> {
     found
 }
 
-/// Each frame: follow the pointer resting on the open EQ's display, which freezes the analyser,
+/// Each frame: follow the pointer resting on the open EQ's display, which freezes the analyzer,
 /// and the peaks of `spectrum` to grab while it's frozen. Returns whether what's shown changed.
 pub fn follow_grab<S>(ui: &mut crate::fx_ui::FxUi<S>, open: bool, spectrum: &[f32], dt: f32) -> bool {
-    let over = open && ui.analyser.post && ui.hovered("eq").is_some() && ui.eq_grab.is_none();
+    let over = open && ui.analyzer.post && ui.hovered("eq").is_some() && ui.eq_grab.is_none();
     let hover = ui.fx_view.follow_hover(over, dt);
-    let grabbing = open && ui.analyser.post && (ui.analyser.freeze || ui.fx_view.hover_grab);
+    let grabbing = open && ui.analyzer.post && (ui.analyzer.freeze || ui.fx_view.hover_grab);
     follow_peaks(ui, spectrum, grabbing) || hover
 }
 
@@ -766,7 +766,7 @@ pub fn sketch<S: FxHost>(s: &mut S, owner: Option<TrackId>, slot: usize, points:
     n
 }
 
-/// How far above its surroundings a peak stands, as a share of the analyser's range, to be
+/// How far above its surroundings a peak stands, as a share of the analyzer's range, to be
 /// grabbed.
 const PEAK_PROMINENCE: f32 = 0.05;
 const GRAB_PEAKS: usize = 8;

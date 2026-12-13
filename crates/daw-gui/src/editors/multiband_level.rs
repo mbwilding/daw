@@ -35,12 +35,12 @@ pub fn keep_side(placement: Placement, gain0_db: f32, pan0: f32, gain_db: f32) -
 pub fn level_dial<S: FxHost>(owner: Option<TrackId>, slot: usize, b: &Builtin, band: usize, [index, pan]: [usize; 2], color: Color) -> El {
     let p = b.params()[index];
     let value = b.get(index).unwrap_or(p.default);
-    let norm = p.normalise(value);
+    let norm = p.normalize(value);
     let face = crate::kit::dial_face("Gain", fx_kit::arc_in(norm, true, color, 13.0), p.format(value)).w(60.0);
     let set = move |s: &mut S, g: Gesture, to: f32, keep: bool| {
         let Some(&Builtin::Multiband(m)) = s.builtin(owner, slot) else { return };
         let (g0, p0) = s.ui_mut().fx_view.mb_level_from.unwrap_or((m.bands[band].gain_db, m.bands[band].pan));
-        let to = p.denormalise(to.clamp(0.0, 1.0));
+        let to = p.denormalize(to.clamp(0.0, 1.0));
         let pan_to = if keep { keep_side(m.bands[band].placement, g0, p0, to) } else { p0 };
         s.change_builtin(owner, slot, "Gain", g, |b| {
             b.set(index, to);
@@ -54,7 +54,7 @@ pub fn level_dial<S: FxHost>(owner: Option<TrackId>, slot: usize, b: &Builtin, b
         .label("Gain")
         .help("Drag for the band's output level, Shift for fine · hold Alt to keep its side where it is · double click to reset");
     let dial = crate::kit::control::relative_drag(&key, dial, move |s: &mut S, d: &mut Drag, tx: &mut Tx| match d.phase {
-            Phase::Down if crate::kit::double(d.clicks) => set(s, Gesture::Step, p.normalise(p.default), false),
+            Phase::Down if crate::kit::double(d.clicks) => set(s, Gesture::Step, p.normalize(p.default), false),
             Phase::Down => {
                 let Some(&Builtin::Multiband(m)) = s.builtin(owner, slot) else { return };
                 s.ui_mut().fx_view.mb_level_from = Some((m.bands[band].gain_db, m.bands[band].pan));

@@ -233,7 +233,7 @@ impl IAudioProcessorTrait for Processor {
                 let points = unsafe { q.getPointCount() };
                 let (mut offset, mut value) = (0, 0.0);
                 if points > 0 && unsafe { q.getPoint(points - 1, &mut offset, &mut value) } == kResultOk {
-                    s.set(pos, s.kind.params[pos].denormalise(value));
+                    s.set(pos, s.kind.params[pos].denormalize(value));
                 }
             }
         }
@@ -343,7 +343,7 @@ impl std::ops::Deref for Controller {
 
 impl Controller {
     fn new(kind: &'static Kind) -> Controller {
-        let values = RefCell::new(kind.params.iter().map(|p| p.normalise(p.default)).collect());
+        let values = RefCell::new(kind.params.iter().map(|p| p.normalize(p.default)).collect());
         Controller(Rc::new(Ctl { kind, values, changes: Default::default(), template: Cell::new(kind.default), handler: RefCell::new(None), key: Cell::new(kind.default.latency_key()), link: Default::default() }))
     }
 }
@@ -368,7 +368,7 @@ impl Ctl {
 
     /// Tell the host the latency changed when a value changed what decides it.
     fn follow_latency(&self) {
-        let plain: Vec<f64> = self.kind.params.iter().zip(self.values.borrow().iter()).map(|(p, &n)| p.denormalise(n)).collect();
+        let plain: Vec<f64> = self.kind.params.iter().zip(self.values.borrow().iter()).map(|(p, &n)| p.denormalize(n)).collect();
         let key = self.kind.with_values(&self.template.get(), &plain).latency_key();
         if self.key.replace(key) != key
             && let Some(h) = self.handler.borrow().as_ref()
@@ -393,7 +393,7 @@ impl IEditControllerTrait for Controller {
         if !s.load(&unsafe { read_all(state) }) {
             return kResultFalse;
         }
-        *self.values.borrow_mut() = self.kind.params.iter().enumerate().map(|(k, p)| p.normalise(s.get(k))).collect();
+        *self.values.borrow_mut() = self.kind.params.iter().enumerate().map(|(k, p)| p.normalize(s.get(k))).collect();
         self.template.set(s.template());
         self.key.set(s.settings().latency_key());
         self.changed();
@@ -416,7 +416,7 @@ impl IEditControllerTrait for Controller {
         copy16(&p.name, &mut info.shortTitle);
         copy16("", &mut info.units);
         info.stepCount = p.steps() as i32;
-        info.defaultNormalizedValue = p.normalise(p.default);
+        info.defaultNormalizedValue = p.normalize(p.default);
         info.unitId = kRootUnitId;
         info.flags = ParameterInfo_::ParameterFlags_::kCanAutomate | if p.is_choice() { ParameterInfo_::ParameterFlags_::kIsList } else { 0 };
         kResultOk
@@ -424,7 +424,7 @@ impl IEditControllerTrait for Controller {
     unsafe fn getParamStringByValue(&self, id: u32, n: f64, s: *mut String128) -> tresult {
         let Some(&pos) = self.kind.by_id.get(&id) else { return kInvalidArgument };
         let p = &self.kind.params[pos];
-        copy16(&p.text(p.denormalise(n)), unsafe { &mut *s });
+        copy16(&p.text(p.denormalize(n)), unsafe { &mut *s });
         kResultOk
     }
     unsafe fn getParamValueByString(&self, id: u32, text: *mut TChar, out: *mut f64) -> tresult {
@@ -432,17 +432,17 @@ impl IEditControllerTrait for Controller {
         let p = &self.kind.params[pos];
         match p.parse(&read16(text)) {
             Some(v) => {
-                unsafe { *out = p.normalise(v) };
+                unsafe { *out = p.normalize(v) };
                 kResultOk
             }
             None => kResultFalse,
         }
     }
     unsafe fn normalizedParamToPlain(&self, id: u32, n: f64) -> f64 {
-        self.kind.by_id.get(&id).map_or(n, |&pos| self.kind.params[pos].denormalise(n))
+        self.kind.by_id.get(&id).map_or(n, |&pos| self.kind.params[pos].denormalize(n))
     }
     unsafe fn plainParamToNormalized(&self, id: u32, v: f64) -> f64 {
-        self.kind.by_id.get(&id).map_or(v, |&pos| self.kind.params[pos].normalise(v))
+        self.kind.by_id.get(&id).map_or(v, |&pos| self.kind.params[pos].normalize(v))
     }
     unsafe fn getParamNormalized(&self, id: u32) -> f64 {
         self.kind.by_id.get(&id).map_or(0.0, |&pos| self.values.borrow()[pos])
@@ -495,7 +495,7 @@ impl crate::editor::Params for Ctl {
         self.link.get().map(|s| &s.watch)
     }
     fn get(&self, pos: usize) -> f64 {
-        self.kind.params[pos].denormalise(self.values.borrow()[pos])
+        self.kind.params[pos].denormalize(self.values.borrow()[pos])
     }
     fn template(&self) -> Builtin {
         self.template.get()
@@ -511,7 +511,7 @@ impl crate::editor::Params for Ctl {
                 }
             }
             ParamEdit::Set(pos, v) => {
-                let n = self.kind.params[pos].normalise(v);
+                let n = self.kind.params[pos].normalize(v);
                 self.put(pos, n);
                 if let Some(h) = &handler {
                     unsafe { h.performEdit(id(pos), n) };

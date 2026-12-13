@@ -240,7 +240,7 @@ pub fn render(project: &Project, video: &VideoSpec, rate: u32, audio: &[f32], pa
         kbps: video.kbps,
         quality: video.quality,
         codec: video.codec,
-        colourspace: project.video.colourspace,
+        colorspace: project.video.colorspace,
         gamut: project.video.gamut,
         audio: video.audio,
         audio_kbps: video.audio_kbps,
@@ -319,10 +319,10 @@ mod tests {
     use super::*;
     use daw_core::Item;
 
-    /// A second of `colour` at `size` and `fps`.
-    fn clip(path: &Path, size: (u32, u32), fps: i32, colour: [u8; 3]) {
+    /// A second of `color` at `size` and `fps`.
+    fn clip(path: &Path, size: (u32, u32), fps: i32, color: [u8; 3]) {
         let out = daw_media::VideoOut { width: size.0, height: size.1, fps: daw_media::video::Rational(fps, 1), ..Default::default() };
-        let [r, g, b] = colour;
+        let [r, g, b] = color;
         daw_media::write_video(path, 48_000, &vec![0.0; 48_000 * 4], out, |_, buf| buf.as_chunks_mut::<4>().0.fill([r, g, b, 255]), |_| {}).unwrap();
     }
 
@@ -334,7 +334,7 @@ mod tests {
         VideoSpec { width, height, fps, ..Default::default() }
     }
 
-    /// The colour at `(x, y)` of the frame `t` seconds into `f`.
+    /// The color at `(x, y)` of the frame `t` seconds into `f`.
     fn at(f: &mut Frames, t: f64, x: u32, y: u32) -> [u8; 3] {
         let (w, h) = (f.info.width, f.info.height);
         let img = f.at_size(t, (w, h)).unwrap();

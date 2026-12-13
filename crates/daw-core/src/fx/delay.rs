@@ -80,7 +80,7 @@ impl EchoShape {
         }
     }
 
-    /// Whether it has an analogue style rather than a clean shape.
+    /// Whether it has an analog style rather than a clean shape.
     pub fn styled(self) -> bool {
         matches!(self, EchoShape::LowPass | EchoShape::HighPass | EchoShape::BandPass)
     }
@@ -90,7 +90,7 @@ impl EchoShape {
     }
 }
 
-/// The analogue character of a pass filter: how hard it is driven and how its resonance sings.
+/// The analog character of a pass filter: how hard it is driven and how its resonance sings.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 pub enum FilterStyle {
     Clean,

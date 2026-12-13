@@ -81,7 +81,7 @@ def samples(path):
 
 
 def cancellation(folder):
-    """A signal below f32 resolution at 0.5 must survive a cancelling pair."""
+    """A signal below f32 resolution at 0.5 must survive a canceling pair."""
     header = project(folder, "cancellation", 0, 0, 0).split("<TRACK", 1)[0]
     tracks = []
     for name, level in (("positive", 0.5), ("quiet", 2 ** -27), ("negative", -0.5)):
@@ -209,7 +209,7 @@ VOLPAN 1 0 -1 -1 1
 
 
 def ideal_pan():
-    """Evaluate both channels at every frame, including the balance law's centre corner."""
+    """Evaluate both channels at every frame, including the balance law's center corner."""
     for frame in range(4 * RATE):
         t = (frame % (2 * RATE)) / (2 * RATE)
         if frame < 2 * RATE:
@@ -256,7 +256,7 @@ def compare(folder, daw, reaper, config):
             raise ValueError(f"Missing reference automation in {name}")
         residual = residual_db(actual, reference)
         if name == "pan_curve":
-            # REAPER's offline block interpolation smooths the centre crossing.
+            # REAPER's offline block interpolation smooths the center crossing.
             # Keep the authored curve as the accuracy criterion and report both.
             print(f"pan_curve vs REAPER {residual:.2f} dBFS RMS")
             print(f"REAPER vs mathematical pan {residual_db(reference, ideal_pan()):.2f} dBFS RMS")
@@ -273,7 +273,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--daw", type=Path, default=Path("target/fast/daw.exe"))
     parser.add_argument("--reaper", type=Path, default=Path(os.environ.get("ProgramFiles", "C:/Program Files")) / "REAPER (x64)/reaper.exe")
-    parser.add_argument("--config", type=Path, required=True, help="Initialised, disposable REAPER profile (REAPER may update it)")
+    parser.add_argument("--config", type=Path, required=True, help="Initialized, disposable REAPER profile (REAPER may update it)")
     args = parser.parse_args()
     with tempfile.TemporaryDirectory(prefix="daw-envelope-") as tmp:
         compare(Path(tmp), args.daw.resolve(strict=True), args.reaper.resolve(strict=True), args.config.resolve(strict=True))

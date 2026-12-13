@@ -612,7 +612,7 @@ impl Driver for Remote {
             let stepped = r.bool()?;
             let n = r.u32()? as usize;
             let at = (0..n.min(1024)).map(|_| r.f64()).collect::<Result<Vec<_>>>()?;
-            Ok(crate::AudioValue::Normalised { at: at.into_boxed_slice(), stepped })
+            Ok(crate::AudioValue::Normalized { at: at.into_boxed_slice(), stepped })
         };
         self.call(W::new(op::AUDIO_VALUE).u32(id)).and_then(read).unwrap_or_default()
     }
@@ -976,7 +976,7 @@ impl Host {
             }
             op::AUDIO_VALUE => match self.driver()?.audio_value(r.u32()?) {
                 crate::AudioValue::Plain => w.bool(false),
-                crate::AudioValue::Normalised { at, stepped } => at.iter().fold(w.bool(true).bool(stepped).u32(at.len() as u32), |w, v| w.f64(*v)),
+                crate::AudioValue::Normalized { at, stepped } => at.iter().fold(w.bool(true).bool(stepped).u32(at.len() as u32), |w, v| w.f64(*v)),
             },
             op::PLAIN => {
                 let (id, v) = (r.u32()?, r.f64()?);

@@ -107,7 +107,7 @@ fn progress_bar(done: f32, paused: bool) -> El {
 }
 
 fn readouts(w: &Watch) -> El {
-    let cell = |key: &str, name: &str, value: String, colour: rune_ui::Color| col().key(key).gap(2.0).grow(1.0).child(text(name.to_string()).font(TINY).color(DIM())).child(text(value).font(MONO).color(colour));
+    let cell = |key: &str, name: &str, value: String, color: rune_ui::Color| col().key(key).gap(2.0).grow(1.0).child(text(name.to_string()).font(TINY).color(DIM())).child(text(value).font(MONO).color(color));
     let peak = if w.peak > 0.0 { 20.0 * w.peak.log10() } else { f32::NEG_INFINITY };
     let over = w.overs > 0;
     row()

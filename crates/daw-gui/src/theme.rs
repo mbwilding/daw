@@ -41,16 +41,16 @@ pub fn is_light() -> bool {
     LIGHT.load(Ordering::Relaxed)
 }
 
-/// The colour that lifts or presses things against the background: white over the dark
+/// The color that lifts or presses things against the background: white over the dark
 /// palette, black over the light one, at `a`.
 pub fn fg(a: f32) -> Color {
     if is_light() { Color { r: 0.0, g: 0.0, b: 0.0, a } } else { white(a) }
 }
 
-/// Colours from a palette file, over the built-in ones: per base (dark, light) and token, the
-/// colour's bits and whether it's set.
+/// Colors from a palette file, over the built-in ones: per base (dark, light) and token, the
+/// color's bits and whether it's set.
 static CUSTOM: [[[AtomicU32; 5]; TOKENS.len()]; 2] = [const { [const { [const { AtomicU32::new(0) }; 5] }; TOKENS.len()] }; 2];
-static CUSTOMISED: AtomicBool = AtomicBool::new(false);
+static CUSTOMIZED: AtomicBool = AtomicBool::new(false);
 static GENERATION: AtomicU64 = AtomicU64::new(0);
 
 fn custom(token: usize, light: bool) -> Option<Color> {
@@ -58,27 +58,27 @@ fn custom(token: usize, light: bool) -> Option<Color> {
     (c[4].load(Ordering::Relaxed) != 0).then(|| Color { r: f32::from_bits(c[0].load(Ordering::Relaxed)), g: f32::from_bits(c[1].load(Ordering::Relaxed)), b: f32::from_bits(c[2].load(Ordering::Relaxed)), a: f32::from_bits(c[3].load(Ordering::Relaxed)) })
 }
 
-/// Lay `colours` (by base, token name and colour) over the built-in palette, or go back to it
+/// Lay `colors` (by base, token name and color) over the built-in palette, or go back to it
 /// with none. Returns what couldn't be used.
-pub fn customise(colours: &[(bool, String, Color)]) -> Vec<String> {
+pub fn customize(colors: &[(bool, String, Color)]) -> Vec<String> {
     let mut unknown = Vec::new();
     for base in &CUSTOM {
         for c in base {
             c[4].store(0, Ordering::Relaxed);
         }
     }
-    for (light, name, colour) in colours {
+    for (light, name, color) in colors {
         let Some(k) = TOKENS.iter().position(|(n, ..)| n == name) else {
             unknown.push(name.clone());
             continue;
         };
         let c = &CUSTOM[*light as usize][k];
-        for (slot, v) in c.iter().zip([colour.r, colour.g, colour.b, colour.a]) {
+        for (slot, v) in c.iter().zip([color.r, color.g, color.b, color.a]) {
             slot.store(v.to_bits(), Ordering::Relaxed);
         }
         c[4].store(1, Ordering::Relaxed);
     }
-    CUSTOMISED.store(!colours.is_empty(), Ordering::Relaxed);
+    CUSTOMIZED.store(!colors.is_empty(), Ordering::Relaxed);
     GENERATION.fetch_add(1, Ordering::Relaxed);
     unknown
 }
@@ -88,7 +88,7 @@ pub fn touch() {
     GENERATION.fetch_add(1, Ordering::Relaxed);
 }
 
-/// Changes each time the colours do, for caches drawn with them.
+/// Changes each time the colors do, for caches drawn with them.
 pub fn generation() -> u64 {
     GENERATION.load(Ordering::Relaxed)
 }
@@ -98,7 +98,7 @@ macro_rules! tokens {
         #[allow(non_camel_case_types, clippy::upper_case_acronyms)]
         enum Token { $($name),* }
 
-        /// Every colour token with its built-in dark and light values, as 0xRRGGBB.
+        /// Every color token with its built-in dark and light values, as 0xRRGGBB.
         pub const TOKENS: &[(&str, u32, u32)] = &[$((stringify!($name), $dark, $light)),*];
 
         $(
@@ -108,7 +108,7 @@ macro_rules! tokens {
                 const DARK: Color = hex($dark);
                 const LIGHT: Color = hex($light);
                 let light = is_light();
-                if CUSTOMISED.load(Ordering::Relaxed)
+                if CUSTOMIZED.load(Ordering::Relaxed)
                     && let Some(c) = custom(Token::$name as usize, light)
                 {
                     return c;
@@ -158,7 +158,7 @@ pub fn SHADOW() -> Color {
 }
 
 /// `rune_ui::memo`, rebuilt when the palette changes.
-/// A colour from hue in degrees, saturation and lightness 0 to 1.
+/// A color from hue in degrees, saturation and lightness 0 to 1.
 pub fn hsl(h: f32, s: f32, l: f32) -> Color {
     let c = (1.0 - (2.0 * l - 1.0).abs()) * s;
     let hp = h / 60.0;
@@ -222,7 +222,7 @@ pub const fn rgb(c: Rgb) -> Color {
     hex(c.0)
 }
 
-/// A track's colour: its own, or the theme's for a track with none, as REAPER draws them.
+/// A track's color: its own, or the theme's for a track with none, as REAPER draws them.
 pub fn track_rgb(c: Option<Rgb>) -> Color {
     c.map_or_else(TRACK, rgb)
 }

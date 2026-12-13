@@ -5,7 +5,7 @@ How to turn an amp or pedal plugin, or real gear on a loop through the audio dev
 ## 1. Set up the block
 
 1. Make a track for each stage to capture, and put the plugin on it with `add_effect`.
-2. Find the parameters with `plugin_params` (`query` filters by name, `normalised: true` shows 0 to 1).
+2. Find the parameters with `plugin_params` (`query` filters by name, `normalized: true` shows 0 to 1).
 3. Isolate the one stage being captured, so the model learns only it:
    * turn off the cab, any EQ and the noise gate (a gate's threshold at 0 is usually off), and any other pedals or stages;
    * for an amp, leave its pedals off; for a pedal, turn the amp off and the pedal on.
@@ -33,7 +33,7 @@ Every combination is played while there are no more than `passes`; past that, `p
 
 * `gear` is NAM's word for it: `amp`, `pedal`, `preamp` and so on.
 * `whole_chain: true` captures the chain from its start through `slot` as one model (see A whole rig below).
-* `di` plays real guitar in place of the synthesised strings. Each pass plays a different stretch of it, and the last 20 seconds (at most) are held out and played on every pass, so the error is measured on playing the model never trained on. Each pass also plays sweeps, noise and sine bursts, so a pass needs about 52 seconds or more.
+* `di` plays real guitar in place of the synthesized strings. Each pass plays a different stretch of it, and the last 20 seconds (at most) are held out and played on every pass, so the error is measured on playing the model never trained on. Each pass also plays sweeps, noise and sine bursts, so a pass needs about 52 seconds or more.
 * Recording 64 passes of 60 seconds takes about 6 minutes; standard size, 40 epochs over that, about 2 hours on this machine. Check on it with `status` every half hour or so; don't poll.
 
 The capture lines itself up from the blip at the start of each pass, so plugins that report the wrong latency (the Granophyre reports 2 samples too many) are fine.

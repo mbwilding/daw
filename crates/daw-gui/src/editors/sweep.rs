@@ -2,7 +2,7 @@
 //! with it: the chorus's voices across delay and the stereo field, the flanger's comb and the
 //! phaser's notches over the spectrum, and under each the LFO's coming turns. Dragging sets
 //! what's drawn: the delays, depth and width; the comb's place and feedback; the notches'
-//! centre, range and feedback; and the LFO's rate and depth.
+//! center, range and feedback; and the LFO's rate and depth.
 
 use crate::fx_kit::{self, FreqView, ModDrops, change, circle, controls, display, display_h, editor, grab, group, knobs, picker, ring, toggle, under};
 use super::motion::{flip_sync, rate_text, sync, synced};
@@ -204,7 +204,7 @@ pub fn phaser_shape(p: &Phaser, n: &Now, piano: bool, [w, h]: [f32; 2]) -> Shape
     ring(circle(sh, dot, 6.5, TEAL()), dot, 9.5, 1.5, TEXT().alpha(0.7))
 }
 
-/// The LFO's next turns: each curve 0 at the bottom to 1 at the top, and its colour.
+/// The LFO's next turns: each curve 0 at the bottom to 1 at the top, and its color.
 pub fn lfo_curves(b: &Builtin, n: &Now) -> Vec<(Vec<f32>, Color)> {
     let ts = |from: f32| (0..=N).map(move |i| from + i as f32 / N as f32 * TURNS);
     match b {
@@ -285,7 +285,7 @@ pub fn hit(b: &Builtin, [x, _]: [f32; 2], [w, _]: [f32; 2]) -> Option<u8> {
 /// Move parameter `i` from `start`'s value by `by` of its whole range.
 pub fn nudge(b: &mut Builtin, start: &Builtin, i: usize, by: f32) {
     let p = b.params()[i];
-    b.set(i, p.denormalise(p.normalise(start.get(i).unwrap_or(p.default)) + by));
+    b.set(i, p.denormalize(p.normalize(start.get(i).unwrap_or(p.default)) + by));
 }
 
 pub fn apply(b: &mut Builtin, handle: u8, _: [f32; 2], [dx, dy]: [f32; 2], [w, h]: [f32; 2], _: bool) {
@@ -366,7 +366,7 @@ pub fn caption(b: &Builtin, n: &Now) -> String {
 pub const HINTS: [&str; 3] = [
     "Drag a delay line to move it, or the voices across for depth and up for width · drag the LFO strip across for rate and up for depth · scroll for voices",
     "Drag the comb's dot across to sweep it by hand and up or down for feedback · drag the LFO strip across for rate and up for depth · scroll for feedback",
-    "Drag the dot across for the centre and up or down for feedback, the range's edges for depth · drag the LFO strip across for rate and up for depth · scroll for stages",
+    "Drag the dot across for the center and up or down for feedback, the range's edges for depth · drag the LFO strip across for rate and up for depth · scroll for stages",
 ];
 
 pub fn top_bar<S: FxHost>(owner: Option<TrackId>, slot: usize, b: &Builtin) -> El {

@@ -1,14 +1,14 @@
-//! The Synthesiser's mixer: a strip for each source, filter and bus with its meter, level, pan,
+//! The Synthesizer's mixer: a strip for each source, filter and bus with its meter, level, pan,
 //! width, sends, mute, solo and polarity, and the routing between them drawn as cables.
 
 use super::fx_kit::{self, picker};
 use super::instrument::Inst;
-use super::synthesiser::{SourceDrag, dial, dials};
+use super::synthesizer::{SourceDrag, dial, dials};
 use crate::app::State;
 use crate::kit::{self, Gesture, Palette, text_button};
 use crate::theme::*;
 use daw_core::strip::PanLaw;
-use daw_core::synthesiser::*;
+use daw_core::synthesizer::*;
 use daw_dsp::synth::mixer::{DIRECT_NODE, Gates, MAIN_NODE, OUT, each_send};
 use rune_ui::{Color, El, LineCap, Path, Shape, canvas, col, el, row, text};
 
@@ -32,12 +32,12 @@ fn color(strip: usize) -> Color {
     }
 }
 
-fn on(syn: &Synthesiser, strip: usize, which: usize) -> bool {
+fn on(syn: &Synthesizer, strip: usize, which: usize) -> bool {
     syn.get(strip_switch(strip, which)).is_some_and(|v| v >= 0.5)
 }
 
 /// A mute, solo or polarity chip that also learns a controller and takes a dropped source.
-fn switch(syn: &Synthesiser, id: Inst, strip: usize, which: usize) -> El {
+fn switch(syn: &Synthesizer, id: Inst, strip: usize, which: usize) -> El {
     let i = strip_switch(strip, which);
     let lit = on(syn, strip, which);
     let (label, c, undo, aria) = [("M", crate::theme::MUTE(), "Mute", "Mute"), ("S", CYAN(), "Solo", "Solo"), ("Ø", VIOLET(), "Polarity", "Flip the polarity of")][which];
@@ -54,10 +54,10 @@ fn looped(lit: bool) -> Option<El> {
     lit.then(|| text("Loops back, so it plays to Main").font(TINY).color(REC()))
 }
 
-fn route(syn: &Synthesiser, id: Inst, k: usize) -> El {
+fn route(syn: &Synthesizer, id: Inst, k: usize) -> El {
     let key = format!("syn-mix-out-{}-{k}", id.key());
     let fx = &syn.effects;
-    let out = |o: Out, put: fn(&mut Synthesiser, Out)| picker(&key, &Out::ALL, Out::name, o, None, move |s: &mut State, v| s.change_synth(id, "Output", Gesture::Step, |x| put(x, v)));
+    let out = |o: Out, put: fn(&mut Synthesizer, Out)| picker(&key, &Out::ALL, Out::name, o, None, move |s: &mut State, v| s.change_synth(id, "Output", Gesture::Step, |x| put(x, v)));
     match k {
         o if o < OSCS => picker(&key, &Out::ALL, Out::name, syn.oscs[o].out, None, move |s: &mut State, v| s.change_synth(id, "Output", Gesture::Step, |x| x.oscs[o].out = v)),
         SUB_STRIP => out(syn.sub.out, |x, v| x.sub.out = v),
@@ -77,7 +77,7 @@ fn route(syn: &Synthesiser, id: Inst, k: usize) -> El {
 }
 
 /// A channel's level, pan, width and sends, by what it has.
-fn knobs(syn: &Synthesiser, id: Inst, k: usize) -> Vec<El> {
+fn knobs(syn: &Synthesizer, id: Inst, k: usize) -> Vec<El> {
     let c = color(k);
     let d = |i: usize, label: &'static str| dial(syn, id, i, label, c);
     let source = |b: usize, [level, pan, balance, bus]: [usize; 4], width: Option<usize>, out: Out| {
@@ -98,7 +98,7 @@ fn knobs(syn: &Synthesiser, id: Inst, k: usize) -> Vec<El> {
     }
 }
 
-fn strip(s: &State, syn: &Synthesiser, id: Inst, k: usize, gates: &Gates) -> El {
+fn strip(s: &State, syn: &Synthesizer, id: Inst, k: usize, gates: &Gates) -> El {
     let c = color(k);
     let heard = gates.heard(k);
     let title = row()
@@ -127,19 +127,19 @@ fn strip(s: &State, syn: &Synthesiser, id: Inst, k: usize, gates: &Gates) -> El 
         .child(route(syn, id, k))
 }
 
-/// Whether strip `k` is there: every one but the oscillators the Synthesiser doesn't have.
-fn shown(syn: &Synthesiser, k: usize) -> bool {
+/// Whether strip `k` is there: every one but the oscillators the Synthesizer doesn't have.
+fn shown(syn: &Synthesizer, k: usize) -> bool {
     k >= OSCS || syn.oscs.has(k)
 }
 
 /// How tall the routing picture is, for the sources there are.
-fn flow_h(syn: &Synthesiser) -> f32 {
+fn flow_h(syn: &Synthesizer) -> f32 {
     ((syn.oscs.count() + 2) as f32 * (NODE_H + NODE_GAP)).max(FLOW_H)
 }
 
 /// Where node `k` (a channel or [`OUT`]) sits in a routing picture `h` high: its column, by
 /// what it is, and its row within it among the ones there are.
-fn node_at(syn: &Synthesiser, k: usize, h: f32) -> [f32; 2] {
+fn node_at(syn: &Synthesizer, k: usize, h: f32) -> [f32; 2] {
     let sources = syn.oscs.count() + 2;
     let (column, i, n) = match k {
         k if k < OSCS => (0, syn.oscs.slots().take_while(|&o| o < k).count(), sources),
@@ -156,7 +156,7 @@ fn node_at(syn: &Synthesiser, k: usize, h: f32) -> [f32; 2] {
 
 /// Every send as a cable, brighter and thicker the more it sends, faint where a mute or solo
 /// stops it.
-fn flow(syn: &Synthesiser, gates: &Gates) -> El {
+fn flow(syn: &Synthesizer, gates: &Gates) -> El {
     let h = flow_h(syn);
     let mut sh = Shape::new().view_box(FLOW_W, h);
     each_send(syn, &syn.values(), |from, to, amount| {
@@ -189,7 +189,7 @@ fn flow(syn: &Synthesiser, gates: &Gates) -> El {
     el().key("syn-mix-flow").size(FLOW_W, h).child(canvas(sh).size(FLOW_W, h)).children(labels)
 }
 
-pub fn view(s: &State, syn: &Synthesiser, id: Inst) -> El {
+pub fn view(s: &State, syn: &Synthesizer, id: Inst) -> El {
     let gates = Gates::new(syn, &syn.values());
     let law = picker("syn-mix-law", &PanLaw::ALL, PanLaw::label, syn.pan_law, None, move |s: &mut State, v| s.change_synth(id, "Pan law", Gesture::Step, |x| x.pan_law = v));
     let soloing = (0..STRIPS).any(|k| shown(syn, k) && on(syn, k, SOLO));

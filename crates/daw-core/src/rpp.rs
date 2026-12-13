@@ -168,7 +168,7 @@ fn convert(text: &str, dir: &Path, warnings: &mut Vec<String>) -> Result<Project
         "RENDER_1X" => render.speed = int(v, 1).map(|k| (k, int(v, 2).unwrap_or(0))),
         "RENDER_RESAMPLE" => render.resample = int(v, 1),
         "RENDER_TRIM" => render.trim = Some((num(v, 1).unwrap_or(0.0), num(v, 2).unwrap_or(0.0), num(v, 3).unwrap_or(0.0), num(v, 4).unwrap_or(0.0))),
-        "RENDER_NORMALIZE" => render.normalise = int(v, 1).map(|f| (f, num(v, 2).unwrap_or(1.0), num(v, 3).unwrap_or(1.0), num(v, 4).unwrap_or(0.0), num(v, 5).unwrap_or(0.0))),
+        "RENDER_NORMALIZE" => render.normalize = int(v, 1).map(|f| (f, num(v, 2).unwrap_or(1.0), num(v, 3).unwrap_or(1.0), num(v, 4).unwrap_or(0.0), num(v, 5).unwrap_or(0.0))),
         "RENDER_FILE" => opened.render_folder = v.get(1).filter(|f| !f.is_empty()).map(|f| crate::paths::absolute(Path::new(f), cx.dir)),
         "RENDER_PATTERN" => opened.render_pattern = v.get(1).filter(|f| !f.is_empty()).map(|f| f.to_string()),
         _ => {}
@@ -264,7 +264,7 @@ fn convert(text: &str, dir: &Path, warnings: &mut Vec<String>) -> Result<Project
                 "VIDEO_EFFECT" | "DX" | "LV2" | "ARA" => warnings.push(format!("Unsupported {} {}", child.name(), child.arg(0).unwrap_or_default())),
                 "VST" | "CLAP" | "AU" | "JS" if matches!(c.name(), "FXCHAIN" | "FXCHAIN_REC" | "TAKEFX" | "MASTERFXLIST" | "CONTAINER") => {
                     if child.name() != "JS" && !child.arg(0).is_some_and(|s| s.contains(':')) {
-                        warnings.push(format!("Unrecognised {} header {}", child.name(), child.arg(0).unwrap_or_default()));
+                        warnings.push(format!("Unrecognized {} header {}", child.name(), child.arg(0).unwrap_or_default()));
                     }
                 }
                 _ => inspect(child, warnings, depth + 1),
@@ -391,7 +391,7 @@ fn membership(f: &GroupFlags, g: usize, id: GroupId) -> Membership {
 }
 
 /// What converting needs to hand: where media is, the tempo to place MIDI by, and whether
-/// colours are stored blue first, as on Windows.
+/// colors are stored blue first, as on Windows.
 struct Cx<'d> {
     pan_mode: crate::strip::PanMode,
     dir: &'d Path,
@@ -567,7 +567,7 @@ fn rpp_pan_mode(mode: Option<i64>) -> Option<crate::strip::PanMode> {
     }
 }
 
-/// A negative coefficient inherits the project law. Match supported centre gains.
+/// A negative coefficient inherits the project law. Match supported center gains.
 fn pan_law(gain: Option<f64>) -> Option<crate::strip::PanLaw> {
     use crate::strip::PanLaw;
     let gain = gain.filter(|g| *g > 0.0)?;
@@ -579,8 +579,8 @@ fn pan(v: Option<f64>) -> f32 {
     crate::mix::clamp_pan(v.unwrap_or(0.0) as f32)
 }
 
-/// A REAPER colour: it counts only with its 0x1000000 flag set, and Windows keeps it blue first.
-fn colour(v: Option<&str>, bgr: bool) -> Option<Rgb> {
+/// A REAPER color: it counts only with its 0x1000000 flag set, and Windows keeps it blue first.
+fn parse_color(v: Option<&str>, bgr: bool) -> Option<Rgb> {
     let n: i64 = v?.parse().ok()?;
     if n & 0x100_0000 == 0 {
         return None;
@@ -701,7 +701,7 @@ fn marker<'a>(v: &[&'a str], cx: &Cx, p: &mut Project, open: &mut Vec<(&'a str, 
     let name = v.get(3).copied().unwrap_or("").to_string();
     if int(v, 4).unwrap_or(0) & 1 == 0 {
         let lane = int(v, 10).unwrap_or(0).clamp(0, u16::MAX as i64) as u16;
-        p.markers.push(Marker { position: at, name, lane, color: colour(v.get(5).copied(), cx.bgr) });
+        p.markers.push(Marker { position: at, name, lane, color: parse_color(v.get(5).copied(), cx.bgr) });
         return;
     }
     if let Some(k) = open.iter().position(|(i, _)| *i == idx) {
@@ -709,7 +709,7 @@ fn marker<'a>(v: &[&'a str], cx: &Cx, p: &mut Project, open: &mut Vec<(&'a str, 
         r.end = at.max(r.start);
         p.regions.push(r);
     } else {
-        let color = colour(v.get(5).copied(), cx.bgr);
+        let color = parse_color(v.get(5).copied(), cx.bgr);
         open.push((idx, Region { name, start: at, end: at, color, matrix: Default::default() }));
     }
 }
@@ -925,7 +925,7 @@ fn track(c: &Chunk, t: &mut Track, cx: &Cx, index: usize, recvs: &mut Vec<Recv>,
                 t.name = n.to_string();
             }
         }
-        "PEAKCOL" => t.color = colour(v.get(1).copied(), cx.bgr),
+        "PEAKCOL" => t.color = parse_color(v.get(1).copied(), cx.bgr),
         "PANMODE" => t.pan_mode = rpp_pan_mode(int(v, 1)).unwrap_or(cx.pan_mode),
         "WIDTH" => t.width = pan(num(v, 1).or(Some(1.0))),
         "VOLPAN" => {
@@ -1212,7 +1212,7 @@ struct RenderLines {
     add: i64,
     /// `RENDER_NORMALIZE`: flags, the target and brickwall as gains, then the fade in and out
     /// in seconds.
-    normalise: Option<(i64, f64, f64, f64, f64)>,
+    normalize: Option<(i64, f64, f64, f64, f64)>,
     /// `RENDER_1X`: the render speed and its limit.
     speed: Option<(i64, i64)>,
     /// `RENDER_RESAMPLE`: the render resample mode, then Project settings' playback resample
@@ -1268,10 +1268,10 @@ fn render_spec(r: &RenderLines, selection: Option<(f64, f64)>, cfg: Option<Vec<u
     spec.mono_media = r.stems & 16 != 0;
     spec.dither = r.dither & 5 != 0;
     spec.dither = spec.dither || r.dither & 10 != 0;
-    spec.shaping = if r.dither & 10 != 0 { crate::fx::Shaping::Optimised } else { crate::fx::Shaping::Basic };
+    spec.shaping = if r.dither & 10 != 0 { crate::fx::Shaping::Optimized } else { crate::fx::Shaping::Basic };
     spec.add_to_project = r.add & 1 != 0;
-    if let Some((flags, target, wall, fade_in, fade_out)) = r.normalise {
-        use crate::render::{Measure, Normalise};
+    if let Some((flags, target, wall, fade_in, fade_out)) = r.normalize {
+        use crate::render::{Measure, Normalize};
         let measure = match flags & 14 {
             0 => Some(Measure::Lufs),
             2 => Some(Measure::Rms),
@@ -1282,7 +1282,7 @@ fn render_spec(r: &RenderLines, selection: Option<(f64, f64)>, cfg: Option<Vec<u
             _ => None,
         };
         let db = |g: f64| (20.0 * g.max(1e-9).log10()) as f32;
-        spec.normalise = measure.filter(|_| flags & 1 != 0).map(|measure| Normalise { measure, target: db(target), only_louder: flags & 256 != 0, together: flags & (32 | 4096) != 0 });
+        spec.normalize = measure.filter(|_| flags & 1 != 0).map(|measure| Normalize { measure, target: db(target), only_louder: flags & 256 != 0, together: flags & (32 | 4096) != 0 });
         spec.limit = (flags & 64 != 0).then(|| db(wall));
         spec.fade_in = if flags & 512 != 0 { fade_in.max(0.0) } else { 0.0 };
         spec.fade_out = if flags & 1024 != 0 { fade_out.max(0.0) } else { 0.0 };
@@ -1300,7 +1300,7 @@ fn render_spec(r: &RenderLines, selection: Option<(f64, f64)>, cfg: Option<Vec<u
     if let Some(k) = r.resample {
         spec.resample = crate::render::Resample::from_rpp(k);
     }
-    if let (Some((flags, ..)), Some((start, end, pad_start, pad_end))) = (r.normalise, r.trim) {
+    if let (Some((flags, ..)), Some((start, end, pad_start, pad_end))) = (r.normalize, r.trim) {
         let db = |g: f64| (20.0 * g.max(1e-9).log10()) as f32;
         spec.trim_start = (flags & 16384 != 0).then(|| db(start));
         spec.trim_end = (flags & 32768 != 0).then(|| db(end));
@@ -1370,7 +1370,7 @@ fn render_format(c: &[u8]) -> Option<(crate::render::RenderFormat, Option<u32>, 
 /// ratio, quality), macOS's (`FVAX`) and Windows Media's (` FMW`) alike, as REAPER 7.86 saves
 /// them, and its GIF's (` FIG`: width, height, the most frames a second as a float, then a
 /// byte for keeping the aspect ratio and one holding encode transparency in its lowest bit and
-/// the low bits of colour to ignore in the three above). The container is 0 AVI, 1 MPEG-1,
+/// the low bits of color to ignore in the three above). The container is 0 AVI, 1 MPEG-1,
 /// 2 MPEG-2 TS, 3 the old QT/MOV/MP4, 4 MKV, 5 FLV, 6 WebM, 7 MP4 and 8 MOV, and the video and
 /// audio codecs are their places in that container's lists
 /// ([`VideoCodec::from_rpp`](crate::video::VideoCodec::from_rpp),
@@ -1637,7 +1637,7 @@ fn program_env(c: &Chunk) -> Option<crate::param_mod::ParamMod> {
     let mut m = ParamMod::new(param, 0.0);
     m.on = int(&c.head, 2).unwrap_or(0) & 1 == 0;
     let (mut lfo_on, mut audio_on, mut link_on) = (false, false, false);
-    let mut lfo = ModLfo { shape: LfoShape::Sine, speed: 1.0, sync: false, phase: 0.0, strength: 1.0, direction: Direction::Centred };
+    let mut lfo = ModLfo { shape: LfoShape::Sine, speed: 1.0, sync: false, phase: 0.0, strength: 1.0, direction: Direction::Centered };
     let mut audio = ModAudio { pair: 0, attack_ms: 300.0, release_ms: 300.0, min_db: -24.0, max_db: 0.0, strength: 1.0, direction: Direction::Up };
     let mut link = ModLink { fx: 0, param: 0, offset: 0.0, scale: 1.0 };
     each_line(c, |v| match v[0] {
@@ -1948,7 +1948,7 @@ fn js_pins(data: &[u8]) -> Option<Pins> {
 fn param_lane(c: &Chunk, slot: &FxSlot, pools: &AutoPools) -> Option<Lane> {
     slot.plugin.as_ref()?;
     let index: u32 = c.arg(0)?.split(':').next()?.parse().ok()?;
-    lane(c, Scale::Plain, pools, Lane { normalised: slot.format != PluginFormat::Vst2, ..Lane::new(Target::Param { fx: slot.id, param: index }) })
+    lane(c, Scale::Plain, pools, Lane { normalized: slot.format != PluginFormat::Vst2, ..Lane::new(Target::Param { fx: slot.id, param: index }) })
 }
 
 /// A VST, VST3, CLAP, AU or JS plugin, found by its id as the scanner records it, with its
@@ -2324,7 +2324,7 @@ fn item(c: &Chunk, cx: &Cx) -> Option<Item> {
             Some("GROUP") => group = int(v, 1).filter(|&g| g > 0).map_or(0, |g| g as u64),
             Some("FADEIN") => { exact_fades = true; fade_in = fade(v); }
             Some("FADEOUT") => { exact_fades = true; fade_out = fade(v); }
-            Some("COLOR") => color = colour(v.get(1).copied(), cx.bgr),
+            Some("COLOR") => color = parse_color(v.get(1).copied(), cx.bgr),
             Some("BEAT") => timebase_of = timebase(num(v, 1)),
             Some("VOLPAN") => {
                 gain = num(v, 1).unwrap_or(1.0);
@@ -2352,13 +2352,13 @@ fn item(c: &Chunk, cx: &Cx) -> Option<Item> {
                     _ => ChannelMode::Normal,
                 }
             }
-            Some("TAKECOLOR") => t.color = colour(v.get(1).copied(), cx.bgr),
+            Some("TAKECOLOR") => t.color = parse_color(v.get(1).copied(), cx.bgr),
             Some("SM") => t.stretch.extend(stretch_markers(&v[1..])),
             Some("LOCK") => locked = int(v, 1).unwrap_or(0) & 1 != 0,
             Some("SNAPOFFS") => snap_offset = num(v, 1).unwrap_or(0.0).max(0.0),
             Some("TKM") => {
                 if let Some(at) = num(v, 1) {
-                    t.markers.push(crate::project::TakeMarker { at, name: v.get(2).map_or_else(String::new, |n| n.to_string()), color: colour(v.get(3).copied(), cx.bgr) });
+                    t.markers.push(crate::project::TakeMarker { at, name: v.get(2).map_or_else(String::new, |n| n.to_string()), color: parse_color(v.get(3).copied(), cx.bgr) });
                 }
             }
             _ => {}
@@ -3022,7 +3022,7 @@ mod tests {
     }
 
     #[test]
-    fn a_track_brings_its_mix_and_colour() {
+    fn a_track_brings_its_mix_and_parse_color() {
         let p = project(
             "<TRACK
               NAME Vox
@@ -3040,14 +3040,14 @@ mod tests {
         assert_eq!(t.pan, -0.25);
         assert!(t.mute && !t.solo && t.solo_defeat && t.polarity && !t.parent_send);
         assert_eq!(t.channels, 6);
-        assert_eq!(colour(Some("16842751"), false), Some(Rgb(0x00FFFF)));
-        assert_eq!(colour(Some("16576"), true), None, "no flag, no colour");
+        assert_eq!(parse_color(Some("16842751"), false), Some(Rgb(0x00FFFF)));
+        assert_eq!(parse_color(Some("16576"), true), None, "no flag, no color");
     }
 
     /// REAPER 7.86 saves a new track's PEAKCOL as 16576 with no flag, and keeps item and take
-    /// colours apart, the take's drawn over the item's.
+    /// colors apart, the take's drawn over the item's.
     #[test]
-    fn default_colours_stay_default_and_takes_keep_their_own() {
+    fn default_colors_stay_default_and_takes_keep_their_own() {
         let p = project(
             "<TRACK
               PEAKCOL 16576
@@ -3071,7 +3071,7 @@ mod tests {
         let i = &t.items[0];
         assert_eq!(i.color, Some(Rgb(0xFF0000)));
         assert_eq!((i.takes[0].color, i.takes[1].color), (None, Some(Rgb(0x00FF00))));
-        assert_eq!(i.shown_color(t.color), Some(Rgb(0x00FF00)), "the playing take's colour shows");
+        assert_eq!(i.shown_color(t.color), Some(Rgb(0x00FF00)), "the playing take's color shows");
     }
 
     #[test]
@@ -3294,7 +3294,7 @@ mod tests {
         use crate::render::{Bounds, Measure, RenderFormat};
         assert_eq!((r.bounds, r.tail, r.mix, r.stems.as_slice()), (Bounds::Regions, 1.5, true, &[p.tracks[0].id][..]), "master and stems of the selected tracks, with the tail regions get");
         assert_eq!((r.format, r.bitrate, r.rate, r.dither, r.add_to_project), (RenderFormat::Mp3, Some(192), Some(48000), true, true));
-        let n = r.normalise.unwrap();
+        let n = r.normalize.unwrap();
         assert_eq!((n.measure, n.target.round(), r.fade_in, r.fade_out), (Measure::Lufs, -18.0, 0.5, 1.0));
         assert_eq!((r.metadata.title.as_str(), r.metadata.artist.as_str()), ("Night drive", "Someone"));
         use crate::project::RenderTarget;
@@ -3921,9 +3921,9 @@ RENDER_1X {fields}"));
         let t = &p.tracks[0];
         let (vst2, vst3) = (t.fx[0].id, t.fx[1].id);
         let l = &t.automation[0];
-        assert_eq!((l.target, l.normalised, l.curve.points[0].value), (Target::Param { fx: vst2, param: 8 }, false, 0.25), "a VST2's index is its id");
+        assert_eq!((l.target, l.normalized, l.curve.points[0].value), (Target::Param { fx: vst2, param: 8 }, false, 0.25), "a VST2's index is its id");
         let l = &t.automation[1];
-        assert_eq!((l.target, l.normalised, l.curve.points[0].value), (Target::Param { fx: vst3, param: 3 }, true, 0.75), "the others wait for their plugin");
+        assert_eq!((l.target, l.normalized, l.curve.points[0].value), (Target::Param { fx: vst3, param: 3 }, true, 0.75), "the others wait for their plugin");
     }
 
     #[test]
@@ -4186,7 +4186,7 @@ RENDER_1X {fields}"));
 
     #[test]
     fn a_real_container_runs_its_plugins_on_its_own_channels() {
-        // From a REAPER 7.14 project: a four channel container of two analysers whose pins take
+        // From a REAPER 7.14 project: a four channel container of two analyzers whose pins take
         // channels 3 and 4, on a four channel track.
         let p = project(
             "<TRACK
@@ -5331,7 +5331,7 @@ GROUP_FLAGS {}
         assert_eq!(maps, [(Some(t.id), t.fx[0].id, 0, crate::midi_map::Control::Cc { channel: 1, number: 7 })], "a learned note isn't a continuous control");
     }
 
-    /// Take markers on a MIDI take as REAPER 7.86 saved them: one coloured, one with a name of
+    /// Take markers on a MIDI take as REAPER 7.86 saved them: one colored, one with a name of
     /// two words.
     #[test]
     fn reapers_take_markers_come_in() {
@@ -5436,7 +5436,7 @@ GROUP_FLAGS {}
                 let fx: Vec<String> = t.fx.iter().map(|f| format!("{} [{:?} {}{}]", f.name, f.format, f.plugin.as_ref().map_or("", |r| r.id.as_str()), f.plugin.as_ref().map_or(String::new(), |r| format!(" {}", r.state.keys().cloned().collect::<Vec<_>>().join("+"))))).collect();
                 let midi = t.items.iter().filter_map(|i| i.notes()).map(<[Note]>::len).sum::<usize>();
                 let missing = t.items.iter().filter_map(Item::audio_path).filter(|a| !a.exists()).count();
-                let lanes: Vec<String> = t.automation.iter().map(|l| format!("{:?}{}", l.target, if l.normalised { "?" } else { "" })).collect();
+                let lanes: Vec<String> = t.automation.iter().map(|l| format!("{:?}{}", l.target, if l.normalized { "?" } else { "" })).collect();
                 let takes = t.items.iter().map(|i| i.envelopes().count()).sum::<usize>();
                 println!("{}{} {:.1} dB, {} items ({} notes, {} files missing, {} take envelopes), {} sends, fx: {}, lanes: {}", "  ".repeat(depth + 1), t.name, t.volume_db, t.items.len(), midi, missing, takes, t.sends.len(), fx.join(", "), lanes.join(" "));
             }

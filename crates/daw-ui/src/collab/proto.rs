@@ -20,7 +20,7 @@ pub struct Person {
     /// 0 is the host.
     pub peer: u16,
     pub name: String,
-    pub colour: daw_core::project::Rgb,
+    pub color: daw_core::project::Rgb,
 }
 
 /// Where someone is and what they're doing, for drawing them.

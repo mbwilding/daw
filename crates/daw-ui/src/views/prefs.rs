@@ -107,7 +107,7 @@ pub const PREFERENCES: &[Page] = &[
     Page { name: "Project", child: false, rows: project_defaults },
     Page { name: "Audio", child: false, rows: audio },
     Page { name: "Recording", child: true, rows: recording },
-    Page { name: "Editing behaviour", child: false, rows: editing },
+    Page { name: "Editing behavior", child: false, rows: editing },
     Page { name: "Mouse modifiers", child: true, rows: mouse },
     Page { name: "Appearance", child: false, rows: appearance },
     Page { name: "Control/OSC/web", child: false, rows: crate::surfaces::rows },
@@ -234,7 +234,7 @@ fn appearance(s: &State) -> Vec<Row> {
         daw_core::Theme::Light => "theme-light",
     });
     let current = s.settings.palette.as_deref();
-    let colours = crate::palette::names().into_iter().fold(PopupMenu::new().item(PopupItem::new("palette-none", "Built-in").checked(current.is_none())), |m, n| {
+    let colors = crate::palette::names().into_iter().fold(PopupMenu::new().item(PopupItem::new("palette-none", "Built-in").checked(current.is_none())), |m, n| {
         let on = current == Some(n.as_str());
         m.item(PopupItem::new(format!("palette-{n}"), n).checked(on))
     });
@@ -245,14 +245,14 @@ fn appearance(s: &State) -> Vec<Row> {
         daw_core::settings::Effects::Full => "effects-full",
         daw_core::settings::Effects::Low => "effects-low",
     });
-    use daw_core::colour::NewTrackColour;
-    let new_track = PopupMenu::picker(NewTrackColour::ALL.map(|c| (format!("new-track-colour-{}", c.key()), c.label().to_string())), &format!("new-track-colour-{}", s.settings.new_track_colour.key()));
+    use daw_core::color::NewTrackColor;
+    let new_track = PopupMenu::picker(NewTrackColor::ALL.map(|c| (format!("new-track-color-{}", c.key()), c.label().to_string())), &format!("new-track-color-{}", s.settings.new_track_color.key()));
     vec![
         Row::Group("Theme"),
         choice("Theme", theme),
-        choice("Colours file", colours),
-        button("palette-new", "New colours file…"),
-        button("palette-folder", "Show colours files"),
+        choice("Colors file", colors),
+        button("palette-new", "New colors file…"),
+        button("palette-folder", "Show colors files"),
         Row::Group("Size"),
         choice("Interface size", scale),
         button("ui-scale-larger", "Larger"),
@@ -260,21 +260,21 @@ fn appearance(s: &State) -> Vec<Row> {
         Row::Group("Drawing"),
         choice("Blur and glow", effects),
         toggle("ambient", "Ambient background", s.settings.ambient),
-        Row::Group("Track and item colours"),
+        Row::Group("Track and item colors"),
         choice("New tracks get", new_track),
-        toggle("colour-recording-pass", "Automatically colour any recording pass that adds takes or lanes", s.settings.colour_recording_pass),
-        toggle("tint-pooled", "Automatically colour any media items that share pooled MIDI events", s.settings.tint.pooled),
-        toggle("tint-track-label", "Set track label background to custom track colours", s.settings.tint.track_label),
+        toggle("color-recording-pass", "Automatically color any recording pass that adds takes or lanes", s.settings.color_recording_pass),
+        toggle("tint-pooled", "Automatically color any media items that share pooled MIDI events", s.settings.tint.pooled),
+        toggle("tint-track-label", "Set track label background to custom track colors", s.settings.tint.track_label),
         toggle("tint-track-panel", "Tint track panel backgrounds", s.settings.tint.track_panel),
         Row::Group("Tint media item waveform peaks to"),
-        toggle("tint-peaks-track", "Track colour", s.settings.tint.peaks.track),
-        toggle("tint-peaks-item", "Item colour", s.settings.tint.peaks.item),
-        toggle("tint-peaks-take", "Take colour", s.settings.tint.peaks.take),
+        toggle("tint-peaks-track", "Track color", s.settings.tint.peaks.track),
+        toggle("tint-peaks-item", "Item color", s.settings.tint.peaks.item),
+        toggle("tint-peaks-take", "Take color", s.settings.tint.peaks.take),
         Row::Group("Tint media item background to"),
-        toggle("tint-back-track", "Track colour", s.settings.tint.backgrounds.track),
-        toggle("tint-back-item", "Item colour", s.settings.tint.backgrounds.item),
-        toggle("tint-back-take", "Take colour", s.settings.tint.backgrounds.take),
-        Row::Note("Set custom track colours from the Track menu, custom item and take colours from the Item menu."),
+        toggle("tint-back-track", "Track color", s.settings.tint.backgrounds.track),
+        toggle("tint-back-item", "Item color", s.settings.tint.backgrounds.item),
+        toggle("tint-back-take", "Take color", s.settings.tint.backgrounds.take),
+        Row::Note("Set custom track colors from the Track menu, custom item and take colors from the Item menu."),
     ]
 }
 
@@ -339,7 +339,7 @@ fn video(s: &State) -> Vec<Row> {
         toggle("video-solo-hides", "Video is affected by the solo state of other tracks", v.solo_hides),
         toggle("video-muted-parents", "Video is affected by muted parent tracks", v.muted_parents_hide),
         Row::Group("Rendering"),
-        choice("Video colourspace", PopupMenu::picker(daw_core::video::Colourspace::ALL.map(|c| (format!("video-colourspace-{}", snake(&c)), c.label().to_string())), &format!("video-colourspace-{}", snake(&v.colourspace)))),
+        choice("Video colorspace", PopupMenu::picker(daw_core::video::Colorspace::ALL.map(|c| (format!("video-colorspace-{}", snake(&c)), c.label().to_string())), &format!("video-colorspace-{}", snake(&v.colorspace)))),
         choice("Gamut", PopupMenu::picker(daw_core::video::Gamut::ALL.map(|g| (format!("video-gamut-{}", snake(&g)), g.label().to_string())), &format!("video-gamut-{}", snake(&v.gamut)))),
     ]
 }
@@ -513,7 +513,7 @@ fn row_el(p: &Prefs, r: Row, n: usize) -> Option<El> {
                         field_done(s, &blur_id, &blur_value, tx);
                     }
                 });
-            kit::field::labelled(&title, 16.0, if secret { input.secure() } else { input })
+            kit::field::labeled(&title, 16.0, if secret { input.secure() } else { input })
         }
         Row::Group(t) => kit::label(t).pt(if n == 0 { 0.0 } else { 10.0 }),
         Row::Note(t) => text(t).font(SMALL).color(GHOST()).wrap(),
@@ -543,7 +543,7 @@ fn row_el(p: &Prefs, r: Row, n: usize) -> Option<El> {
             } else {
                 face.opacity(0.45)
             };
-            kit::field::labelled(&title, 16.0, face)
+            kit::field::labeled(&title, 16.0, face)
         }
     })
 }
@@ -705,7 +705,7 @@ mod tests {
     #[test]
     fn search_finds_options_on_every_page() {
         let s = State::new();
-        let found: Vec<_> = Window::Preferences.pages().iter().flat_map(|p| (p.rows)(&s).into_iter().filter(move |r| matches(p, r, "colour"))).collect();
-        assert!(!found.is_empty(), "searching finds the colours options");
+        let found: Vec<_> = Window::Preferences.pages().iter().flat_map(|p| (p.rows)(&s).into_iter().filter(move |r| matches(p, r, "color"))).collect();
+        assert!(!found.is_empty(), "searching finds the colors options");
     }
 }

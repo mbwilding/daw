@@ -1,8 +1,8 @@
-//! The parts of a colour picker in the studio glass style: swatches, a saturation and value
-//! square, and a hue strip. Callers keep the colour and get changes back through closures.
+//! The parts of a color picker in the studio glass style: swatches, a saturation and value
+//! square, and a hue strip. Callers keep the color and get changes back through closures.
 
 use crate::theme::*;
-use daw_core::colour::from_hsv;
+use daw_core::color::from_hsv;
 use rune_ui::{Color, Cursor, Drag, El, Key, LineCap, Phase, Shape, Tx, canvas, el};
 use std::f32::consts::{FRAC_PI_2, PI};
 use std::rc::Rc;
@@ -34,7 +34,7 @@ pub const SWATCHES: [(u32, &str); 20] = [
 /// How many swatches sit in a row.
 pub const PER_ROW: usize = 10;
 
-/// A square of colour `fill` named `name`, `size` points across, ringed when `on`.
+/// A square of color `fill` named `name`, `size` points across, ringed when `on`.
 pub fn swatch(key: &str, fill: Color, name: &str, on: bool, size: f32) -> El {
     el().key(key)
         .size(size, size)
@@ -51,7 +51,7 @@ pub fn swatch(key: &str, fill: Color, name: &str, on: bool, size: f32) -> El {
         .help(name)
 }
 
-/// The swatch for no colour of its own: the theme's colour `fill`, struck through.
+/// The swatch for no color of its own: the theme's color `fill`, struck through.
 pub fn default_swatch(key: &str, fill: Color, name: &str, on: bool, size: f32) -> El {
     let slash = Shape::new().line([3.0, size - 3.0], [size - 3.0, 3.0], 1.5, LineCap::Round, fg(0.75)).view_box(size, size);
     swatch(key, fill.alpha(0.55), name, on, size).child(canvas(slash).absolute(0.0, 0.0).size(size, size))
@@ -59,7 +59,7 @@ pub fn default_swatch(key: &str, fill: Color, name: &str, on: bool, size: f32) -
 
 type OnHsv<S> = Rc<dyn Fn(&mut S, [f32; 3])>;
 
-fn colour(hsv: [f32; 3]) -> Color {
+fn color(hsv: [f32; 3]) -> Color {
     rgb(from_hsv(hsv[0], hsv[1], hsv[2]))
 }
 
@@ -70,7 +70,7 @@ pub fn sv_area<S: 'static>(key: &str, [w, h]: [f32; 2], hsv: [f32; 3], on: impl 
     let [hue, sat, val] = hsv;
     let across: Vec<(f32, Color)> = (0..16).map(|k| k as f32 / 15.0).map(|s| (s, rgb(from_hsv(hue, s, 1.0)))).collect();
     let down: Vec<(f32, Color)> = (0..16).map(|k| k as f32 / 15.0).map(|t| (t, Color { r: 0.0, g: 0.0, b: 0.0, a: 1.0 - (1.0 - t).powf(2.2) })).collect();
-    let ring = el().absolute(sat * w - 7.0, (1.0 - val) * h - 7.0).size(14.0, 14.0).radius(7.0).fill(colour(hsv)).border(2.0, white(1.0)).shadow(2.0, 6.0, SHADOW());
+    let ring = el().absolute(sat * w - 7.0, (1.0 - val) * h - 7.0).size(14.0, 14.0).radius(7.0).fill(color(hsv)).border(2.0, white(1.0)).shadow(2.0, 6.0, SHADOW());
     let (drag, keys) = (on.clone(), on);
     el().key(key)
         .size(w, h)

@@ -69,22 +69,22 @@ fn make() -> Vec<Tool> {
         tool("panel", "List the controls scripts lay out in the Scripts panel (each script defining fn panel()), or use one: press a button, set a slider, or set a toggle. A control's index counts from 0 in its script's list. Its edits undo as one step.", panel),
         tool("script", "Run a Rhai script (a file, or its source) against the project, as the scripts in Actions > Scripts run: its top level, or one of its functions with `call`. It reads the project, makes any change the edit tool takes (one undo step for all of them), runs commands, opens, saves and renders projects (render takes the render tool's options), and reads files named from its folder. Answers the value it ended with, its notices, how many edits it made, the commands it ran and the files it rendered and saved.", script),
         tool("reverb_match", "Set a built-in reverb to sound like an impulse response file: its predelay, decay time, decay per frequency (as decay EQ bands) and tone (as post EQ bands), in the Modern style, keeping its mix. One undo step.", reverb_match),
-        tool("synth_osc", "List, add, remove or duplicate a track's Synthesiser oscillators, as its + panel and each oscillator's menu do. It holds up to eight, each in its own slot from 0 (A) to 7 (H) that keeps its parameters, links, automation and controllers while others come and go; a new one takes the first empty slot. Removing one drops the matrix links to and from it and points whatever else read it at something still there. Each change is one undo step, shared with collaborators. Answers the oscillators there are and the slot made. Their settings are in get_state and change with the edit tool's SetFx or plugin parameters as any other.", synth_osc),
-        tool("synth_sfz", "Load an SFZ instrument into one of a track's Synthesiser oscillators, making it a multisample: each region's sample plays across its keys and velocities at its root, tune and volume, looped as the file says. One undo step. The regions then show in get_state and can be changed with the edit tool's SetInstrument.", synth_sfz),
-        tool("synth_wavetable", format!("Edit one of a track's Synthesiser oscillator tables as the table editor does, then have the oscillator play it (saved as a WAV beside the project, sent to collaborators by content). Starts from the frames it plays now. Steps run in order. Formulas read w (0 to 1 across the cycle) or x (-1 to 1), y (0 to 1 through the frames) or z (-1 to 1), in (the frame as it was), sel (the selected frame), rand (fixed noise) and q (the harmonic number, which makes the formula write harmonics: a value v is an amplitude of v squared, negative turning its phase), the constants pi and e, the functions sin cos tan asin acos atan sinh cosh tanh asinh acosh atanh log2 log10 log ln exp sqrt sign rint abs and min max sum avg of several, and the operators + - * / % ^ < > <= >= == != && || and a ? b : c. A formula reading y or z writes every frame (a single frame becomes 256). Menu item ids, by menu: {}. Answers the frame count and the saved file.", crate::views::wavetable_edit::menu_ids()), synth_wavetable),
-        tool("synth_clip_record", "Record notes played on MIDI inputs into one of a Synthesiser's clips, as its clip editor's Record does: start plays the clip from its start (arming the track if needed) and records; overdub goes round the clip's loop adding notes each pass, extend runs on past its end and lengthens it; keep puts what's recorded into the clip (one undo step), undo throws away what's recorded since the last keep, stop keeps it all and stops recording while the clip plays on. Answers the notes waiting or kept.", synth_clip_record),
+        tool("synth_osc", "List, add, remove or duplicate a track's Synthesizer oscillators, as its + panel and each oscillator's menu do. It holds up to eight, each in its own slot from 0 (A) to 7 (H) that keeps its parameters, links, automation and controllers while others come and go; a new one takes the first empty slot. Removing one drops the matrix links to and from it and points whatever else read it at something still there. Each change is one undo step, shared with collaborators. Answers the oscillators there are and the slot made. Their settings are in get_state and change with the edit tool's SetFx or plugin parameters as any other.", synth_osc),
+        tool("synth_sfz", "Load an SFZ instrument into one of a track's Synthesizer oscillators, making it a multisample: each region's sample plays across its keys and velocities at its root, tune and volume, looped as the file says. One undo step. The regions then show in get_state and can be changed with the edit tool's SetInstrument.", synth_sfz),
+        tool("synth_wavetable", format!("Edit one of a track's Synthesizer oscillator tables as the table editor does, then have the oscillator play it (saved as a WAV beside the project, sent to collaborators by content). Starts from the frames it plays now. Steps run in order. Formulas read w (0 to 1 across the cycle) or x (-1 to 1), y (0 to 1 through the frames) or z (-1 to 1), in (the frame as it was), sel (the selected frame), rand (fixed noise) and q (the harmonic number, which makes the formula write harmonics: a value v is an amplitude of v squared, negative turning its phase), the constants pi and e, the functions sin cos tan asin acos atan sinh cosh tanh asinh acosh atanh log2 log10 log ln exp sqrt sign rint abs and min max sum avg of several, and the operators + - * / % ^ < > <= >= == != && || and a ? b : c. A formula reading y or z writes every frame (a single frame becomes 256). Menu item ids, by menu: {}. Answers the frame count and the saved file.", crate::views::wavetable_edit::menu_ids()), synth_wavetable),
+        tool("synth_clip_record", "Record notes played on MIDI inputs into one of a Synthesizer's clips, as its clip editor's Record does: start plays the clip from its start (arming the track if needed) and records; overdub goes round the clip's loop adding notes each pass, extend runs on past its end and lengthens it; keep puts what's recorded into the clip (one undo step), undo throws away what's recorded since the last keep, stop keeps it all and stops recording while the clip plays on. Answers the notes waiting or kept.", synth_clip_record),
         tool("eq_sketch", "Add bands to an EQ so its curve follows the points given, each [frequency in Hz, gain in dB], as if drawn across its display: bells between the lowest and highest frequency, and a shelf (or a cut, falling more than 18 dB) where the curve runs off below 40 Hz or above 12 kHz away from 0 dB. One undo step. Answers how many bands it added.", eq_sketch),
-        tool("analyser", "See or change the effect editors' spectrum analyser, this person's own and not part of the project: whether it shows the open effect's input, output and side chain key, its range below 0 dB, resolution, how fast it falls, its tilt and freezing it (building up the most each band reaches). Set only what changes; answers every setting.", analyser),
+        tool("analyzer", "See or change the effect editors' spectrum analyzer, this person's own and not part of the project: whether it shows the open effect's input, output and side chain key, its range below 0 dB, resolution, how fast it falls, its tilt and freezing it (building up the most each band reaches). Set only what changes; answers every setting.", analyzer),
         tool("fx_display", "See or change how an effect's frequency display is zoomed (personal, not part of the project): show only a range of frequencies or all of them again, and how far the EQ, filter or multiband display shows either side of 0 dB. Answers the zoom and range.", fx_display::fx_display),
         tool("spectra", "See or change what the open EQ compares its sound with (personal, not part of the project): another track's or effect's spectrum behind the curve, where the two collide, Spectrum Grab after hovering, and saved reference spectra (save the spectrum now under a name, show, hide or delete one). Answers each setting, the saved spectra and what can be compared.", fx_display::spectra),
         tool("eq_match", "Shape a track like another, or like an audio file: render the track's sound up to an EQ in its chain and the reference track's sound (or decode the file), compare their average spectra, and add bells to that EQ that make up the difference in shape (not level), up to `bands` of them (8 when not given; fewer follow only the main shape, more the smallest differences). One undo step. Runs in the background unless `wait` is set; get_state's notice says when it's done.", eq_match),
         tool("comp", "Choose which take plays: for a stretch of a track, splitting its items at the edges (as swiping across a take lane does), or for one whole item. Takes count from 0, as active_take in get_state.", comp),
         tool("razor", "Razor edits, as REAPER's: areas of time on tracks (or, on a track with fixed lanes, on some of its lanes) whose items and automation change together. set the areas (each person's own, never shared), add to them, or clear them; then delete what they hold, split the items they cross at their edges, or move or copy what they hold by `secs` and `rows` down the shown tracks (automation lines come along; the areas follow). With item grouping on, an area on a track that leads a group's media edits reaches the same time on its followers. Each change is one undo step. Answers the areas.", razor),
-        tool("transients", "Find the hits in an audio item and pin each with a stretch marker, so they can be moved or quantised (the stretch-quantise command), or with find_only just find them. They're found as the transient detection settings say (the transient_settings tool), which can be overridden for this search. The detector suits the sound: drums, guitar (picks on ringing and palm muted strings, a 32nd at the tempo apart, string noise left out), bass (new notes at the same level and legato pitch changes) or general, chosen from the sound by auto. Returns the hits' times on the timeline, the detector used and what it measured, and the item's stretch markers. Rate, pitch and markers can also be set with the edit tool's SetItem.", transients),
+        tool("transients", "Find the hits in an audio item and pin each with a stretch marker, so they can be moved or quantized (the stretch-quantize command), or with find_only just find them. They're found as the transient detection settings say (the transient_settings tool), which can be overridden for this search. The detector suits the sound: drums, guitar (picks on ringing and palm muted strings, a 32nd at the tempo apart, string noise left out), bass (new notes at the same level and legato pitch changes) or general, chosen from the sound by auto. Returns the hits' times on the timeline, the detector used and what it measured, and the item's stretch markers. Rate, pitch and markers can also be set with the edit tool's SetItem.", transients),
         tool("transient_settings", "Read or change the transient detection settings, as REAPER's dialog has them, kept for this person: sensitivity in percent, threshold in dBFS, moving each transient to a zero crossing, and the detector (auto, drums, guitar, bass or general). Stretch markers at transients, Tab to transient (the transient-next and transient-prev commands) and dynamic split use them. Give only what changes; answers every setting and, once found, what the detector made of the selected item.", transient_settings),
-        tool("dynamic_split", "Dynamic split, as REAPER's: split the selected audio items (or one given by track and item) at their transients, where a gate opens and where it closes, or add stretch markers or transient guides there instead (action). chromatic_midi also makes a MIDI item on a new track below with a note for each slice going up from C1 (36), velocity from its peak; slice_sampler gives that track a Synthesiser cutting the file at the slices so each note plays its slice, when they all play one file. The gate opens at its threshold and closes once the level falls by the hysteresis for the least silence, opening early by pre_open_ms and staying open extend_ms; remove_silence drops the pieces the gate is closed in. No piece is shorter than min_length_ms and each new edge gets a fade of fade_ms. Settings given are kept, as the dialog keeps them. One undo step. Answers how many cuts or marks it made and the slices track.", dynamic_split),
+        tool("dynamic_split", "Dynamic split, as REAPER's: split the selected audio items (or one given by track and item) at their transients, where a gate opens and where it closes, or add stretch markers or transient guides there instead (action). chromatic_midi also makes a MIDI item on a new track below with a note for each slice going up from C1 (36), velocity from its peak; slice_sampler gives that track a Synthesizer cutting the file at the slices so each note plays its slice, when they all play one file. The gate opens at its threshold and closes once the level falls by the hysteresis for the least silence, opening early by pre_open_ms and staying open extend_ms; remove_silence drops the pieces the gate is closed in. No piece is shorter than min_length_ms and each new edge gets a fade of fade_ms. Settings given are kept, as the dialog keeps them. One undo step. Answers how many cuts or marks it made and the slices track.", dynamic_split),
         tool("file", "New project, open or save a project file, or render the project to a WAV file or, with a .mp4, .mov, .mkv, .avi or .webm path, a video with the timeline's pictures (a .gif one without sound).", file),
-        tool("render", "Render as the Render dialog does: the whole project, the loop, a time range, a custom range, each region (or each one overlapping a range, `regions_in`), from each marker to the next, or the selected items as a file, the master mix and stems of chosen tracks (`stem_sound`: through_master soloed through the master, track for each track's output after its fader and pan in one pass, or raw for just the items with no effects, fader, pan, sends or automation; `mono_media` writes a stem of only mono audio as mono; `one_file` puts the stems in one multichannel WAV, FLAC or AIFF), as WAV, FLAC, AIFF, MP3, AAC, Ogg Vorbis, Opus or video (MP4, MOV, MKV, AVI, WebM, MPEG-1, MPEG-2 TS, FLV or GIF; `video` sets its size, frame rate, codec: H.264, Motion JPEG, FFV1, ProRes, VP8, VP9, GIF, MPEG-4 (XviD), DV, Huffyuv, MPEG-1, MPEG-2, FLV1 or AV1, its bit rate or, for H.264, AV1 and Motion JPEG, REAPER's quality factor, the sound's codec (`audio`: AAC, MP3, MP2, AC3, 16 or 24-bit PCM, 32-bit float, Vorbis, Opus or none) and bit rate (`audio_kbps`), and a GIF's `gif_low_bits` and `gif_transparency`). Set the sample rate, mono or every channel of a wide master (`all_channels`), tail, fades, normalising (peak, true peak, LUFS-I, loudest short-term or momentary, RMS; only down; one gain for every file), a true peak limit, dither and noise shaping, tags, WAV cues from markers and regions, adding the files to the project, keeping existing files, or a dry run that only measures. `matrix` renders the region render matrix instead: for each region, the master and tracks its `render` list ticks (set with edit SetRegions). `path` names the files and may hold REAPER's wildcards ($project $track $tracknumber $folders $region $regionnumber $marker $item $itemnumber $filenumber $timelineorder $start $length $tempo $timesignature $format $samplerate $date $time $year $month $day and more; a `/` makes folders), cased by how the wildcard is written, with `[01]` padding, `[<N]` limits and `<XY>` replacing; stems and regions add their names after a dash when it doesn't place them. Runs in the background unless `wait` is set, which also answers with each file's levels; get_state's `rendering` says when it's busy and `render_progress` how far it has got, its peak and samples over 0 dB; the `render-pause` and `render-stop` commands pause it and stop it with the queue behind it. A render asked for while another runs, or with `queue` set, joins the render queue (get_state's `render_queue`), each with the project as it was then.", render),
+        tool("render", "Render as the Render dialog does: the whole project, the loop, a time range, a custom range, each region (or each one overlapping a range, `regions_in`), from each marker to the next, or the selected items as a file, the master mix and stems of chosen tracks (`stem_sound`: through_master soloed through the master, track for each track's output after its fader and pan in one pass, or raw for just the items with no effects, fader, pan, sends or automation; `mono_media` writes a stem of only mono audio as mono; `one_file` puts the stems in one multichannel WAV, FLAC or AIFF), as WAV, FLAC, AIFF, MP3, AAC, Ogg Vorbis, Opus or video (MP4, MOV, MKV, AVI, WebM, MPEG-1, MPEG-2 TS, FLV or GIF; `video` sets its size, frame rate, codec: H.264, Motion JPEG, FFV1, ProRes, VP8, VP9, GIF, MPEG-4 (XviD), DV, Huffyuv, MPEG-1, MPEG-2, FLV1 or AV1, its bit rate or, for H.264, AV1 and Motion JPEG, REAPER's quality factor, the sound's codec (`audio`: AAC, MP3, MP2, AC3, 16 or 24-bit PCM, 32-bit float, Vorbis, Opus or none) and bit rate (`audio_kbps`), and a GIF's `gif_low_bits` and `gif_transparency`). Set the sample rate, mono or every channel of a wide master (`all_channels`), tail, fades, normalizing (peak, true peak, LUFS-I, loudest short-term or momentary, RMS; only down; one gain for every file), a true peak limit, dither and noise shaping, tags, WAV cues from markers and regions, adding the files to the project, keeping existing files, or a dry run that only measures. `matrix` renders the region render matrix instead: for each region, the master and tracks its `render` list ticks (set with edit SetRegions). `path` names the files and may hold REAPER's wildcards ($project $track $tracknumber $folders $region $regionnumber $marker $item $itemnumber $filenumber $timelineorder $start $length $tempo $timesignature $format $samplerate $date $time $year $month $day and more; a `/` makes folders), cased by how the wildcard is written, with `[01]` padding, `[<N]` limits and `<XY>` replacing; stems and regions add their names after a dash when it doesn't place them. Runs in the background unless `wait` is set, which also answers with each file's levels; get_state's `rendering` says when it's busy and `render_progress` how far it has got, its peak and samples over 0 dB; the `render-pause` and `render-stop` commands pause it and stop it with the queue behind it. A render asked for while another runs, or with `queue` set, joins the render queue (get_state's `render_queue`), each with the project as it was then.", render),
         tool("render_queue", "Run the render queue (each render after the last, after any running now), clear it, or take one render out by its index from 0.", render_queue),
         tool("add_effect", format!("Add an effect to a track's chain, or the master's with no track: a built-in ({}) or an installed plugin from the plugins tool. It goes at the end, or on a cable (`on_cable`) or a path of its own (`branch_from`) when the chain is a graph; see fx_graph.", Builtin::KINDS.join(", ")), add_effect),
         tool("capture", "Capture a block (a built-in or a plugin) as a neural model: play a test signal through it offline, train a NAM WaveNet on what comes back, keep the .nam with this person's captures, and put an Amp playing it straight after the block, which is bypassed so the two can be compared (one undo step). Sweep up to 8 knobs for a model that learns to turn them: by parameter name (or a built-in's index, a plugin's id from plugin_params): five settings across a knob's range, every position of a switch, unless values are given. All combinations are played up to passes of them (25 unless given); past that, that many in which every knob visits each of its settings evenly. A switch is a knob whose values are its positions. Each setting plays the whole signal, so the capture is that many times seconds long. Distortion and overdrive pedals capture as well as amps: pass gear pedal. Give di files of real playing for the model to learn and be judged on real playing rather than strings made here. Runs in the background: start, then status until it says done, or cancel. Bigger sizes sound closer and train slower. With whole_chain, the chain from its start through the block is captured as one model (a full rig: pedals, amp and cab), every block of it bypassed beside the Amp afterwards; a chain with a Cab is called an amp and cab (or pedal, amp and cab) capture, so its Amp knows the cab is baked in.", capture),
@@ -102,7 +102,7 @@ fn make() -> Vec<Tool> {
         tool("recent", "The projects opened or saved lately, newest first, and how many are kept (50 unless set). Open one by index or path, remove one, clear the list, or set how many to keep (0 keeps none).", recent),
         tool("cc_lfo", "Draw an LFO in a MIDI item's CC lane, as REAPER's CC lane LFO (the CC lane menu's LFO…, the cc-lfo command, opens its window): a sine, triangle, saw or square wave of controller points across the time selection within the MIDI editor's item (or the selected MIDI item), or the whole item, replacing the points there. baseline, amplitude, phase and pulse_width run 0 to 1; cycles is the frequency across the length; freq_skew, amp_skew and tilt run -1 to 1. One undo step.", cc_lfo),
         tool("loop_defaults", "Read or change REAPER's item loop defaults, kept for every project: whether new imported, MIDI, recorded and glued items loop their source, whether a time selection auto punch recording makes a loopable section, and whether edge drags of unlooped items stop at their source's start and end. Give only the fields to change.", loop_defaults),
-        tool("metronome", "Read or change how the metronome sounds, for every project: volume, the first beat's and other beats' pitch or sample, tone length and wave, accenting the first beat, and whether it plays during playback and recording. Give only the fields to change. It plays straight to the output, past the master bus and analyser. Turning it on or off for the project is the `metronome` command.", metronome),
+        tool("metronome", "Read or change how the metronome sounds, for every project: volume, the first beat's and other beats' pitch or sample, tone length and wave, accenting the first beat, and whether it plays during playback and recording. Give only the fields to change. It plays straight to the output, past the master bus and analyzer. Turning it on or off for the project is the `metronome` command.", metronome),
         tool("layout", "How the app's panels are arranged, as Reaper's screensets: give a panel a window of its own (float) or dock it again, resize the browser and the docked panels, and save, apply, delete or reset named layouts. Every action returns the arrangement now and the saved layouts.", layout),
         tool("console", "Read the app's log, newest last, with the audio engine's load, late blocks and dropouts, as the Console panel shows in debug builds. Filter by level or text, or clear it.", console),
         tool("loudness", "The loudness of the effect open in the effects panel (focus one with the view tool), as the limiter's loudness meter reads it: momentary, short-term and integrated LUFS, true peak in dBTP, the loudest momentary and short-term readings, the loudness range (LRA) in LU and the peak to loudness ratio, since the readings were last reset. Reset them, or hold them where they are. Starting them again with each playback is the limiter's meter.auto_reset, set with edit SetFx.", loudness),
@@ -849,7 +849,7 @@ pub struct EqMatchArgs {
 
 #[derive(Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
-enum AnalyserResolution {
+enum AnalyzerResolution {
     Low,
     Medium,
     High,
@@ -858,7 +858,7 @@ enum AnalyserResolution {
 
 #[derive(Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
-enum AnalyserSpeed {
+enum AnalyzerSpeed {
     VerySlow,
     Slow,
     Medium,
@@ -867,7 +867,7 @@ enum AnalyserSpeed {
 }
 
 #[derive(Deserialize, JsonSchema)]
-pub struct AnalyserArgs {
+pub struct AnalyzerArgs {
     /// Show the effect's input.
     #[serde(default)]
     pre: Option<bool>,
@@ -882,10 +882,10 @@ pub struct AnalyserArgs {
     range_db: Option<f32>,
     /// Low, medium, high or maximum: 1024 to 8192 points, finer in the lows but slower.
     #[serde(default)]
-    resolution: Option<AnalyserResolution>,
+    resolution: Option<AnalyzerResolution>,
     /// How fast it falls.
     #[serde(default)]
-    speed: Option<AnalyserSpeed>,
+    speed: Option<AnalyzerSpeed>,
     /// Tilt in dB per octave about 1 kHz: 0, 1.5, 3, 4.5 or 6.
     #[serde(default)]
     tilt: Option<f32>,
@@ -893,10 +893,10 @@ pub struct AnalyserArgs {
     freeze: Option<bool>,
 }
 
-fn analyser(s: &mut State, a: AnalyserArgs, _: &mut Ctx) -> Result<Value, String> {
-    use daw_engine::AnalyserSettings as A;
+fn analyzer(s: &mut State, a: AnalyzerArgs, _: &mut Ctx) -> Result<Value, String> {
+    use daw_engine::AnalyzerSettings as A;
     let nearest = |list: &[f32], v: f32| list.iter().enumerate().min_by(|x, y| (x.1 - v).abs().total_cmp(&(y.1 - v).abs())).map_or(0, |(i, _)| i as u8);
-    let st = &mut s.fx_ui.analyser;
+    let st = &mut s.fx_ui.analyzer;
     st.pre = a.pre.unwrap_or(st.pre);
     st.post = a.post.unwrap_or(st.post);
     st.key = a.side_chain.unwrap_or(st.key);
@@ -984,12 +984,12 @@ fn reverb_match(s: &mut State, a: ReverbMatchArgs, _: &mut Ctx) -> Result<Value,
 
 #[derive(Deserialize, JsonSchema)]
 pub struct SynthWavetableArgs {
-    /// The track with the Synthesiser.
+    /// The track with the Synthesizer.
     track: u64,
-    /// The Synthesiser's slot in the track's chain; leave out for its first.
+    /// The Synthesizer's slot in the track's chain; leave out for its first.
     #[serde(default)]
     slot: Option<usize>,
-    /// The oscillator by its slot, from 0 (A) to 7 (H); one the Synthesiser has.
+    /// The oscillator by its slot, from 0 (A) to 7 (H); one the Synthesizer has.
     osc: usize,
     steps: Vec<crate::views::wavetable_edit::TableStep>,
     /// Leave the editor open in the window instead of saving and closing it.
@@ -1001,7 +1001,7 @@ fn synth_at(s: &State, track: u64, slot: Option<usize>) -> Result<crate::views::
     let id = one_track(s, track)?;
     match slot {
         Some(slot) => Ok(crate::views::instrument::Inst { track: id, slot }),
-        None => s.chain(Some(id)).iter().position(|f| matches!(f.instrument, Some(daw_core::Instrument::Synthesiser(_)))).map(|slot| crate::views::instrument::Inst { track: id, slot }).ok_or_else(|| "that track has no Synthesiser".into()),
+        None => s.chain(Some(id)).iter().position(|f| matches!(f.instrument, Some(daw_core::Instrument::Synthesizer(_)))).map(|slot| crate::views::instrument::Inst { track: id, slot }).ok_or_else(|| "that track has no Synthesizer".into()),
     }
 }
 
@@ -1016,9 +1016,9 @@ pub enum ClipRecordAction {
 
 #[derive(Deserialize, JsonSchema)]
 pub struct SynthClipRecordArgs {
-    /// The track with the Synthesiser.
+    /// The track with the Synthesizer.
     track: u64,
-    /// The Synthesiser's slot in the track's chain; leave out for its first.
+    /// The Synthesizer's slot in the track's chain; leave out for its first.
     #[serde(default)]
     slot: Option<usize>,
     /// The clip, from 0.
@@ -1054,7 +1054,7 @@ fn synth_clip_record(s: &mut State, a: SynthClipRecordArgs, _: &mut Ctx) -> Resu
 
 fn synth_wavetable(s: &mut State, a: SynthWavetableArgs, _: &mut Ctx) -> Result<Value, String> {
     let at = synth_at(s, a.track, a.slot)?;
-    let Some(syn) = s.synthesiser(at) else { return Err("that slot isn't a Synthesiser".into()) };
+    let Some(syn) = s.synthesizer(at) else { return Err("that slot isn't a Synthesizer".into()) };
     if !syn.oscs.has(a.osc) {
         return Err(no_osc(syn, a.osc));
     }
@@ -1073,7 +1073,7 @@ fn synth_wavetable(s: &mut State, a: SynthWavetableArgs, _: &mut Ctx) -> Result<
     Ok(json!({ "frames": frames, "file": path.display().to_string() }))
 }
 
-fn no_osc(syn: &daw_core::Synthesiser, o: usize) -> String {
+fn no_osc(syn: &daw_core::Synthesizer, o: usize) -> String {
     let there: Vec<String> = syn.oscs.slots().map(|k| k.to_string()).collect();
     format!("there's no oscillator in slot {o}; it has {}", if there.is_empty() { "none".into() } else { there.join(", ") })
 }
@@ -1093,9 +1093,9 @@ pub enum OscAction {
 
 #[derive(Deserialize, JsonSchema)]
 pub struct SynthOscArgs {
-    /// The track with the Synthesiser.
+    /// The track with the Synthesizer.
     track: u64,
-    /// The Synthesiser's slot in the track's chain; leave out for its first.
+    /// The Synthesizer's slot in the track's chain; leave out for its first.
     #[serde(default)]
     slot: Option<usize>,
     action: OscAction,
@@ -1106,8 +1106,8 @@ pub struct SynthOscArgs {
 
 fn synth_osc(s: &mut State, a: SynthOscArgs, _: &mut Ctx) -> Result<Value, String> {
     let at = synth_at(s, a.track, a.slot)?;
-    let syn = s.synthesiser(at).ok_or("that slot isn't a Synthesiser")?;
-    let pick = |syn: &daw_core::Synthesiser| -> Result<usize, String> {
+    let syn = s.synthesizer(at).ok_or("that slot isn't a Synthesizer")?;
+    let pick = |syn: &daw_core::Synthesizer| -> Result<usize, String> {
         let o = a.osc.ok_or("say which oscillator with osc")?;
         if syn.oscs.has(o) { Ok(o) } else { Err(no_osc(syn, o)) }
     };
@@ -1124,19 +1124,19 @@ fn synth_osc(s: &mut State, a: SynthOscArgs, _: &mut Ctx) -> Result<Value, Strin
             Some(s.duplicate_synth_osc(at, o).ok_or("it already has eight oscillators")?)
         }
     };
-    let syn = s.synthesiser(at).ok_or("that slot isn't a Synthesiser")?;
-    let oscs: Vec<Value> = syn.oscs.iter().map(|(o, x)| json!({ "osc": o, "name": daw_core::synthesiser::OSC_NAMES[o], "on": x.on, "mode": x.mode.name() })).collect();
+    let syn = s.synthesizer(at).ok_or("that slot isn't a Synthesizer")?;
+    let oscs: Vec<Value> = syn.oscs.iter().map(|(o, x)| json!({ "osc": o, "name": daw_core::synthesizer::OSC_NAMES[o], "on": x.on, "mode": x.mode.name() })).collect();
     Ok(json!({ "oscillators": oscs, "made": made }))
 }
 
 #[derive(Deserialize, JsonSchema)]
 pub struct SynthSfzArgs {
-    /// The track with the Synthesiser.
+    /// The track with the Synthesizer.
     track: u64,
-    /// The Synthesiser's slot in the track's chain; leave out for its first.
+    /// The Synthesizer's slot in the track's chain; leave out for its first.
     #[serde(default)]
     slot: Option<usize>,
-    /// The oscillator by its slot, from 0 (A) to 7 (H); one the Synthesiser has.
+    /// The oscillator by its slot, from 0 (A) to 7 (H); one the Synthesizer has.
     osc: usize,
     /// The .sfz file; its samples are found from its folder.
     path: String,
@@ -1449,7 +1449,7 @@ pub struct AddEffect {
     /// The track; leave out for the master.
     #[serde(default)]
     track: Option<u64>,
-    /// A built-in effect's kind, or a built-in instrument's: Synthesiser or Sampler.
+    /// A built-in effect's kind, or a built-in instrument's: Synthesizer or Sampler.
     #[serde(default)]
     kind: Option<String>,
     #[serde(default)]
@@ -2324,7 +2324,7 @@ pub struct PluginParams {
     set: Vec<SetParam>,
     /// Values given and shown from 0 to 1 rather than in the parameter's own range.
     #[serde(default)]
-    normalised: bool,
+    normalized: bool,
     /// Open the plugin's own window.
     #[serde(default)]
     open_editor: bool,
@@ -2356,7 +2356,7 @@ fn plugin_params(s: &mut State, a: PluginParams, _: &mut Ctx) -> Result<Value, S
         if set.text.is_some() {
             return Err("only a built-in reads a typed value: give a plugin's value as a number".into());
         }
-        let v = if a.normalised { info.denormalise(set.value) } else { set.value };
+        let v = if a.normalized { info.denormalize(set.value) } else { set.value };
         p.set(index, v);
     }
     let params: Vec<Value> = (0..p.params().len())
@@ -2371,9 +2371,9 @@ fn plugin_params(s: &mut State, a: PluginParams, _: &mut Ctx) -> Result<Value, S
                 "index": index,
                 "id": i.id,
                 "name": name,
-                "value": if a.normalised { i.normalise(v) } else { v },
-                "min": if a.normalised { 0.0 } else { i.min },
-                "max": if a.normalised { 1.0 } else { i.max },
+                "value": if a.normalized { i.normalize(v) } else { v },
+                "min": if a.normalized { 0.0 } else { i.min },
+                "max": if a.normalized { 1.0 } else { i.max },
                 "steps": i.steps,
             });
             row["text"] = p.text(index).into();
@@ -2415,7 +2415,7 @@ pub enum DockName {
     Mixer,
     Midi,
     Fx,
-    Analyser,
+    Analyzer,
     /// The picture of the video at the playhead.
     Video,
     /// Controls that scripts lay out; the panel tool lists and uses them.
@@ -2424,7 +2424,7 @@ pub enum DockName {
     Performance,
     /// The log and engine numbers. Debug builds only show its tab.
     Console,
-    /// Track groups: make, name, colour and assign them.
+    /// Track groups: make, name, color and assign them.
     Groups,
     /// Every track's sends and outputs as a grid.
     #[serde(alias = "routing")]
@@ -2448,7 +2448,7 @@ fn builtin_params(s: &mut State, owner: Option<TrackId>, a: PluginParams, name: 
         let p = params.get(index).ok_or(format!("{name} has no parameter {index}"))?;
         let v = match &set.text {
             Some(t) => p.parse(t).ok_or(format!("couldn't read {t:?} as {}", p.name))?,
-            None if a.normalised => p.denormalise(set.value as f32),
+            None if a.normalized => p.denormalize(set.value as f32),
             None => set.value as f32,
         };
         b.set(index, v);
@@ -2466,9 +2466,9 @@ fn builtin_params(s: &mut State, owner: Option<TrackId>, a: PluginParams, name: 
             json!({
                 "index": index,
                 "name": knob.as_ref().map_or(p.name, |k| k.name.as_str()),
-                "value": if a.normalised { p.normalise(v) } else { v },
-                "min": if a.normalised { 0.0 } else { p.min },
-                "max": if a.normalised { 1.0 } else { p.max },
+                "value": if a.normalized { p.normalize(v) } else { v },
+                "min": if a.normalized { 0.0 } else { p.min },
+                "max": if a.normalized { 1.0 } else { p.max },
                 "text": knob.as_ref().map_or_else(|| p.format(v), |k| k.text(v)),
             })
         })
@@ -2927,7 +2927,7 @@ fn view(s: &mut State, a: View, _: &mut Ctx) -> Result<Value, String> {
             DockName::Mixer => Dock::Mixer,
             DockName::Midi => Dock::Midi,
             DockName::Fx => Dock::Fx,
-            DockName::Analyser => Dock::Analyser,
+            DockName::Analyzer => Dock::Analyzer,
             DockName::Video => Dock::Video,
             DockName::Scripts => Dock::Scripts,
             DockName::Performance => Dock::Performance,

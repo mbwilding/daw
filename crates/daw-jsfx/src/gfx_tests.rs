@@ -78,7 +78,7 @@ fn a_view_draws_and_sends_back_what_it_changed() {
     let img = v.image();
     assert_eq!((img.w, img.h), (64, 32));
     assert_eq!(img.px[0], [255, 0, 0, 255], "half the width in red");
-    assert_eq!(img.px[40], [0, 0, 255, 255], "gfx_clear's packed colour behind it");
+    assert_eq!(img.px[40], [0, 0, 255, 255], "gfx_clear's packed color behind it");
     assert_eq!(img.px[64 * 10], [0, 0, 255, 255]);
     let changes: Vec<_> = v.take_changes().collect();
     let drawn = v.program().slot("drawn").unwrap();
@@ -101,7 +101,7 @@ fn a_menu_runs_its_frame_again_with_the_answer() {
     let mut v = view("desc:Menu\n@gfx\nmouse_cap & 2 && !(last & 2) ? (picked = gfx_showmenu(\"One|>More|#Two|<!Three|Four\"));\nlast = mouse_cap;\n");
     v.frame(10, 10, &Input { cap: gfx::cap::RIGHT, ..Input::default() });
     let items = v.menu().expect("a menu is waiting");
-    let shown: Vec<_> = items.iter().map(|i| (i.label.as_str(), i.id, i.depth, i.greyed, i.checked)).collect();
+    let shown: Vec<_> = items.iter().map(|i| (i.label.as_str(), i.id, i.depth, i.grayed, i.checked)).collect();
     assert_eq!(shown, [("One", 1, 0, false, false), ("More", 0, 0, false, false), ("Two", 2, 1, true, false), ("Three", 3, 1, false, true), ("Four", 4, 0, false, false)]);
     assert_eq!(v.var("last"), Some(0.0), "the asking frame is undone");
     assert_eq!(v.take_changes().count(), 0);

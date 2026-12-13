@@ -5,7 +5,7 @@ use crate::kit::{self, ghost_button, icon, label};
 use crate::theme::*;
 use daw_core::fx::Shaping;
 use daw_core::project::{RenderRow, RenderTarget};
-use daw_core::render::{Bounds, Measure, Normalise, RenderFormat, RenderSpec, RenderSpeed, Resample, Secondary, StemSound, WILDCARDS};
+use daw_core::render::{Bounds, Measure, Normalize, RenderFormat, RenderSpec, RenderSpeed, Resample, Secondary, StemSound, WILDCARDS};
 use daw_core::video::{RATES as FRAME_RATES, SIZES, VideoCodec, VideoSound, VideoSpec};
 use rune_ui::{El, PopupMenu, Tx, col, el, row, text, text_input};
 use std::path::{Path, PathBuf};
@@ -68,7 +68,7 @@ const LIMITS: [f32; 5] = [-0.1, -0.3, -0.5, -1.0, -2.0];
 /// The tags the dialog edits, in the order of `State::render_tags`.
 const TAGS: [&str; 6] = ["Title", "Artist", "Album", "Genre", "Year", "Comment"];
 
-/// The levels offered to normalise to by each measure, the first being where it starts.
+/// The levels offered to normalize to by each measure, the first being where it starts.
 fn targets(m: Measure) -> &'static [f32] {
     match m {
         Measure::Lufs | Measure::ShortTerm | Measure::Momentary => &[-14.0, -9.0, -11.0, -16.0, -18.0, -23.0, -24.0],
@@ -449,7 +449,7 @@ fn queue(s: &State) -> Option<El> {
 }
 
 fn field(name: &str, control: El) -> El {
-    kit::field::labelled(name, 12.0, control).key(format!("render-field-{}", name.to_lowercase().replace(' ', "-")))
+    kit::field::labeled(name, 12.0, control).key(format!("render-field-{}", name.to_lowercase().replace(' ', "-")))
 }
 
 fn field_if(name: &str, enabled: bool, control: El) -> El {
@@ -748,7 +748,7 @@ pub fn view(s: &State, d: &RenderDialog) -> El {
         Some(r) => khz(r),
     };
     let rate_note = (written != spec.rate.unwrap_or(project_rate)).then(|| format!("{} is written at {}", format.label(), khz(written)));
-    let norm = spec.normalise;
+    let norm = spec.normalize;
     let plan = s.render_choice().map(|(spec, base)| s.render_plan(p, &spec, &base));
     let ready = matches!(plan, Some(Ok(_)));
     let busy = s.rendering.is_some();
@@ -841,28 +841,28 @@ pub fn view(s: &State, d: &RenderDialog) -> El {
     );
     let levels = pair(
         vec![
-            field("Normalise", picker("render-normalise", norm.map_or("Off", |n| n.measure.label()), norm.map_or("off".into(), |n| format!("{:?}", n.measure)), |_, _| std::iter::once(("off".to_string(), "Off".to_string())).chain(Measure::ALL.iter().map(|m| (format!("{m:?}"), m.label().to_string()))).collect(), |d, id| {
-                d.spec.normalise = Measure::ALL.into_iter().find(|m| format!("{m:?}") == id).map(|measure| {
-                    let was = d.spec.normalise;
+            field("Normalize", picker("render-normalize", norm.map_or("Off", |n| n.measure.label()), norm.map_or("off".into(), |n| format!("{:?}", n.measure)), |_, _| std::iter::once(("off".to_string(), "Off".to_string())).chain(Measure::ALL.iter().map(|m| (format!("{m:?}"), m.label().to_string()))).collect(), |d, id| {
+                d.spec.normalize = Measure::ALL.into_iter().find(|m| format!("{m:?}") == id).map(|measure| {
+                    let was = d.spec.normalize;
                     let keep = was.filter(|w| w.measure.unit() == measure.unit()).map(|w| w.target);
-                    Normalise { measure, target: keep.unwrap_or(targets(measure)[0]), only_louder: was.is_some_and(|w| w.only_louder), together: was.is_some_and(|w| w.together) }
+                    Normalize { measure, target: keep.unwrap_or(targets(measure)[0]), only_louder: was.is_some_and(|w| w.only_louder), together: was.is_some_and(|w| w.together) }
                 });
             })),
             field_if("Target", norm.is_some(), {
-                let p = picker("render-target", &norm.map_or("—".into(), |n| format!("{} {}", n.target, n.measure.unit())), norm.map_or(String::new(), |n| n.target.to_string()), |_, d| d.spec.normalise.map_or(Vec::new(), |n| targets(n.measure).iter().map(|&v| (v.to_string(), format!("{v} {}", n.measure.unit()))).collect()), |d, id| {
-                    if let (Some(n), Ok(v)) = (d.spec.normalise.as_mut(), id.parse()) {
+                let p = picker("render-target", &norm.map_or("—".into(), |n| format!("{} {}", n.target, n.measure.unit())), norm.map_or(String::new(), |n| n.target.to_string()), |_, d| d.spec.normalize.map_or(Vec::new(), |n| targets(n.measure).iter().map(|&v| (v.to_string(), format!("{v} {}", n.measure.unit()))).collect()), |d, id| {
+                    if let (Some(n), Ok(v)) = (d.spec.normalize.as_mut(), id.parse()) {
                         n.target = v;
                     }
                 });
                 if norm.is_some() { p } else { p.disabled(true) }
             }),
             toggle("render-only-louder", norm.is_some_and(|n| n.only_louder), "Only turn down, never up", norm.is_some(), |d| {
-                if let Some(n) = d.spec.normalise.as_mut() {
+                if let Some(n) = d.spec.normalize.as_mut() {
                     n.only_louder = !n.only_louder;
                 }
             }),
             toggle("render-together", norm.is_some_and(|n| n.together), "Same gain for every file", norm.is_some(), |d| {
-                if let Some(n) = d.spec.normalise.as_mut() {
+                if let Some(n) = d.spec.normalize.as_mut() {
                     n.together = !n.together;
                 }
             }),

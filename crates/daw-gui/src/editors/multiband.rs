@@ -222,8 +222,8 @@ pub fn mb_bar<S: FxHost>(s: &S, owner: Option<TrackId>, slot: usize, m: &Multiba
     let slope = picker("mb-slope", &MbSlope::ALL, MbSlope::name, m.slope, None, move |s: &mut S, v| change::<Multiband>(s, owner, slot, "Slope", Gesture::Step, |m| m.slope = v));
     let oversampling = matches!(m.phase, MbPhase::Crossover | MbPhase::Dynamic)
         .then(|| picker("mb-oversampling", &Oversampling::ALL, Oversampling::name, m.oversampling, None, move |s: &mut S, v| change::<Multiband>(s, owner, slot, "Oversampling", Gesture::Step, |m| m.oversampling = v)));
-    let analyser = fx_kit::analyser_menu(s, m.keyed());
-    bar(phase.into_iter().chain([slope]).chain(oversampling).chain([analyser, super::multiband_level::range_picker(s)]), owner.filter(|_| m.keyed()).map(|id| fx_kit::key_inline(s, id, slot)))
+    let analyzer = fx_kit::analyzer_menu(s, m.keyed());
+    bar(phase.into_iter().chain([slope]).chain(oversampling).chain([analyzer, super::multiband_level::range_picker(s)]), owner.filter(|_| m.keyed()).map(|id| fx_kit::key_inline(s, id, slot)))
 }
 
 pub fn band_panel<S: FxHost>(s: &S, owner: Option<TrackId>, slot: usize, m: &Multiband) -> El {

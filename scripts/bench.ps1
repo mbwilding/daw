@@ -30,7 +30,7 @@ function Measure-AudioRun($Exe, $tracks, $block) {
     if ($proc.ExitCode -ne 0) { throw "Benchmark failed. See $log" }
     $proc.Dispose()
     $data = Get-Content -LiteralPath $json -Raw | ConvertFrom-Json
-    if ($data.debug) { throw "Use an optimised build" }
+    if ($data.debug) { throw "Use an optimized build" }
     $e = $data.engine
     [pscustomobject]@{ p50=$e.block_ms.p50; p99=$e.block_ms.p99; fader=$e.fader_ms; edit=$e.recompile_ms
         compile=$e.compile_ms; renderMs=1000 * $data.render.seconds; speed=$data.render.realtime; peakMiB=$peak / 1MB; missed=$e.over_budget; blocks=$e.blocks; threads=$e.threads; hash=$data.render.hash }

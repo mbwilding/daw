@@ -25,14 +25,14 @@ pub struct Amp {
     /// A conditioned model's knobs, 0 to 1, in its order.
     pub knobs: [f32; AMP_KNOBS],
     /// Bring the model's output to a common loudness, from what it says it plays at.
-    pub normalise: bool,
+    pub normalize: bool,
     /// Gate the input below this level, as the NAM plugin does; -100 is off.
     pub gate_db: f32,
 }
 
 impl Default for Amp {
     fn default() -> Self {
-        Amp { input_db: 0.0, output_db: 0.0, bass_db: 0.0, mid_db: 0.0, treble_db: 0.0, presence_db: 0.0, depth_db: 0.0, size: 1.0, knobs: [0.5; AMP_KNOBS], normalise: true, gate_db: -100.0 }
+        Amp { input_db: 0.0, output_db: 0.0, bass_db: 0.0, mid_db: 0.0, treble_db: 0.0, presence_db: 0.0, depth_db: 0.0, size: 1.0, knobs: [0.5; AMP_KNOBS], normalize: true, gate_db: -100.0 }
     }
 }
 
@@ -145,7 +145,7 @@ pub struct Cab {
     pub mic: Mic,
     /// A closed back: tighter lows with a resonant thump; open, looser and airier.
     pub closed: bool,
-    /// Where the mic points, from the centre of the dust cap (0) to the cone's edge (1).
+    /// Where the mic points, from the center of the dust cap (0) to the cone's edge (1).
     pub position: f32,
     /// How far the mic is from the grille, in cm.
     pub distance: f32,

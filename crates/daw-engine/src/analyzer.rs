@@ -7,7 +7,7 @@ use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 pub const BANDS: usize = 64;
-pub use daw_core::fx::{AnalyserSettings, WATCH_BANDS, WATCH_HIGH, WATCH_LOW};
+pub use daw_core::fx::{AnalyzerSettings, WATCH_BANDS, WATCH_HIGH, WATCH_LOW};
 const FFT: usize = 8192;
 pub use daw_dsp::analysis::{FLOOR_DB, KEY, Loudness, POST, PRE, Spectrum, blocks, collisions};
 
@@ -19,7 +19,7 @@ pub struct Analysis {
     pub integrated: f32,
     pub peak_db: f32,
     pub correlation: f32,
-    /// The watched effect's output, 0 to 1 over the analyser's floor.
+    /// The watched effect's output, 0 to 1 over the analyzer's floor.
     pub watch: [f32; WATCH_BANDS],
     /// The watched effect's output loudness: momentary, short-term and integrated, and its
     /// true peak in dB.
@@ -28,7 +28,7 @@ pub struct Analysis {
     /// the loudness range (LRA) in LU and the highest true peak in dB.
     pub watch_stats: [f32; 4],
     /// The watched effect's input and side chain key, as `watch` is, while
-    /// [`AnalyserSettings`] asks for them.
+    /// [`AnalyzerSettings`] asks for them.
     pub watch_pre: [f32; WATCH_BANDS],
     pub watch_key: [f32; WATCH_BANDS],
     /// The signal the watched effect's is compared with ([`crate::Engine::watch_other`]), and
@@ -57,12 +57,12 @@ impl Default for Analysis {
     }
 }
 
-/// Packed [`AnalyserSettings`] the audio thread checks to know which signals to send.
+/// Packed [`AnalyzerSettings`] the audio thread checks to know which signals to send.
 pub(crate) fn packed_default() -> u32 {
-    AnalyserSettings::default().pack()
+    AnalyzerSettings::default().pack()
 }
 
-pub(crate) fn pack(s: AnalyserSettings) -> u32 {
+pub(crate) fn pack(s: AnalyzerSettings) -> u32 {
     s.pack()
 }
 
@@ -80,8 +80,8 @@ pub(crate) struct Meter {
     scratch: Vec<Complex<f32>>,
     window: Vec<f32>,
     edges: [usize; BANDS + 1],
-    /// Each band's centre, in bins.
-    centres: [f32; BANDS],
+    /// Each band's center, in bins.
+    centers: [f32; BANDS],
     pub out: Analysis,
 }
 
@@ -93,7 +93,7 @@ impl Meter {
             let f = 20.0 * 1000f64.powf(i as f64 / BANDS as f64);
             *e = ((f / sample_rate * FFT as f64).round() as usize).clamp(1, FFT / 2);
         }
-        let centres = std::array::from_fn(|b| (20.0 * 1000f64.powf((b as f64 + 0.5) / BANDS as f64) / sample_rate * FFT as f64).min((FFT / 2 - 1) as f64) as f32);
+        let centers = std::array::from_fn(|b| (20.0 * 1000f64.powf((b as f64 + 0.5) / BANDS as f64) / sample_rate * FFT as f64).min((FFT / 2 - 1) as f64) as f32);
         Self {
             loudness: Loudness::new(sample_rate),
             sub_lr: [0.0; 3],
@@ -103,7 +103,7 @@ impl Meter {
             scratch: vec![Complex::default(); FFT],
             window,
             edges,
-            centres,
+            centers,
             out: Analysis::default(),
         }
     }
@@ -137,11 +137,11 @@ impl Meter {
         let full_scale = FFT as f32 / 4.0;
         for b in 0..BANDS {
             let (lo, hi) = (self.edges[b], self.edges[b + 1].max(self.edges[b] + 1).min(FFT / 2));
-            // A band narrower than a bin reads between its neighbours, rather than a step.
+            // A band narrower than a bin reads between its neighbors, rather than a step.
             let mag = if hi.saturating_sub(lo) > 1 {
                 self.scratch[lo..hi].iter().map(|c| c.norm()).fold(0.0f32, f32::max)
             } else {
-                let (i, t) = (self.centres[b] as usize, self.centres[b].fract());
+                let (i, t) = (self.centers[b] as usize, self.centers[b].fract());
                 self.scratch[i].norm() * (1.0 - t) + self.scratch[i + 1].norm() * t
             } / full_scale;
             let db = if mag > 1e-9 { 20.0 * mag.log10() } else { FLOOR_DB };
@@ -167,12 +167,12 @@ fn frames(taps: &mut rtrb::Consumer<f32>, mut each: impl FnMut(f32, f32)) -> boo
 
 pub(crate) fn spawn(sample_rate: f64, mut taps: rtrb::Consumer<f32>, (mut watch_taps, mut other_taps): (rtrb::Consumer<f32>, rtrb::Consumer<f32>), mut out: triple_buffer::Input<Analysis>, shared: Arc<Shared>, wave: Arc<std::sync::Mutex<crate::waveform::History>>) -> std::thread::JoinHandle<()> {
     std::thread::Builder::new()
-        .name("analyser".into())
+        .name("analyzer".into())
         .spawn(move || {
             let mut meter = Meter::new(sample_rate);
-            let mut settings = AnalyserSettings::unpack(shared.analyser.load(Ordering::Relaxed));
-            let spectrum = |s: AnalyserSettings| {
-                let mut sp = Spectrum::points(sample_rate, AnalyserSettings::RESOLUTIONS[s.resolution as usize]);
+            let mut settings = AnalyzerSettings::unpack(shared.analyzer.load(Ordering::Relaxed));
+            let spectrum = |s: AnalyzerSettings| {
+                let mut sp = Spectrum::points(sample_rate, AnalyzerSettings::RESOLUTIONS[s.resolution as usize]);
                 sp.follow(s);
                 sp
             };
@@ -190,7 +190,7 @@ pub(crate) fn spawn(sample_rate: f64, mut taps: rtrb::Consumer<f32>, (mut watch_
                     wave.lock().unwrap().clear();
                     restart |= shared.auto_reset_watch.load(Ordering::Relaxed);
                 }
-                let asked = AnalyserSettings::unpack(shared.analyser.load(Ordering::Relaxed));
+                let asked = AnalyzerSettings::unpack(shared.analyzer.load(Ordering::Relaxed));
                 if asked != settings {
                     if asked.resolution != settings.resolution {
                         spectra = [spectrum(asked), spectrum(asked), spectrum(asked)];
@@ -271,7 +271,7 @@ pub(crate) fn spawn(sample_rate: f64, mut taps: rtrb::Consumer<f32>, (mut watch_
                 }
             }
         })
-        .expect("spawn analyser thread")
+        .expect("spawn analyzer thread")
 }
 
 #[cfg(test)]
@@ -280,8 +280,8 @@ mod tests {
 
     #[test]
     fn settings_survive_packing_and_tagged_blocks_come_apart() {
-        let s = AnalyserSettings { pre: true, post: false, key: true, range: 2, resolution: 1, speed: 4, tilt: 0, freeze: true };
-        assert_eq!(AnalyserSettings::unpack(s.pack()), s);
+        let s = AnalyzerSettings { pre: true, post: false, key: true, range: 2, resolution: 1, speed: 4, tilt: 0, freeze: true };
+        assert_eq!(AnalyzerSettings::unpack(s.pack()), s);
         let (mut tx, mut rx) = rtrb::RingBuffer::new(64);
         for (tag, v) in [(POST, 0.5f32), (PRE, 0.25), (KEY, 1.0)] {
             crate::record::push(&mut tx, 6, [tag, 2.0, v, v, v, v].into_iter());
@@ -315,8 +315,8 @@ mod tests {
         sine(&mut m, 48_000.0, 1000.0, 0.5, 0.2);
         m.spectrum();
         let top = (0..BANDS).max_by(|&a, &b| m.out.spectrum[a].total_cmp(&m.out.spectrum[b])).unwrap();
-        let centre = 20.0 * 1000f64.powf((top as f64 + 0.5) / BANDS as f64);
-        assert!((800.0..1250.0).contains(&centre), "band centre {centre}");
+        let center = 20.0 * 1000f64.powf((top as f64 + 0.5) / BANDS as f64);
+        assert!((800.0..1250.0).contains(&center), "band center {center}");
     }
 
     #[test]

@@ -37,47 +37,47 @@ pub struct ProjectVideo {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub muted_parents_hide: bool,
     /// The pixels a render's FFV1 and Motion JPEG pictures are stored as, as REAPER's video
-    /// colourspace.
-    #[serde(default, skip_serializing_if = "Colourspace::is_auto")]
-    pub colourspace: Colourspace,
-    /// The colour standard a render converts its pictures with and tags them as.
+    /// colorspace.
+    #[serde(default, skip_serializing_if = "Colorspace::is_auto")]
+    pub colorspace: Colorspace,
+    /// The color standard a render converts its pictures with and tags them as.
     #[serde(default, skip_serializing_if = "Gamut::is_709")]
     pub gamut: Gamut,
 }
 
-/// How a render stores its pictures' colours, as REAPER's video colourspace setting.
+/// How a render stores its pictures' colors, as REAPER's video colorspace setting.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "snake_case")]
-pub enum Colourspace {
-    /// Each codec's best: full colour for FFV1, 4:2:0 for Motion JPEG.
+pub enum Colorspace {
+    /// Each codec's best: full color for FFV1, 4:2:0 for Motion JPEG.
     #[default]
     Auto,
     /// 4:2:0, REAPER's I420/YV12.
     Yuv420,
     /// 4:2:2, REAPER's YUY2.
     Yuv422,
-    /// RGB for FFV1, full colour YUV for Motion JPEG.
+    /// RGB for FFV1, full color YUV for Motion JPEG.
     Rgb,
 }
 
-impl Colourspace {
-    pub const ALL: [Colourspace; 4] = [Colourspace::Auto, Colourspace::Yuv420, Colourspace::Yuv422, Colourspace::Rgb];
+impl Colorspace {
+    pub const ALL: [Colorspace; 4] = [Colorspace::Auto, Colorspace::Yuv420, Colorspace::Yuv422, Colorspace::Rgb];
 
     fn is_auto(&self) -> bool {
-        *self == Colourspace::Auto
+        *self == Colorspace::Auto
     }
 
     pub fn label(self) -> &'static str {
         match self {
-            Colourspace::Auto => "Auto",
-            Colourspace::Yuv420 => "I420/YV12",
-            Colourspace::Yuv422 => "YUY2",
-            Colourspace::Rgb => "RGB",
+            Colorspace::Auto => "Auto",
+            Colorspace::Yuv420 => "I420/YV12",
+            Colorspace::Yuv422 => "YUY2",
+            Colorspace::Rgb => "RGB",
         }
     }
 }
 
-/// The colour standard of a render's pictures, as REAPER's gamut setting.
+/// The color standard of a render's pictures, as REAPER's gamut setting.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum Gamut {
@@ -117,7 +117,7 @@ impl Default for ProjectVideo {
             smooth: true,
             solo_hides: false,
             muted_parents_hide: false,
-            colourspace: Colourspace::Auto,
+            colorspace: Colorspace::Auto,
             gamut: Gamut::Bt709,
         }
     }
@@ -125,7 +125,7 @@ impl Default for ProjectVideo {
 
 impl ProjectVideo {
     /// From `VIDEO_CONFIG`'s width, height and flags, as REAPER 7.86 saves them: the low two
-    /// bits the colourspace (auto, I420/YV12, YUY2, RGB), 0x100 lower numbered tracks cover
+    /// bits the colorspace (auto, I420/YV12, YUY2, RGB), 0x100 lower numbered tracks cover
     /// higher, 0x200 resize sources, 0x400 resize output, 0x800 no high quality filtering,
     /// 0x1000 don't keep the aspect ratio, 0x2000 solo affects video, 0x4000 muted parents
     /// affect video and bits 16 and 17 the gamut (BT.601, BT.709, BT.2020). 0x8000, evaluating
@@ -147,7 +147,7 @@ impl ProjectVideo {
             smooth: flags & 0x800 == 0,
             solo_hides: flags & 0x2000 != 0,
             muted_parents_hide: flags & 0x4000 != 0,
-            colourspace: Colourspace::ALL[(flags & 3) as usize],
+            colorspace: Colorspace::ALL[(flags & 3) as usize],
             gamut,
         }
     }
@@ -197,7 +197,7 @@ pub struct VideoSpec {
     /// usual rate.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub audio_kbps: Option<u32>,
-    /// A GIF ignores colour changes in this many of each channel's low bits (0 to 7), keeping
+    /// A GIF ignores color changes in this many of each channel's low bits (0 to 7), keeping
     /// the last frame's pixel, as REAPER's "Ignore changes in low bits of color": smaller
     /// files, coarser motion.
     #[serde(default, skip_serializing_if = "crate::serde_util::is_default")]
@@ -736,7 +736,7 @@ mod tests {
         assert_eq!(one(73984), ProjectVideo { solo_hides: true, ..base });
         assert_eq!(one(82176), ProjectVideo { muted_parents_hide: true, ..base });
         assert_eq!(one(98560), base, "automation at the start of the frame has nothing to act on");
-        assert_eq!([65793, 65794, 65795].map(|f| one(f).colourspace), [Colourspace::Yuv420, Colourspace::Yuv422, Colourspace::Rgb]);
+        assert_eq!([65793, 65794, 65795].map(|f| one(f).colorspace), [Colorspace::Yuv420, Colorspace::Yuv422, Colorspace::Rgb]);
         assert_eq!([256, 65792, 131328].map(|f| one(f).gamut), [Gamut::Bt601, Gamut::Bt709, Gamut::Bt2020]);
     }
 

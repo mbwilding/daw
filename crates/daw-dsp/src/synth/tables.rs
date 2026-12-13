@@ -1,7 +1,7 @@
 //! Band-limited wavetables: every frame kept at each octave's harmonic count, so a note reads
 //! the copy with nothing above Nyquist.
 
-use daw_core::synthesiser::Table;
+use daw_core::synthesizer::Table;
 use rustfft::FftPlanner;
 use rustfft::num_complex::Complex;
 use std::f32::consts::TAU;

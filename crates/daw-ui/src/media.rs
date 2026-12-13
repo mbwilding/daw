@@ -346,16 +346,16 @@ impl State {
     pub fn duplicate_item(&mut self, r: ItemRef, pooled: bool) {
         if let Some(edit) = Edit::duplicate(&self.project, r.track, r.index, pooled) {
             let Some((end, length, lane)) = self.item(r).map(|i| (i.end(), i.length, i.lane)) else { return };
-            let uncoloured = self.item(r).is_some_and(|i| i.notes().is_some() && i.color.is_none() && i.take().is_some_and(|t| t.color.is_none()));
+            let uncolored = self.item(r).is_some_and(|i| i.notes().is_some() && i.color.is_none() && i.take().is_some_and(|t| t.color.is_none()));
             let depth = self.history.depth();
             self.ripple_edit(if pooled { "Duplicate pooled" } else { "Duplicate item" }, edit, &[(r.track, Some(lane), Gap::Shift { at: end, by: length })], &[]);
             self.item = self.project.track(r.track).and_then(|t| t.items.iter().position(|i| (i.position - end).abs() < 1e-9)).map(|index| ItemRef { track: r.track, index });
-            // REAPER colours items that share pooled MIDI alike, so they're seen together.
-            if pooled && uncoloured && self.settings.tint.pooled {
+            // REAPER colors items that share pooled MIDI alike, so they're seen together.
+            if pooled && uncolored && self.settings.tint.pooled {
                 let pool = self.item(r).and_then(|i| i.pool());
                 let ids: Vec<daw_core::ItemId> = self.project.tracks.iter().flat_map(|t| t.items.iter()).filter(|i| pool.is_some() && i.pool() == pool).map(|i| i.id).collect();
-                let c = self.random_colour();
-                self.set_colour(&crate::colour::Target::Items(ids), Some(c));
+                let c = self.random_color();
+                self.set_color(&crate::color::Target::Items(ids), Some(c));
                 self.history.squash(depth, "Duplicate pooled");
             }
         }
@@ -596,7 +596,7 @@ impl State {
     }
 
     pub fn set_item_color(&mut self, r: ItemRef, color: Option<Rgb>) {
-        self.change_item("Set item colour", r, |i| i.color = color);
+        self.change_item("Set item color", r, |i| i.color = color);
     }
 
     /// Play `take` for this item, or for the time selection's part of it.
@@ -632,7 +632,7 @@ impl State {
         });
     }
 
-    /// Run a stretch command on an item: `cursor`, `transients`, `quantise`, `clear`,
+    /// Run a stretch command on an item: `cursor`, `transients`, `quantize`, `clear`,
     /// `preserve`, `rate-<rate>` or `pitch-<semitones>`.
     pub fn stretch_command(&mut self, r: ItemRef, what: &str) {
         if self.item(r).and_then(Item::audio_path).is_none() {
@@ -649,7 +649,7 @@ impl State {
             w if w.starts_with("tighten-") => {
                 if let Err(e) = self.tighten(r, &w[8..]) { self.notice = Some(e); }
             }
-            "quantise" => self.quantise_stretch(r),
+            "quantize" => self.quantize_stretch(r),
             "guides" | "clear-guides" => {
                 if let Err(e) = self.transient_guides(r, what == "guides") {
                     self.notice = Some(e);
@@ -738,7 +738,7 @@ impl State {
     }
 
     /// Move an item's stretch markers inside it onto the grid, stretching the audio to fit.
-    fn quantise_stretch(&mut self, r: ItemRef) {
+    fn quantize_stretch(&mut self, r: ItemRef) {
         let Some(item) = self.item(r) else { return };
         let gap = daw_core::stretch::MIN_GAP;
         let (a, b) = (item.offset + gap, item.offset + item.length - gap);
@@ -749,12 +749,12 @@ impl State {
             let to = item.time_to_take(crate::views::arrange::grid_snap(self, item.take_to_time(pos)));
             if to > a && to < b { to } else { pos }
         };
-        let markers = daw_core::stretch::quantise(&item.stretch, snap);
+        let markers = daw_core::stretch::quantize(&item.stretch, snap);
         if markers.len() == item.stretch.len() && markers.iter().zip(&item.stretch).all(|(x, y)| x == y) {
             self.notice = Some("The stretch markers are on the grid already".into());
             return;
         }
-        self.change_item("Quantise stretch markers", r, |i| i.stretch = markers);
+        self.change_item("Quantize stretch markers", r, |i| i.stretch = markers);
     }
 
     /// Replace an item after a trim, keeping it where it is, and make the same change to the
@@ -1447,7 +1447,7 @@ pub struct Rendered {
     pub start: f64,
     pub secs: f64,
     pub levels: daw_engine::finish::Levels,
-    /// The gain normalising gave, in dB.
+    /// The gain normalizing gave, in dB.
     pub gain: f32,
 }
 

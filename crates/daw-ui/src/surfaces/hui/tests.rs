@@ -85,7 +85,7 @@ fn switches_faders_and_v_pots_become_acts() {
     assert_eq!(acts(&mut h, &md, &switch(0, 3)), [Act::Solo(Some(0))]);
     assert_eq!(acts(&mut h, &md, &switch(5, 1)), [Act::SelectToggle(5)]);
     assert_eq!(acts(&mut h, &md, &switch(1, 7)), [Act::Arm(Some(1))]);
-    assert_eq!(acts(&mut h, &md, &switch(1, 5)), [Act::SetPan(Some(1), 0.0)], "the V-pot's press centres the pan, as REAPER's");
+    assert_eq!(acts(&mut h, &md, &switch(1, 5)), [Act::SetPan(Some(1), 0.0)], "the V-pot's press centers the pan, as REAPER's");
     assert_eq!(acts(&mut h, &md, &switch(0x0A, 3)), [Act::Bank(1)]);
     assert_eq!(acts(&mut h, &md, &switch(0x0A, 0)), [Act::Channel(-1)]);
     assert_eq!(acts(&mut h, &md, &switch(0x0B, 2)), [Act::Flip]);

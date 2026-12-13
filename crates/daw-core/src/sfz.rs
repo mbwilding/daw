@@ -1,6 +1,6 @@
 //! Reading SFZ instruments into the regions a multisample oscillator plays.
 
-use crate::synthesiser::Region;
+use crate::synthesizer::Region;
 use std::collections::HashMap;
 use std::path::Path;
 

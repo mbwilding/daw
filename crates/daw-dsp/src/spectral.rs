@@ -33,7 +33,7 @@ fn level([l, r]: [C; 2], placement: Placement) -> f32 {
 }
 
 /// Prefix sums of linear power let each bin use a frequency-dependent
-/// neighbourhood in constant time. Skip the peak and the Hann main lobe.
+/// neighborhood in constant time. Skip the peak and the Hann main lobe.
 /// Double precision keeps a quiet high band visible after a loud bass note.
 fn local_power(prefix: &[f64], i: usize) -> f32 {
     let end = prefix.len() - 1;
@@ -526,7 +526,7 @@ mod tests {
         e.add(EqBand { dynamic: true, spectral: true, adaptive: true, auto_threshold: true,
             attack_ms: 1.0, range_db: -5.0, q: 1.0, ..EqBand::at(1500.0, 0.0) });
         // A periodic impulse gives equal energy in every bin at every hop.
-        // Add one bin-centred sinusoid to create a narrow peak over that floor.
+        // Add one bin-centered sinusoid to create a narrow peak over that floor.
         let reading = |scale: f32, peak: f32, eq: &Eq| {
             let mut s = Spectral::with(RATE, daw_core::fx::Resolution::Medium);
             s.configure(eq, RATE);

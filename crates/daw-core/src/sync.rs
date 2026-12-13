@@ -461,7 +461,7 @@ mod tests {
         b.tracks[1].items.swap(0, 1);
         b.tracks[2].fixed_lanes = Some(crate::project::FixedLanes::new(3));
         b.tracks[2].items.iter_mut().for_each(|i| i.lane = 2);
-        b.tracks[2].automation.push(crate::Lane { normalised: true, ..crate::Lane::new(crate::Target::Param { fx: 1, param: 4 }) });
+        b.tracks[2].automation.push(crate::Lane { normalized: true, ..crate::Lane::new(crate::Target::Param { fx: 1, param: 4 }) });
         if let Some(i) = b.tracks[1].items.last_mut() {
             i.gain_db = 3.0;
         }
@@ -492,7 +492,7 @@ mod tests {
         }
         let got = shared(c.clone(), &b);
         assert_eq!(got, b, "everything shared matches");
-        assert!(!c.tracks.iter().any(|t| t.solo || t.armed || t.height.is_some()), "nothing personal travelled");
+        assert!(!c.tracks.iter().any(|t| t.solo || t.armed || t.height.is_some()), "nothing personal traveled");
         assert_eq!(c.looping, a.looping);
         assert!(diff(&shared(c, &b), &b).is_empty());
     }

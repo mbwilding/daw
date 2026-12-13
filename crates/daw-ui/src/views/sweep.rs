@@ -2,7 +2,7 @@
 //! with it: the chorus's voices across delay and the stereo field, the flanger's comb and the
 //! phaser's notches over the spectrum, and under each the LFO's coming turns. Dragging sets
 //! what's drawn: the delays, depth and width; the comb's place and feedback; the notches'
-//! centre, range and feedback; and the LFO's rate and depth.
+//! center, range and feedback; and the LFO's rate and depth.
 
 pub use daw_gui::editors::sweep::*;
 

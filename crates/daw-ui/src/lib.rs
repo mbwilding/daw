@@ -9,7 +9,7 @@ mod autosave;
 mod project_io;
 mod capture;
 mod clicks;
-mod colour;
+mod color;
 mod code;
 mod reamp;
 mod collab;

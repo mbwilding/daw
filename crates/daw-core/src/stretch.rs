@@ -223,7 +223,7 @@ impl Fnv {
 
 /// `markers` moved onto the nearest of `grid` (stretched-take seconds, rising), keeping them in
 /// order and apart; markers that would land on the one before are dropped.
-pub fn quantise(markers: &[StretchMarker], snap: impl Fn(f64) -> f64) -> Vec<StretchMarker> {
+pub fn quantize(markers: &[StretchMarker], snap: impl Fn(f64) -> f64) -> Vec<StretchMarker> {
     let mut out: Vec<StretchMarker> = Vec::with_capacity(markers.len());
     for m in markers {
         let pos = snap(m.pos);
@@ -410,8 +410,8 @@ mod tests {
     }
 
     #[test]
-    fn quantising_keeps_markers_in_order_and_apart() {
-        let q = quantise(&[m(0.9, 1.0), m(1.05, 1.2), m(2.2, 2.0)], |p| p.round());
+    fn quantizing_keeps_markers_in_order_and_apart() {
+        let q = quantize(&[m(0.9, 1.0), m(1.05, 1.2), m(2.2, 2.0)], |p| p.round());
         assert_eq!(q, vec![m(1.0, 1.0), m(2.0, 2.0)]);
     }
 }

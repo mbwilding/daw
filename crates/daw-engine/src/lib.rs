@@ -1,11 +1,11 @@
 //! The audio engine: a controller on the caller's thread, a real-time processor on the audio
-//! thread, and an analyser thread for the master bus.
+//! thread, and an analyzer thread for the master bus.
 
 #[cfg(all(test, debug_assertions))]
 #[global_allocator]
 static ALLOC: assert_no_alloc::AllocDisabler = assert_no_alloc::AllocDisabler;
 
-mod analyser;
+mod analyzer;
 mod waveform;
 mod driver;
 pub mod finish;
@@ -31,7 +31,7 @@ mod click_tests;
 #[cfg(test)]
 mod strip_tests;
 
-pub use analyser::{AnalyserSettings, Analysis, BANDS, average_spectrum, collisions, FLOOR_DB as SPECTRUM_FLOOR_DB, WATCH_BANDS, WATCH_HIGH, WATCH_LOW};
+pub use analyzer::{AnalyzerSettings, Analysis, BANDS, average_spectrum, collisions, FLOOR_DB as SPECTRUM_FLOOR_DB, WATCH_BANDS, WATCH_HIGH, WATCH_LOW};
 pub use driver::{DeviceInfo, HostDevices, InputInfo, OutputDevice, devices, imported_devices};
 pub use graph::{MAX_BLOCK, OUT_PAIRS};
 pub use processor::{FLOW_SLOTS, MASTER_CHANNELS, MAX_RATE, MIN_RATE};
@@ -408,7 +408,7 @@ impl Engine {
         engine.streamer = Some(stream::Streamer::spawn(engine.shared.clone(), rate));
         let wave = Arc::new(Mutex::new(waveform::History::new(engine.info.sample_rate)));
         engine.waveform = Some(wave.clone());
-        engine.threads.push(analyser::spawn(rate, taps, (watch_taps, other_taps), analysis_in, engine.shared.clone(), wave));
+        engine.threads.push(analyzer::spawn(rate, taps, (watch_taps, other_taps), analysis_in, engine.shared.clone(), wave));
         let shared = engine.shared.clone();
         engine.threads.push(
             std::thread::Builder::new()
@@ -773,8 +773,8 @@ impl Engine {
                 let daw_core::Target::Param { fx, param } = l.target else { continue };
                 let Some(key) = daw_core::container::find(chain, fx).and_then(|s| s.plugin.as_ref()).map(|r| r.instance) else { continue };
                 let Some(p) = self.plugins.get_mut(&key) else { continue };
-                if l.normalised {
-                    if let Some(v) = l.value_at(secs) { p.show_normalised(param as usize, v); }
+                if l.normalized {
+                    if let Some(v) = l.value_at(secs) { p.show_normalized(param as usize, v); }
                 } else if let Some(info) = p.param_by_id(param)
                     && let Some(v) = l.value_in(secs, (info.min, info.max))
                 {
@@ -783,7 +783,7 @@ impl Engine {
             }
         }
         for (key, param, cell) in &self.links {
-            let v = self.plugins.get(key).and_then(|p| p.normalised(*param)).unwrap_or(f64::NAN);
+            let v = self.plugins.get(key).and_then(|p| p.normalized(*param)).unwrap_or(f64::NAN);
             cell.store(v.to_bits(), Ordering::Relaxed);
         }
         self.modulate_plugins(project, secs);
@@ -806,7 +806,7 @@ impl Engine {
             for slot in daw_core::container::walk(chain).filter(|s| !s.mods.is_empty()) {
                 let Some(key) = slot.plugin.as_ref().map(|r| r.instance) else { continue };
                 for m in slot.mods.iter().filter(|m| m.on) {
-                    let linked = m.link.and_then(|l| daw_core::container::find(chain, l.fx)?.plugin.as_ref()).and_then(|r| self.plugins.get(&r.instance)?.normalised(m.link?.param as usize));
+                    let linked = m.link.and_then(|l| daw_core::container::find(chain, l.fx)?.plugin.as_ref()).and_then(|r| self.plugins.get(&r.instance)?.normalized(m.link?.param as usize));
                     let signal = m.audio.map_or(0.0, |a| {
                         let f = self.followers.entry((key, m.param)).or_insert((0.0, secs));
                         let dt = (secs - f.1).clamp(0.0, 1.0);
@@ -814,7 +814,7 @@ impl Engine {
                         f.0
                     });
                     if let Some(p) = self.plugins.get_mut(&key) {
-                        p.show_normalised(m.param as usize, m.value(secs, qn, signal, linked));
+                        p.show_normalized(m.param as usize, m.value(secs, qn, signal, linked));
                     }
                 }
             }
@@ -935,7 +935,7 @@ impl Engine {
     }
 
     /// Read stereo extrema (left min/max, right min/max), newest on the right.
-    /// Skip a UI frame if the analyser is still consuming audio.
+    /// Skip a UI frame if the analyzer is still consuming audio.
     pub fn master_waveform(&self, seconds: u8, out: &mut [[f32; 4]]) -> bool {
         let Some(history) = self.waveform.as_ref().and_then(|wave| wave.try_lock().ok()) else { return false };
         history.read(seconds, out);
@@ -975,8 +975,8 @@ impl Engine {
     }
 
     /// Measure and show the watched effect's spectrum as `s` asks.
-    pub fn set_analyser(&self, s: AnalyserSettings) {
-        self.shared.analyser.store(analyser::pack(s), Ordering::Relaxed);
+    pub fn set_analyzer(&self, s: AnalyzerSettings) {
+        self.shared.analyzer.store(analyzer::pack(s), Ordering::Relaxed);
     }
 
     /// The loudest peak into the watched effect's detector since this was last asked, linear.
@@ -996,15 +996,15 @@ impl Engine {
         (f32::from_bits(self.shared.flow_in.swap(0, Ordering::Relaxed)), std::array::from_fn(|k| f32::from_bits(self.shared.flow_out[k].swap(0, Ordering::Relaxed))))
     }
 
-    /// The watched Synthesiser's mixer channels' loudest peaks on each side since this was last
+    /// The watched Synthesizer's mixer channels' loudest peaks on each side since this was last
     /// asked, linear.
-    pub fn synth_meters(&self) -> [[f32; 2]; daw_core::synthesiser::STRIPS] {
+    pub fn synth_meters(&self) -> [[f32; 2]; daw_core::synthesizer::STRIPS] {
         std::array::from_fn(|k| std::array::from_fn(|c| f32::from_bits(self.shared.synth_meters[2 * k + c].swap(0, Ordering::Relaxed))))
     }
 
-    /// The watched synthesiser's mixer channels' mean squares on each side since this was last
+    /// The watched synthesizer's mixer channels' mean squares on each side since this was last
     /// asked, for RMS readings.
-    pub fn synth_power(&self) -> [[f32; 2]; daw_core::synthesiser::STRIPS] {
+    pub fn synth_power(&self) -> [[f32; 2]; daw_core::synthesizer::STRIPS] {
         let frames = self.shared.synth_frames.swap(0, Ordering::Relaxed).max(1) as f32;
         std::array::from_fn(|k| std::array::from_fn(|c| f32::from_bits(self.shared.synth_power[2 * k + c].swap(0, Ordering::Relaxed)) / frames))
     }
@@ -1914,7 +1914,7 @@ mod tests {
         engine.sync(&p, |_| Some(dc.clone()));
         assert_eq!(level(&mut proc), 0.0, "muting the lead mutes its followers");
         p.tracks[0].mute = false;
-        p.tracks[0].automation.push(daw_core::Lane { target: daw_core::Target::Volume, curve: daw_core::Curve::new(vec![daw_core::Point::new(0.0, -20.0)]), off: false, items: Vec::new(), trim: false, normalised: false });
+        p.tracks[0].automation.push(daw_core::Lane { target: daw_core::Target::Volume, curve: daw_core::Curve::new(vec![daw_core::Point::new(0.0, -20.0)]), off: false, items: Vec::new(), trim: false, normalized: false });
         engine.sync(&p, |_| Some(dc.clone()));
         assert!((level(&mut proc) - daw_core::mix::db_to_gain(-20.0) * 0.25).abs() < 1e-4, "the lead's volume lane reaches its followers");
         p.groups[0].on = false;
@@ -1928,13 +1928,13 @@ mod tests {
         p.tracks[1].width = 0.0;
         engine.sync(&p, |_| Some(dc.clone()));
         assert!((level(&mut proc) + g6).abs() < 1e-4, "a lead scales a follower's own pan mode and flipped polarity");
-        p.tracks[1].automation.push(daw_core::Lane { target: daw_core::Target::Width, curve: daw_core::Curve::new(vec![daw_core::Point::new(0.0, 1.0)]), off: false, items: Vec::new(), trim: false, normalised: false });
+        p.tracks[1].automation.push(daw_core::Lane { target: daw_core::Target::Width, curve: daw_core::Curve::new(vec![daw_core::Point::new(0.0, 1.0)]), off: false, items: Vec::new(), trim: false, normalized: false });
         engine.sync(&p, |_| Some(dc.clone()));
         assert!((level(&mut proc) + g6).abs() < 1e-4, "and while the follower's lanes move it");
     }
 
     #[test]
-    fn colouring_a_compressor_builds_the_graph_again_and_compensates_it() {
+    fn coloring_a_compressor_builds_the_graph_again_and_compensates_it() {
         let mut p = Project { metronome: false, ..Default::default() };
         let mut t = p.new_track();
         t.fx.push(daw_core::FxSlot::builtin(daw_core::Builtin::new("Compressor").unwrap()));
@@ -1955,13 +1955,13 @@ mod tests {
     fn a_synth_running_at_a_higher_quality_has_its_delay_made_up_for() {
         let mut p = Project { metronome: false, ..Default::default() };
         let mut t = p.new_track();
-        t.fx.push(daw_core::FxSlot::instrument(daw_core::Instrument::Synthesiser(Default::default())));
+        t.fx.push(daw_core::FxSlot::instrument(daw_core::Instrument::Synthesizer(Default::default())));
         p.tracks.push(t);
         let (mut engine, _proc) = Engine::offline(&p, 48_000);
         engine.sync(&p, |_| None);
         assert_eq!(engine.latency(), 0, "drafts run at the output rate");
-        if let Some(daw_core::Instrument::Synthesiser(s)) = p.tracks[0].fx[0].instrument.as_mut() {
-            s.quality = daw_core::synthesiser::Quality::High;
+        if let Some(daw_core::Instrument::Synthesizer(s)) = p.tracks[0].fx[0].instrument.as_mut() {
+            s.quality = daw_core::synthesizer::Quality::High;
         }
         engine.sync(&p, |_| None);
         assert!(engine.latency() > 0, "going up and back down takes time, and it's made up for");
@@ -2094,7 +2094,7 @@ mod tests {
         let mut p = Project { metronome: false, ..Default::default() };
         for playing in [true, false] {
             let mut t = p.new_track();
-            t.fx.push(daw_core::FxSlot::instrument(daw_core::Instrument::Synthesiser(Default::default())));
+            t.fx.push(daw_core::FxSlot::instrument(daw_core::Instrument::Synthesizer(Default::default())));
             t.fx.push(daw_core::FxSlot::builtin(daw_core::Builtin::new("EQ").unwrap()));
             if playing {
                 t.items.push(daw_core::Item::midi(0.0, 8.0, vec![note]));
@@ -2127,7 +2127,7 @@ mod tests {
         let note = daw_core::Note { start: 0.0, length: 8.0, pitch: 69, velocity: 100, id: 0, muted: false, channel: 0 };
         let mut p = Project { metronome: false, ..Default::default() };
         let mut t = p.new_track();
-        t.fx.push(daw_core::FxSlot::instrument(daw_core::Instrument::Synthesiser(Default::default())));
+        t.fx.push(daw_core::FxSlot::instrument(daw_core::Instrument::Synthesizer(Default::default())));
         t.items.push(daw_core::Item::midi(0.0, 8.0, vec![note]));
         p.tracks.push(t);
         let (mut engine, mut proc) = Engine::offline(&p, 48_000);
@@ -2135,7 +2135,7 @@ mod tests {
         engine.play();
         run(&mut proc, 4_800);
         let loud = peak(&run(&mut proc, 4_800));
-        if let Some(daw_core::Instrument::Synthesiser(s)) = p.tracks[0].fx[0].instrument.as_mut() {
+        if let Some(daw_core::Instrument::Synthesizer(s)) = p.tracks[0].fx[0].instrument.as_mut() {
             s.gain_db -= 20.0;
         }
         engine.sync(&p, |_| None);
@@ -2607,11 +2607,11 @@ mod tests {
 
     #[test]
     fn a_watched_synth_reports_its_mixer_meters() {
-        use daw_core::synthesiser::{BUS_STRIP, MUTE, strip_switch};
+        use daw_core::synthesizer::{BUS_STRIP, MUTE, strip_switch};
         let note = daw_core::Note { start: 0.0, length: 8.0, pitch: 69, velocity: 100, id: 0, muted: false, channel: 0 };
         let mut p = Project { metronome: false, ..Default::default() };
         let mut t = p.new_track();
-        t.fx.push(daw_core::FxSlot::instrument(daw_core::Instrument::Synthesiser(Default::default())));
+        t.fx.push(daw_core::FxSlot::instrument(daw_core::Instrument::Synthesizer(Default::default())));
         t.items.push(daw_core::Item::midi(0.0, 8.0, vec![note]));
         p.tracks.push(t);
         let (mut engine, mut proc) = Engine::offline(&p, 48_000);
@@ -2627,7 +2627,7 @@ mod tests {
         let rms = engine.synth_power().map(|s| s.map(f32::sqrt));
         assert!(rms[0][0] > 0.005 && rms[0][0] < m[0][0] && rms[BUS_STRIP + 2][0] < m[BUS_STRIP + 2][0] && rms[1] == [0.0; 2], "RMS readings sit under the peaks: {rms:?}");
         assert_eq!(engine.synth_power()[0], [0.0; 2], "and reading takes them too");
-        if let Some(daw_core::Instrument::Synthesiser(s)) = p.tracks[0].fx[0].instrument.as_mut() {
+        if let Some(daw_core::Instrument::Synthesizer(s)) = p.tracks[0].fx[0].instrument.as_mut() {
             s.set(strip_switch(0, MUTE), 1.0);
         }
         engine.sync(&p, |_| None);
@@ -2644,9 +2644,9 @@ mod tests {
         let note = daw_core::Note { start: 0.0, length: 8.0, pitch: 57, velocity: 100, id: 0, muted: false, channel: 0 };
         let mut p = Project { metronome: false, ..Default::default() };
         let mut t = p.new_track();
-        let mut syn = daw_core::Synthesiser::default();
+        let mut syn = daw_core::Synthesizer::default();
         while syn.add_osc().is_some() {}
-        t.fx.push(daw_core::FxSlot::instrument(daw_core::Instrument::Synthesiser(Box::new(syn))));
+        t.fx.push(daw_core::FxSlot::instrument(daw_core::Instrument::Synthesizer(Box::new(syn))));
         t.items.push(daw_core::Item::midi(0.0, 8.0, vec![note]));
         p.tracks.push(t);
         let (mut engine, mut proc) = Engine::offline(&p, 48_000);
@@ -2659,7 +2659,7 @@ mod tests {
         }
         assert!(engine.synth_meters()[7][0] > 0.01, "Osc H plays");
         for o in [7, 3, 0] {
-            if let Some(daw_core::Instrument::Synthesiser(s)) = p.tracks[0].fx[0].instrument.as_mut() {
+            if let Some(daw_core::Instrument::Synthesizer(s)) = p.tracks[0].fx[0].instrument.as_mut() {
                 assert!(s.remove_osc(o));
             }
             engine.sync(&p, |_| None);
@@ -2695,10 +2695,10 @@ mod tests {
         engine.play();
         let out = run(&mut p, 1200);
         assert_eq!(peak(&out[..960]), 0.0);
-        let centre = 0.5 * daw_core::mix::pan_gains(0.0)[0];
-        assert!((out[720 * 2] - centre).abs() < 1e-4, "{}", out[720 * 2]);
+        let center = 0.5 * daw_core::mix::pan_gains(0.0)[0];
+        assert!((out[720 * 2] - center).abs() < 1e-4, "{}", out[720 * 2]);
         assert_eq!(peak(&out[960 * 2..]), 0.0);
-        assert!(out[480 * 2] < centre && out[480 * 2] >= 0.0, "fades in");
+        assert!(out[480 * 2] < center && out[480 * 2] >= 0.0, "fades in");
         assert!(engine.feed().tracks[0][0] > 0.3);
     }
 
@@ -3180,11 +3180,11 @@ mod stream_tests {
         }
     }
 
-    /// A note played live into an armed synthesiser while the project plays at `rate`.
+    /// A note played live into an armed synthesizer while the project plays at `rate`.
     fn live_note(rate: f32) -> Vec<f32> {
         let mut p = Project { metronome: false, ..Default::default() };
         let mut t = p.new_track();
-        t.fx.push(daw_core::FxSlot::instrument(daw_core::Instrument::Synthesiser(Default::default())));
+        t.fx.push(daw_core::FxSlot::instrument(daw_core::Instrument::Synthesizer(Default::default())));
         (t.armed, t.input) = (true, daw_core::Input::Midi { device: None, channel: 0 });
         p.tracks.push(t);
         let (mut engine, mut proc) = Engine::offline(&p, 48_000);
@@ -3209,7 +3209,7 @@ mod stream_tests {
 
     /// The middle of the energy in the left of interleaved stereo `buf` from `a` to `b`
     /// seconds, in seconds.
-    fn centre(buf: &[f32], (a, b): (f64, f64)) -> f64 {
+    fn center(buf: &[f32], (a, b): (f64, f64)) -> f64 {
         let (i, j) = ((a.max(0.0) * 48_000.0) as usize, ((b * 48_000.0) as usize).min(buf.len() / 2));
         let (mut sum, mut moment) = (0.0f64, 0.0f64);
         for (k, f) in buf[i * 2..j * 2].chunks(2).enumerate() {
@@ -3248,7 +3248,7 @@ mod stream_tests {
         item.preserve_pitch = false;
         tape.items.push(item);
         let mut synth = p.new_track();
-        synth.fx.push(daw_core::FxSlot::instrument(daw_core::Instrument::Synthesiser(Default::default())));
+        synth.fx.push(daw_core::FxSlot::instrument(daw_core::Instrument::Synthesizer(Default::default())));
         let notes = (0..8).map(|k| daw_core::Note { start: k as f64, length: 0.2, pitch: 81, velocity: 127, id: k, muted: false, channel: 0 }).collect();
         synth.items.push(daw_core::Item::midi(0.0, 8.0, notes));
         let ids = [plain.id, kept.id, tape.id, synth.id];
@@ -3287,7 +3287,7 @@ mod stream_tests {
                     let mut worst = 0.0f64;
                     for j in (1..64).take_while(|&j| out_secs((j as f64 + 0.5) * 0.125) < secs) {
                         let t = j as f64 * 0.125;
-                        let (want, got) = (out_secs(t + half), centre(stem, (out_secs(t - 0.0625), out_secs(t + 0.0625))));
+                        let (want, got) = (out_secs(t + half), center(stem, (out_secs(t - 0.0625), out_secs(t + 0.0625))));
                         worst = worst.max((got - want).abs());
                     }
                     assert!(worst < slack, "{what}, track {k}: each burst is heard where the playhead puts it, {worst} s out at worst");
@@ -3306,7 +3306,7 @@ mod stream_tests {
     fn midi_items_play_through_the_track_instrument_and_stop_cleanly() {
         let mut p = Project { metronome: false, ..Default::default() };
         let mut t = p.new_track();
-        t.fx.push(daw_core::FxSlot::instrument(daw_core::Instrument::Synthesiser(Default::default())));
+        t.fx.push(daw_core::FxSlot::instrument(daw_core::Instrument::Synthesizer(Default::default())));
         let note = daw_core::Note { start: 1.0, length: 1.0, pitch: 69, velocity: 100, id: 0, muted: false, channel: 0 };
         t.items.push(daw_core::Item::midi(0.0, 4.0, vec![note]));
         p.tracks.push(t);
@@ -3327,7 +3327,7 @@ mod stream_tests {
             let mut p = Project { metronome: false, ..Default::default() };
             let mut t = p.new_track();
             for k in 0..count {
-                let mut slot = daw_core::FxSlot::instrument(daw_core::Instrument::Synthesiser(Default::default()));
+                let mut slot = daw_core::FxSlot::instrument(daw_core::Instrument::Synthesizer(Default::default()));
                 slot.bypass = bypass_first && k == 0;
                 t.fx.push(slot);
             }
@@ -3342,7 +3342,7 @@ mod stream_tests {
         let (none, one, two, bypassed) = (level(0, false), level(1, false), level(2, false), level(2, true));
         assert_eq!(none, 0.0);
         assert!(one > 0.05);
-        assert!((two / one - 2.0).abs() < 0.05, "a second synthesiser adds its sound: {one} then {two}");
+        assert!((two / one - 2.0).abs() < 0.05, "a second synthesizer adds its sound: {one} then {two}");
         assert!((bypassed - one).abs() < 1e-4, "a bypassed one is left out");
     }
 
@@ -3399,7 +3399,7 @@ mod stream_tests {
     fn live_midi_reaches_armed_instrument_tracks_and_is_kept_while_recording() {
         let mut p = Project { metronome: false, ..Default::default() };
         let mut t = p.new_track();
-        t.fx.push(daw_core::FxSlot::instrument(daw_core::Instrument::Synthesiser(Default::default())));
+        t.fx.push(daw_core::FxSlot::instrument(daw_core::Instrument::Synthesizer(Default::default())));
         (t.armed, t.input) = (true, daw_core::Input::Midi { device: None, channel: 0 });
         p.tracks.push(t);
         let (mut engine, mut proc) = Engine::offline(&p, 48_000);
@@ -3421,7 +3421,7 @@ mod stream_tests {
         let mut p = Project { metronome: false, ..Default::default() };
         for input in [daw_core::Input::Midi { device: Some("Keys".into()), channel: 2 }, daw_core::Input::Audio { channel: 0, stereo: false }] {
             let mut t = p.new_track();
-            t.fx.push(daw_core::FxSlot::instrument(daw_core::Instrument::Synthesiser(Default::default())));
+            t.fx.push(daw_core::FxSlot::instrument(daw_core::Instrument::Synthesizer(Default::default())));
             (t.armed, t.input) = (true, input);
             p.tracks.push(t);
         }

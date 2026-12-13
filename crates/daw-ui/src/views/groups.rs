@@ -1,4 +1,4 @@
-//! The groups panel: make, name and colour track groups, and set how each track takes part,
+//! The groups panel: make, name and color track groups, and set how each track takes part,
 //! as Reaper's grouping matrix does, one group at a time.
 
 use crate::app::State;
@@ -77,7 +77,7 @@ impl State {
     }
 }
 
-/// Coloured marks for the groups a track is in, for its strip and header.
+/// Colored marks for the groups a track is in, for its strip and header.
 pub fn marks(s: &State, t: &Track) -> Option<El> {
     if t.groups.is_empty() {
         return None;
@@ -117,15 +117,15 @@ fn role_text(r: Option<Role>) -> &'static str {
 fn group_row(s: &State, g: &Group, shown: bool) -> El {
     let (id, c) = (g.id, rgb(g.color));
     let count = s.project.tracks.iter().filter(|t| t.membership(id).is_some()).count();
-    let swatch_key = format!("group-colour-{}", id.0);
+    let swatch_key = format!("group-color-{}", id.0);
     let swatch = kit::dot(c, 12.0)
         .key(swatch_key.as_str())
         .role("button")
         .focusable(true)
         .press_on_return()
-        .label(format!("{} colour", g.name))
-        .help("Set group colour…")
-        .on_press(move |s: &mut State| s.open_colour_picker(crate::colour::Target::Group(id), Some(swatch_key.clone())));
+        .label(format!("{} color", g.name))
+        .help("Set group color…")
+        .on_press(move |s: &mut State| s.open_color_picker(crate::color::Target::Group(id), Some(swatch_key.clone())));
     let name: El = if s.group_renaming == Some(id) {
         kit::field::rename(kit::field::inline("group-rename", &s.rename, |s: &mut State| &mut s.rename), |s: &mut State| s.finish_group_rename(), |s: &mut State| s.group_renaming = None)
     } else {

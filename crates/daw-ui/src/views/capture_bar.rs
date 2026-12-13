@@ -31,7 +31,7 @@ impl State {
 /// A knob of a built-in swept from its lowest to its highest in even steps.
 pub fn sweep_of(b: &daw_core::Builtin, param: usize) -> Option<Sweep> {
     let p = b.params().get(param)?;
-    let values = (0..STEPS).map(|i| p.denormalise(i as f32 / (STEPS - 1) as f32) as f64).collect();
+    let values = (0..STEPS).map(|i| p.denormalize(i as f32 / (STEPS - 1) as f32) as f64).collect();
     let start = (b.get(param).unwrap_or(p.default) - p.min) / (p.max - p.min).max(1e-9);
     use daw_core::fx::Unit;
     let (unit, k) = match p.unit {

@@ -99,7 +99,7 @@ impl View {
         let values: Vec<f64> = (0..kind.params.len()).map(|pos| params.get(pos)).collect();
         let builtin = kind.with_values(&params.template(), &values);
         let ui = FxUi::default();
-        let meters = meters::Meters::new(params.rate(), ui.analyser);
+        let meters = meters::Meters::new(params.rate(), ui.analyzer);
         let asset = kind.params.iter().position(|p| matches!(p.what, What::Asset { .. }));
         let mut v = View { params, kind, values, builtin, ui, spare: TextEdit::default(), notice: None, touched: Vec::new(), before: None, heard: None, meters, busy: false, popup: None, ticked: None, asset, file: None, capture: None };
         v.follow_file();
@@ -135,7 +135,7 @@ impl View {
     /// whether any value changed.
     fn refresh(&mut self) -> bool {
         let params = self.params.clone();
-        self.busy = params.watch().is_some_and(|w| self.meters.follow(w, self.ui.analyser, params.rate(), &self.ui.fx_lives));
+        self.busy = params.watch().is_some_and(|w| self.meters.follow(w, self.ui.analyzer, params.rate(), &self.ui.fx_lives));
         let mut changed = false;
         for (pos, v) in self.values.iter_mut().enumerate() {
             let now = self.params.get(pos);
@@ -663,7 +663,7 @@ mod tests {
         v.change_builtin(None, 0, "", Gesture::Begin, set(2.0));
         assert_eq!(pulse(p.template.get()), 2.0);
         v.change_builtin(None, 0, "", Gesture::Cancel, |_| {});
-        assert_eq!((pulse(p.template.get()), pulse(v.builtin)), (0.5, 0.5), "a cancelled gesture puts it back");
+        assert_eq!((pulse(p.template.get()), pulse(v.builtin)), (0.5, 0.5), "a canceled gesture puts it back");
     }
 
     #[test]

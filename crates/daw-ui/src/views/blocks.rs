@@ -211,7 +211,7 @@ fn cables(chain: &[FxSlot]) -> Vec<(From, Option<usize>, f32, bool)> {
     out
 }
 
-/// What a block is, by colour: amps and drive warm, cabs teal, time and motion violet, plugins
+/// What a block is, by color: amps and drive warm, cabs teal, time and motion violet, plugins
 /// by format.
 fn tint(f: &FxSlot) -> Color {
     match &f.builtin {

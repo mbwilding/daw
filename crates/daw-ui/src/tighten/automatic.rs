@@ -233,7 +233,7 @@ impl State {
         }
         let Some(mut job) = self.timing.pending.take() else { return false };
         if rev != job.revision || self.recording.is_some() || job.mode != self.settings.record.guitar_timing {
-            self.notice = Some("Recording kept. Guitar timing cancelled after a change.".into());
+            self.notice = Some("Recording kept. Guitar timing canceled after a change.".into());
             return true;
         }
         if let Some(rx) = &job.result {
@@ -366,7 +366,7 @@ pub fn controls(s: &State) -> Option<El> {
     let p = s.timing.preview.as_ref()?;
     if let Some(reason) = s.timing_changed() {
         return Some(row().key("timing-preview").h(36.0).w_full().center_y().gap(8.0).px(10.0).fill(SIDE())
-            .child(text(format!("{reason} • Reanalyse to update the preview")).font(NAME).color(AMBER()))
+            .child(text(format!("{reason} • Reanalyze to update the preview")).font(NAME).color(AMBER()))
             .child(text_button("timing-cancel", "Cancel", None).on_press(|s: &mut State| s.cancel_timing())));
     }
     let n: usize = p.passes.iter().map(|v| v.points.iter().filter(|a| a.movement(p.amount(v)) != 0.0).count()).sum();

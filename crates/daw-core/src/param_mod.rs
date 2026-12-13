@@ -29,7 +29,7 @@ pub enum Direction {
     Down,
     /// Either side of it.
     #[default]
-    Centred,
+    Centered,
     /// Above it only.
     Up,
 }
@@ -42,7 +42,7 @@ impl Direction {
         } else if v > 0.5 {
             Direction::Up
         } else {
-            Direction::Centred
+            Direction::Centered
         }
     }
 
@@ -51,7 +51,7 @@ impl Direction {
         strength
             * match self {
                 Direction::Down => x - 1.0,
-                Direction::Centred => x - 0.5,
+                Direction::Centered => x - 0.5,
                 Direction::Up => x,
             }
     }
@@ -196,7 +196,7 @@ mod tests {
 
     #[test]
     fn an_lfo_moves_the_parameter_around_its_base_as_its_direction_says() {
-        let lfo = ModLfo { shape: LfoShape::Sine, speed: 1.0, sync: false, phase: 0.0, strength: 0.5, direction: Direction::Centred };
+        let lfo = ModLfo { shape: LfoShape::Sine, speed: 1.0, sync: false, phase: 0.0, strength: 0.5, direction: Direction::Centered };
         let mut m = ParamMod::new(3, 0.5);
         m.lfo = Some(lfo);
         assert!((m.value(0.0, 0.0, 0.0, None) - 0.25).abs() < 1e-9);

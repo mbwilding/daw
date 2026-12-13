@@ -50,7 +50,7 @@ impl State {
 
     /// Add a built-in instrument to the end of track `id`'s chain, as any effect is added.
     pub fn add_instrument(&mut self, id: TrackId, kind: &str) {
-        let i = if kind == "Sampler" { Instrument::Sampler(Default::default()) } else { Instrument::Synthesiser(Default::default()) };
+        let i = if kind == "Sampler" { Instrument::Sampler(Default::default()) } else { Instrument::Synthesizer(Default::default()) };
         self.add_slot(Some(id), &format!("Add {}", i.name()), FxSlot::instrument(i));
         self.fx_master = false;
         self.selected = Some(id);
@@ -136,7 +136,7 @@ pub fn empty(id: TrackId) -> El {
         .child(
             row()
                 .gap(8.0)
-                .child(text_button("add-synth", "Synthesiser", Some(VIOLET())).on_press(move |s: &mut State| s.add_instrument(id, "Synthesiser")))
+                .child(text_button("add-synth", "Synthesizer", Some(VIOLET())).on_press(move |s: &mut State| s.add_instrument(id, "Synthesizer")))
                 .child(text_button("add-sampler", "Sampler", Some(CYAN())).on_press(move |s: &mut State| s.add_instrument(id, "Sampler")))
                 .child(text_button("add-instrument-plugin", "Plugin…", None).on_press_tx(move |s: &mut State, tx: &mut rune_ui::Tx| super::fx::instrument_menu(s, id, "add-instrument-plugin", tx))),
         )
@@ -152,7 +152,7 @@ pub fn view(s: &State, at: Inst, f: &FxSlot, i: &Instrument) -> El {
         .child(el().grow(1.0))
         .child(super::fx_kit::full_screen_button(s.fx_full));
     match i {
-        Instrument::Synthesiser(syn) => super::synthesiser::view(s, at, syn, head),
+        Instrument::Synthesizer(syn) => super::synthesizer::view(s, at, syn, head),
         Instrument::Sampler(x) => col().gap(8.0).min_w(0.0).child(head).child(sampler_panel(at, x)),
     }
 }

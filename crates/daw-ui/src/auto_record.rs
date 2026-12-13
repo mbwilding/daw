@@ -158,7 +158,7 @@ impl Recorder {
         if self.override_mode.or_else(|| p.auto_mode(owner)) != Some(Mode::LatchPreview) || !matches!(target, Target::Param { .. }) || !value.is_finite() {
             return false;
         }
-        if !p.lanes(owner).is_some_and(|lanes| lanes.iter().any(|l| l.target == target && !l.off && !l.normalised && !l.curve.points.is_empty())) {
+        if !p.lanes(owner).is_some_and(|lanes| lanes.iter().any(|l| l.target == target && !l.off && !l.normalized && !l.curve.points.is_empty())) {
             return false;
         }
         self.latch(owner, target, value);
@@ -182,7 +182,7 @@ impl Recorder {
             let project = view.to_mut();
             if let Some(lanes) = project.lanes_mut(owner) {
                 if matches!(target, Target::Param { .. }) {
-                    if let Some(lane) = lanes.iter_mut().find(|l| l.target == target && !l.off && !l.normalised) {
+                    if let Some(lane) = lanes.iter_mut().find(|l| l.target == target && !l.off && !l.normalized) {
                         lane.items.clear();
                         lane.curve.points.clear();
                         lane.curve.insert(Point::new(0.0, value));
@@ -384,7 +384,7 @@ impl Recorder {
             };
             let (min, max) = lane.range();
             if matches!(target, Target::Param { .. }) {
-                if lane.normalised || lane.curve.points.is_empty() { return Err("The plug-in envelope changed during preview"); }
+                if lane.normalized || lane.curve.points.is_empty() { return Err("The plug-in envelope changed during preview"); }
             } else if !(min..=max).contains(&point) { return Err(blocked); }
             if lane.curve.points.is_empty() && at > 0.0 {
                 lane.curve.insert(Point::new(0.0, rest).shaped(daw_core::Shape::Square));
@@ -502,10 +502,10 @@ mod tests {
         assert!(!recorder.preview_param(&p, owner, target, -12.0));
         let mut lane = Lane::new(target);
         lane.curve.insert(Point::new(0.0, -3.0));
-        lane.normalised = true;
+        lane.normalized = true;
         p.tracks[0].automation.push(lane);
         assert!(!recorder.preview_param(&p, owner, target, -12.0));
-        p.tracks[0].automation[0].normalised = false;
+        p.tracks[0].automation[0].normalized = false;
         assert!(recorder.preview_param(&p, owner, target, -12.0));
         let mut view = std::borrow::Cow::Borrowed(&p);
         recorder.overlay(&mut view);
@@ -591,7 +591,7 @@ mod tests {
     #[test]
     fn latch_carries_on_after_release_and_overwrites_what_was_there() {
         let (mut p, id) = project(Mode::Latch);
-        p.tracks[0].automation.push(Lane { target: Target::Pan, curve: daw_core::Curve::new(vec![Point::new(0.0, 0.0), Point::new(2.0, 1.0), Point::new(10.0, -1.0)]), off: false, items: Vec::new(), trim: false, normalised: false });
+        p.tracks[0].automation.push(Lane { target: Target::Pan, curve: daw_core::Curve::new(vec![Point::new(0.0, 0.0), Point::new(2.0, 1.0), Point::new(10.0, -1.0)]), off: false, items: Vec::new(), trim: false, normalized: false });
         let mut r = Recorder::default();
         r.moved(&mut p, &Edit::Pan { id, pan: 0.5 }, false, 1.0);
         for k in 2..=5 {

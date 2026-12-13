@@ -198,7 +198,7 @@ fn fits(s: &State, width: f32) -> (bool, bool) {
     (full, width >= room + summary)
 }
 
-fn status(s: &State, summarise: bool, compact: bool) -> El {
+fn status(s: &State, summarize: bool, compact: bool) -> El {
     let (summary, ok) = s.device_summary();
     let cpu = row()
         .key("cpu-meter")
@@ -216,7 +216,7 @@ fn status(s: &State, summarise: bool, compact: bool) -> El {
         .help(format!("{summary} · Click for Audio Settings"))
         .on_press(|s: &mut State| s.open_audio_settings())
         .on_secondary_press(|s: &mut State, _, _| s.open_audio_settings());
-    if compact || !summarise {
+    if compact || !summarize {
         p = p.child(crate::kit::dot(if ok { TEAL() } else { AMBER() }, 8.0));
     } else {
         p = p.child(text(summary).font(MONO).color(if ok { DIM() } else { AMBER_TEXT() }));
@@ -226,7 +226,7 @@ fn status(s: &State, summarise: bool, compact: bool) -> El {
 
 pub fn view(s: &State, width: f32, chrome: rune_ui::ChromeInsets) -> El {
     let width = width - chrome.leading - chrome.trailing;
-    let (full, summarise) = fits(s, width);
+    let (full, summarize) = fits(s, width);
     let dirty = if s.history.dirty() { " •" } else { "" };
     let available = width - if s.collab.is_some() { 120.0 } else { 0.0 };
     let compact = available < 1300.0;
@@ -247,7 +247,7 @@ pub fn view(s: &State, width: f32, chrome: rune_ui::ChromeInsets) -> El {
         .child(brand.key("project-title")).child(menu_bar(full)).child(el().grow(1.0))
         .children((!stacked).then(|| transport(s, compact)))
         .children((!stacked).then(|| time(s, compact)))
-        .child(el().grow(1.0)).children(crate::views::collab::pill(s)).child(status(s, summarise, compact));
+        .child(el().grow(1.0)).children(crate::views::collab::pill(s)).child(status(s, summarize, compact));
     col().key("toolbar").w_full()
         .gap(4.0).fill(PANEL().alpha(0.78)).backdrop_blur(crate::theme::blur(18.0)).child(head)
         .children(stacked.then(|| crate::kit::scroll_bar_x(row().key("transport-row").w_full().px(pad).pb(5.0).center_y().gap(8.0).scroll_x()
@@ -309,7 +309,7 @@ mod tests {
             s.project.name = "A very long project name with a lot of detail".into();
             let mut rt = rune_ui::Runtime::new(s, crate::app::view, (width, 720.0), rune_ui::Env::new(true, 1.0));
             for i in 0..3 { rt.frame(i as f64); }
-            for key in ["status", "record", "play-rate", "tap-tempo", "track-colour-reset", "track-colour-more", "track-swatch-0"] {
+            for key in ["status", "record", "play-rate", "tap-tempo", "track-color-reset", "track-color-more", "track-swatch-0"] {
                 let [x, _, w, _] = crate::cursor::rect(&rt, key);
                 assert!(x >= 0.0 && x + w <= width + 1.0, "{key} outside {width} at {x} + {w}");
             }

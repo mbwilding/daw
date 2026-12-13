@@ -4,7 +4,7 @@
 pub use daw_gui::fx_view::*;
 use crate::app::State;
 use daw_core::TrackId;
-use daw_core::fx::{AnalyserSettings, Builtin, Trigger};
+use daw_core::fx::{AnalyzerSettings, Builtin, Trigger};
 use daw_engine::Analysis;
 
 /// The reference spectra kept on disk, read the first time they're wanted.
@@ -45,10 +45,10 @@ fn eq_open(s: &State) -> bool {
     s.dock == crate::app::Dock::Fx && matches!(focused(s), Some((_, _, Builtin::Eq(_))))
 }
 
-/// What the analyser should measure: as this person set it, frozen while grabbing after a
+/// What the analyzer should measure: as this person set it, frozen while grabbing after a
 /// hover, and with what drives the detector while a side chain EQ is shown.
-pub fn analyser_wanted(s: &State) -> AnalyserSettings {
-    let mut a = s.fx_ui.analyser;
+pub fn analyzer_wanted(s: &State) -> AnalyzerSettings {
+    let mut a = s.fx_ui.analyzer;
     if s.fx_ui.fx_view.hover_grab {
         a.freeze = true;
     }
@@ -127,7 +127,7 @@ pub fn tick(s: &mut State, analysis: &Analysis, comparing: bool, dt: f32) -> boo
 /// on disk.
 pub fn keep_reference(s: &mut State, name: String) {
     load_refs(s);
-    let r = Reference::take(name, &s.fx_ui.fx_view.last, s.fx_ui.analyser);
+    let r = Reference::take(name, &s.fx_ui.fx_view.last, s.fx_ui.analyzer);
     match s.fx_ui.fx_view.refs.iter_mut().find(|x| x.name == r.name) {
         Some(x) => *x = r,
         None => s.fx_ui.fx_view.refs.push(r),

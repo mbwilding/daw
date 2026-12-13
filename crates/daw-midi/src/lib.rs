@@ -1,4 +1,4 @@
-//! MIDI item operations: scales and chords, quantise and transpose, and turning played or
+//! MIDI item operations: scales and chords, quantize and transpose, and turning played or
 //! recorded messages into notes.
 
 pub use daw_core::smf;
@@ -70,7 +70,7 @@ pub fn chord(root: u8, kind: Chord, key: Option<Key>) -> Vec<u8> {
 
 /// Move the starts of `which` notes towards the grid of `step` beats, where `anchor` is the
 /// timeline beat at the source's start. `strength` 1 snaps them fully.
-pub fn quantise(notes: &mut [Note], which: &[usize], step: f64, anchor: f64, strength: f64) {
+pub fn quantize(notes: &mut [Note], which: &[usize], step: f64, anchor: f64, strength: f64) {
     for &i in which {
         let Some(n) = notes.get_mut(i) else { continue };
         let target = ((anchor + n.start) / step).round() * step - anchor;
@@ -303,11 +303,11 @@ mod tests {
     }
 
     #[test]
-    fn quantise_and_transpose_change_only_the_chosen_notes() {
+    fn quantize_and_transpose_change_only_the_chosen_notes() {
         let mut notes = vec![n(0.1, 60), n(1.2, 62), n(2.3, 64)];
-        quantise(&mut notes, &[0, 2], 0.5, 0.0, 1.0);
+        quantize(&mut notes, &[0, 2], 0.5, 0.0, 1.0);
         assert_eq!(notes.iter().map(|n| n.start).collect::<Vec<_>>(), vec![0.0, 1.2, 2.5]);
-        quantise(&mut notes, &[1], 1.0, 0.5, 0.5);
+        quantize(&mut notes, &[1], 1.0, 0.5, 0.5);
         assert!((notes[1].start - 1.35).abs() < 1e-9);
         let c = Key { root: 0, scale: Scale::Major };
         assert!(transpose(&mut notes, &[0, 1, 2], 1, Some(c)));

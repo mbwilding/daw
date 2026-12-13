@@ -105,8 +105,8 @@ pub enum SpectrumOp {
     ClearLf(usize),
     Saw,
     /// Each of the lowest `bins` on or off at a saw's level, or at half too with `half`.
-    RandomiseLow { bins: usize, half: bool, seed: u64 },
-    RandomiseAll(u64),
+    RandomizeLow { bins: usize, half: bool, seed: u64 },
+    RandomizeAll(u64),
     Gaps(u64),
     ProgressiveFade,
     OctaveUp,
@@ -152,14 +152,14 @@ impl Spectrum {
             SpectrumOp::ClearHf(bin) => self.mag[(bin + 1).min(BINS)..].fill(0.0),
             SpectrumOp::ClearLf(bin) => self.mag[..bin.min(BINS)].fill(0.0),
             SpectrumOp::Saw => self.mag.iter_mut().enumerate().for_each(|(b, m)| *m = saw_level(b)),
-            SpectrumOp::RandomiseLow { bins, half, seed } => {
+            SpectrumOp::RandomizeLow { bins, half, seed } => {
                 let mut rng = Rng::new(seed);
                 let steps = if half { 3 } else { 2 };
                 for (b, m) in self.mag.iter_mut().enumerate().take(bins) {
                     *m = saw_level(b) * rng.below(steps) as f32 / (steps - 1) as f32;
                 }
             }
-            SpectrumOp::RandomiseAll(seed) => {
+            SpectrumOp::RandomizeAll(seed) => {
                 let mut rng = Rng::new(seed);
                 self.mag.iter_mut().enumerate().for_each(|(b, m)| *m = saw_level(b) * rng.unit());
             }
@@ -229,7 +229,7 @@ impl Fourier {
         Fourier { fwd, inv, buf: vec![Complex::default(); CYCLE], scratch }
     }
 
-    pub fn analyse(&mut self, frame: &Frame) -> Spectrum {
+    pub fn analyze(&mut self, frame: &Frame) -> Spectrum {
         for (b, s) in self.buf.iter_mut().zip(frame) {
             *b = Complex::new(*s, 0.0);
         }
@@ -243,7 +243,7 @@ impl Fourier {
         spec
     }
 
-    pub fn synthesise(&mut self, spec: &Spectrum, frame: &mut Frame) {
+    pub fn synthesize(&mut self, spec: &Spectrum, frame: &mut Frame) {
         self.buf.fill(Complex::default());
         let half = CYCLE as f32 / 2.0;
         for h in 0..BINS {
@@ -258,18 +258,18 @@ impl Fourier {
     }
 
     pub fn edit(&mut self, frame: &mut Frame, f: impl FnOnce(&mut Spectrum)) {
-        let mut spec = self.analyse(frame);
+        let mut spec = self.analyze(frame);
         f(&mut spec);
-        self.synthesise(&spec, frame);
+        self.synthesize(&spec, frame);
     }
 }
 
 pub fn spectrum(frame: &Frame) -> Spectrum {
-    Fourier::new().analyse(frame)
+    Fourier::new().analyze(frame)
 }
 
 pub fn set_spectrum(frame: &mut Frame, spec: &Spectrum) {
-    Fourier::new().synthesise(spec, frame);
+    Fourier::new().synthesize(spec, frame);
 }
 
 /// Runs an FFT menu item on one frame.
@@ -305,7 +305,7 @@ pub fn cell(grid: usize) -> usize {
 /// Draws `tool` across the samples in `cell` at the pointer's height `value` (−1 to 1). Linear
 /// and Curved join the cell's ends and ignore `value`; Nudge shifts by it, clipping at ±1;
 /// Noise adds noise when it's positive and smooths it away when negative; Mirror copies the
-/// cell to the opposite side of the frame's centre.
+/// cell to the opposite side of the frame's center.
 pub fn draw(frame: &mut Frame, cell: Range<usize>, tool: Tool, value: f32) {
     let cell = cell.start.min(CYCLE)..cell.end.min(CYCLE);
     if cell.is_empty() {
@@ -352,7 +352,7 @@ pub fn draw(frame: &mut Frame, cell: Range<usize>, tool: Tool, value: f32) {
 /// sample this many times, both given the grid size.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Process {
-    Normalise,
+    Normalize,
     RemoveDc,
     FlipVertical,
     FlipHorizontal,
@@ -374,7 +374,7 @@ fn scale(frame: &mut Frame, g: f32) {
 
 fn process_with(frame: &mut Frame, op: Process, fourier: &mut Option<Fourier>) {
     match op {
-        Process::Normalise => {
+        Process::Normalize => {
             let p = peak(frame);
             if p > 1e-9 {
                 scale(frame, 1.0 / p);
@@ -429,8 +429,8 @@ pub fn process_all(table: &mut [Frame], op: Process) {
     table.iter_mut().for_each(|f| process_with(f, op, &mut fourier));
 }
 
-/// Normalise Same: one gain for every frame, from the loudest.
-pub fn normalise_same(table: &mut [Frame]) {
+/// Normalize Same: one gain for every frame, from the loudest.
+pub fn normalize_same(table: &mut [Frame]) {
     let p = table.iter().map(peak).fold(0.0, f32::max);
     if p > 1e-9 {
         table.iter_mut().for_each(|f| scale(f, 1.0 / p));
@@ -488,7 +488,7 @@ impl Part {
 pub fn copy_part(table: &mut [Frame], from: usize, part: Part) {
     let Some(src) = table.get(from) else { return };
     let mut fourier = Fourier::new();
-    let src = fourier.analyse(src);
+    let src = fourier.analyze(src);
     for (i, frame) in table.iter_mut().enumerate() {
         if i != from {
             fourier.edit(frame, |s| part.take(s, &src));
@@ -508,7 +508,7 @@ pub fn part_from(table: &mut [Frame], other: &[Frame], part: Part) {
     let (n, m) = (table.len(), other.len());
     let mut fourier = Fourier::new();
     for i in 0..n {
-        let src = fourier.analyse(&other[other_index(i, n, m)]);
+        let src = fourier.analyze(&other[other_index(i, n, m)]);
         fourier.edit(&mut table[i], |s| part.take(s, &src));
     }
 }
@@ -521,7 +521,7 @@ pub fn subtract_spectra(table: &mut [Frame], other: &[Frame]) {
     let (n, m) = (table.len(), other.len());
     let mut fourier = Fourier::new();
     for i in 0..n {
-        let src = fourier.analyse(&other[other_index(i, n, m)]);
+        let src = fourier.analyze(&other[other_index(i, n, m)]);
         fourier.edit(&mut table[i], |s| s.mag.iter_mut().zip(&src.mag).for_each(|(a, b)| *a = (*a - b).max(0.0)));
     }
 }
@@ -561,7 +561,7 @@ pub fn blur_bins(table: &mut [Frame], grid: usize, part: Part) {
 pub fn blur_frames(table: &mut [Frame], grid: usize, part: Part) {
     let r = blur_radius(grid);
     let mut fourier = Fourier::new();
-    let old: Vec<Spectrum> = table.iter().map(|f| fourier.analyse(f)).collect();
+    let old: Vec<Spectrum> = table.iter().map(|f| fourier.analyze(f)).collect();
     let n = old.len();
     for (f, frame) in table.iter_mut().enumerate() {
         let mut s = old[f];
@@ -571,7 +571,7 @@ pub fn blur_frames(table: &mut [Frame], grid: usize, part: Part) {
                 Part::Phases => s.phase[b] = smooth(n, f, r, true, |k| old[k].phase[b]),
             }
         }
-        fourier.synthesise(&s, frame);
+        fourier.synthesize(&s, frame);
     }
 }
 
@@ -787,7 +787,7 @@ pub fn sort(table: &mut [Frame], by: SortBy) {
         }
         _ => {
             let mut fourier = Fourier::new();
-            let keys: Vec<f32> = table.iter().map(|f| sort_key(&fourier.analyse(f), by)).collect();
+            let keys: Vec<f32> = table.iter().map(|f| sort_key(&fourier.analyze(f), by)).collect();
             let mut order: Vec<usize> = (0..table.len()).collect();
             order.sort_by(|&a, &b| keys[a].total_cmp(&keys[b]));
             permute(table, &order);
@@ -822,7 +822,7 @@ pub fn morph(table: &mut Vec<Frame>, mode: Morph) -> Option<Vec<usize>> {
         _ => table
             .iter()
             .map(|f| {
-                let mut s = fourier.analyse(f);
+                let mut s = fourier.analyze(f);
                 match mode {
                     Morph::SpectralZeroFundamental => s.phase[0] = 0.0,
                     Morph::SpectralZeroPhases => s.phase.fill(0.0),
@@ -851,13 +851,13 @@ pub fn morph(table: &mut Vec<Frame>, mode: Morph) -> Option<Vec<usize>> {
                     s.mag[h] = lerp(sa.mag[h], sb.mag[h], t);
                     s.phase[h] = lerp_phase(sa.phase[h], sb.phase[h], t);
                 }
-                fourier.synthesise(&s, &mut table[j]);
+                fourier.synthesize(&s, &mut table[j]);
             }
         }
     }
     if matches!(mode, Morph::SpectralZeroFundamental | Morph::SpectralZeroPhases) {
         for (s, &k) in spectra.iter().zip(&keys) {
-            fourier.synthesise(s, &mut table[k]);
+            fourier.synthesize(s, &mut table[k]);
         }
     }
     Some(keys)
@@ -886,7 +886,7 @@ pub enum Import {
     ZeroSnap,
     /// Follows the pitch, a cycle of its length at a time.
     Follow,
-    /// Resynthesises the harmonics of the average pitch tuned to the nearest note.
+    /// Resynthesizes the harmonics of the average pitch tuned to the nearest note.
     Estimate,
     /// Cycles of the average pitch's length, one after another.
     Average,
@@ -935,7 +935,7 @@ fn cut_constant(mono: &[f32], period: f64) -> Vec<Frame> {
     (0..count).map(|k| cut(mono, k as f64 * period, period, false)).collect()
 }
 
-/// The period near `guess` of the cycle starting at `pos`, by normalised autocorrelation.
+/// The period near `guess` of the cycle starting at `pos`, by normalized autocorrelation.
 fn local_period(mono: &[f32], pos: f64, guess: f64) -> Option<f64> {
     let start = pos as usize;
     let win = (2.0 * guess) as usize;
@@ -1024,7 +1024,7 @@ fn estimate(mono: &[f32], rate: f32, period: f64) -> Vec<Frame> {
                 spec.phase[h] = wrap(((im.atan2(re) + FRAC_PI_2) / TAU64) as f32);
             }
             let mut frame = [0.0; CYCLE];
-            fourier.synthesise(&spec, &mut frame);
+            fourier.synthesize(&spec, &mut frame);
             frame
         })
         .collect()
@@ -1052,7 +1052,7 @@ fn import_fft(mono: &[f32], size: usize) -> Vec<Frame> {
                 spec.phase[h] = wrap((c.arg() + PI / 2.0) / TAU);
             }
             let mut frame = [0.0; CYCLE];
-            fourier.synthesise(&spec, &mut frame);
+            fourier.synthesize(&spec, &mut frame);
             frame
         })
         .collect()
@@ -1099,7 +1099,7 @@ pub fn single_cycles<'a>(files: impl IntoIterator<Item = &'a [f32]>) -> Vec<Fram
     files.into_iter().take(MAX_FRAMES).map(single_cycle).collect()
 }
 
-/// A table from greyscale pixel rows: each column (at most 256, spread across a wider image)
+/// A table from grayscale pixel rows: each column (at most 256, spread across a wider image)
 /// becomes a frame read top to bottom, black silent and white full scale.
 pub fn import_image(pixels: &[u8], width: usize, height: usize) -> Option<Vec<Frame>> {
     if width == 0 || height == 0 || pixels.len() < width * height {
@@ -1198,7 +1198,7 @@ mod tests {
     #[test]
     fn single_processes() {
         let mut f = sine(1, 0.25, 0.0);
-        process(&mut f, Process::Normalise);
+        process(&mut f, Process::Normalize);
         assert!((peak(&f) - 1.0).abs() < 1e-6);
 
         let mut f = saw();
@@ -1234,7 +1234,7 @@ mod tests {
         assert!(f.chunks(8).all(|c| c.iter().all(|v| *v == c[0])));
 
         let mut t = vec![sine(1, 0.5, 0.0), sine(1, 0.25, 0.0)];
-        normalise_same(&mut t);
+        normalize_same(&mut t);
         assert!((peak(&t[0]) - 1.0).abs() < 1e-5 && (peak(&t[1]) - 0.5).abs() < 1e-5);
     }
 
@@ -1281,7 +1281,7 @@ mod tests {
         t.apply(SpectrumOp::RepeatGroup(2));
         assert!(t.mag[3] == s.mag[0] && t.mag[5] == s.mag[2] && t.mag[6] == s.mag[0]);
         let mut t = s;
-        t.apply(SpectrumOp::RandomiseLow { bins: 8, half: true, seed: 1 });
+        t.apply(SpectrumOp::RandomizeLow { bins: 8, half: true, seed: 1 });
         assert!(t.mag[..8].iter().enumerate().all(|(b, m)| [0.0, 0.5, 1.0].iter().any(|k| (m - k * saw_level(b)).abs() < 1e-6)));
         assert_eq!(t.mag[8..], s.mag[8..]);
         let mut t = s;
