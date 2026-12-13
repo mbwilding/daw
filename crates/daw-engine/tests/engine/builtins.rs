@@ -13,6 +13,35 @@ fn clip(f: impl Fn(f32) -> f32) -> Arc<Clip> {
     Arc::new(Clip::from_planes("in.wav", RATE, [wave.clone(), wave]))
 }
 
+#[test]
+fn spectral_placements_and_key_changes_do_not_allocate() {
+    use daw_core::fx::{Eq, EqBand, Placement, Resolution};
+    let mut eq = Eq { resolution: Resolution::Medium, ..Eq::default() };
+    for placement in [Placement::Stereo, Placement::Left, Placement::Right, Placement::Mid, Placement::Side] {
+        eq.add(EqBand { placement, keyed: true, dynamic: true, spectral: true, threshold_db: -45.0,
+            range_db: -6.0, ..EqBand::at(1500.0, 0.0) });
+    }
+    let mut fx = daw_dsp::Fx::new(&Builtin::Eq(eq), RATE as f32, 120.0);
+    assert_eq!(fx.latency(), 2048);
+    let mut key = [0.0; 512];
+    for (i, frame) in key.as_chunks_mut::<2>().0.iter_mut().enumerate() {
+        let x = (std::f32::consts::TAU * i as f32 / 32.0).sin();
+        *frame = [0.5 * x, -0.25 * x];
+    }
+    assert_no_alloc::assert_no_alloc(|| {
+        for i in 0..48 {
+            let mut audio = key;
+            if i == 24 {
+                eq.bands[2].placement = Placement::Side;
+                fx.configure(&Builtin::Eq(eq));
+            }
+            if i % 3 == 0 { fx.process(&mut audio); }
+            else { fx.process_keyed(&mut audio, &key); }
+            assert!(audio.iter().all(|s| s.is_finite()));
+        }
+    });
+}
+
 fn tone() -> Arc<Clip> {
     clip(|t| 0.5 * (t * 220.0 * std::f32::consts::TAU).sin())
 }

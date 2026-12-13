@@ -246,3 +246,9 @@ Each processor gets opposing left and right sines at amplitude 0.25, 48 kHz, in 
 Both bells used 1 kHz, +6 dB and displayed Q of 1. The curves differ away from the centre. The width comparison covers the global setting only.
 
 At 11 kHz, the third harmonic folds to 15 kHz. With +18 dB drive the built-in Saturation measured -15.5 dBc there at normal quality and -125.8 dBc at 4x, adding 39 frames of latency. Saturn 2 at its initial settings measured -47.3 dBc. Its transfer curve and drive differ, so these values cannot rank the processors. This test isolates one frequency component. It does not establish full-band alias rejection or mix equivalence.
+
+### Spectral EQ placement
+
+The probe also runs a 1 kHz spectral bell at Q 1, threshold -36 dB and range -6 dB. With opposite signals on the two channels there is no mid content. Mid measured 0.00 dB of change to two decimal places at all six frequencies. Stereo and Side both measured -5.96 dB at 1 kHz and -1.87 dB at 500 Hz and 2 kHz. All three reported 2,048 frames at 48 kHz with medium resolution.
+
+The DSP tests also drive both components at the same frequency in quadrature, with the selected component alternately above and below threshold. This catches detectors that listen to the wrong channel even when gain is applied to the right one. The engine allocation test changes placement and alternates internal and external detection during processing.

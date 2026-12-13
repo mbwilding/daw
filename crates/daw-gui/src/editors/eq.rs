@@ -316,7 +316,7 @@ fn band_menu_at<S: FxHost>(s: &mut S, tx: &mut Tx, at: rune_ui::PointerPress, ow
         .submenu_enabled("Slope", slopes, b.shape.has_slope())
         .item(PopupItem::new("dynamic", "Make dynamic").checked(b.dynamic))
         .item(PopupItem::new("spectral", "Make spectral").checked(b.spectral).enabled(b.dynamic))
-        .item(PopupItem::new("audition", "Audition").checked(b.audition).enabled(b.dynamic))
+        .item(PopupItem::new("audition", "Audition").checked(b.audition && !b.spectral).enabled(b.dynamic && !b.spectral))
         .separator()
         .item(PopupItem::new("copy", "Copy"))
         .item(PopupItem::new("paste", "Paste").enabled(s.ui().eq_clipboard.is_some()));
@@ -365,6 +365,7 @@ pub fn act<S: FxHost>(s: &mut S, owner: Option<TrackId>, slot: usize, i: usize, 
         "spectral" => {
             let b = &mut e.bands[i];
             b.spectral = !b.spectral;
+            if b.spectral { b.audition = false; }
             if b.spectral && b.tilt == 0.0 {
                 b.tilt = SPECTRAL_TILT;
             }
@@ -562,7 +563,7 @@ fn band_panel<S: FxHost>(s: &S, owner: Option<TrackId>, slot: usize, e: &Eq) -> 
     });
     let mut more = Vec::new();
     if band.dynamic {
-        toggles.push(toggle("eq-spectral", "Spectral", band.spectral, c, "Move each frequency in the band on its own, so only the loud ones come down", move |s: &mut S| act(s, owner, slot, i, "spectral")));
+        toggles.push(toggle("eq-spectral", "Spectral", band.spectral, c, "Detect and adjust individual frequencies in the selected stereo, left, right, mid or side signal", move |s: &mut S| act(s, owner, slot, i, "spectral")));
         if owner.is_some() {
             toggles.push(toggle("eq-key", "Key", band.keyed, CYAN(), "Listen to the sidechain key", move |s: &mut S| act(s, owner, slot, i, "key")));
         }

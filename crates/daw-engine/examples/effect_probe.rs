@@ -1,6 +1,6 @@
 //! Compare native and installed processors on identical steady-state signals.
 //! Pass VST3 paths as arguments. No scanning or installation is needed.
-use daw_core::fx::{Builtin, Eq, EqBand, Oversampling, Saturation, Utility};
+use daw_core::fx::{Builtin, Eq, EqBand, Oversampling, Placement, Resolution, Saturation, Utility};
 use std::time::Instant;
 
 const RATE: usize = 48_000;
@@ -55,6 +55,15 @@ fn main() {
         let mut fx = daw_dsp::Fx::new(&b, RATE as f32, 120.0);
         let name = if matches!(&b, Builtin::Saturation(v) if v.oversampling == Oversampling::X4) { "Saturation 4x" } else { b.kind() };
         measure(name, fx.latency(), |block| fx.process(block));
+    }
+    // The input is entirely side. Mid processing must null against dry
+    // after latency compensation, while Side should match linked Stereo.
+    for placement in [Placement::Stereo, Placement::Mid, Placement::Side] {
+        let mut spectral = Eq { resolution: Resolution::Medium, ..Eq::default() };
+        spectral.add(EqBand { placement, dynamic: true, spectral: true, threshold_db: -36.0,
+            range_db: -6.0, q: 1.0, ..EqBand::at(1000.0, 0.0) });
+        let mut fx = daw_dsp::Fx::new(&Builtin::Eq(spectral), RATE as f32, 120.0);
+        measure(&format!("Spectral {placement:?}"), fx.latency(), |block| fx.process(block));
     }
     for path in std::env::args_os().skip(1) {
         let info = daw_host::describe(daw_host::Format::Vst3, std::path::Path::new(&path)).unwrap().remove(0);

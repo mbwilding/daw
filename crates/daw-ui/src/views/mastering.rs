@@ -1,12 +1,17 @@
 //! A compact serial master rack. It edits the same slots and automation as the routing view.
 use crate::{app::State, kit::{Gesture, text_button}, theme::*};
-use daw_core::{FxSlot, fx::{Builtin, Eq, EqBand, Limiter, Oversampling, SatBand, Saturation, Utility}};
+use daw_core::{FxSlot, fx::{Builtin, Eq, EqBand, Limiter, Oversampling, Placement, SatBand, Saturation, Utility}};
 use rune_ui::{El, PopupItem, PopupMenu, Tx, col, row, text};
 
-fn modules() -> [(&'static str, Builtin); 5] {
+fn modules() -> [(&'static str, Builtin); 6] {
     let mut eq = Eq::default();
     for freq in [160.0, 800.0, 3200.0, 9000.0] {
         eq.add(EqBand { dynamic: true, spectral: true, auto_threshold: true, range_db: -2.0, q: 0.8, ..EqBand::at(freq, 0.0) });
+    }
+    let mut sides = Eq::default();
+    for freq in [3500.0, 9000.0] {
+        sides.add(EqBand { placement: Placement::Side, dynamic: true, spectral: true, auto_threshold: true,
+            threshold_db: -36.0, range_db: -2.0, q: 1.2, ..EqBand::at(freq, 0.0) });
     }
     let mut sat = Saturation { mix: 0.15, oversampling: Oversampling::X2, ..Default::default() };
     for (i, low) in [10.0, 120.0, 800.0, 5000.0].into_iter().enumerate() {
@@ -17,6 +22,7 @@ fn modules() -> [(&'static str, Builtin); 5] {
         ("Centre bass", Builtin::Utility(Utility { mono_below: 100.0, ..Default::default() })),
         ("Exciter", Builtin::Saturation(sat)),
         ("Spectral balance", Builtin::Eq(eq)),
+        ("Side peaks", Builtin::Eq(sides)),
         ("True peak", Builtin::Limiter(Limiter { true_peak: true, ceiling_db: -1.0, oversampling: Oversampling::X2, ..Default::default() })),
     ]
 }
@@ -132,10 +138,10 @@ mod tests {
         let mut s = State::new();
         s.mastering_chain();
         let original = s.project.master.fx.clone();
-        for i in 0..5 {
+        for i in 0..modules().len() {
             insert(&mut s, i);
         }
-        assert_eq!(s.project.master.fx.len(), original.len() + 4);
+        assert_eq!(s.project.master.fx.len(), original.len() + 5);
         assert_eq!(s.project.master.fx.last(), original.last());
         let before = s.project.master.fx.clone();
         s.fx_focus = Some(2);

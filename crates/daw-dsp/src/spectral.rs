@@ -4,13 +4,33 @@
 
 use crate::analog;
 use crate::detect::{Ballistics, Curve, db_fast, to_db};
-use daw_core::fx::{DynamicsMode, EQ_BANDS, Eq, EqBand};
+use daw_core::fx::{DynamicsMode, EQ_BANDS, Eq, EqBand, Placement};
 use rustfft::num_complex::Complex32 as C;
 use rustfft::{Fft, FftPlanner};
 use std::sync::Arc;
 
 /// Below this share of the band's reach a frequency is left alone.
 const REACH: f32 = 0.02;
+
+/// A single complex FFT holds two real spectra, L + jR. The mirrored
+/// conjugate holds L - jR. This also works at DC and Nyquist.
+#[inline]
+fn unpack(x: C, mirror: C) -> [C; 2] {
+    let sum = x + mirror.conj();
+    let diff = x - mirror.conj();
+    [sum * 0.5, C::new(diff.im, -diff.re) * 0.5]
+}
+
+#[inline]
+fn level([l, r]: [C; 2], placement: Placement) -> f32 {
+    match placement {
+        Placement::Stereo => l.norm_sqr().max(r.norm_sqr()).sqrt(),
+        Placement::Left => l.norm(),
+        Placement::Right => r.norm(),
+        Placement::Mid => (l + r).norm() * 0.5,
+        Placement::Side => (l - r).norm() * 0.5,
+    }
+}
 
 struct Band {
     on: bool,
@@ -47,6 +67,8 @@ pub struct Spectral {
     frame: Vec<C>,
     key_frame: Vec<C>,
     gains: Vec<f32>,
+    levels: Vec<f32>,
+    key_remaining: usize,
     bands: Vec<Band>,
     keyed: bool,
 }
@@ -104,6 +126,8 @@ impl Spectral {
             frame: vec![C::default(); n],
             key_frame: vec![C::default(); n],
             gains: vec![0.0; bins],
+            levels: vec![0.0; bins],
+            key_remaining: 0,
             bands: (0..EQ_BANDS).map(|_| band()).collect(),
             keyed: false,
         }
@@ -118,11 +142,14 @@ impl Spectral {
         let n = self.n;
         self.keyed = false;
         for (band, b) in self.bands.iter_mut().zip(&e.bands) {
-            band.on = b.active() && b.is_spectral();
-            if !band.on {
+            let active = b.active() && b.is_spectral();
+            if !active && !band.on { continue }
+            band.on = active;
+            if !band.on || band.settings.placement != b.placement || band.keyed != b.keyed {
+                band.auto = None;
                 band.env.fill(0.0);
                 band.reading = 0.0;
-                continue;
+                if !band.on { continue }
             }
             band.keyed = b.keyed;
             self.keyed |= b.keyed;
@@ -159,16 +186,22 @@ impl Spectral {
         for (i, f) in buf.as_chunks_mut::<2>().0.iter_mut().enumerate() {
             let out = self.output[self.count];
             self.input[n - hop + self.count] = *f;
-            if let Some(k) = key {
-                self.key[n - hop + self.count] = [k[2 * i], k[2 * i + 1]];
-            }
+            // Preserve the source for every sample, even if the external key
+            // starts or stops midway through an analysis window.
+            self.key[n - hop + self.count] = if let Some(k) = key.filter(|_| self.keyed) {
+                self.key_remaining = n;
+                [k[2 * i], k[2 * i + 1]]
+            } else {
+                self.key_remaining = self.key_remaining.saturating_sub(1);
+                *f
+            };
             *f = out;
             self.count += 1;
             if self.count == hop {
                 self.count = 0;
                 self.output.copy_within(hop.., 0);
                 self.output[n - hop..].fill([0.0; 2]);
-                self.work(key.is_some());
+                self.work(self.key_remaining > 0);
                 self.input.copy_within(hop.., 0);
                 self.key.copy_within(hop.., 0);
             }
@@ -190,17 +223,18 @@ impl Spectral {
             }
             self.fft.process_with_scratch(&mut self.key_frame, &mut self.scratch);
         }
-        let level = |x: &[C], i: usize| {
-            let m = x[(n - i) % n].conj();
-            let (l, r) = ((x[i] + m) * 0.5, (x[i] - m) * 0.5);
-            l.norm().max(r.norm()) * calibrate
-        };
+        let mut directional = false;
         self.gains.fill(0.0);
         for band in self.bands.iter_mut().filter(|b| b.on) {
             let heard = if band.keyed && keyed { &self.key_frame } else { &self.frame };
+            let placement = band.settings.placement;
+            directional |= placement != Placement::Stereo;
+            for i in band.from..band.to {
+                self.levels[i] = level(unpack(heard[i], heard[(n - i) % n]), placement) * calibrate;
+            }
             let mut most = 0.0f32;
             let whole = if band.density > 0.0 || band.auto.is_some() {
-                let power: f32 = (band.from..band.to).map(|i| level(heard, i).powi(2) * band.weight[i]).sum();
+                let power: f32 = (band.from..band.to).map(|i| self.levels[i].powi(2) * band.weight[i]).sum();
                 10.0 * power.max(1e-12).log10()
             } else {
                 0.0
@@ -210,13 +244,13 @@ impl Spectral {
                 band.curve.threshold = crate::biquad::auto_threshold(band.settings.threshold_db, *long);
             }
             for i in band.from..band.to {
-                let own = to_db(level(heard, i));
+                let own = to_db(self.levels[i]);
                 let heard = own + (whole - own) * band.density - band.tilt * band.octaves[i];
                 let target = band.curve.gain(heard);
                 let env = band.timing.step(band.env[i], target);
                 band.env[i] = env;
                 let change = env * band.weight[i];
-                self.gains[i] += change;
+                if placement == Placement::Stereo { self.gains[i] += change; }
                 if change.abs() > most.abs() {
                     most = change;
                 }
@@ -230,6 +264,38 @@ impl Spectral {
                 self.frame[i] *= g;
                 if i > 0 && i < n / 2 {
                     self.frame[n - i] *= g;
+                }
+            }
+        }
+        // All detectors hear the original frame. Linked gains commute with
+        // every placement. Apply the other bands in slot order since L/R and
+        // M/S operations need not commute.
+        if directional {
+            for band in self.bands.iter().filter(|b| b.on && b.settings.placement != Placement::Stereo) {
+                for i in band.from..band.to {
+                    let change = band.env[i] * band.weight[i];
+                    if change == 0.0 { continue }
+                    let g = db_fast(change);
+                    let j = (n - i) % n;
+                    let [mut l, mut r] = unpack(self.frame[i], self.frame[j]);
+                    match band.settings.placement {
+                        Placement::Left => l *= g,
+                        Placement::Right => r *= g,
+                        Placement::Mid => {
+                            let delta = (l + r) * (0.5 * (g - 1.0));
+                            l += delta;
+                            r += delta;
+                        }
+                        Placement::Side => {
+                            let delta = (l - r) * (0.5 * (g - 1.0));
+                            l += delta;
+                            r -= delta;
+                        }
+                        Placement::Stereo => continue,
+                    }
+                    let jr = C::new(-r.im, r.re);
+                    self.frame[i] = l + jr;
+                    if i != j { self.frame[j] = (l - jr).conj(); }
                 }
             }
         }
@@ -261,6 +327,70 @@ mod tests {
             s.process(chunk, None);
         }
         buf
+    }
+
+    #[test]
+    fn placement_isolates_the_detector_and_the_processed_signal() {
+        use Placement::*;
+        for placement in [Left, Right, Mid, Side] {
+            let mut e = Eq::default();
+            e.add(EqBand { placement, dynamic: true, spectral: true, threshold_db: -30.0, range_db: -12.0,
+                attack_ms: 1.0, q: 0.5, ..EqBand::at(1500.0, 0.0) });
+            let encode = |a, b| match placement {
+                Left => [a, b],
+                Right => [b, a],
+                Mid => [a + b, a - b],
+                Side => [b + a, b - a],
+                Stereo => unreachable!(),
+            };
+            for gain in [0.5, 0.001] {
+                let input: Vec<_> = (0..16384).flat_map(|i| {
+                    let phase = std::f32::consts::TAU * (i % 32) as f32 / 32.0;
+                    encode(gain * phase.sin(), 0.4 * phase.cos())
+                }).collect();
+                let output = run(&e, &input);
+                let mut peak = 0.0_f32;
+                for (i, &[l, r]) in output.as_chunks::<2>().0.iter().enumerate().skip(8192) {
+                    let (a, b) = match placement {
+                        Left => (l, r),
+                        Right => (r, l),
+                        Mid => ((l + r) * 0.5, (l - r) * 0.5),
+                        Side => ((l - r) * 0.5, (l + r) * 0.5),
+                        Stereo => unreachable!(),
+                    };
+                    let phase = std::f32::consts::TAU * ((i - 2048) % 32) as f32 / 32.0;
+                    assert!((b - 0.4 * phase.cos()).abs() < 1e-5, "{placement:?} leaked");
+                    peak = peak.max(a.abs());
+                }
+                let change = to_db(peak / gain);
+                if gain > 0.1 { assert!(change < -8.0, "{placement:?} {change}"); }
+                else { assert!(change.abs() < 0.1, "{placement:?} {change}"); }
+            }
+        }
+    }
+
+    #[test]
+    fn sidechain_switches_follow_samples_even_inside_a_hop() {
+        let mut e = Eq::default();
+        e.add(EqBand { placement: Placement::Side, keyed: true, dynamic: true, spectral: true,
+            threshold_db: -30.0, range_db: -12.0, attack_ms: 1.0, ..EqBand::at(1500.0, 0.0) });
+        let mut switched = Spectral::with(RATE, daw_core::fx::Resolution::Medium);
+        let mut continuous = Spectral::with(RATE, daw_core::fx::Resolution::Medium);
+        switched.configure(&e, RATE);
+        continuous.configure(&e, RATE);
+        let mut a: Vec<_> = (0..16384).flat_map(|i| {
+            let x = (std::f32::consts::TAU * (i % 32) as f32 / 32.0).sin() * 0.002;
+            [x, -x]
+        }).collect();
+        let mut b = a.clone();
+        let mut key = a.clone();
+        for x in &mut key[138..12346] { *x *= 250.0; }
+        continuous.process(&mut b, Some(&key));
+        switched.process(&mut a[..138], None);
+        switched.process(&mut a[138..12346], Some(&key[138..12346]));
+        assert!(switched.reading(0).unwrap() < -8.0);
+        switched.process(&mut a[12346..], None);
+        assert_eq!(a, b);
     }
 
     #[test]
