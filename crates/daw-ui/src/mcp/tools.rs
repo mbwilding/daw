@@ -111,7 +111,7 @@ fn make() -> Vec<Tool> {
         tool("headless", "Run the daw without its window, with the same project, engine and tools. Only call this when the user asks to work without the window: when no window is open the other tools say so, and the user should usually open daw instead. Optionally open a project.", headless),
         tool("settings", "Read the app settings (audio device, recording), or replace them, which reopens the audio device.", settings),
         tool("import_report", "Show the last project import inventory, warnings and current plug-in status.", import_report),
-        tool("import_settings", "Preview settings from a detected DAW or a portable reaper.ini. Pass the selected indices from the preview to import only those entries.", import_settings),
+        tool("import_settings", "Preview settings and saved FX chains from a detected DAW or a portable reaper.ini. Pass the selected indices from the preview to import only those entries.", import_settings),
         tool("midi_learn", "This machine's MIDI controllers mapped to built-in effect and instrument parameters, as right-clicking a dial and choosing Learn MIDI does: list them, set one (a controller to a parameter, each kept to one mapping, with the part of the parameter's range it covers and whether it's inverted), remove one, or learn (the next controller moved maps to the parameter). Mapped controllers move their parameters as dragging the dial does: shared with collaborators and written by automation, one undo step per movement. The mappings stay on this machine.", midi_learn),
     ]
     .into_iter()
@@ -3014,8 +3014,9 @@ fn import_settings(s: &mut State, a: ImportSettingsArgs, _: &mut Ctx) -> Result<
         for (i, item) in dialog.choices.iter_mut().enumerate() {
             item.selected = indices.contains(&i);
         }
-        let (folders, projects, audio, shortcuts) = s.apply_import(&dialog)?;
-        return Ok(json!({ "folders_added": folders, "projects_added": projects, "audio_settings_changed": audio, "shortcuts_changed": shortcuts }));
+        let r = s.apply_import(&dialog)?;
+        return Ok(json!({ "folders_added": r.folders, "projects_added": r.projects, "audio_settings_changed": r.audio, "shortcuts_changed": r.shortcuts,
+            "fx_chains_added": r.chains.added, "fx_chains_unchanged": r.chains.unchanged, "fx_chains_skipped": r.chains.skipped }));
     }
     let choices: Vec<_> = dialog.choices.iter().enumerate().map(|(index, c)| json!({ "index":index, "category":c.kind.label(), "path":c.path(), "label":crate::views::import_settings::label(s, c) })).collect();
     Ok(json!({ "source":dialog.source.name, "path":dialog.path, "choices":choices }))

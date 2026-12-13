@@ -4,6 +4,15 @@ use daw_session::import_settings::{Choice, Kind, Source, SOURCES, Value};
 use rune_ui::{El, FileDialogOptions, ScrollSpec, Tx, col, row, text};
 use std::path::PathBuf;
 
+#[derive(Default)]
+pub struct ImportReport {
+    pub folders: usize,
+    pub projects: usize,
+    pub audio: usize,
+    pub shortcuts: usize,
+    pub chains: daw_session::import_settings::ChainReport,
+}
+
 pub struct Dialog {
     pub source: &'static Source,
     pub path: Option<PathBuf>,
@@ -55,7 +64,7 @@ impl State {
         }
     }
 
-    pub fn apply_import(&mut self, dialog: &Dialog) -> Result<(usize, usize, usize, usize), String> {
+    pub fn apply_import(&mut self, dialog: &Dialog) -> Result<ImportReport, String> {
         let mut audio = 0;
         let mut shortcuts = 0;
         let mut draft = self.settings.clone();
@@ -72,6 +81,12 @@ impl State {
                 audio += usize::from(a.apply(&mut draft, daw_engine::imported_devices)?);
             }
         }
+        let has_chains = dialog.choices.iter().any(|c| c.selected && c.kind == Kind::FxChain);
+        let chains = if has_chains {
+            let ini = dialog.path.as_deref().ok_or("Missing REAPER settings path")?;
+            let folder = super::fx_chain::folder().ok_or("No saved FX chain folder available")?;
+            daw_session::import_settings::import_chains(ini, &dialog.choices, &folder)
+        } else { Default::default() };
         let reopen = draft.audio != self.settings.audio || draft.input_ports != self.settings.input_ports || draft.output_ports != self.settings.output_ports;
         self.settings = draft;
         let (mut folders, mut projects) = (0, 0);
@@ -83,13 +98,21 @@ impl State {
                 }
             }
         }
-        self.notice = Some(format!("Added {folders} plug-in folders and {projects} recent projects. Changed {audio} audio settings and {shortcuts} shortcuts."));
+        let mut summary = String::new();
+        if has_chains {
+            summary = format!("Saved FX chains: {} added, {} unchanged, {} skipped. ", chains.added, chains.unchanged, chains.skipped.len());
+            if let Some(reason) = chains.skipped.first() { summary.push_str(&format!("{reason}. ")); }
+        }
+        if !has_chains || folders + projects + audio + shortcuts > 0 {
+            summary.push_str(&format!("Added {folders} plug-in folders and {projects} recent projects. Changed {audio} audio settings and {shortcuts} shortcuts."));
+        }
+        self.notice = Some(summary);
         self.save_settings();
         if folders > 0 {
             self.plugin_folders_changed();
         }
         if reopen { self.restart_audio(); }
-        Ok((folders, projects, audio, shortcuts))
+        Ok(ImportReport { folders, projects, audio, shortcuts, chains })
     }
 }
 
@@ -128,12 +151,28 @@ pub fn view(s: &State, d: &Dialog) -> El {
         .children(d.error.as_ref().map(|e| text(e.clone()).font(BODY).color(AMBER_TEXT()).wrap().max_w(580.0)));
     if !d.choices.is_empty() {
         let mut list = col().key("import-settings-list").max_h(320.0).w_full().gap(5.0).scroll(ScrollSpec::default());
-        for kind in [Kind::Audio, Kind::Shortcut, Kind::Vst, Kind::Clap, Kind::Recent] {
+        for kind in [Kind::Audio, Kind::FxChain, Kind::Shortcut, Kind::Vst, Kind::Clap, Kind::Recent] {
             let count = d.choices.iter().filter(|c| c.kind == kind).count();
             if count == 0 { continue }
-            list = list.child(text(format!("{} ({count})", kind.label())).font(BODY).color(TEXT()));
+            let heading = text(format!("{} ({count})", kind.label())).font(BODY).color(TEXT());
+            if kind == Kind::FxChain {
+                let all = d.choices.iter().filter(|c| c.kind == kind).all(|c| c.selected);
+                list = list.child(row().center_y().gap(8.0).child(heading)
+                    .child(text_button("import-toggle-chains", if all { "Clear chains" } else { "Select chains" }, None)
+                        .on_press(move |s: &mut State| {
+                            if let Some(d) = &mut s.settings_import {
+                                for c in d.choices.iter_mut().filter(|c| c.kind == kind) { c.selected = !all; }
+                            }
+                        })))
+                    .child(text("Copies go in Load FX chain > REAPER. Existing files are kept.").font(SMALL).color(DIM()));
+            } else {
+                list = list.child(heading);
+            }
             for (i, choice) in d.choices.iter().enumerate().filter(|(_, c)| c.kind == kind) {
-                let path = label(s, choice);
+                let path = match (kind, d.path.as_ref(), choice.path()) {
+                    (Kind::FxChain, Some(ini), Some(file)) => kit::shown(file.strip_prefix(ini.with_file_name("FXChains")).unwrap_or(file)),
+                    _ => label(s, choice),
+                };
                 let key = format!("import-choice-{i}");
                 list = list.child(kit::field::tick_face(&key, choice.selected, false, "", true)
                     .label(path.clone()).child(text(path).font(SMALL).color(TEXT_2()).wrap().max_w(530.0))
@@ -183,10 +222,12 @@ mod tests {
         assert!(s.apply_import(&dialog).is_err());
         assert!(s.settings.input_ports.is_empty());
         s.playing = false;
-        assert_eq!(s.apply_import(&dialog).unwrap(), (0, 0, 2, 0));
+        let r = s.apply_import(&dialog).unwrap();
+        assert_eq!((r.folders, r.projects, r.audio, r.shortcuts), (0, 0, 2, 0));
         assert_eq!(s.settings.input_ports["ASIO/Test"].names, ["Mic"]);
         assert_eq!(s.settings.audio, original);
-        assert_eq!(s.apply_import(&dialog).unwrap(), (0, 0, 0, 0));
+        let r = s.apply_import(&dialog).unwrap();
+        assert_eq!((r.folders, r.projects, r.audio, r.shortcuts), (0, 0, 0, 0));
     }
 
     #[test]
@@ -200,13 +241,58 @@ mod tests {
         let mut s = State::new();
         assert_eq!(dialog.choices.len(), 2);
         assert!(dialog.choices.iter().any(|c| label(&s, c).contains("replaces save")));
-        assert_eq!(s.apply_import(&dialog).unwrap().3, 2);
+        assert_eq!(s.apply_import(&dialog).unwrap().shortcuts, 2);
         assert_eq!(crate::keys::bound(&s.settings, "undo"), ["mod+z", "mod+s", "mod+shift+u"]);
         assert!(crate::keys::bound(&s.settings, "save").is_empty());
-        assert_eq!(s.apply_import(&dialog).unwrap().3, 0);
+        assert_eq!(s.apply_import(&dialog).unwrap().shortcuts, 0);
         std::fs::remove_file(dir.join("reaper-kb.ini")).unwrap();
         std::fs::remove_file(dir.join("reaper.ini")).unwrap();
         std::fs::remove_dir(dir).unwrap();
+    }
+
+    #[test]
+    fn saved_chains_toggle_as_a_group_and_only_load_on_request() {
+        let root = daw_core::scratch::path("saved-chain-import");
+        let ini = root.join("reaper.ini");
+        let src = root.join("FXChains").join("Import test");
+        std::fs::create_dir_all(&src).unwrap();
+        std::fs::write(&ini, "").unwrap();
+        let file = "Vocal.RfxChain";
+        let chain = r#"BYPASS 1 0 0
+<VST "VST3: Pro-Q 4 (FabFilter)" "Pro-Q 4.vst3" 0 "" 0{72C4DB717A4D459AB97E51745D84B39D} ""
+AAAAAO5e7f4CAAAAAQAAAAAAAAACAAAAAAAAAAIAAAABAAAAAAAAAAIAAAAAAAAAFQAAAAEAAAAAABAABQAAAAEAAABiYW5kcwAAAAAAAAAA
+>
+WET 0.5 0
+WAK 0 0
+BYPASS 0 0 0
+<JS "Guitar/tremolo" "tremolo"
+4 - 0.5
+>
+WAK 0 0
+"#;
+        std::fs::write(src.join(file), chain).unwrap();
+        let mut s = State::new();
+        let before = s.project.clone();
+        s.settings_import = Some(Dialog::load(Some(ini)));
+        let mut rt = crate::cursor::window(s);
+        let mut clock = 0.0;
+        for selected in [true, false] {
+            assert_eq!(rt.state.settings_import.as_ref().unwrap().choices[0].selected, selected);
+            crate::cursor::click_with(&mut rt, "import-toggle-chains", Default::default(), &mut clock);
+        }
+        crate::cursor::click_with(&mut rt, "import-apply", Default::default(), &mut clock);
+        let s = &mut rt.state;
+        assert_eq!(s.project, before);
+        let saved = crate::views::fx_chain::folder().unwrap().join("REAPER/Import test").join(file);
+        assert_eq!(s.load_fx_chain(None, &saved).unwrap(), 2);
+        let fx = &s.project.master.fx;
+        assert_eq!(fx[0].name, "Pro-Q 4");
+        assert!(fx[0].bypass && !fx[1].bypass);
+        assert_eq!(fx[0].wet, 0.5);
+        assert_eq!(fx[0].plugin.as_ref().unwrap().state["processor"].to_bytes().unwrap(), b"bands");
+        assert_eq!(fx[1].plugin.as_ref().unwrap().id, "Guitar/tremolo");
+        s.undo();
+        assert_eq!(s.project, before);
     }
 
     #[test]

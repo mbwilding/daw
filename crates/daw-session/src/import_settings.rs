@@ -18,6 +18,7 @@ pub enum Kind {
     Recent,
     Audio,
     Shortcut,
+    FxChain,
 }
 
 impl Kind {
@@ -28,6 +29,7 @@ impl Kind {
             Self::Recent => "Recent projects",
             Self::Audio => "Audio setup",
             Self::Shortcut => "Keyboard shortcuts",
+            Self::FxChain => "Saved FX chains",
         }
     }
 }
@@ -56,7 +58,7 @@ impl Choice {
             Kind::Vst => &mut settings.plugin_folders.vst,
             Kind::Clap => &mut settings.plugin_folders.clap,
             Kind::Recent if settings.recent.len() < limit => &mut settings.recent,
-            Kind::Recent | Kind::Audio | Kind::Shortcut => return false,
+            Kind::Recent | Kind::Audio | Kind::Shortcut | Kind::FxChain => return false,
         };
         if !self.selected || list.iter().any(|p| same_file(p, path)) {
             return false;
@@ -146,12 +148,131 @@ fn reaper(path: &Path) -> Result<Vec<Choice>, String> {
             kind: Kind::Shortcut, value: Value::Shortcut(id, key), selected: true,
         }));
     }
+    // Append in stable order, keeping the existing settings preview indices.
+    choices.extend(saved_chains(&path.with_file_name("FXChains")).into_iter().map(|file| Choice {
+        kind: Kind::FxChain, value: Value::Path(file), selected: true,
+    }));
     Ok(choices)
+}
+
+/// Discover names only. Review never reads plug-in state or loads a plug-in.
+fn saved_chains(root: &Path) -> Vec<PathBuf> {
+    let mut files = Vec::new();
+    let mut dirs = vec![root.to_owned()];
+    while let Some(dir) = dirs.pop() {
+        if dir.is_symlink() { continue }
+        let Ok(entries) = std::fs::read_dir(dir) else { continue };
+        for entry in entries.flatten() {
+            let Ok(kind) = entry.file_type() else { continue };
+            let path = entry.path();
+            if kind.is_dir() {
+                dirs.push(path);
+            } else if kind.is_file() && path.extension().is_some_and(|e| e.eq_ignore_ascii_case(daw_core::fx_chain_file::REAPER_EXTENSION)) {
+                files.push(path);
+            }
+        }
+    }
+    files.sort();
+    files
+}
+
+#[derive(Default, Debug)]
+pub struct ChainReport {
+    pub added: usize,
+    pub unchanged: usize,
+    pub skipped: Vec<String>,
+}
+
+/// Keep the original bytes, including fields our loader does not yet use.
+/// The regular Load FX chain action creates fresh instances when requested.
+pub fn import_chains(ini: &Path, choices: &[Choice], folder: &Path) -> ChainReport {
+    let source = ini.with_file_name("FXChains");
+    let target = folder.join("REAPER");
+    let mut report = ChainReport::default();
+    for file in choices.iter().filter(|c| c.kind == Kind::FxChain && c.selected).filter_map(Choice::path) {
+        match copy_chain(&source, file, &target) {
+            Ok(true) => report.added += 1,
+            Ok(false) => report.unchanged += 1,
+            Err(e) => report.skipped.push(format!("{}: {e}", file.display())),
+        }
+    }
+    report
+}
+
+fn copy_chain(source: &Path, file: &Path, target: &Path) -> Result<bool, String> {
+    use std::{fs, io::{ErrorKind, Write}, path::Component};
+    let relative = file.strip_prefix(source).map_err(|e| e.to_string())?;
+    if !relative.components().all(|c| matches!(c, Component::Normal(_)))
+        || !file.extension().is_some_and(|e| e.eq_ignore_ascii_case(daw_core::fx_chain_file::REAPER_EXTENSION))
+        || file.is_symlink() || !file.is_file() {
+        return Err("Invalid saved chain path".into());
+    }
+    let text = fs::read_to_string(file).map_err(|e| e.to_string())?;
+    if daw_core::fx_chain_file::read_reaper(&text)?.is_empty() {
+        return Err("No supported effects".into());
+    }
+    let dest = target.join(relative);
+    let parent = dest.parent().ok_or("Missing chain folder")?;
+    if parent.ancestors().take_while(|p| p.starts_with(target)).any(Path::is_symlink) || dest.is_symlink() {
+        return Err("Destination is a link".into());
+    }
+    fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    let mut output = match fs::File::create_new(&dest) {
+        Ok(f) => f,
+        Err(e) if e.kind() == ErrorKind::AlreadyExists => {
+            if fs::read(&dest).is_ok_and(|data| data == text.as_bytes()) { return Ok(false) }
+            return Err("A different saved chain already exists".into());
+        }
+        Err(e) => return Err(e.to_string()),
+    };
+    if let Err(e) = output.write_all(text.as_bytes()).and_then(|()| output.sync_all()) {
+        drop(output);
+        let _ = fs::remove_file(dest);
+        return Err(e.to_string());
+    }
+    Ok(true)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn saved_chains_keep_folders_and_bytes_without_overwriting() {
+        use std::fs;
+        let profile = tempfile::tempdir().unwrap();
+        let ini = profile.path().join("reaper.ini");
+        fs::write(&ini, "[REAPER]\n").unwrap();
+        let src = profile.path().join("FXChains");
+        let library = tempfile::tempdir().unwrap();
+        let target = library.path().join("REAPER");
+        let file = "Wide.rFXCHain";
+        let chain = "BYPASS 1 0 0\n<JS \"Guitar/tremolo\" \"tremolo\"\n4 - 0.5\n>\nWAK 0 0\n";
+        for sub in ["Guitar", "Vocal/Double", "Skip"] {
+            fs::create_dir_all(src.join(sub)).unwrap();
+            fs::write(src.join(sub).join(file), chain).unwrap();
+        }
+        fs::write(src.join("broken.RfxChain"), "no effects").unwrap();
+        fs::write(src.join("readme.txt"), chain).unwrap();
+        let mut choices = reaper(&ini).unwrap();
+        assert_eq!(choices.len(), 4);
+        assert!(choices.iter().all(|c| c.selected && c.kind == Kind::FxChain));
+        assert!(!target.exists());
+        choices.iter_mut().find(|c| c.path().unwrap().ends_with(Path::new("Skip").join(file))).unwrap().selected = false;
+        let first = import_chains(&ini, &choices, library.path());
+        assert_eq!((first.added, first.unchanged, first.skipped.len()), (2, 0, 1), "{first:?}");
+        assert!(!target.join("Skip").exists());
+        assert!(!target.join("broken.RfxChain").exists());
+        let local = target.join("Vocal/Double").join(file);
+        assert_eq!(fs::read_to_string(&local).unwrap(), chain);
+        assert_eq!(fs::read_to_string(target.join("Guitar").join(file)).unwrap(), chain);
+        assert_eq!(import_chains(&ini, &choices, library.path()).unchanged, 2);
+        fs::write(&local, "my own chain").unwrap();
+        let again = import_chains(&ini, &choices, library.path());
+        assert_eq!((again.added, again.unchanged, again.skipped.len()), (0, 1, 2));
+        assert_eq!(fs::read_to_string(&local).unwrap(), "my own chain");
+        assert_eq!(fs::read_to_string(src.join("Vocal/Double").join(file)).unwrap(), chain);
+    }
 
     #[test]
     fn import_is_selective_additive_and_format_specific() {

@@ -85,11 +85,15 @@ On first launch, daw offers to import compatible settings if it finds a REAPER c
 
 Each compatible setting starts checked. Choose **Clear all** to start with none. **Import selected** replaces checked audio settings and may restart audio. Stop playback and recording first. REAPER's ASIO driver or named WASAPI input and output must match available devices. If a device is unavailable, reconnect it or uncheck the device and any unwanted timing settings. Disabled ASIO timing overrides use the driver defaults. Choose the first input and output and how many channels to use in Audio settings. ASIO ranges can start on any channel. For example, selecting outputs 5–6 routes project pair 1–2 to physical outputs 5–6. Custom names stay with the physical channels. Unused channels are silenced.
 
+**Saved FX chains** lists the `.RfxChain` files in the `FXChains` folder alongside `reaper.ini`, including subfolders. Each starts checked. Use **Clear chains** to skip the whole group, or **Clear all** and **Select chains** to import just the chains. The group appears only when the folder contains saved chains.
+
+Import copies the original files into `FXChains/REAPER` under the app data folder and keeps their subfolders. It leaves the open project alone. Choose **Load FX chain** from the FX chain menu and open the **REAPER** folder to insert one on a track or the master. The plug-ins still need to be installed. Identical copies are counted as unchanged. Unreadable files, chains with no supported effects and conflicting local files are skipped. To bring in a revised chain, save it under another name or move the existing copy first.
+
 When `reaper-kb.ini` is next to `reaper.ini`, compatible custom Main keyboard shortcuts, including number pad digits and plus or minus, appear in the same preview. Selected shortcuts are added to existing bindings. A shortcut marked “replaces” moves away from the named command. Uncheck it to keep that assignment. MIDI editor bindings, scripts, macros and disabled defaults are skipped.
 
 VST2/VST3 folders, CLAP folders and recent projects are added individually, skipping duplicates. New folders supplement the system locations and are scanned in the background. Recent projects are appended up to your configured limit. **Not now** leaves everything unchanged. The source file is only read.
 
-Over MCP, call `import_settings` with an optional `path` to preview, then supply the chosen zero-based indices in `selected` with the same path to import.
+Over MCP, call `import_settings` with an optional `path` to preview, then supply the chosen zero-based indices in `selected` with the same path to import. The result includes `fx_chains_added`, `fx_chains_unchanged` and a list of reasons in `fx_chains_skipped`.
 
 ## Opening projects and locating missing media
 
