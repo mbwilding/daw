@@ -691,6 +691,25 @@ mod tests {
     }
 
     #[test]
+    fn short_code_fills_its_viewport() {
+        let path = file("short", "desc:Short\n@sample\nspl0 *= 0.5;\n");
+        let mut s = State::new();
+        s.open_code(&path).unwrap();
+        let mut rt = crate::cursor::window(s);
+        for (i, h) in [280.0, 680.0].into_iter().enumerate() {
+            rt.update(|s, _| s.settings.sizes.resize_dock(Dock::Code, h));
+            for j in 1..5 { rt.frame((i * 5 + j) as f64); }
+            let get = |key| crate::cursor::rect(&rt, key);
+            let dock = get("docker");
+            let scroll = get("code-scroll");
+            let area = get("code-area");
+            assert!((scroll[1] + scroll[3] - dock[1] - dock[3]).abs() < 1.0);
+            assert!(area[2] >= scroll[2] - 1.0 && area[3] >= scroll[3] - 1.0);
+        }
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
     fn ctrl_s_saves_the_code_while_its_tab_shows_and_hover_follows_a_scroll_across() {
         let long = format!("desc:Wide\n@init\nfunction db(v) (10 ^ (v / 20));\n@sample\nspl0 = {}db(1);\n", "0 + ".repeat(120));
         let path = file("wide", &long);

@@ -791,7 +791,7 @@ fn grid(p: &Project, lane: f32, height: f32, view: f64, bars: f32, step: Step) -
     let (from, to) = (t.qn_at_bar(view), t.qn_at_bar(view + bars as f64));
     t.lines(from, to, step, |qn, kind| {
         let bar = t.bar_at_qn(qn);
-        let x = (((bar - view) / bars as f64) as f32 * lane).round() + 0.5;
+        let x = ((bar - view) / bars as f64) as f32 * lane;
         let a = match kind {
             Line::Bar if (bar.round() as i64).rem_euclid(4) == 0 => 0.075,
             Line::Bar => 0.05,
@@ -1500,7 +1500,12 @@ fn item_el(s: &State, t: &Track, index: usize, info: &RowInfo, rows: &Rc<[TrackI
     } else {
         match status {
         Some(Status::Ready(clip)) => {
-            let (a, b) = visible;
+            // Cache clip-local columns across frames instead of resampling every
+            // visible waveform at a new fractional offset on each scroll tick.
+            let (a, b) = if s.playing && s.settings.center_playhead {
+                const TILE: f32 = 128.0;
+                ((visible.0 / TILE).floor() * TILE, ((visible.1 / TILE).ceil() * TILE).min(w))
+            } else { visible };
             let span = (a as f64 / w as f64, b as f64 / w as f64);
             let vw = (b - a).max(1.0);
             let warp = item.warp();

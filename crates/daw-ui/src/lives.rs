@@ -43,6 +43,7 @@ pub struct Lives {
     pub rows_h: Cell<f32>,
     pub piano_size: Cell<[f32; 2]>,
     /// The analyzer's spectrum area, so its bars fill it.
+    pub code_size: Cell<[f32; 2]>,
     pub analyzer_size: Cell<[f32; 2]>,
     pub spectrum_size: Cell<[f32; 2]>,
     /// The size of the docked FX panel, which says whether its blocks can be shown full height.
@@ -94,7 +95,7 @@ impl Lives {
             cpu_bar: Level::default(),
             master: Meter::default(),
             master_pairs: std::array::from_fn(|_| Meter::default()),
-            master_wave: (0..256).map(|_| Live::new([0.0; 4])).collect(),
+            master_wave: (0..crate::views::dock::WAVE_COLUMNS).map(|_| Live::new([0.0; 4])).collect(),
             master_curve: std::array::from_fn(|_| Live::new([0.0; 4])),
             master_held: RefCell::new([0.0; CURVE]),
             momentary: LiveText::new("−∞".to_string()),
@@ -108,6 +109,7 @@ impl Lives {
             screen_w: Cell::new(f32::MAX),
             rows_h: Cell::new(400.0),
             piano_size: Cell::new([900.0, 160.0]),
+            code_size: Cell::new([0.0; 2]),
             analyzer_size: Cell::new([960.0, 260.0]),
             spectrum_size: Cell::new([900.0, 150.0]),
             fx_panel: Cell::new([0.0; 2]),

@@ -1025,9 +1025,9 @@ impl Engine {
 
     /// Read stereo extrema (left min/max, right min/max), newest on the right.
     /// Skip a UI frame if the analyzer is still consuming audio.
-    pub fn master_waveform(&self, seconds: u8, out: &mut [[f32; 4]]) -> bool {
+    pub fn master_waveform(&self, seconds: u8, mono: bool, out: &mut [[f32; 4]]) -> bool {
         let Some(history) = self.waveform.as_ref().and_then(|wave| wave.try_lock().ok()) else { return false };
-        history.read(seconds, out);
+        history.read(seconds, mono, out);
         true
     }
 

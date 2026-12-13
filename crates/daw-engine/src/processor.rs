@@ -164,6 +164,11 @@ impl Feed {
         self.presentation.map_or(self.pos as f64, |p| p.position(p.at.elapsed().as_secs_f64() * rate)) / rate
     }
 
+    /// Current audible timeline speed, including play-rate automation and pre-roll.
+    pub fn audible_speed(&self) -> Option<f64> {
+        self.presentation.map(|p| p.speed)
+    }
+
     /// A feed with room for `tracks` tracks' levels.
     pub(crate) fn with_room(tracks: usize) -> Self {
         let mut feed = Self::default();

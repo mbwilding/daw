@@ -115,9 +115,12 @@ pub struct Settings {
     /// The panel under the arrange view shows only its tabs.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub hide_dock: bool,
-    /// Duration of the master waveform. Unset uses five seconds.
+    /// Duration of the master waveform. Unset uses three seconds.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub master_wave_seconds: Option<u8>,
+    /// Show the mono sum instead of following the master channel mode.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub master_wave_mono: bool,
     /// The tempo track shows under the ruler.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub show_tempo: bool,

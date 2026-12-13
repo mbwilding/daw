@@ -242,7 +242,7 @@ pub fn view(s: &State) -> El {
         .child(text_button("code-close", "Close", None).on_press(|s: &mut State| s.close_code()));
     let failed = d.failed.as_ref().map(|e| text(format!("The last save didn't compile, so its slots still run the code before it: {e}")).key("code-failed").font(SMALL).color(REC()).wrap().w_full().px(10.0).py(4.0));
     let code = crate::kit::scroll_bars_xy(col().key(SCROLL).grow(1.0).min_w(0.0).h_full().scroll_xy().child(editor(s, d)));
-    col().w_full().h_full().min_h(0.0).child(bar).child(kit::hairline()).children(failed).child(row().grow(1.0).min_h(0.0).child(code).child(problems(d)))
+    col().w_full().grow(1.0).min_h(0.0).child(bar).child(kit::hairline()).children(failed).child(row().w_full().grow(1.0).min_h(0.0).child(code).child(problems(d)))
 }
 
 fn report<T>(s: &mut State, f: fn(&mut State) -> Result<T, String>) {
@@ -255,11 +255,12 @@ fn editor(s: &State, d: &Doc) -> El {
     let k = rune_kit::Kit::from_palette(rune_kit::PaletteSeed { bg: WELL(), fg: TEXT(), accent: CYAN() });
     let palette = Palette::now();
     let (spans, fills, waves) = marks(d);
+    let [width, height] = s.lives.code_size.get();
     let ed = CodeEditor::new(&d.edit)
         .style(STYLE)
         .plain()
         .gutter_width(gutter(&d.edit.text))
-        .rows(30)
+        .rows(((height - 2.0 * PAD_Y) / STYLE.line_px()).floor().max(1.0) as usize)
         .label(d.name())
         .read_only(d.read_only)
         .highlight_spans(move |t| color(t, &palette))
@@ -283,7 +284,8 @@ fn editor(s: &State, d: &Doc) -> El {
     col()
         .key(AREA)
         .w_full()
-        .min_w(content_width(&d.edit.text))
+        .min_w(content_width(&d.edit.text).max(width))
+        .min_h(height)
         .fill(WELL())
         .shape(waves)
         .on_pointer_move_local(|s: &mut State, p: PointerEvent, tx: &mut Tx| {

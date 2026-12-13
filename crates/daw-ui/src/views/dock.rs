@@ -12,43 +12,60 @@ const SPECTRUM_DB: [f32; 7] = [0.0, -12.0, -24.0, -36.0, -48.0, -60.0, -72.0];
 const SPECTRUM_HZ: [(f32, &str); 10] = [(20.0, "20"), (50.0, "50"), (100.0, "100"), (200.0, "200"), (500.0, "500"), (1000.0, "1k"), (2000.0, "2k"), (5000.0, "5k"), (10_000.0, "10k"), (20_000.0, "20k")];
 const AXIS_W: f32 = 30.0;
 
+pub(crate) const WAVE_COLUMNS: usize = 1024;
+const WAVE_DEFAULT: u8 = 3;
+
+pub(crate) fn wave_mono(s: &State) -> bool {
+    s.settings.master_wave_mono || s.project.master.mono != daw_core::strip::MonoMode::Stereo
+}
+
 const WAVE_WINDOWS: [u8; 5] = [1, 3, 5, 10, 20];
 
 pub(crate) fn wave_seconds(choice: Option<u8>) -> u8 {
-    choice.filter(|v| WAVE_WINDOWS.contains(v)).unwrap_or(5)
+    choice.filter(|v| WAVE_WINDOWS.contains(v)).unwrap_or(WAVE_DEFAULT)
 }
 
 fn waveform(s: &State, width: f32) -> El {
     use rune_ui::{ElementShader, ShaderSpec, ShaderUniforms};
     thread_local! {
-        static WAVE: ShaderSpec = ShaderSpec::new(include_str!("master_wave.wgsl"));
+        static WAVE: ShaderSpec = ShaderSpec::new(concat!("const MONO: bool = false;\n", include_str!("master_wave.wgsl")));
+        static SUM: ShaderSpec = ShaderSpec::new(concat!("const MONO: bool = true;\n", include_str!("master_wave.wgsl")));
     }
     let seconds = wave_seconds(s.settings.master_wave_seconds);
+    let mono = wave_mono(s);
+    let shader = if mono { SUM.with(Clone::clone) } else { WAVE.with(Clone::clone) };
     let tiles = s.lives.master_wave.as_chunks::<16>().0.iter().map(|chunk| {
         let uniforms = chunk.iter().fold(ShaderUniforms::new(), |u, live| u.live_vec4(live));
-        el().grow(1.0).h_full().fill(fg(0.001)).shader(ElementShader::new(WAVE.with(Clone::clone)).uniforms(uniforms))
+        el().grow(1.0).h_full().fill(fg(0.001)).shader(ElementShader::new(shader.clone()).uniforms(uniforms))
     });
-    let labels = col().w(16.0).children([("L", CYAN()), ("R", VIOLET())].map(|(name, color)| {
+    let labels = if mono { col().w(16.0).center().child(text("M").font(MONO).color(CYAN())) } else { col().w(16.0).children([("L", CYAN()), ("R", VIOLET())].map(|(name, color)| {
         el().grow(1.0).center().child(text(name).font(MONO).color(color))
-    }));
+    })) };
     let plot = row().key("master-wave").grow(1.0).min_h(50.0).child(labels)
         .child(row().grow(1.0).min_w(0.0).items_stretch().radius(5.0).fill(fg(0.025)).children(tiles));
     let hold = kit::text_button("wave-hold", if s.wave_hold { "Resume" } else { "Hold" }, s.wave_hold.then(CYAN))
         .help("Freeze the waveform while the master meters keep following the output")
         .on_press(|s: &mut State| s.wave_hold = !s.wave_hold);
+    let mode = kit::text_button("wave-mode", if s.settings.master_wave_mono { "Mono" } else { "Auto" }, s.settings.master_wave_mono.then(CYAN))
+        .help("Auto follows the master. Mono displays (L + R) / 2 without changing playback.")
+        .on_press(|s: &mut State| {
+            s.settings.master_wave_mono = !s.settings.master_wave_mono;
+            s.wave_hold = false;
+            s.save_settings();
+        });
     let times = row().gap(4.0).children(WAVE_WINDOWS.map(|n| {
         let selected = seconds == n;
         el().key(format!("wave-{n}")).role("button").label(format!("{n} seconds")).focusable(true)
             .grow(1.0).h(24.0).center().radius(6.0).fill(if selected { CYAN().alpha(0.14) } else { fg(0.04) })
             .hover_fill(fg(0.1)).child(text(format!("{n} s")).font(MONO).color(if selected { CYAN() } else { DIM() }))
             .on_press(move |s: &mut State| {
-                s.settings.master_wave_seconds = (n != 5).then_some(n);
+                s.settings.master_wave_seconds = (n != WAVE_DEFAULT).then_some(n);
                 s.wave_hold = false;
                 s.save_settings();
             })
     }));
     well().w(width).gap(8.0).py(10.0).px(12.0)
-        .child(row().center_y().justify_between().child(text("Master · Waveform").font(SMALL).color(TEXT_2())).child(hold))
+        .child(row().center_y().gap(4.0).child(text("Master · Waveform").font(SMALL).color(TEXT_2()).grow(1.0).min_w(0.0).truncate()).child(mode).child(hold))
         .child(plot)
         .child(row().ml(16.0).justify_between().child(text(format!("−{seconds} s")).font(MONO).color(FAINT()))
             .child(text("0 dBFS").font(MONO).color(FAINT()))
@@ -411,8 +428,8 @@ mod tests {
     fn master_waveform_remembers_duration_but_hold_is_temporary() {
         let mut s = State::new();
         s.dock = Dock::Analyzer;
-        assert_eq!(super::wave_seconds(None), 5);
-        assert_eq!(super::wave_seconds(Some(255)), 5);
+        assert_eq!(super::wave_seconds(None), 3);
+        assert_eq!(super::wave_seconds(Some(255)), 3);
         let mut rt = crate::cursor::window(s);
         let mut t = 1.0;
         let mut press = |rt: &mut rune_ui::Runtime<State>, key: &str| {
@@ -426,7 +443,13 @@ mod tests {
         rt.state.settings.save(&path).unwrap();
         assert_eq!(daw_core::settings::Settings::load(&path).master_wave_seconds, Some(10));
         let _ = std::fs::remove_file(path);
-        press(&mut rt, "wave-5");
+        press(&mut rt, "wave-mode");
+        assert!(super::wave_mono(&rt.state));
+        press(&mut rt, "wave-mode");
+        assert!(!super::wave_mono(&rt.state));
+        rt.update(|s, _| s.project.master.mono = daw_core::strip::MonoMode::Mono);
+        assert!(super::wave_mono(&rt.state));
+        press(&mut rt, "wave-3");
         assert_eq!(rt.state.settings.master_wave_seconds, None);
     }
 

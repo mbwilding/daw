@@ -430,6 +430,7 @@ pub struct State {
     /// Automation being written from the controls while playing.
     pub autorec: crate::auto_record::Recorder,
     last_t: f64,
+    screen_clock: Option<(u64, f64)>,
     lane_seen: f32,
     /// The device's frames per callback as last shown.
     frames_seen: Option<u32>,
@@ -827,6 +828,7 @@ impl State {
             tempo_seen: Default::default(),
             autorec: Default::default(),
             last_t: 0.0,
+            screen_clock: None,
             lane_seen: 0.0,
             frames_seen: None,
             track_resize: None,
@@ -1384,7 +1386,7 @@ impl State {
         } else {
             return false;
         };
-        if next == self.view || (next > 0.0 && (next - self.view).abs() * f64::from(self.lives.lane_width.get().max(1.0)) < width * 0.25) {
+        if next == self.view || (!self.settings.center_playhead && next > 0.0 && (next - self.view).abs() * f64::from(self.lives.lane_width.get().max(1.0)) < width * 0.25) {
             return false;
         }
         self.view = next;
@@ -1914,7 +1916,7 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
         tx.animated();
     }
     let midi = s.midi_poll(t);
-    if s.midi.moving() || s.surfaces.busy() {
+    if (s.playing && s.settings.center_playhead) || s.midi.moving() || s.surfaces.busy() {
         tx.animated();
     }
     let asked = crate::mcp::answer(s, tx);
@@ -1991,6 +1993,7 @@ pub(crate) fn tick(s: &mut State, t: f64) -> bool {
     if editors {
         rebuild |= s.keep_editor_pictures();
     }
+    let wave_mono = views::dock::wave_mono(s);
     let show_wave = s.panel_shown(Dock::Analyzer) && !s.wave_hold;
     let perf = s.perf_shown() && s.perf.due(t);
     let Some(engine) = s.engine.as_mut() else { return rebuild };
@@ -2021,8 +2024,8 @@ pub(crate) fn tick(s: &mut State, t: f64) -> bool {
     let seeking = engine.seeking(&feed);
     let analysis = engine.analysis().clone();
     if show_wave {
-        let mut columns = [[0.0; 4]; 256];
-        if engine.master_waveform(views::dock::wave_seconds(s.settings.master_wave_seconds), &mut columns) {
+        let mut columns = [[0.0; 4]; views::dock::WAVE_COLUMNS];
+        if engine.master_waveform(views::dock::wave_seconds(s.settings.master_wave_seconds), wave_mono, &mut columns) {
             for (live, peak) in s.lives.master_wave.iter().zip(columns) { live.set(peak); }
         }
     }
@@ -2083,14 +2086,22 @@ pub(crate) fn tick(s: &mut State, t: f64) -> bool {
         s.finish_automation();
         rebuild = true;
     }
-    let secs = feed.audible_secs(rate);
+    let heard = feed.audible_secs(rate);
+    let secs = if feed.playing && s.settings.center_playhead && !seeking && let Some(speed) = feed.audible_speed() {
+        let next = display_time(s.screen_clock, feed.seeks, heard, speed, dt as f64);
+        s.screen_clock = Some((feed.seeks, next));
+        next
+    } else {
+        s.screen_clock = None;
+        heard
+    };
     if feed.playing {
         rebuild |= s.follow_playhead(secs);
     }
     let shown = if !feed.playing && (s.jog.is_some() || seeking) { s.cursor } else { secs };
     s.lives.place_playhead(&s.project, s.clock_shown(), shown, s.bars);
     if s.video_shown() {
-        rebuild |= s.video.follow(&s.project, if feed.playing { secs } else { s.cursor });
+        rebuild |= s.video.follow(&s.project, if feed.playing { heard } else { s.cursor });
         s.fit_video_window();
     }
     s.lane_seen = lane;
@@ -2119,6 +2130,17 @@ pub(crate) fn tick(s: &mut State, t: f64) -> bool {
 }
 
 /// Copy the engine's levels into `to`, keeping its room for the tracks.
+/// Reject small callback timing variations without easing into seeks or loop wraps.
+/// Only the centered view uses this estimate. Transport, automation and video keep audio time.
+fn display_time(last: Option<(u64, f64)>, seeks: u64, heard: f64, speed: f64, dt: f64) -> f64 {
+    let Some((epoch, prev)) = last else { return heard };
+    if epoch != seeks || speed <= 0.0 || dt <= 0.0 || dt > 0.05 { return heard; }
+    let predicted = prev + speed * dt;
+    let error = heard - predicted;
+    if error.abs() > 0.004 * speed { return heard; }
+    (predicted + error * (dt / 0.05).min(1.0)).max(prev)
+}
+
 fn copy_feed(to: &mut daw_engine::Feed, from: &daw_engine::Feed) {
     let daw_engine::Feed { generation, pos, presentation, seeks, playing, tracks, master, master_wide, master_channels, load, previewing, misses, pre, power, frames } = from;
     to.tracks.clone_from(tracks);
@@ -2229,6 +2251,9 @@ pub(crate) fn view(s: &State, cx: &mut Cx<State>) -> El {
     }
     if let Some(size) = cx.layout_size("piano-grid") {
         s.lives.piano_size.set(size);
+    }
+    if let Some(size) = cx.layout_size(crate::views::code::SCROLL) {
+        s.lives.code_size.set(size);
     }
     if let Some(size) = cx.layout_size("analyzer-scroll") {
         s.lives.analyzer_size.set(size);
@@ -3642,6 +3667,20 @@ mod timebase_tests {
         run(&mut s, Cmd::TempoTimebase(Anchor::Beats));
         s.lane_set(LaneId::Tempo, start(60.0), crate::kit::Gesture::Step);
         assert_eq!(s.project.tempo.changes[0].at, 8.0, "in beats they keep their beats");
+    }
+
+    #[test]
+    fn display_clock_filters_callback_jitter_but_tracks_seeks_and_wraps() {
+        let mut shown = 1.0;
+        for i in 1..=120 {
+            let exact = 1.0 + i as f64 / 120.0;
+            let heard = exact + if i % 2 == 0 { 0.002 } else { -0.002 };
+            let next = super::display_time(Some((1, shown)), 1, heard, 1.0, 1.0 / 120.0);
+            assert!(next > shown && (next - exact).abs() < 0.0004);
+            shown = next;
+        }
+        assert_eq!(super::display_time(Some((1, shown)), 1, 0.25, 1.0, 0.01), 0.25);
+        assert_eq!(super::display_time(Some((1, shown)), 2, 2.008, 1.0, 0.01), 2.008);
     }
 
     #[test]
