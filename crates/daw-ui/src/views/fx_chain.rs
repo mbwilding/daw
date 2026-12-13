@@ -5,7 +5,7 @@
 use crate::app::State;
 use crate::kit::Gesture;
 use daw_core::container::{self, PdcMode};
-use daw_core::flow::{self, From};
+use daw_core::flow;
 use daw_core::fx_chain_file;
 use daw_core::{FxSlot, TrackId};
 use crate::theme::*;
@@ -195,14 +195,6 @@ pub fn full_menu(s: &State) -> PopupMenu {
     menu_tail(s, owner, k, m.separator())
 }
 
-/// Copy a slot as a paste brings it back: the same settings, its own plugins and a fresh id.
-fn copy(f: &FxSlot) -> FxSlot {
-    let mut c = f.duplicate();
-    container::visit_mut(std::slice::from_mut(&mut c), &mut |s| s.id = 0);
-    (c.inputs, c.out, c.out_chans) = (Vec::new(), false, None);
-    c
-}
-
 impl State {
     /// The containers the FX tab is inside, by id from the top of `owner`'s chain.
     pub fn fx_path(&self, owner: Option<TrackId>) -> &[u32] {
@@ -247,7 +239,7 @@ impl State {
             }
             FxCmd::Load => return Some(FxChainUi::Load(owner)),
             FxCmd::LoadDefault => {
-                let fx: Vec<FxSlot> = self.settings.default_track_fx.iter().map(copy).collect();
+                let fx: Vec<FxSlot> = self.settings.default_track_fx.iter().map(FxSlot::duplicate).collect();
                 self.add_slots(owner, "Load default track FX chain", fx);
             }
             FxCmd::Folder => return Some(FxChainUi::Folder),
@@ -265,13 +257,17 @@ impl State {
             }
             FxCmd::Copy | FxCmd::Cut => {
                 self.capture_plugins();
-                self.fx_clipboard = vec![self.chain(owner).get(k?)?.clone()];
+                let mut slot = self.chain(owner).get(k?)?.clone();
+                slot.inputs.clear();
+                slot.out = false;
+                slot.out_chans = None;
+                self.fx_clipboard = vec![slot];
                 if c == FxCmd::Cut {
                     self.remove_fx(owner, k?, "Cut FX");
                 }
             }
             FxCmd::Paste => {
-                let fx: Vec<FxSlot> = self.fx_clipboard.iter().map(copy).collect();
+                let fx: Vec<FxSlot> = self.fx_clipboard.iter().map(FxSlot::duplicate).collect();
                 self.add_slots(owner, "Paste FX", fx);
             }
             FxCmd::Remove => self.remove_fx(owner, k?, "Remove FX"),
@@ -330,20 +326,12 @@ impl State {
             return;
         }
         let start = self.focused_fx(owner);
-        let last = std::cell::Cell::new(None);
+        let reserved = container::walk(self.project.chain_of(owner).unwrap_or_default()).map(|s| s.id).max().unwrap_or(0);
+        let mut last = None;
         self.change_chain(owner, label, Gesture::Step, |chain| {
-            let mut from = start.filter(|&k| k < chain.len()).map_or(From::Input, From::Slot);
-            for f in fx {
-                let to = (0..chain.len()).find(|&j| flow::sources(chain, j).any(|(x, _)| x == from));
-                from = From::Slot(flow::insert(chain, from, to, f));
-            }
-            if let From::Slot(k) = from {
-                last.set(Some(k));
-            }
+            last = flow::insert_chain(chain, start, fx, reserved);
         });
-        if let Some(k) = last.get() {
-            self.fx_focus = Some(k);
-        }
+        self.fx_focus = last;
     }
 
     pub fn load_fx_chain(&mut self, owner: Option<TrackId>, path: &Path) -> Result<usize, String> {
@@ -546,6 +534,31 @@ mod tests {
         assert_eq!(s.project.tracks[0].fx[1].container.as_ref().unwrap().fx.len(), 2, "the effect added went in the container");
         s.fx_command(FxCmd::Unwrap);
         assert_eq!(names(&s, Some(a)), ["Compressor", "Delay", "Reverb"]);
+    }
+
+    #[test]
+    fn copy_all_inside_a_container_keeps_parallel_branches_and_outer_ids() {
+        let (mut s, a, b) = two_tracks();
+        let owner = Some(a);
+        s.change_chain(owner, "Parallel", Gesture::Step, |chain| {
+            chain[1].inputs = vec![flow::Link::new(flow::INPUT)];
+        });
+        s.fx_command(FxCmd::CopyAll);
+        s.selected = Some(b);
+        s.add_fx(Some(b), "EQ");
+        s.fx_focus = Some(0);
+        s.fx_command(FxCmd::MoveToContainer);
+        s.fx_command(FxCmd::Open);
+        let before = s.project.clone();
+        s.fx_focus = Some(0);
+        s.fx_command(FxCmd::Paste);
+        let inner = s.chain(Some(b));
+        assert_eq!(names(&s, Some(b)), ["EQ", "Compressor", "Delay"]);
+        assert_eq!(flow::outputs(inner), [false, true, true]);
+        let all = s.project.chain_of(Some(b)).unwrap();
+        assert_eq!(container::walk(all).map(|f| f.id).collect::<std::collections::HashSet<_>>().len(), 4);
+        s.undo();
+        assert_eq!(s.project, before);
     }
 
     #[test]

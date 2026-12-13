@@ -33,17 +33,8 @@ impl Link {
 /// another track: its slots take ids `to` hasn't used, keeping their links to each other, and
 /// what heard the chain's input hears the end of `to` instead.
 pub fn append(to: &mut Vec<FxSlot>, chain: &[FxSlot]) {
-    let mut chain = chain.to_vec();
-    FxSlot::number(&mut chain);
-    let base = to.iter().map(|s| s.id).max().unwrap_or(0);
-    let last = to.last().map_or(INPUT, |s| s.id);
-    for s in &mut chain {
-        s.id += base;
-        for l in &mut s.inputs {
-            l.from = if l.from == INPUT { last } else { l.from + base };
-        }
-    }
-    to.extend(chain);
+    let last = to.len().checked_sub(1);
+    insert_chain(to, last, chain.iter().map(FxSlot::duplicate).collect(), 0);
 }
 
 /// Where a slot hears from: the chain's input or an earlier slot, by index.
@@ -217,6 +208,63 @@ pub fn set_chans(chain: &mut Vec<FxSlot>, from: From, to: usize, chans: Option<C
     settle(chain);
 }
 
+/// Insert a whole saved graph on the first outgoing wire of the focus.
+/// Reserve IDs across the owner's full tree, including sibling containers.
+/// Return the new focus. All edits here happen on the control thread.
+pub fn insert_chain(chain: &mut Vec<FxSlot>, focus: Option<usize>, mut incoming: Vec<FxSlot>, reserved: u32) -> Option<usize> {
+    use crate::container::{visit_mut, walk};
+    if incoming.is_empty() { return None }
+    spell(chain);
+    spell(&mut incoming);
+    let base = reserved.max(walk(chain).map(|s| s.id).max().unwrap_or(0));
+    let ids: std::collections::HashMap<_, _> = walk(&incoming).enumerate().map(|(i, s)| (s.id, base + i as u32 + 1)).collect();
+    visit_mut(&mut incoming, &mut |s| {
+        s.id = ids[&s.id];
+        for link in &mut s.inputs {
+            if let Some(&id) = ids.get(&link.from) { link.from = id; }
+        }
+        for m in &mut s.mods {
+            if let Some(link) = &mut m.link {
+                if let Some(&id) = ids.get(&link.fx) { link.fx = id; }
+                else { m.link = None; }
+            }
+        }
+    });
+    let last = incoming.last()?.id;
+    let focus = focus.filter(|&i| i < chain.len());
+    let from = focus.map_or(INPUT, |i| chain[i].id);
+    let ends = outputs(&incoming);
+    if let Some(next) = chain.iter_mut().find(|s| s.inputs.iter().any(|l| l.from == from)) {
+        for wire in std::mem::take(&mut next.inputs) {
+            if wire.from != from {
+                next.inputs.push(wire);
+                continue;
+            }
+            for (s, &output) in incoming.iter().zip(&ends) {
+                if output {
+                    next.inputs.push(Link { from: s.id, gain_db: wire.gain_db,
+                        chans: ChanMap::after(wire.chans.as_ref(), s.out_chans.as_ref()) });
+                }
+            }
+        }
+        for s in &mut incoming {
+            s.out = false;
+            s.out_chans = None;
+        }
+    } else if let Some(i) = focus {
+        chain[i].out = false;
+    }
+    for s in &mut incoming {
+        for l in &mut s.inputs {
+            if l.from == INPUT { l.from = from; }
+        }
+    }
+    let at = focus.map_or(0, |i| i + 1);
+    chain.splice(at..at, incoming);
+    settle(chain);
+    chain.iter().position(|s| s.id == last)
+}
+
 /// Put `slot` on the wire from `from` into `to` (the output with `None`), and return its index.
 pub fn insert(chain: &mut Vec<FxSlot>, from: From, to: Option<usize>, mut slot: FxSlot) -> usize {
     spell(chain);
@@ -359,6 +407,49 @@ mod tests {
     use super::*;
 
     #[test]
+    fn inserting_a_parallel_chain_keeps_outputs_pins_and_parameter_links() {
+        let mut chain = vec![slot("EQ"), slot("Delay")];
+        spell(&mut chain);
+        chain[1].inputs[0].gain_db = -3.0;
+        let mut pair = vec![slot("Compressor"), slot("Reverb")];
+        FxSlot::number(&mut pair);
+        pair[1].inputs = vec![Link::new(INPUT)];
+        let mut map = ChanMap::straight(2);
+        map.put(0, 2);
+        pair[1].out_chans = Some(map.clone());
+        let first = pair[0].id;
+        pair[1].mods.push(crate::param_mod::ParamMod { param: 0, on: true, base: 0.5, lfo: None, audio: None,
+            link: Some(crate::param_mod::ModLink { fx: first, param: 1, offset: 0.0, scale: 1.0 }) });
+        assert_eq!(insert_chain(&mut chain, Some(0), pair, 10), Some(2));
+        assert_eq!(heard(&chain, 1), ["EQ"]);
+        assert_eq!(heard(&chain, 2), ["EQ"]);
+        assert_eq!(heard(&chain, 3), ["Compressor", "Reverb"]);
+        assert_eq!(outputs(&chain), [false, false, false, true]);
+        assert!(chain[3].inputs.iter().all(|l| l.gain_db == -3.0));
+        assert_eq!(chain[3].inputs[1].chans, Some(map));
+        assert_eq!(chain[2].mods[0].link.as_ref().unwrap().fx, chain[1].id);
+        assert_eq!((chain[0].id, chain[1].id, chain[2].id, chain[3].id), (1, 11, 12, 2));
+    }
+
+    #[test]
+    fn appending_gives_nested_plugins_fresh_instances_and_keeps_their_routes() {
+        let plugin = crate::plugin::PluginRef::new("test", "vendor", None);
+        let first = FxSlot::plugin("test", crate::PluginFormat::Vst3, plugin);
+        let mut group = FxSlot::container(vec![first, slot("EQ"), slot("Utility")]);
+        let mut dest = vec![slot("Gate")];
+        FxSlot::number(std::slice::from_mut(&mut group));
+        let child = &mut group.container.as_mut().unwrap().fx;
+        child[1].inputs = vec![Link::new(INPUT)];
+        child[2].inputs = vec![Link::new(child[0].id), Link::new(child[1].id)];
+        let original = child[0].plugin.as_ref().unwrap().instance;
+        append(&mut dest, &[group]);
+        let copied = &dest[1].container.as_ref().unwrap().fx;
+        assert_ne!(original, copied[0].plugin.as_ref().unwrap().instance);
+        assert_eq!(heard(copied, 2), ["test", "EQ"]);
+        assert_eq!(outputs(copied), [false, false, true]);
+    }
+
+    #[test]
     fn an_appended_split_chain_keeps_its_links_and_hears_the_end_of_the_chain_before() {
         let slot = |id: u32, inputs: Vec<Link>| FxSlot { id, inputs, ..FxSlot::builtin(crate::fx::Builtin::Utility(Default::default())) };
         let mut to = vec![slot(1, vec![]), slot(2, vec![])];
@@ -366,7 +457,9 @@ mod tests {
         append(&mut to, &split);
         let ids: Vec<u32> = to.iter().map(|s| s.id).collect();
         assert_eq!(ids, [1, 2, 3, 4, 5]);
-        assert_eq!(to[2].inputs[0].from, 2, "what heard the input hears the end of the chain before");
+        // A link from the previous slot can be represented by an empty inputs list.
+        assert_eq!(sources(&to, 2).map(|(_, l)| l.from).collect::<Vec<_>>(), [2]);
+        assert_eq!(sources(&to, 3).map(|(_, l)| l.from).collect::<Vec<_>>(), [2]);
         assert_eq!(to[4].inputs.iter().map(|l| l.from).collect::<Vec<_>>(), [3, 4]);
     }
     use crate::fx::Builtin;
