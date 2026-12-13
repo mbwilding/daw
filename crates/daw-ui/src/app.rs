@@ -282,6 +282,7 @@ pub struct State {
     pub console: crate::console::Stats,
     pub console_seen: u64,
     pub perf: crate::views::performance::Perf,
+    pub wave_hold: bool,
     pub console_filter: TextEdit,
     /// Which lines the Console shows: all, warnings and worse, or errors.
     pub console_level: usize,
@@ -765,6 +766,7 @@ impl State {
             console: Default::default(),
             console_seen: 0,
             perf: Default::default(),
+            wave_hold: false,
             console_filter: TextEdit::new(""),
             console_level: 0,
             rendering: None,
@@ -1471,12 +1473,15 @@ impl State {
     }
 
     pub(crate) fn replace(&mut self, project: Project, path: Option<PathBuf>) {
+        self.wave_hold = false;
+        for live in &self.lives.master_wave { live.set([0.0; 4]); }
         if self.collab.as_ref().is_some_and(|c| c.is_guest()) {
             self.leave_session();
         }
         if let Some(e) = self.engine.as_mut() {
             e.stop();
             e.seek(0.0);
+            e.reset_master_analysis();
         }
         self.autorec = Default::default();
         // A render from the previous project must never match a reused track ID.
@@ -1939,6 +1944,7 @@ pub(crate) fn tick(s: &mut State, t: f64) -> bool {
     if editors {
         rebuild |= s.keep_editor_pictures();
     }
+    let show_wave = s.panel_shown(Dock::Analyser) && !s.wave_hold;
     let perf = s.perf_shown() && s.perf.due(t);
     let Some(engine) = s.engine.as_mut() else { return rebuild };
     let generation = engine.generation();
@@ -1967,6 +1973,12 @@ pub(crate) fn tick(s: &mut State, t: f64) -> bool {
     copy_feed(&mut feed, engine.feed());
     let seeking = engine.seeking(&feed);
     let analysis = engine.analysis().clone();
+    if show_wave {
+        let mut columns = [[0.0; 4]; 256];
+        if engine.master_waveform(views::dock::wave_seconds(s.settings.master_wave_seconds), &mut columns) {
+            for (live, peak) in s.lives.master_wave.iter().zip(columns) { live.set(peak); }
+        }
+    }
     engine.watch(watch);
     engine.set_analyser(wanted);
     engine.set_rate(s.play_rate, s.project.preserve_pitch);
@@ -2173,6 +2185,9 @@ pub(crate) fn view(s: &State, cx: &mut Cx<State>) -> El {
     }
     if let Some(size) = cx.layout_size("piano-grid") {
         s.lives.piano_size.set(size);
+    }
+    if let Some(size) = cx.layout_size("analyser-scroll") {
+        s.lives.analyser_size.set(size);
     }
     if let Some(size) = cx.layout_size("spectrum-area") {
         s.lives.spectrum_size.set(size);
@@ -2654,6 +2669,13 @@ pub fn run(options: Options) {
             }),
             ("analyser", |s| {
                 s.dock = Dock::Analyser;
+                for (i, live) in s.lives.master_wave.iter().enumerate() {
+                    let v = i as f32;
+                    let hit = (-(v % 26.0) * 0.15).exp();
+                    let a = 0.1 + hit * 0.72 + (v * 1.7).sin().abs() * 0.13;
+                    let b = a * (0.78 + 0.2 * (v * 0.13).cos());
+                    live.set([-a * 0.8, a, -b, b * 0.9]);
+                }
                 let demo: [f32; daw_engine::BANDS] = std::array::from_fn(|i| (0.85 - i as f32 * 0.009 - ((i as f32 * 0.7).sin() * 0.06)).clamp(0.0, 1.0));
                 for _ in 0..8 {
                     s.lives.show_spectrum(&demo);

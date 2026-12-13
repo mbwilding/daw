@@ -204,7 +204,7 @@ fn table(s: &State, p: &Performance) -> El {
 
 fn report(s: &State) -> serde_json::Value {
     serde_json::json!({
-        "version": env!("CARGO_PKG_VERSION"), "build": option_env!("DAW_BUILD_ID"),
+        "version": daw_core::VERSION, "build": crate::about::build().commit, "profile": crate::about::build().profile,
         "os": std::env::consts::OS, "arch": std::env::consts::ARCH,
         "logical_processors": std::thread::available_parallelism().ok().map(|n| n.get()),
         "tracks": s.project.tracks.len(), "missing_media_dialog": s.missing.is_some(),

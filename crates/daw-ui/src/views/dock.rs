@@ -12,8 +12,55 @@ const SPECTRUM_DB: [f32; 7] = [0.0, -12.0, -24.0, -36.0, -48.0, -60.0, -72.0];
 const SPECTRUM_HZ: [(f32, &str); 10] = [(20.0, "20"), (50.0, "50"), (100.0, "100"), (200.0, "200"), (500.0, "500"), (1000.0, "1k"), (2000.0, "2k"), (5000.0, "5k"), (10_000.0, "10k"), (20_000.0, "20k")];
 const AXIS_W: f32 = 30.0;
 
+const WAVE_WINDOWS: [u8; 5] = [1, 3, 5, 10, 20];
+
+pub(crate) fn wave_seconds(choice: Option<u8>) -> u8 {
+    choice.filter(|v| WAVE_WINDOWS.contains(v)).unwrap_or(5)
+}
+
+fn waveform(s: &State) -> El {
+    use rune_ui::{ElementShader, ShaderSpec, ShaderUniforms};
+    thread_local! {
+        static WAVE: ShaderSpec = ShaderSpec::new(include_str!("master_wave.wgsl"));
+    }
+    let seconds = wave_seconds(s.settings.master_wave_seconds);
+    let tiles = s.lives.master_wave.chunks_exact(16).map(|chunk| {
+        let uniforms = chunk.iter().fold(ShaderUniforms::new(), |u, live| u.live_vec4(live));
+        el().grow(1.0).h_full().fill(fg(0.001)).shader(ElementShader::new(WAVE.with(Clone::clone)).uniforms(uniforms))
+    });
+    let labels = col().w(16.0).children([("L", CYAN()), ("R", VIOLET())].map(|(name, color)| {
+        el().grow(1.0).center().child(text(name).font(MONO).color(color))
+    }));
+    let plot = row().key("master-wave").grow(1.0).min_h(50.0).child(labels)
+        .child(row().grow(1.0).min_w(0.0).items_stretch().radius(5.0).fill(fg(0.025)).children(tiles));
+    let hold = kit::text_button("wave-hold", if s.wave_hold { "Resume" } else { "Hold" }, s.wave_hold.then(CYAN))
+        .help("Freeze the waveform while the master meters keep following the output")
+        .on_press(|s: &mut State| s.wave_hold = !s.wave_hold);
+    let times = row().gap(4.0).children(WAVE_WINDOWS.map(|n| {
+        let selected = seconds == n;
+        el().key(format!("wave-{n}")).role("button").label(format!("{n} seconds")).focusable(true)
+            .grow(1.0).h(24.0).center().radius(6.0).fill(if selected { CYAN().alpha(0.14) } else { fg(0.04) })
+            .hover_fill(fg(0.1)).child(text(format!("{n} s")).font(MONO).color(if selected { CYAN() } else { DIM() }))
+            .on_press(move |s: &mut State| {
+                s.settings.master_wave_seconds = (n != 5).then_some(n);
+                s.wave_hold = false;
+                s.save_settings();
+            })
+    }));
+    well().grow(1.3).min_w(272.0).gap(8.0).py(10.0).px(12.0)
+        .child(row().center_y().justify_between().child(text("Master · Waveform").font(SMALL).color(TEXT_2())).child(hold))
+        .child(plot)
+        .child(row().ml(16.0).justify_between().child(text(format!("−{seconds} s")).font(MONO).color(FAINT()))
+            .child(text("0 dBFS").font(MONO).color(FAINT()))
+            .child(text(if s.wave_hold { "Held" } else { "Now" }).font(MONO).color(FAINT())))
+        .child(times)
+}
+
 fn analyser(s: &State) -> El {
     let lives = &s.lives;
+    let [width, height] = lives.analyser_size.get();
+    let width = width.max(960.0);
+    let height = height.max(228.0);
     let [w, h] = lives.spectrum_size.get();
     let h = h.max(40.0);
     let floor = daw_engine::SPECTRUM_FLOOR_DB;
@@ -26,13 +73,15 @@ fn analyser(s: &State) -> El {
         let label = if db == 0.0 { "0".to_string() } else { format!("{db:.0}") };
         text(label).font(MONO).color(GHOST()).absolute(0.0, (y_of(db) - 7.0).clamp(-2.0, h - 12.0)).w(AXIS_W - 6.0).align(rune_ui::Align::End)
     }));
-    let hz_axis = el().h(14.0).ml(AXIS_W + 8.0).children(SPECTRUM_HZ.iter().map(|&(hz, name)| {
+    let hz_axis = el().h(14.0).ml(AXIS_W + 8.0).children(SPECTRUM_HZ.iter().filter(|&&(hz, _)| {
+        w >= 410.0 || !matches!(hz as u32, 50 | 200 | 2000 | 10000)
+    }).map(|&(hz, name)| {
         let x = (hz / 20.0).log10() / 3.0 * w;
         text(name).font(MONO).color(GHOST()).absolute((x - 14.0).clamp(0.0, (w - 28.0).max(0.0)), 0.0).w(28.0).align(rune_ui::Align::Center)
     }));
     let spectrum = well()
         .grow(1.0)
-        .min_w(0.0)
+        .min_w(300.0)
         .min_h(0.0)
         .gap(8.0)
         .py(12.0)
@@ -66,8 +115,10 @@ fn analyser(s: &State) -> El {
                         .child(stat("Phase", text("+0.00").key("phase").font(MONO_MID).color(TEAL()).w(90.0).live_text(&lives.correlation)).grow(1.0)),
                 ),
         )
-        .child(meter::stereo_labelled(&lives.master, MASTER_H, 12.0, &kit::Palette::master()));
-    row().grow(1.0).min_h(0.0).gap(16.0).padding(16.0).pt(14.0).items_stretch().child(spectrum).child(loudness)
+        .child(meter::stereo_labelled(&lives.master, (height - 74.0).max(MASTER_H - 16.0), 12.0, &kit::Palette::master()));
+    kit::scroll_bars_xy(row().key("analyser-scroll").grow(1.0).min_h(0.0).min_w(0.0).scroll_xy()
+        .child(row().size(width, height).gap(12.0).padding(12.0).items_stretch()
+            .child(waveform(s)).child(spectrum).child(loudness)))
 }
 
 /// Pick a track for `id` to send to, leaving out ones that would feed back.
@@ -342,6 +393,29 @@ fn console(s: &State) -> El {
 mod tests {
     use super::{Dock, toggle_heights};
     use crate::app::State;
+
+    #[test]
+    fn master_waveform_remembers_duration_but_hold_is_temporary() {
+        let mut s = State::new();
+        s.dock = Dock::Analyser;
+        assert_eq!(super::wave_seconds(None), 5);
+        assert_eq!(super::wave_seconds(Some(255)), 5);
+        let mut rt = crate::cursor::window(s);
+        let mut t = 1.0;
+        let mut press = |rt: &mut rune_ui::Runtime<State>, key: &str| {
+            crate::cursor::click_with(rt, key, Default::default(), &mut t);
+        };
+        press(&mut rt, "wave-hold");
+        assert!(rt.state.wave_hold);
+        press(&mut rt, "wave-10");
+        assert!(!rt.state.wave_hold);
+        let path = daw_core::scratch::path("wave-settings.yaml");
+        rt.state.settings.save(&path).unwrap();
+        assert_eq!(daw_core::settings::Settings::load(&path).master_wave_seconds, Some(10));
+        let _ = std::fs::remove_file(path);
+        press(&mut rt, "wave-5");
+        assert_eq!(rt.state.settings.master_wave_seconds, None);
+    }
 
     #[test]
     fn the_tabs_have_as_much_room_below_as_above_open_or_shut() {

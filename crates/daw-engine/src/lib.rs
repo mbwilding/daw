@@ -6,6 +6,7 @@
 static ALLOC: assert_no_alloc::AllocDisabler = assert_no_alloc::AllocDisabler;
 
 mod analyser;
+mod waveform;
 mod driver;
 pub mod finish;
 pub mod capture;
@@ -63,6 +64,7 @@ pub struct Engine {
     garbage: rtrb::Consumer<Garbage>,
     feed: triple_buffer::Output<Feed>,
     analysis: triple_buffer::Output<Analysis>,
+    waveform: Option<Arc<Mutex<waveform::History>>>,
     shared: Arc<Shared>,
     info: DeviceInfo,
     generation: u64,
@@ -275,6 +277,7 @@ fn parts(project: &Project, info: DeviceInfo) -> Parts {
         garbage,
         feed,
         analysis,
+        waveform: None,
         shared,
         info,
         generation: 1,
@@ -392,7 +395,9 @@ impl Engine {
             engine.threads.push(handle);
         }
         engine.streamer = Some(stream::Streamer::spawn(engine.shared.clone(), rate));
-        engine.threads.push(analyser::spawn(rate, taps, (watch_taps, other_taps), analysis_in, engine.shared.clone()));
+        let wave = Arc::new(Mutex::new(waveform::History::new(engine.info.sample_rate)));
+        engine.waveform = Some(wave.clone());
+        engine.threads.push(analyser::spawn(rate, taps, (watch_taps, other_taps), analysis_in, engine.shared.clone(), wave));
         let shared = engine.shared.clone();
         engine.threads.push(
             std::thread::Builder::new()
@@ -911,6 +916,19 @@ impl Engine {
 
     pub fn analysis(&mut self) -> &Analysis {
         self.analysis.read()
+    }
+
+    /// Discard the previous project’s metering history on the analysis worker.
+    pub fn reset_master_analysis(&self) {
+        self.shared.reset_analysis.store(true, Ordering::Relaxed);
+    }
+
+    /// Read stereo extrema (left min/max, right min/max), newest on the right.
+    /// Skip a UI frame if the analyser is still consuming audio.
+    pub fn master_waveform(&self, seconds: u8, out: &mut [[f32; 4]]) -> bool {
+        let Some(history) = self.waveform.as_ref().and_then(|wave| wave.try_lock().ok()) else { return false };
+        history.read(seconds, out);
+        true
     }
 
     /// Follow one effect's output for [`Analysis::watch`] and [`Engine::changes`]: the

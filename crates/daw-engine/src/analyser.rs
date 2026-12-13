@@ -165,7 +165,7 @@ fn frames(taps: &mut rtrb::Consumer<f32>, mut each: impl FnMut(f32, f32)) -> boo
     n > 0
 }
 
-pub(crate) fn spawn(sample_rate: f64, mut taps: rtrb::Consumer<f32>, (mut watch_taps, mut other_taps): (rtrb::Consumer<f32>, rtrb::Consumer<f32>), mut out: triple_buffer::Input<Analysis>, shared: Arc<Shared>) -> std::thread::JoinHandle<()> {
+pub(crate) fn spawn(sample_rate: f64, mut taps: rtrb::Consumer<f32>, (mut watch_taps, mut other_taps): (rtrb::Consumer<f32>, rtrb::Consumer<f32>), mut out: triple_buffer::Input<Analysis>, shared: Arc<Shared>, wave: Arc<std::sync::Mutex<crate::waveform::History>>) -> std::thread::JoinHandle<()> {
     std::thread::Builder::new()
         .name("analyser".into())
         .spawn(move || {
@@ -187,6 +187,7 @@ pub(crate) fn spawn(sample_rate: f64, mut taps: rtrb::Consumer<f32>, (mut watch_
                 let mut restart = shared.reset_watch.swap(false, Ordering::Relaxed);
                 if shared.reset_analysis.swap(false, Ordering::Relaxed) {
                     meter.reset();
+                    wave.lock().unwrap().clear();
                     restart |= shared.auto_reset_watch.load(Ordering::Relaxed);
                 }
                 let asked = AnalyserSettings::unpack(shared.analyser.load(Ordering::Relaxed));
@@ -199,7 +200,13 @@ pub(crate) fn spawn(sample_rate: f64, mut taps: rtrb::Consumer<f32>, (mut watch_
                     other.follow(asked);
                     settings = asked;
                 }
-                let got = frames(&mut taps, |l, r| meter.push(l, r));
+                let got = {
+                    let mut history = wave.lock().unwrap();
+                    frames(&mut taps, |l, r| {
+                        meter.push(l, r);
+                        history.push(l, r);
+                    })
+                };
                 let now = shared.watch.load(Ordering::Relaxed);
                 if now != following || restart {
                     following = now;

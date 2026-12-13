@@ -355,6 +355,9 @@ pub fn window_view(s: &State, cx: &mut Cx<State>, p: Panel) -> El {
     if let Some(size) = cx.layout_size("piano-grid") {
         s.lives.piano_size.set(size);
     }
+    if let Some(size) = cx.layout_size("analyser-scroll") {
+        s.lives.analyser_size.set(size);
+    }
     if let Some(size) = cx.layout_size("spectrum-area") {
         s.lives.spectrum_size.set(size);
     }
