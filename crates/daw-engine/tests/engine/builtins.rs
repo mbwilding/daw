@@ -33,6 +33,7 @@ fn spectral_placements_and_key_changes_do_not_allocate() {
             let mut audio = key;
             if i == 24 {
                 eq.bands[2].placement = Placement::Side;
+                eq.spectral_delta = true;
                 eq.bands[2].adaptive = true;
                 eq.bands[2].density = 0.6;
                 eq.bands[2].auto_threshold = true;
@@ -65,6 +66,34 @@ fn through(fx: Option<Builtin>, source: &Arc<Clip>) -> Vec<f32> {
     t.fx.extend(fx.map(FxSlot::builtin));
     p.tracks.push(t);
     daw_engine::render(&p, RATE, &Default::default(), |_| Some(source.clone()), |_| {}).iter().step_by(2).copied().collect()
+}
+
+#[test]
+fn a_saved_parallel_spectral_chain_nulls_against_its_compensated_dry_path() {
+    use daw_core::{flow, fx::{Eq, Utility}, fx_chain_file};
+    let mut eq = Eq::tame_resonances();
+    let wet = FxSlot::builtin(Builtin::Eq(eq));
+    eq.spectral_delta = true;
+    let mut difference = FxSlot::builtin(Builtin::Eq(eq));
+    difference.inputs.push(flow::Link::new(flow::INPUT));
+    let mut dry = FxSlot::builtin(Builtin::Utility(Utility { invert_left: true, invert_right: true, ..Default::default() }));
+    dry.inputs.push(flow::Link::new(flow::INPUT));
+    let saved = fx_chain_file::write(&[wet, difference, dry]).unwrap();
+    let mut project = Project { metronome: false, ..Default::default() };
+    let mut track = project.new_track();
+    track.items.push(Item::audio("in.wav", 0.0, 1.5));
+    track.fx = vec![FxSlot::builtin(Builtin::Utility(Utility::default())); 2];
+    flow::insert_chain(&mut track.fx, Some(0), fx_chain_file::read(&saved).unwrap(), 0);
+    project.tracks.push(track);
+    let source = hits();
+    let render = |p: &Project| daw_engine::render(p, RATE, &Default::default(), |_| Some(source.clone()), |_| {});
+    let sum = render(&project);
+    assert!(peak(&sum) < 2e-5, "residual {}", peak(&sum));
+    // Attenuate just the difference path without changing graph timing.
+    let chain = &mut project.tracks[0].fx;
+    let id = chain[2].id;
+    chain[4].inputs.iter_mut().find(|wire| wire.from == id).unwrap().gain_db = -100.0;
+    assert!(peak(&render(&project)) > 0.001);
 }
 
 fn window(x: &[f32], from: f32, to: f32) -> &[f32] {

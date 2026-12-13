@@ -558,6 +558,20 @@ mod tests {
     }
 
     #[test]
+    fn eq_delta_only_sends_temporary_monitor_changes() {
+        let p = fake("EQ");
+        let mut v = View::new(p.clone());
+        v.listen(None, 0, |b| {
+            if let Builtin::Eq(e) = b { e.spectral_delta = true; }
+        });
+        v.unlisten();
+        let events = p.sent.borrow();
+        assert_eq!(events.len(), 2);
+        assert!(events.iter().all(|e| matches!(e, ParamEdit::Hear(..))));
+        assert!(matches!(v.builtin, Builtin::Eq(e) if !e.spectral_delta));
+    }
+
+    #[test]
     fn every_kind_draws_its_editor() {
         for kind in kinds() {
             let p = fake(kind.name);

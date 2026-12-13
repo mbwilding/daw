@@ -917,6 +917,9 @@ pub struct Eq {
     /// The level a soloed band plays at.
     #[serde(default, skip_serializing_if = "crate::serde_util::is_default")]
     pub solo_db: f32,
+    /// Momentary monitor of the spectral stage's input minus its output.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub spectral_delta: bool,
 }
 
 /// What an output balance moves between.
@@ -954,6 +957,7 @@ impl Default for Eq {
             pan: 0.0,
             pan_mode: PanMode::LeftRight,
             solo_db: 0.0,
+            spectral_delta: false,
         }
     }
 }

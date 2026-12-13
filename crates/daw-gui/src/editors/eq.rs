@@ -527,6 +527,17 @@ fn eq_bar<S: FxHost>(s: &S, owner: Option<TrackId>, slot: usize, e: &Eq) -> El {
         move |s: &mut S, v| change::<Eq>(s, owner, slot, "Phase mode", Gesture::Step, |e| e.phase = v),
         move |s: &mut S, v| change::<Eq>(s, owner, slot, "Resolution", Gesture::Step, |e| e.resolution = v),
     );
+    if spectral {
+        phase.insert(0, fx_kit::switch("eq-spectral-delta", "Delta", e.spectral_delta, AMBER(),
+            "Hold to hear the difference made by all spectral bands", 84.0)
+            .on_drag(move |s: &mut S, d: &mut Drag, _: &mut Tx| match d.phase {
+                Phase::Down if !listening(s) => listen(s, owner, slot, |b| {
+                    if let Builtin::Eq(eq) = b { eq.spectral_delta = true; }
+                }),
+                Phase::Up if listening(s) => unlisten(s),
+                _ => {}
+            }));
+    }
     if spectral && e.phase != EqPhase::Linear {
         use daw_core::fx::Resolution;
         let shown = match e.resolution { Resolution::Low | Resolution::Medium => e.resolution, _ => Resolution::High };

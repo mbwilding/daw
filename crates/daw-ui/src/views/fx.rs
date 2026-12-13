@@ -560,7 +560,7 @@ pub fn panel(s: &State) -> El {
             s.open_fx_picker(owner, tx);
         })
     });
-    let rigs = text_button("fx-rigs", "Rigs", Some(AMBER())).help("Load a whole rig in place of this chain, or keep this one as a rig").on_press_tx(move |s: &mut State, tx: &mut Tx| super::rigs::menu(s, owner, "fx-rigs", tx));
+    let rigs = text_button("fx-rigs", "Rigs", Some(AMBER())).help("Insert a saved FX chain, replace this chain with a rig, or keep it as a rig").on_press_tx(move |s: &mut State, tx: &mut Tx| super::rigs::menu(s, owner, "fx-rigs", tx));
     let room = s.lives.fx_panel.get()[1];
     let tall = room <= 0.0 || room - super::blocks::tall_height(s.chain(owner)) >= EDITOR_H;
     let blocks = row().key("fx-blocks").grow(1.0).min_w(0.0).max_h(220.0).scroll(rune_ui::ScrollSpec::default()).child(super::blocks::view(s, owner, focus, tall));
@@ -602,8 +602,9 @@ impl daw_gui::fx_host::FxHost for State {
     }
 
     fn listen(&mut self, owner: Option<TrackId>, slot: usize, f: impl FnOnce(&mut Builtin)) {
-        let mut fx = self.chain(owner).to_vec();
-        let Some(b) = fx.get_mut(slot).and_then(|x| x.builtin.as_mut()) else { return };
+        let mut fx = self.project.chain_of(owner).unwrap_or_default().to_vec();
+        let Some(inner) = daw_core::container::inner_mut(&mut fx, self.fx_path(owner)) else { return };
+        let Some(b) = inner.get_mut(slot).and_then(|x| x.builtin.as_mut()) else { return };
         f(b);
         if let Ok(inverse) = (daw_core::Edit::SetFx { owner, fx }).apply(&mut self.project) {
             if self.fx_listen.is_none() {

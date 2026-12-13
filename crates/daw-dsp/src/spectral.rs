@@ -84,6 +84,7 @@ pub struct Spectral {
     levels: Vec<f32>,
     power_prefix: Vec<f64>,
     key_remaining: usize,
+    delta: bool,
     bands: Vec<Band>,
     keyed: bool,
 }
@@ -144,6 +145,7 @@ impl Spectral {
             levels: vec![0.0; bins],
             power_prefix: vec![0.0; bins + 1],
             key_remaining: 0,
+            delta: false,
             bands: (0..EQ_BANDS).map(|_| band()).collect(),
             keyed: false,
         }
@@ -156,6 +158,7 @@ impl Spectral {
     pub fn configure(&mut self, e: &Eq, rate: f32) {
         let frame_rate = rate / self.hop as f32;
         let n = self.n;
+        self.delta = e.spectral_delta;
         self.keyed = false;
         for (band, b) in self.bands.iter_mut().zip(&e.bands) {
             let active = b.active() && b.is_spectral();
@@ -343,6 +346,17 @@ impl Spectral {
         }
         self.ifft.process_with_scratch(&mut self.frame, &mut self.scratch);
         let scale = 1.0 / (n as f32 * 1.5);
+        // Subtract within the same analysis frame. The synthesis window
+        // crossfades monitor changes, with no additional delay or FFT.
+        if self.delta {
+            for (i, o) in self.output.iter_mut().enumerate() {
+                let w = self.window[i];
+                let dry = w * w / 1.5;
+                o[0] += self.input[i][0] * dry - self.frame[i].re * (w * scale);
+                o[1] += self.input[i][1] * dry - self.frame[i].im * (w * scale);
+            }
+            return;
+        }
         for (i, o) in self.output.iter_mut().enumerate() {
             let w = self.window[i] * scale;
             o[0] += self.frame[i].re * w;
@@ -535,6 +549,28 @@ mod tests {
         e.bands[0].auto_threshold = true;
         assert!(reading(1.0, 0.0, &e).abs() < 0.01);
         assert!(reading(1.0, 0.04, &e) < -3.0);
+    }
+
+    #[test]
+    fn spectral_delta_and_processed_audio_reconstruct_the_delayed_input() {
+        let mut eq = Eq::tame_resonances();
+        eq.bands[0].placement = Placement::Side;
+        let input: Vec<_> = (0..16000).flat_map(|i| {
+            let side = 0.3 * (std::f32::consts::TAU * (i % 20) as f32 / 20.0).sin();
+            let mid = 0.15 * (i as f32 * 0.025).cos();
+            [mid + side, mid - side]
+        }).collect();
+        let wet = run(&eq, &input);
+        eq.spectral_delta = true;
+        let delta = run(&eq, &input);
+        assert!(delta.iter().any(|s| s.abs() > 0.05));
+        for (i, (&d, &y)) in delta.iter().zip(&wet).enumerate() {
+            let dry = i.checked_sub(4096).map_or(0.0, |j| input[j]);
+            assert!((d + y - dry).abs() < 1e-6);
+        }
+        for [l, r] in delta.as_chunks::<2>().0 {
+            assert!((l + r).abs() < 1e-6);
+        }
     }
 
     #[test]

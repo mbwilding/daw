@@ -244,6 +244,30 @@ mod tests {
     }
 
     #[test]
+    fn spectral_delta_is_momentary_inside_a_container() {
+        let mut s = State::new();
+        let eq = daw_core::FxSlot::builtin(Builtin::Eq(Eq::tame_resonances()));
+        s.project.master.fx = vec![daw_core::FxSlot::container(vec![eq]), daw_core::FxSlot::builtin(Builtin::Utility(Default::default()))];
+        daw_core::FxSlot::number(&mut s.project.master.fx);
+        s.show_fx(None, 0);
+        s.fx_inside = Some((None, vec![s.project.master.fx[0].id]));
+        s.fx_full = true;
+        let before = s.project.clone();
+        let revision = s.history.revision();
+        let mut rt = crate::cursor::window(s);
+        rt.frame(0.1);
+        let (x, y) = crate::cursor::middle(&rt, "eq-spectral-delta");
+        rt.pointer_down(x, y);
+        rt.frame(0.2);
+        assert_eq!(rt.state.project.master.fx.len(), 2);
+        assert!(read::<Eq>(&rt.state, None, 0).unwrap().spectral_delta);
+        rt.pointer_up(x, y + 100.0);
+        rt.frame(0.3);
+        assert_eq!(rt.state.project, before);
+        assert_eq!(rt.state.history.revision(), revision);
+    }
+
+    #[test]
     fn listening_leaves_no_trace() {
         let (mut s, id) = setup();
         let label = s.history.undo_label().map(str::to_string);
