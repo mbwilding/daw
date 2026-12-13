@@ -377,12 +377,16 @@ fn toggle_chain(s: &mut State, owner: Option<TrackId>) {
 pub fn chain_switch(s: &State, owner: Option<TrackId>, key: &str) -> Option<El> {
     let bypass = chain_bypass(s, owner)?;
     if !bypass && s.project.chain_of(owner)?.is_empty() { return None }
-    let (label, help, ink) = if bypass {
-        ("FX off", "Enable the chain using the individual insert switches", AMBER())
+    let (label, help) = if bypass {
+        ("FX chain bypassed", "Enable the chain using the individual insert switches")
     } else {
-        ("FX on", "Bypass the entire chain without changing individual inserts", TEAL())
+        ("FX chain on", "Bypass the entire chain without changing individual inserts")
     };
-    Some(crate::kit::chip(key, label, true, ink, help, 48.0).on_press(move |s: &mut State| toggle_chain(s, owner)))
+    Some(row().key(key.to_owned()).size(48.0, 22.0).center().gap(6.0).radius(6.0).hover_fill(fg(0.08))
+        .role("switch").focusable(true).label(label).help(help)
+        .child(super::fx_kit::power_light(!bypass, TEAL()))
+        .child(text("FX").font(TINY).color(if bypass { FAINT() } else { TEXT() }))
+        .on_press(move |s: &mut State| toggle_chain(s, owner)))
 }
 
 /// The containers the FX tab is inside, each a button back out to it, none at the top.

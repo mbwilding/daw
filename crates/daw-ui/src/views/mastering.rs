@@ -101,9 +101,8 @@ fn assist(s: &mut State, tx: &mut Tx) {
 
 pub fn header(s: &State, focus: Option<usize>) -> El {
     let modules_row = s.project.master.fx.iter().enumerate().map(|(i, f)| {
-        let tint = if f.bypass { AMBER() } else { TEAL() };
         row().gap(2.0).center_y()
-            .child(text_button(&format!("master-power-{i}"), if f.bypass { "Off" } else { "On" }, Some(tint))
+            .child(super::blocks::power_switch(format!("master-power-{i}"), f, 22.0)
                 .help("Toggle module bypass").on_press(move |s: &mut State| super::blocks::toggle_bypass(s, None, i)))
             .child(text_button(&format!("master-module-{i}"), &f.name, (focus == Some(i)).then_some(CYAN()))
                 .on_press(move |s: &mut State| s.show_fx(None, i)))

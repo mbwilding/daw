@@ -189,7 +189,7 @@ pub(super) type Power = Option<(bool, Color, Box<dyn Fn(&mut State)>)>;
 
 pub(super) fn head(title: &str, on: Power, rest: impl IntoIterator<Item = El>) -> El {
     let power = on.map(|(on, c, press)| {
-        let light = el().size(8.0, 8.0).radius(4.0).fill(if on { c } else { fg(0.14) }).box_shadow(glow(c, if on { 6.0 } else { 0.0 }, if on { 0.8 } else { 0.0 }));
+        let light = fx_kit::power_light(on, c);
         row().size(22.0, 22.0).center().radius(6.0).role("switch").focusable(true).label(format!("{title} on")).hover_fill(fg(0.08)).child(light).on_press(move |s: &mut State| press(s))
     });
     row().h(26.0).gap(8.0).center_y().children(power).child(text(title.to_uppercase()).font(TINY).color(FAINT())).child(el().grow(1.0)).children(rest)
@@ -1543,7 +1543,7 @@ fn rack_card(syn: &Synthesizer, id: Inst, k: usize, chosen: Option<(usize, usize
     });
     let rows = rack.iter().enumerate().map(|(i, r)| {
         let picked = chosen == Some((k, i));
-        let light = el().size(8.0, 8.0).radius(4.0).fill(if r.on { c } else { fg(0.14) }).box_shadow(glow(c, if r.on { 6.0 } else { 0.0 }, if r.on { 0.8 } else { 0.0 }));
+        let light = fx_kit::power_light(r.on, c);
         let power = row().size(22.0, 22.0).center().radius(6.0).role("switch").focusable(true).label("Effect on").hover_fill(fg(0.08)).child(light).on_press(move |s: &mut State| {
             s.change_rack(id, "Effect on", Gesture::Step, |e| {
                 if let Some(r) = e.racks[k].get_mut(i) {

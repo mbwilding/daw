@@ -306,15 +306,10 @@ pub(super) fn toggle_bypass(s: &mut State, owner: Option<TrackId>, k: usize) {
 
 /// The same on/bypass switch on the chain and each mixer insert.
 pub(super) fn power_switch(key: String, f: &FxSlot, size: f32) -> El {
-    let (ink, state, action) = if f.bypass {
-        (AMBER_TEXT(), "bypassed", "Enable")
-    } else {
-        (TEAL(), "on", "Bypass")
-    };
-    el().key(key).size(size, size).center().radius(5.0)
-        .fill(ink.alpha(0.12)).border(1.0, ink.alpha(0.38)).hover_fill(ink.alpha(0.26))
-        .child(crate::kit::icon::POWER.el(13.0, ink))
-        .role("switch")
+    let (state, action) = if f.bypass { ("bypassed", "Enable") } else { ("on", "Bypass") };
+    el().key(key).size(size, size).center().radius(6.0).hover_fill(fg(0.08))
+        .child(super::fx_kit::power_light(!f.bypass, TEAL()))
+        .role("switch").focusable(true)
         .label(format!("{} {state}", f.name))
         .help(format!("{action} {} without removing it", f.name))
 }

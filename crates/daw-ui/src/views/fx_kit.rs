@@ -9,6 +9,12 @@ use crate::theme::*;
 use daw_core::TrackId;
 use rune_ui::{El, PopupMenu, Tx, col, row, text};
 
+/// Shared oscillator and insert indicator. The whole surrounding control takes the click.
+pub(super) fn power_light(on: bool, c: rune_ui::Color) -> El {
+    rune_ui::el().size(8.0, 8.0).radius(4.0).fill(if on { c } else { fg(0.14) })
+        .box_shadow(glow(c, if on { 6.0 } else { 0.0 }, if on { 0.8 } else { 0.0 }))
+}
+
 pub fn full_screen_button(on: bool) -> El {
     let (icon, aria) = if on { (crate::kit::icon::EXIT_FULL_SCREEN, "Leave full screen (Escape)") } else { (crate::kit::icon::FULL_SCREEN, "Fill the screen with this editor") };
     crate::kit::ghost_button("fx-full", icon, 28.0, aria).on_press(|s: &mut State, tx: &mut Tx| super::menus::pick(s, "fx-full", tx))
@@ -26,9 +32,8 @@ pub fn frame(s: &State, owner: Option<TrackId>, slot: usize, display: El, bar: E
         .h(HEAD_H)
         .gap(10.0)
         .center_y()
-        .child(crate::kit::text_button("fx-editor-bypass", if bypass { "Bypassed" } else { "On" }, Some(if bypass { AMBER() } else { TEAL() }))
-            .help(if bypass { "Enable this effect" } else { "Bypass this effect" })
-            .on_press(move |s: &mut State| super::blocks::toggle_bypass(s, owner, slot)))
+        .children(s.chain(owner).get(slot).map(|f| super::blocks::power_switch("fx-editor-bypass".into(), f, 22.0)
+            .on_press(move |s: &mut State| super::blocks::toggle_bypass(s, owner, slot))))
         .child(text(name).font(NAME).max_w(135.0).truncate().color(if bypass { FAINT() } else { TEXT() }))
         .child(if narrow { crate::kit::scroll_bar_x(row().key("fx-presets-scroll").grow(1.0).min_w(0.0).scroll_x().child(presets)) } else { presets });
     let full = full_screen_button(s.fx_full);
