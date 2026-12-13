@@ -255,16 +255,22 @@ impl Span {
 pub struct Dry {
     bufs: Box<[Box<[f32]>]>,
     lines: Box<[Delay]>,
+    pub live: bool,
+    bypass: bool,
+    warming: usize,
 }
 
 impl Dry {
     fn new(pairs: usize, rate: usize) -> Box<Dry> {
-        Box::new(Dry { bufs: (0..pairs.max(1)).map(|_| room(MAX_BLOCK * 2 * rate)).collect(), lines: Box::new([]) })
+        Box::new(Dry { bufs: (0..pairs.max(1)).map(|_| room(MAX_BLOCK * 2 * rate)).collect(), lines: Box::new([]), live: false, bypass: false, warming: 0 })
     }
 
     pub fn adopt(&mut self, old: &mut Dry) {
         if self.lines.len() == old.lines.len() && self.lines.first().map(Delay::latency) == old.lines.first().map(Delay::latency) {
             std::mem::swap(&mut self.lines, &mut old.lines);
+            if self.live && !self.bypass {
+                self.warming = if old.bypass { self.lines.first().map_or(0, Delay::latency) } else { old.warming };
+            }
         }
     }
 
@@ -273,6 +279,15 @@ impl Dry {
         let now = self.lines.first().map_or(0, Delay::latency);
         if now != frames || (frames > 0 && self.lines.len() != self.bufs.len()) {
             self.lines = if frames == 0 { Box::new([]) } else { (0..self.bufs.len()).map(|_| delay(frames)).collect() };
+        }
+    }
+
+    /// Skip plugin processing while continuing to advance its compensated dry signal.
+    pub fn bypass<P: AsMut<[f32]>>(&mut self, buf: &mut [f32], own: &mut [P]) {
+        let Some((first, rest)) = self.lines.split_first_mut() else { return };
+        first.run(buf);
+        for (line, pair) in rest.iter_mut().zip(own) {
+            line.run(&mut pair.as_mut()[..buf.len()]);
         }
     }
 
@@ -303,10 +318,16 @@ impl Dry {
             if let Some(line) = self.lines.get_mut(p) {
                 line.run(d);
             }
-            for (s, x) in out.iter_mut().zip(d.iter()) {
-                *s = x + (*s - x) * share;
+            // On re-enable the plugin's first latency-length output is stale.
+            let warm = self.warming.min(n / 2) * 2;
+            out[..warm].copy_from_slice(&d[..warm]);
+            if share < 1.0 {
+                for (s, x) in out[warm..].iter_mut().zip(&d[warm..]) {
+                    *s = x + (*s - x) * share;
+                }
             }
         }
+        self.warming = self.warming.saturating_sub(n / 2);
     }
 }
 
@@ -387,6 +408,12 @@ pub fn overs(slots: &[FxSlot], chain: Oversampling, fx: &[(usize, Stage)], pairs
 }
 
 impl Overs {
+    pub fn prepare_bypass(&mut self, i: usize, pairs: usize, bypass: bool) {
+        let dry = self.dry[i].get_or_insert_with(|| Dry::new(pairs, 1));
+        dry.live = true;
+        dry.bypass = bypass;
+    }
+
     /// The span stage `i` runs in, if any.
     pub fn span_of(&self, i: usize) -> Option<usize> {
         self.spans.iter().position(|s| (s.first..=s.last).contains(&i))
@@ -465,6 +492,35 @@ fn lower(os: &mut Oversampler, src: &[f32], mut pad: Option<&mut Delay>, dst: &m
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn live_bypass_keeps_delayed_audio_and_covers_restart_without_allocating() {
+        let make = |bypass| {
+            let mut d = Dry::new(1, 1);
+            d.live = true;
+            d.bypass = bypass;
+            d.set_delay(3);
+            d
+        };
+        let (mut active, mut off, mut back) = (make(false), make(true), make(false));
+        let mut pairs: [Vec<f32>; 0] = [];
+        assert_no_alloc::assert_no_alloc(|| {
+            active.keep(&[1., 1., 2., 2., 3., 3.], &pairs);
+            active.mix(1.0, &mut [0.; 6], &mut pairs);
+            off.adopt(&mut active);
+            let mut block = [4., 4., 5., 5.];
+            off.bypass(&mut block, &mut pairs);
+            assert_eq!(block, [1., 1., 2., 2.]);
+            back.adopt(&mut off);
+            back.keep(&[6., 6., 7., 7.], &pairs);
+            back.mix(1.0, &mut block, &mut pairs);
+            assert_eq!(block, [3., 3., 4., 4.]);
+            back.keep(&[8., 8., 9., 9.], &pairs);
+            block = [0., 0., 60., 60.];
+            back.mix(1.0, &mut block, &mut pairs);
+            assert_eq!(block, [5., 5., 60., 60.]);
+        });
+    }
 
     /// An impulse on each pair through an effect that delays by `raw` frames at the higher
     /// rate: the delay reported, and where each comes out at the project's rate.

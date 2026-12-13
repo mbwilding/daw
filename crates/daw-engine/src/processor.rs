@@ -586,6 +586,9 @@ fn run_chain((chain, wet, overs, quiet): (&mut [(usize, crate::graph::Stage)], &
         let still = quiet.get(i).filter(|q| q.hold > 0).map(|_| silent(buf, own, frames));
         let resting = still == Some(true) && quiet.get(i).is_some_and(|q| q.heard >= q.hold);
         if !runs || resting {
+            if let Some(d) = dry.as_deref_mut().filter(|d| d.live) {
+                d.bypass(buf, own);
+            }
             if let crate::graph::Stage::Plugin { auto: Some(a), .. } = stage {
                 a.forget();
             }
@@ -611,7 +614,7 @@ fn run_chain((chain, wet, overs, quiet): (&mut [(usize, crate::graph::Stage)], &
             let at = crate::plugin_auto::At { secs: time.origin(), qn: first.beats, frames, reads: input.span.at };
             a.run(p, at, factor, |pair| crate::plugin_auto::pair_db(buf, own, pair));
         }
-        let mut dry = dry.as_deref_mut().filter(|_| share < 1.0);
+        let mut dry = dry.as_deref_mut().filter(|d| d.live || share < 1.0);
         match (span, over) {
             (Some(j), Some(o)) => {
                 let (hb, hp) = spans[j].high(frames);

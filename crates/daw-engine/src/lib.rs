@@ -103,6 +103,8 @@ pub struct Engine {
     /// Frames of plugin latency from each track's sources to its output.
     track_latency: HashMap<TrackId, usize>,
     costs: perf::Costs,
+    /// Latencies with a primed dry path in the last live graph.
+    live_delays: std::collections::HashMap<u64, usize>,
     /// What the running graph was built from, so a change to the mix alone can skip building
     /// it again: the project, the clips it found and the metronome.
     built: Option<Built>,
@@ -337,6 +339,7 @@ fn parts(project: &Project, info: DeviceInfo) -> Parts {
         latency: 0,
         track_latency: HashMap::new(),
         costs: perf::Costs::default(),
+        live_delays: Default::default(),
         built: None,
         clip_ids: Vec::new(),
         builds: 0,
@@ -596,11 +599,36 @@ impl Engine {
         }
         g.click = graph::ClickSpec::new(&self.metronome, rate, &clips);
         graph::extra_outs(&mut g, &|key| hosted.get(&key).map_or(0, |p| p.extra_pairs()));
+        // A live bypass must not resize the delay lines on parallel tracks. Keep the
+        // previous latency only for a running, previously primed native-rate insert.
+        let rolling = !offline && self.feed.read().playing;
+        let mut delays = std::collections::HashMap::new();
+        let mut plugin_latency = std::collections::HashMap::new();
+        let chains = g.nodes.iter_mut().map(|n| (&n.fx, &mut n.over, 1 + g.extra[n.slot].len()))
+            .chain(std::iter::once((&g.master_fx, &mut g.master_over, g.master_sum.len())));
+        for (fx, over, pairs) in chains {
+            for (i, (_, stage)) in fx.iter().enumerate() {
+                let graph::Stage::Plugin { key, bypass, run, .. } = stage else { continue };
+                let Some(plugin) = hosted.get_mut(key) else { continue };
+                let frames = if !bypass {
+                    plugin.latency() as usize
+                } else if rolling && run.is_none() {
+                    self.live_delays.get(key).copied().unwrap_or(0)
+                } else { 0 };
+                plugin_latency.insert(*key, frames);
+                if !offline && frames > 0 && plugin.rate() == rate && over.each[i].is_none()
+                    && !over.spans.iter().any(|span| (span.first..=span.last).contains(&i))
+                {
+                    delays.insert(*key, frames);
+                    over.prepare_bypass(i, pairs, *bypass);
+                }
+            }
+        }
+        self.live_delays = delays;
         let mut latency = |stage: &graph::Stage| match stage {
             graph::Stage::Builtin(fx) => fx.latency(),
-            graph::Stage::Plugin { key, bypass: false, .. } => hosted.get_mut(key).map_or(0, |p| p.latency() as usize),
+            graph::Stage::Plugin { key, .. } => plugin_latency.get(key).copied().unwrap_or(0),
             graph::Stage::Instrument(v) => v.latency(),
-            graph::Stage::Plugin { .. } => 0,
         };
         graph::compensate(&mut g, &mut latency);
         self.costs = perf::Costs::of(&g, &mut latency);
@@ -1732,6 +1760,62 @@ mod tests {
         t.fx.push(daw_core::FxSlot::builtin(daw_core::Builtin::new("Saturation").unwrap()));
         p.tracks.push(t);
         check_late_cab(p, None);
+    }
+
+    #[test]
+    #[ignore = "requires Hiron and the local VST catalog"]
+    fn hiron_live_pro_q() {
+        let path = std::env::var_os("DAW_QA_RPP").unwrap();
+        let mut p = daw_core::file::open(Path::new(&path)).unwrap();
+        let bus = p.tracks.iter().position(|t| t.name.trim() == "GUT -8.70").unwrap();
+        p.metronome = false;
+        p.looping = false;
+        for t in &mut p.tracks {
+            t.items.clear();
+        }
+        p.tracks[bus].items.push(daw_core::Item::audio("probe.wav", 0.0, 10.0));
+        let tone: Vec<_> = (0..480_000).map(|i| 0.05 * ((i % 48) as f32 * std::f32::consts::TAU / 48.0).sin()).collect();
+        let clip = Arc::new(Clip::from_planes("probe.wav", 48_000, [tone.clone(), tone]));
+        let source = |path: &Path| (path == Path::new("probe.wav")).then(|| clip.clone());
+        let (mut engine, mut proc) = live_test_engine(&p);
+        let catalog = std::env::var_os("DAW_QA_CATALOG").unwrap();
+        engine.set_catalog(daw_host::Catalog::load(Path::new(&catalog)));
+        engine.sync(&p, source);
+        engine.play();
+        let mut audio = [0.0; 256];
+        for _ in 0..375 { proc.process(&mut audio, 2); engine.poll(); }
+        let mut worst = 1.0f32;
+        let mut tested = 0;
+        for k in [0, 4, 5] {
+            let key = p.tracks[bus].fx[k].plugin.as_ref().unwrap().instance;
+            eprintln!("GUT slot {k}: {:?} error {:?}", engine.plugin(key).map(|p| p.latency()), engine.plugin_error(key));
+            if engine.plugin_ref(key).is_none() { continue; }
+            tested += 1;
+            for bypass in [true, false] {
+                let peak = |a: &[f32]| a.iter().map(|x| x.abs()).fold(0.0, f32::max);
+                let before = peak(&audio);
+                p.tracks[bus].fx[k].bypass = bypass;
+                engine.sync(&p, source);
+                let mut min = before;
+                let mut first = None;
+                let mut quiet = 0;
+                for n in 0..150 {
+                    assert_no_alloc::assert_no_alloc(|| proc.process(&mut audio, 2));
+                    engine.poll();
+                    min = min.min(peak(&audio));
+                    if peak(&audio) < before * 0.05 {
+                        first.get_or_insert(n);
+                        quiet += 1;
+                    }
+                }
+                let after = peak(&audio);
+                eprintln!("slot {k} bypass {bypass}: latency {}, before {before}, min {min}, after {after}, quiet {quiet} blocks from {first:?}", engine.latency());
+                assert!(before.min(after) > 0.00001);
+                worst = worst.min(min / before.min(after));
+            }
+        }
+        assert!(tested >= 2);
+        assert!(worst > 0.1, "quietest relative peak {worst}");
     }
 
     #[test]
