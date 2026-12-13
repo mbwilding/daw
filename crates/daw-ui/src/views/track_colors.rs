@@ -32,7 +32,7 @@ fn context(s: &mut State, at: rune_ui::PointerPress, tx: &mut rune_ui::Tx) {
     });
 }
 
-pub fn view(s: &State) -> El {
+pub fn view(s: &State, height: f32) -> El {
     let mut selected = s.project.tracks.iter().filter(|t| s.track_selected(t.id)).map(|t| t.color);
     let common = selected.next().filter(|first| selected.all(|c| c == *first));
     let button = |key: String, c: Rgb, name: &str, size| {
@@ -60,13 +60,16 @@ pub fn view(s: &State) -> El {
             .role("button").label("Custom track color").help("Choose or save a custom track color").focusable(true).press_on_return()
             .on_press(|s: &mut State| s.open_color_picker(s.track_target(), None))
             .child(text("+").font(NAME).color(TEXT())));
+    // Leave room for the tools and a swatch when the dock is tall.
+    let pin_saved = height >= 160.0 + 21.0 * s.settings.custom_colors.len().div_ceil(2) as f32;
+    let mut saved = (!s.settings.custom_colors.is_empty()).then(|| col().items_center().gap(5.0).children(custom));
     col().key("track-colors").w(WIDTH).h_full().items_center().py(9.0).gap(8.0).fill(SIDE().alpha(0.8))
         .label("Track colors").on_secondary_press(context)
         .child(tools.child(folder))
-        .children((!s.settings.custom_colors.is_empty()).then(|| col().items_center().gap(5.0).children(custom)))
+        .children(if pin_saved { saved.take() } else { None })
         .child(el().w(26.0).h(1.0).fill(fg(0.12)))
         .child(crate::kit::scroll_bar(col().key("track-swatches").w_full().grow(1.0).min_h(0.0).items_center().gap(7.0).py(4.0)
-            .scroll(rune_ui::ScrollSpec::default()).scroll_edge_fade(7.0).children(colors)))
+            .scroll(rune_ui::ScrollSpec::default()).scroll_edge_fade(7.0).children(saved).children(colors)))
 }
 
 #[cfg(test)]
@@ -74,12 +77,38 @@ mod tests {
     use super::*;
 
     #[test]
+    fn the_palette_ends_with_the_tracks_and_the_dock_spans_under_it() {
+        let mut s = State::new();
+        s.dock = crate::app::Dock::Mixer;
+        let rt = crate::cursor::window(s);
+        let [x, y, w, h] = crate::cursor::rect(&rt, "track-colors");
+        let [left, top, width, height] = crate::cursor::rect(&rt, "arrange");
+        let dock = crate::cursor::rect(&rt, "docker");
+        assert_eq!([x + w, y, h], [left, top, height]);
+        assert_eq!([dock[0], dock[1], dock[2]], [x, y + h, w + width]);
+    }
+
+    #[test]
+    fn saved_colors_scroll_with_the_swatches_when_the_dock_leaves_little_room() {
+        let mut s = State::new();
+        s.settings.custom_colors = (0..16).map(Rgb).collect();
+        let mut rt = rune_ui::Runtime::new(s, |s, _| view(s, 180.0), (WIDTH, 180.0), rune_ui::Env::new(true, 1.0));
+        rt.frame(0.0);
+        let [_, y, _, h] = crate::cursor::rect(&rt, "track-swatches");
+        assert!(h >= 22.0 && y + h <= 180.0);
+        let (x, cy) = crate::cursor::middle(&rt, "track-swatches");
+        rt.wheel_xy(x, cy, 0.0, -180.0);
+        for i in 1..=30 { rt.frame(i as f64 / 60.0); }
+        assert!(crate::cursor::rect(&rt, "track-custom-0")[1] < y);
+    }
+
+    #[test]
     fn scrolling_a_short_palette_keeps_the_tools_and_saved_colors_pinned() {
         let mut s = State::new();
         s.add_track();
         s.settings.custom_colors = (0..16).map(Rgb).collect();
         let before = s.project.clone();
-        let mut rt = rune_ui::Runtime::new(s, |s, _| view(s), (WIDTH, 420.0), rune_ui::Env::new(true, 1.0));
+        let mut rt = rune_ui::Runtime::new(s, |s, _| view(s, 420.0), (WIDTH, 420.0), rune_ui::Env::new(true, 1.0));
         rt.frame(0.0);
         let (x, y) = crate::cursor::middle(&rt, "track-swatches");
         let tools = |rt: &rune_ui::Runtime<State>| ["track-color-reset", "track-color-more", "track-color-parent", "track-custom-15"].map(|k| crate::cursor::rect(rt, k));
