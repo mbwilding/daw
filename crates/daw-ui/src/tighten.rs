@@ -287,6 +287,14 @@ mod tests {
         let mut rt = crate::cursor::window(s);
         let mut tick = 0.0;
         for key in ["timing-50", "timing-apply"] {
+            if key == "timing-apply" {
+                let [x,y,w,h] = crate::cursor::rect(&rt, "timing-strength");
+                let dx = (w - 12.0) * 0.37;
+                crate::cursor::drag_with(&mut rt, (x + w / 2.0, y + h / 2.0), (dx, 0.0), Default::default(), &mut tick);
+                let item = &rt.state.project.tracks[0].items[0];
+                let preview = rt.state.timing_moves(item, 0).unwrap().nth(1).unwrap().1;
+                assert!((preview - 0.2513).abs() < 1e-8, "{preview}");
+            }
             assert_eq!(rt.state.project, before);
             let (x, y) = crate::cursor::middle(&rt, key);
             assert!(y < crate::cursor::rect(&rt, "arrange")[1]);
@@ -296,7 +304,7 @@ mod tests {
             rt.frame(tick);
         }
         let w = rt.state.project.tracks[0].items[0].warp().unwrap();
-        assert!((w.pos_at(0.26) - 0.255).abs() < 1e-8);
+        assert!((w.pos_at(0.26) - 0.2513).abs() < 1e-8);
         assert_eq!(rt.state.timing_height(), 0.0);
     }
 

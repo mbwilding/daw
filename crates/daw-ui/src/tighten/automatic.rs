@@ -4,7 +4,7 @@ use super::*;
 use crate::{kit::{label, text_button}, theme::*};
 use daw_core::{Source, rhythm::Rhythm, settings::GuitarTiming, tempo::TempoMap};
 use daw_media::{Clip, Status};
-use rune_ui::{El, row};
+use rune_ui::{Cursor, Drag, El, el, row, text};
 use std::{collections::BTreeMap, path::PathBuf, sync::{Arc, mpsc::{Receiver, TryRecvError}}};
 
 pub fn record_menu(s: &State) -> PopupMenu {
@@ -162,6 +162,10 @@ impl State {
     fn apply_timing(&mut self) -> Result<(), String> {
         let p = self.timing.preview.take().ok_or("No timing preview")?;
         if p.revision != self.history.revision() || self.recording.is_some() { return Err("Timing preview expired".into()); }
+        if p.strength == 0.0 && matches!(p.style, Style::Natural(_)) {
+            self.notice = Some("Timing unchanged".into());
+            return Ok(());
+        }
         let mut edits = Vec::new();
         let mut groups = BTreeMap::<_, Vec<_>>::new();
         for pass in p.passes {
@@ -198,25 +202,53 @@ impl State {
     }
 }
 
+fn strength_slider(value: f64) -> El {
+    const WIDTH: f32 = 132.0;
+    let x = value as f32 * (WIDTH - 12.0);
+    row().center_y().gap(5.0)
+        .child(el().key("timing-strength").size(WIDTH, 30.0).cursor(Cursor::ResizeEw)
+            .role("slider").label(format!("Timing strength {:.0}%", value * 100.0))
+            .help("Drag to set how far each attack moves toward the grid")
+            .child(el().absolute(6.0, 13.0).size(WIDTH - 12.0, 4.0).radius(2.0).fill(fg(0.16)))
+            .child(el().absolute(6.0, 13.0).size(x, 4.0).radius(2.0).fill(TEAL()))
+            .child(el().absolute(x, 9.0).size(12.0, 12.0).radius(6.0).fill(TEXT()))
+            .on_drag(|s: &mut State, d: &mut Drag, _| {
+                if let Some(p) = &mut s.timing.preview {
+                    let fraction = ((d.x - 6.0) / (d.w - 12.0).max(1.0)).clamp(0.0, 1.0);
+                    p.strength = (fraction * 100.0).round() as f64 / 100.0;
+                }
+            }))
+        .child(text(format!("{:.0}%", value * 100.0)).key("timing-percent").w(38.0).font(NAME).color(TEAL()))
+}
+
 pub fn controls(s: &State) -> Option<El> {
     let p = s.timing.preview.as_ref()?;
     let n = p.passes.iter().flat_map(|v| &v.points).filter(|a| a.shift != 0.0).count();
+    let width = s.lives.lane_width.get() + crate::views::arrange::PANEL_W;
+    let compact = width < 710.0;
     let title = match p.style {
+        Style::Natural(_) if compact => format!("{n} moves"),
         Style::Natural(_) => format!("Auto edit   {n} moves / {} passes", p.passes.len()),
         Style::Surgical(grid) => {
             let pins = p.passes.iter().flat_map(|v| &v.points);
             let aligned = pins.clone().filter(|a| matches!(a.pin, Pin::Grid)).count();
             let held = pins.filter(|a| matches!(a.pin, Pin::Held)).count();
-            format!("Surgical   {}   {aligned} on grid / {held} held", grid.label())
+            if compact {
+                format!("{}   {held} held", grid.label())
+            } else {
+                let action = if p.strength == 1.0 { "on grid" } else { "targeted" };
+                format!("Surgical   {}   {aligned} {action} / {held} held", grid.label())
+            }
         }
     };
-    let strengths = [50,75,100].into_iter().filter(|_| matches!(p.style, Style::Natural(_))).map(|k| {
+    let strengths = [50,75,100].into_iter().filter(|_| !compact).map(|k| {
         let v = k as f64 / 100.0;
         text_button(&format!("timing-{k}"), &format!("{k}%"), (p.strength == v).then(TEAL))
             .on_press(move |s: &mut State| if let Some(p) = &mut s.timing.preview { p.strength = v; })
     });
     Some(row().key("timing-preview").h(s.timing_height()).w_full().center_y().gap(6.0).px(10.0).fill(SIDE())
         .child(label(&title).help("Amber shows the original attack and teal shows its destination. Amber alone marks an attack held to protect another note, a cut or a stretch limit."))
+        .child(strength_slider(p.strength))
         .children(strengths)
         .child(text_button("timing-apply", "Apply", Some(CYAN())).on_press(|s: &mut State| {
             if let Err(e) = s.apply_timing() { s.notice = Some(e); }
