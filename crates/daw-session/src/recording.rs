@@ -28,8 +28,20 @@ pub fn layered(project: &Project, track: TrackId, mut item: Item) -> Option<Edit
         let same_kind = existing.notes().is_some() == item.notes().is_some();
         if !merged && same_kind && (existing.position - item.position).abs() < 1e-3 && (existing.length - item.length).abs() < 1e-3 && (existing.offset - item.offset).abs() < 1e-3 {
             let mut e = existing.clone();
-            e.takes.append(&mut item.takes);
-            e.active_take = e.takes.len() - 1;
+            if item.audio_path().is_some() {
+                // A new loop pass must not inherit the previous performance's warp.
+                e.separate_take_playback();
+                item.separate_take_playback();
+                let trim = e.offset - e.take()?.playback.as_ref()?.origin;
+                for t in &mut item.takes {
+                    t.playback.as_mut()?.origin = item.offset - trim;
+                }
+                e.takes.append(&mut item.takes);
+                e.select_take(e.takes.len() - 1);
+            } else {
+                e.takes.append(&mut item.takes);
+                e.active_take = e.takes.len() - 1;
+            }
             items.push(e);
             merged = true;
             continue;

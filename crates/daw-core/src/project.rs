@@ -1688,6 +1688,18 @@ impl Item {
         }
     }
 
+    /// Give shared takes independent maps before editing a single pass.
+    pub fn separate_take_playback(&mut self) {
+        let origin = self.take().and_then(|t| t.playback.as_ref()).map_or(self.offset, |p| p.origin);
+        for take in &mut self.takes {
+            take.playback.get_or_insert_with(|| Box::new(TakePlayback {
+                origin, channels: self.channels, rate: self.rate, pitch: self.pitch,
+                preserve: self.preserve_pitch, mode: self.stretch_mode, reversed: self.reversed,
+                stretch: self.stretch.clone(),
+            }));
+        }
+    }
+
     /// Switch passes without losing the trim shared by the pieces of a comp.
     /// Older projects without per-take playback settings keep the item settings.
     pub fn select_take(&mut self, index: usize) {
