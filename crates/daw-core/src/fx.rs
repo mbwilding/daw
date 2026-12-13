@@ -527,6 +527,10 @@ pub struct EqBand {
     /// A dynamic band works on each frequency within it on its own, so only the loud ones move.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub spectral: bool,
+    /// Compare a spectral peak to the surrounding spectrum. Density blends
+    /// the local reference toward the band's average power per bin.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub adaptive: bool,
     /// A bell narrows as its gain grows and widens as it shrinks, as on an analogue desk.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub gain_q: bool,
@@ -633,6 +637,7 @@ impl Default for EqBand {
             keyed: false,
             solo: false,
             spectral: false,
+            adaptive: false,
             gain_q: false,
             auto_threshold: false,
             free: false,
@@ -961,6 +966,14 @@ pub enum SplitInto {
 }
 
 impl Eq {
+    /// A wide spectral bell for gently suppressing local peaks.
+    pub fn tame_resonances() -> Self {
+        let mut eq = Self::default();
+        eq.add(EqBand { dynamic: true, spectral: true, adaptive: true, auto_threshold: true,
+            range_db: -4.0, q: 0.2, attack_ms: 10.0, release_ms: 140.0, ..EqBand::at(2400.0, 0.0) });
+        eq
+    }
+
     /// The EQ as it plays: each band's gain and range scaled by the gain scale.
     pub fn scaled(&self) -> Eq {
         let mut e = *self;

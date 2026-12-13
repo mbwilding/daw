@@ -33,6 +33,9 @@ fn spectral_placements_and_key_changes_do_not_allocate() {
             let mut audio = key;
             if i == 24 {
                 eq.bands[2].placement = Placement::Side;
+                eq.bands[2].adaptive = true;
+                eq.bands[2].density = 0.6;
+                eq.bands[2].auto_threshold = true;
                 fx.configure(&Builtin::Eq(eq));
             }
             if i % 3 == 0 { fx.process(&mut audio); }

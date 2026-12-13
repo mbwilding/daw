@@ -3,10 +3,17 @@ use crate::{app::State, kit::{Gesture, text_button}, theme::*};
 use daw_core::{FxSlot, fx::{Builtin, Eq, EqBand, Limiter, Oversampling, Placement, SatBand, Saturation, Utility}};
 use rune_ui::{El, PopupItem, PopupMenu, Tx, col, row, text};
 
-fn modules() -> [(&'static str, Builtin); 6] {
+fn modules() -> [(&'static str, Builtin); 8] {
     let mut eq = Eq::default();
     for freq in [160.0, 800.0, 3200.0, 9000.0] {
         eq.add(EqBand { dynamic: true, spectral: true, auto_threshold: true, range_db: -2.0, q: 0.8, ..EqBand::at(freq, 0.0) });
+    }
+    let mut balance = eq;
+    for b in balance.bands.iter_mut().filter(|b| b.used) {
+        b.adaptive = true;
+        b.density = 0.75;
+        b.attack_ms = 35.0;
+        b.release_ms = 250.0;
     }
     let mut sides = Eq::default();
     for freq in [3500.0, 9000.0] {
@@ -22,6 +29,8 @@ fn modules() -> [(&'static str, Builtin); 6] {
         ("Centre bass", Builtin::Utility(Utility { mono_below: 100.0, ..Default::default() })),
         ("Exciter", Builtin::Saturation(sat)),
         ("Spectral balance", Builtin::Eq(eq)),
+        ("Adaptive balance", Builtin::Eq(balance)),
+        ("Tame resonances", Builtin::Eq(Eq::tame_resonances())),
         ("Side peaks", Builtin::Eq(sides)),
         ("True peak", Builtin::Limiter(Limiter { true_peak: true, ceiling_db: -1.0, oversampling: Oversampling::X2, ..Default::default() })),
     ]
@@ -141,7 +150,7 @@ mod tests {
         for i in 0..modules().len() {
             insert(&mut s, i);
         }
-        assert_eq!(s.project.master.fx.len(), original.len() + 5);
+        assert_eq!(s.project.master.fx.len(), original.len() + 7);
         assert_eq!(s.project.master.fx.last(), original.last());
         let before = s.project.master.fx.clone();
         s.fx_focus = Some(2);

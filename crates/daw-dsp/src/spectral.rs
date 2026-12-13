@@ -32,6 +32,20 @@ fn level([l, r]: [C; 2], placement: Placement) -> f32 {
     }
 }
 
+/// Prefix sums of linear power let each bin use a frequency-dependent
+/// neighbourhood in constant time. Skip the peak and the Hann main lobe.
+/// Double precision keeps a quiet high band visible after a loud bass note.
+fn local_power(prefix: &[f64], i: usize) -> f32 {
+    let end = prefix.len() - 1;
+    let radius = (i / 5).max(6);
+    let a = i.saturating_sub(radius);
+    let b = i.saturating_sub(2);
+    let c = (i + 3).min(end);
+    let d = (i + radius + 1).min(end);
+    let power = (prefix[b] - prefix[a]) + (prefix[d] - prefix[c]);
+    (power / ((b - a) + (d - c)).max(1) as f64) as f32
+}
+
 struct Band {
     on: bool,
     keyed: bool,
@@ -68,6 +82,7 @@ pub struct Spectral {
     key_frame: Vec<C>,
     gains: Vec<f32>,
     levels: Vec<f32>,
+    power_prefix: Vec<f64>,
     key_remaining: usize,
     bands: Vec<Band>,
     keyed: bool,
@@ -127,6 +142,7 @@ impl Spectral {
             key_frame: vec![C::default(); n],
             gains: vec![0.0; bins],
             levels: vec![0.0; bins],
+            power_prefix: vec![0.0; bins + 1],
             key_remaining: 0,
             bands: (0..EQ_BANDS).map(|_| band()).collect(),
             keyed: false,
@@ -145,7 +161,7 @@ impl Spectral {
             let active = b.active() && b.is_spectral();
             if !active && !band.on { continue }
             band.on = active;
-            if !band.on || band.settings.placement != b.placement || band.keyed != b.keyed {
+            if !band.on || band.settings.placement != b.placement || band.keyed != b.keyed || band.settings.adaptive != b.adaptive {
                 band.auto = None;
                 band.env.fill(0.0);
                 band.reading = 0.0;
@@ -159,7 +175,7 @@ impl Spectral {
             band.timing.set(attack, release, 0.0, frame_rate);
             band.density = b.density.clamp(0.0, 1.0);
             band.tilt = b.tilt;
-            band.auto = if b.auto_threshold { Some(band.auto.unwrap_or(crate::biquad::AUTO_FROM - 3.0)) } else { None };
+            band.auto = if b.auto_threshold && !b.adaptive { Some(band.auto.unwrap_or(crate::biquad::AUTO_FROM - 3.0)) } else { None };
             band.keep = crate::coeff(1000.0, frame_rate);
             if band.settings.freq != b.freq || band.to == 0 {
                 for (i, o) in band.octaves.iter_mut().enumerate() {
@@ -229,13 +245,23 @@ impl Spectral {
             let heard = if band.keyed && keyed { &self.key_frame } else { &self.frame };
             let placement = band.settings.placement;
             directional |= placement != Placement::Stereo;
-            for i in band.from..band.to {
-                self.levels[i] = level(unpack(heard[i], heard[(n - i) % n]), placement) * calibrate;
+            let adaptive = band.settings.adaptive;
+            let span = if adaptive { 0..bins } else { band.from..band.to };
+            for i in span {
+                let amplitude = level(unpack(heard[i], heard[(n - i) % n]), placement) * calibrate;
+                self.levels[i] = amplitude;
+                if adaptive {
+                    self.power_prefix[i + 1] = self.power_prefix[i] + f64::from(amplitude).powi(2);
+                }
             }
             let mut most = 0.0f32;
             let whole = if band.density > 0.0 || band.auto.is_some() {
                 let power: f32 = (band.from..band.to).map(|i| self.levels[i].powi(2) * band.weight[i]).sum();
-                10.0 * power.max(1e-12).log10()
+                if adaptive {
+                    power / band.weight[band.from..band.to].iter().sum::<f32>().max(1e-9)
+                } else {
+                    10.0 * power.max(1e-12).log10()
+                }
             } else {
                 0.0
             };
@@ -245,8 +271,24 @@ impl Spectral {
             }
             for i in band.from..band.to {
                 let own = to_db(self.levels[i]);
-                let heard = own + (whole - own) * band.density - band.tilt * band.octaves[i];
-                let target = band.curve.gain(heard);
+                let tilt = band.tilt * band.octaves[i];
+                let target = if adaptive {
+                    let local = local_power(&self.power_prefix, i);
+                    let reference = local * (1.0 - band.density) + whole * band.density;
+                    // At the default -30 dB threshold, Auto asks for 9 dB
+                    // prominence. Manual also requires an absolute signal level.
+                    let mut curve = band.curve;
+                    let baseline = to_db(reference.sqrt()) + 9.0;
+                    curve.threshold = if band.settings.auto_threshold {
+                        baseline + (curve.threshold - crate::biquad::AUTO_FROM)
+                    } else {
+                        baseline.max(curve.threshold)
+                    };
+                    curve.threshold = (curve.threshold + tilt).max(-84.0);
+                    curve.gain(own)
+                } else {
+                    band.curve.gain(own + (whole - own) * band.density - tilt)
+                };
                 let env = band.timing.step(band.env[i], target);
                 band.env[i] = env;
                 let change = env * band.weight[i];
@@ -450,6 +492,49 @@ mod tests {
         let above = [(4000.0, 0.06)];
         assert!(tone_change(&flat, &above, 4000.0) < -1.0, "over the threshold an octave up");
         assert!(tone_change(&tilted, &above, 4000.0).abs() < 0.5, "under it once the threshold tilts up 6 dB there");
+    }
+
+    #[test]
+    fn local_reference_ignores_the_peak_and_tracks_broad_changes_at_both_edges() {
+        for peak in [0, 1, 43, 1023, 1024] {
+            let mut prefix = [0.0; 1026];
+            for i in 0_usize..1025 {
+                let power = if i.abs_diff(peak) <= 2 { 0.8 } else { 0.002 };
+                prefix[i + 1] = prefix[i] + power;
+            }
+            assert!((local_power(&prefix, peak) - 0.002).abs() < 1e-7);
+        }
+    }
+
+    #[test]
+    fn adaptive_eq_spares_broad_spectra_and_reacts_to_prominence_at_different_levels() {
+        let mut e = Eq::default();
+        e.add(EqBand { dynamic: true, spectral: true, adaptive: true, auto_threshold: true,
+            attack_ms: 1.0, range_db: -5.0, q: 1.0, ..EqBand::at(1500.0, 0.0) });
+        // A periodic impulse gives equal energy in every bin at every hop.
+        // Add one bin-centred sinusoid to create a narrow peak over that floor.
+        let reading = |scale: f32, peak: f32, eq: &Eq| {
+            let mut s = Spectral::with(RATE, daw_core::fx::Resolution::Medium);
+            s.configure(eq, RATE);
+            let mut audio: Vec<_> = (0..24576).flat_map(|i| {
+                let floor = if i % 2048 == 0 { 0.6 } else { 0.0 };
+                let x = scale * (floor + peak * (std::f32::consts::TAU * (i % 32) as f32 / 32.0).sin());
+                [x, x]
+            }).collect();
+            for block in audio.chunks_mut(514) { s.process(block, None); }
+            s.reading(0).unwrap()
+        };
+        assert!(reading(1.0, 0.0, &e).abs() < 0.01);
+        for scale in [1.0, 0.1] {
+            assert!(reading(scale, 0.04, &e) < -4.8);
+        }
+        assert!(reading(0.0001, 0.04, &e).abs() < 0.01);
+        e.bands[0].auto_threshold = false;
+        assert!(reading(0.1, 0.04, &e).abs() < 0.01);
+        e.bands[0].density = 1.0;
+        e.bands[0].auto_threshold = true;
+        assert!(reading(1.0, 0.0, &e).abs() < 0.01);
+        assert!(reading(1.0, 0.04, &e) < -3.0);
     }
 
     #[test]

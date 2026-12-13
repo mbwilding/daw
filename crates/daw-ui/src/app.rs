@@ -3135,6 +3135,15 @@ pub fn run(options: Options) {
                 let id = s.selected;
                 crate::views::fx_kit::change::<daw_core::fx::Tone>(s, id, 0, "Tone", crate::kit::Gesture::Step, |t| (t.wave, t.freq, t.level_db) = (daw_core::fx::ToneWave::Saw, 220.0, -12.0));
             }),
+            ("fx-eq-adaptive", |s| {
+                fx_scene(s);
+                let id = s.project.tracks[1].id;
+                s.change_chain(Some(id), "FX", Gesture::Step, |fx| {
+                    fx[0].builtin = Some(daw_core::fx::Builtin::Eq(daw_core::fx::Eq::tame_resonances()));
+                });
+                s.fx_full = true;
+                s.fx_ui.eq_band = Some(0);
+            }),
             ("fx-eq-focus", |s| {
                 fx_scene(s);
                 s.fx_full = true;

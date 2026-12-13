@@ -203,6 +203,20 @@ mod tests {
     }
 
     #[test]
+    fn adaptive_is_per_band_and_undoable() {
+        let (mut s, id) = setup();
+        for action in ["dynamic", "spectral", "adaptive"] {
+            act(&mut s, id, 0, 1, action);
+        }
+        let e = read::<Eq>(&s, id, 0).unwrap();
+        assert!(e.bands[1].is_spectral() && e.bands[1].adaptive);
+        assert!(!e.bands[0].adaptive);
+        s.undo();
+        let b = read::<Eq>(&s, id, 0).unwrap().bands[1];
+        assert!(b.is_spectral() && !b.adaptive);
+    }
+
+    #[test]
     fn bands_copy_paste_and_keep_a_slope_their_shape_can_take() {
         let (mut s, id) = setup();
         act(&mut s, id, 0, 1, "copy");

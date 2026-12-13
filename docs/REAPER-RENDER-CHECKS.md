@@ -252,3 +252,18 @@ At 11 kHz, the third harmonic folds to 15 kHz. With +18 dB drive the built-in Sa
 The probe also runs a 1 kHz spectral bell at Q 1, threshold -36 dB and range -6 dB. With opposite signals on the two channels there is no mid content. Mid measured 0.00 dB of change to two decimal places at all six frequencies. Stereo and Side both measured -5.96 dB at 1 kHz and -1.87 dB at 500 Hz and 2 kHz. All three reported 2,048 frames at 48 kHz with medium resolution.
 
 The DSP tests also drive both components at the same frequency in quadrature, with the selected component alternately above and below threshold. This catches detectors that listen to the wrong channel even when gain is applied to the right one. The engine allocation test changes placement and alternates internal and external detection during processing.
+
+### Adaptive resonance probe
+
+Run the same example with the paths to Ozone 12 Stabilizer, Ozone 12 Spectral Shaper and Ozone 12 Clarity. Their initial Amount is zero on this installation, so the probe sets each Stereo/Main Amount to 50. Set the environment variable `DAW_PROBE_PARAMS` to print the available parameter names and ranges.
+
+The input is identical in both channels, with seeded white noise and a 2.4 kHz tone. Each instance receives four seconds at full test level followed by four seconds at a 20 dB lower level. The probe measures the coherent tone and the remaining power in the final second of each passage. The remainder includes any distortion or modulation. Two fresh runs agreed to the displayed precision.
+
+| Processor | Tone change | Remainder change | Quieter tone change | Quieter remainder change | Latency at 48 kHz |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Tame resonances | -3.90 dB | -0.02 dB | -3.90 dB | -0.02 dB | 2048 frames |
+| Ozone 12 Stabilizer | -1.98 dB | -2.45 dB | -2.22 dB | -2.83 dB | 1024 frames |
+| Ozone 12 Spectral Shaper | -2.83 dB | -0.15 dB | 0.00 dB | 0.00 dB | 0 frames |
+| Ozone 12 Clarity | -2.09 dB | +0.05 dB | -0.52 dB | +1.41 dB | 1024 frames |
+
+The processors use different algorithms and controls. These measurements describe one signal at the stated settings. They cannot establish an overall ranking or imply equivalent presets.

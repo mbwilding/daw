@@ -316,6 +316,7 @@ fn band_menu_at<S: FxHost>(s: &mut S, tx: &mut Tx, at: rune_ui::PointerPress, ow
         .submenu_enabled("Slope", slopes, b.shape.has_slope())
         .item(PopupItem::new("dynamic", "Make dynamic").checked(b.dynamic))
         .item(PopupItem::new("spectral", "Make spectral").checked(b.spectral).enabled(b.dynamic))
+        .item(PopupItem::new("adaptive", "Adaptive peaks").checked(b.adaptive && b.is_spectral()).enabled(b.is_spectral()))
         .item(PopupItem::new("audition", "Audition").checked(b.audition && !b.spectral).enabled(b.dynamic && !b.spectral))
         .separator()
         .item(PopupItem::new("copy", "Copy"))
@@ -344,6 +345,7 @@ pub fn act<S: FxHost>(s: &mut S, owner: Option<TrackId>, slot: usize, i: usize, 
         "slope" => "Band slope",
         "dynamic" => "Dynamic band",
         "spectral" => "Spectral band",
+        "adaptive" => "Adaptive spectral peaks",
         "key" => "Band key",
         "audition" => "Audition band",
         "auto-timing" => "Automatic timing",
@@ -361,6 +363,7 @@ pub fn act<S: FxHost>(s: &mut S, owner: Option<TrackId>, slot: usize, i: usize, 
             e.bands[i].slope = n as u8;
             e.bands[i].slope_frac = 0.0;
         }
+        "adaptive" => e.bands[i].adaptive = !e.bands[i].adaptive,
         "dynamic" => e.bands[i].dynamic = !e.bands[i].dynamic,
         "spectral" => {
             let b = &mut e.bands[i];
@@ -514,15 +517,22 @@ fn eq_bar<S: FxHost>(s: &S, owner: Option<TrackId>, slot: usize, e: &Eq) -> El {
         change::<Eq>(s, owner, slot, "Auto gain", Gesture::Step, |e| e.auto_gain = !e.auto_gain)
     });
     let character = picker("eq-character", &Character::ALL, Character::name, e.character, None, move |s: &mut S, v| change::<Eq>(s, owner, slot, "Character", Gesture::Step, |e| e.character = v));
-    let phase = phase_pickers(
+    let spectral = e.spectral();
+    let mut phase = phase_pickers(
         "eq",
         &EqPhase::ALL,
-        EqPhase::name,
+        if spectral { |p| if p == EqPhase::ZeroLatency { "IIR + spectral" } else { p.name() } } else { EqPhase::name },
         e.phase,
         (e.phase == EqPhase::Linear).then_some(e.resolution),
         move |s: &mut S, v| change::<Eq>(s, owner, slot, "Phase mode", Gesture::Step, |e| e.phase = v),
         move |s: &mut S, v| change::<Eq>(s, owner, slot, "Resolution", Gesture::Step, |e| e.resolution = v),
     );
+    if spectral && e.phase != EqPhase::Linear {
+        use daw_core::fx::Resolution;
+        let shown = match e.resolution { Resolution::Low | Resolution::Medium => e.resolution, _ => Resolution::High };
+        phase.push(picker("eq-resolution", &[Resolution::Low, Resolution::Medium, Resolution::High], Resolution::name, shown, None,
+            move |s: &mut S, v| change::<Eq>(s, owner, slot, "Resolution", Gesture::Step, |e| e.resolution = v)));
+    }
     let invert = toggle("eq-invert", "Invert", e.invert, TEAL(), "Turn the output's polarity over", move |s: &mut S| change::<Eq>(s, owner, slot, "Invert", Gesture::Step, |e| e.invert = !e.invert));
     let pan_mode = picker("eq-pan-mode", &PanMode::ALL, PanMode::name, e.pan_mode, None, move |s: &mut S, v| change::<Eq>(s, owner, slot, "Pan mode", Gesture::Step, |e| e.pan_mode = v));
     let sketch = toggle("eq-sketch", "Sketch", s.ui().eq_sketch.is_some(), AMBER(), "Draw a curve across the display and get bands that follow it", |s: &mut S| {
@@ -567,12 +577,19 @@ fn band_panel<S: FxHost>(s: &S, owner: Option<TrackId>, slot: usize, e: &Eq) -> 
         if owner.is_some() {
             toggles.push(toggle("eq-key", "Key", band.keyed, CYAN(), "Listen to the sidechain key", move |s: &mut S| act(s, owner, slot, i, "key")));
         }
-        more.push(toggle("eq-auto-threshold", "Auto", band.auto_threshold, c, "Follow the band's own long term level, the threshold setting how far above it to start", move |s: &mut S| act(s, owner, slot, i, "auto-threshold")));
+        let auto_help = if band.spectral && band.adaptive {
+            "Follow nearby frequencies. At -30 dB, peaks 9 dB above their surroundings trigger the band. Turn off for an absolute threshold as well."
+        } else {
+            "Follow the band's own long term level, the threshold setting how far above it to start"
+        };
+        more.push(toggle("eq-auto-threshold", "Auto", band.auto_threshold, c, auto_help, move |s: &mut S| act(s, owner, slot, i, "auto-threshold")));
         more.push(toggle("eq-auto-timing", "Auto timing", band.auto_timing, c, "Set the attack and release from the band's frequency: slower for lows, faster for highs", move |s: &mut S| act(s, owner, slot, i, "auto-timing")));
         if !band.spectral {
             more.push(toggle("eq-free", "Free", band.free, CYAN(), "Listen through a band pass of its own instead of the band", move |s: &mut S| act(s, owner, slot, i, "free")));
+            more.push(toggle("eq-audition", "Audition", band.audition, AMBER(), "Hear what the band's detector hears", move |s: &mut S| act(s, owner, slot, i, "audition")));
+        } else {
+            more.push(toggle("eq-adaptive", "Adaptive", band.adaptive, c, "Target peaks above neighbouring frequencies. Raise Density to compare with the wider band.", move |s: &mut S| act(s, owner, slot, i, "adaptive")));
         }
-        more.push(toggle("eq-audition", "Audition", band.audition, AMBER(), "Hear what the band's detector hears", move |s: &mut S| act(s, owner, slot, i, "audition")));
     }
     let mut dynamic = vec![switches(toggles)];
     if !more.is_empty() {
