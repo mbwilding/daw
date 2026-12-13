@@ -7,7 +7,7 @@ use daw_core::tempo::{Line, Step};
 use crate::media::{DragMode, ItemDrag, ItemRef, MediaDrag};
 use crate::razor::RazorDrag;
 use crate::mouse::{self, Act};
-use crate::kit::{self, Gesture, chip, ghost_button, icon, label};
+use crate::kit::{self, Gesture, chip, ghost_button, icon};
 use crate::theme::*;
 use daw_core::{Edit, Item, Project, Track, TrackId, mix};
 use daw_core::project::CompArea;
@@ -970,7 +970,7 @@ fn header(s: &State, t: &Track, info: RowInfo) -> El {
             .help(format!("You don't have a plugin on {}, so you hear {host}'s render of it. Its fader, pan, sends and later effects still work, and it's rendered again when it changes.", t.name))
             .child(text("Render").font(SMALL).color(VIOLET()))
     });
-    let title = row().gap(6.0).center_y().child(lead).child(name).children(super::groups::marks(s, t)).children(frozen).children(freezing).children(rendered);
+    let title = row().gap(6.0).center_y().child(lead).child(name).children(super::groups::marks(s, t)).children(frozen).children(freezing).children(rendered).child(crate::tighten::track_button(s, t));
     let tall = base_h(t) >= 72.0;
     let body = if tall {
         let readout = text("−∞")
@@ -1522,6 +1522,7 @@ fn item_el(s: &State, t: &Track, index: usize, info: &RowInfo, rows: &Rc<[TrackI
         .children(take_markers(s, r, item, w, h, rows))
         .children(snap_offset_mark(s, item, w, h))
         .children(transient_marks(s, item, w, h))
+        .children(s.timing_handles(item, x, w, BAR_H, body_h))
         .child(fades(item, if dragging.is_some() { (item.fade_in, item.fade_out) } else { fades_now }, w, h, color))
         .child(edge(r, DragMode::TrimStart, 0.0, h, rows))
         .child(edge(r, DragMode::TrimEnd, (w - EDGE).max(0.0), h, rows))
@@ -3731,7 +3732,7 @@ pub fn view(s: &State, height: f32) -> El {
                 .px(12.0)
                 .center_y()
                 .justify_between()
-                .child(row().gap(10.0).center_y().child(label("Tracks")).child(snap_button(s)))
+                .child(row().gap(4.0).center_y().child(crate::tighten::panel_button(s)).child(snap_button(s)))
                 .child(ghost_button("add-track", icon::PLUS, 28.0, "Add track (Ctrl+T)").on_press(|s: &mut State| s.add_track())),
         )
         .child(ruler(s, width));

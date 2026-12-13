@@ -237,6 +237,7 @@ The menu bar, left to right. In a narrow window they fold into one menu, so ever
 | Item processing > Explode multichannel audio to new one-channel items | `explode` |
 | Stretch markers > Add stretch marker at edit cursor | `stretch-cursor` |
 | Stretch markers > Add stretch markers at transients | `stretch-transients` |
+| Stretch markers > Align attacks to grid > Auto Edit panel… | `stretch-tighten-panel` |
 | Stretch markers > Align attacks to grid > Guitar DI > Auto edit (straight or triplet)… | `stretch-tighten-guitar-auto` |
 | Stretch markers > Align attacks to grid > Guitar DI > Surgical (every attack to grid)… | `stretch-tighten-guitar-surgical` |
 | Stretch markers > Align attacks to grid > Guitar DI > 50% | `stretch-tighten-guitar-50` |

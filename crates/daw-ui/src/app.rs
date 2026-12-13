@@ -843,6 +843,7 @@ impl State {
         self.changes += 1;
         let mut view = crate::collab::engine_view(&self.project, self.collab.as_ref());
         self.autorec.overlay(&mut view);
+        self.timing.overlay(&mut view, self.history.revision());
         daw_session::request_media(&view, &self.settings.metronome, |p| self.media.request(p));
         if let Some(e) = self.engine.as_mut() {
             e.set_metronome(&self.settings.metronome);
@@ -2633,6 +2634,13 @@ pub fn run(options: Options) {
                 }
             }),
             ("items", crate::demo::items),
+            ("auto-edit", |s| {
+                crate::demo::items(s);
+                let track = s.project.tracks[0].id;
+                s.item = Some(crate::media::ItemRef { track, index: 0 });
+                s.open_timing_panel(track);
+                s.preview_selected().unwrap();
+            }),
             ("items-mixer", |s| {
                 crate::demo::items(s);
                 s.big_mixer();

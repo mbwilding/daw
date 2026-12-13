@@ -3,11 +3,14 @@
 use crate::{app::State, media::ItemRef, transients::{Found, Then}};
 use daw_core::{Edit, Item, ItemId, StretchMarker, StretchMode, Warp, settings::Material, stretch::MIN_GAP, tempo::Step};
 use rune_ui::{PopupItem, PopupMenu};
+use daw_core::settings::{TimingProfile, TimingGrid, AfterRecording};
+use crate::grid::Grid;
 
 mod automatic;
 #[cfg(test)]
 mod reference;
 pub use automatic::{Timing, controls, record_menu};
+pub(crate) use automatic::{panel, panel_button, track_button};
 use automatic::{Pass, Preview};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -23,10 +26,31 @@ pub struct Request {
 enum Style {
     Natural(u32),
     Surgical(crate::grid::Grid),
+    Custom(TimingProfile, Grid),
+}
+
+/// A pitch change without a fresh pick can be a slide, bend or legato
+/// transition. Compare both string energy and curvature with the ringing
+/// note immediately before it. Only strong new edges move automatically.
+fn weak_attacks(x: &[f32], rate: f64, hits: &daw_dsp::onset::Onsets) -> Vec<f64> {
+    if !matches!(hits.material, Material::Guitar | Material::Bass) { return Vec::new() }
+    let ms = (rate * 0.001).round().max(1.0) as usize;
+    let levels = |slice: &[f32]| {
+        slice.windows(3).fold((0.0f32, 0.0f32), |(peak, edge), a| {
+            (peak.max(a[1].abs()), edge.max((a[0] - 2.0*a[1] + a[2]).abs()))
+        })
+    };
+    hits.times.iter().copied().filter(|t| {
+        let n = ((*t * rate).round() as usize).min(x.len());
+        if n < 12*ms { return false }
+        let (bed, ringing) = levels(&x[n.saturating_sub(30*ms)..n-2*ms]);
+        let (attack, edge) = levels(&x[n-2*ms..(n+10*ms).min(x.len())]);
+        bed > 1e-5 && attack < bed * 1.3 && edge < ringing * 1.75
+    }).collect()
 }
 
 pub fn menu() -> PopupMenu {
-    let mut menu = PopupMenu::new();
+    let mut menu = PopupMenu::new().item(PopupItem::new("stretch-tighten-panel", "Auto Edit panel…")).separator();
     for (key, name) in [("guitar", "Guitar DI"), ("bass", "Bass DI"), ("drums", "Drums"), ("settings", "Use transient settings")] {
         let mut choices = PopupMenu::new()
             .item(PopupItem::new(format!("stretch-tighten-{key}-auto"), "Auto edit (straight or triplet)…"))
@@ -41,11 +65,13 @@ pub fn menu() -> PopupMenu {
 }
 
 #[derive(Clone, Copy, Debug)]
-enum Pin { None, Grid, Held }
+enum Pin { None, Grid, Held, Manual }
 
 #[derive(Clone, Copy, Debug)]
 struct Anchor {
     pin: Pin,
+    manual: Option<f64>,
+    excluded: bool,
     at: f64,
     shift: f64,
 }
@@ -61,7 +87,7 @@ fn plan(times: &[f64], start: f64, end: f64, fixed: &[f64], strength: f64, snap:
 }
 
 fn build_plan(times: &[f64], start: f64, end: f64, fixed: &[f64], strength: f64, snap: impl Fn(f64) -> f64, surgical: bool) -> Vec<Anchor> {
-    let mut points = vec![Anchor { at: start, shift: 0.0, pin: Pin::None }];
+    let mut points = vec![Anchor { at: start, shift: 0.0, pin: Pin::None, manual: None, excluded: false }];
     let mut previous: Option<(f64, usize)> = None;
     for &at in times {
         if !at.is_finite() || at <= start || at >= end { continue }
@@ -83,10 +109,10 @@ fn build_plan(times: &[f64], start: f64, end: f64, fixed: &[f64], strength: f64,
                 if surgical || error.abs() > 0.0005 { shift = error * strength; }
             }
         }
-        points.push(Anchor { at, shift, pin: Pin::None });
+        points.push(Anchor { at, shift, pin: Pin::None, manual: None, excluded: false });
     }
-    points.push(Anchor { at: end, shift: 0.0, pin: Pin::None });
-    points.extend(fixed.iter().copied().filter(|&at| at > start && at < end).map(|at| Anchor { at, shift: 0.0, pin: Pin::None }));
+    points.push(Anchor { at: end, shift: 0.0, pin: Pin::None, manual: None, excluded: false });
+    points.extend(fixed.iter().copied().filter(|&at| at > start && at < end).map(|at| Anchor { at, shift: 0.0, pin: Pin::None, manual: None, excluded: false }));
     points.sort_by(|a,b| a.at.total_cmp(&b.at));
     // Reserve room for the attack on either end of each interval. Bound
     // the change of rate even if the following note has to stay put.
@@ -126,13 +152,25 @@ fn build_plan(times: &[f64], start: f64, end: f64, fixed: &[f64], strength: f64,
 }
 
 fn apply(item: &mut Item, points: &[Anchor], material: Material) -> Result<(), String> {
+    apply_protected(item, points, material, true)
+}
+
+fn apply_protected(item: &mut Item, points: &[Anchor], material: Material, protect: bool) -> Result<(), String> {
     let warp = Warp::new(&item.stretch, item.rate, item.pitch, item.preserve_pitch);
     let mut markers = item.stretch.clone();
+    for pair in points.windows(2) {
+        let gap = pair[1].at - pair[0].at;
+        let change = pair[1].shift - pair[0].shift;
+        let free = gap - if protect { BEFORE + AFTER } else { 0.0 };
+        if change.abs() > 1e-9 && (free < MIN_GAP || change < -free / 2.0 - 1e-9 || change > free + 1e-9) {
+            return Err("Move would stretch the space between attacks too far".into());
+        }
+    }
     for (i, p) in points.iter().enumerate() {
         // Only add stationary anchors next to a move. Leave the rest of the
         // take untouched, including markers outside the visible item.
         if matches!(p.pin, Pin::None) && p.shift == 0.0 && i > 0 && i + 1 < points.len() && points[i-1].shift == 0.0 && points[i+1].shift == 0.0 { continue }
-        let offsets: &[f64] = if p.shift == 0.0 { &[0.0] } else { &[-BEFORE, 0.0, AFTER] };
+        let offsets: &[f64] = if !protect || p.shift == 0.0 { &[0.0] } else { &[-BEFORE, 0.0, AFTER] };
         for &delta in offsets {
             let pos = item.time_to_take(p.at + delta);
             let target = pos + p.shift;
@@ -157,6 +195,11 @@ fn apply(item: &mut Item, points: &[Anchor], material: Material) -> Result<(), S
 
 impl State {
     pub fn tighten(&mut self, r: ItemRef, choice: &str) -> Result<(), String> {
+        if choice == "panel" {
+            self.item = Some(r);
+            self.open_timing_panel(r.track);
+            return Ok(());
+        }
         let (kind, strength) = choice.split_once('-').ok_or("Unknown timing command")?;
         let mut settings = self.settings.transients;
         if kind != "settings" {
@@ -215,11 +258,11 @@ impl State {
         }
         if let Some(style) = req.auto {
             let map = daw_core::tempo::TempoMap::new(self.project.tempo.clone());
-            let points = automatic::suggest(item, &map, style, &times, &fixed);
+            let points = automatic::suggest(item, &map, style, &times, &fixed, &[]);
             let passes = items.into_iter().map(|(_, _, it)| Pass {
-                id: it.id, take: it.active_take, points: points.clone(), material: found.material,
+                id: it.id, take: it.active_take, link: (req.id, item.active_take), style, points: points.clone(), material: found.material,
             }).collect();
-            return self.show_timing(Preview { revision: req.revision, style, strength: req.strength, passes }, false);
+            return self.show_timing(Preview { mixed: false, revision: req.revision, style, strength: req.strength, passes }, false);
         }
         let tempo = &self.project.tempo;
         let points = plan(&times, item.position, item.end(), &fixed, req.strength, |s| tempo.secs_at(tempo.snap_qn(tempo.qn_at(s), req.step)));
@@ -348,7 +391,7 @@ mod tests {
         let map = daw_core::tempo::TempoMap::new(daw_core::Tempo::new(120.0, 4, 4));
         let grid = crate::grid::Grid::parse("16").unwrap();
         let times = [0.125, 0.25, 0.375, 0.5002, 0.587, 0.63, 0.749, 1.125];
-        let points = automatic::suggest(&item, &map, Style::Surgical(grid), &times, &[]);
+        let points = automatic::suggest(&item, &map, Style::Surgical(grid), &times, &[], &[]);
         assert_eq!(points.iter().filter(|p| matches!(p.pin, Pin::Held)).count(), 1);
         apply(&mut item, &points, Material::Guitar).unwrap();
         for (&source, target) in times.iter().zip([0.125, 0.25, 0.375, 0.50, 0.587, 0.625, 0.75, 1.125]) {
@@ -362,7 +405,7 @@ mod tests {
         let map = daw_core::tempo::TempoMap::new(daw_core::Tempo::new(120.0, 4, 4));
         let grid = crate::grid::Grid::parse("8T").unwrap();
         let times = [0.17, 0.33, 0.50, 0.667, 0.832];
-        let points = automatic::suggest(&it, &map, Style::Surgical(grid), &times, &[]);
+        let points = automatic::suggest(&it, &map, Style::Surgical(grid), &times, &[], &[]);
         apply(&mut it, &points, Material::Guitar).unwrap();
         let warp = it.warp().unwrap();
         for (i, &t) in times.iter().enumerate() {

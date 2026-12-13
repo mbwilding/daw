@@ -2075,6 +2075,8 @@ pub struct Track {
     pub listen_mute: bool,
     pub solo: bool,
     pub armed: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timing: Option<crate::settings::TimingProfile>,
     /// Show each item's takes stacked, for comping.
     #[serde(default)]
     pub lanes: bool,
@@ -2457,7 +2459,7 @@ impl Track {
     /// A copy without its items, effects or automation, for building a changed track without
     /// cloning what's replaced.
     pub fn shell(&self) -> Track {
-        let Track { id, name, color, volume_db, pan, mono, mute, listen_mute, solo, armed, lanes, midi_out, monitor, input, record_mode, parent, collapsed, items: _, fx: _, sends, automation: _, show_automation, height, output, plugin_out, auto_mode, frozen, groups, solo_plain, solo_defeat, hide_in_mixer, hide_in_arrange, mixer_collapsed, polarity, pan_mode, width, dual_pan, pan_law, parent_send, meter, channels, parent_chans, timebase, fixed_lanes, play_offset, notes, input_fx, fx_oversample, input_fx_oversample, fx_bypass, fx_pdc, input_fx_pdc, spacer, note_names, note_order } = self;
+        let Track { id, name, color, volume_db, pan, mono, mute, listen_mute, solo, armed, timing, lanes, midi_out, monitor, input, record_mode, parent, collapsed, items: _, fx: _, sends, automation: _, show_automation, height, output, plugin_out, auto_mode, frozen, groups, solo_plain, solo_defeat, hide_in_mixer, hide_in_arrange, mixer_collapsed, polarity, pan_mode, width, dual_pan, pan_law, parent_send, meter, channels, parent_chans, timebase, fixed_lanes, play_offset, notes, input_fx, fx_oversample, input_fx_oversample, fx_bypass, fx_pdc, input_fx_pdc, spacer, note_names, note_order } = self;
         Track {
             id: *id,
             name: name.clone(),
@@ -2469,6 +2471,7 @@ impl Track {
             listen_mute: *listen_mute,
             solo: *solo,
             armed: *armed,
+            timing: *timing,
             lanes: *lanes,
             midi_out: midi_out.clone(),
             monitor: *monitor,
@@ -2534,6 +2537,7 @@ impl Track {
             mono: false,
             solo: false,
             armed: false,
+            timing: None,
             lanes: false,
             midi_out: None,
             monitor: false,

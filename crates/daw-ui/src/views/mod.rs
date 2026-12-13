@@ -374,7 +374,7 @@ pub struct Sizes {
 impl State {
     /// How tall the bottom panel can be: until the arrange is down to its ruler and a track.
     pub fn dock_most(&self) -> f32 {
-        (self.lives.work_h.get() - arrange::minimum_height(self)).max(daw_core::layout::DOCK_MIN)
+        (self.lives.work_h.get() - arrange::minimum_height(self) - self.timing_height()).max(daw_core::layout::DOCK_MIN)
     }
 
     pub fn dock_h(&self) -> f32 {
@@ -382,10 +382,11 @@ impl State {
         // Keep the default arrangement viewport when the palette is visible.
         // Explicit panel heights always win.
         let mut h = sizes.dock_for(self.dock);
-        if !self.settings.hide_track_colours && sizes.dock.is_none() && !sizes.docks.contains_key(&self.dock) {
-            h -= track_colours::HEIGHT;
+        if sizes.dock.is_none() && !sizes.docks.contains_key(&self.dock) {
+            if !self.settings.hide_track_colours { h -= track_colours::HEIGHT; }
+            if self.timing_height() > 0.0 { h -= self.timing_height() + arrange::ROW_H; }
         }
-        h.min(self.dock_most())
+        h.max(daw_core::layout::DOCK_MIN).min(self.dock_most())
     }
 
     /// How wide the browser can be: until the arrange is down to its track panel and some lanes.
@@ -443,8 +444,9 @@ pub fn root(s: &State, z: Sizes) -> El {
         .child(col().grow(1.0).min_w(0.0)
             .children((!s.settings.hide_track_colours).then(|| track_colours::view(s)))
             .child(col().key("work").grow(1.0).min_h(0.0)
+                .children(crate::tighten::panel(s))
                 .children(crate::tighten::controls(s))
-                .child(arrange::view(s, (z.arrange_h - s.timing_height()).max(0.0)))
+                .child(arrange::view(s, z.arrange_h))
                 .child(dock::view(s, mixer::Geo::docked(z.dock, z.dock_fader_h, s.project.tracks.len())))));
     let mut root = el()
         .key("root")

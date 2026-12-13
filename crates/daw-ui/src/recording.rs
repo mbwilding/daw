@@ -203,9 +203,9 @@ impl State {
     fn commit_recording(&mut self, done: Option<Result<Vec<Recording>, String>>, rate: f64, rec: Rec, overruns: u64, dropouts: u64) {
         let mut edits = Vec::new();
         let mut files = Vec::new();
-        if self.settings.record.guitar_timing != daw_core::settings::GuitarTiming::Off && dropouts == 0 && overruns == 0
+        if dropouts == 0 && overruns == 0
             && let Some(Ok(list)) = &done {
-            files.extend(list.iter().flat_map(|r| r.files.iter().cloned()));
+            files.extend(list.iter().filter(|r| self.timing_enabled(r.track)).flat_map(|r| r.files.iter().cloned()));
         }
         match done {
             Some(Ok(list)) => edits.extend(self.audio_edits(list, rate, &rec)),

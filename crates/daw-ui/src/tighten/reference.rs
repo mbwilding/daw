@@ -9,7 +9,9 @@ fn replay_guitar_edits() {
     let path = std::env::var("DAW_TIMING_RPP").unwrap();
     let names = std::env::var("DAW_TIMING_TRACKS").unwrap();
     let surgical = std::env::var("DAW_TIMING_GRID").ok().map(|g| crate::grid::Grid::parse(&g).expect("grid division, e.g. 16 or 16T"));
-    let style = surgical.map_or(Style::Natural(16), Style::Surgical);
+    let technical = std::env::var("DAW_TIMING_PRESET").as_deref() == Ok("technical");
+    let style = if technical { Style::Custom(TimingProfile::default(), surgical.expect("set DAW_TIMING_GRID")) }
+        else { surgical.map_or(Style::Natural(16), Style::Surgical) };
     let (mut aligned, mut held) = (0,0);
     let project = daw_core::rpp::load(Path::new(&path)).unwrap();
     let map = TempoMap::new(project.tempo.clone());
@@ -50,7 +52,7 @@ fn replay_guitar_edits() {
                     let t = raw.take_to_time(w.pos_at(raw.time_to_take(a.at) * raw.rate));
                     match a.pin {
                         Pin::Grid => {
-                            let target = map.secs_at(map.tempo().snap_qn(map.qn_at(a.at), Step::Qn(grid.qn())));
+                            let target = if technical { a.at + a.shift } else { map.secs_at(map.tempo().snap_qn(map.qn_at(a.at), Step::Qn(grid.qn()))) };
                             assert!((t - target).abs() < 1e-7);
                             aligned += 1;
                         }
@@ -58,7 +60,7 @@ fn replay_guitar_edits() {
                             assert!((t - a.at).abs() < 1e-7);
                             held += 1;
                         }
-                        Pin::None => continue,
+                        _ => continue,
                     }
                     assert!(raw.stretch.iter().any(|m| (m.pos - raw.time_to_take(t)).abs() < 1e-7));
                 }

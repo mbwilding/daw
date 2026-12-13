@@ -747,6 +747,31 @@ pub enum GuitarTiming {
     SurgicalApply,
 }
 
+/// A project track can override the machine's after-recording default.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+pub enum TimingGrid { Project, Adaptive, Straight, Triplet }
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+pub enum AfterRecording { Off, Preview, Apply }
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct TimingProfile {
+    pub material: Material,
+    pub surgical: bool,
+    pub grid: TimingGrid,
+    pub strength: u8,
+    pub sensitivity: u8,
+    pub protect: bool,
+    pub after: AfterRecording,
+}
+
+impl Default for TimingProfile {
+    fn default() -> Self {
+        Self { material: Material::Guitar, surgical: true, grid: TimingGrid::Adaptive, strength: 100,
+            sensitivity: 50, protect: true, after: AfterRecording::Off }
+    }
+}
+
 /// How many recent projects are kept unless the settings say otherwise.
 pub const RECENT_MAX: usize = 50;
 /// The most the list may be set to keep.

@@ -6,6 +6,8 @@ use std::collections::BTreeMap;
 struct Votes {
     straight: bool,
     triplet: u8,
+    fast: u8,
+    fast_triplet: u8,
 }
 
 /// A group is four straight subdivisions, restarting at every bar. Only
@@ -24,6 +26,11 @@ impl<'a> Rhythm<'a> {
             let (key, x) = r.position(t);
             let votes = r.groups.entry(key).or_default();
             let phase = x.rem_euclid(2.0);
+            let sub = x.rem_euclid(4.0);
+            // Two distinct half-step positions distinguish a run from a grace note.
+            if (sub.fract() - 0.5).abs() < 0.105 { votes.fast |= 1 << sub.floor() as u32; }
+            if (phase - 1.0 / 3.0).abs() < 0.105 { votes.fast_triplet |= 1; }
+            if (phase - 5.0 / 3.0).abs() < 0.105 { votes.fast_triplet |= 2; }
             if (phase - 1.0).abs() < 0.16 { votes.straight = true; }
             if (phase - 2.0 / 3.0).abs() < 0.16 { votes.triplet |= 1; }
             if (phase - 4.0 / 3.0).abs() < 0.16 { votes.triplet |= 2; }
@@ -38,13 +45,28 @@ impl<'a> Rhythm<'a> {
         ((bar, (x / 4.0).floor() as i64), x)
     }
 
+    /// For surgical edits resolve the local pulse, falling back to the
+    /// user's grid on sparse phrases. Never infer beyond a 32nd triplet.
+    pub fn adaptive_step(&self, secs: f64, fallback: Step) -> Step {
+        let Some(v) = self.groups.get(&self.position(secs).0) else { return fallback };
+        if self.unit > 0.125 && v.fast_triplet == 3 && v.triplet != 0 {
+            Step::Qn(self.unit / 3.0)
+        } else if self.unit > 0.125 && v.fast.count_ones() >= 2 && v.straight {
+            Step::Qn(self.unit * 0.5)
+        } else if v.triplet == 3 && !v.straight {
+            Step::Qn(self.unit * 2.0 / 3.0)
+        } else if v.straight && v.triplet == 0 {
+            Step::Qn(self.unit)
+        } else { fallback }
+    }
+
     /// Preserve unclear syncopation and notes already within 3 ms of a
     /// grid line. Cap corrections relative to the subdivision at fast tempos.
     pub fn target(&self, secs: f64) -> f64 {
         let (key, x) = self.position(secs);
         let step = match self.groups.get(&key) {
-            Some(Votes { straight: false, triplet: 3 }) => self.unit * 2.0 / 3.0,
-            Some(Votes { straight: true, triplet: 0 }) => self.unit,
+            Some(Votes { straight: false, triplet: 3, .. }) => self.unit * 2.0 / 3.0,
+            Some(Votes { straight: true, triplet: 0, .. }) => self.unit,
             _ if (x - (x / 2.0).round() * 2.0).abs() < 0.16 => self.unit * 2.0,
             _ => return secs,
         };
@@ -58,6 +80,17 @@ impl<'a> Rhythm<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn dense_straight_and_triplet_runs_do_not_change_a_sparse_neighbour() {
+        let map = TempoMap::new(crate::Tempo::new(120.0, 4, 4));
+        let times = [0.063, 0.125, 0.187, 0.25, 0.542, 0.583, 0.708, 1.064];
+        let r = Rhythm::new(&map, 16, &times);
+        let fallback = Step::Qn(0.25);
+        assert_eq!(r.adaptive_step(0.063, fallback), Step::Qn(0.125));
+        assert_eq!(r.adaptive_step(0.583, fallback), Step::Qn(1.0 / 12.0));
+        assert_eq!(r.adaptive_step(1.064, fallback), fallback);
+    }
 
     #[test]
     fn straight_triplet_and_ambiguous_figures_across_a_tempo_change() {

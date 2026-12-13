@@ -17,6 +17,7 @@ pub enum Edit {
     /// Silence a track for this person only, in a shared session.
     ListenMute { id: TrackId, on: bool },
     Arm { id: TrackId, on: bool },
+    TrackTiming { id: TrackId, profile: Option<crate::settings::TimingProfile> },
     Monitor { id: TrackId, on: bool },
     Lanes { id: TrackId, on: bool },
     SetMidiOut { id: TrackId, out: Option<crate::project::MidiOut> },
@@ -258,7 +259,7 @@ impl Edit {
             Edit::Solo { .. } | Edit::ListenMute { .. } | Edit::Lanes { .. } | Edit::Collapse { .. } | Edit::Height { .. } | Edit::ShowAutomation { .. } | Edit::Meter { .. } | Edit::MasterMono { .. } | Edit::SoloCutsParent { .. } => Scope::Personal,
             Edit::SoloPlain { .. } | Edit::SoloDefeat { .. } | Edit::ShowInMixer { .. } | Edit::ShowInArrange { .. } | Edit::CollapseInMixer { .. } => Scope::Personal,
             Edit::PutGroup { .. } | Edit::DropGroup { .. } | Edit::SetMembership { .. } => Scope::Shared,
-            Edit::Arm { .. } | Edit::Monitor { .. } | Edit::SetMidiOut { .. } | Edit::SetInput { .. } | Edit::SetRecordMode { .. } | Edit::Output { .. } | Edit::MasterOutputs { .. } | Edit::MapMidi { .. } | Edit::UnmapMidi { .. } | Edit::SetMidiMaps { .. } => Scope::Machine,
+            Edit::TrackTiming { .. } | Edit::Arm { .. } | Edit::Monitor { .. } | Edit::SetMidiOut { .. } | Edit::SetInput { .. } | Edit::SetRecordMode { .. } | Edit::Output { .. } | Edit::MasterOutputs { .. } | Edit::MapMidi { .. } | Edit::UnmapMidi { .. } | Edit::SetMidiMaps { .. } => Scope::Machine,
             Edit::InsertTrack { .. }
             | Edit::RemoveTrack { .. }
             | Edit::MoveTrack { .. }
@@ -913,6 +914,7 @@ impl Edit {
             Edit::Mono { id, on } => swap(p, id, |t| &mut t.mono, on, |id, on| Edit::Mono { id, on })?,
             Edit::Solo { id, on } => swap(p, id, |t| &mut t.solo, on, |id, on| Edit::Solo { id, on })?,
             Edit::ListenMute { id, on } => swap(p, id, |t| &mut t.listen_mute, on, |id, on| Edit::ListenMute { id, on })?,
+            Edit::TrackTiming { id, profile } => swap(p, id, |t| &mut t.timing, profile, |id, profile| Edit::TrackTiming { id, profile })?,
             Edit::Arm { id, on } => swap(p, id, |t| &mut t.armed, on, |id, on| Edit::Arm { id, on })?,
             Edit::Monitor { id, on } => swap(p, id, |t| &mut t.monitor, on, |id, on| Edit::Monitor { id, on })?,
             Edit::Lanes { id, on } => swap(p, id, |t| &mut t.lanes, on, |id, on| Edit::Lanes { id, on })?,

@@ -30,6 +30,7 @@ impl Track {
         *mixer_collapsed = false;
         *listen_mute = false;
         *armed = false;
+        self.timing = None;
         *lanes = false;
         *midi_out = None;
         *monitor = false;
@@ -47,6 +48,7 @@ impl Track {
         self.solo = from.solo;
         self.listen_mute = from.listen_mute;
         self.armed = from.armed;
+        self.timing = from.timing;
         self.lanes = from.lanes;
         self.midi_out = from.midi_out.clone();
         self.monitor = from.monitor;
@@ -240,6 +242,7 @@ fn track(a: &Track, b: &Track, out: &mut Vec<Edit>, counts: &mut Vec<Edit>) {
         listen_mute: _,
         solo: _,
         armed: _,
+        timing: _,
         lanes: _,
         midi_out: _,
         monitor: _,
