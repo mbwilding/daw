@@ -289,6 +289,7 @@ pub struct State {
     pub console_level: usize,
     pub media: Pool,
     pub media_seen: u64,
+    pub media_completed: u64,
     pub pending: Vec<Pending>,
     pub item: Option<ItemRef>,
     pub item_drag: Option<ItemDrag>,
@@ -726,6 +727,7 @@ impl State {
             notice: None,
             media: Pool::new(48_000, workers(), None, Arc::new(|| {})),
             media_seen: 0,
+            media_completed: 0,
             pending: Vec::new(),
             item: None,
             item_drag: None,
@@ -1172,6 +1174,11 @@ impl State {
     /// Take a notice down once it has been up `notice_secs`, unless the pointer is on
     /// it. A thread wakes the window when it's due, as nothing else may.
     fn notice_tick(&mut self, t: f64) -> bool {
+        if self.project_io.loading() {
+            self.notice_shown = None;
+            self.notice_running = false;
+            return false;
+        }
         let Some(text) = self.notice.as_deref() else {
             self.notice_shown = None;
             self.notice_hover = false;
@@ -1461,6 +1468,7 @@ impl State {
         if rate != self.media.rate() {
             self.media = Pool::new(rate, workers(), crate::dirs::cache(), wake);
             self.media_seen = 0;
+            self.media_completed = 0;
             self.requeue_pending();
         }
         self.notice = Some(match (&engine.info().error, &engine.info().note) {
@@ -1476,6 +1484,10 @@ impl State {
     }
 
     pub(crate) fn replace(&mut self, project: Project, path: Option<PathBuf>) {
+        self.install_project(project, path, false);
+    }
+
+    fn install_project(&mut self, project: Project, path: Option<PathBuf>, interactive: bool) {
         self.wave_hold = false;
         for live in &self.lives.master_wave { live.set([0.0; 4]); }
         if self.collab.as_ref().is_some_and(|c| c.is_guest()) {
@@ -1530,6 +1542,7 @@ impl State {
         self.cursor = 0.0;
         self.tempo_seen.clone_from(&self.project.tempo);
         self.ports_by_index();
+        if let Some(e) = &mut self.engine { e.stage_project_plugins(interactive); }
         self.sync();
         self.zoom_to_fit();
         self.lives.place_playhead(&self.project, self.clock_shown(), 0.0, self.bars);
@@ -1609,14 +1622,14 @@ impl State {
     pub fn try_open(&mut self, path: &Path) -> Result<(), String> {
         self.project_io.ready()?;
         let opened = daw_session::open(path)?;
-        self.accept_open(path, opened);
+        self.accept_open(path, opened, false);
         Ok(())
     }
 
-    pub(crate) fn accept_open(&mut self, path: &Path, opened: daw_session::Opened) {
+    pub(crate) fn accept_open(&mut self, path: &Path, opened: daw_session::Opened, interactive: bool) {
         let restored = opened.path.is_none() && file::import_format(path).is_none();
         let found = opened.found;
-        self.replace(opened.project, opened.path);
+        self.install_project(opened.project, opened.path, interactive);
         self.import_report = opened.report;
         self.missing = views::missing::Missing::new(opened.missing);
         if !found.is_empty() {
@@ -1740,8 +1753,8 @@ impl State {
     }
 
     pub(crate) fn save_with_media(&mut self, path: &Path, mode: daw_core::gather::MediaMode) -> Result<daw_core::gather::Gathered, String> {
-        self.capture_plugins();
         self.project_io.ready()?;
+        self.capture_plugins();
         let report = daw_session::save(&mut self.project, &mut self.history, &mut self.path, path, mode)?;
         log::info!("saved {}", path.display());
         self.remember_recent(path);
@@ -1828,6 +1841,7 @@ pub(crate) fn boot(s: &mut State, wake: Waker) {
     s.waker = Some(wake);
     s.refresh_menu_sources();
     s.media_seen = 0;
+    s.media_completed = 0;
     s.requeue_pending();
     if let Some(e) = engine.info().error.as_ref().or(engine.info().note.as_ref()) {
         s.notice = Some(format!("Audio: {e}"));
@@ -1880,7 +1894,7 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
     if let Some(due) = s.js_gfx.due() {
         tx.wake_at(due);
     }
-    if before != (s.notice.is_some(), s.notice_id, s.notice_running) {
+    if s.project_io.animating() || s.engine.as_ref().is_some_and(|e| e.plugins_left() > 0) || before != (s.notice.is_some(), s.notice_id, s.notice_running) {
         tx.animated();
     }
     rebuild
@@ -1894,7 +1908,7 @@ pub(crate) fn tick(s: &mut State, t: f64) -> bool {
     let lane = s.lives.lane_width.get();
     s.autosave_tick();
     s.fit_piano();
-    let mut rebuild = s.poll_project_io() | s.poll_missing() | s.notice_tick(t) | s.pace_effects(dt) | s.collab_tick(t);
+    let mut rebuild = s.advance_open(t) | s.poll_project_io() | s.poll_missing() | s.notice_tick(t) | s.pace_effects(dt) | s.collab_tick(t);
     rebuild |= s.surfaces_tick(t, dt) | s.color_poll();
     rebuild |= s.media_poll() | s.render_poll() | s.freeze_poll() | s.glue_poll() | s.transients_poll() | s.split_preview_tick() | s.subproject_poll() | s.resolve_param_lanes() | s.eq_match_poll() | views::master_audition::poll(s) | s.palette_poll() | s.panels_poll() | s.record_poll() | s.timing_poll() | s.plugin_scan_poll() | s.code_poll() | s.capture_poll() | s.models_poll() | s.browser.poll() | s.pictures_poll() | s.thumbs.poll();
     let routing = s.ease_slots(dt);

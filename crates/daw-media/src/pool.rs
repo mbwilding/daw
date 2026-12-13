@@ -33,6 +33,7 @@ struct Inner {
     clips: Mutex<HashMap<PathBuf, Status>>,
     loading: Mutex<HashMap<PathBuf, Loading>>,
     revision: AtomicU64,
+    completed: AtomicU64,
     closing: std::sync::atomic::AtomicBool,
     rate: u32,
     cache: Option<PathBuf>,
@@ -52,7 +53,7 @@ impl Pool {
         if let Some(dir) = cache.clone() {
             let _ = std::thread::Builder::new().name("media-prune".into()).spawn(move || prune_cache(&dir, 30));
         }
-        let inner = Arc::new(Inner { clips: Mutex::new(HashMap::new()), loading: Mutex::default(), revision: AtomicU64::new(0), closing: Default::default(), rate, cache, wake });
+        let inner = Arc::new(Inner { clips: Mutex::new(HashMap::new()), loading: Mutex::default(), revision: AtomicU64::new(0), completed: AtomicU64::new(0), closing: Default::default(), rate, cache, wake });
         let (tx, rx) = channel::<Job>();
         let rx = Arc::new(Mutex::new(rx));
         let workers = (0..workers.max(1))
@@ -68,7 +69,12 @@ impl Pool {
         self.inner.rate
     }
 
-    /// Bumps each time a load finishes, so callers know to look again.
+    /// Only completed decodes, failures and direct inserts can change the audio graph.
+    pub fn completed(&self) -> u64 {
+        self.inner.completed.load(Ordering::Acquire)
+    }
+
+    /// Includes new headers, progress and partial waveforms for the UI.
     pub fn revision(&self) -> u64 {
         self.inner.revision.load(Ordering::Acquire)
     }
@@ -122,6 +128,7 @@ impl Pool {
     /// Add a clip decoded elsewhere.
     pub fn insert(&self, clip: Arc<Clip>) {
         self.inner.clips.lock().unwrap().insert(clip.path.clone(), Status::Ready(clip));
+        self.inner.completed.fetch_add(1, Ordering::AcqRel);
         self.inner.revision.fetch_add(1, Ordering::AcqRel);
     }
 
@@ -184,6 +191,7 @@ fn work(inner: &Inner, rx: &Mutex<Receiver<Job>>) {
         inner.loading.lock().unwrap().remove(&path);
         clips.insert(path, status);
         drop(clips);
+        inner.completed.fetch_add(1, Ordering::AcqRel);
         bump(inner);
     }
 }

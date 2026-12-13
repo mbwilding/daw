@@ -21,14 +21,49 @@ struct Job {
 #[derive(Default)]
 pub(crate) struct ProjectIo {
     job: Option<Job>,
+    load: Option<Load>,
+    phase: f32,
+}
+
+struct Load {
+    name: String,
+    media: Vec<PathBuf>,
+    total: usize,
+    left: usize,
+    progress: f32,
+    revision: Option<u64>,
 }
 
 impl ProjectIo {
+    pub fn loading(&self) -> bool {
+        self.load.is_some() || self.job.as_ref().is_some_and(|job| !job.writing)
+    }
+
+    pub fn staging(&self) -> bool {
+        self.load.is_some()
+    }
+
+    pub fn animating(&self) -> bool {
+        self.job.as_ref().is_some_and(|job| !job.writing)
+    }
+
+    pub fn progress(&self) -> Option<(String, Option<f32>, f32)> {
+        if let Some(load) = &self.load {
+            let done = load.total - load.left;
+            return Some((format!("Loading {}  ·  {done} of {}", load.name, load.total), Some(load.progress), 0.0));
+        }
+        self.job.as_ref().filter(|job| !job.writing).map(|job| {
+            (format!("Opening {}…", daw_session::project_name(&job.path)), None, self.phase)
+        })
+    }
+
     pub fn ready(&self) -> Result<(), String> {
+        if self.loading() { return Err("Wait for the project to finish loading.".into()); }
         if self.job.is_some() { Err("A project is already opening or saving.".into()) } else { Ok(()) }
     }
 
     pub fn replaced(&mut self) {
+        self.load = None;
         if let Some(job) = &mut self.job {
             if job.writing {
                 job.stale = true;
@@ -53,7 +88,7 @@ impl State {
         self.project_io.ready()?;
         let input = path.clone();
         let done = self.on_thread("open-project", move || daw_session::open(&input).map(|p| ResultOfJob::Open(Box::new(p))))?;
-        self.notice = Some(format!("Opening {}…", crate::kit::shown(&path)));
+        self.notice = None;
         self.project_io.job = Some(Job { path, revision: self.history.revision(), dialog: None, writing: false, stale: false, done });
         Ok(())
     }
@@ -75,6 +110,40 @@ impl State {
         self.notice = Some(format!("Saving {}…", crate::kit::shown(&path)));
         self.project_io.job = Some(Job { path, revision: self.history.revision(), dialog: dialog.cloned(), writing: true, stale: false, done });
         Ok(())
+    }
+
+    pub(crate) fn advance_open(&mut self, t: f64) -> bool {
+        if !self.project_io.loading() { return false; }
+        if self.project_io.load.is_none() {
+            self.project_io.phase = 0.5 - 0.5 * (t as f32 * 4.0).cos();
+            return true;
+        }
+        let revision = self.media.revision();
+        if self.engine.as_ref().is_none_or(|e| e.plugins_left() == 0) && self.project_io.load.as_ref().is_some_and(|l| l.revision == Some(revision)) {
+            return false;
+        }
+        if self.engine.as_mut().is_some_and(|e| e.prepare_project_plugins()) {
+            self.sync();
+        }
+        let load = self.project_io.load.as_mut().unwrap();
+        load.revision = Some(revision);
+        let plugins = self.engine.as_ref().map_or(0, |e| e.plugins_left());
+        let mut partial = 0.0;
+        load.media.retain(|p| {
+            if let Some(progress) = self.media.progress(p) {
+                partial += progress;
+                true
+            } else { false }
+        });
+        load.left = plugins + load.media.len();
+        load.total = load.total.max(load.left);
+        load.progress = 1.0 - (load.left as f32 - partial) / load.total as f32;
+        if load.left == 0 {
+            self.project_io.load = None;
+            // Publish all clips that arrived while the transport was stopped.
+            if !self.playing { self.sync(); }
+        }
+        true
     }
 
     pub(crate) fn poll_project_io(&mut self) -> bool {
@@ -101,7 +170,20 @@ impl State {
             }
             Ok(ResultOfJob::Open(opened)) => {
                 if unchanged && !self.is_recording() {
-                    self.accept_open(&job.path, *opened);
+                    let report = (opened.path.is_none() && opened.report.is_none()) || !opened.found.is_empty();
+                    self.accept_open(&job.path, *opened, true);
+                    if !report { self.notice = None; }
+                    let mut media = std::collections::HashSet::new();
+                    daw_session::request_media(&self.project, &self.settings.metronome, |p| {
+                        if self.media.progress(p).is_some() { media.insert(p.to_owned()); }
+                    });
+                    let total = media.len() + self.engine.as_ref().map_or(0, |e| e.plugins_left());
+                    if total > 0 {
+                        self.project_io.load = Some(Load {
+                            name: daw_session::project_name(&job.path), media: media.into_iter().collect(),
+                            total, left: total, progress: 0.0, revision: None,
+                        });
+                    }
                 } else {
                     self.notice = Some("Opening canceled because the current project changed or recording started.".into());
                 }
@@ -146,6 +228,97 @@ mod tests {
             assert!(start.elapsed() < Duration::from_secs(10));
             s.poll_project_io();
             std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+
+    #[test]
+    fn interactive_open_blocks_saves_until_plugins_settle_and_preserves_state() {
+        let root = daw_core::scratch::path("staged-open");
+        std::fs::create_dir_all(&root).unwrap();
+        let path = root.join("mix.daw");
+        let output = root.join("copy.daw");
+        let mut s = State::new();
+        let mut project = daw_core::Project::default();
+        let mut track = project.new_track();
+        let mut plugin = daw_core::plugin::PluginRef::new("missing", "Missing", None);
+        plugin.state.insert("chunk".into(), daw_core::plugin::Blob::from_bytes(b"<fx a='1'/>\0"));
+        track.fx.push(daw_core::FxSlot::plugin("Absent", daw_core::PluginFormat::Js, plugin.clone()));
+        project.tracks.push(track);
+        daw_core::file::save(&project, &path).unwrap();
+        let (engine, _processor) = daw_engine::Engine::offline(&s.project, 48000);
+        s.engine = Some(engine);
+        s.begin_open(path).unwrap();
+        assert!(s.project_io.progress().unwrap().1.is_none());
+        assert!(s.try_save(&output).is_err());
+        finish(&mut s);
+        assert_eq!(s.project.tracks.len(), 1);
+        assert!(s.project_io.progress().unwrap().1.is_some());
+        assert!(s.begin_save(output.clone(), None).is_err());
+        assert!(!output.exists());
+        s.advance_open(1.0);
+        assert!(s.project_io.progress().is_none());
+        s.try_save(&output).unwrap();
+        let copy = daw_session::open(&output).unwrap();
+        assert_eq!(copy.project.tracks[0].fx[0].plugin.as_ref().unwrap().state, plugin.state);
+    }
+
+    #[test]
+    fn staged_open_keeps_edits_and_releases_the_save_guard_on_failure() {
+        let root = daw_core::scratch::path("staged-conflict");
+        std::fs::create_dir_all(&root).unwrap();
+        let mut s = State::new();
+        let path = root.join("mix.daw");
+        s.begin_open(path.clone()).unwrap();
+        finish(&mut s);
+        assert!(s.project_io.ready().is_ok());
+        daw_core::file::save(&s.project, &path).unwrap();
+        s.begin_open(path).unwrap();
+        s.add_track();
+        let n = s.project.tracks.len();
+        finish(&mut s);
+        assert_eq!(s.project.tracks.len(), n);
+        assert!(s.project_io.ready().is_ok());
+        assert!(s.notice.unwrap().contains("changed"));
+    }
+
+    #[test]
+    #[ignore = "requires DAW_QA_RPP and DAW_QA_CATALOG"]
+    fn hiron_staged_open() {
+        let input = PathBuf::from(std::env::var_os("DAW_QA_RPP").unwrap());
+        let catalog = PathBuf::from(std::env::var_os("DAW_QA_CATALOG").unwrap());
+        let root = daw_core::scratch::path("staged-hiron");
+        std::fs::create_dir_all(&root).unwrap();
+        let native = root.join("mix.daw");
+        for path in [&input, &native] {
+            let mut s = State::new();
+            let (mut engine, mut processor) = daw_engine::Engine::offline(&s.project, 48000);
+            s.catalog = daw_engine::daw_host::Catalog::load(&catalog);
+            engine.set_catalog(s.catalog.clone());
+            s.engine = Some(engine);
+            s.media = daw_media::Pool::new(48000, 4, None, std::sync::Arc::new(|| {}));
+            let start = Instant::now();
+            s.begin_open(path.clone()).unwrap();
+            let mut longest = Duration::ZERO;
+            let mut frames = 0;
+            while s.project_io.loading() {
+                assert!(start.elapsed() < Duration::from_secs(180));
+                assert!(s.project_io.ready().is_err());
+                let frame = Instant::now();
+                s.advance_open(start.elapsed().as_secs_f64());
+                if s.poll_project_io() {
+                    eprintln!("tracks visible at {:?}, {} tracks, {} plugins queued", start.elapsed(), s.project.tracks.len(), s.engine.as_ref().unwrap().plugins_left());
+                }
+                s.media_poll();
+                longest = longest.max(frame.elapsed());
+                processor.process(&mut [0.0; 512], 2);
+                frames += 1;
+                std::thread::sleep(Duration::from_millis(8));
+            }
+            let e = s.engine.as_ref().unwrap();
+            eprintln!("ready in {:?}, {frames} polls, longest {longest:?}, {} graph builds, {} unavailable", start.elapsed(), e.builds(), e.failed_plugin_count());
+            assert!(s.project.tracks.len() > 1, "{:?}", s.notice);
+            assert_eq!(e.plugins_left(), 0);
+            if path == &input { daw_core::file::save_copy(&s.project, &native).unwrap(); }
         }
     }
 

@@ -96,6 +96,7 @@ pub struct Engine {
     catalog: daw_host::Catalog,
     /// Hosted plugins by their slot's instance key, each running in the graph.
     plugins: HashMap<u64, daw_host::Plugin>,
+    opening: Option<Opening>,
     /// Why a plugin slot couldn't start, by instance key, until the catalog changes.
     failed: HashMap<u64, String>,
     latency: usize,
@@ -224,6 +225,20 @@ const CRASHED: &str = "It stopped in its own process; its sound is passed by unt
 
 /// Load a slot's plugin, bring back its saved settings and start it for a track of `channels`,
 /// at `factor` times `rate`, as the slot and its chain oversample.
+// Host lifecycle calls stay on the owning thread. Collect exact channel/rate requirements
+// from compilation, then prepare instances between frames without rebuilding per instance.
+#[derive(Default)]
+struct Opening {
+    queue: VecDeque<Startup>,
+    ready: HashMap<u64, (Startup, daw_host::Plugin, daw_host::Processor)>,
+}
+
+struct Startup {
+    slot: daw_core::FxSlot,
+    channels: usize,
+    factor: usize,
+}
+
 fn start_plugin(catalog: &daw_host::Catalog, slot: &daw_core::FxSlot, (rate, channels, factor): (f64, usize, usize), offline: bool) -> Result<(daw_host::Plugin, daw_host::Processor), String> {
     let r = slot.plugin.as_ref().ok_or("not a plugin")?;
     if !daw_host::supports(slot.format) {
@@ -317,6 +332,7 @@ fn parts(project: &Project, info: DeviceInfo) -> Parts {
         midi_out_ring: Some(out_rx),
         catalog: daw_host::Catalog::default(),
         plugins: HashMap::new(),
+        opening: None,
         failed: HashMap::new(),
         latency: 0,
         track_latency: HashMap::new(),
@@ -532,6 +548,8 @@ impl Engine {
         let offline = self.info.host == "Offline";
         let (hosted, failed, catalog, stale, renegotiate) = (&mut self.plugins, &mut self.failed, &self.catalog, &self.stale, &mut self.renegotiate);
         let mut seen = HashSet::new();
+        let opening = &mut self.opening;
+        if let Some(o) = opening { o.queue.clear(); }
         let mut g = graph::compile(project, rate, self.generation, &clips, &mut |slot, channels, factor| {
             let key = slot.plugin.as_ref()?.instance;
             if !seen.insert(key) || failed.contains_key(&key) {
@@ -550,6 +568,16 @@ impl Engine {
                 }
                 return Some(None);
             }
+            if let Some(o) = opening {
+                if let Some((spec, plugin, run)) = o.ready.remove(&key)
+                    && spec.channels == channels && spec.factor == factor && &spec.slot == slot
+                {
+                    hosted.insert(key, plugin);
+                    return Some(Some(run));
+                }
+                o.queue.push_back(Startup { slot: slot.clone(), channels, factor });
+                return None;
+            }
             match start_plugin(catalog, slot, (rate, channels, factor), offline) {
                 Ok((plugin, run)) => {
                     hosted.insert(key, plugin);
@@ -561,6 +589,10 @@ impl Engine {
                 }
             }
         });
+        if let Some(o) = opening {
+            o.ready.clear();
+            if o.queue.is_empty() { *opening = None; }
+        }
         g.click = graph::ClickSpec::new(&self.metronome, rate, &clips);
         graph::extra_outs(&mut g, &|key| hosted.get(&key).map_or(0, |p| p.extra_pairs()));
         let mut latency = |stage: &graph::Stage| match stage {
@@ -607,6 +639,34 @@ impl Engine {
         let found = std::mem::replace(&mut self.clip_ids, spare);
         self.built = Some(Built { project: playable.into_owned(), staged, found, metronome: self.metronome.clone() });
         self.send(Command::Graph(Box::new(g), smooth));
+    }
+
+    /// Only interactive project opens opt in. Normal edits and offline renders remain synchronous.
+    pub fn stage_project_plugins(&mut self, enabled: bool) {
+        self.opening = enabled.then(Opening::default);
+        self.built = None;
+    }
+
+    pub fn plugins_left(&self) -> usize {
+        self.opening.as_ref().map_or(0, |o| o.queue.len())
+    }
+
+    /// Return true when the caller should publish the prepared processors with a fresh sync.
+    pub fn prepare_project_plugins(&mut self) -> bool {
+        let rate = self.sample_rate();
+        let Some(o) = self.opening.as_mut() else { return false };
+        let start = std::time::Instant::now();
+        while let Some(spec) = o.queue.pop_front() {
+            let key = spec.slot.plugin.as_ref().unwrap().instance;
+            match start_plugin(&self.catalog, &spec.slot, (rate, spec.channels, spec.factor), self.info.host == "Offline") {
+                Ok((plugin, run)) => { o.ready.insert(key, (spec, plugin, run)); }
+                Err(e) => { self.failed.insert(key, e); }
+            }
+            if start.elapsed() >= Duration::from_millis(6) { break; }
+        }
+        if !o.queue.is_empty() { return false; }
+        self.built = None;
+        true
     }
 
     /// How the metronome sounds from the next `sync` on.
@@ -3385,7 +3445,12 @@ mod stream_tests {
         engine.set_catalog(daw_host::Catalog { plugins: vec![info], ..Default::default() });
         engine.midi_out = Some(midi_out::Sender::fake(vec!["Synth".into()]));
         let mut ring = engine.midi_out_ring.take().unwrap();
+        engine.stage_project_plugins(true);
         engine.sync(&p, |_| None);
+        assert_eq!(engine.plugins_left(), 1);
+        assert!(engine.prepare_project_plugins());
+        engine.sync(&p, |_| None);
+        assert_eq!(engine.plugins_left(), 0);
         engine.play();
         run(&mut proc, 48_000);
         let sent: Vec<_> = std::iter::from_fn(|| ring.pop().ok()).collect();

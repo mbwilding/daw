@@ -24,6 +24,10 @@ impl SaveDialog {
 impl State {
     /// Open Save As, starting from where the project is and the choices made last time.
     pub fn open_save_dialog(&mut self, tx: &mut Tx) {
+        if let Err(e) = self.project_io.ready() {
+            self.notice = Some(e);
+            return;
+        }
         let last = self.settings.save_as;
         let folder = match self.path.as_deref().and_then(Path::parent) {
             Some(dir) if last.subfolder && dir.file_name().is_some_and(|n| n.to_string_lossy() == self.project.name) => dir.parent().unwrap_or(dir).to_path_buf(),

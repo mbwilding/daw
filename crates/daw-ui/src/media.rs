@@ -965,10 +965,15 @@ impl State {
             return false;
         }
         self.media_seen = rev;
-        self.sync();
+        let completed = self.media.completed();
+        if completed != self.media_completed {
+            self.media_completed = completed;
+            // Drawing waveforms doesn't need a fresh audio graph for each file.
+            if self.playing || !self.project_io.staging() { self.sync(); }
+            self.start_preview();
+            self.render_subprojects();
+        }
         self.resolve_pending();
-        self.start_preview();
-        self.render_subprojects();
         true
     }
 

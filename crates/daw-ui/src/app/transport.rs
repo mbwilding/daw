@@ -14,6 +14,7 @@ impl State {
         if !on && self.is_recording() {
             return self.stop_record();
         }
+        if on && self.project_io.staging() { self.sync(); }
         if let Some(e) = self.engine.as_mut() {
             if on { e.play() } else { e.pause() }
         }

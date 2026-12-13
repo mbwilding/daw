@@ -552,10 +552,11 @@ pub fn root(s: &State, z: Sizes) -> El {
     if let Some(d) = &s.settings_import {
         root = root.child(import_settings::view(s, d));
     }
-    if let Some(notice) = &s.notice {
+    let loading = s.project_io.progress();
+    if let Some(notice) = loading.as_ref().map(|l| &l.0).or(s.notice.as_ref()) {
         let bar = el().key(format!("notice-bar-{}", s.notice_id)).h(2.0).radius(1.0).fill(CYAN().alpha(0.75));
         let bar = if s.notice_running { bar.w(0.0).frame_motion(Curve::tween(s.notice_secs() as f32, Easing::LINEAR)) } else { bar.w_full() };
-        let actions = s.notice_actions();
+        let actions = if loading.is_some() { &[][..] } else { s.notice_actions() };
         let mut body = row().gap(12.0).py(10.0).px(14.0).center_y().child(text(notice.clone()).font(SMALL).color(if actions.is_empty() { TEXT_2() } else { TEXT() }).max_w(520.0).truncate());
         for (i, &(id, label)) in actions.iter().enumerate() {
             body = body.child(crate::kit::text_button(&format!("notice-{id}"), label, (i == 0).then(CYAN)).on_press_tx(move |s: &mut State, tx: &mut Tx| {
@@ -563,8 +564,18 @@ pub fn root(s: &State, z: Sizes) -> El {
                 menus::pick(s, id, tx);
             }));
         }
-        let body = body
-            .child(row().px(6.0).py(2.0).radius(5.0).hover_fill(fg(0.08)).role("button").label("Dismiss").on_press(|s: &mut State| s.notice = None).child(text("Dismiss").font(SMALL).color(DIM())));
+        let (body, line) = if let Some((_, fraction, phase)) = loading {
+            let width = 320.0;
+            let fill = el().h(2.0).radius(1.0).fill(CYAN());
+            let line = match fraction {
+                Some(f) => row().child(fill.w(width * f.clamp(0.0, 1.0))),
+                None => row().child(el().w(width * 0.75 * phase)).child(fill.w(width * 0.25)),
+            };
+            (body.w(width), line.w(width).h(2.0).fill(fg(0.08)))
+        } else {
+            let body = body.child(row().px(6.0).py(2.0).radius(5.0).hover_fill(fg(0.08)).role("button").label("Dismiss").on_press(|s: &mut State| s.notice = None).child(text("Dismiss").font(SMALL).color(DIM())));
+            (body, row().w_full().h(2.0).child(bar))
+        };
         root = root.child(
             el().key("notice").pin(None, None, Some(20.0), Some(20.0)).transition(Transition::offset(0.0, 10.0).combined(Transition::opacity())).child(
                 col()
@@ -577,7 +588,7 @@ pub fn root(s: &State, z: Sizes) -> El {
                     .role("status")
                     .on_hover_change(|s: &mut State, on, _| s.notice_hover = on)
                     .child(body)
-                    .child(row().w_full().h(2.0).child(bar)),
+                    .child(line),
             ),
         );
     }

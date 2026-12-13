@@ -70,7 +70,7 @@ impl State {
             self.autosave.stale = false;
             self.autosave.saving = None;
         }
-        if !self.autosave.enabled || self.autosave.paused {
+        if !self.autosave.enabled || self.autosave.paused || self.project_io.loading() {
             return;
         }
         if !self.history.dirty() {
