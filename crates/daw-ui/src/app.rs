@@ -1606,6 +1606,7 @@ impl State {
     }
 
     pub(crate) fn accept_open(&mut self, path: &Path, opened: daw_session::Opened) {
+        let restored = opened.path.is_none() && file::import_format(path).is_none();
         let found = opened.found;
         self.replace(opened.project, opened.path);
         self.import_report = opened.report;
@@ -1617,6 +1618,11 @@ impl State {
             }
         }
         let shown = crate::kit::shown(path);
+        if restored {
+            self.history.touch();
+            self.notice = Some(format!("Restored {shown} as an unsaved copy"));
+            return;
+        }
         self.notice = Some(match (file::import_format(path), found.len()) {
             (Some(f), _) => format!("Opened {shown} from {}: see File > Import report and save as a daw project", f.name),
             (None, 0) => format!("Opened {shown}"),
@@ -1666,6 +1672,25 @@ impl State {
     pub fn set_recent_max(&mut self, max: usize) {
         self.settings.set_recent_max(max);
         self.save_settings();
+    }
+
+    pub fn open_version(&mut self, tx: &mut Tx) {
+        let Some(path) = self.path.as_deref() else { return };
+        let folder = daw_session::versions::folder(path);
+        if self.history.dirty() || self.is_recording() {
+            self.notice = Some("Finish recording and save current edits before opening a previous save".into());
+        } else if !folder.is_dir() {
+            self.notice = Some("Previous versions appear after you save over this project".into());
+        } else {
+            let mut options = dialog("Open previous save as copy", None);
+            options.directory = Some(folder);
+            tx.open_file(options, |s: &mut State, r, _| {
+                if let Some(path) = s.chosen(r) {
+                    if s.history.dirty() || s.is_recording() { s.notice = Some("Finish recording and save current edits first".into()); }
+                    else { s.open_path(&path); }
+                }
+            });
+        }
     }
 
     pub fn open(&mut self, tx: &mut Tx) {
@@ -1764,9 +1789,11 @@ fn setup(s: &mut State, wake: Waker) {
     if !windowed() {
         return;
     }
+    let fresh = crate::dirs::settings().is_some_and(|path| !path.exists());
     let offer = views::import_settings::Dialog::first_launch();
     boot(s, wake.clone());
     s.settings_import = offer;
+    if fresh && s.settings_import.is_none() { s.open_audio_settings(); s.save_settings(); }
     if let Some(path) = OPTIONS.get().and_then(|o| o.project.as_deref()) {
         s.open_path(path);
     }

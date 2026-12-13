@@ -8,6 +8,7 @@ pub mod edit;
 pub mod transport;
 pub mod report;
 pub mod live_notes;
+pub mod versions;
 
 /// Queue media needed for the next engine sync, including selected channel
 /// views and custom clicks. The session does not own a device or decoder.
@@ -34,6 +35,10 @@ pub struct Opened {
 }
 
 pub fn open(path: &Path) -> Result<Opened, String> {
+    if let Some(dir) = versions::base(path) {
+        let (project, found) = file::read_in(path, dir).map_err(|e| format!("Could not restore version: {e}"))?;
+        return Ok(Opened { missing: missing_files(&project), project, path: None, found, report: None });
+    }
     let file::Loaded { mut project, found, warnings } = file::open_report(path).map_err(|e| format!("Could not open {}: {e}", path.display()))?;
     project.name = project_name(path);
     let missing = missing_files(&project);
@@ -62,10 +67,13 @@ pub fn write(mut snapshot: Project, path: PathBuf, mode: MediaMode) -> Result<Sa
     if let Some(format) = file::import_format(&path) {
         return Err(format!("{} projects only open here: save as a .{} file", format.name, file::EXTENSION));
     }
+    if versions::base(&path).is_some() { return Err("Save outside the project history folder".into()); }
     let dir = file::folder(&path).map_err(|e| e.to_string())?;
     snapshot.name = project_name(&path);
     let staged = gather::stage(&mut snapshot, &dir, mode).map_err(|e| format!("Could not gather media: {e}"))?;
+    versions::preserve(&path).map_err(|e| format!("Could not back up previous project: {e}"))?;
     file::save_snapshot(snapshot, &path).map_err(|e| format!("Could not save: {e}"))?;
+    versions::prune(&path);
     Ok(Saved { path, staged: staged.published() })
 }
 

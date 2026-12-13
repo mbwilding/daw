@@ -202,11 +202,57 @@ fn table(s: &State, p: &Performance) -> El {
         .child(rows)
 }
 
+fn report(s: &State) -> serde_json::Value {
+    serde_json::json!({
+        "version": env!("CARGO_PKG_VERSION"), "build": option_env!("DAW_BUILD_ID"),
+        "os": std::env::consts::OS, "arch": std::env::consts::ARCH,
+        "logical_processors": std::thread::available_parallelism().ok().map(|n| n.get()),
+        "tracks": s.project.tracks.len(), "missing_media_dialog": s.missing.is_some(),
+        "plugin_count": s.catalog.plugins.len(), "scan_failures": s.catalog.failed.len(),
+        "scan_active": s.plugin_scan.is_some(), "performance": s.perf.reading,
+        "load_and_peak_every_500ms": s.perf.history,
+    })
+}
+
+fn diagnostics(tx: &mut rune_ui::Tx, screenshot: bool) {
+    let title = if screenshot { "Save report and app screenshot (visible names included)" } else { "Save local performance report" };
+    tx.open_folder(rune_ui::FileDialogOptions { title: title.into(), ..Default::default() }, move |s: &mut State, r, tx| {
+        let Some(folder) = s.chosen(r) else { return };
+        let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_millis();
+        let dir = folder.join(format!("daw-report-{stamp}"));
+        if let Err(e) = std::fs::create_dir(&dir).and_then(|_| std::fs::write(dir.join("report.json"), report(s).to_string())) {
+            s.notice = Some(format!("Could not save diagnostics: {e}"));
+            return;
+        }
+        s.notice = Some("Diagnostics saved locally".into());
+        if screenshot {
+            tx.capture_frame(move |s: &mut State, frame, _| {
+                let result = frame.map_err(|e| format!("{e:?}")).and_then(|p| {
+                    let file = std::fs::File::create_new(dir.join("window.png")).map_err(|e| e.to_string())?;
+                    let mut enc = png::Encoder::new(file, p.width, p.height);
+                    enc.set_color(png::ColorType::Rgba);
+                    enc.set_depth(png::BitDepth::Eight);
+                    let mut writer = enc.write_header().map_err(|e| e.to_string())?;
+                    writer.write_image_data(&p.rgba).and_then(|_| writer.finish()).map_err(|e| e.to_string())
+                });
+                s.notice = Some(match result {
+                    Ok(()) => "Report and screenshot saved locally. Review before sharing.".into(),
+                    Err(e) => format!("Report saved but screenshot failed: {e}"),
+                });
+            });
+        }
+    });
+}
+
 pub fn view(s: &State) -> El {
+    let actions = row().gap(8.0)
+        .child(kit::text_button("save-report", "Save diagnostics…", None).on_press_tx(|_: &mut State, tx| diagnostics(tx, false)))
+        .child(kit::text_button("save-shot", "Save with screenshot…", None).on_press_tx(|_: &mut State, tx| diagnostics(tx, true)));
+    let panel = col().key("performance").grow(1.0).min_h(0.0).gap(10.0).px(16.0).pb(12.0).child(actions);
     let Some(p) = &s.perf.reading else {
-        return kit::empty_state(icon::WAVE, "Nothing measured yet", "Start the audio device to see where its time goes, track by track.");
+        return panel.child(kit::empty_state(icon::WAVE, "Nothing measured yet", "Start the audio device to see where its time goes, track by track."));
     };
-    col().key("performance").grow(1.0).min_h(0.0).gap(10.0).px(16.0).pb(12.0).child(tiles(s, p)).child(table(s, p))
+    panel.child(tiles(s, p)).child(table(s, p))
 }
 
 /// Readings for the demo scene: the demo's tracks, each costing something.
@@ -241,6 +287,19 @@ pub fn demo(s: &mut State) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn local_report_omits_names_and_paths() {
+        let mut s = State::new();
+        crate::demo::items(&mut s);
+        s.project.name = "PRIVATE_PROJECT".into();
+        s.project.tracks[0].name = "PRIVATE_TRACK".into();
+        s.path = Some("PRIVATE_PATH.daw".into());
+        demo(&mut s);
+        let json = report(&s);
+        assert!(json["performance"]["load"].is_number());
+        assert!(!json.to_string().contains("PRIVATE"));
+    }
 
     #[test]
     fn a_track_opens_to_show_its_effects_and_the_cpu_meter_opens_the_panel() {

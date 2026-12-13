@@ -689,6 +689,66 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "requires DAW_QA_RPP and a new DAW_QA_OUTPUT directory"]
+    fn imported_guitar_session_round_trip() {
+        use daw_core::{gather::MediaMode, settings::GuitarTiming};
+        let source = PathBuf::from(std::env::var_os("DAW_QA_RPP").unwrap());
+        let dir = PathBuf::from(std::env::var_os("DAW_QA_OUTPUT").unwrap());
+        std::fs::create_dir(&dir).unwrap();
+        let mut s = State::new();
+        let original = daw_session::open(&source).unwrap();
+        assert!(original.missing.is_empty(), "{:?}", original.missing);
+        assert!(original.path.is_none());
+        s.project = original.project;
+        let n = s.project.tracks.len();
+        s.guitar_template();
+        let id = s.project.tracks[n].id;
+        s.toggle_fixed_lanes(id);
+        s.settings.record.guitar_timing = GuitarTiming::SurgicalApply;
+        let recording = take(dir.join("pass").to_str().unwrap(), 0, 96000, id, 2);
+        for (path, offset) in recording.files.iter().zip([-400i32, 400]) {
+            let mut x = vec![0.0; 96000];
+            for k in 1..8 {
+                let start = (k * 12000 + offset) as usize;
+                for (j, v) in x[start..start+5000].iter_mut().enumerate() {
+                    *v = (0.09 * j as f32).sin() * (-0.001 * j as f32).exp() * 0.3;
+                }
+            }
+            daw_media::write_wav_with(path, 48000, &x, 1, daw_media::WavFormat::Float32, &[], &[]).unwrap();
+            s.media.insert(std::sync::Arc::new(daw_media::Clip::from_planes(path.clone(), 48000, [x.clone(), x])));
+        }
+        s.commit_recording(Some(Ok(vec![recording])), 48000.0, rec(Some((0.0, 2.0))).unwrap(), 0, 0);
+        for _ in 0..1000 {
+            s.timing_poll();
+            if s.project.tracks[n].items.iter().all(|i| !i.stretch.is_empty()) { break }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        let items = &s.project.tracks[n].items;
+        assert_eq!(items.len(), 2);
+        assert!(items.iter().all(|i| !i.stretch.is_empty()), "{:?}", s.notice);
+        let lane = items[1].lane;
+        s.comp_swipe(id, lane, (0.5, 1.5));
+        assert_eq!(s.project.tracks[n].fixed_lanes.as_ref().unwrap().comp.len(), 1);
+        let path = dir.join("Roundtrip.daw");
+        daw_session::write(s.project.clone(), path.clone(), MediaMode::Leave).unwrap();
+        s.project.tracks[n+1].volume_db = -12.0;
+        daw_session::write(s.project.clone(), path.clone(), MediaMode::Leave).unwrap();
+        let reopened = daw_session::open(&path).unwrap();
+        assert!(reopened.missing.is_empty());
+        assert_eq!(reopened.project.tracks.len(), n+2);
+        for (a,b) in s.project.tracks.iter().zip(&reopened.project.tracks) {
+            assert!(a.fx == b.fx && a.automation == b.automation, "FX or automation changed on track {:?}", a.id);
+        }
+        assert_eq!(reopened.project.tracks[n].items, s.project.tracks[n].items);
+        assert_eq!(reopened.project.tracks[n+1].volume_db, -12.0);
+        let previous = std::fs::read_dir(daw_session::versions::folder(&path)).unwrap().next().unwrap().unwrap().path();
+        let recovered = daw_session::open(&previous).unwrap();
+        assert!(recovered.path.is_none() && recovered.missing.is_empty());
+        assert_eq!(recovered.project.tracks[n+1].volume_db, 0.0);
+        assert_eq!(recovered.project.tracks[n].items, reopened.project.tracks[n].items);
+    }
+
+    #[test]
     fn guitar_auto_edit_corrects_each_loop_pass_independently_and_undo_keeps_the_recording() {
         use daw_core::settings::GuitarTiming;
         for (fixed, mode) in [(false, GuitarTiming::Apply), (true, GuitarTiming::Apply),

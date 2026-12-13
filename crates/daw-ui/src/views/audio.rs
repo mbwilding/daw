@@ -323,7 +323,7 @@ pub fn view(s: &State, d: &AudioDialog) -> El {
         .children(fixed.map(|f| text(f).font(SMALL).color(DIM()).wrap().max_w(440.0)))
         .children(panel.then(|| row().child(kit::text_button("audio-driver-panel", "Driver settings", None).on_press(|s: &mut State| s.open_driver_panel()))))
         .child(text("Smaller buffers lower latency but need more CPU headroom. Working ahead plays heavy sessions without dropouts while nothing is armed, at the cost of controls taking that long to be heard. Changing the sample rate reloads audio files.").font(SMALL).color(GHOST()).wrap().max_w(440.0))))
-        .child(kit::dialog_actions([kit::cancel("audio-cancel", close), kit::text_button("audio-apply", "Apply", Some(CYAN())).on_press(|s: &mut State| s.apply_audio())]));
+        .child(kit::dialog_actions([kit::text_button("audio-test", "Test active output", None).on_press(test_output), kit::cancel("audio-cancel", close), kit::text_button("audio-apply", "Apply", Some(CYAN())).on_press(|s: &mut State| s.apply_audio())]));
     kit::scrim("audio-scrim", card, close)
 }
 
@@ -331,9 +331,46 @@ fn close(s: &mut State) {
     s.audio_dialog = None;
 }
 
+fn output_test_clip() -> daw_media::Clip {
+    const RATE: usize = 48000;
+    let burst = |start: usize| {
+        let mut samples = vec![0.0; RATE];
+        for (i, sample) in samples[start..start + 16800].iter_mut().enumerate() {
+            let fade = i.min(16799 - i).min(960) as f32 / 960.0;
+            *sample = 0.03 * fade * (std::f32::consts::TAU * 440.0 * i as f32 / RATE as f32).sin();
+        }
+        samples
+    };
+    daw_media::Clip::from_planes("Output test", RATE as u32, [burst(0), burst(RATE / 2)])
+}
+
+fn test_output(s: &mut State) {
+    if s.playing || s.is_recording() {
+        s.notice = Some("Stop transport before testing the output".into());
+    } else if let Some(e) = &mut s.engine {
+        e.preview(Some(std::sync::Arc::new(output_test_clip())));
+        s.notice = Some("Active output • left then right. Apply changes before testing a new device.".into());
+    } else {
+        s.notice = Some("Apply a working device before testing".into());
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::buffer_sizes;
+
+    #[test]
+    fn test_tone_is_quiet_and_separated() {
+        let clip = super::output_test_clip();
+        let mut peak = [0.0f32; 2];
+        for i in 0..48000 {
+            let frame = clip.frame(i).unwrap();
+            let ch = i / 24000;
+            assert_eq!(frame[1-ch], 0.0);
+            peak[ch] = peak[ch].max(frame[ch].abs());
+        }
+        assert!(peak.iter().all(|v| (0.029..=0.03).contains(v)));
+    }
 
     #[test]
     fn channel_names_and_counts_are_kept_for_the_device_and_name_its_ports() {

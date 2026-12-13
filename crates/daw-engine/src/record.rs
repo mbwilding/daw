@@ -661,6 +661,32 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "writes ten minutes of stereo WAV data to the temporary directory"]
+    fn ten_minute_punch_and_loop_soak() {
+        const PASS: i64 = 48000 * 30;
+        let (mut w, _, dir) = writer(Some((1000, 1000 + PASS)));
+        let block = [0.125f32; 128];
+        // Punch in after 1000 frames, then span twenty passes across block boundaries.
+        for _ in 0..(PASS * 20 + 1000) / 64 {
+            w.samples(0, 0, block.iter().copied()).unwrap();
+        }
+        w.samples(0, 0, block[..80].iter().copied()).unwrap();
+        let result = w.finish().unwrap();
+        assert_eq!(result.len(), 1);
+        let take = &result[0];
+        assert_eq!((take.position, take.length, take.files.len()), (1000, PASS, 20));
+        for path in &take.files {
+            let mut wav = hound::WavReader::open(path).unwrap();
+            assert_eq!(wav.duration(), PASS as u32);
+            assert_eq!(wav.spec().channels, 2);
+            assert_eq!(wav.samples::<f32>().next().unwrap().unwrap(), 0.125);
+            wav.seek(PASS as u32 - 1).unwrap();
+            assert_eq!(wav.samples::<f32>().next().unwrap().unwrap(), 0.125);
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
     fn live_takes_follow_the_audio_as_it_is_written() {
         let (mut w, live, dir) = writer(None);
         let frames = LIVE_FRAMES as usize * 10 + 5;

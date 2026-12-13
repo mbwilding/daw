@@ -140,6 +140,7 @@ fn file_menu(s: &State) -> PopupMenu {
     PopupMenu::new()
         .item(item("new", "New project"))
         .item(item("open", "Open project…"))
+        .item(item("open-version", "Open previous save as copy…").enabled(s.path.is_some()))
         .item(item("example", "Open the example song"))
         .submenu("Recent projects", recent_menu(s))
         .item(item("find-missing", "Find missing media…"))
@@ -603,6 +604,7 @@ pub enum Cmd {
     Example,
     New,
     Open,
+    OpenVersion,
     Recover,
     FindMissing,
     DiscardRecovery,
@@ -978,6 +980,7 @@ pub enum Cmd {
     PaletteNew,
     PaletteFolder,
     Freeze,
+    GuitarTemplate,
     SaveTemplate,
     InsertTemplate(String),
     /// Open the recent project at this place in the list.
@@ -1082,6 +1085,7 @@ impl Cmd {
             "new" => Cmd::New,
             "example" => Cmd::Example,
             "open" => Cmd::Open,
+            "open-version" => Cmd::OpenVersion,
             "find-missing" => Cmd::FindMissing,
             "recover" => Cmd::Recover,
             "discard-recovery" => Cmd::DiscardRecovery,
@@ -1239,6 +1243,7 @@ impl Cmd {
             "razor-clear" => Cmd::RazorClear,
             "out-none" => Cmd::MidiOut(None),
             "freeze" => Cmd::Freeze,
+            "template-guitar" => Cmd::GuitarTemplate,
             "template-save" => Cmd::SaveTemplate,
             n if n.starts_with("template-insert:") => Cmd::InsertTemplate(n[16..].to_string()),
             "output-master" => Cmd::Output(None),
@@ -1510,6 +1515,7 @@ fn recent_menu(s: &State) -> PopupMenu {
 #[derive(Clone, Debug, PartialEq)]
 pub enum Ui {
     Open,
+    OpenVersion,
     Recent(usize),
     Save,
     SaveAs,
@@ -1586,6 +1592,7 @@ pub fn run(s: &mut State, cmd: Cmd) -> Ran {
         Cmd::New => s.new_project(),
         Cmd::Example => s.replace_project(daw_core::example::song(), None),
         Cmd::Open => return Ran::Ui(Ui::Open),
+        Cmd::OpenVersion => return Ran::Ui(Ui::OpenVersion),
         Cmd::InsertMedia => return Ran::Ui(Ui::InsertMedia),
         Cmd::Save if s.path.is_none() => return Ran::Ui(Ui::SaveAs),
         Cmd::Save => return Ran::Ui(Ui::Save),
@@ -1734,6 +1741,7 @@ pub fn run(s: &mut State, cmd: Cmd) -> Ran {
             return Ran::Ui(Ui::Instant);
         }
         Cmd::AddTrack => s.add_track(),
+        Cmd::GuitarTemplate => s.guitar_template(),
         Cmd::SaveTemplate => s.notice = Some(s.save_template().unwrap_or_else(|e| e)),
         Cmd::InsertTemplate(name) => if let Err(e) = s.insert_template(&name) { s.notice = Some(e); },
         Cmd::Loop => s.toggle_loop(),
@@ -2358,6 +2366,7 @@ pub fn pick(s: &mut State, id: &str, tx: &mut Tx) {
 pub fn finish(s: &mut State, ui: Ui, tx: &mut Tx) {
     match ui {
         Ui::Open => s.open(tx),
+        Ui::OpenVersion => s.open_version(tx),
         Ui::Recent(i) => {
             if let Some(path) = s.settings.recent.get(i).cloned() {
                 s.open_path(&path);

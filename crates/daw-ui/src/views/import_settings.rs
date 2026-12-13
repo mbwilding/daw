@@ -126,12 +126,13 @@ impl State {
             self.plugin_folders_changed();
         }
         if reopen { self.restart_audio(); }
+        if dialog.first_launch { self.open_audio_settings(); }
         Ok(ImportReport { folders, projects, audio, shortcuts, chains })
     }
 }
 
 fn dismiss(s: &mut State) {
-    s.settings_import = None;
+    if s.settings_import.take().is_some_and(|d| d.first_launch) { s.open_audio_settings(); }
     // Record the first-run decision even if no other setting has changed.
     if crate::dirs::settings().is_some_and(|path| !path.exists()) {
         s.save_settings();
