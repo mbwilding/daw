@@ -493,7 +493,7 @@ fn run_chain((chain, wet, overs, quiet): (&mut [(usize, crate::graph::Stage)], &
     if let Some(f) = flow.as_deref_mut() {
         f.start(buf, own);
     }
-    let crate::over::Overs { each, spans, dry } = overs;
+    let crate::over::Overs { each, spans, dry, .. } = overs;
     let mut passed = [daw_host::Event { frame: 0, data: [0; 3] }; PASSED_MIDI];
     let mut passed_len = None;
     let mut sysex: &[u8] = &[];
@@ -1041,6 +1041,7 @@ pub struct Processor {
     /// Highest output pair addressed by the graph. Recalculate only on routing changes.
     direct_used: usize,
     transition: Transition,
+    history: OutputHistory,
     /// Set only for file exports, never for the live driver or meter consumers.
     exporting: bool,
     /// Offline only: tracks whose output, after their fader and pan, is kept, and what was.
@@ -1113,7 +1114,7 @@ struct Scrub {
 }
 
 impl Processor {
-    pub(crate) fn new(graph: Box<Graph>, ports: Ports, shared: Arc<Shared>, sample_rate: f32) -> Self {
+    pub(crate) fn new(graph: Box<Graph>, ports: Ports, shared: Arc<Shared>, sample_rate: f32, live_channels: usize) -> Self {
         let Ports { commands, garbage, feed, taps, watch_taps, other_taps, input, midi_in, midi_rec, live_rec, midi_out, printed } = ports;
         let direct_used = out_used(&graph);
         Self {
@@ -1166,6 +1167,7 @@ impl Processor {
             direct: Box::new([[0.0; MAX_BLOCK * 2]; crate::graph::OUT_PAIRS]),
             direct_used,
             transition: Transition::default(),
+            history: OutputHistory::new(sample_rate, live_channels),
             exporting: false,
             capture: None,
             reamp: None,
@@ -1369,7 +1371,13 @@ impl Processor {
         let started = Instant::now();
         let channels = channels.max(1);
         let frames = out.len() / channels;
+        let (latency, jumps) = (self.graph.latency, self.jumps);
         self.commands();
+        if jumps != self.jumps || !self.playing {
+            self.history.clear();
+        } else if self.graph.latency != latency {
+            self.history.retime(latency, self.graph.latency);
+        }
         self.rendered_from = self.count_in.unwrap_or(self.pos);
         self.shared.out_anchor.set(self.clock, self.shared.epoch.elapsed().as_nanos() as u64 + self.out_delay);
         self.input_backlog(frames);
@@ -1466,7 +1474,13 @@ impl Processor {
             }
             done += n;
         }
-        self.transition.apply(out, channels, self.sample_rate);
+        let covered = self.history.cover(out, channels);
+        if covered > 0 {
+            self.transition.apply(&mut out[..covered], channels, self.sample_rate);
+            self.transition.pending = self.history.left == 0;
+        }
+        self.transition.apply(&mut out[covered..], channels, self.sample_rate);
+        if self.playing { self.history.remember(out, channels); }
         if idle && !resting {
             self.idle.observe(out, frames);
             if self.idle.resting(hold) {
@@ -1601,8 +1615,15 @@ impl Processor {
                 Ok(Command::Graph(mut graph, smooth)) => {
                     self.transition.pending |= smooth;
                     let (new, was) = (&mut *graph, &mut *self.graph);
+                    let same_slots = new.nodes.len() == was.nodes.len() && new.nodes.iter().all(|n| {
+                        n.prev.and_then(|k| was.nodes.get(k)).is_some_and(|o| o.track == n.track && o.slot == n.slot)
+                    });
                     for node in new.nodes.iter_mut() {
                         let Some(old) = node.prev.and_then(|k| was.nodes.get_mut(k)).filter(|o| o.track == node.track) else { continue };
+                        node.carry_delays(old, same_slots);
+                        if node.over.ids == old.over.ids && let (Some(flow), Some(prev)) = (&mut node.flow, &mut old.flow) {
+                            flow.carry_delays(prev);
+                        }
                         crate::graph::adopt_chain((&mut node.fx, &mut node.over), (&mut old.fx, &mut old.over));
                         crate::stretch::adopt(&mut node.items, &mut old.items);
                         new.meters.carry(node.slot, &was.meters, old.slot);
@@ -1614,6 +1635,9 @@ impl Processor {
                     }
                     if new.room.is_empty() {
                         std::mem::swap(&mut new.room, &mut was.room);
+                    }
+                    if new.master_over.ids == was.master_over.ids && let (Some(flow), Some(prev)) = (&mut new.master_flow, &mut was.master_flow) {
+                        flow.carry_delays(prev);
                     }
                     crate::graph::adopt_chain((&mut graph.master_fx, &mut graph.master_over), (&mut self.graph.master_fx, &mut self.graph.master_over));
                     graph.adopt_plugins(&mut self.graph);
@@ -2598,6 +2622,69 @@ fn a_tail_restarts_the_idle_timer_but_analog_noise_eventually_rests() {
     assert!(idle.resting(100));
 }
 
+/// If a live edit increases total latency, the next output position moves
+/// backward. Use the audio already heard at those positions until the new
+/// processors have filled. Never read across transport changes or device layouts.
+#[derive(Default)]
+struct OutputHistory {
+    samples: Box<[f32]>,
+    channels: usize,
+    write: usize,
+    read: usize,
+    valid: usize,
+    left: usize,
+}
+
+impl OutputHistory {
+    fn new(rate: f32, channels: usize) -> Self {
+        let channels = channels.min(MASTER_CHANNELS);
+        Self { samples: vec![0.0; (rate as usize / 2) * channels].into_boxed_slice(), channels, ..Self::default() }
+    }
+
+    fn clear(&mut self) {
+        self.valid = 0;
+        self.left = 0;
+    }
+
+    fn retime(&mut self, old: usize, new: usize) {
+        let frames = (self.left + new).saturating_sub(old);
+        // Don't loop a short fragment or play stale samples on a cold start.
+        self.left = if frames <= self.valid { frames } else { 0 };
+        if self.left > 0 {
+            self.read = (self.write + self.samples.len() - self.left * self.channels) % self.samples.len();
+        }
+    }
+
+    fn cover(&mut self, out: &mut [f32], channels: usize) -> usize {
+        if self.left == 0 { return 0; }
+        if self.channels != channels {
+            self.clear();
+            return 0;
+        }
+        let frames = self.left.min(out.len() / channels);
+        let n = frames * channels;
+        let start = self.read;
+        self.read = (start + n) % self.samples.len();
+        let first = n.min(self.samples.len() - start);
+        out[..first].copy_from_slice(&self.samples[start..start + first]);
+        out[first..n].copy_from_slice(&self.samples[..n - first]);
+        self.left -= frames;
+        n
+    }
+
+    fn remember(&mut self, out: &[f32], channels: usize) {
+        if self.channels != channels || self.samples.is_empty() { return; }
+        let n = (out.len() / channels * channels).min(self.samples.len());
+        let end = out.len() / channels * channels;
+        let data = &out[end - n..end];
+        let first = n.min(self.samples.len() - self.write);
+        self.samples[self.write..self.write + first].copy_from_slice(&data[..first]);
+        self.samples[..n - first].copy_from_slice(&data[first..]);
+        self.write = (self.write + n) % self.samples.len();
+        self.valid = (self.valid + n / channels).min(self.samples.len() / channels);
+    }
+}
+
 // A live bypass can remove a stateful or high-latency processor immediately.
 // Decay the discontinuity over one millisecond without running a second graph.
 struct Transition {
@@ -2642,6 +2729,26 @@ impl Transition {
 #[cfg(test)]
 mod retirement_tests {
     use super::*;
+
+    #[test]
+    fn latency_increase_reads_the_right_frames_across_callbacks_and_wraps() {
+        let mut history = OutputHistory::new(16.0, 2);
+        let mut samples = [0.0; 12];
+        assert_no_alloc::assert_no_alloc(|| {
+            history.remember(&[0., 0., 1., -1., 2., -2., 3., -3., 4., -4., 5., -5.], 2);
+            history.remember(&[6., -6., 7., -7., 8., -8., 9., -9.], 2);
+            history.retime(3, 8);
+            for chunk in samples.chunks_mut(4) {
+                history.cover(chunk, 2);
+                history.remember(chunk, 2);
+            }
+            history.retime(0, 4);
+            history.clear();
+            history.retime(0, 4);
+            assert_eq!(history.cover(&mut samples, 2), 0);
+        });
+        assert_eq!(samples, [5., -5., 6., -6., 7., -7., 8., -8., 9., -9., 0., 0.]);
+    }
 
     #[test]
     fn bypass_declick_spans_short_callbacks_without_allocation() {

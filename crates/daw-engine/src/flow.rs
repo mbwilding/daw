@@ -196,6 +196,23 @@ pub fn serial_offsets(latency: &mut [usize]) -> usize {
 }
 
 impl Flow {
+    /// Preserve parallel-branch compensation for routes with unchanged endpoints.
+    pub fn carry_delays(&mut self, old: &mut Self) {
+        if self.pairs != old.pairs || self.inputs.len() != old.inputs.len() { return; }
+        let inputs = self.inputs.iter_mut().chain([&mut self.outs]);
+        let previous = old.inputs.iter_mut().chain([&mut old.outs]);
+        for (taps, prior) in inputs.zip(previous) {
+            for tap in taps.iter_mut().filter(|t| t.delay.is_some()) {
+                if let Some(prev) = prior.iter_mut().find(|t| t.from == tap.from && t.chans == tap.chans)
+                    && let (Some(new), Some(old)) = (&mut tap.delay, &mut prev.delay)
+                    && new.len() == old.len() && new.first().map(Delay::latency) == old.first().map(Delay::latency)
+                {
+                    std::mem::swap(new, old);
+                }
+            }
+        }
+    }
+
     /// Take new levels for every tap, as [`gains`] lists them.
     pub fn set_gains(&mut self, gains: &[f32]) {
         for (t, g) in self.inputs.iter_mut().flat_map(|i| i.iter_mut()).chain(self.outs.iter_mut()).zip(gains) {

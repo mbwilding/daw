@@ -1106,13 +1106,44 @@ fn impulse(clip: &Clip, rate: f64, high: f64) -> (u64, [Vec<f32>; 2]) {
     (h.finish(), ir)
 }
 
+/// The old graph owns the replacement buffers until retirement. Transferring
+/// matching lines costs a pointer swap, regardless of the compensation length.
+fn carry_delay(new: &mut Option<Delay>, old: &mut Option<Delay>) {
+    if let (Some(a), Some(b)) = (new, old) && a.latency() == b.latency() {
+        std::mem::swap(a, b);
+    }
+}
+
+impl Node {
+    pub fn carry_delays(&mut self, old: &mut Self, same_slots: bool) {
+        carry_delay(&mut self.source_delay, &mut old.source_delay);
+        if !same_slots { return; }
+        if self.parent == old.parent && self.parent_chans == old.parent_chans && self.to_master == old.to_master {
+            carry_delay(&mut self.out_delay, &mut old.out_delay);
+        }
+        for send in self.sends.iter_mut().filter(|s| s.delay.is_some()) {
+            if let Some(prev) = old.sends.iter_mut().find(|s| s.id == send.id && s.slot == send.slot && s.mode == send.mode && s.chans == send.chans) {
+                carry_delay(&mut send.delay, &mut prev.delay);
+            }
+        }
+        for key in self.keys.iter_mut().filter(|k| k.delay.is_some()) {
+            if let Some(prev) = old.keys.iter_mut().find(|k| k.from == key.from && k.pair == key.pair && k.stage == key.stage) {
+                carry_delay(&mut key.delay, &mut prev.delay);
+            }
+        }
+    }
+}
+
 /// Hand running built-in state from `old` to the same slots in `new`, where they run at the
 /// same rate.
 pub fn adopt_chain((new, new_over): (&mut [(usize, Stage)], &mut Overs), (old, old_over): (&mut [(usize, Stage)], &mut Overs)) {
     let factor = |o: &Option<Box<crate::over::Over>>| o.as_ref().map_or(1, |o| o.factor());
     new_over.adopt_spans(old_over);
     for (i, (k, stage)) in new.iter_mut().enumerate() {
-        let Some(j) = old.iter().position(|(j, _)| j == k) else { continue };
+        let id = new_over.ids[i];
+        let prev = if id != 0 { old_over.ids.iter().position(|&other| other == id) }
+            else { old.iter().position(|(j, _)| j == k).filter(|&j| old_over.ids[j] == 0) };
+        let Some(j) = prev else { continue };
         let f = new_over.each.get(i).map_or(1, factor);
         if old_over.each.get(j).map_or(1, factor) != f {
             continue;
@@ -1120,14 +1151,17 @@ pub fn adopt_chain((new, new_over): (&mut [(usize, Stage)], &mut Overs), (old, o
         if let (Some(Some(n)), Some(Some(o))) = (new_over.each.get_mut(i), old_over.each.get_mut(j)) {
             n.adopt(o);
         }
+        if let (Some(n), Some(o)) = (&mut new_over.dry[i], &mut old_over.dry[j]) {
+            n.adopt(o);
+        }
         match stage {
             Stage::Builtin(fx) => {
-                if let Some((_, Stage::Builtin(o))) = old.iter_mut().find(|(j, s)| j == k && matches!(s, Stage::Builtin(_))) {
+                if let Stage::Builtin(o) = &mut old[j].1 {
                     fx.adopt(o);
                 }
             }
             Stage::Instrument(v) => {
-                if let Some((_, Stage::Instrument(o))) = old.iter_mut().find(|(j, s)| j == k && matches!(s, Stage::Instrument(_))) {
+                if let Stage::Instrument(o) = &mut old[j].1 {
                     v.adopt(o);
                 }
             }

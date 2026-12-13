@@ -262,6 +262,12 @@ impl Dry {
         Box::new(Dry { bufs: (0..pairs.max(1)).map(|_| room(MAX_BLOCK * 2 * rate)).collect(), lines: Box::new([]) })
     }
 
+    pub fn adopt(&mut self, old: &mut Dry) {
+        if self.lines.len() == old.lines.len() && self.lines.first().map(Delay::latency) == old.lines.first().map(Delay::latency) {
+            std::mem::swap(&mut self.lines, &mut old.lines);
+        }
+    }
+
     /// Hold the dry sound back `frames`, at the rate it's mixed at.
     pub fn set_delay(&mut self, frames: usize) {
         let now = self.lines.first().map_or(0, Delay::latency);
@@ -308,6 +314,8 @@ impl Dry {
 /// share keeps, by place.
 #[derive(Default)]
 pub struct Overs {
+    /// Stable slot identities in processing order, including gaps left by bypass.
+    pub ids: Box<[u32]>,
     pub each: Box<[Option<Box<Over>>]>,
     pub spans: Box<[Span]>,
     pub dry: Box<[Option<Box<Dry>>]>,
@@ -374,7 +382,8 @@ pub fn overs(slots: &[FxSlot], chain: Oversampling, fx: &[(usize, Stage)], pairs
             (wet.is_finite() && wet < 1.0).then(|| Dry::new(stage_pairs(s, pairs), within))
         })
         .collect();
-    Overs { each: each.into(), spans: spans.into(), dry }
+    let ids = fx.iter().map(|(k, _)| slots.get(*k).map_or(0, |s| s.id)).collect();
+    Overs { ids, each: each.into(), spans: spans.into(), dry }
 }
 
 impl Overs {

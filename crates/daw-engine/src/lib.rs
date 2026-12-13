@@ -293,7 +293,7 @@ fn parts(project: &Project, info: DeviceInfo) -> Parts {
     let (cc_tx, cc_rx) = rtrb::RingBuffer::new(1024);
     let (wet_tx, wet_rx) = rtrb::RingBuffer::new(info.sample_rate as usize * 4 / record::WET_FRAMES);
     let ports = processor::Ports { commands: rx, garbage: gc_tx, feed: feed_in, taps: taps_tx, watch_taps: watch_tx, other_taps: other_tx, input: mix_rx, midi_in, midi_rec: rec_tx, live_rec: live_tx, midi_out: out_tx, printed: wet_tx };
-    let processor = Processor::new(graph, ports, shared.clone(), info.sample_rate as f32);
+    let processor = Processor::new(graph, ports, shared.clone(), info.sample_rate as f32, if info.host == "Offline" { 0 } else { info.channels as usize });
     let (reamp, ends) = reamp::rings();
     let capture = Some(record::Capture::new(shared.clone(), disk_tx, mix_tx, ends));
     let engine = Engine {
@@ -517,29 +517,30 @@ impl Engine {
         found(project, &self.metronome, &clips, &mut self.clip_ids);
         let rate = self.sample_rate();
         let mut smooth = false;
-        if let Some(b) = &mut self.built
-            && b.found == self.clip_ids
-            && b.metronome == self.metronome
-        {
-            if let Some(command) = b.scalar(project, &self.places, self.generation) {
-                self.send(command);
-                return;
-            }
-            if graph::mix_only(&b.project, project) {
-                let m = graph::Mix::new(project, &b.project, self.generation, rate as f32, &b.staged);
-                graph::copy_mix(&mut b.project, project);
-                self.send(Command::Mix(Box::new(m)));
-                return;
+        if let Some(b) = &mut self.built {
+            let same_media = b.found == self.clip_ids && b.metronome == self.metronome;
+            if same_media {
+                if let Some(command) = b.scalar(project, &self.places, self.generation) {
+                    self.send(command);
+                    return;
+                }
+                if graph::mix_only(&b.project, project) {
+                    let m = graph::Mix::new(project, &b.project, self.generation, rate as f32, &b.staged);
+                    graph::copy_mix(&mut b.project, project);
+                    self.send(Command::Mix(Box::new(m)));
+                    return;
+                }
             }
             if self.info.host != "Offline" {
-                let toggled = |a: &[daw_core::FxSlot], b: &[daw_core::FxSlot]| {
-                    daw_core::container::walk(a).zip(daw_core::container::walk(b)).any(|(x, y)| x.id == y.id && x.bypass != y.bypass)
+                let changed = |a: &[daw_core::FxSlot], b: &[daw_core::FxSlot]| {
+                    let identity = |s: &daw_core::FxSlot| (s.id, s.bypass, s.plugin.as_ref().map(|p| p.instance));
+                    daw_core::container::walk(a).map(identity).ne(daw_core::container::walk(b).map(identity))
                 };
                 let old = &b.project;
-                smooth = old.master.fx_bypass != project.master.fx_bypass || toggled(&old.master.fx, &project.master.fx)
-                    || old.tracks.iter().zip(&project.tracks).any(|(x, y)| x.id == y.id && (x.fx_bypass != y.fx_bypass || toggled(&x.fx, &y.fx)));
+                smooth = old.master.fx_bypass != project.master.fx_bypass || changed(&old.master.fx, &project.master.fx)
+                    || old.tracks.iter().zip(&project.tracks).any(|(x, y)| x.id == y.id && (x.fx_bypass != y.fx_bypass || changed(&x.fx, &y.fx)));
             }
-            if let Some(patch) = graph::ChainPatch::prepare(&mut b.project, project, &self.places, &mut b.staged, &mut self.costs, self.generation, rate) {
+            if same_media && let Some(patch) = graph::ChainPatch::prepare(&mut b.project, project, &self.places, &mut b.staged, &mut self.costs, self.generation, rate) {
                 self.send(Command::Chain(patch, smooth));
                 return;
             }
@@ -1828,6 +1829,91 @@ mod tests {
         assert_eq!(engine.builds(), 2, "moving an item rebuilds the graph");
         engine.sync(&p, |_| None);
         assert_eq!(engine.builds(), 3, "so does a clip going missing");
+    }
+
+    fn live_test_engine(p: &Project) -> (Engine, Processor) {
+        let info = DeviceInfo { host: "Live test".into(), name: String::new(), sample_rate: 48_000, channels: 2, error: None, note: None, input: None, input_error: None };
+        let Parts { engine, processor, .. } = parts(p, info);
+        (engine, processor)
+    }
+
+    #[test]
+    #[ignore = "requires DAW_QA_CATALOG with a licensed Pro-L 2 VST3"]
+    fn live_edits_with_hosted_limiter() {
+        let path = std::env::var_os("DAW_QA_CATALOG").unwrap();
+        let catalog = daw_host::Catalog::load(Path::new(&path));
+        let info = catalog.plugins.iter().find(|p| p.format == daw_host::Format::Vst3 && p.name == "Pro-L 2").unwrap();
+        let limiter = daw_core::FxSlot::plugin(&info.name, info.format, info.reference());
+        let mut p = with_item(0.0, 0.0, 4.0);
+        let (mut engine, mut proc) = live_test_engine(&p);
+        engine.set_catalog(catalog);
+        let tone: Vec<_> = (0..192_000).map(|i| 0.05 * ((i % 48) as f32 * std::f32::consts::TAU / 48.0).sin()).collect();
+        let source = Arc::new(Clip::from_planes("dc.wav", 48_000, [tone.clone(), tone]));
+        engine.sync(&p, |_| Some(source.clone()));
+        engine.play();
+        run(&mut proc, 24_000);
+        for op in ["insert", "prepend", "bypass", "enable", "remove"] {
+            let chain = &mut p.tracks[0].fx;
+            match op {
+                "insert" => chain.push(limiter.clone()),
+                "prepend" => chain.insert(0, utility(0.0)),
+                "remove" => { chain.pop(); }
+                _ => chain[1].bypass = op == "bypass",
+            }
+            daw_core::FxSlot::number(chain);
+            engine.sync(&p, |_| Some(source.clone()));
+            assert_eq!(engine.failed_plugin_count(), 0);
+            if op == "insert" { assert!(engine.latency() > 0); }
+            let mut quietest = f32::INFINITY;
+            for _ in 0..256 {
+                let mut audio = [0.0; 128];
+                assert_no_alloc::assert_no_alloc(|| proc.process(&mut audio, 2));
+                assert!(audio.iter().all(|x| x.is_finite()));
+                quietest = quietest.min(audio.iter().map(|x| x.abs()).fold(0.0, f32::max));
+                engine.poll();
+            }
+            eprintln!("{op}: latency {} frames, quietest block peak {quietest}", engine.latency());
+            assert!(quietest > 0.01, "{op}");
+        }
+    }
+
+    #[test]
+    fn live_edits_keep_delayed_audio_on_the_edited_and_parallel_tracks() {
+        for parallel in [false, true] {
+            let mut p = with_item(0.0, 0.0, 1.0);
+            let mut look = daw_core::Builtin::new("Limiter").unwrap();
+            if let daw_core::Builtin::Limiter(l) = &mut look { l.lookahead_ms = 8.0; }
+            if parallel {
+                let silent = p.new_track();
+                p.tracks.push(silent);
+            }
+            let k = usize::from(parallel);
+            p.tracks[k].fx.push(daw_core::FxSlot::builtin(look));
+            daw_core::FxSlot::number(&mut p.tracks[k].fx);
+            let source = clip(48_000, 0.1);
+            let (mut engine, mut proc) = live_test_engine(&p);
+            engine.sync(&p, |_| Some(source.clone()));
+            assert!(engine.latency() > 128);
+            engine.play();
+            let before = *run(&mut proc, 4096).last().unwrap();
+            assert!(before > 0.01);
+            for op in ["insert", "bypass", "enable", "remove", "bypass limiter", "enable limiter"] {
+                let chain = &mut p.tracks[k].fx;
+                match op {
+                    "insert" => chain.insert(0, utility(0.0)),
+                    "remove" => { chain.remove(0); }
+                    _ => chain[0].bypass = op.starts_with("bypass"),
+                }
+                daw_core::FxSlot::number(chain);
+                engine.sync(&p, |_| Some(source.clone()));
+                let mut audio = [0.0; 2048];
+                for block in audio.chunks_mut(64) {
+                    assert_no_alloc::assert_no_alloc(|| proc.process(block, 2));
+                }
+                let min = audio.iter().copied().fold(f32::INFINITY, f32::min);
+                assert!(min > before * 0.85, "{op}, parallel={parallel}: {min} vs {before}");
+            }
+        }
     }
 
     #[test]
