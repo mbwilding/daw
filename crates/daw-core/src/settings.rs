@@ -121,6 +121,9 @@ pub struct Settings {
     /// The tempo track shows under the ruler.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub show_tempo: bool,
+    /// Center the audible playhead instead of paging at the arranger edge.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub center_playhead: bool,
     /// Effect editors draw no lines from a modulation source to what it moves.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub hide_mod_flow: bool,

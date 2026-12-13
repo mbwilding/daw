@@ -27,7 +27,7 @@ const MARKER_Y: f32 = RULER_LANE;
 const TEMPO_Y: f32 = 2.0 * RULER_LANE;
 const TIMELINE_Y: f32 = 3.0 * RULER_LANE;
 pub const ROW_H: f32 = 76.0;
-const ACROSS_H: f32 = 12.0;
+const ACROSS_H: f32 = 14.0;
 /// How tall a track header's volume fader is.
 pub(super) const FADER_ROW_H: f32 = 12.0;
 pub(super) const READOUT_W: f32 = 36.0;
@@ -1524,7 +1524,7 @@ fn item_el(s: &State, t: &Track, index: usize, info: &RowInfo, rows: &Rc<[TrackI
     let fo = span_w(s, item.end() - fo, item.end()).min(w);
     col()
         .key(format!("item-{id}"))
-        .motion(if moved.is_some() { Spring::snappy(0.14, 0.0) } else { Spring::snappy(0.32, 0.0) })
+        .motion(Spring::NONE)
         .transition(Transition::opacity().combined(Transition::scale(0.96)))
         .absolute(x, y)
         .size(w, h)
@@ -2554,7 +2554,7 @@ fn drag_handler(r: ItemRef, mode: DragMode, rows: Rc<[TrackId]>) -> impl Fn(&mut
                 if d.cancelled() {
                     return;
                 }
-                if drag.dx.abs() < 3.0 && drag.dy.abs() < 3.0 {
+                if !past_drag_threshold(drag) {
                     if let (DragMode::Marker(k) | DragMode::Rate(k), true) = (mode, tx.mods().alt) {
                         s.remove_stretch_marker(r, k);
                     }
@@ -2672,7 +2672,16 @@ fn rows_moved(rows: &[TrackId], from: TrackId, to: TrackId) -> isize {
 
 /// What drag `d` would do: to the item it holds and, moving several picked items, to each of
 /// them, by as far along the timeline and as many rows of `rows`.
+fn past_drag_threshold(d: ItemDrag) -> bool {
+    d.dx.abs() >= 3.0 || d.dy.abs() >= 3.0
+}
+
 fn dragging(s: &State, d: ItemDrag, rows: &[TrackId], heights: &[f32]) -> Option<Dragged> {
+    // A press selects immediately, but snapping the preview before the drag
+    // threshold would move off-grid items until the button is released.
+    if !past_drag_threshold(d) {
+        return None;
+    }
     if let Some([a, b]) = crossfade_drag(s, d) {
         let ((_, next), other) = if a.0 == d.item { (a, b) } else { (b, a) };
         return Some(Dragged { drag: d, to: d.item.track, next, others: vec![(other.0, other.0.track, other.1)] });
@@ -4025,7 +4034,7 @@ fn across_bar(s: &State, width: f32) -> El {
                 }
                 tx.instant();
             })
-            .child(exact(el().key("across-thumb").absolute(x, 3.0).size(w, ACROSS_H - 6.0).radius(4.0).fill(fg(if held { 0.4 } else { 0.22 })).hover_fill(fg(0.4)))),
+            .child(exact(el().key("across-thumb").absolute(x, 2.0).size(w, ACROSS_H - 4.0).radius(5.0).fill(fg(if held { 0.7 } else { 0.42 })).hover_fill(fg(0.7)))),
     )
 }
 
@@ -4251,6 +4260,31 @@ mod tests {
         s.new_midi_item();
         let item = s.project.track(id).unwrap().items.last().unwrap().clone();
         assert!((item.position - 20.0).abs() < 1e-9 && (item.length - 3.5).abs() < 1e-9, "a time selection sets where it starts and ends");
+    }
+
+    #[test]
+    fn pressing_an_off_grid_item_does_not_preview_a_snap() {
+        let mut s = State::new();
+        s.add_track();
+        s.snap = true;
+        s.bars = 4.0;
+        let track = s.project.tracks[0].id;
+        s.edit("Item", Edit::SetItems { track, items: vec![Item::audio("guitar.wav", 0.371, 2.0)] });
+        let key = format!("item-{}", s.project.tracks[0].items[0].id.0);
+        let mut rt = crate::cursor::window(s);
+        rt.frame(0.5);
+        let before = crate::cursor::rect(&rt, &key);
+        let (x, y) = middle(&rt, &key);
+        rt.pointer_down(x, y);
+        rt.frame(0.6);
+        assert!(rt.state.item_drag.is_some());
+        rt.pointer_move(x + 2.0, y);
+        rt.frame(0.8);
+        assert_eq!(crate::cursor::rect(&rt, &key), before);
+        rt.pointer_up(x + 2.0, y);
+        rt.frame(1.0);
+        assert_eq!(crate::cursor::rect(&rt, &key), before);
+        assert_eq!(rt.state.project.tracks[0].items[0].position, 0.371);
     }
 
     #[test]

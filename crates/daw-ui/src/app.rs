@@ -1364,6 +1364,32 @@ impl State {
         self.after_view();
     }
 
+    fn follow_playhead(&mut self, secs: f64) -> bool {
+        // Keep the timeline fixed under an edit or a scrollbar drag.
+        if self.item_drag.is_some() || self.across_drag.is_some() || self.time_drag.is_some()
+            || self.mark_drag.is_some() || self.loop_drag.is_some() || self.curve_drag.is_some()
+            || self.razor_drag.is_some() || self.comp_drag.is_some() || self.swipe.is_some()
+            || self.lane_swipe.is_some() || self.jog.is_some()
+        {
+            return false;
+        }
+        let bar = self.project.tempo.to_bars(secs);
+        let width = self.bars as f64;
+        let next = if self.settings.center_playhead {
+            (bar - width * 0.5).max(0.0)
+        } else if bar > self.view + width * 0.98 || bar < self.view {
+            (bar - width * 0.02).max(0.0)
+        } else {
+            return false;
+        };
+        if next == self.view || (next > 0.0 && (next - self.view).abs() * f64::from(self.lives.lane_width.get().max(1.0)) < width * 0.25) {
+            return false;
+        }
+        self.view = next;
+        self.lives.view.set(next);
+        true
+    }
+
     pub(crate) fn after_view(&mut self) {
         self.lives.view.set(self.view);
         let secs = if self.playing { self.engine.as_mut().map_or(self.cursor, |e| e.secs()) } else { self.cursor };
@@ -2057,12 +2083,7 @@ pub(crate) fn tick(s: &mut State, t: f64) -> bool {
     }
     let secs = feed.audible_secs(rate);
     if feed.playing {
-        let bar = s.project.tempo.to_bars(secs);
-        if bar > s.view + s.bars as f64 * 0.98 || bar < s.view {
-            s.view = (bar - s.bars as f64 * 0.02).max(0.0);
-            s.lives.view.set(s.view);
-            rebuild = true;
-        }
+        rebuild |= s.follow_playhead(secs);
     }
     let shown = if !feed.playing && (s.jog.is_some() || seeking) { s.cursor } else { secs };
     s.lives.place_playhead(&s.project, s.clock_shown(), shown, s.bars);
@@ -3619,6 +3640,27 @@ mod timebase_tests {
         run(&mut s, Cmd::TempoTimebase(Anchor::Beats));
         s.lane_set(LaneId::Tempo, start(60.0), crate::kit::Gesture::Step);
         assert_eq!(s.project.tempo.changes[0].at, 8.0, "in beats they keep their beats");
+    }
+
+    #[test]
+    fn centered_playback_follows_the_audible_bar_and_pauses_for_edits() {
+        let mut s = State::new();
+        s.bars = 8.0;
+        s.lives.lane_width.set(1200.0);
+        let at = |bar| s.project.tempo.bar_start(bar);
+        let (early, middle, late) = (at(2.0), at(6.0), at(20.0));
+        assert!(!s.follow_playhead(middle));
+        run(&mut s, Cmd::parse("center-playhead").unwrap());
+        assert!(!s.follow_playhead(early));
+        assert!(s.follow_playhead(middle));
+        assert!(close(s.view, 2.0));
+        s.across_drag = Some(s.view);
+        assert!(!s.follow_playhead(late));
+        s.across_drag = None;
+        assert!(s.follow_playhead(late));
+        assert!(close(s.view, 16.0));
+        assert!(s.follow_playhead(early));
+        assert_eq!(s.view, 0.0);
     }
 
     #[test]

@@ -294,6 +294,7 @@ fn view_menu(s: &State) -> PopupMenu {
     PopupMenu::new()
         .item(item("toggle-master-track", "Master track").checked(!s.project.master.hide_in_arrange))
         .item(item("toggle-tempo", "Tempo track").checked(s.settings.show_tempo))
+        .item(item("center-playhead", "Center playhead during playback").checked(s.settings.center_playhead))
         .submenu("MIDI editor", midi_view_menu(s))
         .separator()
         .item(item("toggle-track-colors", "Track colors").checked(!s.settings.hide_track_colors))
@@ -713,6 +714,7 @@ pub enum Cmd {
     InsertClick,
     ToggleBrowser,
     ToggleTrackColors,
+    CenterPlayhead,
     ToggleDock,
     ToggleTempo,
     Automation,
@@ -1216,6 +1218,7 @@ impl Cmd {
             "show-all-tracks" => Cmd::ShowAllTracks,
             "group-new" => Cmd::NewGroup,
             "toggle-track-colors" => Cmd::ToggleTrackColors,
+            "center-playhead" => Cmd::CenterPlayhead,
             "toggle-browser" => Cmd::ToggleBrowser,
             "toggle-dock" => Cmd::ToggleDock,
             "toggle-tempo" => Cmd::ToggleTempo,
@@ -1770,6 +1773,10 @@ pub fn run(s: &mut State, cmd: Cmd) -> Ran {
         Cmd::NewMidi => s.new_midi_item(),
         Cmd::InsertClick => s.insert_click_source(),
         Cmd::Dock(d) => s.show_dock(d),
+        Cmd::CenterPlayhead => {
+            s.settings.center_playhead = !s.settings.center_playhead;
+            s.save_settings();
+        }
         Cmd::ToggleTrackColors => {
             s.settings.hide_track_colors = !s.settings.hide_track_colors;
             s.save_settings();

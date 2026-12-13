@@ -17,7 +17,7 @@ pub mod tabs;
 // thumb when its contents fit and updates it without rebuilding the view.
 fn bar_style() -> rune_kit::ScrollBarStyle {
     use crate::theme::fg;
-    rune_kit::ScrollBarStyle::native(fg(0.38), fg(0.65)).inside().always_visible()
+    rune_kit::ScrollBarStyle::native(fg(0.42), fg(0.7)).width(8.0).hover_width(10.0).inside().always_visible()
 }
 
 #[track_caller]
