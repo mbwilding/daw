@@ -393,6 +393,11 @@ fn a_fade_takes_the_mouse_along_its_curve_as_well_as_at_its_handle() {
     settle(&mut rt, &mut clock);
     let curve: Vec<String> = rt.elements().iter().filter_map(|e| e.key.clone()).filter(|k| k.starts_with("fade-in-curve-")).collect();
     assert!(curve.len() >= 3, "a long fade can be taken along its curve: {curve:?}");
+    let [_, y, _, h] = rect(&rt, &key(&rt, a));
+    for part in ["fades", "fade-in", "fade-out"].into_iter().chain(curve.iter().map(String::as_str)) {
+        let [_, top, _, height] = rect(&rt, part);
+        assert!(top >= y + 18.0 && top + height <= y + h + 0.1, "{part} outside waveform: {top} + {height} in {y} + {h}");
+    }
     let by = second(&rt, id) * 0.3;
     drag_with(&mut rt, curve[curve.len() / 2].as_str(), (by, 0.0), none(), &mut clock);
     let f = rt.state.item(a).unwrap().fade_in;

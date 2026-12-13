@@ -357,7 +357,7 @@ fn regions_of(e: &Edit) -> Option<&[Region]> {
 }
 
 /// A tempo as text without needless decimals.
-fn trim(bpm: f64) -> String {
+pub(super) fn trim(bpm: f64) -> String {
     let s = format!("{bpm:.3}");
     s.trim_end_matches('0').trim_end_matches('.').to_string()
 }
@@ -665,6 +665,39 @@ mod tests {
         let at = body(&rt);
         click_with(&mut rt, at, mods(false, true, false), &mut clock);
         assert!(rt.state.project.regions.is_empty(), "Alt click removes it");
+    }
+
+    #[test]
+    fn ruler_menu_places_tempo_and_meter_at_the_click_without_seeking() {
+        use rune_ui::PointerButton::Secondary;
+        let spec = rune_ui::AppSpec::new("daw", (1600.0, 960.0), State::new, crate::app::view);
+        let mut rt = rune_ui::App::new(spec).in_window_popup_menus(true).on_popup_menu(crate::popup::open)
+            .headless_runtime((1600.0, 960.0), rune_ui::Env::new(true, 1.0));
+        let mut time = 0.5;
+        rt.update(|s, _| (s.snap, s.bars, s.cursor) = (true, 8.0, 1.0));
+        rt.frame(time);
+        for (key, typed) in [("popup-item-ruler-tempo", "132.75"), ("popup-item-ruler-signature", "7/8")] {
+            let (x, y) = (ruler_x(&rt, 4.01), rect(&rt, "ruler")[1] + 60.0);
+            rt.button_down(x, y, Secondary);
+            rt.button_up(x, y, Secondary);
+            time += 0.2;
+            rt.frame(time);
+            click_with(&mut rt, key, Default::default(), &mut time);
+            rt.update(|s, _| {
+                s.ask.as_mut().unwrap().edit.text = typed.into();
+                s.confirm_ask();
+            });
+            time += 0.5;
+            rt.frame(time);
+        }
+        assert_eq!(rt.state.cursor, 1.0);
+        let t = &rt.state.project.tempo;
+        assert_eq!(t.bpm_at_qn(7.9), 120.0);
+        assert_eq!(super::super::arrange::tempo_marks(t)[0].2, "132.75 7/8");
+        assert_eq!(t.signature_run(8.0).0, 8.0);
+        rt.update(|s, _| s.undo());
+        assert!(rt.state.project.tempo.signatures.is_empty());
+        assert_eq!(rt.state.project.tempo.bpm_at_qn(8.0), 132.75);
     }
 
     #[test]

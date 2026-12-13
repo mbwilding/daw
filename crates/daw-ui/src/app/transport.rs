@@ -37,7 +37,37 @@ impl State {
         self.tempo_edit(t, &self.project.tempo)
     }
 
-    /// Play at `rate` times the speed, kept to Reaper's range and to hundredths.
+    pub(crate) fn enter_signature(&mut self, value: &str, at: f64) {
+        let sig = value.split_once('/').and_then(|(a, b)| Some((a.trim().parse::<u32>().ok()?, b.trim().parse::<u32>().ok()?)));
+        match sig {
+            Some((num, den)) if num > 0 && den > 0 => self.set_signature(at, Some((num, den))),
+            _ => self.notice = Some("Enter a time signature such as 7/8".into()),
+        }
+    }
+
+    /// A ruler click inserts a point. The transport edits the active point instead.
+    pub(crate) fn enter_bpm(&mut self, value: &str, at: Option<f64>) {
+        use daw_core::tempo::{MIN_BPM, MAX_BPM};
+        let Some(bpm) = value.parse::<f64>().ok().filter(|v| (MIN_BPM..=MAX_BPM).contains(v)) else {
+            self.notice = Some(format!("Enter a tempo from {MIN_BPM} to {MAX_BPM} BPM"));
+            return;
+        };
+        let Some(qn) = at else {
+            self.edit("Tempo", self.tempo_here(bpm));
+            return;
+        };
+        let mut t = self.project.tempo.clone();
+        let mut points: Vec<_> = t.points().collect();
+        if let Some(point) = points.iter_mut().find(|p| (p.at - qn).abs() < 1e-9) {
+            point.value = bpm;
+        } else {
+            points.push(daw_core::Point::new(qn, bpm).shaped(daw_core::Shape::Square));
+        }
+        t.set_points(points);
+        self.edit("Set tempo marker", self.tempo_edit(t, &self.project.tempo));
+    }
+
+    /// Play at the requested speed, kept to the transport range and to hundredths.
     pub fn set_play_rate(&mut self, rate: f32) {
         self.play_rate = ((rate.clamp(daw_engine::MIN_RATE, daw_engine::MAX_RATE) * 100.0).round() / 100.0).clamp(daw_engine::MIN_RATE, daw_engine::MAX_RATE);
     }

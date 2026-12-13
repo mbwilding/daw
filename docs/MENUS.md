@@ -985,6 +985,8 @@ The Track menu, then:
 | Remove time selection | `clear-selection` (local) |
 | Insert marker | `add-marker` (local) |
 | Insert region from time selection | `add-region` (local) |
+| Set tempo here… | `ruler-tempo` (local) |
+| Set time signature here… | `ruler-signature` (local) |
 | Secondary time unit > Minutes:Seconds | `clock-minsec` (local) |
 | Secondary time unit > Seconds | `clock-seconds` (local) |
 | Secondary time unit > Samples | `clock-samples` (local) |

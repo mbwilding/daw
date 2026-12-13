@@ -149,16 +149,9 @@ fn submit_input(s: &mut State) {
     let Some(input) = s.tempo_input.take() else { return };
     let value = input.edit.text.trim();
     if let Some(at) = input.signature_at {
-        let sig = value.split_once('/').and_then(|(a, b)| Some((a.trim().parse::<u32>().ok()?, b.trim().parse::<u32>().ok()?)));
-        match sig {
-            Some((num, den)) if num > 0 && den > 0 => s.set_signature(at, Some((num, den))),
-            _ => s.notice = Some("Enter a time signature such as 7/8".into()),
-        }
+        s.enter_signature(value, at);
     } else {
-        match value.parse::<f64>() {
-            Ok(v) if (tempo::MIN_BPM..=tempo::MAX_BPM).contains(&v) => s.edit("Tempo", s.tempo_here(v)),
-            _ => s.notice = Some(format!("Enter a tempo from {} to {} BPM", tempo::MIN_BPM, tempo::MAX_BPM)),
-        }
+        s.enter_bpm(value, None);
     }
 }
 

@@ -24,6 +24,8 @@ pub enum AskFor {
     Region(usize),
     /// The tempo and time signature of the tempo marker at this many quarter notes.
     Tempo(f64),
+    RulerTempo(f64),
+    RulerSignature(f64),
     /// A MIDI CC point's value, by its item and place among the item's controllers.
     CcValue { item: ItemRef, index: usize },
     /// An effect's name in its chain, as REAPER's Rename FX instance.
@@ -387,6 +389,8 @@ impl State {
             AskFor::Marker(i) => self.rename_marker(i, &answer),
             AskFor::Region(i) => self.rename_region(i, &answer),
             AskFor::Tempo(qn) => self.set_tempo_marker(qn, &answer),
+            AskFor::RulerTempo(qn) => self.enter_bpm(&answer, Some(qn)),
+            AskFor::RulerSignature(qn) => self.enter_signature(&answer, qn),
             AskFor::CcValue { item, index } => match answer.parse::<u8>() {
                 Ok(v) if v <= 127 => self.set_cc_value(item, index, v),
                 _ => self.notice = Some(format!("{answer} isn't a value from 0 to 127")),

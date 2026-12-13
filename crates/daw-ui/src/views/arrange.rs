@@ -271,7 +271,7 @@ fn marker_flag(s: &State, index: usize) -> El {
 /// and every time signature change, one marker where both fall together.
 pub fn tempo_marks(t: &daw_core::Tempo) -> Vec<(super::marks::Mark, f64, String)> {
     use super::marks::Mark;
-    let mut out: Vec<(Mark, f64, String)> = t.points().enumerate().skip(1).map(|(i, p)| (Mark::Tempo(i), p.at, format!("{:.0}", p.value))).collect();
+    let mut out: Vec<(Mark, f64, String)> = t.points().enumerate().skip(1).map(|(i, p)| (Mark::Tempo(i), p.at, super::marks::trim(p.value))).collect();
     for (i, g) in t.signatures.iter().enumerate() {
         match out.iter_mut().find(|(_, at, _)| (at - g.at).abs() < 1e-9) {
             Some((_, _, text)) => text.push_str(&format!(" {}/{}", g.num, g.den)),
@@ -344,6 +344,8 @@ pub fn ruler_menu(s: &State) -> PopupMenu {
         .separator()
         .item(PopupItem::new("add-marker", "Insert marker"))
         .item(PopupItem::new("add-region", "Insert region from time selection").enabled(range || has))
+        .item(PopupItem::new("ruler-tempo", "Set tempo here…"))
+        .item(PopupItem::new("ruler-signature", "Set time signature here…"))
         .separator()
         .submenu("Secondary time unit", super::menus::clock_menu(s))
 }
@@ -359,7 +361,7 @@ fn selection_x(s: &State) -> Option<(f32, f32)> {
 fn ruler(s: &State, lane: f32) -> El {
     let p = &s.project;
     let bars = s.bars;
-    let mut r = el().key("ruler").grow(1.0).h(header_h(s)).clip_rounded(0.0).fill(SIDE().alpha(0.6)).role("slider").label("Timeline: click to move the cursor, drag to set loop points, drag the loop's edges or bar to change it, wheel or pinch to zoom, Ctrl-wheel to resize tracks, Alt-wheel to scroll across, Ctrl-Alt-wheel to scroll vertically. Above it, the region and marker lanes: drag to scroll, Shift adds a marker, Alt draws a region");
+    let mut r = el().key("ruler").grow(1.0).h(header_h(s)).clip_rounded(0.0).fill(SIDE().alpha(0.6)).role("slider").label("Timeline: right click to set tempo or time signature (Shift ignores snap), click to move the cursor, drag to set loop points, drag the loop's edges or bar to change it, wheel or pinch to zoom, Ctrl-wheel to resize tracks, Alt-wheel to scroll across, Ctrl-Alt-wheel to scroll vertically. Above it, the region and marker lanes: drag to scroll, Shift adds a marker, Alt draws a region");
     for k in 1..(3 + marker_lanes(s)) {
         r = r.child(el().absolute(0.0, k as f32 * RULER_LANE - 0.5).w_full().h(1.0).fill(fg(0.05)));
     }
@@ -482,8 +484,19 @@ fn ruler(s: &State, lane: f32) -> El {
         }
     }
     r.on_drag(|s: &mut State, d: &mut Drag, tx: &mut Tx| ruler_drag(s, d, tx))
-        .on_secondary_press(|s: &mut State, at, tx: &mut Tx| {
-            tx.popup_menu(crate::keys::hint(&s.settings, ruler_menu(s)), at, |s: &mut State, picked, tx| match picked {
+        .on_secondary_press_local(|s: &mut State, at: PointerEvent, tx: &mut Tx| {
+            use super::midi_extras::AskFor;
+            let secs = if tx.mods().shift { secs_free(s, at.x) } else { secs_at(s, at.x) };
+            let qn = s.project.tempo.qn_at(secs);
+            tx.popup_menu(crate::keys::hint(&s.settings, ruler_menu(s)), at.window(), move |s: &mut State, picked, tx| match picked {
+                Some("ruler-tempo") => {
+                    let bpm = s.project.tempo.bpm_at_qn(qn);
+                    s.ask("Tempo (BPM)", &super::marks::trim(bpm), AskFor::RulerTempo(qn), Some(tx));
+                }
+                Some("ruler-signature") => {
+                    let (_, _, num, den) = s.project.tempo.signature_run(qn);
+                    s.ask("Time signature (for example 7/8)", &format!("{num}/{den}"), AskFor::RulerSignature(qn), Some(tx));
+                }
                 Some("clear") => s.set_loop(None),
                 Some("select") => s.selection = Some(s.project.loop_range),
                 Some(id) => super::menus::pick(s, id, tx),
@@ -1519,6 +1532,7 @@ fn item_el(s: &State, t: &Track, index: usize, info: &RowInfo, rows: &Rc<[TrackI
     let lanes = (layout.takes > 0 && !inline).then(|| take_lanes(s, r, item, x, w, layout.lane_h, color, live));
     let body_h = if lanes.is_some() { layout.takes as f32 * layout.lane_h } else { wave_h };
     let body = lanes.unwrap_or(body);
+    let fade_h = (h - BAR_H).max(1.0);
     let (fi, fo) = if dragging.is_some() { (item.fade_in, item.fade_out) } else { fades_now };
     let fi = span_w(s, item.position, item.position + fi).min(w);
     let fo = span_w(s, item.end() - fo, item.end()).min(w);
@@ -1540,7 +1554,7 @@ fn item_el(s: &State, t: &Track, index: usize, info: &RowInfo, rows: &Rc<[TrackI
         .child(
             row()
                 .w_full()
-                .h(18.0)
+                .h(BAR_H)
                 .pl(14.0 + (-x).clamp(0.0, (w - 54.0).max(0.0)))
                 .pr(8.0)
                 .gap(6.0)
@@ -1561,12 +1575,12 @@ fn item_el(s: &State, t: &Track, index: usize, info: &RowInfo, rows: &Rc<[TrackI
         .children(snap_offset_mark(s, item, w, h))
         .children(transient_marks(s, item, w, h))
         .children(s.timing_handles(item, x, w, BAR_H, body_h))
-        .child(fades(item, (fi, fo), w, h, color))
+        .child(fades(item, (fi, fo), w, fade_h, color))
         .child(edge(r, DragMode::TrimStart, 0.0, h, rows))
         .child(edge(r, DragMode::TrimEnd, (w - EDGE).max(0.0), h, rows))
-        .children((w >= 30.0).then(|| fade_handle(r, DragMode::FadeIn, item.fade_shapes()[0], fi, w, h, dragging.is_some_and(|d| d.mode == DragMode::FadeIn), rows)).into_iter().flatten())
-        .children((w >= 30.0).then(|| fade_handle(r, DragMode::FadeOut, item.fade_shapes()[1], w - fo, w, h, dragging.is_some_and(|d| d.mode == DragMode::FadeOut), rows)).into_iter().flatten())
-        .children((w >= 30.0).then(|| xfade_handle(s, t, index, item, dragged, h, rows)).flatten())
+        .children((w >= 30.0).then(|| fade_handle(r, DragMode::FadeIn, item.fade_shapes()[0], fi, w, fade_h, dragging.is_some_and(|d| d.mode == DragMode::FadeIn), rows)).into_iter().flatten())
+        .children((w >= 30.0).then(|| fade_handle(r, DragMode::FadeOut, item.fade_shapes()[1], w - fo, w, fade_h, dragging.is_some_and(|d| d.mode == DragMode::FadeOut), rows)).into_iter().flatten())
+        .children((w >= 30.0).then(|| xfade_handle(s, t, index, item, dragged, fade_h, rows)).flatten())
         .on_drag(drag_handler(r, DragMode::Move, rows.clone()))
         .on_double_press(move |s: &mut State, tx: &mut Tx| match mouse::act_for(&s.settings, "item-double", tx.mods()) {
             Act::Open => {
@@ -1765,8 +1779,7 @@ fn fade_curve(shape: daw_core::Fade, from: f32, dir: f32, len: f32, h: f32, step
     })
 }
 
-/// Shading over the faded parts of an item, top to bottom as REAPER draws it, following each
-/// fade's shape.
+/// Draw and hit-test fades in waveform coordinates below the item title.
 fn fades(item: &Item, (fi, fo): (f32, f32), w: f32, h: f32, color: Color) -> El {
     let shade = INK().alpha(0.45);
     let line = color.mix(fg(1.0), 0.6);
@@ -1781,10 +1794,10 @@ fn fades(item: &Item, (fi, fo): (f32, f32), w: f32, h: f32, color: Color) -> El 
         area.push([from, 0.0]);
         shape = shape.fill_path(&Path::new().polygon(area).close(), shade).stroke(edge, 1.5, line);
     }
-    canvas(shape.view_box(w.max(1.0), h)).key("fades").absolute(0.0, 0.0).size(w.max(1.0), h)
+    canvas(shape.view_box(w.max(1.0), h)).key("fades").absolute(0.0, BAR_H).size(w.max(1.0), h)
 }
 
-/// Where a fade takes the mouse, as REAPER's hit zones do: the handle at the item's top where
+/// Where a fade takes the mouse, as REAPER's hit zones do: the handle at the waveform's top where
 /// the fade meets full level (its top corner when there's no fade), shown while the item is
 /// hovered or the fade is dragged, and the fade's curve itself. Drag either to change the fade,
 /// right click for its shape.
@@ -1810,8 +1823,8 @@ fn fade_handle(r: ItemRef, mode: DragMode, shape: daw_core::Fade, at: f32, w: f3
     let dot = if shown { dot } else { dot.group_opacity(0.0, 1.0) };
     let handle = el()
         .key(format!("fade-{name}"))
-        .absolute(x - HIT / 2.0, 0.0)
-        .size(HIT, HIT)
+        .absolute(x - HIT / 2.0, BAR_H)
+        .size(HIT, HIT.min(h))
         .role("slider")
         .label(if out { "Fade out: drag to change, double click for the crossfade editor, right click for its shape and length" } else { "Fade in: drag to change, double click for the crossfade editor, right click for its shape and length" })
         .child(dot);
@@ -1821,7 +1834,7 @@ fn fade_handle(r: ItemRef, mode: DragMode, shape: daw_core::Fade, at: f32, w: f3
     let curve = fade_curve(shape, from, dir, len, h, steps.max(1))
         .enumerate()
         .filter(|(_, [px, py])| steps > 1 && (px - from).abs() > EDGE + 2.0 && ((px - at).abs() > HIT / 2.0 || *py > HIT))
-        .map(|(k, [px, py])| grab(el().key(format!("fade-{name}-curve-{k}")).absolute(px - STEP / 2.0, (py - STEP / 2.0).max(0.0)).size(STEP, STEP), rows));
+        .map(|(k, [px, py])| grab(el().key(format!("fade-{name}-curve-{k}")).absolute(px - STEP / 2.0, BAR_H + (py - STEP / 2.0).clamp(0.0, (h - STEP).max(0.0))).size(STEP, STEP.min(h)), rows));
     curve.chain(std::iter::once(grab(handle, rows))).collect()
 }
 
@@ -2166,7 +2179,7 @@ fn xfade_handle(s: &State, t: &Track, index: usize, right: &Item, dragged: Optio
     let face = canvas(diamond.view_box(D, D)).absolute(0.0, 0.0).size(D, D);
     Some(
         el().key(format!("xfade-{}", right.id.0))
-            .absolute(x - D / 2.0, (y - D / 2.0).clamp(0.0, (h - D).max(0.0)))
+            .absolute(x - D / 2.0, BAR_H + (y - D / 2.0).clamp(0.0, (h - D).max(0.0)))
             .size(D, D)
             .role("slider")
             .label("Crossfade: drag to move both fades, Ctrl drag to resize them, Alt drag to bend them, double click for the crossfade editor, right click for its shape")
