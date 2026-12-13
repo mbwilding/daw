@@ -252,7 +252,7 @@ mod tests {
             s.project.name = "A very long project name with a lot of detail".into();
             let mut rt = rune_ui::Runtime::new(s, crate::app::view, (width, 720.0), rune_ui::Env::new(true, 1.0));
             for i in 0..3 { rt.frame(i as f64); }
-            for key in ["status", "record", "play-rate", "tap-tempo", "track-swatch-0"] {
+            for key in ["status", "record", "play-rate", "tap-tempo", "track-colour-reset", "track-colour-more", "track-swatch-0"] {
                 let [x, _, w, _] = crate::cursor::rect(&rt, key);
                 assert!(x >= 0.0 && x + w <= width + 1.0, "{key} outside {width} at {x} + {w}");
             }

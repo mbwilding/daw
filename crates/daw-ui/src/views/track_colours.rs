@@ -1,9 +1,9 @@
 //! The track palette stays available with either the browser or the dock folded.
 use crate::{app::State, kit::colour::{SWATCHES, default_swatch, swatch}, theme::*};
 use daw_core::Rgb;
-use rune_ui::{El, ScrollSpec, col, el, row, text};
+use rune_ui::{El, el, row, text};
 
-pub const WIDTH: f32 = 64.0;
+pub const HEIGHT: f32 = 36.0;
 
 fn apply(s: &mut State, colour: Option<Rgb>) {
     let target = s.track_target();
@@ -22,13 +22,8 @@ pub fn view(s: &State) -> El {
             .help(format!("{name} • Apply to selected tracks"))
             .on_press(move |s: &mut State| apply(s, Some(c)))
     };
-    let pairs = (0..10).map(|i| row().gap(5.0).children([i, i + 10].map(|k| {
-        let (c, name) = SWATCHES[k];
-        button(format!("track-swatch-{k}"), Rgb(c), name)
-    })));
-    let custom = s.settings.custom_colours.chunks(2).enumerate().map(|(i, pair)| {
-        row().gap(5.0).children(pair.iter().enumerate().map(|(j, &c)| button(format!("track-custom-{}", i*2+j), c, &daw_core::colour::hex(c))))
-    });
+    let colours = SWATCHES.iter().enumerate().map(|(i, &(c, name))| button(format!("track-swatch-{i}"), Rgb(c), name));
+    let custom = s.settings.custom_colours.iter().enumerate().map(|(i, &c)| button(format!("track-custom-{i}"), c, &daw_core::colour::hex(c)));
     let tools = row().gap(5.0)
         .child(default_swatch("track-colour-reset", TRACK(), "Reset selected tracks to the default colour", common == Some(None), 22.0)
             .on_press(|s: &mut State| apply(s, None)))
@@ -36,10 +31,12 @@ pub fn view(s: &State) -> El {
             .role("button").label("Custom track colour").help("Choose or save a custom track colour").focusable(true).press_on_return()
             .on_press(|s: &mut State| s.open_colour_picker(s.track_target(), None))
             .child(text("+").font(NAME).color(TEXT())));
-    col().key("track-colours").w(WIDTH).h_full().py(14.0).px(7.0).gap(10.0).fill(SIDE().alpha(0.8))
-        .child(text("TRACK").font(TINY).color(FAINT()))
-        .child(col().key("track-swatches").grow(1.0).min_h(0.0).gap(6.0).scroll(ScrollSpec::default())
-            .children(pairs).child(tools).children(custom))
+    row().key("track-colours").w_full().h(HEIGHT).center_y().px(10.0).gap(10.0).fill(SIDE().alpha(0.8))
+        .child(text("Track colour").font(SMALL).color(TEXT_2()))
+        .child(tools)
+        .child(el().w(1.0).h(18.0).fill(fg(0.12)))
+        .child(row().key("track-swatches").grow(1.0).min_w(0.0).center_y().gap(5.0).scroll_x().scroll_edge_fade(14.0)
+            .children(colours).children(custom))
 }
 
 #[cfg(test)]
@@ -55,6 +52,9 @@ mod tests {
         let before = s.project.clone();
         let mut rt = crate::cursor::window(s);
         let (x,y) = crate::cursor::middle(&rt, "track-swatch-0");
+        let (right, cy) = crate::cursor::middle(&rt, "track-swatch-19");
+        assert!(right > x && (cy - y).abs() < 1.0);
+        assert!(cy < crate::cursor::rect(&rt, "arrange")[1]);
         rt.pointer_down(x,y);
         rt.pointer_up(x,y);
         rt.frame(1.0);
