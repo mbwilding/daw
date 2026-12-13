@@ -306,6 +306,7 @@ pub const OUT_PAIRS: usize = daw_core::chans::MAX_PAIRS as usize;
 /// An effect in a chain keyed from a track's channels: its slot, the track's slot (its own
 /// for a key from its own pairs past 1/2), and the pair.
 pub struct Key {
+    pub delay: Option<Delay>,
     pub stage: usize,
     pub from: usize,
     pub pair: usize,
@@ -641,11 +642,32 @@ pub fn compensate(g: &mut Graph, latency: &mut dyn FnMut(&Stage) -> usize) {
     let mut arrive = vec![0usize; slots];
     let mut master = 0usize;
     let mut out = vec![0usize; g.nodes.len()];
+    let mut taps = vec![0usize; slots];
     for (k, node) in g.nodes.iter_mut().enumerate() {
         node.input_latency = arrive[node.slot];
         let (own, inputs) = chain_latency(&node.fx, &mut node.over, node.flow.as_deref_mut(), latency, node.input_latency, node.compensates);
+        // External keys are taken after the source chain, before its fader
+        // and parent delay. Align each key with its actual receiving stage.
+        let mut inputs = inputs;
+        let mut extra = 0;
+        for key in &node.keys {
+            if key.from == node.slot { continue }
+            if let Some(i) = node.fx.iter().position(|(stage, fx)| *stage == key.stage && !matches!(fx, Stage::Plugin { bypass: true, .. })) {
+                extra = extra.max(taps[key.from].saturating_sub(inputs[i]));
+            }
+        }
+        arrive[node.slot] += extra;
+        node.input_latency += extra;
+        for offset in &mut inputs { *offset += extra; }
+        for key in &mut node.keys {
+            key.delay = None;
+            if key.from != node.slot && let Some(i) = node.fx.iter().position(|(stage, _)| *stage == key.stage) {
+                key.delay = delay(inputs[i].saturating_sub(taps[key.from]));
+            }
+        }
         node.stage_inputs = inputs;
         out[k] = arrive[node.slot] + own;
+        taps[node.slot] = out[k];
         match node.parent.filter(|&p| p != node.slot) {
             Some(p) => arrive[p] = arrive[p].max(out[k]),
             None if node.to_master => master = master.max(out[k]),
@@ -1715,9 +1737,9 @@ pub fn compile(project: &Project, sample_rate: f64, generation: u64, clips: &dyn
                 .filter(|(_, s)| s.plugin.is_some() || s.builtin.as_ref().is_some_and(|b| b.keyable() || s.modulation.hears_key()))
                 .filter_map(|(k, s)| {
                     let pair = s.key_pair as usize;
-                    let Some(key) = s.sidechain else { return (pair > 0 && pair < pairs[slot]).then_some(Key { stage: k, from: slot, pair }) };
+                    let Some(key) = s.sidechain else { return (pair > 0 && pair < pairs[slot]).then_some(Key { delay: None, stage: k, from: slot, pair }) };
                     let from = routing.index(key).filter(|&j| j < count && j != slot && rank[j] < rank[slot] && pair < pairs[j])?;
-                    Some(Key { stage: k, from, pair })
+                    Some(Key { delay: None, stage: k, from, pair })
                 })
                 .collect();
             let outs = routing

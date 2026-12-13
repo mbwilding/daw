@@ -421,6 +421,84 @@ fn late() -> (daw_host::PluginInfo, Catalog) {
 }
 
 #[test]
+fn nested_parallel_and_sidechain_paths_keep_one_impulse_with_latency_and_bypass() {
+    let (late, mut catalog) = late();
+    let gain = daw_host::describe(Format::Clap, &installed()).unwrap().remove(0);
+    catalog.plugins.push(gain.clone());
+    let mut wave = vec![0.0; 4800];
+    wave[2043] = 0.125;
+    let clip = Arc::new(Clip::from_planes("pulse.wav", 48000, [wave.clone(), wave]));
+    let mut p = Project { metronome: false, ..Default::default() };
+    let mut outer = p.new_track();
+    let mut inner = p.new_track();
+    let mut source = p.new_track();
+    let mut bus = p.new_track();
+    let mut keyed = p.new_track();
+    source.parent = Some(inner.id);
+    inner.parent = Some(outer.id);
+    source.items.push(Item::audio("pulse.wav", 0.0, 0.1));
+    source.sends.push(daw_core::TrackSend::new(bus.id));
+    let mut slot = FxSlot::plugin(&gain.name, PluginFormat::Clap, gain.reference());
+    slot.sidechain = Some(source.id);
+    keyed.fx.push(slot);
+    let delay = || FxSlot::plugin(&late.name, PluginFormat::Clap, late.reference());
+    outer.fx.push(delay());
+    inner.fx.push(delay());
+    bus.fx.push(delay());
+    source.fx.push(delay());
+    p.tracks.extend([outer, inner, source, bus, keyed]);
+    for track in &mut p.tracks { FxSlot::number(&mut track.fx); }
+    let render = |p: &Project| daw_engine::render_range(p, 48000, &catalog, |_| Some(clip.clone()), (0.0, 0.1), 0.0, |_| {});
+    let active = render(&p);
+    // The same source now reaches the keyed stage before its main input.
+    p.tracks[4].fx.splice(0..0, [delay(), delay()]);
+    FxSlot::number(&mut p.tracks[4].fx);
+    let early = render(&p);
+    p.tracks[4].fx.drain(0..2);
+    for track in &mut p.tracks[..4] { track.fx[0].bypass = true; }
+    let bypassed = render(&p);
+    assert!(bypassed[2043 * 2] > 0.25, "all three paths must contribute");
+    for output in [active, early] {
+        assert_eq!(output.len(), bypassed.len());
+        for (i, (&a, &b)) in output.iter().zip(&bypassed).enumerate() {
+            assert!((a - b).abs() < 1e-6, "frame {}: {a} vs {b}", i / 2);
+        }
+    }
+}
+
+#[test]
+fn automation_restarts_at_the_current_value_after_seek_stop_and_loop() {
+    let info = daw_host::describe(Format::Clap, &installed()).unwrap().remove(0);
+    let catalog = Catalog { plugins: vec![info.clone()], ..Default::default() };
+    let clip = Arc::new(Clip::from_planes("dc.wav", 48000, [vec![1.0; 48000], vec![1.0; 48000]]));
+    let mut p = Project { metronome: false, looping: true, loop_range: (0.1, 0.3), ..Default::default() };
+    let mut t = p.new_track();
+    t.items.push(Item::audio("dc.wav", 0.0, 1.0));
+    t.fx.push(FxSlot::plugin(&info.name, PluginFormat::Clap, info.reference()));
+    FxSlot::number(&mut t.fx);
+    let mut lane = Lane::new(Target::Param { fx: t.fx[0].id, param: 0 });
+    lane.curve = Curve::new(vec![Point::new(0.0, 0.0).shaped(daw_core::curve::Shape::Square), Point::new(0.2, -24.0)]);
+    t.automation.push(lane);
+    p.tracks.push(t);
+    let (mut engine, mut proc) = Engine::offline(&p, 48000);
+    engine.set_catalog(catalog);
+    engine.sync(&p, |_| Some(clip.clone()));
+    engine.play();
+    for (time, db) in [(0.12, 0.0), (0.22, -24.0), (0.295, 0.0), (0.24, -24.0)] {
+        if time == 0.24 {
+            engine.stop();
+            let mut silence = [0.0; 1024];
+            proc.process(&mut silence, 2);
+            engine.play();
+        }
+        engine.seek(time);
+        let mut out = [0.0; 2048];
+        assert_no_alloc::assert_no_alloc(|| proc.process(&mut out, 2));
+        assert!((out[2000] - daw_core::mix::db_to_gain(db)).abs() < 1e-4, "at {time}: {}", out[2000]);
+    }
+}
+
+#[test]
 fn the_next_insert_reads_the_delayed_audio_position_on_track_and_master() {
     let (late, mut catalog) = late();
     let dir = daw_core::scratch::path("daw-insert-clock");

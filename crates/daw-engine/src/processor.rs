@@ -420,7 +420,7 @@ const PASSED_MIDI: usize = 512;
 
 /// A chain's keys, every keyed track's taps by slot, and the chain's own slot with its pairs
 /// past 1/2, which plugins with a main bus wider than stereo work on too.
-type Keys<'a> = (&'a [crate::graph::Key], &'a [Option<Box<[crate::graph::Buffer]>>], (usize, &'a mut [crate::graph::Buffer]));
+type Keys<'a> = (&'a mut [crate::graph::Key], &'a [Option<Box<[crate::graph::Buffer]>>], (usize, &'a mut [crate::graph::Buffer]));
 
 /// Where a chain leaves the MIDI its plugins sent on, with the SysEx bytes it points into, for
 /// the track's MIDI output.
@@ -467,20 +467,34 @@ fn run_chain((chain, wet, overs, quiet): (&mut [(usize, crate::graph::Stage)], &
             f.pins_in(i, buf, own);
         }
         let held = flow.as_deref().filter(|_| pinned);
-        let from = keys.iter().find(|key| key.stage == *k).and_then(|key| match (key.from == slot, held) {
-            (true, Some(f)) => Some(daw_host::Key::Stereo(f.held(key.pair, buf.len())?)),
-            (true, None) => Some(daw_host::Key::Pair(key.pair.wrapping_sub(1))),
-            _ => Some(daw_host::Key::Stereo(&keyed.get(key.from)?.as_deref()?.get(key.pair)?[..buf.len()])),
-        });
         let mut copy = [0.0f32; crate::graph::MAX_BLOCK * 2];
-        let key = match from {
-            Some(daw_host::Key::Pair(p)) => own.get(p).map(|key| {
-                copy[..buf.len()].copy_from_slice(&key[..buf.len()]);
-                &copy[..buf.len()]
-            }),
-            Some(daw_host::Key::Stereo(key)) => Some(key),
-            _ => None,
-        };
+        let mut from = None;
+        let mut key = None;
+        if let Some(route) = keys.iter_mut().find(|key| key.stage == *k) {
+            if route.from == slot && held.is_none() {
+                let pair = route.pair.wrapping_sub(1);
+                from = Some(daw_host::Key::Pair(pair));
+                if let Some(input) = own.get(pair) {
+                    copy[..buf.len()].copy_from_slice(&input[..buf.len()]);
+                    key = Some(&copy[..buf.len()]);
+                }
+            } else {
+                let tap = if route.from == slot {
+                    held.and_then(|f| f.held(route.pair, buf.len()))
+                } else {
+                    keyed.get(route.from).and_then(Option::as_deref).and_then(|pairs| pairs.get(route.pair)).map(|b| &b[..buf.len()])
+                };
+                if let Some(input) = tap {
+                    let aligned = if let Some(delay) = &mut route.delay {
+                        copy[..buf.len()].copy_from_slice(input);
+                        delay.run(&mut copy[..buf.len()]);
+                        &copy[..buf.len()]
+                    } else { input };
+                    key = Some(aligned);
+                    from = Some(daw_host::Key::Stereo(aligned));
+                }
+            }
+        }
         if watch == node | *k as u64 {
             let peak = key.unwrap_or(buf).iter().fold(0.0f32, |m, s| m.max(s.abs()));
             shared.watch_in.fetch_max(peak.to_bits(), Ordering::Relaxed);
@@ -1780,7 +1794,7 @@ impl Processor {
                     let other = (compared >> 32 == code >> 32).then(|| unsafe { compare.get() });
                     let cells = &costs[node.cost..=node.cost + node.fx.len()];
                     let sent = node.out.is_some().then_some((&mut node.sent, &mut node.sent_sysex));
-                    node.passes_midi = run_chain((&mut node.fx, &node.wet, &mut node.over, &mut node.quiet), node.flow.as_deref_mut(), buf, (&node.keys, taps, (slot, own)), (&node.events, tempo, transport, clock, &node.stage_inputs), watch, code, (out, other), shared, clock.meter.then_some(&cells[1..]), sent);
+                    node.passes_midi = run_chain((&mut node.fx, &node.wet, &mut node.over, &mut node.quiet), node.flow.as_deref_mut(), buf, (&mut node.keys, taps, (slot, own)), (&node.events, tempo, transport, clock, &node.stage_inputs), watch, code, (out, other), shared, clock.meter.then_some(&cells[1..]), sent);
                     node.events.clear();
                     let alone = taps[slot].is_none() && !node.sends.iter().any(|s| s.audio && s.mode == SendMode::PreFader) && !(printing.is_some() && node.track.input_track().is_some());
                     if alone {
@@ -1885,7 +1899,7 @@ impl Processor {
         }
         let cells = &g.costs[g.master_cost..=g.master_cost + g.master_fx.len()];
         crate::graph::automate_chain(&g.master_params, &mut g.master_fx, |i| clock.delayed(g.master_inputs[i]).secs(0));
-        run_chain((&mut g.master_fx, &g.master_wet, &mut g.master_over, &mut g.master_quiet), g.master_flow.as_deref_mut(), &mut mix[..n * 2], (&[], &[], (usize::MAX, &mut g.master_extra)), (&[], tempo, transport, clock, &g.master_inputs), watch, watch_code(None, 0), (Some(&mut self.watch_taps), Some(&mut self.other_taps)), &self.shared, (!self.exporting).then_some(&cells[1..]), None);
+        run_chain((&mut g.master_fx, &g.master_wet, &mut g.master_over, &mut g.master_quiet), g.master_flow.as_deref_mut(), &mut mix[..n * 2], (&mut [], &[], (usize::MAX, &mut g.master_extra)), (&[], tempo, transport, clock, &g.master_inputs), watch, watch_code(None, 0), (Some(&mut self.watch_taps), Some(&mut self.other_taps)), &self.shared, (!self.exporting).then_some(&cells[1..]), None);
         if let Some(start) = began {
             cells[0].fetch_add(start.elapsed().as_nanos() as u64, Ordering::Relaxed);
         }
