@@ -184,15 +184,26 @@ impl Built {
     }
 }
 
-/// Which clip each item, sampler zone, click source sound and metronome sound found, by
+/// Which clip each item, impulse, sampler zone, click source sound and metronome sound found, by
 /// address, to tell when one arrives or changes.
 fn found(project: &Project, metronome: &daw_core::settings::Metronome, clips: &dyn Fn(&Path) -> Option<Arc<Clip>>, ids: &mut Vec<usize>) {
     let at = |p: &Path| clips(p).map_or(0, |c| Arc::as_ptr(&c) as usize);
     let items = project.tracks.iter().flat_map(|t| &t.items).filter_map(|i| i.source_key()).map(|k| at(&k));
-    let zones = project.tracks.iter().flat_map(|t| daw_core::container::walk(&t.fx)).filter_map(|f| f.instrument.as_ref()).flat_map(|i| i.files()).map(at);
+    let chains = std::iter::once(project.master.fx.as_slice()).chain(project.tracks.iter().flat_map(|t| {
+        [t.fx.as_slice(), t.input_fx.as_slice()].into_iter().chain(t.items.iter().flat_map(|i| &i.takes).map(|take| take.fx.as_slice()))
+    }));
     let clicks = project.tracks.iter().flat_map(|t| &t.items).filter_map(daw_core::Item::click_source).flat_map(daw_core::click::ClickSource::samples).map(at);
     ids.clear();
-    ids.extend(items.chain(zones).chain(clicks).chain(metronome.samples().map(at)));
+    ids.extend(items);
+    for slot in chains.flat_map(daw_core::container::walk) {
+        if let Some(ir) = &slot.impulse {
+            ids.push(at(ir));
+        }
+        if let Some(inst) = &slot.instrument {
+            ids.extend(inst.files().map(at));
+        }
+    }
+    ids.extend(clicks.chain(metronome.samples().map(at)));
 }
 
 /// Call `f` on every effect chain of the project: each track's, its input effects' and its
@@ -1641,6 +1652,84 @@ mod tests {
         let peak = (0..48_000).max_by(|&x, &y| stems[2][2 * x].abs().total_cmp(&stems[2][2 * y].abs())).unwrap();
         assert_eq!(peak, 24_000, "a plugin's latency is taken off its stem");
         assert!(stems[0][2 * 24_000].abs() < 0.3, "no other track leaks in");
+    }
+
+    #[test]
+    fn cab_impulse_arriving_during_playback_reaches_the_running_chain() {
+        let mut p = Project::default();
+        let mut t = p.new_track();
+        t.fx.push(daw_core::FxSlot::builtin(daw_core::Builtin::new("Saturation").unwrap()));
+        p.tracks.push(t);
+        check_late_cab(p, None);
+    }
+
+    #[test]
+    #[ignore = "requires DAW_QA_RPP and DAW_QA_CATALOG"]
+    fn hiron_cab_during_playback() {
+        let path = std::env::var_os("DAW_QA_RPP").unwrap();
+        let mut p = daw_core::file::open(std::path::Path::new(&path)).unwrap();
+        let bus = p.tracks.iter().find(|t| t.name.trim() == "GUT -8.70").unwrap().id;
+        p.tracks.retain(|t| t.id == bus || t.parent == Some(bus));
+        assert_eq!(p.tracks.len(), 3);
+        assert_eq!(p.tracks[0].fx.len(), 7);
+        p.tracks[0].parent = None;
+        p.master = Default::default();
+        let catalog = std::env::var_os("DAW_QA_CATALOG").unwrap();
+        check_late_cab(p, Some(daw_host::Catalog::load(std::path::Path::new(&catalog))));
+    }
+
+    fn check_late_cab(mut p: Project, catalog: Option<daw_host::Catalog>) {
+        p.metronome = false;
+        // Repeat the same second on both sides of the impulse change.
+        let first = usize::from(p.tracks.len() > 1);
+        let tone: Vec<_> = if catalog.is_some() {
+            let item = &p.tracks[first].items[0];
+            let source = daw_media::decode(item.audio_path().unwrap(), 48_000).unwrap();
+            let start = (item.offset * 48_000.0) as usize;
+            (0..480_000).map(|i| source.frame(start + i % 48_000).unwrap()[0]).collect()
+        } else {
+            (0..480_000).map(|i| 0.1 * ((i % 48) as f32 * std::f32::consts::TAU / 48.0).sin()).collect()
+        };
+        for t in &mut p.tracks[first..] {
+            t.items = vec![daw_core::Item::audio("probe.wav", 0.0, 10.0)];
+        }
+        let clip = Arc::new(Clip::from_planes("probe.wav", 48_000, [tone.clone(), tone]));
+        let dry = |path: &std::path::Path| (path == std::path::Path::new("probe.wav")).then(|| clip.clone());
+        let (mut engine, mut proc) = Engine::offline(&p, 48_000);
+        if let Some(c) = catalog {
+            engine.set_catalog(c);
+        }
+        engine.sync(&p, dry);
+        eprintln!("Unavailable plug-ins: {}", engine.failed_plugin_count());
+        engine.play();
+        run(&mut proc, 48_000);
+        let cab = daw_core::FxSlot::builtin(daw_core::Builtin::new("Cab").unwrap());
+        let path = cab.impulse.clone().unwrap();
+        p.tracks[0].fx.push(cab);
+        engine.sync(&p, dry);
+        let before = run(&mut proc, 48_000);
+        let builds = engine.builds();
+        let ir = Arc::new(daw_media::load(&path, 48_000, None).unwrap());
+        let loaded = |key: &std::path::Path| dry(key).or_else(|| (key == path).then(|| ir.clone()));
+        engine.sync(&p, loaded);
+        let after = run(&mut proc, 48_000);
+        engine.sync(&p, loaded);
+        assert_eq!(engine.builds(), builds + 1);
+        assert!(proc.transport().0);
+        assert!(after[90000..].iter().any(|x| x.abs() > 1e-5));
+        assert!(after[90000..].iter().zip(&before[90000..]).any(|(a, b)| (a - b).abs() > 1e-5));
+        engine.pause();
+        let mut out = [1.0; 512];
+        for _ in 0..562 {
+            proc.process(&mut out, 2);
+        }
+        engine.performance();
+        out.fill(1.0);
+        assert_no_alloc::assert_no_alloc(|| proc.process(&mut out, 2));
+        assert!(out.iter().all(|&v| v == 0.0));
+        assert!(engine.performance().tracks.iter().all(|t| t.cpu == 0.0));
+        engine.play();
+        assert!(run(&mut proc, 48_000)[90000..].iter().any(|x| x.abs() > 1e-5));
     }
 
     #[test]

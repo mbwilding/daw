@@ -956,6 +956,8 @@ pub struct Processor {
     wide: Box<[[f32; MAX_BLOCK * 2]; MASTER_CHANNELS / 2 - 1]>,
     load: f32,
     was_active: bool,
+    /// Consecutive quiet output frames with no transport or live input work.
+    idle_frames: usize,
     fade: f32,
     preview: Option<Arc<Clip>>,
     preview_at: usize,
@@ -1087,6 +1089,7 @@ impl Processor {
             wide: Box::new([[0.0; MAX_BLOCK * 2]; MASTER_CHANNELS / 2 - 1]),
             load: 0.0,
             was_active: true,
+            idle_frames: 0,
             fade: (0.003 * sample_rate).max(1.0),
             preview: None,
             preview_at: 0,
@@ -1254,6 +1257,7 @@ impl Processor {
                     continue;
                 }
                 if node.events.len() < node.events.capacity() {
+                    self.idle_frames = 0;
                     node.events.push(daw_host::Event { frame: 0, data: m.message });
                 }
                 if let Some(out) = node.out {
@@ -1338,7 +1342,21 @@ impl Processor {
         }
         let moving = if varied && !scrubbing { self.rate_at(self.pos as f64, rate) } else { 1.0 };
         self.shared.moving.store((moving as f32).to_bits(), Ordering::Relaxed);
+        // Commands, MIDI, input clocks and meter publication keep running while the
+        // graph rests. Never gate a render, a monitored input or an active transport.
+        let idle = !self.playing && self.count_in.is_none() && !self.exporting && !scrubbing && self.preview.is_none()
+            && !self.graph.monitoring && self.reamp.is_none() && !self.shared.recording.load(Ordering::Relaxed);
+        let hold = self.sample_rate as usize;
+        if !idle {
+            self.idle_frames = 0;
+        }
+        let resting = idle && self.idle_frames >= hold;
         let mut done = 0;
+        if resting {
+            out.fill(0.0);
+            self.clock += frames as i64;
+            done = frames;
+        }
         while done < frames {
             let n = (frames - done).min(MAX_BLOCK);
             // Stereo exports map the master straight to the file with no hardware sends.
@@ -1396,6 +1414,12 @@ impl Processor {
             done += n;
         }
         self.transition.apply(out, channels, self.sample_rate);
+        if idle && !resting {
+            self.idle_frames = if out.iter().all(|v| v.abs() < 1e-5) { self.idle_frames.saturating_add(frames) } else { 0 };
+            if self.idle_frames >= hold {
+                self.was_active = true;
+            }
+        }
         let budget = frames as f32 / self.sample_rate;
         if budget > 0.0 {
             let used = started.elapsed().as_secs_f32() / budget;
@@ -1518,6 +1542,7 @@ impl Processor {
             if self.spare.is_some() && !matches!(command, Command::Play(_) | Command::Pause | Command::Stop | Command::Seek(_) | Command::Strip { .. } | Command::ItemGain { .. }) {
                 break;
             }
+            self.idle_frames = 0;
             match self.commands.pop() {
                 Ok(Command::Graph(mut graph, smooth)) => {
                     self.transition.pending |= smooth;
