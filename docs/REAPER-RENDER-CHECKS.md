@@ -267,3 +267,9 @@ The input is identical in both channels, with seeded white noise and a 2.4 kHz t
 | Ozone 12 Clarity | -2.09 dB | +0.05 dB | -0.52 dB | +1.41 dB | 1024 frames |
 
 The processors use different algorithms and controls. These measurements describe one signal at the stated settings. They cannot establish an overall ranking or imply equivalent presets.
+
+## Compare transient detection with edited takes
+
+Run `cargo run --locked --profile fast -p daw-engine --example onset_probe -- guitar "Rhythm L" "session.rpp" -48 50` with a local project and its original media. Replace `guitar` with `bass` or `drums` as needed. The final arguments set the threshold in dBFS and sensitivity in percent. The probe reads a named track and compares visible active-take markers in source time against attacks detected at 48 kHz. It skips reversed takes, sections and multichannel picks beyond the stereo pair. No media or project is written.
+
+Compare the detection count alongside one-to-one matches within 5, 10 and 25 ms and the median signed timing error. The probe includes a 300 ms margin around the span of edits for each source. Manual anchors may protect sustained audio and some notes have no marker. These counts measure agreement with the edits, not precision or recall.

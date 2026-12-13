@@ -1,11 +1,10 @@
 //! Onsets, the starts of hits and notes, found by a detector suited to the sound. Drums use
 //! high frequency weighted spectral flux. Guitar adds the rectified complex domain and high
-//! frequency content, so a pick on a ringing or palm muted string counts, keeps a 32nd at the
-//! tempo between picks and drops string noise, which swells where a pick strikes. Bass uses the
-//! rise of the level under 400 Hz with a pitch tracker, so a new note at the same level counts,
-//! and places each note where the old period stops repeating. Anything else uses spectral flux
-//! with vibrato suppression. Peaks above a moving median are picked, and each is moved back
-//! from where it was detected to where its attack starts.
+//! frequency content to find picks over ringing and palm muted strings. Bass combines spectral
+//! flux with the rise in level under 400 Hz and tracks pitch to find legato transitions.
+//! Both use the leading edge of a pick for precise timing when one is present. Anything else
+//! uses spectral flux with vibrato suppression. Peaks above a moving median are picked and
+//! moved back from where they were detected to where their attacks start.
 
 use crate::biquad::{Biquad, Shape};
 use daw_core::settings::Material;
@@ -22,7 +21,7 @@ pub struct Params {
     pub threshold_db: f32,
     /// Move each onset to the zero crossing nearest its start.
     pub zero_crossings: bool,
-    /// The tempo, which sets the least gap between notes on guitar and bass to a 32nd.
+    /// The tempo, used to reject repeats much closer than a 32nd on guitar and bass.
     pub bpm: f64,
 }
 
@@ -162,6 +161,7 @@ impl Frames {
             high_flat: Weighed::default(),
         };
         let mut buf = vec![Complex::<f32>::default(); n];
+        let mut scratch = vec![Complex::<f32>::default(); fft.get_inplace_scratch_len()];
         let mut log = vec![0.0f32; bins];
         let mut prev_log = vec![0.0f32; bins];
         let mut widened = vec![0.0f32; bins];
@@ -175,7 +175,7 @@ impl Frames {
                 let v = if at >= 0 && (at as usize) < x.len() { x[at as usize] } else { 0.0 };
                 *b = Complex::new(v * window[i], 0.0);
             }
-            fft.process(&mut buf);
+            fft.process_with_scratch(&mut buf, &mut scratch);
             for (i, w) in widened.iter_mut().enumerate() {
                 *w = prev_log[i.saturating_sub(1)].max(prev_log[i]).max(prev_log[(i + 1).min(bins - 1)]);
             }
@@ -297,7 +297,7 @@ impl Weighed {
 
 fn features(x: &[f32], rate: f32, frames: &Frames, peak: f32) -> Features {
     let pitch = Pitch::track(x, rate, 0.02, peak, true);
-    let voiced: Vec<f32> = pitch.frames.iter().filter(|p| p.loud && p.clarity > 0.85).map(|p| p.f0).collect();
+    let mut voiced: Vec<f32> = pitch.frames.iter().filter(|p| p.loud && p.clarity > 0.85).map(|p| p.f0).collect();
     let (mut sum, mut weight) = (0.0f32, 0.0f32);
     for p in pitch.frames.iter().filter(|p| p.loud) {
         sum += p.clarity * p.level;
@@ -317,12 +317,12 @@ fn features(x: &[f32], rate: f32, frames: &Frames, peak: f32) -> Features {
         crest_db: 20.0 * (peak / rms.max(1e-9)).log10(),
         high_flatness: frames.high_flat.mean(),
         pitchedness: if weight > 0.0 { sum / weight } else { 0.0 },
-        pitch_hz: median(voiced),
+        pitch_hz: median(&mut voiced),
         density: general.len() as f32 / (x.len() as f32 / rate),
     }
 }
 
-fn median(mut v: Vec<f32>) -> f32 {
+fn median(v: &mut [f32]) -> f32 {
     if v.is_empty() {
         return 0.0;
     }
@@ -378,9 +378,10 @@ fn pick(odf: &[f32], p: &Picking) -> Vec<(usize, f32)> {
     out
 }
 
-/// The least time between two notes on guitar and bass: a 32nd at the tempo.
+/// Leave some tolerance for timing variation on consecutive 32nds. A
+/// hard 32nd cutoff would discard a whole note for one sample of jitter.
 fn note_gap(bpm: f64) -> f32 {
-    ((60.0 / bpm.max(1.0) / 8.0) as f32).clamp(0.015, 0.125)
+    ((0.9 * 60.0 / bpm.max(1.0) / 8.0) as f32).clamp(0.015, 0.125)
 }
 
 /// `v`'s parts divided by their means, added with weights.
@@ -394,37 +395,91 @@ fn mix(parts: &[(&[f32], f32)]) -> Vec<f32> {
     out
 }
 
+/// A pick leaves a short burst of high-frequency energy. Compare the
+/// waveform's curvature against its peak over the preceding string cycles
+/// so a repeated pick can be found under a much louder ringing note.
+/// Return the leading edge, never the loudest part of the burst.
+fn pick_edge(x: &[f32], rate: f32, centre: usize, half: usize, peak: f32, sensitivity: f32) -> Option<usize> {
+    let lag = ((rate / 24000.0).round() as usize).max(1);
+    let ms = ((rate * 0.001) as usize).max(1);
+    let from = centre.saturating_sub(half).max(2 * lag);
+    let to = (centre + half).min(x.len());
+    if from >= to { return None }
+    let edge = |i: usize| (x[i] - 2.0 * x[i - lag] + x[i - 2 * lag]).abs();
+    let bed = (from.saturating_sub(24 * ms).max(2 * lag)..from).map(edge).fold(peak * 0.0001, f32::max);
+    let top = (from..to).map(edge).fold(0.0, f32::max);
+    if top < bed * (5.0 - 2.0 * sensitivity.clamp(0.0, 1.0)) { return None }
+    let first = (from..to).find(|&i| edge(i) > (bed * 1.8).max(top * 0.09))?;
+    let attack = (first..(first + ms).min(to)).map(edge).fold(0.0, f32::max);
+    (attack > top * 0.42).then_some(first)
+}
+
+/// Low notes can put most of their energy into just a few milliseconds
+/// per cycle. Compare the peaks across complete cycles to avoid mistaking
+/// the recovery from a trough for a fresh pluck.
+fn bass_rise(x: &[f32], rate: f32, centre: usize, half: usize, peak: f32) -> f32 {
+    let from = centre.saturating_sub(half);
+    let before = from.saturating_sub((rate * 0.045) as usize);
+    let after = (centre + (rate * 0.02) as usize).min(x.len());
+    let maximum = |v: &[f32]| v.iter().map(|x| x.abs()).fold(peak * 0.001, f32::max);
+    maximum(&x[from..after]) / maximum(&x[before..from])
+}
+
 fn find(x: &[f32], rate: f32, f: &Frames, material: Material, p: &Params, peak: f32) -> Vec<f64> {
     let s = p.sensitivity;
     let (peaks, refine, gap) = match material {
         Material::Drums => (pick(&f.sfw, &Picking::new(s, 1.0, 0.06, f, rate)), Refine::sharp(rate, 0.025), 0.025),
         Material::Guitar => (pick(&mix(&[(&f.sfw, 1.0), (&f.rcd, 1.0), (&f.hfc, 0.25)]), &Picking::new(s, 1.5, 0.1, f, rate)), Refine::sharp(rate, 0.03), note_gap(p.bpm)),
-        Material::Bass => (pick(&mix(&[(&low_flux(x, rate, f.hop, f.sf.len(), peak), 1.0), (&f.sf, 0.5)]), &Picking::new(s, 1.0, 0.15, f, rate)), Refine::slow(rate), note_gap(p.bpm)),
+        Material::Bass => (pick(&mix(&[(&low_flux(x, rate, f.hop, f.sf.len(), peak), 1.0), (&f.sf, 0.5), (&f.sfw, 0.35)]), &Picking::new(s, 1.0, 0.15, f, rate)), Refine::slow(rate), note_gap(p.bpm)),
         Material::General | Material::Auto => (pick(&f.sf, &Picking::new(s, 1.0, 0.1, f, rate)), Refine::sharp(rate, 0.03), 0.03),
     };
     let gap = (gap * rate) as usize;
+    let bass = (material == Material::Bass).then(|| Pitch::track(x, rate, 0.004, peak, false));
     let mut hits: Vec<Attack> = Vec::with_capacity(peaks.len());
     let mut after = 0usize;
     for (k, strength) in peaks {
-        let a = Attack { strength, ..refine.attack(x, k * f.hop, f.n, after, peak) };
-        if material == Material::Guitar && a.sharp < 0.35 {
+        let centre = k * f.hop;
+        let half = if material == Material::Bass { f.n / 2 + f.hop } else { f.n / 2 };
+        if matches!(material, Material::Guitar | Material::Bass)
+            && let Some(at) = pick_edge(x, rate, centre, half, peak, s) {
+            hits.push(Attack { at, strength });
+            after = at + gap / 4;
             continue;
         }
-        after = a.at + gap / 4;
-        hits.push(a);
-    }
-    if material == Material::Bass {
-        let track = Pitch::track(x, rate, 0.004, peak, false);
-        let reach = (0.04 * rate) as usize;
-        for h in hits.iter_mut().filter(|h| h.rise < 4.0) {
-            let near = if h.rise < 2.0 { h.centre } else { h.at };
-            if let Some((before, after)) = track.periods_around(near, rate) {
-                h.at = changepoint(x, near, before, after, reach);
+        let at = if let Some(track) = &bass {
+            let rise = bass_rise(x, rate, centre, f.n / 2, peak);
+            if rise < 1.5 - 0.5 * s.clamp(0.0, 1.0) {
+                continue;
             }
-        }
+            let (at, _) = refine.attack(x, centre, f.n, after, peak);
+            after = at + gap / 4;
+            // For a soft finger attack the change of pitch often gives
+            // a better location than a slow rise in amplitude.
+            let near = if rise < 2.0 { centre } else { at };
+            if rise < 4.0 && let Some((before, next)) = track.periods_around(near, rate) {
+                changepoint(x, near, before, next, (0.04 * rate) as usize)
+            } else {
+                at
+            }
+        } else {
+            let (at, sharp) = refine.attack(x, centre, f.n, after, peak);
+            if material == Material::Guitar && sharp < 0.35 {
+                continue;
+            }
+            after = at + gap / 4;
+            at
+        };
+        hits.push(Attack { at, strength });
+    }
+    if let Some(track) = bass {
+        // Check the nearest attack in the original list. The final spacing
+        // pass handles neighbouring pitch changes with equal strength.
+        hits.sort_by_key(|h| h.at);
+        let attacks = hits.len();
         for c in track.changes(x, rate, s) {
-            if !hits.iter().any(|h| h.at.abs_diff(c) < gap) {
-                hits.push(Attack { at: c, centre: c, rise: 1.0, sharp: 1.0, strength: 0.0 });
+            let i = hits[..attacks].partition_point(|h| h.at + gap <= c);
+            if i == attacks || hits[i].at.abs_diff(c) >= gap {
+                hits.push(Attack { at: c, strength: 0.0 });
             }
         }
         hits.sort_by_key(|h| h.at);
@@ -481,18 +536,11 @@ struct Refine {
     share: f32,
 }
 
-/// Where an attack starts and how many times the level rose.
 #[derive(Clone, Copy, Debug)]
 struct Attack {
     at: usize,
-    /// The centre of the frame it was detected in.
-    centre: usize,
     /// How far its detection function peaked over its mean.
     strength: f32,
-    rise: f32,
-    /// How much of its rise over the 20 ms after its start the level makes in the first
-    /// millisecond: near 1 for a strike, low for a swell such as string noise.
-    sharp: f32,
 }
 
 /// The loudest of the last `hold` values of `v` at each place.
@@ -523,13 +571,14 @@ impl Refine {
     }
 
     /// Where the attack detected in the frame centred on `centre` starts, no earlier than
-    /// `after`.
-    fn attack(&self, x: &[f32], centre: usize, n: usize, after: usize, peak: f32) -> Attack {
+    /// `after`, and the fraction of the rise reached in its first millisecond
+    /// for sharp attacks (four milliseconds for bass).
+    fn attack(&self, x: &[f32], centre: usize, n: usize, after: usize, peak: f32) -> (usize, f32) {
         let end = (centre + n / 2).min(x.len());
         let from = centre.saturating_sub(n / 2);
         let start = from.saturating_sub(self.lookback).max(after.min(from));
         if end <= start + 2 {
-            return Attack { at: centre.min(x.len().saturating_sub(1)), centre, rise: 1.0, sharp: 1.0, strength: 0.0 };
+            return (centre.min(x.len().saturating_sub(1)), 1.0);
         }
         let signal = (start..end).map(|i| if self.diff { x[i] - x[i.saturating_sub(1)] } else { x[i] }.abs());
         let env: Vec<f32> = match self.release {
@@ -592,7 +641,7 @@ impl Refine {
         let soon = env[(first + ms).min(env.len() - 1)];
         let later = env[first..(first + 20 * ms).min(env.len())].iter().copied().fold(0.0f32, f32::max);
         let sharp = (soon - bed).max(0.0) / (later - bed).max(floor);
-        Attack { at: start + first, centre, rise: (loud + floor) / (quiet + floor), sharp, strength: 0.0 }
+        (start + first, sharp)
     }
 }
 
@@ -637,7 +686,8 @@ impl Pitch {
             })
             .collect();
         let w = (sr * 0.032) as usize;
-        let longest = (sr / 38.0) as usize;
+        // The open B of a five-string bass is 30.9 Hz, and dropped A is 27.5 Hz.
+        let longest = (sr / if above { 38.0 } else { 25.0 }) as usize;
         let shortest = ((sr / 1200.0) as usize).max(2);
         let hop_d = ((hop_secs * sr) as usize).max(1);
         let gate = peak * 10f32.powf(-45.0 / 20.0);
@@ -660,14 +710,10 @@ impl Pitch {
                     }).sum();
                     run += s;
                     d[tau] = if run > 0.0 { s * tau as f32 / run } else { 1.0 };
-                }
-                for tau in shortest..longest {
-                    if d[tau] < 0.3 {
-                        let mut t = tau;
-                        while t + 1 < longest && d[t + 1] < d[t] {
-                            t += 1;
-                        }
-                        chosen = Some(t);
+                    // Stop once YIN's first qualifying minimum and its right
+                    // neighbour are known. Only weak frames need the full search.
+                    if tau > shortest && d[tau - 1] < 0.3 && (tau == longest || d[tau] >= d[tau - 1]) {
+                        chosen = Some(tau - 1);
                         break;
                     }
                 }
@@ -688,8 +734,9 @@ impl Pitch {
     fn periods_around(&self, at: usize, rate: f32) -> Option<(usize, usize)> {
         let (near, far) = ((0.01 * rate) as usize, (0.08 * rate) as usize);
         let period = |a: usize, b: usize| {
-            let v: Vec<f32> = self.frames.iter().enumerate().filter(|(k, p)| p.loud && p.clarity > 0.8 && (a..b).contains(&(k * self.hop + self.half))).map(|(_, p)| p.f0).collect();
-            (v.len() >= 3).then(|| (rate / median(v)).round() as usize)
+            let bound = |i: usize| i.saturating_sub(self.half).div_ceil(self.hop).min(self.frames.len());
+            let mut v: Vec<f32> = self.frames[bound(a)..bound(b)].iter().filter(|p| p.loud && p.clarity > 0.8).map(|p| p.f0).collect();
+            (v.len() >= 3).then(|| (rate / median(&mut v)).round() as usize)
         };
         Some((period(at.saturating_sub(far), at.saturating_sub(near))?, period(at + near, at + far)?))
     }
@@ -697,16 +744,19 @@ impl Pitch {
     /// Where the pitch steps to a new note at the same level, as with a hammer on or a slide,
     /// each placed on the sample where one period stops fitting and the other starts.
     fn changes(&self, x: &[f32], rate: f32, sensitivity: f32) -> Vec<usize> {
-        let semis: Vec<Option<f32>> = self.frames.iter().map(|p| (p.loud && p.clarity > 0.8).then(|| 12.0 * (p.f0 / 440.0).log2())).collect();
         let m = ((0.03 * rate) as usize / self.hop).max(3);
         let least = 0.5 + 0.5 * (1.0 - sensitivity.clamp(0.0, 1.0));
-        let side = |a: usize, b: usize| -> Option<f32> {
-            let v: Vec<f32> = semis[a..b].iter().flatten().copied().collect();
-            (v.len() * 10 >= (b - a) * 7).then(|| median(v))
-        };
+        // Each window serves as the trailing pitch for one split and
+        // the leading pitch for another. Compute its median only once.
+        let mut pitches = Vec::with_capacity(m);
+        let semis: Vec<_> = self.frames.windows(m).map(|window| {
+            pitches.clear();
+            pitches.extend(window.iter().filter(|p| p.loud && p.clarity > 0.8).map(|p| p.f0));
+            (pitches.len() * 10 >= m * 7).then(|| 12.0 * (median(&mut pitches) / 440.0).log2())
+        }).collect();
         let mut jumps: Vec<(usize, f32, f32, f32)> = Vec::new();
-        for k in m..semis.len().saturating_sub(m) {
-            let (Some(before), Some(after)) = (side(k - m, k), side(k, k + m)) else { continue };
+        for k in m..semis.len() {
+            let (Some(before), Some(after)) = (semis[k - m], semis[k]) else { continue };
             let jump = (after - before).abs();
             if jump < least || (jump - 12.0).abs() < 0.5 {
                 continue;
@@ -742,15 +792,16 @@ fn changepoint(x: &[f32], centre: usize, before: usize, after: usize, reach: usi
         return centre.min(x.len().saturating_sub(1));
     }
     let (mut left, mut right) = (0.0f64, 0.0f64);
-    let mut fit: Vec<f64> = Vec::with_capacity(b - a + 1);
-    fit.push(0.0);
+    let (mut best, mut score) = (a, 0.0);
     for j in a..b {
         left += ((x[j] - x[j - before]) as f64).powi(2);
         right += ((x[j] - x[j + after]) as f64).powi(2);
-        fit.push(left - right);
+        if left - right < score {
+            score = left - right;
+            best = j + 1;
+        }
     }
-    let best = fit.iter().enumerate().min_by(|p, q| p.1.total_cmp(q.1)).map_or(0, |(i, _)| i);
-    a + best
+    best
 }
 
 /// The period near `guess` samples that best repeats `x[a..b]`.
@@ -761,7 +812,10 @@ fn fit_period(x: &[f32], a: usize, b: usize, guess: usize) -> usize {
         return guess;
     }
     let error = |p: usize| (a..b).map(|j| (x[j] - x[j - p]).powi(2)).sum::<f32>();
-    (guess - guess / 25..=guess + guess / 25).min_by(|&p, &q| error(p).total_cmp(&error(q))).unwrap_or(guess)
+    (guess - guess / 25..=guess + guess / 25)
+        .map(|p| (p, error(p)))
+        .min_by(|a, b| a.1.total_cmp(&b.1))
+        .map_or(guess, |(p, _)| p)
 }
 
 /// How much the level under 400 Hz rises over 10 ms, in log, at each of `count` frames `hop`
@@ -841,3 +895,66 @@ pub fn gate(x: &[f32], rate: f32, threshold_db: f32, hysteresis_db: f32, min_sil
 #[cfg(test)]
 #[path = "onset_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+mod di_tests {
+    use super::*;
+    use std::f32::consts::TAU;
+
+    /// A repeatable DI excitation over a ringing low string. The wideband
+    /// pick starts immediately, before the fundamental reaches full level.
+    fn picked(rate: usize, bass: bool) -> (Vec<f32>, Vec<usize>) {
+        let gap = rate as f64 / 16.0;
+        let hz = if bass { 41.2 } else { 110.0 };
+        let mut seed = 47_u32;
+        let mut noise = || {
+            seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+            seed as i32 as f32 / 2147483648.0
+        };
+        let mut audio: Vec<_> = (0..rate * 2).map(|_| 0.00003 * noise()).collect();
+        let mut truth = Vec::new();
+        for (k, amp) in [0.4, 0.21, 0.35, 0.035, 0.26, 0.18, 0.28, 0.075, 0.32, 0.19, 0.27, 0.31].iter().enumerate() {
+            let start = (rate as f64 * 0.1073 + gap * k as f64).round() as usize;
+            truth.push(start);
+            let mut pick = 0.0;
+            for (i, sample) in audio[start..].iter_mut().enumerate() {
+                let t = i as f32 / rate as f32;
+                let phase = TAU * hz * t;
+                let note = (phase.sin() + 0.22 * (3.0 * phase).sin()) * (-t / 0.16).exp() * (t / 0.004).min(1.0);
+                pick += 0.32 * (noise() - pick);
+                *sample += amp * (note + 0.4 * pick * (-t / 0.0018).exp());
+            }
+        }
+        (audio, truth)
+    }
+
+    #[test]
+    fn di_picks_resolve_32nd_notes() {
+        for rate in [44100, 48000, 96000] {
+            for material in [Material::Guitar, Material::Bass] {
+                let (x, truth) = picked(rate, material == Material::Bass);
+                let o = detect(&x, rate as f32, &Params { material, ..Params::default() });
+                let frames: Vec<usize> = o.times.iter().map(|t| (t * rate as f64).round() as usize).collect();
+                assert_eq!(frames.len(), truth.len(), "{material:?} at {rate}");
+                for (got, expected) in frames.into_iter().zip(truth) {
+                    assert!(got.abs_diff(expected) <= rate / 1000, "{material:?} {got} vs {expected} at {rate}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn di_vibrato_is_not_a_train_of_notes() {
+        let rate = 48000.0;
+        for (material, f) in [(Material::Guitar, 110.0), (Material::Bass, 41.2), (Material::Bass, 27.5)] {
+            let mut phase = 0.0_f32;
+            let audio: Vec<_> = (0..96000).map(|i| {
+                let t = i as f32 / rate;
+                phase += TAU * f * (1.0 + 0.012 * (TAU * 5.0 * t).sin()) / rate;
+                0.4 * (-t / 1.6).exp() * (phase.sin() + 0.15 * (phase * 7.0).sin())
+            }).collect();
+            let o = detect(&audio, rate, &Params { material, ..Params::default() });
+            assert!(o.times.iter().all(|t| *t < 0.01), "{material:?}: {:?}", o.times);
+        }
+    }
+}
