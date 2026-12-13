@@ -175,6 +175,7 @@ pub fn transport_menu(s: &State) -> PopupMenu {
         .submenu("Go to marker", markers)
         .separator()
         .item(item("tap-tempo", "Tap tempo"))
+        .item(item("tuner", "Guitar, bass and vocal tuner").checked(s.tuner.open))
         .submenu(
             "Play rate",
             PopupMenu::new()
@@ -493,6 +494,7 @@ pub fn track_menu(s: &State) -> PopupMenu {
         .item(item("delete", "Remove tracks").enabled(has))
         .item(item("rename", "Rename track…").enabled(has))
         .item(item("track-notes", "Track notes…").enabled(has))
+        .item(item("correction", "Correction…").enabled(has).checked(s.correction.open))
         .separator()
         .item(item("indent", "Move into folder above").enabled(has))
         .item(item("outdent", "Move out of folder").enabled(track.is_some_and(|t| t.parent.is_some())))
@@ -832,6 +834,8 @@ pub enum Cmd {
     PlayPause,
     PlayStop,
     TapTempo,
+    Tuner,
+    Correction,
     SetTempoHere,
     SetSignatureHere,
     /// Play rate back to 1, a semitone faster or slower, and whether it keeps the pitch.
@@ -1326,6 +1330,8 @@ impl Cmd {
             "play-pause" => Cmd::PlayPause,
             "play-stop" => Cmd::PlayStop,
             "tap-tempo" => Cmd::TapTempo,
+            "tuner" => Cmd::Tuner,
+            "correction" => Cmd::Correction,
             "ruler-tempo" => Cmd::SetTempoHere,
             "ruler-signature" => Cmd::SetSignatureHere,
             "rate-reset" => Cmd::RateReset,
@@ -1889,6 +1895,8 @@ pub fn run(s: &mut State, cmd: Cmd) -> Ran {
         Cmd::PlayPause => s.play_pause(),
         Cmd::PlayStop => s.play_stop(),
         Cmd::TapTempo => s.tap_tempo(),
+        Cmd::Tuner => s.toggle_tuner(),
+        Cmd::Correction => s.toggle_correction(),
         Cmd::SetTempoHere | Cmd::SetSignatureHere => {
             use super::midi_extras::AskFor;
             let t = &s.project.tempo;

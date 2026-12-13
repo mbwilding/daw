@@ -498,3 +498,22 @@ fn reapers_simple_windowed_stretch_plays_live_on_time_and_in_tune() {
     let t = onset(&play(&project(vec![late]), &src, (1.6 * R) as usize, 256));
     assert!((t - 1.0).abs() < 0.01, "it starts on time: {t}");
 }
+
+#[test]
+fn correction_retunes_the_audio_and_bypasses_cleanly() {
+    use daw_core::correction::{Correction, Settings, VocalNote};
+    let mut i = item(0.0, 1.5);
+    let raw = sine(430.0, 1.5);
+    i.takes[0].correction = Some(Box::new(Correction {
+        link: 0,
+        timing: None,
+        settings: Settings { amount: 100, ..Default::default() },
+        notes: vec![VocalNote { start: 0.0, cents: vec![6860; 150], target: Some(69), bypass: false }],
+    }));
+    // 430 Hz is about 40 cents flat of A4.
+    let out = play(&project(vec![i.clone()]), &raw, 72000, 128);
+    let mid = &out[24000..120000];
+    assert!(power(mid, 440.0) > power(mid, 430.0) * 30.0);
+    i.takes[0].correction.as_mut().unwrap().settings.enabled = false;
+    assert_eq!(play(&project(vec![i]), &raw, 72000, 128), play(&project(vec![item(0.0, 1.5)]), &raw, 72000, 128));
+}

@@ -1,0 +1,339 @@
+//! Monophonic pitch tracking. Work on decimated, DC-free samples away from the audio thread.
+fn reduce(samples: &[f32], rate: u32, target: usize) -> (Vec<f32>, f32) {
+    let n = (rate as usize / target.max(1)).max(1);
+    let mut out: Vec<_> = samples.chunks_exact(n).map(|x| x.iter().sum::<f32>() / n as f32).collect();
+    let dc = out.iter().sum::<f32>() / out.len().max(1) as f32;
+    for x in &mut out {
+        *x -= dc;
+    }
+    (out, rate as f32 / n as f32)
+}
+
+/// Normalized square difference with parabolic refinement. Choose the shortest
+/// convincing period, letting a stronger fundamental beat an early harmonic.
+fn frequency(x: &[f32], rate: f32, low: f32, high: f32) -> Option<f32> {
+    let max = ((rate / low).ceil() as usize + 1).min(x.len() / 2);
+    let min = ((rate / high) as usize).max(2);
+    if max <= min + 1 || rate <= 0.0 {
+        return None;
+    }
+    let n = x.len() - max;
+    let a = &x[max..];
+    let energy = a.iter().map(|v| v * v).sum::<f32>();
+    if energy < n as f32 * 1e-7 {
+        return None;
+    }
+    let mut scores = vec![0.0; max + 1];
+    let mut best = 0.0f32;
+    for lag in 1..=max {
+        let b = &x[max - lag..][..n];
+        let mut dot = 0.0;
+        let mut power = 0.0;
+        for (&l, &r) in a.iter().zip(b) {
+            dot += l * r;
+            power += r * r;
+        }
+        let score = 2.0 * dot / (energy + power);
+        scores[lag] = score;
+        if lag > min && scores[lag - 1] > scores[lag - 2] && scores[lag - 1] >= score {
+            best = best.max(scores[lag - 1]);
+        }
+    }
+    let mut trough = scores[1..min].iter().any(|&x| x < 0.5);
+    for i in min..max {
+        if scores[i] < 0.5 {
+            trough = true
+        }
+        if !trough {
+            continue;
+        }
+        let (a, b, c) = (scores[i - 1], scores[i], scores[i + 1]);
+        if b >= (best - if i >= 40 { 0.015 } else { 0.065 }).max(0.76) && b > a && b >= c {
+            let hz = rate / (i as f32 + 0.5 * (a - c) / (a + c - 2.0 * b));
+            if hz >= low && hz <= high {
+                return Some(hz);
+            }
+        }
+    }
+    None
+}
+
+/// Refit the delay over several cycles at full resolution. Only search near
+/// the coarse period, so a neighboring harmonic cannot take over this step.
+fn refine(samples: &[f32], rate: u32, hz: f32) -> f32 {
+    let cycles = (hz * 0.024).round().clamp(1.0, 24.0);
+    let period = rate as f32 * cycles / hz;
+    let span = (rate as usize / 5000).max(3).max((period * 0.005) as usize);
+    let lag = period.round() as usize;
+    let size = (rate as usize / 18).min(samples.len().saturating_sub(lag + span));
+    if size < 16 || lag <= span {
+        return hz;
+    }
+    let start = samples.len() - size;
+    let tail = &samples[start..];
+    let score = |k: usize| {
+        let (mut xx, mut xy, mut yy) = (0.0f64, 0.0f64, 0.0f64);
+        for (&x, &y) in tail.iter().zip(&samples[start - k..]) {
+            xx += f64::from(x * x);
+            xy += f64::from(x * y);
+            yy += f64::from(y * y);
+        }
+        1.0 - xy / (xx * yy).sqrt().max(1e-15)
+    };
+    let mut best = (lag, score(lag));
+    for k in lag - span..=lag + span {
+        let s = score(k);
+        if s < best.1 {
+            best = (k, s)
+        }
+    }
+    if best.1 > 0.24 || best.0.abs_diff(lag) == span {
+        return hz;
+    }
+    let (a, b, c) = (score(best.0 - 1), best.1, score(best.0 + 1));
+    let delay = best.0 as f64 + 0.5 * (a - c) / (a + c - 2.0 * b).max(1e-12);
+    rate as f32 * cycles / delay as f32
+}
+
+// A chord can repeat at a very low common subharmonic. Require energy
+// on the proposed low string itself before preferring it over recent audio.
+fn has_fundamental(x: &[f32], rate: f32, hz: f32) -> bool {
+    let (mut re, mut im, mut energy) = (0.0, 0.0, 0.0);
+    for (i, &v) in x.iter().enumerate() {
+        let phase = std::f32::consts::TAU * i as f32 / rate;
+        let sample = v * (1.0 - (phase * rate / x.len() as f32).cos());
+        let (s, c) = (phase * hz).sin_cos();
+        re += sample * c;
+        im += sample * s;
+        energy += sample * sample;
+    }
+    (re * re + im * im) > energy * x.len() as f32 * 0.003
+}
+
+pub fn tuner(samples: &[f32], rate: u32) -> Option<f32> {
+    if rate < 8000 || samples.len() < rate as usize / 15 {
+        return None;
+    }
+    let (x, hz) = reduce(samples, rate, 4800);
+    let recent = &x[x.len().saturating_sub((hz * 0.09) as usize)..];
+    if recent.iter().map(|x| x * x).sum::<f32>() < recent.len() as f32 * 1e-7 {
+        return None;
+    }
+    let long = frequency(&x, hz, 9.0, 1400.0).filter(|&f| f >= 55.0 || has_fundamental(&x, hz, f));
+    let coarse = if long.is_some_and(|l| l < 40.0) {
+        long
+    } else {
+        let tail = &samples[samples.len().saturating_sub(rate as usize * 9 / 100)..];
+        let (short, sr) = reduce(tail, rate, 22000);
+        frequency(&short, sr, 28.0, 2150.0).or_else(|| frequency(&short[short.len() / 2..], sr, 75.0, 2150.0)).or(long)
+    }?;
+    Some(refine(samples, rate, coarse))
+}
+
+/// Temporal pitch lock for a 40 ms display tick. Measure in cents so smoothing
+/// behaves alike on the lowest bass string and a high vocal.
+#[derive(Default)]
+pub struct Tracker {
+    locked: Option<f32>,
+    pending: Option<(f32, u8)>,
+    misses: u8,
+}
+
+impl Tracker {
+    pub fn update(&mut self, samples: &[f32], rate: u32) -> Option<f32> {
+        let hz = tuner(samples, rate);
+        self.accept(hz)
+    }
+
+    fn accept(&mut self, hz: Option<f32>) -> Option<f32> {
+        if let Some(hz) = hz {
+            let next = 1200.0 * hz.log2();
+            if let Some(prev) = self.locked
+                && (prev - next).abs() < 65.0
+            {
+                let weight = if (prev - next).abs() < 5.0 { 0.24 } else { 0.46 };
+                self.locked = Some(prev + weight * (next - prev));
+                self.pending = None;
+                self.misses = 0;
+            } else {
+                let (candidate, n) = self.pending.filter(|(p, _)| (next - p).abs() < 45.0).unwrap_or((next, 0));
+                let avg = (candidate + next) * 0.5;
+                self.pending = Some((avg, n + 1));
+                let needed = if self.locked.is_some_and(|p| (p - next).abs() > 900.0) {
+                    4
+                } else if hz < 65.0 {
+                    3
+                } else {
+                    2
+                };
+                if n + 1 >= needed {
+                    self.locked = Some(avg);
+                    self.pending = None;
+                    self.misses = 0;
+                } else {
+                    self.misses += 1;
+                }
+            }
+        } else {
+            self.pending = None;
+            self.misses += 1;
+        }
+        if self.misses >= 4 {
+            self.locked = None;
+            self.misses = 0;
+        }
+        self.locked.map(|x| (x / 1200.0).exp2())
+    }
+}
+
+/// Separate stable voiced intervals, bridging short detector dropouts.
+/// Repeated notes break at breaths. Sustained pitch changes split a legato phrase.
+pub fn vocals(samples: &[f32], rate: u32, start: f64) -> Vec<daw_core::correction::VocalNote> {
+    use daw_core::correction::VocalNote;
+    let (x, hz) = reduce(samples, rate, 6000);
+    let window = (hz * 0.05).round() as usize;
+    if window < 8 || x.len() < window {
+        return vec![];
+    }
+    let mut notes = Vec::new();
+    let mut frames = Vec::<Option<i16>>::new();
+    for i in 0.. {
+        let lo = (i as f32 * hz * 0.01).round() as usize;
+        let Some(block) = x.get(lo..lo + window) else { break };
+        let pitch = frequency(block, hz, 55.0, 1150.0);
+        frames.push(pitch.map(|f| (6900.0 + 1200.0 * (f / 440.0).log2()).round() as i16));
+    }
+    let mut i = 0;
+    while i < frames.len() {
+        let Some(first) = frames[i] else {
+            i += 1;
+            continue;
+        };
+        let begin = i;
+        let mut cents = vec![first];
+        i += 1;
+        while i < frames.len() {
+            let prev = *cents.last().unwrap();
+            let Some(v) = frames[i] else {
+                if frames.get(i + 1).copied().flatten().is_some_and(|n| n.abs_diff(prev) < 80) {
+                    cents.push(prev);
+                    i += 1;
+                    continue;
+                }
+                break;
+            };
+            let mean = cents.iter().rev().take(10).map(|&c| c as i32).sum::<i32>() / cents.len().min(10) as i32;
+            if (v as i32 - mean).abs() > 75 {
+                if frames[i..].iter().take(4).flatten().filter(|&&p| (p as i32 - mean).abs() > 60).count() >= 3 {
+                    break;
+                }
+                cents.push(prev);
+            } else {
+                cents.push(v);
+            }
+            i += 1;
+        }
+        if cents.len() >= 5 {
+            notes.push(VocalNote { start: start + 0.02 + begin as f64 * 0.01, cents, target: None, bypass: false });
+        }
+    }
+    notes
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn vocal_phrases_skip_breaths_and_retain_detuning() {
+        let mut x = Vec::new();
+        for f in [263.0, 0.0, 293.665, 0.0, 293.665] {
+            x.extend((0..12000).map(|i| (std::f32::consts::TAU * i as f32 * f / 48000.0).sin()));
+        }
+        let notes = vocals(&x, 48000, 1.2);
+        assert_eq!(notes.len(), 3);
+        assert!((notes[0].center() - 60.09).abs() < 0.04);
+        assert!((notes[1].start - 1.7).abs() < 0.04);
+        assert_eq!(notes[2].goal(None, 0.0), 62);
+    }
+    #[test]
+    fn lock_ignores_single_octave_spikes_and_expires_on_silence() {
+        let mut t = Tracker::default();
+        for _ in 0..3 {
+            t.accept(Some(41.2));
+        }
+        assert!((t.accept(Some(82.4)).unwrap() - 41.2).abs() < 0.01);
+        assert!((t.accept(Some(41.2)).unwrap() - 41.2).abs() < 0.01);
+        for _ in 0..3 {
+            assert!(t.accept(None).is_some());
+        }
+        assert!(t.accept(None).is_none());
+    }
+
+    #[test]
+    fn chromatic_accuracy_with_fractional_cents() {
+        for rate in [44100, 48000, 96000] {
+            let mut worst = 0.0f32;
+            for key in 4..=95 {
+                let f = 440.0 * 2.0f32.powf((key as f32 - 69.0 + 0.173) / 12.0);
+                let x: Vec<_> = (0..rate / 3)
+                    .map(|i| {
+                        let a = std::f32::consts::TAU * f * i as f32 / rate as f32;
+                        0.5 * a.sin() + 0.25 * (2.0 * a).sin() + 0.18 * (3.0 * a).sin()
+                    })
+                    .collect();
+                let got = tuner(&x, rate).unwrap();
+                let err = (1200.0 * (f / got).log2()).abs();
+                worst = worst.max(err);
+                assert!(err < 1.0, "{rate} expected {f} got {got} off {err} cents");
+            }
+            eprintln!("rate {rate} worst {worst} cents");
+        }
+    }
+
+    #[test]
+    fn sharp_attack_and_loud_octave_settle_to_low_string() {
+        for freq in [10.301, 20.602, 30.868, 41.2, 82.407, 164.814] {
+            let mut t = Tracker::default();
+            let mut phase = 0.0f64;
+            let x: Vec<_> = (0..48000)
+                .map(|i| {
+                    let sec = i as f32 / 48000.0;
+                    let hit = (-sec * 22.0).exp();
+                    phase += std::f64::consts::TAU * f64::from(freq * (1.0 + 0.04 * hit)) / 48000.0;
+                    let phase = phase as f32;
+                    (0.28 * phase.sin() + (0.5 + hit) * (2.0 * phase).sin() + 0.06 * (3.0 * phase).sin()) * (-sec * 1.7).exp()
+                        + hit * 0.15 * (i as f32 * 0.927).sin()
+                })
+                .collect();
+            let mut readings = Vec::new();
+            for end in (1920usize..=48000).step_by(1920) {
+                if let Some(f) = t.update(&x[end.saturating_sub(16000)..end], 48000) {
+                    readings.push((end, (1200.0 * (f / freq).log2()).abs()));
+                }
+            }
+            assert!(
+                readings.len() >= 14
+                    && readings.iter().all(|&(_, e)| e < 50.0)
+                    && readings.iter().filter(|&&(end, _)| end > 24000).all(|&(_, e)| e < 2.0),
+                "{freq} {readings:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn extended_range_and_harmonics() {
+        for rate in [44100, 48000, 96000] {
+            for freq in [10.301, 13.75, 16.352, 20.602, 30.87, 41.203, 82.407, 329.628, 440.0] {
+                let x: Vec<_> = (0..rate / 3)
+                    .map(|i| {
+                        let a = std::f32::consts::TAU * freq * i as f32 / rate as f32;
+                        0.1 + 0.3 * a.sin() + 0.45 * (2.0 * a).sin() + 0.1 * (3.0 * a).sin()
+                    })
+                    .collect();
+                let f = tuner(&x, rate).unwrap();
+                assert!((1200.0 * (f / freq).log2()).abs() < 4.0, "{freq} measured {f}");
+            }
+        }
+        assert_eq!(tuner(&[0.0; 16000], 48000), None);
+    }
+}

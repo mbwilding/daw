@@ -74,6 +74,7 @@ pub mod scratch;
 mod serde_util;
 pub mod settings;
 pub mod stretch;
+pub mod correction;
 pub mod strip;
 pub mod sync;
 pub mod sfz;

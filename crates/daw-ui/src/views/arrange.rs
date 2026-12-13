@@ -1574,6 +1574,7 @@ fn item_el(s: &State, t: &Track, index: usize, info: &RowInfo, rows: &Rc<[TrackI
         )
         .child(body)
         .children(loop_notches(s, item, w, h))
+        .children(crate::correction::labels(s, r, item, x, body_h, BAR_H, |at| span_w(s, item.position, at)))
         .children(stretch_rates(s, item, w))
         .children(stretch_markers(s, r, item, w, body_h, rows))
         .children(take_markers(s, r, item, w, h, rows))
@@ -2629,6 +2630,7 @@ fn drag_handler(r: ItemRef, mode: DragMode, rows: Rc<[TrackId]>) -> impl Fn(&mut
                         s.set_items("Fade items", all);
                     }
                     DragMode::FadeIn | DragMode::FadeOut => s.set_item("Fade item", r, next),
+                    DragMode::Marker(k) if !matches!(drag.act, Act::Contents | Act::Pair | Act::PairFree) => s.move_vocal_marker(r, k, next),
                     DragMode::Marker(_) => s.set_item("Move stretch marker", r, next),
                     DragMode::Rate(_) => s.set_item("Stretch marker rate", r, next),
                     DragMode::TakeMarker(_) => s.set_item("Move take marker", r, next),

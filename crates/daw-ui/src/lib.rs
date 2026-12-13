@@ -54,6 +54,8 @@ mod timeline;
 mod track_selection;
 mod transients;
 mod tighten;
+mod tuner;
+mod correction;
 mod item_selection;
 mod item_clipboard;
 mod nudge;

@@ -247,6 +247,7 @@ pub(crate) struct Shared {
     pub in_channels: AtomicU32,
     /// Input peaks as f32 bits, the maximum since the UI last read.
     pub input_peaks: [AtomicU32; MAX_INPUTS],
+    pub tuner: crate::tuner::Tap,
     pub monitoring: AtomicBool,
     /// Some track is armed, so input levels are worth waking the UI for.
     pub metering: AtomicBool,
@@ -350,6 +351,7 @@ impl Shared {
             anchor: Anchor::default(),
             in_channels: AtomicU32::new(0),
             input_peaks: Default::default(),
+            tuner: Default::default(),
             monitoring: AtomicBool::new(false),
             metering: AtomicBool::new(false),
             recording: AtomicBool::new(false),

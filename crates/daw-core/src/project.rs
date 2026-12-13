@@ -778,6 +778,8 @@ pub struct Take {
     /// Its pitch envelope in semitones, on top of the item's pitch.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pitch: Option<crate::Curve>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub correction: Option<Box<crate::correction::Correction>>,
     /// Effects on the take's own sound, ahead of its track's: an instrument here plays a MIDI
     /// take's notes.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -882,7 +884,7 @@ impl TakeEnv {
 
 impl Take {
     pub fn midi(notes: Vec<Note>) -> Self {
-        Take { playback: None, name: "MIDI".into(), source: Source::Midi { notes, cc: Vec::new(), pool: None, expression: Vec::new(), text: Vec::new(), tempo: None, length: 0.0 }, volume: None, pan: None, mute: None, pitch: None, fx: Vec::new(), fx_oversample: Default::default(), fx_pdc: Default::default(), markers: Vec::new(), gain_db: 0.0, balance: 0.0, polarity: false, guides: Vec::new(), color: None }
+        Take { playback: None, name: "MIDI".into(), source: Source::Midi { notes, cc: Vec::new(), pool: None, expression: Vec::new(), text: Vec::new(), tempo: None, length: 0.0 }, volume: None, pan: None, mute: None, pitch: None, correction: None, fx: Vec::new(), fx_oversample: Default::default(), fx_pdc: Default::default(), markers: Vec::new(), gain_db: 0.0, balance: 0.0, polarity: false, guides: Vec::new(), color: None }
     }
 
     pub fn audio(path: impl Into<PathBuf>) -> Self {
@@ -901,7 +903,7 @@ impl Take {
     /// A take of the file at `path`, named after it.
     fn named(path: PathBuf, source: impl FnOnce(PathBuf) -> Source) -> Self {
         let name = path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
-        Take { playback: None, name, source: source(path), volume: None, pan: None, mute: None, pitch: None, fx: Vec::new(), fx_oversample: Default::default(), fx_pdc: Default::default(), markers: Vec::new(), gain_db: 0.0, balance: 0.0, polarity: false, guides: Vec::new(), color: None }
+        Take { playback: None, name, source: source(path), volume: None, pan: None, mute: None, pitch: None, correction: None, fx: Vec::new(), fx_oversample: Default::default(), fx_pdc: Default::default(), markers: Vec::new(), gain_db: 0.0, balance: 0.0, polarity: false, guides: Vec::new(), color: None }
     }
 }
 

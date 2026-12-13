@@ -227,6 +227,7 @@ impl Capture {
         let ch = channels.min(MAX_INPUTS);
         let frames = data.len() / channels;
         s.in_channels.store(ch as u32, Ordering::Relaxed);
+        s.tuner.capture(data, channels);
         let mut peaks = [0.0f32; MAX_INPUTS];
         for f in data.chunks_exact(channels) {
             for c in 0..ch {

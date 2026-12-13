@@ -70,6 +70,7 @@ fn transport(s: &State, compact: bool) -> El {
         .child(icon_button("record", icon::RECORD, size, s.is_recording().then_some(REC()), if s.is_recording() { "Stop recording (Ctrl+R)" } else { "Record (Ctrl+R)" }).on_press(|s: &mut State| s.toggle_record()).on_secondary_press(transport_context))
         .child(icon_button("loop", icon::LOOP, size, s.project.looping.then_some(AMBER()), "Loop").on_press(|s: &mut State| s.toggle_loop()).on_secondary_press(transport_context))
         .child(ripple_button(s, size))
+        .child(kit::text_button("tuner", "Tune", s.tuner.open.then(CYAN)).h(size[1]).help("Guitar, bass and vocal tuner · raw hardware input").on_press(|s: &mut State| s.toggle_tuner()))
         .child(icon_button("metronome", icon::METRONOME, size, s.project.metronome.then_some(VIOLET()), "Metronome").help("Metronome: right click for its sound").on_press(|s: &mut State| s.toggle_metronome()).on_secondary_press(|s: &mut State, _, _| s.metronome_open = !s.metronome_open))
 }
 
@@ -244,7 +245,7 @@ fn text_w(t: &str, per: f32) -> f32 {
 /// What fits beside the transport: the menus in full, and the device's name in the status.
 fn fits(s: &State, width: f32) -> (bool, bool) {
     let name = text_w(&format!("{} •", s.project.name), 8.0).min(200.0) + 110.0;
-    let fixed = 32.0 + 12.0 * 7.0 + name + 786.0 + if s.collab.is_some() { 80.0 } else { 0.0 };
+    let fixed = 32.0 + 12.0 * 7.0 + name + 846.0 + if s.collab.is_some() { 80.0 } else { 0.0 };
     let menus: f32 = menus::MENUS.iter().map(|m| text_w(m, 7.4) + 14.0).sum();
     let (text, ok) = s.device_summary();
     let summary = text_w(&text, 8.4) + 12.0;
@@ -285,12 +286,12 @@ pub fn view(s: &State, width: f32, chrome: rune_ui::ChromeInsets) -> El {
     let dirty = if s.history.dirty() { " •" } else { "" };
     let available = width - if s.collab.is_some() { 120.0 } else { 0.0 };
     let compact = available < 1300.0;
-    let stacked = available < 860.0;
+    let stacked = available < 930.0;
     let title = format!("{}{dirty}", s.project.name);
     let brand = if compact {
         row().gap(6.0).center_y().help(title.clone()).child(logo())
-            .children((available >= 920.0 || stacked).then(|| text(title).font(BODY).color(TEXT_2()).max_w((available - 870.0).clamp(70.0, 160.0)).truncate()))
-            .children((available < 920.0 && !stacked && !dirty.is_empty()).then(|| crate::kit::dot(AMBER(), 6.0)))
+            .children((available >= 980.0 || stacked).then(|| text(title).font(BODY).color(TEXT_2()).max_w((available - 930.0).clamp(70.0, 160.0)).truncate()))
+            .children((available < 980.0 && !stacked && !dirty.is_empty()).then(|| crate::kit::dot(AMBER(), 6.0)))
     } else {
         row().gap(10.0).center_y().child(logo()).child(text("daw").font(TITLE).color(TEXT())).child(text("/").font(BODY).color(SUBTLE())).child(text(title).font(BODY).color(TEXT_2()).max_w(200.0).truncate())
     };
@@ -307,6 +308,7 @@ pub fn view(s: &State, width: f32, chrome: rune_ui::ChromeInsets) -> El {
         .gap(4.0).fill(PANEL().alpha(0.78)).backdrop_blur(crate::theme::blur(18.0)).child(head)
         .children(stacked.then(|| crate::kit::scroll_bar_x(row().key("transport-row").w_full().px(pad).pb(5.0).center_y().gap(8.0).scroll_x()
             .child(transport(s, true)).child(el().grow(1.0)).child(time(s, true)))))
+        .children(crate::tuner::view(s))
 }
 
 #[cfg(test)]

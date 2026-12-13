@@ -285,6 +285,7 @@ The menu bar, left to right. In a narrow window they fold into one menu, so ever
 | Duplicate tracks | `track-duplicate` |
 | Remove tracks | `delete` |
 | Rename track… | `rename` |
+| Correction… | `correction` |
 | Track notes… (as SWS has them) | `track-notes` |
 | Move into folder above | `indent` |
 | Move out of folder | `outdent` |
@@ -401,6 +402,7 @@ The menu bar, left to right. In a narrow window they fold into one menu, so ever
 | Go to previous marker or project start | `marker-prev` |
 | Go to next marker or project end | `marker-next` |
 | Go to marker > Marker 1 to 9 | `goto-marker-{1-9}` |
+| Guitar, bass and vocal tuner | `tuner` |
 | Tap tempo | `tap-tempo` |
 | Play rate > Set to 1.0 | `rate-reset` |
 | Play rate > Increase by about 6% (one semitone) | `rate-up` |

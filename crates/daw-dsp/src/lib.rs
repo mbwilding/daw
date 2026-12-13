@@ -3,6 +3,7 @@
 
 mod amp;
 pub mod analysis;
+pub mod pitch;
 mod analog;
 mod biquad;
 mod cab;

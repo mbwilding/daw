@@ -1721,7 +1721,7 @@ pub fn compile(project: &Project, sample_rate: f64, generation: u64, clips: &dyn
                     let clip = clips(&i.source_key()?).filter(|c| c.rate as f64 == sample_rate)?;
                     let (fi, fo) = h.fades;
                     let start = frames(i.position);
-                    let warp = i.warp();
+                    let warp = i.playback_warp();
                     // Round the source-to-timeline displacement once. Rounding both
                     // endpoints independently shifts some edits by a sample.
                     let offset = if warp.is_none() { start.saturating_add(frames(i.offset - i.position)) } else { frames(i.offset) };

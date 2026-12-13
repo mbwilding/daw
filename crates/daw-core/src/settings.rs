@@ -121,6 +121,11 @@ pub struct Settings {
     /// Show the mono sum instead of following the master channel mode.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub master_wave_mono: bool,
+    /// Tuner hardware input and calibration apply across projects.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tuner_input: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tuner_reference: Option<u16>,
     /// The tempo track shows under the ruler.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub show_tempo: bool,

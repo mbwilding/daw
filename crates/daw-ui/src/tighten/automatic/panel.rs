@@ -133,7 +133,8 @@ impl State {
 }
 
 pub(crate) fn panel_button(s: &State) -> El {
-    chip("auto-edit", "Auto Edit", s.timing.panel.is_some(), TEAL(), "Open timing controls for the selected item or track", 72.0)
+    chip("auto-edit", "Auto Edit", s.timing.panel.is_some(), TEAL(), "Auto Edit. Right-click for vocal Correction.", 72.0)
+        .on_secondary_press(|s: &mut State, _, _| s.toggle_correction())
         .on_press(|s: &mut State| {
             if s.timing.panel.take().is_some() { s.cancel_timing(); return }
             if let Some(id) = s.selected.or(s.item.map(|r| r.track)).or_else(|| s.project.tracks.first().map(|t| t.id)) {

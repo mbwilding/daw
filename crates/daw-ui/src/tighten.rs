@@ -193,6 +193,27 @@ fn apply_protected(item: &mut Item, points: &[Anchor], material: Material, prote
     Ok(())
 }
 
+/// Reuse the Auto Edit collision, boundary and stretch-ratio guards with
+/// voiced onsets instead of guitar pick transients.
+pub(crate) fn vocal_markers(item: &mut Item, pairs: &[(f64, f64)], strength: f64) -> Result<usize, String> {
+    let fixed: Vec<_> = item.stretch.iter().map(|m| item.take_to_time(m.pos)).collect();
+    let times: Vec<_> = pairs.iter().map(|p| p.0).collect();
+    let points = build_plan(
+        &times,
+        item.position,
+        item.end(),
+        &fixed,
+        strength,
+        |at| pairs.binary_search_by(|p| p.0.total_cmp(&at)).map_or(at, |i| pairs[i].1),
+        true,
+    );
+    let moved = points.iter().filter(|p| p.shift.abs() > 0.00001).count();
+    if !times.is_empty() {
+        apply_protected(item, &points, Material::Auto, false)?;
+    }
+    Ok(moved)
+}
+
 impl State {
     pub fn tighten(&mut self, r: ItemRef, choice: &str) -> Result<(), String> {
         if choice == "panel" {

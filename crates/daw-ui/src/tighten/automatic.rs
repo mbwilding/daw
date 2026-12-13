@@ -337,7 +337,7 @@ impl State {
     }
 
     pub(crate) fn timing_height(&self) -> f32 {
-        f32::from(self.timing.preview.is_some() as u8) * 36.0 + self.panel_height()
+        f32::from(self.timing.preview.is_some() as u8) * 36.0 + self.panel_height() + if self.correction.open { 52.0 } else { 0.0 }
     }
 }
 

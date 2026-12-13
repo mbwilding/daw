@@ -370,6 +370,8 @@ pub struct State {
     pub split_dialog: bool,
     /// Where dynamic split would cut while its dialog is open.
     pub timing: crate::tighten::Timing,
+    pub(crate) tuner: crate::tuner::Tuner,
+    pub(crate) correction: crate::correction::Panel,
     pub split_preview: Option<crate::transients::SplitPreview>,
     /// Preferences or Project settings, while open.
     pub prefs: Option<views::prefs::Prefs>,
@@ -791,6 +793,8 @@ impl State {
             transient_dialog: false,
             split_dialog: false,
             timing: Default::default(),
+            tuner: Default::default(),
+            correction: Default::default(),
             split_preview: None,
             prefs: None,
             prefs_page: [0; 2],
@@ -1553,6 +1557,7 @@ impl State {
         self.history = History::default();
         self.transients = Default::default();
         self.timing = Default::default();
+        self.correction = Default::default();
         self.taps = Default::default();
         self.selected = self.project.tracks.first().map(|t| t.id);
         self.renaming = None;
@@ -1919,6 +1924,7 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
     if (s.playing && s.settings.center_playhead) || s.midi.moving() || s.surfaces.busy() {
         tx.animated();
     }
+    if s.tuner.open || s.correction.busy() { tx.wake_at(t + 0.04); }
     let asked = crate::mcp::answer(s, tx);
     let rebuild = tick(s, t) | asked | midi | s.js_gfx_poll(t, Some(tx));
     if let Some(due) = s.js_gfx.due() {
@@ -1939,6 +1945,8 @@ pub(crate) fn tick(s: &mut State, t: f64) -> bool {
     s.autosave_tick();
     s.fit_piano();
     let mut rebuild = s.advance_open(t) | s.poll_project_io() | s.poll_missing() | s.notice_tick(t) | s.pace_effects(dt) | s.collab_tick(t);
+    rebuild |= s.correction_poll();
+    rebuild |= s.tuner.poll(s.engine.as_ref(), s.settings.tuner_input.unwrap_or(0), s.settings.tuner_reference.unwrap_or(440).clamp(430, 450), t);
     rebuild |= s.surfaces_tick(t, dt) | s.color_poll();
     rebuild |= s.media_poll() | s.render_poll() | s.freeze_poll() | s.glue_poll() | s.transients_poll() | s.split_preview_tick() | s.subproject_poll() | s.resolve_param_lanes() | s.eq_match_poll() | views::master_audition::poll(s) | s.palette_poll() | s.panels_poll() | s.record_poll() | s.timing_poll() | s.plugin_scan_poll() | s.code_poll() | s.capture_poll() | s.models_poll() | s.browser.poll() | s.pictures_poll() | s.thumbs.poll();
     let routing = s.ease_slots(dt);
@@ -2767,6 +2775,20 @@ pub fn run(options: Options) {
                 }
             }),
             ("items", crate::demo::items),
+            ("correction", |s| {
+                crate::demo::items(s);
+                s.selected = Some(s.project.tracks[3].id);
+                s.bars = 5.0;
+                s.view = 3.5;
+                s.settings.hide_dock = true;
+                let i = &mut s.project.tracks[3].items[0];
+                let notes = [60, 62, 64, 62, 60, 59, 57, 59].into_iter().enumerate().map(|(k, n)| daw_core::correction::VocalNote {
+                    start: 0.1 + k as f64 * 0.72, cents: vec![n * 100 + 12; 62], target: None, bypass: false,
+                }).collect();
+                i.takes[0].correction = Some(Box::new(daw_core::correction::Correction { settings: Default::default(), link: 0, timing: None, notes }));
+                s.toggle_correction();
+                s.toggle_tuner();
+            }),
             ("reaper-import", |s| {
                 s.settings_import = views::import_settings::Dialog::first_launch();
             }),

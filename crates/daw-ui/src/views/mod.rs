@@ -444,6 +444,7 @@ pub fn root(s: &State, z: Sizes) -> El {
         .child(browser::view(s))
         .child(browser_edge(s.settings.hide_browser))
         .child(col().key("work").grow(1.0).min_w(0.0).min_h(0.0)
+                .children(crate::correction::panel(s))
                 .children(crate::tighten::panel(s))
                 .children(crate::tighten::controls(s))
                 .child(row().w_full().grow(1.0).min_h(arrange::LEAST_H).clip_rounded(0.0)

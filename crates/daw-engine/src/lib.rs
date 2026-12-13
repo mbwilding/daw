@@ -7,6 +7,7 @@ static ALLOC: assert_no_alloc::AllocDisabler = assert_no_alloc::AllocDisabler;
 
 mod analyzer;
 mod waveform;
+mod tuner;
 mod driver;
 pub mod finish;
 pub mod capture;
