@@ -214,13 +214,12 @@ pub fn drop_depth(s: &State, r: &Routing, d: &TrackDrag) -> usize {
 pub fn mute_chip(s: &State, key: &str, t: &daw_core::Track, w: f32) -> El {
     let id = t.id;
     let mute = s.autorec.muted(Some(t.id), t.mute);
-    crate::kit::chip(key, "M", mute || t.listen_mute, if mute { MUTE() } else { MUTE().alpha(0.5) }, crate::track_selection::mute_label(t), w)
-        .on_press(move |s: &mut State| s.toggle_track(id, "Mute"))
+    crate::kit::chip(key, "M", mute || t.listen_mute, if mute { MUTE() } else { MUTE().alpha(0.5) }, format!("{}. Ctrl clears all mutes. Shift toggles only this track. Alt mutes others. Ctrl+Alt mutes only the selection.", crate::track_selection::mute_label(t)), w)
+        .on_press(move |s: &mut State, tx: &mut Tx| s.mute_click(id, tx.mods()))
         .on_secondary_press(move |s: &mut State, _, _| s.toggle_track(id, "Listen"))
 }
 
-/// A track's solo chip: teal for plain solo, outlined while solo defeat keeps it heard. Alt
-/// click solos it alone, Ctrl click solos only it, Ctrl Shift click turns solo defeat over.
+/// A track's solo chip is teal for plain solo and outlined for solo defeat.
 pub fn solo_chip(key: &str, t: &daw_core::Track, w: f32) -> El {
     let id = t.id;
     let color = if t.solo && t.solo_plain { TEAL() } else { CYAN() };
@@ -230,7 +229,7 @@ pub fn solo_chip(key: &str, t: &daw_core::Track, w: f32) -> El {
         (false, _, true) => "heard while others solo",
         _ => "not soloed",
     };
-    let aria = format!("Solo {}, {how}: Alt click solos it without sends, Ctrl click solos only it, Ctrl Shift click keeps it heard while others solo", t.name);
+    let aria = format!("Solo {}, {how}. Ctrl clears all solos. Shift toggles only this track. Alt switches solo mode. Ctrl+Alt solos exclusively. Ctrl+Shift toggles solo defeat.", t.name);
     let c = crate::kit::chip(key, "S", t.solo, color, aria, w);
     let c = if t.solo_defeat && !t.solo { c.border(1.0, CYAN()) } else { c };
     c.on_press(move |s: &mut State, tx: &mut Tx| s.solo_click(id, tx.mods()))

@@ -57,18 +57,40 @@ impl State {
         self.edit("Automation mode", one_or_batch(edits));
     }
 
-    /// A click on the solo button with `mods`: plain toggles solo in place; Alt solos without
-    /// sends, or turns a soloed track between in place and plain; Ctrl solos only it; Ctrl
-    /// Shift keeps it heard while others solo.
+    /// REAPER's track buttons use Ctrl to clear, Ctrl+Alt for exclusive,
+    /// and Shift to bypass the selection and linked tracks.
+    pub fn mute_click(&mut self, id: TrackId, mods: Mods) {
+        let ctrl = mods.cmd || mods.ctrl;
+        if ctrl && mods.shift {
+            return;
+        }
+        if mods.alt || ctrl {
+            let selected = if mods.alt { self.group_of(id) } else { Vec::new() };
+            let edits: Vec<_> = self.project.tracks.iter().filter_map(|t| {
+                let on = if !mods.alt { false } else if ctrl { selected.contains(&t.id) } else { !selected.contains(&t.id) };
+                (self.autorec.muted(Some(t.id), t.mute) != on).then_some(Edit::Mute { id: t.id, on })
+            }).collect();
+            if !edits.is_empty() {
+                let label = if !mods.alt { "Clear mutes" } else if ctrl { "Mute exclusive" } else { "Mute other tracks" };
+                self.group_controls(label, edits, Gesture::Step);
+            }
+        } else {
+            self.toggle_track_scope(id, "Mute", mods.shift);
+        }
+    }
+
     pub fn solo_click(&mut self, id: TrackId, mods: Mods) {
-        if mods.cmd && mods.shift {
+        let ctrl = mods.cmd || mods.ctrl;
+        if ctrl && mods.shift {
             self.toggle_solo_defeat(id);
-        } else if mods.cmd {
+        } else if ctrl && mods.alt {
             self.solo_exclusive(id);
+        } else if ctrl {
+            self.clear_solos();
         } else if mods.alt {
             self.toggle_solo_plain(id);
         } else {
-            self.toggle_track(id, "Solo");
+            self.toggle_track_scope(id, "Solo", mods.shift);
         }
     }
 
@@ -223,6 +245,10 @@ impl State {
     /// Turn mute, solo, arm or monitoring of `id` over, and every selected track with it to
     /// the same state, as one step.
     pub fn toggle_track(&mut self, id: TrackId, what: &str) {
+        self.toggle_track_scope(id, what, false);
+    }
+
+    fn toggle_track_scope(&mut self, id: TrackId, what: &str, only: bool) {
         let Some(t) = self.project.track(id) else { return };
         let on = !match what {
             "Arm" => t.armed,
@@ -241,8 +267,8 @@ impl State {
             "Polarity" => Some(Param::Polarity),
             _ => None,
         };
-        let edits: Vec<Edit> = self
-            .reach(id, param)
+        let targets = if only { vec![(id, false)] } else { self.reach(id, param) };
+        let edits: Vec<Edit> = targets
             .into_iter()
             .map(|(id, _)| match what {
                 "Arm" => Edit::Arm { id, on },
@@ -573,6 +599,35 @@ mod tests {
     }
 
     #[test]
+    fn mute_and_solo_modifiers_work_from_track_buttons_without_changing_selection() {
+        use crate::cursor::{click_with, mods};
+        let mut s = State::new();
+        crate::demo::items(&mut s);
+        let ids: Vec<_> = s.project.tracks.iter().map(|t| t.id).collect();
+        s.select_tracks(&ids[..2]);
+        let mut rt = crate::cursor::window(s);
+        let mut clock = 0.5;
+        rt.frame(clock);
+        let muted = |s: &State| s.project.tracks.iter().map(|t| t.mute).collect::<Vec<_>>();
+        let mute = format!("mute-{}", ids[0].0);
+        let solo = format!("solo-{}", ids[0].0);
+        click_with(&mut rt, mute.as_str(), mods(false, true, false), &mut clock);
+        assert_eq!(muted(&rt.state), [false, false, true, true]);
+        click_with(&mut rt, mute.as_str(), mods(true, true, false), &mut clock);
+        assert_eq!(muted(&rt.state), [true, true, false, false]);
+        click_with(&mut rt, mute.as_str(), mods(false, false, true), &mut clock);
+        assert_eq!(muted(&rt.state), [false, true, false, false]);
+        click_with(&mut rt, mute.as_str(), mods(true, false, false), &mut clock);
+        assert!(rt.state.project.tracks.iter().all(|t| !t.mute));
+        click_with(&mut rt, solo.as_str(), Mods::default(), &mut clock);
+        click_with(&mut rt, solo.as_str(), mods(false, false, true), &mut clock);
+        assert!(!rt.state.project.tracks[0].solo && rt.state.project.tracks[1].solo);
+        click_with(&mut rt, solo.as_str(), mods(true, false, false), &mut clock);
+        assert!(rt.state.project.tracks.iter().all(|t| !t.solo));
+        assert_eq!(rt.state.selected_tracks(), ids[..2]);
+    }
+
+    #[test]
     fn modifiers_on_solo_pick_plain_exclusive_and_defeat() {
         let mut s = State::new();
         crate::demo::items(&mut s);
@@ -581,7 +636,10 @@ mod tests {
         s.solo_click(ids[0], Mods::default());
         s.solo_click(ids[1], Mods::default());
         s.solo_click(ids[2], Mods { cmd: true, ..Mods::default() });
-        assert_eq!(s.project.tracks.iter().map(|t| t.solo).collect::<Vec<_>>(), [false, false, true, false], "Ctrl solos only it");
+        assert!(s.project.tracks.iter().all(|t| !t.solo));
+        s.solo_click(ids[0], Mods::default());
+        s.solo_click(ids[2], Mods { cmd: true, alt: true, ..Mods::default() });
+        assert_eq!(s.project.tracks.iter().map(|t| t.solo).collect::<Vec<_>>(), [false, false, true, false], "Ctrl+Alt solos only it");
         s.solo_click(ids[2], Mods { alt: true, ..Mods::default() });
         assert!(t(&s, 2).solo && t(&s, 2).solo_plain, "Alt on a soloed track makes it plain");
         s.solo_click(ids[2], Mods { alt: true, ..Mods::default() });
