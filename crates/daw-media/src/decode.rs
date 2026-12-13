@@ -115,9 +115,13 @@ pub fn load_with(path: &Path, rate: u32, cache: Option<&Path>, progress: &dyn Fn
 }
 
 fn cache_files(dir: &Path, path: &Path, rate: u32) -> Result<(PathBuf, PathBuf), MediaError> {
-    let m = std::fs::metadata(daw_core::project::split_channel_key(path).0)?;
+    let (source, _) = daw_core::project::split_channel_key(path);
+    let m = std::fs::metadata(&source)?;
     let mut h = std::hash::DefaultHasher::new();
     (VERSION, rate, m.len()).hash(&mut h);
+    if is_m4a(&source) {
+        "m4a-edit-list".hash(&mut h);
+    }
     std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf()).hash(&mut h);
     m.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| d.as_nanos()).hash(&mut h);
     let stem = format!("{:016x}", h.finish());
@@ -208,13 +212,24 @@ pub fn prune_cache(dir: &Path, days: u64) {
     }
 }
 
+fn is_m4a(path: &Path) -> bool {
+    path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("m4a"))
+}
+
 fn decode_planes(key: &Path, rate: u32, progress: &dyn Fn(Progress)) -> Result<Decoded, MediaError> {
     let (path, picks) = daw_core::project::split_channel_key(key);
     let picks = picks.unwrap_or([0, 1]);
-    let mut d = match symphonia_planes(&path, rate, picks, progress) {
-        Err(MediaError::Io(e)) => Err(MediaError::Io(e)),
-        Err(first) => crate::video::decode_audio(&path, rate, picks, progress).map_err(|_| first),
-        ok => ok,
+    // FFmpeg applies the MP4 edit list that skips AAC encoder priming.
+    // The same file through Symphonia can start one AAC frame late.
+    let mut d = if is_m4a(&path) {
+        crate::video::decode_audio(&path, rate, picks, progress)
+            .or_else(|first| symphonia_planes(&path, rate, picks, progress).map_err(|_| first))
+    } else {
+        match symphonia_planes(&path, rate, picks, progress) {
+            Err(MediaError::Io(e)) => Err(MediaError::Io(e)),
+            Err(first) => crate::video::decode_audio(&path, rate, picks, progress).map_err(|_| first),
+            ok => ok,
+        }
     }?;
     let (inner, back) = daw_core::project::split_reverse_key(key);
     if let (_, Some(s)) = daw_core::project::split_section_key(&inner) {

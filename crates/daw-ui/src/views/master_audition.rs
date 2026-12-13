@@ -34,7 +34,7 @@ fn compare(audio: &[f32], rate: u32, codec: Codec) -> Result<Pair, String> {
         let encoded = daw_media::resample_stereo(audio, rate, 48_000).map_err(|e| e.to_string())?;
         daw_media::write_audio(&path, 48000, &encoded, 2, codec, &[], |_| {}).map_err(|e| e.to_string())?;
         let clip = daw_media::decode(&path, rate).map_err(|e| e.to_string())?;
-        let mut decoded = vec![0.0; audio.len().min(clip.frames() * 2)];
+        let mut decoded = vec![0.0; audio.len()];
         clip.read(0, &mut decoded);
         let output = measure(&decoded, rate);
         if !output.lufs.is_finite() || output.lufs < -70.0 { return Err("The encoded excerpt is silent".into()) }
@@ -121,6 +121,26 @@ pub fn controls(s: &State) -> El {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn codec_previews_keep_attacks_in_sync() {
+        let mut audio = vec![0.0; 48000 * 2];
+        for i in 12000..14000 {
+            let t = (i - 12000) as f32;
+            audio[2 * i + 1] = (0.003 * t * t).sin() * (-t / 150.0).exp();
+        }
+        for rate in [44100, 48000, 96000] {
+            for (name, codec) in CODECS {
+                let starts = compare(&audio, rate, codec).unwrap().map(|clip| {
+                    assert_eq!(clip.frames() * 2, audio.len());
+                    let mut samples = vec![0.0; clip.frames() * 2];
+                    clip.read(0, &mut samples);
+                    samples.as_chunks::<2>().0.iter().position(|s| s[1].abs() > 0.35).unwrap()
+                });
+                assert!(starts[0].abs_diff(starts[1]) <= 5, "{name} {rate} {starts:?}");
+            }
+        }
+    }
 
     #[test]
     fn codec_previews_match_loudness_and_keep_the_project_rate() {
