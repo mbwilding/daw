@@ -140,14 +140,14 @@ pub fn bar(s: &State) -> Option<El> {
         1 => "1 DI".to_string(),
         n => format!("{n} DIs"),
     };
-    let di = fx_kit::action("capture-di", &di_label, "Add a recording of real playing, dry from the instrument, to play in place of the strings made here", 60.0).on_press_tx(|s: &mut State, tx: &mut Tx| pick_di(s, tx));
+    let di = fx_kit::action("capture-di", &di_label, "Add a recording of real playing, dry from the instrument, to play in place of the strings made here", 60.0).on_press(|s: &mut State, tx: &mut Tx| pick_di(s, tx));
     let di_clear = (!setup.di.is_empty()).then(|| fx_kit::action("capture-di-clear", "✕", "Play strings made here instead", 30.0).on_press(|s: &mut State| edit(s, |c| c.di.clear())));
     let gear = picker("capture-gear", &Gear::ALL, Gear::name, setup.gear, None, |s: &mut State, v| edit(s, |c| c.gear = v));
     let knobs = (0..(setup.knobs.len() + 1).min(daw_core::fx::AMP_KNOBS)).map(|i| {
         let key = format!("capture-knob-{i}");
         let label = setup.knobs.get(i).map_or("+ Knob to sweep".to_string(), |k| format!("Sweep {}", k.name));
         let anchor = key.clone();
-        fx_kit::action(&key, &label, "A knob the model learns to turn, captured at five settings", 130.0).on_press_tx(move |s: &mut State, tx: &mut Tx| knob_menu(s, i, anchor.clone(), tx))
+        fx_kit::action(&key, &label, "A knob the model learns to turn, captured at five settings", 130.0).on_press(move |s: &mut State, tx: &mut Tx| knob_menu(s, i, anchor.clone(), tx))
     });
     let chain = toggle("capture-chain", "Whole chain", setup.chain, AMBER(), "Capture the chain from its start through this block as one model, as a full rig: pedals, amp and cab", |s: &mut State| edit(s, |c| c.chain = !c.chain));
     let start = fx_kit::action("capture-start", "Capture", "Play the signal through the block and train a model of it", 80.0).fill(AMBER().alpha(0.18)).on_press(|s: &mut State| begin(s, false));

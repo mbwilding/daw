@@ -247,8 +247,8 @@ fn diagnostics(tx: &mut rune_ui::Tx, screenshot: bool) {
 
 pub fn view(s: &State) -> El {
     let actions = row().gap(8.0)
-        .child(kit::text_button("save-report", "Save diagnostics…", None).on_press_tx(|_: &mut State, tx| diagnostics(tx, false)))
-        .child(kit::text_button("save-shot", "Save with screenshot…", None).on_press_tx(|_: &mut State, tx| diagnostics(tx, true)));
+        .child(kit::text_button("save-report", "Save diagnostics…", None).on_press(|_: &mut State, tx: &mut rune_ui::Tx| diagnostics(tx, false)))
+        .child(kit::text_button("save-shot", "Save with screenshot…", None).on_press(|_: &mut State, tx: &mut rune_ui::Tx| diagnostics(tx, true)));
     let panel = col().key("performance").grow(1.0).min_h(0.0).gap(10.0).px(16.0).pb(12.0).child(actions);
     let Some(p) = &s.perf.reading else {
         return panel.child(kit::empty_state(icon::WAVE, "Nothing measured yet", "Start the audio device to see where its time goes, track by track."));

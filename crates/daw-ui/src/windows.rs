@@ -127,7 +127,8 @@ impl State {
             self.dock = next;
         }
         let Some(tx) = tx.filter(|_| crate::app::windowed()) else { return };
-        let mut options = WindowOptions { min_size: Some((360.0, 220.0)), ..WindowOptions::default() };
+        let mut options = WindowOptions::default();
+        options.min_size = Some((360.0, 220.0));
         if let Some(f) = self.settings.frames.get(&p).filter(|f| on_screen(f)) {
             options.position = Some((f.x, f.y));
             options.physical_size = Some((f.w, f.h));

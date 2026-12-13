@@ -21,7 +21,7 @@ fn menu_bar(full: bool) -> El {
             .hover_fill(fg(0.06))
             .role("button")
             .label("Menu")
-            .on_press_tx(|s: &mut State, tx: &mut Tx| {
+            .on_press(|s: &mut State, tx: &mut Tx| {
                 s.refresh_menu_sources();
                 let menu = menus::MENUS.iter().fold(PopupMenu::new(), |m, name| m.submenu(*name, menus::build(s, name)));
                 tx.popup_menu(crate::keys::hint(&s.settings, menu), "menu-all", |s: &mut State, picked, tx| {
@@ -43,7 +43,7 @@ fn menu_bar(full: bool) -> El {
             .hover_fill(fg(0.06))
             .role("button")
             .label(name)
-            .on_press_tx(move |s: &mut State, tx: &mut Tx| menus::open(s, name, anchor.clone(), tx))
+            .on_press(move |s: &mut State, tx: &mut Tx| menus::open(s, name, anchor.clone(), tx))
             .on_hover_change(move |s: &mut State, inside, tx| {
                 // With a menu bar menu open, pointing at another title opens that one instead.
                 if inside {

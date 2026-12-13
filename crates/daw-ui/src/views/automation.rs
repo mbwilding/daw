@@ -475,7 +475,7 @@ fn add_row(owner: Owner, panel: f32) -> El {
         .hover_fill(fg(0.08))
         .role("button")
         .label("Add an automation lane")
-        .on_press_tx(move |s: &mut State, tx: &mut Tx| {
+        .on_press(move |s: &mut State, tx: &mut Tx| {
             let menu = match owner {
                 Some(id) => match s.project.track(id) {
                     Some(t) => add_menu(s, t),

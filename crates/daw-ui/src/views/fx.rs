@@ -557,8 +557,8 @@ pub fn panel(s: &State) -> El {
         .children((what != "FX chain").then(|| crate::kit::caption(what)))
         .children(super::fx_chain::breadcrumb(s, owner))
         .children(super::rigs::naming(s));
-    let add = text_button("fx-add", "+ Add", Some(TEAL())).help(if owner.is_some() { "Add an instrument or effect" } else { "Add an effect" }).on_press_tx(move |s: &mut State, tx: &mut Tx| s.open_fx_picker(owner, tx));
-    let rigs = text_button("fx-rigs", "Rigs", Some(AMBER())).help("Insert a saved FX chain, replace this chain with a rig, or keep it as a rig").on_press_tx(move |s: &mut State, tx: &mut Tx| super::rigs::menu(s, owner, "fx-rigs", tx));
+    let add = text_button("fx-add", "+ Add", Some(TEAL())).help(if owner.is_some() { "Add an instrument or effect" } else { "Add an effect" }).on_press(move |s: &mut State, tx: &mut Tx| s.open_fx_picker(owner, tx));
+    let rigs = text_button("fx-rigs", "Rigs", Some(AMBER())).help("Insert a saved FX chain, replace this chain with a rig, or keep it as a rig").on_press(move |s: &mut State, tx: &mut Tx| super::rigs::menu(s, owner, "fx-rigs", tx));
     let room = s.lives.fx_panel.get()[1];
     let tall = room <= 0.0 || room - super::blocks::tall_height(s.chain(owner)) >= EDITOR_H;
     let blocks = crate::kit::scroll_bars_xy(row().key("fx-blocks").grow(1.0).min_w(0.0).max_h(220.0).scroll_xy().child(super::blocks::view(s, owner, focus, tall)));

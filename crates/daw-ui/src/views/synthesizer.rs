@@ -349,7 +349,7 @@ fn noise_card(syn: &Synthesizer, id: Inst) -> El {
                 .gap(6.0)
                 .center_y()
                 .child(text(p.file_name().map_or_else(|| p.display().to_string(), |n| n.to_string_lossy().into_owned())).font(SMALL).color(TEXT_2()).truncate().grow(1.0).min_w(0.0))
-                .child(text_button("syn-noise-load", "Change…", None).on_press_tx(move |s: &mut State, tx: &mut Tx| pick_noise(s, tx, id)))
+                .child(text_button("syn-noise-load", "Change…", None).on_press(move |s: &mut State, tx: &mut Tx| pick_noise(s, tx, id)))
                 .child(text_button("syn-noise-unload", "✕", None).on_press(move |s: &mut State| s.change_synth(id, "Noise audio", Gesture::Step, |x| x.noise_audio = None))),
             vec![
                 dials([dial(syn, id, b + NOISE_PITCH, "Pitch", c), dial(syn, id, b + NOISE_FINE, "Fine", c), dial(syn, id, b + NOISE_BEGIN, "Start", c), dial(syn, id, b + NOISE_RANDOM, "Random", c)]),
@@ -358,7 +358,7 @@ fn noise_card(syn: &Synthesizer, id: Inst) -> El {
         ),
         None => (
             Some(fx_kit::picker_w("syn-noise-color", &NoiseColor::ALL, NoiseColor::name, nz.color, Some(c), 104.0, move |s: &mut State, v| s.change_synth(id, "Noise", Gesture::Step, |x| x.noise.color = v))),
-            row().gap(6.0).center_y().child(fx_kit::action("syn-noise-load", "Load audio…", "Play a file as the noise", 110.0).on_press_tx(move |s: &mut State, tx: &mut Tx| pick_noise(s, tx, id))).child(text("or a color").font(SMALL).color(FAINT())),
+            row().gap(6.0).center_y().child(fx_kit::action("syn-noise-load", "Load audio…", "Play a file as the noise", 110.0).on_press(move |s: &mut State, tx: &mut Tx| pick_noise(s, tx, id))).child(text("or a color").font(SMALL).color(FAINT())),
             Vec::new(),
         ),
     };
@@ -1400,7 +1400,7 @@ fn tuning_card(syn: &Synthesizer, id: Inst) -> El {
     let t = &syn.tuning;
     let concert = field(id, "syn-concert".into(), Param { name: "Concert A", min: 400.0, max: 480.0, default: 440.0, unit: Unit::Hz, log: false }, t.concert, c, |x, v| x.tuning.concert = v);
     let name = t.table.as_ref().map_or("Equal".to_string(), |(n, _)| n.clone());
-    let load = text_button("syn-tun-load", &format!("{name} ▾"), None).on_press_tx(move |s: &mut State, tx: &mut Tx| pick_tuning(s, tx, id));
+    let load = text_button("syn-tun-load", &format!("{name} ▾"), None).on_press(move |s: &mut State, tx: &mut Tx| pick_tuning(s, tx, id));
     let clear = t.table.is_some().then(|| text_button("syn-tun-clear", "✕", None).on_press(move |s: &mut State| s.change_synth(id, "Tuning", Gesture::Step, |x| x.tuning.table = None)));
     card("syn-tuning".into(), head("Tuning", None, []), [row().gap(6.0).center_y().child(load).children(clear), row().child(concert)])
 }

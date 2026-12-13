@@ -233,7 +233,7 @@ pub fn solo_chip(key: &str, t: &daw_core::Track, w: f32) -> El {
     let aria = format!("Solo {}, {how}: Alt click solos it without sends, Ctrl click solos only it, Ctrl Shift click keeps it heard while others solo", t.name);
     let c = crate::kit::chip(key, "S", t.solo, color, aria, w);
     let c = if t.solo_defeat && !t.solo { c.border(1.0, CYAN()) } else { c };
-    c.on_press_tx(move |s: &mut State, tx: &mut Tx| s.solo_click(id, tx.mods()))
+    c.on_press(move |s: &mut State, tx: &mut Tx| s.solo_click(id, tx.mods()))
 }
 
 impl State {
@@ -560,7 +560,7 @@ pub fn root(s: &State, z: Sizes) -> El {
         let actions = if loading.is_some() { &[][..] } else { s.notice_actions() };
         let mut body = row().gap(12.0).py(10.0).px(14.0).center_y().child(text(notice.clone()).font(SMALL).color(if actions.is_empty() { TEXT_2() } else { TEXT() }).max_w(520.0).truncate());
         for (i, &(id, label)) in actions.iter().enumerate() {
-            body = body.child(crate::kit::text_button(&format!("notice-{id}"), label, (i == 0).then(CYAN)).on_press_tx(move |s: &mut State, tx: &mut Tx| {
+            body = body.child(crate::kit::text_button(&format!("notice-{id}"), label, (i == 0).then(CYAN)).on_press(move |s: &mut State, tx: &mut Tx| {
                 s.notice = None;
                 menus::pick(s, id, tx);
             }));

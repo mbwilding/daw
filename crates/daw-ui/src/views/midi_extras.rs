@@ -554,7 +554,7 @@ pub fn track_lyrics_view(s: &State, d: &TrackLyricsDialog) -> El {
         .child(text(format!("{title}: {name}")).font(TITLE).color(TEXT()))
         .children(lines.map(|l| text(l).font(SMALL).color(TEXT_2()).wrap()))
         .child(choice)
-        .child(kit::dialog_actions([kit::cancel("track-lyrics-cancel", close), kit::text_button("track-lyrics-confirm", go, Some(CYAN())).on_press_tx(|s: &mut State, tx: &mut Tx| s.confirm_track_lyrics(tx))]));
+        .child(kit::dialog_actions([kit::cancel("track-lyrics-cancel", close), kit::text_button("track-lyrics-confirm", go, Some(CYAN())).on_press(|s: &mut State, tx: &mut Tx| s.confirm_track_lyrics(tx))]));
     kit::scrim("track-lyrics-scrim", card, close)
 }
 
@@ -579,7 +579,7 @@ pub fn export_view(s: &State, d: &MidiExportDialog) -> El {
         .child(tick("midi-export-markers", o.markers, "Export markers as MIDI markers", true, |d| d.opts.markers = !d.opts.markers))
         .child(tick("midi-export-regions", o.regions, "Export regions as cues", true, |d| d.opts.regions = !d.opts.regions))
         .child(tick("midi-export-names", o.note_names, "Export each track's note names", true, |d| d.opts.note_names = !d.opts.note_names))
-        .child(kit::dialog_actions([kit::cancel("midi-export-cancel", close), kit::text_button("midi-export-confirm", "Export…", Some(CYAN())).on_press_tx(|s: &mut State, tx: &mut Tx| s.confirm_midi_export(tx))]));
+        .child(kit::dialog_actions([kit::cancel("midi-export-cancel", close), kit::text_button("midi-export-confirm", "Export…", Some(CYAN())).on_press(|s: &mut State, tx: &mut Tx| s.confirm_midi_export(tx))]));
     kit::scrim("midi-export-scrim", card, close)
 }
 
@@ -623,7 +623,7 @@ pub fn text_lane(r: ItemRef, item: &daw_core::Item, w: f32, x_of: impl Fn(f64) -
                 .center_y()
                 .help(format!("{}: {}", e.kind.label(), e.text))
                 .child(text(label).font(TINY).color(TEXT()).truncate().max_w(140.0))
-                .on_press_tx(move |s: &mut State, tx: &mut Tx| s.edit_text_event(r, k, tx))
+                .on_press(move |s: &mut State, tx: &mut Tx| s.edit_text_event(r, k, tx))
                 .on_secondary_press(move |s: &mut State, _, _| {
                     if let Some(e) = s.item(r).and_then(|i| i.text().get(k)).cloned() {
                         s.set_text_event(r, Some(k), TextEvent { text: String::new(), ..e });

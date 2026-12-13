@@ -242,7 +242,7 @@ pub fn cab_view<S: FxHost>(s: &S, owner: Option<TrackId>, slot: usize, c: &Cab) 
     let speaker = picker(&format!("cab-speaker-{slot}"), &Speaker::ALL, Speaker::name, c.speaker, Some(TEAL()), move |s: &mut S, v| change::<Cab>(s, owner, slot, "Speaker", Gesture::Step, |c| c.speaker = v));
     let mic_pick = picker(&format!("cab-mic-{slot}"), &Mic::ALL, Mic::name, c.mic, None, move |s: &mut S, v| change::<Cab>(s, owner, slot, "Mic", Gesture::Step, |c| c.mic = v));
     let closed = toggle(&format!("cab-closed-{slot}"), "Closed back", c.closed, TEAL(), "A closed back: tighter lows with a thump; open, looser and airier", move |s: &mut S| change::<Cab>(s, owner, slot, "Closed back", Gesture::Step, |c| c.closed = !c.closed));
-    let load = s.opens_files().then(|| fx_kit::action(&format!("cab-load-{slot}"), "Load IR…", "Play an impulse response file in place of the cab made here", 96.0).on_press_tx(move |s: &mut S, tx: &mut Tx| pick_ir(s, tx, owner, slot)));
+    let load = s.opens_files().then(|| fx_kit::action(&format!("cab-load-{slot}"), "Load IR…", "Play an impulse response file in place of the cab made here", 96.0).on_press(move |s: &mut S, tx: &mut Tx| pick_ir(s, tx, owner, slot)));
     let ir = file.and_then(daw_assets::impulses::name);
     let label = ir.unwrap_or(if file.is_some() { "Your IR" } else { "Built-in IRs" });
     let irs = built_ins::<S>(&format!("cab-ir-{slot}"), label, ir, TEAL(), IMPULSES, owner, slot).help("Play one of the impulse responses built into the app");

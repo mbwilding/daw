@@ -163,7 +163,7 @@ fn people(s: &State, c: &crate::collab::Collab) -> El {
                     .gap(10.0)
                     .center_y()
                     .child(text(code).font(MONO).color(TEXT_2()).wrap().grow(1.0).min_w(0.0))
-                    .child(kit::text_button("collab-copy", "Copy", Some(CYAN())).on_press_tx(move |s: &mut State, tx: &mut Tx| {
+                    .child(kit::text_button("collab-copy", "Copy", Some(CYAN())).on_press(move |s: &mut State, tx: &mut Tx| {
                         tx.copy(copy.clone());
                         s.notice = Some("Invite copied".into());
                     })),
@@ -210,7 +210,7 @@ pub fn pill(s: &State) -> Option<El> {
             .role("button")
             .label(format!("Collaborate: {label}"))
             .hover_fill(fg(0.06))
-            .on_press_tx(|s: &mut State, tx: &mut Tx| s.open_collab(false, tx))
+            .on_press(|s: &mut State, tx: &mut Tx| s.open_collab(false, tx))
             .child(row().gap(3.0).children(c.people.iter().take(6).map(|p| kit::dot(rgb(p.color), 8.0))))
             .child(text(if c.ready() { c.people.len().to_string() } else { "…".into() }).font(MONO).color(TEXT_2())),
     )

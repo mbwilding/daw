@@ -810,10 +810,10 @@ pub fn panel(s: &State, e: &WtEditor, c: Color) -> El {
         .center_y()
         .flex_wrap()
         .child(picker("wt-import-how", &IMPORTS, import_name, e.import, None, |s: &mut State, i| s.wt_editor.as_mut().map_or((), |e| e.import = i)))
-        .child(text_button("wt-import", "Import audio…", None).on_press_tx(import_audio))
-        .child(text_button("wt-cycle", "Add a single cycle…", None).on_press_tx(import_cycle))
-        .child(text_button("wt-image", "From a picture…", None).on_press_tx(import_image))
-        .child(text_button("wt-export", "Export…", None).on_press_tx(export));
+        .child(text_button("wt-import", "Import audio…", None).on_press(import_audio))
+        .child(text_button("wt-cycle", "Add a single cycle…", None).on_press(import_cycle))
+        .child(text_button("wt-image", "From a picture…", None).on_press(import_image))
+        .child(text_button("wt-export", "Export…", None).on_press(export));
     let formula = row()
         .gap(6.0)
         .center_y()

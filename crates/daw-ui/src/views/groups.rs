@@ -129,7 +129,7 @@ fn group_row(s: &State, g: &Group, shown: bool) -> El {
     let name: El = if s.group_renaming == Some(id) {
         kit::field::rename(kit::field::inline("group-rename", &s.rename, |s: &mut State| &mut s.rename), |s: &mut State| s.finish_group_rename(), |s: &mut State| s.group_renaming = None)
     } else {
-        text(g.name.clone()).font(NAME).color(if g.on { TEXT() } else { DIM() }).truncate().grow(1.0).min_w(0.0).role("button").label(format!("{}: double click to rename", g.name)).on_double_press_tx(move |s: &mut State, tx: &mut Tx| s.start_group_rename(id, tx))
+        text(g.name.clone()).font(NAME).color(if g.on { TEXT() } else { DIM() }).truncate().grow(1.0).min_w(0.0).role("button").label(format!("{}: double click to rename", g.name)).on_double_press(move |s: &mut State, tx: &mut Tx| s.start_group_rename(id, tx))
     };
     let on = kit::chip(&format!("group-on-{}", id.0), "On", g.on, c, format!("{} links its tracks", g.name), 34.0).on_press(move |s: &mut State| s.change_group(id, "Group on", |g| g.on = !g.on));
     let remove = kit::ghost_button(&format!("group-remove-{}", id.0), icon::CLOSE, 24.0, format!("Remove {}", g.name)).on_press(move |s: &mut State| {

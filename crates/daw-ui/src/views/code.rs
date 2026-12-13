@@ -398,7 +398,7 @@ fn problems(d: &Doc) -> El {
             .child(el().w(7.0).h(7.0).mt(4.0).radius(4.0).fill(severity_color(p.severity)))
             .child(text(line.to_string()).font(MONO).color(FAINT()).w(34.0))
             .child(text(p.message.clone()).font(SMALL).color(TEXT_2()).wrap().grow(1.0).min_w(0.0))
-            .on_press_tx(move |s: &mut State, tx: &mut Tx| s.jump_to_problem(i, tx))
+            .on_press(move |s: &mut State, tx: &mut Tx| s.jump_to_problem(i, tx))
     });
     col()
         .key("code-problems")

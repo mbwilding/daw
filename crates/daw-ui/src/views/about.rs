@@ -67,7 +67,7 @@ pub fn view(selected: usize) -> El {
                 .child(
                     row()
                         .gap(10.0)
-                        .child(kit::text_button("about-copy", "Copy build details", None).help("Copy the version, commit, build and system for a bug report").on_press_tx(|s: &mut State, tx: &mut rune_ui::Tx| {
+                        .child(kit::text_button("about-copy", "Copy build details", None).help("Copy the version, commit, build and system for a bug report").on_press(|s: &mut State, tx: &mut rune_ui::Tx| {
                             tx.copy(crate::about::build().report());
                             s.notice = Some("Build details copied".into());
                         }))

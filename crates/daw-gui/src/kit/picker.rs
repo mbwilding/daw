@@ -8,7 +8,7 @@ use std::rc::Rc;
 pub fn on_menu<S: 'static>(e: El, anchor: impl Into<String>, menu: impl Fn(&S) -> PopupMenu + 'static, pick: impl Fn(&mut S, &str) + 'static) -> El {
     let anchor: Rc<str> = anchor.into().into();
     let pick = Rc::new(pick);
-    e.on_press_tx(move |s: &mut S, tx: &mut Tx| {
+    e.on_press(move |s: &mut S, tx: &mut Tx| {
         let pick = pick.clone();
         tx.popup_menu(menu(s), anchor.to_string(), move |s: &mut S, picked, _| {
             if let Some(id) = picked {

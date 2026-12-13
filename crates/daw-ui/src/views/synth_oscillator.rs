@@ -176,25 +176,25 @@ fn source_row(s: &State, syn: &Synthesizer, id: Inst, o: usize) -> El {
     let regions = syn.oscs.regions[o].len();
     let _ = s;
     match (&file, osc.mode) {
-        (_, OscMode::Multisample) if regions == 0 => row().gap(6.0).center_y().child(fx_kit::action(&key("load"), "Load SFZ…", "Choose an SFZ instrument for this oscillator to play", 110.0).on_press_tx(move |s: &mut State, tx: &mut Tx| pick_sfz(s, tx, id, o))).child(text("No instrument").font(SMALL).color(FAINT())),
+        (_, OscMode::Multisample) if regions == 0 => row().gap(6.0).center_y().child(fx_kit::action(&key("load"), "Load SFZ…", "Choose an SFZ instrument for this oscillator to play", 110.0).on_press(move |s: &mut State, tx: &mut Tx| pick_sfz(s, tx, id, o))).child(text("No instrument").font(SMALL).color(FAINT())),
         (_, OscMode::Multisample) => row()
             .gap(6.0)
             .center_y()
             .child(text(format!("{regions} {}", if regions == 1 { "region" } else { "regions" })).font(SMALL).color(TEXT_2()).grow(1.0).min_w(0.0))
-            .child(text_button(&key("load"), "Change…", None).on_press_tx(move |s: &mut State, tx: &mut Tx| pick_sfz(s, tx, id, o)))
+            .child(text_button(&key("load"), "Change…", None).on_press(move |s: &mut State, tx: &mut Tx| pick_sfz(s, tx, id, o)))
             .child(text_button(&key("unload"), "✕", None).on_press(move |s: &mut State| s.change_synth(id, "Multisample", Gesture::Step, |x| x.oscs.regions[o].clear()))),
         (None, OscMode::Wavetable) => row()
             .gap(6.0)
             .center_y()
             .child(picker_w(&key("table"), &Table::ALL, Table::name, osc.table, None, 128.0, move |s: &mut State, t| s.change_synth(id, "Wavetable", Gesture::Step, |x| x.oscs[o].table = t)))
-            .child(fx_kit::action(&key("load"), "Audio…", "Cut a wavetable from an audio file by its pitch", 70.0).on_press_tx(move |s: &mut State, tx: &mut Tx| pick_audio(s, tx, id, o)))
+            .child(fx_kit::action(&key("load"), "Audio…", "Cut a wavetable from an audio file by its pitch", 70.0).on_press(move |s: &mut State, tx: &mut Tx| pick_audio(s, tx, id, o)))
             .child(fx_kit::action(&key("edit"), "Edit…", "Draw, reshape and import this table's frames", 60.0).on_press(move |s: &mut State| s.open_table_editor(id, o))),
-        (None, _) => row().gap(6.0).center_y().child(fx_kit::action(&key("load"), "Load audio…", "Choose the audio this oscillator plays", 110.0).on_press_tx(move |s: &mut State, tx: &mut Tx| pick_audio(s, tx, id, o))).child(text("No file").font(SMALL).color(FAINT())),
+        (None, _) => row().gap(6.0).center_y().child(fx_kit::action(&key("load"), "Load audio…", "Choose the audio this oscillator plays", 110.0).on_press(move |s: &mut State, tx: &mut Tx| pick_audio(s, tx, id, o))).child(text("No file").font(SMALL).color(FAINT())),
         (Some(name), _) => row()
             .gap(6.0)
             .center_y()
             .child(text(name.clone()).font(SMALL).color(TEXT_2()).truncate().grow(1.0).min_w(0.0))
-            .child(text_button(&key("load"), "Change…", None).on_press_tx(move |s: &mut State, tx: &mut Tx| pick_audio(s, tx, id, o)))
+            .child(text_button(&key("load"), "Change…", None).on_press(move |s: &mut State, tx: &mut Tx| pick_audio(s, tx, id, o)))
             .children((osc.mode == OscMode::Wavetable).then(|| text_button(&key("edit"), "Edit…", None).on_press(move |s: &mut State| s.open_table_editor(id, o))))
             .child(text_button(&key("unload"), "✕", None).on_press(move |s: &mut State| {
                 s.change_synth(id, "Oscillator audio", Gesture::Step, |x| {

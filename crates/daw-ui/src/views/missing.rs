@@ -134,8 +134,8 @@ pub fn view(d: &Missing) -> El {
             .child(kit::dialog_actions([
                 kit::text_button("missing-all", "Offline all", None).on_press(offline),
                 kit::text_button("missing-skip", "Skip", None).on_press(State::skip_missing),
-                kit::text_button("missing-search", "Search folder…", None).on_press_tx(search),
-                kit::text_button("missing-browse", "Browse…", Some(CYAN())).on_press_tx(browse),
+                kit::text_button("missing-search", "Search folder…", None).on_press(search),
+                kit::text_button("missing-browse", "Browse…", Some(CYAN())).on_press(browse),
             ]));
     }
     kit::scrim("missing-scrim", card, offline)

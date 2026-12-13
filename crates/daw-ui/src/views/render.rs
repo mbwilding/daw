@@ -784,7 +784,7 @@ pub fn view(s: &State, d: &RenderDialog) -> El {
         .label("File name")
         .on_edit(|s: &mut State| &mut s.render_name)
         .on_submit(|s: &mut State, _| s.confirm_render_dialog());
-    let wildcard_button = kit::text_button("render-wildcards", "Wildcards", None).on_press_tx(|_: &mut State, tx: &mut Tx| {
+    let wildcard_button = kit::text_button("render-wildcards", "Wildcards", None).on_press(|_: &mut State, tx: &mut Tx| {
         let wildcards = WILDCARDS.iter().map(|(w, what)| (w.to_string(), format!("{w}  {what}")));
         tx.popup_menu(PopupMenu::picker(wildcards, ""), "render-wildcards".to_string(), |s: &mut State, picked, tx| {
             if let Some(w) = picked {

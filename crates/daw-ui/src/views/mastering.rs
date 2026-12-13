@@ -108,7 +108,7 @@ pub fn header(s: &State, focus: Option<usize>) -> El {
             .child(text_button(&format!("master-module-{i}"), &f.name, (focus == Some(i)).then_some(CYAN()))
                 .on_press(move |s: &mut State| s.show_fx(None, i)))
     });
-    let add = text_button("master-add", "+ Module", Some(TEAL())).on_press_tx(|_: &mut State, tx: &mut Tx| {
+    let add = text_button("master-add", "+ Module", Some(TEAL())).on_press(|_: &mut State, tx: &mut Tx| {
         let menu = modules().iter().enumerate().fold(PopupMenu::new(), |m, (i, (name, _))| m.item(PopupItem::new(i.to_string(), *name)));
         tx.popup_menu(menu, "master-add", |s: &mut State, pick, _| {
             if let Some(i) = pick.and_then(|p| p.parse().ok()) { insert(s, i); }
@@ -124,11 +124,11 @@ pub fn header(s: &State, focus: Option<usize>) -> El {
         .child(stat("Short LUFS", &live.short_term, 48.0))
         .child(stat("Peak", &live.peak, 88.0))
         .child(stat("Phase", &live.correlation, 48.0))
-        .child(text_button("master-assist", "Gain assist", Some(VIOLET())).help("Suggest up to 6 dB using the limiter target and measured loudness").on_press_tx(assist))
+        .child(text_button("master-assist", "Gain assist", Some(VIOLET())).help("Suggest up to 6 dB using the limiter target and measured loudness").on_press(assist))
         .children(s.project.master.fx.iter().position(|f| matches!(f.builtin, Some(Builtin::Eq(_)))).map(|i|
             super::eq::match_action(None, i, s.matching.is_some(), "master-reference", "Reference EQ")))
         .child(super::master_audition::controls(s))
-        .child(text_button("master-routing", "Routing", None).on_press_tx(|s: &mut State, tx: &mut Tx| {
+        .child(text_button("master-routing", "Routing", None).on_press(|s: &mut State, tx: &mut Tx| {
             if s.fx_full { super::menus::pick(s, "fx-full", tx); }
             s.mastering = false;
         })));

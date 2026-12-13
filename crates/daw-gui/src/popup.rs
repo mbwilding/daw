@@ -63,7 +63,7 @@ pub fn layer<S: Popups>(s: &S) -> Option<El> {
             .absolute(0.0, 0.0)
             .w_full()
             .h_full()
-            .children(inner.into_iter().map(|e| e.hit().on_press_tx_any(|tx| tx.live_only()).preserve_focus_on_press(true)))
+            .children(inner.into_iter().map(|e| e.hit().on_press(rune_ui::TxHandler::any(|tx| tx.live_only())).preserve_focus_on_press(true)))
             .on_escape(close::<S>)
             .on_key(S::popup_key)
             .on_any_press(move |_: &mut S, _, p, tx| {

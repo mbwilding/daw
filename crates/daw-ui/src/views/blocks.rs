@@ -413,7 +413,7 @@ fn port(key: &str, color: Color, from: From, owner: Option<TrackId>) -> El {
         .help("Press to send this to a new parallel path, or drag onto a block to feed it too")
         .drag_payload(WireDrag(from))
         .drag_preview_label("Send to…")
-        .on_press_tx(move |s: &mut State, tx: &mut Tx| {
+        .on_press(move |s: &mut State, tx: &mut Tx| {
             s.fx_place = Some(Place::Branch(from));
             s.open_fx_picker(owner, tx);
         })
@@ -568,7 +568,7 @@ fn plug(owner: Option<TrackId>, n: usize, wire: &Wire) -> El {
         .label("Insert FX in series")
         .help("Press to put a block here, drop a block to move it here, right click for the cable's level and channels")
         .child(text(if gain != 0.0 { format!("{gain:+.0}") } else if mapped { "ch".into() } else { "+".into() }).font(TINY).color(if gain != 0.0 || mapped { AMBER_TEXT() } else { DIM() }))
-        .on_press_tx(move |s: &mut State, tx: &mut Tx| {
+        .on_press(move |s: &mut State, tx: &mut Tx| {
             s.fx_place = Some(Place::Wire(from, to));
             s.open_fx_picker(owner, tx);
         })
@@ -639,7 +639,7 @@ fn plug(owner: Option<TrackId>, n: usize, wire: &Wire) -> El {
             .group_opacity(0.0, 1.0).role("button").focusable(true).press_on_return()
             .label("Add parallel FX to Out").help("Split here and send a new effect directly to Out. Keep the existing path.")
             .child(text("+").font(NAME).color(VIOLET()))
-            .on_press_tx(move |s: &mut State, tx: &mut Tx| {
+            .on_press(move |s: &mut State, tx: &mut Tx| {
                 s.fx_place = Some(Place::Branch(from));
                 s.open_fx_picker(owner, tx);
             }))

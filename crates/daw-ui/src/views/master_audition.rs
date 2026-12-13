@@ -102,7 +102,7 @@ pub fn controls(s: &State) -> El {
     let busy = s.audition.as_ref().is_some_and(|a| a.pending.is_some());
     let button = text_button("codec-prepare", if busy { "Encoding…" } else { "Codec preview" }, Some(CYAN()))
         .help("Prepare up to ten seconds from the edit cursor for loudness-matched playback")
-        .on_press_tx(|s: &mut State, tx: &mut Tx| {
+        .on_press(|s: &mut State, tx: &mut Tx| {
             if s.audition.as_ref().is_some_and(|a| a.pending.is_some()) { return }
             let menu = CODECS.iter().enumerate().fold(PopupMenu::new(), |m, (i, (name, _))| m.item(PopupItem::new(i.to_string(), *name)));
             tx.popup_menu(menu, "codec-prepare", |s: &mut State, pick, _| {

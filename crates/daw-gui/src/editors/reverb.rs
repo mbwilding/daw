@@ -431,7 +431,7 @@ pub fn view<S: FxHost>(s: &S, owner: Option<TrackId>, slot: usize, r: &Reverb) -
         band_card(s, owner, slot, &b, r),
         group("Output", knobs_in::<S>(owner, slot, &b, [12, 13, 14], TEAL())),
     ]));
-    let matching = s.opens_files().then(|| fx_kit::action(&format!("reverb-match-{slot}"), "Match IR…", "Set the reverb to sound like an impulse response file", 104.0).on_press_tx(move |s: &mut S, tx: &mut Tx| pick_impulse(s, tx, owner, slot)));
+    let matching = s.opens_files().then(|| fx_kit::action(&format!("reverb-match-{slot}"), "Match IR…", "Set the reverb to sound like an impulse response file", 104.0).on_press(move |s: &mut S, tx: &mut Tx| pick_impulse(s, tx, owner, slot)));
     let keys = fx_kit::toggle(&format!("reverb-piano-{slot}"), "Piano", s.ui().reverb_piano, TEAL(), "Show a keyboard along the display, and move bands from note to note", |s: &mut S| s.ui_mut().reverb_piano = !s.ui_mut().reverb_piano);
     let ranges = post.then(|| fx_kit::choices(&format!("reverb-range-{slot}"), &["±30 dB", "±18 dB", "±9 dB"], s.ui().reverb_range.min(RANGES.len() - 1), None, |s: &mut S, k| s.ui_mut().reverb_range = k));
     editor(s, owner, slot, shown, bar([layer, keys].into_iter().chain(ranges), matching), cards)

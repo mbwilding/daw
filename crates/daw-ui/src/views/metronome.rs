@@ -109,11 +109,11 @@ fn voice(s: &State, first: bool) -> El {
                 .child(
                     kit::text_button(&format!("click-{id}-sample"), &file_name(p), Some(if missing { AMBER() } else { CYAN() }))
                         .help(if missing { format!("{} isn't there, so the tone plays", p.display()) } else { p.display().to_string() })
-                        .on_press_tx(move |s: &mut State, tx: &mut Tx| s.choose_click_sample(first, tx)),
+                        .on_press(move |s: &mut State, tx: &mut Tx| s.choose_click_sample(first, tx)),
                 )
                 .child(kit::text_button(&format!("click-{id}-tone"), "Tone", None).help("Use the tone instead").on_press(move |s: &mut State| s.metronome_with(|m| sound_mut(m, first).sample = None)))
         }
-        None => kit::text_button(&format!("click-{id}-sample"), "Sample…", None).help("Play an audio file instead of the tone").on_press_tx(move |s: &mut State, tx: &mut Tx| s.choose_click_sample(first, tx)),
+        None => kit::text_button(&format!("click-{id}-sample"), "Sample…", None).help("Play an audio file instead of the tone").on_press(move |s: &mut State, tx: &mut Tx| s.choose_click_sample(first, tx)),
     };
     col()
         .gap(8.0)

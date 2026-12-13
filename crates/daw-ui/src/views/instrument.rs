@@ -138,7 +138,7 @@ pub fn empty(id: TrackId) -> El {
                 .gap(8.0)
                 .child(text_button("add-synth", "Synthesizer", Some(VIOLET())).on_press(move |s: &mut State| s.add_instrument(id, "Synthesizer")))
                 .child(text_button("add-sampler", "Sampler", Some(CYAN())).on_press(move |s: &mut State| s.add_instrument(id, "Sampler")))
-                .child(text_button("add-instrument-plugin", "Plugin…", None).on_press_tx(move |s: &mut State, tx: &mut rune_ui::Tx| super::fx::instrument_menu(s, id, "add-instrument-plugin", tx))),
+                .child(text_button("add-instrument-plugin", "Plugin…", None).on_press(move |s: &mut State, tx: &mut rune_ui::Tx| super::fx::instrument_menu(s, id, "add-instrument-plugin", tx))),
         )
 }
 

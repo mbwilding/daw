@@ -325,10 +325,10 @@ pub fn view(s: &State, props: &ItemProps) -> El {
             .child(
                 row()
                     .gap(8.0)
-                    .children(folder.map(|f| kit::text_button("props-reveal", "Show in folder", None).help("Open the folder the source is in").on_press_tx(move |_: &mut State, tx: &mut Tx| {
+                    .children(folder.map(|f| kit::text_button("props-reveal", "Show in folder", None).help("Open the folder the source is in").on_press(move |_: &mut State, tx: &mut Tx| {
                         let _ = tx.open_path(f.clone());
                     })))
-                    .child(kit::text_button("props-replace", "Replace…", None).help("Play another file in place of this one").on_press_tx(|s: &mut State, tx: &mut Tx| s.replace_source(tx))),
+                    .child(kit::text_button("props-replace", "Replace…", None).help("Play another file in place of this one").on_press(|s: &mut State, tx: &mut Tx| s.replace_source(tx))),
             )
     });
     let source_secs = item.source_key().and_then(|k| s.media.get(&k)).map(|c| c.secs());

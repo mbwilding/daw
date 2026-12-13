@@ -83,7 +83,7 @@ pub fn view<S: FxHost>(s: &S, owner: Option<TrackId>, slot: usize, c: &Convoluti
         .cursor(if s.ui().fx_grab.is_some() { Cursor::Grabbing } else { Cursor::Crosshair })
         .on_drag(move |s: &mut S, d: &mut Drag, tx: &mut Tx| grab(s, d, tx, owner, slot, "Drag", hit, apply))
         .mod_drops::<S>(owner, slot, |b, _, _| fx_kit::param_named(b, "Mix"));
-    let load = s.opens_files().then(|| fx_kit::action(&format!("conv-load-{slot}"), "Load IR…", "Choose an impulse response file to play the sound through", 96.0).on_press_tx(move |s: &mut S, tx: &mut Tx| pick(s, tx, owner, slot)));
+    let load = s.opens_files().then(|| fx_kit::action(&format!("conv-load-{slot}"), "Load IR…", "Choose an impulse response file to play the sound through", 96.0).on_press(move |s: &mut S, tx: &mut Tx| pick(s, tx, owner, slot)));
     let builtin = picker(&format!("conv-impulse-{slot}"), &Impulse::ALL, Impulse::name, c.impulse, Some(CYAN()), move |s: &mut S, v| s.use_builtin_impulse(owner, slot, v));
     let sync = toggle(&format!("conv-sync-{slot}"), "Sync", c.predelay_sync, CYAN(), "Predelay follows the tempo", move |s: &mut S| change::<Convolution>(s, owner, slot, "Predelay sync", Gesture::Step, |c| c.predelay_sync = !c.predelay_sync));
     let min = toggle(&format!("conv-min-{slot}"), "Minimum phase", c.min_phase, CYAN(), "Move the response's energy to its start, keeping its tone, for a tighter attack", move |s: &mut S| {

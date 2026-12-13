@@ -642,7 +642,7 @@ fn routing(s: &State, shown: &[&Track], g: Geo) -> El {
 }
 
 fn routing_toggle(label: &str) -> El {
-    kit::text_button("mixer-routing", label, None).help("Show or hide the routing cables").on_press_tx(|s: &mut State, tx: &mut rune_ui::Tx| super::menus::pick(s, "mixer-routing", tx))
+    kit::text_button("mixer-routing", label, None).help("Show or hide the routing cables").on_press(|s: &mut State, tx: &mut rune_ui::Tx| super::menus::pick(s, "mixer-routing", tx))
 }
 
 fn routing_folded() -> El {
@@ -702,7 +702,7 @@ fn insert_list(s: &State, fx: &[FxSlot], owner: &str, id: Option<TrackId>, g: Ge
             .role("button")
             .label(format!("Add insert to {owner}"))
             .child(text("+").font(SMALL).color(GHOST()))
-            .on_press_tx(move |s: &mut State, tx: &mut rune_ui::Tx| s.open_fx_picker(id, tx));
+            .on_press(move |s: &mut State, tx: &mut rune_ui::Tx| s.open_fx_picker(id, tx));
     let list = crate::kit::scroll_bar(col().key(g.key(&format!("inserts-{}", id.map_or(0, |t| t.0)))).gap(4.0).grow(1.0).min_h(0.0).scroll(rune_ui::ScrollSpec::default()).children(slots).child(add));
     let power = super::fx_chain::chain_switch(s, id, &g.key(&format!("inserts-power-{}", id.map_or(0, |t| t.0))));
     let title = row().h(22.0).center_y().justify_between().child(caption("Inserts")).children(power);
@@ -726,7 +726,7 @@ fn send_list(s: &State, t: Option<&Track>, color: Color, base: &str) -> El {
             .role("button")
             .label(format!("Add a send from {}", t.name))
             .child(text("+").font(SMALL).color(DIM()))
-            .on_press_tx(move |s: &mut State, tx: &mut Tx| super::dock::add_send_menu(s, id, &anchor, tx))
+            .on_press(move |s: &mut State, tx: &mut Tx| super::dock::add_send_menu(s, id, &anchor, tx))
     });
     let list = sends.iter().take(SHOWN).map(|snd| {
         let id = t.map(|t| t.id).unwrap_or(TrackId(0));
@@ -900,7 +900,7 @@ fn strip(s: &State, spec: StripSpec, width: f32, g: Geo) -> El {
             Some(tid) => {
                 let key = g.part("strip-color", &key);
                 let anchor = key.clone();
-                el().key(key).w_full().h(6.0).radius(3.0).fill(color).box_shadow(glow(color, 14.0, 0.9)).hover_fill(color.mix(fg(1.0), 0.3)).cursor(rune_ui::Cursor::Pointer).role("button").label(format!("{name} color")).help("Click to color this track, or every selected track when it's one of them; Ctrl or Shift click selects").on_press_tx(move |s: &mut State, tx: &mut Tx| s.color_bar_press(tid, anchor.clone(), tx.mods()))
+                el().key(key).w_full().h(6.0).radius(3.0).fill(color).box_shadow(glow(color, 14.0, 0.9)).hover_fill(color.mix(fg(1.0), 0.3)).cursor(rune_ui::Cursor::Pointer).role("button").label(format!("{name} color")).help("Click to color this track, or every selected track when it's one of them; Ctrl or Shift click selects").on_press(move |s: &mut State, tx: &mut Tx| s.color_bar_press(tid, anchor.clone(), tx.mods()))
             }
             None => el().w_full().h(4.0).radius(2.0).fill(color).box_shadow(glow(color, 14.0, 0.9)),
         })
@@ -921,7 +921,7 @@ fn strip(s: &State, spec: StripSpec, width: f32, g: Geo) -> El {
     if let Some(tid) = id {
         card = card
             .on_secondary_press(move |s: &mut State, at, tx| menus::mixer_context(s, tid, at, tx))
-            .on_double_press_tx(move |s: &mut State, tx: &mut Tx| {
+            .on_double_press(move |s: &mut State, tx: &mut Tx| {
                 if crate::mouse::act_for(&s.settings, "mcp-double", tx.mods()) == crate::mouse::Act::ZoomTrack {
                     s.select_tracks(&[tid]);
                     if let menus::Ran::Ui(ui) = s.zoom_to_track(tid) {

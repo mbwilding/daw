@@ -14,7 +14,7 @@ pub fn view(s: &State) -> El {
             .center()
             .gap(4.0)
             .child(empty_state(icon::LINES, "No script panels", "A script with fn panel() lays out buttons, sliders and toggles here, each running part of the script.").grow(0.0))
-            .child(text_button("panels-new", "New panel script", Some(TEAL())).on_press_tx(|s: &mut State, tx: &mut Tx| super::menus::pick(s, "script-panel-new", tx)));
+            .child(text_button("panels-new", "New panel script", Some(TEAL())).on_press(|s: &mut State, tx: &mut Tx| super::menus::pick(s, "script-panel-new", tx)));
     }
     let panels = s.panels.iter().map(|p| panel(s, p));
     crate::kit::scroll_bar(col().key("script-panels").grow(1.0).min_h(0.0).padding(18.0).gap(22.0).scroll(rune_ui::ScrollSpec::default()).children(panels))
@@ -47,11 +47,11 @@ fn control(s: &State, script: &str, k: usize, c: &Control) -> El {
     let name = script.to_string();
     match c {
         Control::Text { text: t } => text(t.clone()).font(BODY).color(TEXT_2()).wrap(),
-        Control::Button { label, .. } => row().child(text_button(&key, label, None).on_press_tx(move |s: &mut State, tx: &mut Tx| used(s, &name, k, 0.0, Gesture::Step, Some(tx)))),
+        Control::Button { label, .. } => row().child(text_button(&key, label, None).on_press(move |s: &mut State, tx: &mut Tx| used(s, &name, k, 0.0, Gesture::Step, Some(tx)))),
         Control::Toggle { label, on, .. } => row()
             .gap(10.0)
             .center_y()
-            .child(chip(&key, if *on { "On" } else { "Off" }, *on, TEAL(), label.clone(), 44.0).on_press_tx(move |s: &mut State, tx: &mut Tx| used(s, &name, k, 0.0, Gesture::Step, Some(tx))))
+            .child(chip(&key, if *on { "On" } else { "Off" }, *on, TEAL(), label.clone(), 44.0).on_press(move |s: &mut State, tx: &mut Tx| used(s, &name, k, 0.0, Gesture::Step, Some(tx))))
             .child(text(label.clone()).font(BODY).color(TEXT_2())),
         Control::Slider { label, min, max, value, .. } => {
             let v = s.panel_drag.as_ref().filter(|d| d.script == script && d.control == k).map_or(*value, |d| d.value);

@@ -95,7 +95,7 @@ pub fn tabs(s: &State, owner: Option<TrackId>, slot: usize) -> El {
     });
     let hid = m.sources.iter().filter(|src| !shown(src)).count();
     let more = (hid > 0).then(|| text_button("mod-hidden", &format!("{hid} hidden"), None).help("Show every modulation source").on_press(|s: &mut State| super::modulation_flow::toggle(s, super::modulation_flow::Pref::Hide)));
-    let add = text_button("mod-add", "+ Modulation", None).on_press_tx(move |s: &mut State, tx: &mut Tx| {
+    let add = text_button("mod-add", "+ Modulation", None).on_press(move |s: &mut State, tx: &mut Tx| {
         let full = modulation(s, owner, slot).sources.len() >= SOURCES;
         let menu = SourceKind::KINDS.iter().fold(PopupMenu::new(), |menu, k| menu.item(PopupItem::new(*k, *k).enabled(!full)));
         tx.popup_menu(crate::keys::hint(&s.settings, super::modulation_flow::menu(s, menu.separator())), "mod-add", move |s: &mut State, picked, _| {
@@ -161,7 +161,7 @@ fn name_field(s: &State, owner: Option<TrackId>, slot: usize, i: usize, name: &s
         return crate::kit::field::rename(crate::kit::field::inline("mod-rename", &s.rename, |s: &mut State| &mut s.rename).w(120.0), finish_source_rename, |s: &mut State| s.renaming_source = None);
     }
     let name = name.to_string();
-    text_button(&format!("mod-rename-{i}"), "Rename", None).on_press_tx(move |s: &mut State, tx: &mut Tx| {
+    text_button(&format!("mod-rename-{i}"), "Rename", None).on_press(move |s: &mut State, tx: &mut Tx| {
         s.rename = rune_ui::TextEdit::new(name.clone());
         s.renaming_source = Some((owner, slot, i));
         tx.focus("mod-rename", true);

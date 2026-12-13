@@ -63,11 +63,11 @@ pub fn body(s: &State, owner: Option<TrackId>, base: &str) -> El {
         .child(kit::caption("Sends"))
         .children(sends)
         .children(t.sends.is_empty().then(|| text("No sends").font(SMALL).color(FAINT())))
-        .child(row().child(kit::text_button(&add_send, "Add send…", None).on_press_tx(move |s: &mut State, tx: &mut Tx| super::dock::add_send_menu(s, id, &add_send, tx))))
+        .child(row().child(kit::text_button(&add_send, "Add send…", None).on_press(move |s: &mut State, tx: &mut Tx| super::dock::add_send_menu(s, id, &add_send, tx))))
         .child(kit::caption("Receives"))
         .children(receives.is_empty().then(|| text("No receives").font(SMALL).color(FAINT())))
         .children(receives)
-        .child(row().child(kit::text_button(&add_recv, "Add receive…", None).on_press_tx(move |s: &mut State, tx: &mut Tx| add_receive_menu(s, id, &add_recv, tx))))
+        .child(row().child(kit::text_button(&add_recv, "Add receive…", None).on_press(move |s: &mut State, tx: &mut Tx| add_receive_menu(s, id, &add_recv, tx))))
         .child(outputs(s, Some(id), &t.output.pairs, base))
         .children(plugin_out(s, t, base))
 }
@@ -301,7 +301,7 @@ fn outputs(s: &State, owner: Option<TrackId>, outs: &[HwOut], base: &str) -> El 
         .child(kit::caption("Hardware outputs"))
         .children(rows)
         .children(outs.is_empty().then(|| text("None").font(SMALL).color(FAINT())))
-        .child(row().child(kit::text_button(&add, "Add hardware output…", None).on_press_tx(move |s: &mut State, tx: &mut Tx| {
+        .child(row().child(kit::text_button(&add, "Add hardware output…", None).on_press(move |s: &mut State, tx: &mut Tx| {
             let outs = match owner {
                 Some(id) => s.project.track(id).map(|t| t.output.pairs.as_slice()).unwrap_or(&[]),
                 None => &s.project.master.outputs,

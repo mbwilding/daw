@@ -26,7 +26,7 @@ pub fn view(s: &State) -> El {
             if s.catalog.installed(slot.format, r).is_some() && s.engine.as_ref().is_none_or(|e| e.plugin_error(r.instance).is_none()) { continue }
             let title = format!("Replace {} on {name}…", slot.name);
             replace.push(kit::text_button(&format!("report-replace-{}", replace.len()), &title, Some(AMBER()))
-                .on_press_tx(move |s: &mut State, tx: &mut rune_ui::Tx| {
+                .on_press(move |s: &mut State, tx: &mut rune_ui::Tx| {
                     close(s);
                     s.show_fx(owner, k);
                     super::fx_chain::finish(s, super::fx_chain::FxChainUi::Replace(owner, k), tx);

@@ -30,12 +30,12 @@ log = "0.4"
 png = "0.18"
 rtrb = "0.4"
 rustfft = "6.4"
-rune-ui = { package = "rune", git = "https://github.com/anomalyco/rune", rev = "0b5f8c4d0aaeb75abd42df361c7941d06739b0d3", features = ["native-file-dialog"] }
-rune-kit = { git = "https://github.com/anomalyco/rune", rev = "0b5f8c4d0aaeb75abd42df361c7941d06739b0d3", default-features = false }
+rune-ui = { package = "rune", git = "https://github.com/anomalyco/rune", rev = "36ff579e55a9bbbfafdf0d32c4329ae7b296aa1e", features = ["native-file-dialog"] }
+rune-kit = { git = "https://github.com/anomalyco/rune", rev = "36ff579e55a9bbbfafdf0d32c4329ae7b296aa1e", default-features = false }
 # The same rune for the web remote (crates/daw-remote), without the desktop-only features.
-rune-web = { package = "rune", git = "https://github.com/anomalyco/rune", rev = "0b5f8c4d0aaeb75abd42df361c7941d06739b0d3", default-features = false, features = ["embedded-fonts"] }
+rune-web = { package = "rune", git = "https://github.com/anomalyco/rune", rev = "36ff579e55a9bbbfafdf0d32c4329ae7b296aa1e", default-features = false, features = ["embedded-fonts"] }
 # The same rune for the plugins' editors (crates/daw-plugins), drawing inside a host's window.
-rune-plugin = { package = "rune", git = "https://github.com/anomalyco/rune", rev = "0b5f8c4d0aaeb75abd42df361c7941d06739b0d3", default-features = false, features = ["embedded-fonts"] }
+rune-plugin = { package = "rune", git = "https://github.com/anomalyco/rune", rev = "36ff579e55a9bbbfafdf0d32c4329ae7b296aa1e", default-features = false, features = ["embedded-fonts"] }
 schemars = "1.2"
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
@@ -83,12 +83,8 @@ opt-level = "z"
 strip = "debuginfo"
 
 [patch.crates-io]
-accesskit_atspi_common = { git = "https://github.com/anomalyco/rune", rev = "0b5f8c4d0aaeb75abd42df361c7941d06739b0d3" }
-accesskit_macos = { git = "https://github.com/anomalyco/rune", rev = "0b5f8c4d0aaeb75abd42df361c7941d06739b0d3" }
-accesskit_unix = { git = "https://github.com/anomalyco/rune", rev = "0b5f8c4d0aaeb75abd42df361c7941d06739b0d3" }
-accesskit_windows = { git = "https://github.com/anomalyco/rune", rev = "0b5f8c4d0aaeb75abd42df361c7941d06739b0d3" }
-naga = { git = "https://github.com/anomalyco/rune", rev = "0b5f8c4d0aaeb75abd42df361c7941d06739b0d3" }
-parley_engine = { git = "https://github.com/anomalyco/rune", rev = "0b5f8c4d0aaeb75abd42df361c7941d06739b0d3" }
-sctk-adwaita = { git = "https://github.com/anomalyco/rune", rev = "0b5f8c4d0aaeb75abd42df361c7941d06739b0d3" }
-wgpu-hal = { git = "https://github.com/anomalyco/rune", rev = "0b5f8c4d0aaeb75abd42df361c7941d06739b0d3" }
-winit = { git = "https://github.com/anomalyco/rune", rev = "0b5f8c4d0aaeb75abd42df361c7941d06739b0d3" }
+naga = { git = "https://github.com/anomalyco/rune", rev = "36ff579e55a9bbbfafdf0d32c4329ae7b296aa1e" }
+parley_engine = { git = "https://github.com/anomalyco/rune", rev = "36ff579e55a9bbbfafdf0d32c4329ae7b296aa1e" }
+sctk-adwaita = { git = "https://github.com/anomalyco/rune", rev = "36ff579e55a9bbbfafdf0d32c4329ae7b296aa1e" }
+wgpu-hal = { git = "https://github.com/anomalyco/rune", rev = "36ff579e55a9bbbfafdf0d32c4329ae7b296aa1e" }
+winit = { git = "https://github.com/anomalyco/rune", rev = "36ff579e55a9bbbfafdf0d32c4329ae7b296aa1e" }

@@ -281,7 +281,7 @@ pub fn view(s: &State, owner: Option<TrackId>, slot: usize, h: f32) -> Option<El
     };
     let search = kit::field::search("model-search", &lib.search, "Search models", |s: &mut State| &mut s.models.search).grow(1.0);
     let reading = lib.scan.is_some().then(|| text("Reading your folders…").font(SMALL).color(FAINT()));
-    let folder = fx_kit::action("model-folder", "Add folder…", "Add a folder of NAM models to the library", 100.0).on_press_tx(add_folder);
+    let folder = fx_kit::action("model-folder", "Add folder…", "Add a folder of NAM models to the library", 100.0).on_press(add_folder);
     let close = fx_kit::action("model-close", "\u{2715}", "Close the library", 30.0).on_press(move |s: &mut State| s.toggle_library(owner, slot));
     Some(
         col()

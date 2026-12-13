@@ -134,7 +134,7 @@ fn footer(s: &State, w: &Watch, running: bool) -> El {
     } else {
         let folder = s.render_stats.first().and_then(|r| r.path.parent()).filter(|d| d.exists()).map(|d| d.to_path_buf());
         folder
-            .map(|dir| kit::text_button("render-progress-folder", "Open folder", None).on_press_tx(move |_: &mut State, tx: &mut Tx| {
+            .map(|dir| kit::text_button("render-progress-folder", "Open folder", None).on_press(move |_: &mut State, tx: &mut Tx| {
                 let _ = tx.open_path(dir.clone());
             }))
             .into_iter()

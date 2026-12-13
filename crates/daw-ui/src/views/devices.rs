@@ -162,7 +162,7 @@ pub fn row_el(s: &State, d: &Device) -> El {
         .opacity(if usable { 1.0 } else { 0.45 })
         .fill(if selected { CYAN().alpha(0.08) } else { fg(0.0) })
         .border(1.0, if selected { CYAN().alpha(0.35) } else { fg(0.0) })
-        .on_press_tx({
+        .on_press({
             let kind = d.kind.clone();
             let key = format!("device-{}", d.key());
             move |s: &mut State, tx: &mut rune_ui::Tx| {

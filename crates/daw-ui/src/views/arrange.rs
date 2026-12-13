@@ -856,7 +856,7 @@ fn color_bar(id: TrackId, name: &str, color: Color, audible: bool, selected: boo
         .role("button")
         .label(format!("{name} color"))
         .help("Click to color this track, or every selected track when it's one of them; Ctrl or Shift click selects")
-        .on_press_tx(move |s: &mut State, tx: &mut Tx| s.color_bar_press(id, anchor.clone(), tx.mods()))
+        .on_press(move |s: &mut State, tx: &mut Tx| s.color_bar_press(id, anchor.clone(), tx.mods()))
 }
 
 fn header(s: &State, t: &Track, info: RowInfo) -> El {
@@ -901,7 +901,7 @@ fn header(s: &State, t: &Track, info: RowInfo) -> El {
         .child(
             chip(&format!("fx-{}", id.0), "FX", !t.fx.is_empty(), CYAN(), format!("{} FX chain: Ctrl click to bypass it, Alt click to clear it, drag onto another track to copy it (Shift to move)", t.name), 30.0)
                 .opacity(if !t.fx.is_empty() && t.fx.iter().all(|f| f.bypass) { 0.5 } else { 1.0 })
-                .on_press_tx(move |s: &mut State, tx: &mut Tx| {
+                .on_press(move |s: &mut State, tx: &mut Tx| {
                     let m = tx.mods();
                     if m.alt {
                         s.clear_chain(id);
@@ -1537,7 +1537,7 @@ fn item_el(s: &State, t: &Track, index: usize, info: &RowInfo, rows: &Rc<[TrackI
         .children((w >= 30.0).then(|| fade_handle(r, DragMode::FadeOut, item.fade_shapes()[1], w - len_w(s, item.fade_out), w, h, dragging.is_some_and(|d| d.mode == DragMode::FadeOut), rows)).into_iter().flatten())
         .children((w >= 30.0).then(|| xfade_handle(s, t, index, item, dragged, h, rows)).flatten())
         .on_drag(drag_handler(r, DragMode::Move, rows.clone()))
-        .on_double_press_tx(move |s: &mut State, tx: &mut Tx| match mouse::act_for(&s.settings, "item-double", tx.mods()) {
+        .on_double_press(move |s: &mut State, tx: &mut Tx| match mouse::act_for(&s.settings, "item-double", tx.mods()) {
             Act::Open => {
                 s.item = Some(r);
                 if is_midi {
@@ -1769,7 +1769,7 @@ fn fade_handle(r: ItemRef, mode: DragMode, shape: daw_core::Fade, at: f32, w: f3
     let grab = move |e: El, rows: &Rc<[TrackId]>| {
         e.cursor(Cursor::ResizeEw)
             .on_drag(drag_handler(r, mode, rows.clone()))
-            .on_double_press_tx(move |s: &mut State, tx: &mut Tx| match mouse::act_for(&s.settings, "fade-double", tx.mods()) {
+            .on_double_press(move |s: &mut State, tx: &mut Tx| match mouse::act_for(&s.settings, "fade-double", tx.mods()) {
                 Act::FadeProps => s.open_item_props(r),
                 Act::XfadeEditor => s.open_crossfade_editor(r, out),
                 _ => {}
@@ -2144,7 +2144,7 @@ fn xfade_handle(s: &State, t: &Track, index: usize, right: &Item, dragged: Optio
             .cursor(Cursor::ResizeEw)
             .child(if held { face } else { face.group_opacity(0.0, 1.0) })
             .on_drag(drag_handler(r, DragMode::Xfade, rows.clone()))
-            .on_double_press_tx(move |s: &mut State, tx: &mut Tx| match mouse::act_for(&s.settings, "xfade-double", tx.mods()) {
+            .on_double_press(move |s: &mut State, tx: &mut Tx| match mouse::act_for(&s.settings, "xfade-double", tx.mods()) {
                 Act::XfadeEditor => s.open_crossfade_editor(r, false),
                 Act::ResetXfade => s.reset_crossfade(r, false),
                 Act::FadeProps => s.open_item_props(r),
@@ -2353,7 +2353,7 @@ fn take_markers(s: &State, r: ItemRef, item: &Item, w: f32, h: f32, rows: &Rc<[T
                     .role("slider")
                     .label(format!("{name}: drag to move, double click to rename, right click for options"))
                     .on_drag(drag_handler(r, DragMode::TakeMarker(k), rows.clone()))
-                    .on_double_press_tx(move |s: &mut State, tx: &mut Tx| s.start_take_marker_rename(r, k, tx))
+                    .on_double_press(move |s: &mut State, tx: &mut Tx| s.start_take_marker_rename(r, k, tx))
                     .on_secondary_press(move |s: &mut State, at, tx| take_marker_menu(s, r, k, at, tx)),
             )
         })
@@ -3101,7 +3101,7 @@ fn lane(s: &State, t: &Track, info: &RowInfo, rows: &Rc<[TrackId]>, dragged: Opt
                     .hover_fill(if lane.plays { color.alpha(0.7) } else { fg(0.1) })
                     .label(format!("Lane {name}: click to play it alone, Ctrl click to play it as well or not"))
                     .child(text(name.into_owned()).font(TINY).color(if lane.plays { TEXT() } else { DIM() }))
-                    .on_press_tx(move |s: &mut State, tx: &mut Tx| {
+                    .on_press(move |s: &mut State, tx: &mut Tx| {
                         let add = tx.mods().ctrl || tx.mods().cmd;
                         s.play_fixed_lane(id, k, add);
                     }),
@@ -3580,7 +3580,7 @@ fn track_row(s: &State, t: &Track, rows: &Rc<[TrackId]>, info: &RowInfo, dragged
         .key(format!("track-{}", id.0))
         .w_full()
         .h(row_h)
-        .on_press_tx(move |s: &mut State, tx: &mut Tx| s.click_track(id, tx.mods()))
+        .on_press(move |s: &mut State, tx: &mut Tx| s.click_track(id, tx.mods()))
         .on_secondary_press(move |s: &mut State, at, tx| menus::track_context(s, id, at, tx))
         .child(header(s, t, *info).on_drag(move |s: &mut State, d: &mut Drag, tx: &mut Tx| {
             if d.phase == Phase::Down && crate::kit::double(d.clicks) {
@@ -3755,7 +3755,7 @@ fn snap_button(s: &State) -> El {
         .hover_fill(fg(0.08))
         .role("button")
         .label("Grid")
-        .on_press_tx(move |_: &mut State, tx: &mut Tx| {
+        .on_press(move |_: &mut State, tx: &mut Tx| {
             tx.popup_menu(crate::grid::menu(grid), "snap", |s: &mut State, picked, _| {
                 if let Some(g) = picked.and_then(|v| Grid::parse(v.trim_start_matches("grid-"))) {
                     s.grid = g;

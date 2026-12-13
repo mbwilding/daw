@@ -11,7 +11,7 @@ use rune_ui::{El, PopupMenu, Tx, col, row, text};
 
 pub fn full_screen_button(on: bool) -> El {
     let (icon, aria) = if on { (crate::kit::icon::EXIT_FULL_SCREEN, "Leave full screen (Escape)") } else { (crate::kit::icon::FULL_SCREEN, "Fill the screen with this editor") };
-    crate::kit::ghost_button("fx-full", icon, 28.0, aria).on_press_tx(|s: &mut State, tx: &mut Tx| super::menus::pick(s, "fx-full", tx))
+    crate::kit::ghost_button("fx-full", icon, 28.0, aria).on_press(|s: &mut State, tx: &mut Tx| super::menus::pick(s, "fx-full", tx))
 }
 
 /// The app's editor around an effect: its name, presets and A/B, the modulation tabs and

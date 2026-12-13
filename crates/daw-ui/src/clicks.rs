@@ -198,11 +198,11 @@ pub fn properties(s: &State, item: &Item, c: &ClickSource) -> El {
                     .child(
                         kit::text_button(&format!("click-sample-{k}"), &kit::shown(p), Some(if missing { AMBER() } else { CYAN() }))
                             .help(if missing { format!("{} isn't here, so the tone plays", p.display()) } else { p.display().to_string() })
-                            .on_press_tx(move |s: &mut State, tx: &mut Tx| s.choose_click_source_sample(k, tx)),
+                            .on_press(move |s: &mut State, tx: &mut Tx| s.choose_click_source_sample(k, tx)),
                     )
                     .child(kit::text_button(&format!("click-tone-{k}"), "Tone", None).help("Play the tone instead").on_press(move |s: &mut State| s.change_click("Click sample", Gesture::Step, |c| c.sounds[k].sample = None)))
             }
-            None => kit::text_button(&format!("click-sample-{k}"), "Sample…", None).help("Play an audio file instead of the tone").on_press_tx(move |s: &mut State, tx: &mut Tx| s.choose_click_source_sample(k, tx)),
+            None => kit::text_button(&format!("click-sample-{k}"), "Sample…", None).help("Play an audio file instead of the tone").on_press(move |s: &mut State, tx: &mut Tx| s.choose_click_source_sample(k, tx)),
         };
         row().w_full().gap(8.0).center_y().child(text(letter.to_string()).font(BODY).color(TEXT_2()).w(14.0)).child(pitch).child(sample)
     }));

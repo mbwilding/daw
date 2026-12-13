@@ -215,7 +215,7 @@ pub fn view(s: &State, d: &Dialog) -> El {
             .child(kit::scroll_bar(list));
     }
     card = card.child(kit::dialog_actions([
-        text_button("import-browse", "Browse…", None).on_press_tx(browse),
+        text_button("import-browse", "Browse…", None).on_press(browse),
         text_button("import-dismiss", "Not now", None).on_press(dismiss),
         text_button("import-apply", "Import selected", Some(CYAN())).on_press(|s: &mut State| {
             if let Some(mut dialog) = s.settings_import.take() && let Err(e) = s.apply_import(&dialog) {

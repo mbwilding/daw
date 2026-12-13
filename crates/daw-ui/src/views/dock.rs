@@ -269,7 +269,7 @@ pub fn view(s: &State, mixer_geo: mixer::Geo) -> El {
         .center_y()
         .child(kit::scroll_bar_x(tabs(s).key("dock-tab-list").min_w(0.0).shrink().scroll_x()))
         .child({
-            kit::text_button("dock-more", "More ▾", None).help("Open another panel or change how tab heights are remembered").on_press_tx(|s: &mut State, tx: &mut Tx| {
+            kit::text_button("dock-more", "More ▾", None).help("Open another panel or change how tab heights are remembered").on_press(|s: &mut State, tx: &mut Tx| {
                 let menu = s.more_panels().fold(PopupMenu::new(), |m, p| m.item(PopupItem::new(p.id(), p.name())));
                 let menu = menu.separator().item(height_option(s));
                 tx.popup_menu(menu, "dock-more", |s: &mut State, id: Option<&str>, _| {
@@ -284,7 +284,7 @@ pub fn view(s: &State, mixer_geo: mixer::Geo) -> El {
         .child(el().grow(1.0))
         .children(shown.then(|| {
             let p = s.dock;
-            kit::ghost_button("dock-float", icon::POP_OUT, 28.0, "Open this panel in a window of its own").on_press_tx(move |s: &mut State, tx: &mut Tx| s.float_panel(p, Some(tx)))
+            kit::ghost_button("dock-float", icon::POP_OUT, 28.0, "Open this panel in a window of its own").on_press(move |s: &mut State, tx: &mut Tx| s.float_panel(p, Some(tx)))
         }))
         .child(
             kit::ghost_button("dock-toggle", icon::PANEL_BOTTOM, 28.0, if s.settings.hide_dock { "Show the bottom panel (Alt+D)" } else { "Hide the bottom panel (Alt+D)" })

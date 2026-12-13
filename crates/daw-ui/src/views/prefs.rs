@@ -520,11 +520,11 @@ fn row_el(p: &Prefs, r: Row, n: usize) -> Option<El> {
         Row::Text(t) => text(t).font(BODY).color(TEXT_2()).wrap(),
         Row::Toggle { id, title, on, enabled } => {
             let face = kit::field::tick_face(&format!("pref-{id}"), on, false, &title, enabled);
-            if enabled { face.on_press_tx(move |s: &mut State, tx: &mut Tx| pick(s, &id, tx)) } else { face }
+            if enabled { face.on_press(move |s: &mut State, tx: &mut Tx| pick(s, &id, tx)) } else { face }
         }
         Row::Button { id, title, enabled } => {
             let b = kit::text_button(&format!("pref-{id}"), &title, None);
-            let b = if enabled { b.on_press_tx(move |s: &mut State, tx: &mut Tx| pick(s, &id, tx)) } else { b.opacity(0.45) };
+            let b = if enabled { b.on_press(move |s: &mut State, tx: &mut Tx| pick(s, &id, tx)) } else { b.opacity(0.45) };
             row().child(b)
         }
         Row::Choice { title, menu, enabled } => {
@@ -533,7 +533,7 @@ fn row_el(p: &Prefs, r: Row, n: usize) -> Option<El> {
             let anchor = key.clone();
             let face = kit::picker::face(&key, &value, 260.0).label(format!("{title}: {value}"));
             let face = if enabled {
-                face.on_press_tx(move |s: &mut State, tx: &mut Tx| {
+                face.on_press(move |s: &mut State, tx: &mut Tx| {
                     tx.popup_menu(crate::keys::hint(&s.settings, menu.clone()), anchor.clone(), |s: &mut State, picked, tx| {
                         if let Some(id) = picked {
                             pick(s, id, tx);

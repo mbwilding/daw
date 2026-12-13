@@ -102,7 +102,7 @@ fn report(s: &mut State, done: Result<(), String>) {
 
 /// A face that opens a part's preset menu.
 fn opener(key: &str, face: El, at: At) -> El {
-    face.key(key).role("button").focusable(true).on_press_tx(move |s: &mut State, tx: &mut Tx| {
+    face.key(key).role("button").focusable(true).on_press(move |s: &mut State, tx: &mut Tx| {
         let m = menu(s, at);
         tx.popup_menu(crate::keys::hint(&s.settings, m), at_key(at), move |s: &mut State, picked, tx| {
             if let Some(id) = picked {

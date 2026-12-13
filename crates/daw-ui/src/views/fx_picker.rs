@@ -125,7 +125,7 @@ pub fn view(s: &State, p: &FxPicker) -> El {
             .label(d.name.clone())
             .child(text(d.name.clone()).font(BODY).color(TEXT()).truncate().grow(1.0).min_w(0.0))
             .child(text(sub).font(SUB).color(FAINT()))
-            .on_press_tx(move |s: &mut State, tx: &mut Tx| s.pick_fx(&kind, tx))
+            .on_press(move |s: &mut State, tx: &mut Tx| s.pick_fx(&kind, tx))
     });
     let empty = list.is_empty().then(|| text("Nothing matches").font(SMALL).color(DIM()).py(10.0));
     let scanning = s.plugin_scan.is_some();

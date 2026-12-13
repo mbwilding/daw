@@ -407,7 +407,7 @@ pub fn view(s: &State, a: &Actions) -> El {
             .child(text(e.name.clone()).font(BODY).color(if enabled { TEXT() } else { GHOST() }).truncate().grow(1.0).min_w(0.0))
             .child(learn)
             .child(keys)
-            .on_press_tx(move |s: &mut State, tx: &mut Tx| {
+            .on_press(move |s: &mut State, tx: &mut Tx| {
                 if enabled {
                     s.run_action(&id, tx);
                 }

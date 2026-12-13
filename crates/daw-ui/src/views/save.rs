@@ -85,7 +85,7 @@ pub fn folder_box(key: &str, folder: &Path, title: &'static str, start: fn(&Stat
         .gap(8.0)
         .center_y()
         .child(row().grow(1.0).min_w(0.0).h(32.0).px(10.0).center_y().radius(8.0).fill(fg(0.04)).border(1.0, fg(0.1)).child(text(kit::shown(folder)).font(BODY).color(TEXT()).truncate()))
-        .child(kit::text_button(key, "Browse…", None).on_press_tx(move |s: &mut State, tx: &mut Tx| {
+        .child(kit::text_button(key, "Browse…", None).on_press(move |s: &mut State, tx: &mut Tx| {
             let options = FileDialogOptions { title: title.into(), directory: start(s), ..FileDialogOptions::default() };
             tx.open_folder(options, move |s: &mut State, r, _| {
                 if let Some(dir) = s.chosen(r) {

@@ -113,11 +113,11 @@ pub fn capture_tools(s: &State, owner: Option<TrackId>, slot: usize, h: f32) -> 
     let library = super::model_library::view(s, owner, slot, h);
     let open = s.models.open == Some((owner, slot));
     let browse = toggle(&format!("amp-library-{slot}"), "Library", open, AMBER(), "Browse the captures built in, your own and the NAM files in your folders, by gear, with search", move |s: &mut State| s.toggle_library(owner, slot));
-    let load = fx_kit::action(&format!("amp-load-{slot}"), "Load capture…", "Choose a NAM model (.nam) to play", 120.0).on_press_tx(move |s: &mut State, tx: &mut Tx| pick_model(s, tx, owner, slot));
+    let load = fx_kit::action(&format!("amp-load-{slot}"), "Load capture…", "Choose a NAM model (.nam) to play", 120.0).on_press(move |s: &mut State, tx: &mut Tx| pick_model(s, tx, owner, slot));
     let name = s.chain(owner).get(slot).is_some_and(|f| f.model.is_some()).then(|| {
         let key = format!("amp-name-{slot}");
         let anchor = key.clone();
-        fx_kit::action(&key, "Name…", "Name the model or its knobs, kept in its file (a copy in your library if it came from elsewhere)", 70.0).on_press_tx(move |s: &mut State, tx: &mut Tx| super::amp_model::naming_menu(s, owner, slot, &anchor, tx))
+        fx_kit::action(&key, "Name…", "Name the model or its knobs, kept in its file (a copy in your library if it came from elsewhere)", 70.0).on_press(move |s: &mut State, tx: &mut Tx| super::amp_model::naming_menu(s, owner, slot, &anchor, tx))
     });
     let capture = fx_kit::action(&format!("amp-gear-{slot}"), "Capture gear…", "Capture real gear patched between an output and an input of the audio device, to play here", 120.0).on_press(move |s: &mut State| s.setup_gear_capture(owner, slot));
     CaptureTools { library, browse, load, more: name.into_iter().chain(super::amp_model::naming(s, owner, slot)).chain([capture]).collect() }

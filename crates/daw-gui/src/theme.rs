@@ -176,7 +176,7 @@ pub fn hsl(h: f32, s: f32, l: f32) -> Color {
 }
 
 pub fn memo<K: std::hash::Hash + PartialEq + Clone + 'static>(key: impl Into<String>, k: K, f: impl FnOnce() -> rune_ui::El) -> rune_ui::El {
-    rune_ui::memo(key, (is_light(), generation(), k), f)
+    rune_ui::memo(key.into(), (is_light(), generation(), k), f)
 }
 
 pub const LABEL: TextStyle = TextStyle::new(10.5, 650.0).tracking(0.9);

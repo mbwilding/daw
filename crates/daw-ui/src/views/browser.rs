@@ -509,7 +509,7 @@ fn entry_row(e: &Entry, selected: bool, playing: bool, show_dir: bool) -> El {
         .hover_fill(fg(0.04))
         .role("button")
         .label(e.name.clone())
-        .on_press_tx(move |s: &mut State, tx: &mut Tx| {
+        .on_press(move |s: &mut State, tx: &mut Tx| {
             let mods = tx.mods();
             let plain = !(mods.shift || mods.cmd || mods.ctrl);
             if show_dir && plain {
@@ -575,7 +575,7 @@ fn rail() -> El {
         .items_center()
         .fill(SIDE().alpha(0.72))
         .child(kit::ghost_button("browser-show", icon::SIDEBAR, 30.0, "Show the browser (Ctrl+Alt+X)").on_press(|s: &mut State| s.toggle_browser()))
-        .child(kit::ghost_button("browser-show-search", icon::SEARCH, 30.0, "Search").on_press_tx(|s: &mut State, tx: &mut Tx| {
+        .child(kit::ghost_button("browser-show-search", icon::SEARCH, 30.0, "Search").on_press(|s: &mut State, tx: &mut Tx| {
             s.toggle_browser();
             tx.focus("browser-search", true);
         }))

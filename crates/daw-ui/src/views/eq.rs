@@ -15,7 +15,7 @@ pub fn match_button(id: Option<TrackId>, slot: usize, busy: bool) -> El {
 
 pub(super) fn match_action(id: Option<TrackId>, slot: usize, busy: bool, key: &'static str, label: &'static str) -> El {
     use crate::eq_match::{DETAIL, MatchReference};
-    daw_gui::fx_kit::action(key, if busy { "Matching…" } else { label }, "Match another track's sound or an audio file's", 96.0).on_press_tx(move |s: &mut State, tx: &mut Tx| {
+    daw_gui::fx_kit::action(key, if busy { "Matching…" } else { label }, "Match another track's sound or an audio file's", 96.0).on_press(move |s: &mut State, tx: &mut Tx| {
         if busy {
             return;
         }

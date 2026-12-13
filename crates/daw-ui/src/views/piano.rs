@@ -2798,8 +2798,8 @@ fn toolbar(s: &State, item: &Item, count: usize) -> El {
             row()
                 .gap(4.0)
                 .center_y()
-                .child(text_button("piano-root", root_label, key.map(|_| VIOLET())).help("The key's root note").on_press_tx(|s: &mut State, tx: &mut Tx| root_menu(s, tx)))
-                .child(text_button("piano-scale", scale_label, key.map(|_| VIOLET())).help("The key's scale").on_press_tx(|s: &mut State, tx: &mut Tx| scale_menu(s, tx)))
+                .child(text_button("piano-root", root_label, key.map(|_| VIOLET())).help("The key's root note").on_press(|s: &mut State, tx: &mut Tx| root_menu(s, tx)))
+                .child(text_button("piano-scale", scale_label, key.map(|_| VIOLET())).help("The key's scale").on_press(|s: &mut State, tx: &mut Tx| scale_menu(s, tx)))
                 .child(
                     chip("piano-key-snap", "Snap", snap, VIOLET(), "Snap new and moved notes to the key", 50.0).on_press(|s: &mut State| match s.project.key {
                         Some(k) => s.set_key(Some(k), !s.project.key_snap),
@@ -2808,9 +2808,9 @@ fn toolbar(s: &State, item: &Item, count: usize) -> El {
                 ),
         )
         .child(chords)
-        .child(text_button("piano-rows", rows, (s.piano.rows != RowView::All).then(CYAN)).help("Which note rows show, as REAPER's note row views").on_press_tx(|s: &mut State, tx: &mut Tx| popup(tx, super::menus::rows_menu(s), "piano-rows")))
-        .child(text_button("piano-channel", &format!("Ch {}", s.piano.channel + 1), None).help("The channel new notes take and names show for").on_press_tx(|s: &mut State, tx: &mut Tx| popup(tx, super::menus::channel_menu(s), "piano-channel")))
-        .child(text_button("midi-notes-menu", "Notes ▾", None).help("Quantize, humanize, transpose and the rest, on the picked notes or all of them").on_press_tx(|s: &mut State, tx: &mut Tx| {
+        .child(text_button("piano-rows", rows, (s.piano.rows != RowView::All).then(CYAN)).help("Which note rows show, as REAPER's note row views").on_press(|s: &mut State, tx: &mut Tx| popup(tx, super::menus::rows_menu(s), "piano-rows")))
+        .child(text_button("piano-channel", &format!("Ch {}", s.piano.channel + 1), None).help("The channel new notes take and names show for").on_press(|s: &mut State, tx: &mut Tx| popup(tx, super::menus::channel_menu(s), "piano-channel")))
+        .child(text_button("midi-notes-menu", "Notes ▾", None).help("Quantize, humanize, transpose and the rest, on the picked notes or all of them").on_press(|s: &mut State, tx: &mut Tx| {
             let menu = crate::keys::hint(&s.settings, super::menus::notes_menu(s));
             tx.popup_menu(menu, "midi-notes-menu", |s: &mut State, picked, tx| {
                 if let Some(id) = picked {
@@ -2894,7 +2894,7 @@ pub fn view(s: &State) -> El {
             .child(canvas(expressions(s, item, shown, selected, kind, color, w)).absolute(0.0, 0.0).size(w, LANE_H))
             .on_drag(move |s: &mut State, d: &mut Drag, _| expr_drag(s, d, kind))
             .on_secondary_press_local(move |s: &mut State, at: rune_ui::PointerEvent, _| expr_erase(s, at.x, at.w, kind)),
-        Lane::Text => super::midi_extras::text_lane(r, item, w, |b| f.x(b)).help("Double click to add a text event at the edit cursor; click one to edit it, right click to delete it").on_double_press_tx(|s: &mut State, tx: &mut Tx| s.ask_text_event(daw_core::midi_text::TextKind::Text, Some(tx))),
+        Lane::Text => super::midi_extras::text_lane(r, item, w, |b| f.x(b)).help("Double click to add a text event at the edit cursor; click one to edit it, right click to delete it").on_double_press(|s: &mut State, tx: &mut Tx| s.ask_text_event(daw_core::midi_text::TextKind::Text, Some(tx))),
     };
     let picker = col()
         .key("piano-lane")
@@ -2905,7 +2905,7 @@ pub fn view(s: &State) -> El {
         .label("Choose the lane")
         .hover_fill(fg(0.05))
         .child(text(lane_label(s, r.track)).font(TINY).color(TEXT_2()).wrap().align(rune_ui::Align::Center).max_w(KEYS_W - 8.0))
-        .on_press_tx(|s: &mut State, tx: &mut Tx| lane_menu(s, tx));
+        .on_press(|s: &mut State, tx: &mut Tx| lane_menu(s, tx));
     let strip = row()
         .grow(1.0)
         .min_w(0.0)
@@ -2967,7 +2967,7 @@ fn event_list(s: &State, item: &Item, anchor: f64) -> El {
             .child(cell(70.0, note_name(n.pitch)))
             .child(vel)
             .child(cell(70.0, (n.channel + 1).to_string()))
-            .on_press_tx(move |s: &mut State, tx: &mut Tx| {
+            .on_press(move |s: &mut State, tx: &mut Tx| {
                 if tx.mods().cmd || tx.mods().ctrl {
                     match s.piano.selected.iter().position(|&k| k == i) {
                         Some(k) => {
