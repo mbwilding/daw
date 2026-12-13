@@ -1119,6 +1119,8 @@ The Track menu, then:
 
 In the order of REAPER 7.86's FX chain menu, with what only a graph of blocks has beside it. The same commands, less the block's own, are under Track > FX > FX chain, acting on the effect the FX tab shows. On a picked block the keys REAPER's FX chain window gives them work too: Ctrl+R, Shift+A, Ctrl+S, Ctrl+Shift+C, Ctrl+C, Ctrl+X, Ctrl+V, Delete, Shift+Delete, Ctrl+B and Ctrl+Alt+B. Ctrl-dragging a block onto a cable copies it there; Enter or a double click on a container shows its effects.
 
+Hover over a cable to see its controls. The inline **+** inserts an effect in series. The violet **+** splits the signal at the cable's source and sends a new path to **Out**, leaving the original path intact. To mix back in before the next effect, right-click the block and choose **Add FX in parallel with this**.
+
 | Item | Cmd |
 | --- | --- |
 | Add FX… | `add` (local) |
@@ -1129,6 +1131,8 @@ In the order of REAPER 7.86's FX chain menu, with what only a graph of blocks ha
 | Move FX out of container (containers) | `fx-container-unwrap` |
 | Back to the chain around this container (inside one) | `fx-container-up` |
 | Duplicate beside | `duplicate` (local) |
+| Add FX in parallel with this… | `parallel` (local) |
+| Send this to a new parallel path… | `split-off` (local) |
 | Hear only the first cable (where cables merge) | `unmerge` (local) |
 | FX chains > Load FX chain… | `fx-chain-load` |
 | FX chains > Load default track FX chain | `fx-chain-load-default` |

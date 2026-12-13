@@ -558,19 +558,13 @@ pub fn panel(s: &State) -> El {
         .children(super::fx_chain::breadcrumb(s, owner))
         .children(super::rigs::naming(s));
     let add = text_button("fx-add", "+ Add", Some(TEAL())).help(if owner.is_some() { "Add an instrument or effect" } else { "Add an effect" }).on_press_tx(move |s: &mut State, tx: &mut Tx| s.open_fx_picker(owner, tx));
-    let parallel = (!s.chain(owner).is_empty()).then(|| {
-        text_button("fx-parallel", "+ Parallel", Some(VIOLET())).help("Add an effect in parallel with the selected one: both hear the same sound and mix back together").on_press_tx(move |s: &mut State, tx: &mut Tx| {
-            s.fx_place = s.focused_fx(owner).map(super::blocks::Place::Beside);
-            s.open_fx_picker(owner, tx);
-        })
-    });
     let rigs = text_button("fx-rigs", "Rigs", Some(AMBER())).help("Insert a saved FX chain, replace this chain with a rig, or keep it as a rig").on_press_tx(move |s: &mut State, tx: &mut Tx| super::rigs::menu(s, owner, "fx-rigs", tx));
     let room = s.lives.fx_panel.get()[1];
     let tall = room <= 0.0 || room - super::blocks::tall_height(s.chain(owner)) >= EDITOR_H;
     let blocks = crate::kit::scroll_bars_xy(row().key("fx-blocks").grow(1.0).min_w(0.0).max_h(220.0).scroll_xy().child(super::blocks::view(s, owner, focus, tall)));
     // Keep the header short when the dock has little vertical space.
     let width = s.lives.fx_panel.get()[0];
-    let buttons = if width > 0.0 && width < 1200.0 && (width < 600.0 || room >= 480.0) { col() } else { row() }.gap(6.0).child(add).children(parallel)
+    let buttons = if width > 0.0 && width < 1200.0 && (width < 600.0 || room >= 480.0) { col() } else { row() }.gap(6.0).child(add)
         .children(serial_master.then(|| text_button("master-workspace", "Mastering", Some(CYAN())).on_press(|s: &mut State| {
             if s.project.master.fx.is_empty() { s.mastering_chain(); } else { s.mastering = true; }
         }))).child(rigs);

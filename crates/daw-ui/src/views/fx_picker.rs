@@ -149,6 +149,28 @@ mod tests {
     use super::*;
 
     #[test]
+    fn the_branch_plus_splits_at_the_cable_and_plays_to_out() {
+        use daw_core::flow::{self, From};
+        let mut s = State::new();
+        s.add_track();
+        let id = Some(s.project.tracks[0].id);
+        s.add_fx(id, "Gate");
+        s.add_fx(id, "Amp");
+        s.add_fx(id, "Cab");
+        s.show_fx(id, 0);
+        let mut rt = crate::cursor::window(s);
+        let mut clock = 0.5;
+        rt.frame(clock);
+        crate::cursor::click_with(&mut rt, "block-branch-1", Default::default(), &mut clock);
+        assert!(rt.state.fx_picker.is_some());
+        rt.update(|s, tx| s.pick_fx(&Kind::Effect("Delay"), tx));
+        let chain = rt.state.chain(id);
+        let delay = chain.iter().position(|f| f.name == "Delay").unwrap();
+        assert_eq!(flow::sources(chain, delay).next().unwrap().0, From::Slot(0));
+        assert_eq!(flow::outputs(chain), [false, false, true, true]);
+    }
+
+    #[test]
     fn cab_on_a_live_wire_survives_unrelated_plugin_updates() {
         let mut s = State::new();
         s.add_track();

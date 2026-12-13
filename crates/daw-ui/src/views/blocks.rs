@@ -96,6 +96,7 @@ pub struct Grid {
     gy: f32,
     /// Each column's left edge from the first column's and its width, the widest of its blocks.
     cols_x: Vec<(f32, f32)>,
+    wires: Vec<Wire>,
 }
 
 /// How wide a block needs to be for `f`'s name beside its power switch, roughly.
@@ -153,7 +154,14 @@ pub fn grid(chain: &[FxSlot], tall: bool) -> Grid {
         *x += w + GX;
         Some((at, w))
     }).collect();
-    Grid { rows: at.iter().map(|a| a.1 + 1).max().unwrap_or(1), at, tall, bh, gy, cols_x }
+    let mut g = Grid { rows: at.iter().map(|a| a.1 + 1).max().unwrap_or(1), at, tall, bh, gy, cols_x, wires: Vec::new() };
+    for (from, to, gain, mapped) in cables(chain) {
+        let a = out_of(&g, from);
+        let b = into(&g, from, to, size(&g)[0]);
+        let curves = route(&mut g, a, b);
+        g.wires.push(Wire { from, to, gain, mapped, curves });
+    }
+    g
 }
 
 fn block_xy(g: &Grid, (c, r): (usize, usize)) -> [f32; 2] {
@@ -191,9 +199,51 @@ fn into(g: &Grid, from: From, to: Option<usize>, w: f32) -> [f32; 2] {
     }
 }
 
-fn handles(a: [f32; 2], b: [f32; 2]) -> [[f32; 2]; 4] {
+type Curve = [[f32; 2]; 4];
+
+struct Wire {
+    from: From,
+    to: Option<usize>,
+    gain: f32,
+    mapped: bool,
+    curves: Vec<Curve>,
+}
+
+// A removed effect can leave a dry path spanning several columns. Turn in the
+// gaps between columns and keep the plus and the moving dots on the same path.
+fn route(g: &mut Grid, a: [f32; 2], b: [f32; 2]) -> Vec<Curve> {
+    let blocked = g.at.iter().any(|&pos| {
+        let [x, y] = block_xy(g, pos);
+        x > a[0] && x < b[0] && y < a[1].max(b[1]) && y + g.bh > a[1].min(b[1])
+    });
+    if !blocked {
+        return vec![handles(a, b)];
+    }
+    let y = PAD + g.rows as f32 * (g.bh + g.gy) + g.bh / 2.0;
+    g.rows += 1;
+    let left = [a[0] + GX, y];
+    let right = [b[0] - GX, y];
+    vec![handles(a, left), handles(left, right), handles(right, b)]
+}
+
+fn handles(a: [f32; 2], b: [f32; 2]) -> Curve {
     let bend = ((b[0] - a[0]).abs() * 0.5).max(30.0);
     [a, [a[0] + bend, a[1]], [b[0] - bend, b[1]], b]
+}
+
+// Match the shader's arc length so dots keep their phase through bends.
+fn curve_length([a, b, c, d]: Curve) -> f32 {
+    if a[1] == d[1] { return d[0] - a[0]; }
+    let mut prev = a;
+    let mut length = 0.0;
+    for i in 1..=40 {
+        let t = i as f32 / 40.0;
+        let u = 1.0 - t;
+        let p = [0, 1].map(|j| u*u*u*a[j] + 3.0*u*u*t*b[j] + 3.0*u*t*t*c[j] + t*t*t*d[j]);
+        length += (p[0] - prev[0]).hypot(p[1] - prev[1]);
+        prev = p;
+    }
+    length
 }
 
 /// Every cable: where it comes from, the block it goes into (the output with `None`), the
@@ -492,14 +542,21 @@ impl ChildrenIf for PopupMenu {
     }
 }
 
-/// The plus in a cable's middle: press it to put a block there, drop a block on it to move it
-/// there, right click for the link's level or to remove it.
-fn plug(owner: Option<TrackId>, n: usize, from: From, to: Option<usize>, (gain, mapped): (f32, bool), at: [f32; 2]) -> El {
+/// Hover a cable to insert in series or branch to Out. The inline plus also
+/// takes drops and opens the cable menu on right click.
+fn plug(owner: Option<TrackId>, n: usize, wire: &Wire) -> El {
+    let Wire { from, to, gain, mapped, .. } = *wire;
+    let [a, _, _, b] = wire.curves[wire.curves.len() / 2];
+    let mid = [(a[0] + b[0]) * 0.5, (a[1] + b[1]) * 0.5];
+    let width = if a[1] == b[1] { b[0] - a[0] } else { GX };
+    let x = width * 0.5;
     let key = format!("block-wire-{n}");
     let menu_anchor = key.clone();
-    el()
+    let fork = from != From::Input || to.is_some();
+    let insert = el()
         .key(key)
-        .absolute(at[0] - 9.0, at[1] - 9.0)
+        .absolute(if fork { x - 15.0 } else { x - 9.0 }, 1.0)
+        .focusable(true).press_on_return()
         .size(18.0, 18.0)
         .radius(9.0)
         .center()
@@ -508,7 +565,7 @@ fn plug(owner: Option<TrackId>, n: usize, from: From, to: Option<usize>, (gain, 
         .hover_fill(CYAN().alpha(0.3))
         .group_opacity(if gain != 0.0 || mapped { 1.0 } else { 0.0 }, 1.0)
         .role("button")
-        .label("Add a block here")
+        .label("Insert FX in series")
         .help("Press to put a block here, drop a block to move it here, right click for the cable's level and channels")
         .child(text(if gain != 0.0 { format!("{gain:+.0}") } else if mapped { "ch".into() } else { "+".into() }).font(TINY).color(if gain != 0.0 || mapped { AMBER_TEXT() } else { DIM() }))
         .on_press_tx(move |s: &mut State, tx: &mut Tx| {
@@ -568,7 +625,24 @@ fn plug(owner: Option<TrackId>, n: usize, from: From, to: Option<usize>, (gain, 
                     s.rewire(owner, "Move block", |fx| flow::shift(fx, k, from, to));
                 }
             }
-        })
+        });
+    let controls = el().absolute(mid[0] - x, mid[1] - 10.0).size(width, 29.0).hover_group();
+    if !fork {
+        return controls.child(insert);
+    }
+    let stem = Path::new().move_to([9.0, 10.0]).cubic_to([16.0, 10.0], [14.0, 19.0], [24.0, 19.0]);
+    let shape = Shape::new().view_box(36.0, 29.0).stroke_path(&stem, 1.6, LineCap::Round, VIOLET());
+    controls.child(canvas(shape).absolute(x - 15.0, 0.0).size(36.0, 29.0).group_opacity(0.0, 1.0))
+        .child(insert)
+        .child(el().key(format!("block-branch-{n}")).absolute(x + 3.0, 10.0).size(18.0, 18.0)
+            .radius(9.0).center().fill(PANEL()).border(1.0, VIOLET()).hover_fill(VIOLET().alpha(0.4))
+            .group_opacity(0.0, 1.0).role("button").focusable(true).press_on_return()
+            .label("Add parallel FX to Out").help("Split here and send a new effect directly to Out. Keep the existing path.")
+            .child(text("+").font(NAME).color(VIOLET()))
+            .on_press_tx(move |s: &mut State, tx: &mut Tx| {
+                s.fx_place = Some(Place::Branch(from));
+                s.open_fx_picker(owner, tx);
+            }))
 }
 
 fn io_node(key: &str, label: &str, x: f32, y: f32, h: f32) -> El {
@@ -580,29 +654,33 @@ pub fn view(s: &State, owner: Option<TrackId>, focus: Option<usize>, tall: bool)
     let chain = s.chain(owner);
     let g = grid(chain, tall);
     let [w, h] = size(&g);
-    let all = cables(chain);
+
     let mut sh = Shape::new().view_box(w, h);
-    for &(f, to, gain, _) in &all {
-        let [a, b, c, d] = handles(out_of(&g, f), into(&g, f, to, w));
-        let path = Path::new().move_to(a).cubic_to(b, c, d);
+    for wire in &g.wires {
+        let path = wire.curves.iter().fold(Path::new().move_to(wire.curves[0][0]), |p, &[_, b, c, d]| p.cubic_to(b, c, d));
+        let (f, gain) = (wire.from, wire.gain);
         let tone = match f {
             From::Slot(j) => tint(&chain[j]),
             From::Input => CYAN(),
         };
         sh = sh.stroke_path(&path, 6.0, LineCap::Round, tone.alpha(0.07)).stroke_path(&path, 1.8, LineCap::Round, tone.alpha(if gain != 0.0 { 0.9 } else { 0.5 }));
     }
-    let mut board = el().key("blocks").hover_group().size(w, h).child(canvas(sh).absolute(0.0, 0.0).size(w, h));
-    for &(f, to, _, _) in &all {
-        let [a, b, c, d] = handles(out_of(&g, f), into(&g, f, to, w));
-        let (lo, hi) = ([a[0].min(d[0]) - 6.0, a[1].min(d[1]) - 6.0], [a[0].max(d[0]) + 6.0, a[1].max(d[1]) + 6.0]);
-        let (bw, bh) = (hi[0] - lo[0], hi[1] - lo[1]);
-        let local = |p: [f32; 2]| [(p[0] - lo[0]) / bw, (p[1] - lo[1]) / bh];
-        let color = match f {
-            From::Slot(j) => tint(&chain[j]),
-            From::Input => CYAN(),
-        };
-        let shader = FLOW.with(|sp| ElementShader::new(sp.clone())).uniform_color(color).uniform_vec4([local(a)[0], local(a)[1], local(b)[0], local(b)[1]]).uniform_vec4([local(c)[0], local(c)[1], local(d)[0], local(d)[1]]).uniform_vec4([bh, 0.0, 0.0, 0.0]).with_clock();
-        board = board.child(el().absolute(lo[0], lo[1]).size(hi[0] - lo[0], hi[1] - lo[1]).fill(fg(0.0).alpha(0.001)).shader(shader).live_opacity(level(s, f)));
+    let mut board = el().key("blocks").size(w, h).child(canvas(sh).absolute(0.0, 0.0).size(w, h));
+    for wire in &g.wires {
+        let f = wire.from;
+        let mut offset = 0.0;
+        for (i, &[a, b, c, d]) in wire.curves.iter().enumerate() {
+            let (lo, hi) = ([a[0].min(d[0]) - 6.0, a[1].min(d[1]) - 6.0], [a[0].max(d[0]) + 6.0, a[1].max(d[1]) + 6.0]);
+            let (bw, bh) = (hi[0] - lo[0], hi[1] - lo[1]);
+            let local = |p: [f32; 2]| [(p[0] - lo[0]) / bw, (p[1] - lo[1]) / bh];
+            let color = match f {
+                From::Slot(j) => tint(&chain[j]),
+                From::Input => CYAN(),
+            };
+            let shader = FLOW.with(|sp| ElementShader::new(sp.clone())).uniform_color(color).uniform_vec4([local(a)[0], local(a)[1], local(b)[0], local(b)[1]]).uniform_vec4([local(c)[0], local(c)[1], local(d)[0], local(d)[1]]).uniform_vec4([bh, offset, (i == 0) as u8 as f32, (i + 1 == wire.curves.len()) as u8 as f32]).with_clock();
+            board = board.child(el().absolute(lo[0], lo[1]).size(hi[0] - lo[0], hi[1] - lo[1]).fill(fg(0.0).alpha(0.001)).shader(shader).live_opacity(level(s, f)));
+            if i + 1 < wire.curves.len() { offset += curve_length([a, b, c, d]); }
+        }
     }
     board = board.child(io_node("blocks-in", "In", PAD, PAD, g.bh)).child(port("blocks-in-port", CYAN(), From::Input, owner).absolute(PAD + IO - 7.0, PAD + g.bh / 2.0 - 7.0)).child(
         io_node("blocks-out", "Out", w - PAD - IO, PAD, h - 2.0 * PAD)
@@ -621,10 +699,8 @@ pub fn view(s: &State, owner: Option<TrackId>, focus: Option<usize>, tall: bool)
         let [x, y] = block_xy(&g, g.at[k]);
         board = board.child(block(s, &g, owner, k, f, focus == Some(k)).absolute(x, y));
     }
-    for (n, &(f, to, gain, mapped)) in all.iter().enumerate() {
-        let [a, b, c, d] = handles(out_of(&g, f), into(&g, f, to, w));
-        let mid = [0.125 * a[0] + 0.375 * b[0] + 0.375 * c[0] + 0.125 * d[0], 0.125 * a[1] + 0.375 * b[1] + 0.375 * c[1] + 0.125 * d[1]];
-        board = board.child(plug(owner, n, f, to, (gain, mapped), mid));
+    for (n, wire) in g.wires.iter().enumerate() {
+        board = board.child(plug(owner, n, wire));
     }
     board
 }
@@ -635,6 +711,28 @@ mod tests {
 
     fn slot(kind: &str) -> FxSlot {
         FxSlot::builtin(Builtin::new(kind).unwrap())
+    }
+
+    #[test]
+    fn the_cable_shader_compiles() {
+        crate::shaders::check(include_str!("blockflow.wgsl")).unwrap();
+    }
+
+    #[test]
+    fn removing_a_parallel_effect_routes_the_remaining_dry_cable_around_the_block() {
+        let mut fx = vec![slot("Gate"), slot("Amp"), slot("Cab")];
+        let delay = flow::beside(&mut fx, 1, slot("Delay"));
+        flow::remove(&mut fx, delay);
+        for tall in [true, false] {
+            let g = grid(&fx, tall);
+            let dry = g.wires.iter().find(|w| w.from == From::Slot(0) && w.to == Some(2)).unwrap();
+            assert_eq!(dry.curves.len(), 3);
+            let [a, _, _, b] = dry.curves[1];
+            let [x, y] = block_xy(&g, g.at[1]);
+            assert!(a[1] > y + g.bh && b[1] == a[1]);
+            assert!(a[0] <= x && b[0] >= x + block_wide(&g, 1) - 0.01);
+            assert!(a[1] + 18.0 <= size(&g)[1]);
+        }
     }
 
     #[test]
