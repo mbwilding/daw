@@ -14,9 +14,9 @@ Captured December 14, 2026. Check items off after verifying the behavior. Start 
 
 - [ ] Add REAPER-style project tabs for multiple open projects. Preserve each project's edits, undo history and view when switching.
 - [ ] Match REAPER's default scrolling by area. Check wheel and trackpad direction, vertical scrolling, zoom and modifier behavior over tracks, the arranger, lists and panels.
-- [ ] Fix scrolling inside the MIDI editor. Verify both timeline and pitch navigation with the pointer over the editor.
-- [ ] Add visible MIDI editor scrollbars when content overflows. Keep the thumbs synchronized with scrolling and zoom.
-- [ ] Reproduce and fix the visual glitch when Ctrl-dragging a MIDI note. Check the original, drag preview and final copy with snap on and off.
+- [x] Fix scrolling inside the MIDI editor. Verify both timeline and pitch navigation with the pointer over the editor.
+- [x] Add visible MIDI editor scrollbars when content overflows. Keep the thumbs synchronized with scrolling and zoom.
+- [x] Reproduce and fix the visual glitch when Ctrl-dragging a MIDI note. Check the original, drag preview and final copy with snap on and off.
 - [ ] Add automation copy and paste, including Ctrl+C and Ctrl+V. Preserve relative timing and curve shapes, respect editor focus and support undo.
 - [ ] Make track nesting and folder boundaries easier to see, including at minimum track height. Show where a dragged track will land when moving into, out of or between folders, as in REAPER.
 - [ ] Add a searchable app-wide clip gloss or shine setting. Keep it out of project files.

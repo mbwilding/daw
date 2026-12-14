@@ -230,6 +230,8 @@ pub struct Piano {
     pub mode: MidiMode,
     /// How tall each note row is, zoomed vertically.
     pub row_h: f32,
+    row_remainder: f32,
+    scroll_grab: Option<f32>,
     /// Where the pointer is over the lane under the notes, for its readout.
     pub lane_at: Option<[f32; 2]>,
     /// How far the roll is zoomed in along time, 1 showing the whole item, and the beat at its
@@ -292,7 +294,7 @@ pub struct Piano {
 
 impl Default for Piano {
     fn default() -> Self {
-        Piano { filter: NoteFilter::default(), filter_open: false, mode: MidiMode::PianoRoll, row_h: ROW, lane_at: None, zoom: 1.0, scroll: 0.0, pitch_cursor: 60, low: 48, drag: None, cc_drag: None, expr_drag: None, marquee: None, marquee_roll: Roll::Dock, marquee_pick: Pick::Add, marquee_time: None, touching: None, paint: None, right: None, inline: None, inline_low: 48, selected: Vec::new(), velocity: 100, length: None, key: None, fitted: None, added: None, erasing: false, chord: Chord::Single, ghosts: true, lane: Lane::Velocity, cc_shape: (daw_core::Shape::Square, 0.0), rows: RowView::All, first: 0, channel: 0, cc_selected: Vec::new(), cc_marquee: None, row_drag: None, loop_drag: None }
+        Piano { filter: NoteFilter::default(), filter_open: false, mode: MidiMode::PianoRoll, row_h: ROW, row_remainder: 0.0, scroll_grab: None, lane_at: None, zoom: 1.0, scroll: 0.0, pitch_cursor: 60, low: 48, drag: None, cc_drag: None, expr_drag: None, marquee: None, marquee_roll: Roll::Dock, marquee_pick: Pick::Add, marquee_time: None, touching: None, paint: None, right: None, inline: None, inline_low: 48, selected: Vec::new(), velocity: 100, length: None, key: None, fitted: None, added: None, erasing: false, chord: Chord::Single, ghosts: true, lane: Lane::Velocity, cc_shape: (daw_core::Shape::Square, 0.0), rows: RowView::All, first: 0, channel: 0, cc_selected: Vec::new(), cc_marquee: None, row_drag: None, loop_drag: None }
     }
 }
 
@@ -486,6 +488,25 @@ fn notes<'a>(s: &'a State, r: ItemRef, item: &'a Item) -> &'a [Note] {
         Some(d) if d.item == r => &d.notes,
         _ => item.notes().unwrap_or(&[]),
     }
+}
+
+/// The very same notes we commit on release. Keep the sources where they are while copying.
+fn copied_notes(d: &NoteDrag) -> Vec<Note> {
+    let mut notes = d.original.clone();
+    notes.extend(d.group.iter().map(|&i| Note { id: 0, ..d.notes[i] }));
+    notes
+}
+
+fn preview<'a>(s: &'a State, r: ItemRef, item: &'a Item) -> (std::borrow::Cow<'a, [Note]>, Vec<bool>) {
+    if let Some(d) = &s.piano.drag && d.item == r && d.act.copies() && d.notes != d.original {
+        let notes = copied_notes(d);
+        let mut picked = vec![false; notes.len()];
+        picked[d.original.len()..].fill(true);
+        return (notes.into(), picked);
+    }
+    let shown = notes(s, r, item);
+    let picked = if s.item == Some(r) { marks(&s.piano.selected, shown.len()) } else { Vec::new() };
+    (shown.into(), picked)
 }
 
 /// `pitch`, moved to the nearest note of the key when notes snap to it.
@@ -972,9 +993,8 @@ fn finish(s: &mut State, canceled: bool) {
     }
     let selected = s.piano.selected.clone();
     if drag.act.copies() {
-        let mut notes = drag.original.clone();
-        let from = notes.len();
-        notes.extend(drag.group.iter().map(|&i| Note { id: 0, ..drag.notes[i] }));
+        let notes = copied_notes(&drag);
+        let from = drag.original.len();
         return store(s, drag.item, drag.label, notes, (from..from + drag.group.len()).collect());
     }
     store(s, drag.item, drag.label, drag.notes, selected);
@@ -1351,9 +1371,13 @@ impl State {
     /// Make the rows `by` times taller, keeping the middle row in place.
     pub fn zoom_rows(&mut self, by: f32) {
         let h = self.lives.piano_size.get()[1].max(ROW);
-        let middle = self.piano.low as f32 + h / self.piano.row_h / 2.0;
+        let before = (h / self.piano.row_h).floor().max(1.0);
         self.piano.row_h = (self.piano.row_h * by).clamp(4.0, 40.0);
-        self.piano.low = (middle - h / self.piano.row_h / 2.0).round().clamp(0.0, 100.0) as u8;
+        let after = (h / self.piano.row_h).floor().max(1.0);
+        let shift = ((before - after) / 2.0).round();
+        self.piano.low = (self.piano.low as f32 + shift).clamp(0.0, (128.0 - after).max(0.0)) as u8;
+        self.piano.first = (self.piano.first as f32 + shift).max(0.0) as usize;
+        self.piano.row_remainder = 0.0;
     }
 
     /// REAPER's Shift+wheel: the picked notes' velocity, a step a notch.
@@ -2457,15 +2481,70 @@ fn magnify(s: &mut State, e: rune_ui::MagnifyEvent, at: Option<f64>, tx: &mut Tx
     true
 }
 
-fn scroll_rows(s: &mut State, dy: f32) -> bool {
-    let row = s.piano.row_h;
-    let rows = if dy.abs() > 0.0 { (dy / row).round() as i32 } else { 0 };
-    let rows = if rows == 0 && dy != 0.0 { dy.signum() as i32 } else { rows };
-    if s.piano.rows != RowView::All {
-        s.piano.first = (s.piano.first as i32 - rows).clamp(0, 127) as usize;
-        return true;
+fn set_top(s: &mut State, all: bool, max: usize, first: usize) {
+    if all {
+        s.piano.low = max.saturating_sub(first) as u8;
+    } else {
+        s.piano.first = first.min(max);
     }
-    s.piano.low = (s.piano.low as i32 + rows).clamp(0, 100) as u8;
+}
+
+fn scroll_rows(s: &mut State, dy: f32) {
+    let Some((_, item)) = target(s) else { return };
+    let f = frame(s, item, s.lives.piano_size.get());
+    let max = f.count.saturating_sub(f.rows);
+    let by = s.piano.row_remainder - dy / f.row;
+    let first = (f.first as f32 + by.trunc()).clamp(0.0, max as f32) as usize;
+    s.piano.row_remainder = if first == 0 && by < 0.0 || first == max && by > 0.0 { 0.0 } else { by.fract() };
+    set_top(s, f.all, max, first);
+}
+
+const BAR: f32 = 14.0;
+
+fn roll_bar(s: &State, f: &Frame, length: f32, vertical: bool) -> El {
+    let max = f.count.saturating_sub(f.rows);
+    let all = f.all;
+    let time = (s.item_beats().unwrap().1 - f.beats).max(0.0);
+    let (key, label, fraction, pos) = if vertical {
+        ("piano-down", "Scroll pitches", f.rows as f32 / f.count as f32, f.first as f32 / max.max(1) as f32)
+    } else {
+        ("piano-across", "Scroll MIDI time", 1.0 / s.piano.zoom as f32, (s.piano.scroll / time.max(1e-9)) as f32)
+    };
+    let thumb = (length * fraction).max(24.0).min(length);
+    let travel = length - thumb;
+    let start = pos.clamp(0.0, 1.0) * travel;
+    let track = if vertical { el().w(BAR).h_full() } else { el().h(BAR).grow(1.0) };
+    let track = track.key(key).fill(WELL()).role("scrollbar").label(label);
+    if travel <= 0.0 {
+        return track;
+    }
+    let handle = if vertical { el().absolute(2.0, start).size(BAR - 4.0, thumb) } else { el().absolute(start, 2.0).size(thumb, BAR - 4.0) };
+    track.child(handle.radius(5.0).fill(fg(0.42)).hover_fill(fg(0.7)))
+        .on_drag(move |s: &mut State, d: &mut Drag, tx: &mut Tx| {
+            let point = if vertical { d.y } else { d.x };
+            if d.phase == Phase::Down {
+                s.piano.scroll_grab = Some(if (start..=start + thumb).contains(&point) { point - start } else { thumb / 2.0 });
+            }
+            if let Some(grab) = s.piano.scroll_grab {
+                let pos = ((point - grab) / travel).clamp(0.0, 1.0);
+                if vertical {
+                    s.piano.row_remainder = 0.0;
+                    set_top(s, all, max, (pos * max as f32).round() as usize);
+                } else {
+                    s.piano.scroll = pos as f64 * time;
+                }
+            }
+            if d.phase == Phase::Up { s.piano.scroll_grab = None; }
+            tx.instant();
+        })
+}
+
+fn key_wheel(s: &mut State, e: WheelEvent, tx: &mut Tx) -> bool {
+    if e.mods.ctrl || e.mods.cmd || e.mods.alt || e.mods.shift || e.dx.abs() > e.dy.abs() {
+        return wheel(s, e, None, tx);
+    }
+    scroll_rows(s, e.dy);
+    tx.instant();
     true
 }
 
@@ -2837,8 +2916,8 @@ pub fn view(s: &State) -> El {
     let [w, h] = s.lives.piano_size.get();
     let (w, h) = (w.max(10.0), h.max(ROW));
     let color = track_rgb(item.shown_color(s.project.track(r.track).and_then(|t| t.color)));
-    let shown = notes(s, r, item);
-    let selected = marks(&s.piano.selected, shown.len());
+    let (shown, selected) = preview(s, r, item);
+    let shown = shown.as_ref();
     let selected = &selected[..];
     let f = frame(s, item, [w, h]);
     let track = s.project.track(r.track);
@@ -2872,8 +2951,9 @@ pub fn view(s: &State) -> El {
     let lane = row()
         .grow(1.0)
         .min_h(0.0)
-        .child(keyboard(&f, h, s.piano.key, s.project.key, &super::midi_extras::row_names(s, r.track, f.shown()), s.settings.midi_view.key_names).children(f.shown().find(|&(_, p)| p == s.piano.pitch_cursor).map(|(k, _)| el().key("pitch-cursor").absolute(0.0, k as f32 * f.row).size(4.0, f.row).fill(AMBER()))).cursor(Cursor::Pointer).on_drag(|s: &mut State, d: &mut Drag, _| keys_drag(s, d)).on_wheel(|s: &mut State, e: WheelEvent, tx: &mut Tx| wheel(s, e, None, tx)))
-        .child(grid);
+        .child(keyboard(&f, h, s.piano.key, s.project.key, &super::midi_extras::row_names(s, r.track, f.shown()), s.settings.midi_view.key_names).children(f.shown().find(|&(_, p)| p == s.piano.pitch_cursor).map(|(k, _)| el().key("pitch-cursor").absolute(0.0, k as f32 * f.row).size(4.0, f.row).fill(AMBER()))).cursor(Cursor::Pointer).on_drag(|s: &mut State, d: &mut Drag, _| keys_drag(s, d)).on_wheel(key_wheel))
+        .child(grid)
+        .child(roll_bar(s, &f, h, true).on_wheel(key_wheel));
     let strip = match s.piano.lane {
         Lane::Velocity => el().key("piano-vel").grow(1.0).h_full().min_w(0.0).cursor(Cursor::ResizeNs).child(canvas(velocities(s, item, shown, selected, w)).absolute(0.0, 0.0).size(w, LANE_H)).on_drag(|s: &mut State, d: &mut Drag, _| velocity_drag(s, d)),
         Lane::Cc(n) => {
@@ -2929,9 +3009,13 @@ pub fn view(s: &State) -> El {
                 s.piano.lane_at = None;
             }
         });
-    let vel = row().h(LANE_H).child(picker).child(strip);
+    let vel = row().h(LANE_H).child(picker).child(strip.on_wheel(|s: &mut State, e: WheelEvent, tx: &mut Tx| {
+        let at = (e.x / s.lives.piano_size.get()[0].max(1.0)) as f64;
+        wheel(s, e, Some(at), tx)
+    })).child(el().w(BAR));
+    let across = row().h(BAR).child(el().w(KEYS_W)).child(roll_bar(s, &f, w, false)).child(el().w(BAR));
     let body = match s.piano.mode {
-        MidiMode::PianoRoll => col().grow(1.0).min_h(0.0).child(lane).child(vel),
+        MidiMode::PianoRoll => col().grow(1.0).min_h(0.0).child(lane).child(vel).child(across),
         MidiMode::EventList => event_list(s, item, f.anchor),
     };
     col()
@@ -3094,8 +3178,8 @@ fn loop_drag(s: &mut State, d: &mut Drag, tx: &mut Tx, passes: f64) {
 /// The selected MIDI item's notes, edited inside the item in the arrange view with the MIDI
 /// editor's own drawing and gestures.
 pub fn inline_view(s: &State, r: ItemRef, item: &Item, w: f32, h: f32, color: rune_ui::Color) -> El {
-    let shown = notes(s, r, item);
-    let selected = if s.item == Some(r) { marks(&s.piano.selected, shown.len()) } else { Vec::new() };
+    let (shown, selected) = preview(s, r, item);
+    let shown = shown.as_ref();
     let f = frame_in(s, item, [w, h], Roll::Inline);
     let labels = f.shown().filter(|(_, p)| p.is_multiple_of(12)).map(|(k, p)| row().absolute(2.0, k as f32 * INLINE_ROW - 3.0).px(2.0).radius(3.0).fill(WELL().alpha(0.75)).child(text(note_name(p)).font(TINY).color(DIM())));
     let labels: Vec<El> = labels.collect();
@@ -3169,7 +3253,7 @@ impl State {
             let (lo, hi) = notes.iter().fold((127i32, 0i32), |(lo, hi), n| (lo.min(n.pitch as i32), hi.max(n.pitch as i32)));
             (lo + hi) / 2 - rows / 2
         };
-        self.piano.low = low.clamp(0, 127 - rows + 1).max(0) as u8;
+        self.piano.low = low.clamp(0, (128 - rows).max(0)) as u8;
         self.piano.first = 0;
         if self.piano.fitted.replace(id).is_some() {
             self.piano.selected.clear();
@@ -3867,6 +3951,56 @@ wide world"), "it reads back as it was written");
             s.undo();
         });
         assert!(read(&mut rt, |s| target(s).unwrap().1.text().is_empty()), "one undo step takes them all away");
+    }
+
+    #[test]
+    fn ctrl_drag_shows_the_source_and_the_copy_before_release() {
+        let mut s = with_item(vec![note(2.0, 64, 0)], Vec::new());
+        s.snap = false;
+        s.set_note_rows(RowView::Used);
+        let mut rt = window(s);
+        let g = rect(&rt, "piano-grid");
+        let y = g[1] + ROW / 2.0;
+        let x = |beat: f32| g[0] + beat / 8.0 * g[2];
+        rt.physical_input(rune_ui::PhysicalInput::Modifiers(mods(true, false)));
+        rt.pointer_move(x(2.5), y);
+        rt.pointer_down(x(2.5), y);
+        rt.frame(0.1);
+        rt.pointer_move(x(5.5), y);
+        rt.frame(0.2);
+        let expected = read(&mut rt, |s| {
+            let (r, item) = target(s).unwrap();
+            let (shown, selected) = preview(s, r, item);
+            assert_eq!(selected, [false, true]);
+            assert_eq!(shown[0].start, 2.0);
+            assert!((shown[1].start - 5.0).abs() < 0.01);
+            shown[1].start
+        });
+        rt.pointer_up(x(5.5), y);
+        rt.frame(0.3);
+        assert_eq!(read(&mut rt, pitches), [(2.0, 64), (expected, 64)]);
+    }
+
+    #[test]
+    fn scroll_the_whole_keyboard_and_the_zoomed_roll() {
+        let mut s = with_item(Vec::new(), Vec::new());
+        s.zoom_notes(2.0);
+        let mut rt = window(s);
+        let [x, y, w, h] = rect(&rt, "piano-grid");
+        let [a, b, c, d] = rect(&rt, "piano-down");
+        assert!((a - x - w).abs() < 1.0 && (d - h).abs() < 1.0);
+        let u = a + c / 2.0;
+        drag(&mut rt, [u, b + 1.0], [u, b], mods(false, false), 0.1);
+        assert_eq!(read(&mut rt, |s| s.piano.low as usize), 128 - (h / ROW).floor() as usize);
+        rt.wheel_event(WheelEvent::new(0.0, -60.0).at(x - 5.0, y + 5.0).notch(true));
+        rt.frame(0.6);
+        assert!(read(&mut rt, |s| s.piano.low as usize) < 128 - (h / ROW).floor() as usize);
+        drag(&mut rt, [u, b + d - 2.0], [u, b + d], mods(false, false), 1.0);
+        assert_eq!(read(&mut rt, |s| s.piano.low), 0);
+        let [a, b, c, d] = rect(&rt, "piano-across");
+        let v = b + d / 2.0;
+        drag(&mut rt, [a + c / 4.0, v], [a + 0.9 * c, v], mods(false, false), 2.0);
+        assert_eq!(read(&mut rt, |s| s.piano.scroll), 4.0);
     }
 
     #[test]
