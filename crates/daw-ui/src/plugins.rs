@@ -85,22 +85,16 @@ fn wait_for_scan(child: &mut daw_host::worker::Worker, mut interrupted: impl FnM
     }
 }
 
-pub(crate) fn waves(file: &str) -> bool {
-    file.get(..9).is_some_and(|prefix| prefix.eq_ignore_ascii_case("WaveShell"))
-}
-
 #[derive(Default)]
 pub(crate) struct ScanControl {
     canceled: AtomicBool,
     skip: AtomicUsize,
-    skip_waves: AtomicBool,
     member: std::sync::Mutex<Option<(usize, usize)>>,
 }
 
 impl ScanControl {
-    fn interrupted(&self, number: usize, file: &Path) -> bool {
-        self.canceled.load(Ordering::Relaxed) || self.skip.load(Ordering::Relaxed) == number ||
-            (self.skip_waves.load(Ordering::Relaxed) && file.file_name().and_then(|n| n.to_str()).is_some_and(waves))
+    fn interrupted(&self, number: usize) -> bool {
+        self.canceled.load(Ordering::Relaxed) || self.skip.load(Ordering::Relaxed) == number
     }
 
     pub fn skip(&self, number: usize) {
@@ -111,9 +105,6 @@ impl ScanControl {
         *self.member.lock().unwrap() = Some((file, index));
     }
 
-    pub fn skip_waves(&self) {
-        self.skip_waves.store(true, Ordering::Relaxed);
-    }
 }
 
 pub(crate) struct ScanProgress {
@@ -125,10 +116,8 @@ pub(crate) struct ScanProgress {
 }
 
 impl ScanProgress {
-    pub fn label(&self) -> String {
-        let Some(m) = self.member.as_ref().filter(|m| !m.label.is_empty()) else { return self.file.clone() };
-        let shell = if waves(&self.file) { "Waves" } else { &self.file };
-        format!("{shell} {}", m.label)
+    pub fn member_label(&self) -> Option<&str> {
+        self.member.as_ref().map(|m| m.label.as_str()).filter(|label| !label.is_empty())
     }
 }
 
@@ -353,25 +342,19 @@ mod scan_tests {
     fn skips_are_bound_to_the_displayed_file_and_scan() {
         let mut s = State::new();
         let control = s.scan_control.clone();
-        let waves = Path::new("WaveShell1-VST3 17.2_x64.vst3");
-        let other = Path::new("EQ.vst3");
         control.skip(3);
-        assert!(control.interrupted(3, waves));
-        assert!(!control.interrupted(4, waves));
-        control.skip_waves();
-        assert!(control.interrupted(4, waves));
-        assert!(control.interrupted(5, Path::new("waveshell1-vst.dll")));
-        assert!(!control.interrupted(6, other));
+        assert!(control.interrupted(3));
+        assert!(!control.interrupted(4));
         let old = s.catalog.clone();
         let (send, rx) = std::sync::mpsc::channel();
         s.plugin_scan = Some(rx);
         s.plugin_scan_again = Some(PendingScan::Full);
         s.cancel_scan();
-        assert!(control.interrupted(6, other));
+        assert!(control.interrupted(6));
         assert!(send.send(ScanEvent::Finished(Catalog::default())).is_err());
         assert!(s.plugin_scan_again.is_none());
         assert_eq!(s.catalog, old);
-        assert!(!ScanControl::default().interrupted(4, waves));
+        assert!(!ScanControl::default().interrupted(3));
     }
 
     #[test]

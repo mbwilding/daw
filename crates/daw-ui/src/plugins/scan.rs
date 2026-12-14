@@ -85,8 +85,8 @@ impl Shell {
         }
     }
 
-    fn interrupted(&self, control: &ScanControl, number: usize, path: &Path) -> bool {
-        control.interrupted(number, path) || self.active.as_ref().is_some_and(|m| {
+    fn interrupted(&self, control: &ScanControl, number: usize) -> bool {
+        control.interrupted(number) || self.active.as_ref().is_some_and(|m| {
             *control.member.lock().unwrap() == Some((number, m.index))
         })
     }
@@ -139,7 +139,7 @@ fn run(shell: &mut Shell, cmd: &mut std::process::Command, format: PluginFormat,
             warned = true;
             report(shell.detail(changed.elapsed()));
         }
-        shell.interrupted(control, number, path)
+        shell.interrupted(control, number)
     };
     let status = wait_for_scan(&mut child, &mut tick)?;
     let _ = tick();
@@ -152,7 +152,7 @@ fn run(shell: &mut Shell, cmd: &mut std::process::Command, format: PluginFormat,
         while shell.response.is_none() {
             match rx.recv_timeout(Duration::from_millis(50)) {
                 Ok(frame) => shell.apply(frame),
-                Err(RecvTimeoutError::Timeout) if !control.interrupted(number, path) => continue,
+                Err(RecvTimeoutError::Timeout) if !control.interrupted(number) => continue,
                 Err(RecvTimeoutError::Timeout) => return Err(fail(SKIPPED)),
                 Err(_) => return Err(fail("Scanner returned no plugin information")),
             }
@@ -182,7 +182,7 @@ fn probe_with(format: PluginFormat, path: &Path, number: usize, control: &ScanCo
               command: impl Fn() -> std::process::Command) -> daw_host::Result<Vec<PluginInfo>> {
     let mut shell = Shell::default();
     loop {
-        if control.interrupted(number, path) { return Err(daw_host::Error(SKIPPED.into())); }
+        if control.interrupted(number) { return Err(daw_host::Error(SKIPPED.into())); }
         let mut cmd = command();
         cmd.stdout(Stdio::piped()).stderr(Stdio::null());
         // The Line 6 compatibility launcher accepts only unmodified environments.
@@ -196,7 +196,7 @@ fn probe_with(format: PluginFormat, path: &Path, number: usize, control: &ScanCo
                 for info in found { shell.remember(info); }
                 break;
             }
-            Err(e) if !control.interrupted(number, path) && shell.fail(&e.0) => {
+            Err(e) if !control.interrupted(number) && shell.fail(&e.0) => {
                 // Restart only after identifying a new bad member. Never retry
                 // a fault in the library loader, iterator, or shutdown.
                 shell.last = None;
@@ -227,24 +227,23 @@ mod tests {
     #[test]
     fn long_wait_warns_without_interruption_and_skip_targets_only_the_current_member() {
         let mut shell = Shell::default();
-        let file = "WaveShell1-VST3 17.2_x64.vst3";
+        let file = "Studio Suite.vst3";
         let control = ScanControl::default();
-        let path = Path::new(file);
         assert!(shell.detail(Duration::from_secs(3600)).unwrap().slow);
-        assert!(!shell.interrupted(&control, 2, path));
+        assert!(!shell.interrupted(&control, 2));
         shell.apply(Frame::Event(Event::Checking(member())));
         let detail = shell.detail(Duration::from_secs(3600)).unwrap();
         assert!(detail.slow);
         let scan = ScanProgress { completed: 1, total: 5, skippable: true, file: file.into(), member: Some(detail) };
-        assert_eq!(scan.label(), "Waves 222/725 · Electric Grand");
-        assert!(!shell.interrupted(&control, 2, path));
+        assert_eq!(scan.member_label(), Some("222/725 · Electric Grand"));
+        assert!(!shell.interrupted(&control, 2));
         control.skip_member(2, 443);
-        assert!(!shell.interrupted(&control, 3, path));
-        assert!(shell.interrupted(&control, 2, path));
+        assert!(!shell.interrupted(&control, 3));
+        assert!(shell.interrupted(&control, 2));
         assert!(shell.fail(SKIPPED));
-        assert!(!shell.interrupted(&control, 2, path));
-        control.skip_waves();
-        assert!(shell.interrupted(&control, 3, path));
+        assert!(!shell.interrupted(&control, 2));
+        control.skip(3);
+        assert!(shell.interrupted(&control, 3));
     }
 
     #[test]
@@ -264,7 +263,7 @@ mod tests {
         let (tx, rx) = mpsc::channel();
         let mut shell = Shell::default();
         let healthy = PluginInfo {
-            format: PluginFormat::Vst3, path: "WaveShell.vst3".into(), name: "Healthy".into(),
+            format: PluginFormat::Vst3, path: "Suite.vst3".into(), name: "Healthy".into(),
             id: "good".into(), version: String::new(), vendor: String::new(), instrument: false,
         };
         shell.apply(Frame::Event(Event::Found(healthy.clone())));
@@ -284,7 +283,7 @@ mod tests {
     #[test]
     fn scanner_restarts_without_the_crashing_member() {
         let mut healthy = PluginInfo {
-            format: PluginFormat::Vst3, path: "WaveShell.vst3".into(), name: "Healthy".into(), id: "good".into(),
+            format: PluginFormat::Vst3, path: "Suite.vst3".into(), name: "Healthy".into(), id: "good".into(),
             version: String::new(), vendor: String::new(), instrument: false,
         };
         if std::env::var_os("DAW_TEST_SHELL").is_some() {

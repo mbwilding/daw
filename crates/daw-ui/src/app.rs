@@ -3657,7 +3657,7 @@ pub fn run(options: Options) {
             ("plugin-scan", |s| {
                 crate::demo::items(s);
                 s.scan_progress = Some(crate::plugins::ScanProgress {
-                    completed: 37, total: 64, skippable: true, file: "WaveShell1-VST3 17.2_x64.vst3".into(),
+                    completed: 37, total: 64, skippable: true, file: "Studio Suite.vst3".into(),
                     member: Some(crate::plugins::Detail { index: Some(221), label: "222/725 · Electric Grand".into(), fraction: Some(221. / 725.), slow: true }),
                 });
             }),

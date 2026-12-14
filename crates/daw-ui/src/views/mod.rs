@@ -457,15 +457,15 @@ fn scan_card(s: &State, scan: &crate::plugins::ScanProgress, bottom: f32) -> El 
     let group = skip.clone();
     let member = scan.member.as_ref();
     let index = member.and_then(|m| m.index);
-    let skip_label = if member.is_some_and(|m| m.index.is_none() && !m.label.is_empty()) { "Skip shell" } else { "Skip plugin" };
+    let skip_label = if index.is_none() && scan.member_label().is_some() { "Skip shell" } else { "Skip plugin" };
     let actions = row().w(width).gap(6.0)
         .children(scan.skippable.then(|| crate::kit::text_button(&format!("skip-plugin-{number}"), skip_label, None)
             .on_press(move |_: &mut State| match index {
                 Some(i) => skip.skip_member(number, i),
                 None => skip.skip(number),
             })))
-        .children(crate::plugins::waves(&scan.file).then(|| crate::kit::text_button("skip-waves", "Skip all Waves", None)
-            .on_press(move |_: &mut State| group.skip_waves())))
+        .children((scan.skippable && index.is_some()).then(|| crate::kit::text_button(&format!("skip-shell-{number}"), "Skip shell", None)
+            .on_press(move |_: &mut State| group.skip(number))))
         .child(el().grow(1.0))
         .child(crate::kit::text_button("cancel-scan", "Cancel scan", None).on_press(|s: &mut State| s.cancel_scan()));
     let slow = member.is_some_and(|m| m.slow);
@@ -483,7 +483,8 @@ fn scan_card(s: &State, scan: &crate::plugins::ScanProgress, bottom: f32) -> El 
         .radius(10.0).fill(PANEL()).border(1.0, fg(0.12)).shadow(10.0, 30.0, SHADOW())
         .px(16.0).py(14.0).gap(8.0)
         .child(header.w(width))
-        .child(text(scan.label()).font(SMALL).color(TEXT_2()).max_w(width).truncate())
+        .child(text(scan.file.clone()).font(SMALL).color(TEXT_2()).max_w(width).truncate())
+        .children(scan.member_label().map(|label| text(label.to_owned()).font(NAME).color(TEXT()).max_w(width).truncate()))
         .child(track)
         .child(actions)
 }
