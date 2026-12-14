@@ -246,7 +246,7 @@ pub fn solo_chip(key: &str, t: &daw_core::Track, w: f32) -> El {
 impl State {
     /// Whether one of the dialogs [`root`] lays over the window is open.
     pub fn dialog_open(&self) -> bool {
-        self.tabs.confirming() || self.fx_expanded || self.metronome_open
+        self.tabs.confirming() || self.reviewing_recovery() || self.fx_expanded || self.metronome_open
             || self.transient_dialog
             || self.report_open || self.plugin_status.open
             || self.settings_import.is_some()
@@ -500,7 +500,8 @@ pub fn root(s: &State, z: Sizes) -> El {
             .child(el().grow(1.0).min_h(0.0).w_full().child(editor))
             .children(s.fx_picker.as_ref().filter(|p| p.window.is_none()).map(|p| fx_picker::view(s, p, (z.toolbar, z.height))))
             .children(s.scan_progress.as_ref().map(|scan| scan_card(s, scan, 20.0)))
-            .children(crate::project_tabs::confirmation(s));
+            .children(crate::project_tabs::confirmation(s))
+            .children(crate::autosave::cleanup::view(s, z.toolbar, z.height));
     }
     let body = row()
         .key("arrange-screen")
@@ -688,6 +689,7 @@ pub fn root(s: &State, z: Sizes) -> El {
         );
     }
     root.children(crate::project_tabs::confirmation(s))
+        .children(crate::autosave::cleanup::view(s, z.toolbar, z.height))
 }
 
 #[cfg(test)]

@@ -4,10 +4,10 @@ Captured December 14, 2026. Check items off after verifying the behavior. Start 
 
 ## Project backups and recovery
 
-- [ ] Add File > Save new version and Ctrl+Alt+Shift+S. Increment _001, skip existing files and continue in the new project.
+- [x] Add File > Save new version and Ctrl+Alt+Shift+S. Increment _001, skip existing files and continue in the new project.
 
-- [ ] Add REAPER-style backups for saved projects. Preserve the previous good `.daw` on save and offer timestamped versions, a backup folder and retention limits in searchable app settings. Keep crash recovery separate. Test restoring media links from another folder and handling interrupted saves without losing the last good copy.
-- [ ] Add cleanup to **File > Recover projects**. Show project names, dates and sizes, and let users review and discard selected stale snapshots. Offer automatic cleanup of superseded copies. Protect active tabs, other running instances and the last unsaved copy. Never delete project files, saved backups or media during recovery cleanup.
+- [x] Add REAPER-style backups for saved projects. Preserve the previous good `.daw` on save and offer timestamped versions, a backup folder and retention limits in searchable app settings. Keep crash recovery separate. Test restoring media links from another folder and handling interrupted saves without losing the last good copy.
+- [x] Add cleanup to **File > Recover projects**. Show project names, dates and sizes, and let users review and discard selected stale snapshots. Offer automatic cleanup of superseded copies. Protect active tabs, other running instances and the last unsaved copy. Never delete project files, saved backups or media during recovery cleanup.
 
 ## Custom icons
 

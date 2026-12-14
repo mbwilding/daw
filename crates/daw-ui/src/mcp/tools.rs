@@ -595,6 +595,17 @@ pub(crate) fn run_command(s: &mut State, id: &str, cx: &mut Ctx) -> Result<bool,
             None => return Ok(false),
         },
         Ran::Ui(Ui::Recent(i)) => { s.open_recent(i)?; }
+        Ran::Ui(Ui::SaveNewVersion) => {
+            s.project_io.ready()?;
+            let current = s.path.clone().ok_or("Save the project to a file first")?;
+            s.capture_plugins();
+            let saved = daw_session::write_new_version(s.project.clone(), &current)?;
+            let path = saved.path.clone();
+            let revision = s.history.revision();
+            let report = saved.apply(&mut s.project, &mut s.history, &mut s.path, revision).finish(false);
+            s.remember_recent(&path);
+            s.saved_notice(&path, &report);
+        }
         Ran::Ui(Ui::Save) => {
             let path = s.path.clone().ok_or("the project has no file yet: use the file tool with a path")?;
             s.try_save(&path)?;
@@ -608,7 +619,7 @@ pub(crate) fn run_command(s: &mut State, id: &str, cx: &mut Ctx) -> Result<bool,
         Ran::Ui(Ui::LayoutReset) => s.reset_layout(cx.tx.as_deref_mut()),
         Ran::Ui(Ui::LayoutSave) => return Err("use the layout tool with a name".into()),
         Ran::Ui(Ui::CrashReports | Ui::PaletteFile | Ui::PaletteFolder | Ui::ScriptFile | Ui::ScriptFolder) => {}
-        Ran::Ui(ui @ (Ui::Actions | Ui::SearchSettings | Ui::ModelFolder)) => match cx.tx.as_deref_mut() {
+        Ran::Ui(ui @ (Ui::Actions | Ui::SearchSettings | Ui::ModelFolder | Ui::BackupFolder)) => match cx.tx.as_deref_mut() {
             Some(tx) => menus::finish(s, ui, tx),
             None => return Ok(false),
         },

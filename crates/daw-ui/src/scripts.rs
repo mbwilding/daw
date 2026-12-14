@@ -743,7 +743,7 @@ impl State {
                 FileStep::Save { project: Some(p), path } => {
                     let mut p = unshare(p);
                     p.name = daw_session::project_name(&path);
-                    daw_core::file::save(&p, &path).map_err(|e| format!("Could not save {}: {e}", path.display()))?;
+                    daw_core::file::save_snapshot_with_backups(p, &path, &self.settings.backups).map_err(|e| format!("Could not save {}: {e}", path.display()))?;
                     done.saved.push(path);
                 }
                 FileStep::Render { project, path, spec } => {

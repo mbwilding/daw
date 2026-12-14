@@ -1,5 +1,7 @@
 //! Saving unsaved work in the background, and offering it back after a crash.
 
+pub(crate) mod cleanup;
+
 use crate::app::State;
 use daw_core::file;
 use std::path::{Path, PathBuf};
@@ -217,6 +219,9 @@ impl State {
                 // Leave this copy available to other instances until actually picked.
             }
         }
+        if self.settings.clean_recovery_copies && !self.autosave.others.is_empty() {
+            self.review_recovery(true);
+        }
     }
 
     pub fn offer_recovery(&mut self, r: Recovery) {
@@ -226,6 +231,10 @@ impl State {
     }
 
     pub fn recover(&mut self) {
+        if self.autosave.cleanup.removing() {
+            self.notice = Some("Recovery cleanup is finishing. Try again from File > Recover projects.".into());
+            return;
+        }
         if !self.autosave.enabled || !self.tab_ready() { return; }
         let (Some(snapshot), Some(r)) = (self.autosave.offered.clone(), self.recovery.clone()) else { return };
         if self.restore_snapshot(snapshot, r) {
@@ -277,6 +286,10 @@ impl State {
     }
 
     pub fn discard_recovery(&mut self) {
+        if self.autosave.cleanup.removing() {
+            self.notice = Some("Recovery cleanup is finishing. Try again from File > Recover projects.".into());
+            return;
+        }
         if self.recovery.take().is_some() && self.autosave.enabled {
             if let Some(snapshot) = self.autosave.offered.take() { snapshot.discard(); }
             if self.notice_actions().iter().any(|(id, _)| *id == "recover") { self.notice = None; }
@@ -290,6 +303,7 @@ pub struct Autosave {
     pub(crate) tab: TabSave,
     offered: Option<Arc<Snapshot>>,
     others: Vec<Choice>,
+    cleanup: cleanup::Cleanup,
     #[cfg(test)]
     root: Option<PathBuf>,
 }

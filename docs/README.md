@@ -85,7 +85,13 @@ When a project is open, opening another file lets you choose **Open in new tab**
 
 Choose **File → New project tab** or **Open project in new tab**. Click a tab or use Ctrl+Tab and Ctrl+Shift+Tab to move between projects. Each tab keeps its edits, undo history, cursor, selection, grid and zoom. Switching stops transport and loads the selected project's plugins on the shared audio engine. Finish a recording or render before switching. The dot marks unsaved edits. Closing a changed tab asks whether to save or discard it.
 
+**File → Save new version** (Ctrl+Alt+Shift+S on Windows) continues work in a numbered sibling such as `Song_001.daw`. DAW skips names already in use and keeps the same media files. Unsaved projects and imported REAPER sessions first need a native filename, so the command opens Save As.
+
+**Preferences → Project → Project backups** controls what happens when you overwrite a saved project. By default, DAW keeps `Song.previous.daw` and up to 20 timestamped versions under `.daw-history/Song.daw/`. You can choose another backup folder, disable either type or change the number of versions. Changing folders leaves old backups in place. **File → Open previous save as copy** opens a backup without overwriting the working project. Backups reference the original media, so keep your recordings separately backed up too.
+
 Each project has its own recovery file. After an unexpected exit, DAW offers the newest available project once at startup. **File → Recover projects** lists the available copies, newest first. Choose one to recover it. Recovering or discarding the latest copy leaves older copies available without showing more prompts. DAW skips snapshots in use by other instances. Save recovered changes to keep them.
+
+**File → Recover projects → Clean up recovery copies** lets you review dates and file sizes, then confirm which older copies to discard. The newest valid copy per project, untitled projects and files in use stay protected. Search Settings for **Automatically remove identical recovery copies** to remove older duplicates on startup. This is off by default.
 
 ## Tool windows and scrolling
 

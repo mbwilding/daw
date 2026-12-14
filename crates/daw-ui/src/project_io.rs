@@ -97,20 +97,35 @@ impl State {
     }
 
     pub(crate) fn begin_save(&mut self, path: PathBuf, dialog: Option<&SaveDialog>) -> Result<(), String> {
+        self.queue_save(path, dialog, false)
+    }
+
+    pub(crate) fn save_new_version(&mut self, tx: &mut rune_ui::Tx) {
+        if let Err(e) = self.project_io.ready() {
+            self.notice = Some(e);
+            return;
+        }
+        let Some(path) = self.path.clone() else { return self.save_as(tx) };
+        if let Err(e) = self.queue_save(path, None, true) { self.notice = Some(e); }
+    }
+
+    fn queue_save(&mut self, path: PathBuf, dialog: Option<&SaveDialog>, new_version: bool) -> Result<(), String> {
         self.project_io.ready()?;
         self.capture_plugins();
         let snapshot = self.project.clone();
         let target = path.clone();
         let options = dialog.cloned();
         let name = self.save_name.text.trim().to_owned();
+        let backups = self.settings.backups.clone();
         let done = self.on_thread("save-project", move || {
+            if new_version { return daw_session::write_new_version(snapshot, &target).map(ResultOfJob::Save); }
             let (output, mode) = match options {
                 Some(d) => (daw_session::destination(&d.folder, &name, d.subfolder)?, d.media),
                 None => (target, MediaMode::Leave),
             };
-            daw_session::write(snapshot, output, mode).map(ResultOfJob::Save)
+            daw_session::write_with_backups(snapshot, output, mode, &backups).map(ResultOfJob::Save)
         })?;
-        self.notice = Some(format!("Saving {}…", crate::kit::shown(&path)));
+        self.notice = Some(if new_version { "Saving new version…".into() } else { format!("Saving {}…", crate::kit::shown(&path)) });
         self.project_io.job = Some(Job { path, revision: self.history.revision(), dialog: dialog.cloned(), writing: true, stale: false, done });
         Ok(())
     }
@@ -184,7 +199,7 @@ impl State {
             Err(TryRecvError::Empty) => return false,
             Err(TryRecvError::Disconnected) => Err("Project worker stopped unexpectedly".into()),
         };
-        let job = self.project_io.job.take().unwrap();
+        let mut job = self.project_io.job.take().unwrap();
         if job.stale {
             if let Err(e) = result { self.notice = Some(e); }
             return true;
@@ -212,6 +227,7 @@ impl State {
                 }
             }
             Ok(ResultOfJob::Save(saved)) => {
+                job.path = saved.path.clone();
                 let previous = self.path.clone();
                 let staged = saved.apply(&mut self.project, &mut self.history, &mut self.path, job.revision);
                 if let Some(path) = self.path.clone() && previous.as_ref().and_then(|p| p.parent()) != path.parent() {
@@ -256,6 +272,33 @@ mod tests {
             s.poll_project_io();
             std::thread::sleep(Duration::from_millis(1));
         }
+    }
+
+    #[test]
+    fn new_version_skips_existing_numbers_and_follows_the_published_file() {
+        let root = daw_core::scratch::path("numbered-saves");
+        std::fs::create_dir_all(&root).unwrap();
+        let original = root.join("Demo mix.daw");
+        let taken = root.join("Demo mix_001.daw");
+        let mut s = State::new();
+        s.try_save(&original).unwrap();
+        let initial = std::fs::read(&original).unwrap();
+        std::fs::write(&taken, "another session").unwrap();
+        for n in [2, 3] {
+            s.add_track();
+            crate::views::menus::pick(&mut s, "save-new-version", &mut rune_ui::Tx::default());
+            assert!(s.project_io.job.is_some());
+            finish(&mut s);
+            let expected = root.join(format!("Demo mix_{n:03}.daw"));
+            assert_eq!(s.path.as_ref(), Some(&expected), "{:?}", s.notice);
+            assert_eq!(s.settings.recent.first(), Some(&expected));
+            assert_eq!(s.project.name, format!("Demo mix_{n:03}"));
+            assert_eq!(daw_session::open(&expected).unwrap().project.tracks.len(), s.project.tracks.len());
+            assert!(!s.history.dirty());
+        }
+        assert_eq!(std::fs::read(&original).unwrap(), initial);
+        assert_eq!(std::fs::read_to_string(&taken).unwrap(), "another session");
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

@@ -175,6 +175,10 @@ pub struct Settings {
     /// How Save As was last set.
     #[serde(default)]
     pub save_as: SaveAsSettings,
+    #[serde(default, skip_serializing_if = "crate::serde_util::is_default")]
+    pub backups: Backups,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub clean_recovery_copies: bool,
     /// Panels in windows of their own.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub floating: Vec<crate::layout::Panel>,
@@ -674,6 +678,22 @@ pub struct Macro {
     pub one_undo: bool,
 }
 
+/// Manual project backups. A zero version limit retains all dated copies.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(default)]
+pub struct Backups {
+    pub previous: bool,
+    pub timestamped: bool,
+    pub folder: Option<std::path::PathBuf>,
+    pub keep: usize,
+}
+
+impl Default for Backups {
+    fn default() -> Self {
+        Self { previous: true, timestamped: true, folder: None, keep: 20 }
+    }
+}
+
 /// Save As's choices, remembered from the last time, as Reaper does.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct SaveAsSettings {
@@ -971,7 +991,7 @@ mod tests {
     fn settings_round_trip_and_default_when_missing() {
         let path = crate::scratch::path("daw-settings.yaml");
         assert_eq!(Settings::load(&path), Settings::default());
-        let s = Settings { audio: AudioSettings { host: Some("WASAPI".into()), device: Some("x".into()), sample_rate: Some(96_000), buffer: Some(128), input: Some("in".into()), ahead_ms: Some(100) }, record: RecordSettings { punch: true, ..Default::default() }, theme: Theme::Light, hide_browser: true, hide_dock: false, show_tempo: true, save_as: SaveAsSettings { subfolder: false, media: crate::gather::MediaMode::Move }, ..Settings::default() };
+        let s = Settings { audio: AudioSettings { host: Some("WASAPI".into()), device: Some("x".into()), sample_rate: Some(96_000), buffer: Some(128), input: Some("in".into()), ahead_ms: Some(100) }, record: RecordSettings { punch: true, ..Default::default() }, theme: Theme::Light, backups: Backups { previous: false, timestamped: true, folder: Some("Backup".into()), keep: 10 }, clean_recovery_copies: true, hide_browser: true, hide_dock: false, show_tempo: true, save_as: SaveAsSettings { subfolder: false, media: crate::gather::MediaMode::Move }, ..Settings::default() };
         s.save(&path).unwrap();
         assert_eq!(Settings::load(&path), s);
         let _ = std::fs::remove_file(path);

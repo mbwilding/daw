@@ -2,6 +2,8 @@ use crate::paths;
 use crate::project::Project;
 use std::path::{Path, PathBuf};
 
+pub mod backup;
+
 #[derive(Debug, thiserror::Error)]
 pub enum FileError {
     #[error("could not read or write the project: {0}")]
@@ -69,12 +71,16 @@ pub fn folder(path: &Path) -> std::io::Result<PathBuf> {
     Ok(path.parent().map(Path::to_path_buf).unwrap_or(path))
 }
 
-pub(crate) fn write(text: &str, path: &Path) -> Result<(), FileError> {
+fn stage(text: &str, path: &Path) -> std::io::Result<tempfile::NamedTempFile> {
     use std::io::Write;
     let mut tmp = tempfile::NamedTempFile::new_in(folder(path)?)?;
     tmp.write_all(text.as_bytes())?;
     tmp.as_file().sync_all()?;
-    tmp.persist(path).map_err(|e| e.error)?;
+    Ok(tmp)
+}
+
+pub(crate) fn write(text: &str, path: &Path) -> Result<(), FileError> {
+    stage(text, path)?.persist(path).map_err(|e| e.error)?;
     Ok(())
 }
 
@@ -85,7 +91,29 @@ pub fn save(project: &Project, path: &Path) -> Result<(), FileError> {
 
 /// Consume a staged copy so naming its media relative to the destination needs no second clone.
 pub fn save_snapshot(project: Project, path: &Path) -> Result<(), FileError> {
-    write(&encode_at(project, path)?, path)
+    save_snapshot_with_backups(project, path, &crate::settings::Backups::default())
+}
+
+/// Stage the entire replacement before changing history. Only a successful
+/// atomic replacement authorizes pruning older versions.
+pub fn save_snapshot_with_backups(project: Project, path: &Path, backups: &crate::settings::Backups) -> Result<(), FileError> {
+    if backup::is_history(path) {
+        return Err(std::io::Error::other("Save outside the project history folder").into());
+    }
+    let tmp = stage(&encode_at(project, path)?, path)?;
+    let history = backup::preserve(path, backups)?;
+    tmp.persist(path).map_err(|e| e.error)?;
+    if let Some(dir) = history { backup::prune(&dir, backups.keep); }
+    Ok(())
+}
+
+/// Publish a numbered project only if no other writer claimed that name.
+pub fn save_new_snapshot(project: Project, path: &Path) -> Result<(), FileError> {
+    if backup::is_history(path) {
+        return Err(std::io::Error::other("Save outside the project history folder").into());
+    }
+    stage(&encode_at(project, path)?, path)?.persist_noclobber(path).map_err(|e| e.error)?;
+    Ok(())
 }
 
 /// Save a copy kept away from the project's folder, such as an autosave: every path stays
@@ -119,13 +147,22 @@ pub fn load(path: &Path) -> Result<Project, FileError> {
 /// project in memory holds only absolute paths, and a file that isn't where it says is looked
 /// for by name in the folder and those inside it, the project then pointing at what's found.
 pub fn read(path: &Path) -> Result<(Project, Found), FileError> {
-    read_in(path, &folder(path)?)
+    let dir = folder(path)?;
+    if let Some(base) = backup::base(&dir) {
+        let text = std::fs::read_to_string(path)?;
+        return decode_in(&text, &backup::media_folder(&text, base)?);
+    }
+    read_in(path, &dir)
 }
 
 /// Read the project at `path` as though it were kept in `dir`: for a copy kept elsewhere,
 /// such as an autosave, whose missing media is looked for in the project's own folder.
 pub fn read_in(path: &Path, dir: &Path) -> Result<(Project, Found), FileError> {
-    let mut p = from_str(&std::fs::read_to_string(path)?)?;
+    decode_in(&std::fs::read_to_string(path)?, dir)
+}
+
+fn decode_in(text: &str, dir: &Path) -> Result<(Project, Found), FileError> {
+    let mut p = from_str(text)?;
     p.assign_item_ids();
     paths::files_mut(&mut p, &mut |f| *f = paths::absolute(f, dir));
     let found = paths::relink(&mut p, &paths::Finder::new(dir));

@@ -10,6 +10,7 @@ pub const DEFAULTS: &[(&str, &[&str])] = &[
     ("open", &["mod+o"]),
     ("save", &["mod+s"]),
     ("save-as", &["mod+alt+s"]),
+    ("save-new-version", &["mod+alt+shift+s"]),
     ("render", &["mod+alt+r"]),
     ("undo", &["mod+z"]),
     ("redo", &["mod+shift+z"]),
@@ -509,6 +510,13 @@ mod tests {
         assert_eq!(labels(&s, "item-nudge-left"), vec!["Num 8"]);
         assert_eq!(find_pad(&s, "num5", true).as_deref(), None);
         assert_eq!(find_pad(&s, "mod+num5", false).as_deref(), Some("notes-insert"), "unbound in the arrange, the MIDI editor's runs");
+    }
+
+    #[test]
+    fn numbered_save_has_its_own_shortcut() {
+        let mods = Mods { cmd: true, ctrl: !cfg!(target_os = "macos"), alt: true, shift: true, ..Default::default() };
+        let e = press(Key::Command('s'), mods);
+        assert_eq!(find(&Settings::default(), &e, &Tx::default(), false).as_deref(), Some("save-new-version"));
     }
 
     #[test]

@@ -1795,7 +1795,7 @@ impl State {
 
     pub fn open_version(&mut self, tx: &mut Tx) {
         let Some(path) = self.path.as_deref() else { return };
-        let folder = daw_session::versions::folder(path);
+        let folder = daw_session::versions::folder_with(path, &self.settings.backups);
         if self.history.dirty() || self.is_recording() {
             self.notice = Some("Finish recording and save current edits before opening a previous save".into());
         } else if !folder.is_dir() {
@@ -1862,7 +1862,7 @@ impl State {
         self.project_io.ready()?;
         self.capture_plugins();
         let moved = self.path.as_deref().and_then(Path::parent) != path.parent();
-        let report = daw_session::save(&mut self.project, &mut self.history, &mut self.path, path, mode)?;
+        let report = daw_session::save_with_backups(&mut self.project, &mut self.history, &mut self.path, path, mode, &self.settings.backups)?;
         if moved { self.project_media(path); }
         log::info!("saved {}", path.display());
         self.remember_recent(path);
@@ -2031,6 +2031,7 @@ pub(crate) fn tick(s: &mut State, t: f64) -> bool {
     s.autosave_tick();
     s.fit_piano();
     let mut rebuild = s.advance_open(t) | s.poll_project_io() | s.poll_missing() | s.notice_tick(t) | s.pace_effects(dt) | s.collab_tick(t);
+    rebuild |= s.recovery_cleanup_poll();
     rebuild |= s.correction_poll();
     rebuild |= s.poll_tuner(t);
     rebuild |= s.surfaces_tick(t, dt) | s.color_poll();
@@ -2271,6 +2272,10 @@ pub(crate) fn on_key_capture(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
     if s.popup.is_some() {
         return false;
     }
+    if s.reviewing_recovery() {
+        if e.key == Key::Escape { s.close_recovery_cleanup(); }
+        return !matches!(e.key, Key::Tab | Key::Enter);
+    }
     if s.tabs.confirming() {
         if e.key == Key::Escape { s.tabs.cancel(); }
         return true;
@@ -2317,6 +2322,7 @@ pub(crate) fn on_key_capture(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
 }
 
 pub(crate) fn on_key(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
+    if s.reviewing_recovery() { return true; }
     if s.note_tool.is_some() || s.piano.filter_open || s.nudge_open {
         return false;
     }

@@ -163,12 +163,31 @@ fn project_defaults(s: &State) -> Vec<Row> {
     let d = s.settings.loop_defaults;
     use daw_core::gather::MediaMode;
     let save = s.settings.save_as;
+    let backups = &s.settings.backups;
+    let mut limits = vec![5, 10, 20, 50, 100];
+    if backups.keep > 0 && !limits.contains(&backups.keep) {
+        limits.push(backups.keep);
+        limits.sort_unstable();
+    }
+    limits.push(0);
+    let versions = PopupMenu::picker(limits.into_iter().map(|n| (format!("backup-keep-{n}"),
+        if n == 0 { "Unlimited".into() } else { n.to_string() })), &format!("backup-keep-{}", backups.keep));
     let files = PopupMenu::picker([("save-media-leave", "Leave files in place"), ("save-media-copy", "Copy media"), ("save-media-move", "Move media")],
         match save.media { MediaMode::Leave => "save-media-leave", MediaMode::Copy => "save-media-copy", MediaMode::Move => "save-media-move" });
     vec![
         Row::Group("Save As defaults"),
         toggle("save-subfolder", "Create a project subfolder", save.subfolder),
         choice("Project media handling", files),
+        Row::Group("Project backups"),
+        toggle("backup-previous", "Keep the previous save as a separate copy", backups.previous),
+        toggle("backup-timestamped", "Keep timestamped versions on save", backups.timestamped),
+        choice("Versions to keep per project", versions).enabled(backups.timestamped),
+        Row::Text(backups.folder.as_ref().map_or_else(|| "Backup location follows the project folder".into(), |path| path.display().to_string())),
+        button("backup-browse", "Choose backup folder…"),
+        button("backup-reset", "Use the project folder for backups").enabled(backups.folder.is_some()),
+        Row::Note("Changing the folder leaves existing backups in place. The limit applies after the next save."),
+        Row::Group("Crash recovery"),
+        toggle("clean-recovery", "Automatically remove identical recovery copies", s.settings.clean_recovery_copies),
         Row::Group("Media item defaults: loop source for"),
         toggle("loop-default-imported", "Imported items", d.imported),
         toggle("loop-default-midi", "MIDI items", d.midi),
@@ -716,6 +735,10 @@ fn search_rows(s: &State, page: &Page, query: &str) -> Vec<Row> {
 fn matches(page: &Page, group: &str, row: &Row, query: &str) -> bool {
     if matches!(row, Row::Group(_) | Row::Note(_) | Row::Text(_)) { return false; }
     let aliases = match row {
+        Row::Toggle { id, .. } if id == "clean-recovery" => "clean up cleanup autosave duplicates restore files",
+        Row::Toggle { id, .. } if id.starts_with("backup-") => "history backup previous copies",
+        Row::Choice { title, .. } if title == "Versions to keep per project" => "history retention limit timestamp backups",
+        Row::Button { id, .. } if id.starts_with("backup-") => "backup directory path location",
         Row::Button { id, .. } if id == "plugin-pictures" => "plugin pictures images screenshots thumbnails regenerate missing previews",
         Row::Button { id, .. } if id == "audio-settings" => "asio driver buffer size sample rate input device output channel names work ahead automatic heavy mixes anticipative playback",
         Row::Toggle { id, .. } if id == "favorite-folder" => "favorites star pin shortcut samples library browser",
@@ -844,6 +867,7 @@ fn row_el(s: &State, fields: &[(String, TextEdit)], r: Row, n: usize) -> Option<
         Row::Choice { title, menu, enabled } => {
             let value = if title == "Plugin scanning" { "Scan options".to_owned() } else { current(&menu).unwrap_or_default() };
             let key = match title.as_str() {
+                "Versions to keep per project" => "pref-backup-keep".to_owned(),
                 "FX chain width" => "pref-fx-width".to_owned(),
                 "Performance sidebar width" => "pref-perf-width".to_owned(),
                 _ => format!("pref-choice-{n}"),
@@ -1086,6 +1110,7 @@ mod tests {
             hide_parent_audio_preview => "parent audio waveform", hide_parent_midi_preview => "parent midi",
             show_tempo => "tempo track", center_playhead => "center playhead", hide_mod_flow => "modulation flow",
             keep_mod_open => "modulation source time", hide_mod_sources => "hide modulation",
+            backups => "project backups", clean_recovery_copies => "clean up recovery",
             save_as => "save as defaults", sizes => "height per tab", leave_daw_files => "open .daw",
             metronome => "metronome", model_folders => "amp model folder", recent_max => "recent projects",
             macros => "macros", keys => "keys", triggers => "bindings", mouse => "mouse modifiers",
@@ -1116,6 +1141,33 @@ mod tests {
                 })
             }), "{field} missing from settings search for {query}");
         }
+    }
+
+    #[test]
+    fn search_edits_project_backups_and_duplicate_recovery_cleanup() {
+        let spec = rune_ui::AppSpec::new("daw", (1600., 960.), State::new, crate::app::view);
+        let mut rt = rune_ui::App::new(spec).in_window_popup_menus(true).on_popup_menu(crate::popup::open)
+            .headless_runtime((1600., 960.), rune_ui::Env::new(true, 1.));
+        menus::pick(&mut rt.state, "settings-search", &mut Tx::default());
+        let mut t = 0.2;
+        for (query, key) in [
+            ("backup previous", "pref-backup-previous"),
+            ("backup retention", "pref-backup-keep"),
+            ("backup timestamped", "pref-backup-timestamped"),
+            ("cleanup recovery", "pref-clean-recovery"),
+        ] {
+            rt.update(|s, _| s.actions.as_mut().unwrap().query = TextEdit::new(query));
+            rt.frame(t);
+            crate::cursor::click_with(&mut rt, key, Default::default(), &mut t);
+            if key == "pref-backup-keep" {
+                rt.frame(t + 0.05);
+                crate::cursor::click_with(&mut rt, "popup-item-backup-keep-10", Default::default(), &mut t);
+            }
+        }
+        assert!(!rt.state.settings.backups.previous);
+        assert!(!rt.state.settings.backups.timestamped);
+        assert_eq!(rt.state.settings.backups.keep, 10);
+        assert!(rt.state.settings.clean_recovery_copies);
     }
 
     #[test]

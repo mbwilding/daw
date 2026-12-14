@@ -35,8 +35,8 @@ pub struct Opened {
 }
 
 pub fn open(path: &Path) -> Result<Opened, String> {
-    if let Some(dir) = versions::base(path) {
-        let (project, found) = file::read_in(path, dir).map_err(|e| format!("Could not restore version: {e}"))?;
+    if versions::is_history(path) && file::import_format(path).is_none() {
+        let (project, found) = file::read(path).map_err(|e| format!("Could not restore version: {e}"))?;
         return Ok(Opened { missing: missing_files(&project), project, path: None, found, report: None });
     }
     let file::Loaded { mut project, found, warnings } = file::open_report(path).map_err(|e| format!("Could not open {}: {e}", path.display()))?;
@@ -63,18 +63,46 @@ pub struct Saved {
     staged: gather::Staged,
 }
 
-pub fn write(mut snapshot: Project, path: PathBuf, mode: MediaMode) -> Result<Saved, String> {
+pub fn write(snapshot: Project, path: PathBuf, mode: MediaMode) -> Result<Saved, String> {
+    write_with_backups(snapshot, path, mode, &Default::default())
+}
+
+pub fn write_with_backups(mut snapshot: Project, path: PathBuf, mode: MediaMode, backups: &daw_core::settings::Backups) -> Result<Saved, String> {
     if let Some(format) = file::import_format(&path) {
         return Err(format!("{} projects only open here: save as a .{} file", format.name, file::EXTENSION));
     }
-    if versions::base(&path).is_some() { return Err("Save outside the project history folder".into()); }
+    if versions::is_history(&path) { return Err("Save outside the project history folder".into()); }
     let dir = file::folder(&path).map_err(|e| e.to_string())?;
     snapshot.name = project_name(&path);
     let staged = gather::stage(&mut snapshot, &dir, mode).map_err(|e| format!("Could not gather media: {e}"))?;
-    versions::preserve(&path).map_err(|e| format!("Could not back up previous project: {e}"))?;
-    file::save_snapshot(snapshot, &path).map_err(|e| format!("Could not save: {e}"))?;
-    versions::prune(&path);
+    file::save_snapshot_with_backups(snapshot, &path, backups).map_err(|e| format!("Could not save: {e}"))?;
     Ok(Saved { path, staged: staged.published() })
+}
+
+/// A new working version shares the project directory and media. Race-safe
+/// publication matters when two running instances pick the same next number.
+pub fn write_new_version(mut snapshot: Project, current: &Path) -> Result<Saved, String> {
+    let stem = current.file_stem().and_then(|s| s.to_str()).ok_or("Choose a project name using Save As first")?;
+    let (base, mut last, width) = match stem.rsplit_once('_') {
+        Some((base, suffix)) if !base.is_empty() && !suffix.is_empty() && suffix.bytes().all(|b| b.is_ascii_digit()) =>
+            (base, suffix.parse::<u64>().map_err(|_| "Project version number is too large")?, suffix.len().max(3)),
+        _ => (stem, 0, 3),
+    };
+    loop {
+        last = last.checked_add(1).ok_or("Project version number is too large")?;
+        let path = current.with_file_name(format!("{base}_{last:0width$}.daw"));
+        match path.symlink_metadata() {
+            Ok(_) => continue,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(format!("Could not check version name: {e}")),
+        }
+        snapshot.name = project_name(&path);
+        match file::save_new_snapshot(snapshot.clone(), &path) {
+            Ok(()) => return Ok(Saved { path, staged: gather::Staged::default().published() }),
+            Err(file::FileError::Io(e)) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(format!("Could not save new version: {e}")),
+        }
+    }
 }
 
 impl Saved {
@@ -90,7 +118,11 @@ impl Saved {
 }
 
 pub fn save(project: &mut Project, history: &mut History, current: &mut Option<PathBuf>, path: &Path, mode: MediaMode) -> Result<Gathered, String> {
-    let saved = write(project.clone(), path.to_owned(), mode)?;
+    save_with_backups(project, history, current, path, mode, &Default::default())
+}
+
+pub fn save_with_backups(project: &mut Project, history: &mut History, current: &mut Option<PathBuf>, path: &Path, mode: MediaMode, backups: &daw_core::settings::Backups) -> Result<Gathered, String> {
+    let saved = write_with_backups(project.clone(), path.to_owned(), mode, backups)?;
     Ok(saved.apply(project, history, current, history.revision()).finish(true))
 }
 

@@ -223,6 +223,7 @@ fn file_menu(s: &State) -> PopupMenu {
         .separator()
         .item(item("save", "Save project").enabled(s.project_io.ready().is_ok()))
         .item(item("save-as", "Save project as…").enabled(s.project_io.ready().is_ok()))
+        .item(item("save-new-version", "Save new version").enabled(s.project_io.ready().is_ok()))
         .separator()
         .item(item("project-settings", "Project settings…"))
         .item(item("project-notes", "Project notes…"))
@@ -702,8 +703,10 @@ pub enum Cmd {
     RecoverChoice(usize),
     FindMissing,
     DiscardRecovery,
+    ReviewRecovery,
     Save,
     SaveAs,
+    SaveNewVersion,
     Render,
     /// Show the render window again after hiding it.
     RenderWindow,
@@ -751,6 +754,12 @@ pub enum Cmd {
     CloseAfterRender,
     LockPreset(bool),
     SaveSubfolder,
+    BackupPrevious,
+    BackupTimestamped,
+    BackupKeep(usize),
+    BackupBrowse,
+    BackupReset,
+    CleanRecovery,
     SaveMedia(daw_core::gather::MediaMode),
     ModelFolder,
     CenterPlayhead,
@@ -1220,8 +1229,10 @@ impl Cmd {
             "recover" => Cmd::Recover,
             r if r.starts_with("recover-copy-") => Cmd::RecoverChoice(r.strip_prefix("recover-copy-")?.parse().ok()?),
             "discard-recovery" => Cmd::DiscardRecovery,
+            "review-recovery" => Cmd::ReviewRecovery,
             "save" => Cmd::Save,
             "save-as" => Cmd::SaveAs,
+            "save-new-version" => Cmd::SaveNewVersion,
             "render" => Cmd::Render,
             "render-window" => Cmd::RenderWindow,
             "render-pause" => Cmd::RenderPause,
@@ -1251,6 +1262,12 @@ impl Cmd {
             "preset-lock-output" => Cmd::LockPreset(true),
             "preset-lock-mix" => Cmd::LockPreset(false),
             "save-subfolder" => Cmd::SaveSubfolder,
+            "backup-previous" => Cmd::BackupPrevious,
+            "backup-timestamped" => Cmd::BackupTimestamped,
+            "backup-browse" => Cmd::BackupBrowse,
+            "backup-reset" => Cmd::BackupReset,
+            "clean-recovery" => Cmd::CleanRecovery,
+            r if r.starts_with("backup-keep-") => Cmd::BackupKeep(r[12..].parse().ok()?),
             "save-media-leave" => Cmd::SaveMedia(daw_core::gather::MediaMode::Leave),
             "save-media-copy" => Cmd::SaveMedia(daw_core::gather::MediaMode::Copy),
             "save-media-move" => Cmd::SaveMedia(daw_core::gather::MediaMode::Move),
@@ -1698,7 +1715,7 @@ fn recovery_menu(s: &State) -> PopupMenu {
     } else if s.autosave.choices().next().is_none() {
         menu = menu.item(item("discard-recovery", "Discard latest recovery copy").enabled(false));
     }
-    menu
+    menu.separator().item(item("review-recovery", "Clean up recovery copies…"))
 }
 
 /// Each recent project by name and folder, newest first, then clearing the list.
@@ -1716,6 +1733,7 @@ fn recent_menu(s: &State) -> PopupMenu {
 /// What a command leaves to the window: a file dialog, quitting, or a text field.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Ui {
+    BackupFolder,
     ModelFolder,
     Open,
     OpenTab,
@@ -1723,6 +1741,7 @@ pub enum Ui {
     Recent(usize),
     Save,
     SaveAs,
+    SaveNewVersion,
     Render,
     Quit,
     Rename(daw_core::TrackId),
@@ -1807,6 +1826,7 @@ pub fn run(s: &mut State, cmd: Cmd) -> Ran {
         Cmd::Save if s.path.is_none() => return Ran::Ui(Ui::SaveAs),
         Cmd::Save => return Ran::Ui(Ui::Save),
         Cmd::SaveAs => return Ran::Ui(Ui::SaveAs),
+        Cmd::SaveNewVersion => return Ran::Ui(Ui::SaveNewVersion),
         Cmd::Render => return Ran::Ui(Ui::Render),
         Cmd::RenderWindow => s.show_render_window(),
         Cmd::RenderPause => s.pause_render(),
@@ -1866,6 +1886,27 @@ pub fn run(s: &mut State, cmd: Cmd) -> Ran {
         Cmd::LockPreset(output) => s.set_lock(output, if output { !s.settings.fx_locks.output } else { !s.settings.fx_locks.mix }),
         Cmd::CloseAfterRender => {
             s.settings.close_render_window = !s.settings.close_render_window;
+            s.save_settings();
+        }
+        Cmd::BackupPrevious => {
+            s.settings.backups.previous ^= true;
+            s.save_settings();
+        }
+        Cmd::BackupTimestamped => {
+            s.settings.backups.timestamped ^= true;
+            s.save_settings();
+        }
+        Cmd::BackupKeep(n) => {
+            s.settings.backups.keep = n;
+            s.save_settings();
+        }
+        Cmd::BackupBrowse => return Ran::Ui(Ui::BackupFolder),
+        Cmd::BackupReset => {
+            s.settings.backups.folder = None;
+            s.save_settings();
+        }
+        Cmd::CleanRecovery => {
+            s.settings.clean_recovery_copies ^= true;
             s.save_settings();
         }
         Cmd::SaveSubfolder => {
@@ -2069,6 +2110,7 @@ pub fn run(s: &mut State, cmd: Cmd) -> Ran {
         Cmd::Recover => s.recover(),
         Cmd::RecoverChoice(id) => s.recover_choice(id),
         Cmd::DiscardRecovery => s.discard_recovery(),
+        Cmd::ReviewRecovery => s.review_recovery(false),
         Cmd::CountIn => s.metronome_with(|m| m.count_in.record = !m.count_in.record),
         Cmd::PreRoll => s.metronome_with(|m| m.pre_roll.record = !m.pre_roll.record),
         Cmd::PlayPause => s.play_pause(),
@@ -2681,6 +2723,7 @@ pub fn finish(s: &mut State, ui: Ui, tx: &mut Tx) {
         }
         Ui::Save => s.save(tx),
         Ui::SaveAs => s.save_as(tx),
+        Ui::SaveNewVersion => s.save_new_version(tx),
         Ui::Render => s.render(tx),
         Ui::Quit => if s.request_exit() == rune_ui::CloseResponse::Close { tx.quit(); },
         Ui::Rename(id) => s.start_rename(id, tx),
@@ -2702,6 +2745,15 @@ pub fn finish(s: &mut State, ui: Ui, tx: &mut Tx) {
         Ui::SearchSettings => {
             s.actions = Some(super::actions::Actions { settings: true, ..Default::default() });
             tx.focus("actions-search", false);
+        }
+        Ui::BackupFolder => {
+            let options = rune_ui::FileDialogOptions { title: "Choose backup folder".into(), directory: s.settings.backups.folder.clone(), ..Default::default() };
+            tx.open_folder(options, |s: &mut State, result, _| {
+                if let Some(path) = s.chosen(result) {
+                    s.settings.backups.folder = Some(path);
+                    s.save_settings();
+                }
+            });
         }
         Ui::ModelFolder => super::model_library::add_folder(s, tx),
         Ui::InsertMedia => s.insert_media(tx),
