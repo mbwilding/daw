@@ -256,7 +256,9 @@ mod tests {
         }
         let loaded = sources.iter().filter(|p| s.media.get(p).is_some()).count();
         assert!(loaded > 0);
-        let start = (s.project.tempo.to_bars(45.) - 4.).max(0.);
+        // The first track (Drum Midi) is empty for the opening 74 seconds.
+        let first = s.project.tracks[0].items.iter().find(|item| item.notes().is_some()).unwrap();
+        let start = (s.project.tempo.to_bars(first.position) - 1.).max(0.);
         s.show_bars(start, 8.);
         s.playing = true;
         let spec = rune_ui::AppSpec::new("Follow", (1600., 960.), State::new, crate::app::view);
