@@ -399,7 +399,7 @@ impl Engine {
         });
         let Parts { mut engine, processor, taps, watch_taps, other_taps, analysis_in } = parts(project, info);
         let slot = driver::processor_slot(processor);
-        let opened = probe.as_ref().map(|p| driver::open(p, &slot, engine.shared.clone(), audio.ahead_ms.unwrap_or(0)));
+        let opened = probe.as_ref().map(|p| driver::open(p, &slot, engine.shared.clone(), audio.ahead_ms));
         engine.driver = match opened {
             Some(Ok(d)) => Some(d),
             other => {
@@ -1942,6 +1942,114 @@ mod tests {
         assert_eq!(engine.builds(), 3, "so does a clip going missing");
     }
 
+    #[test]
+    #[ignore = "subprocess for profile_live_project"]
+    fn profile_plugin_worker() {
+        if std::env::args().any(|a| a == "tests::profile_plugin_worker") {
+            std::process::exit(daw_host::sandbox::serve());
+        }
+    }
+
+    #[test]
+    #[ignore = "requires DAW_QA_RPP, DAW_QA_CATALOG and installed plugins"]
+    fn profile_live_project() {
+        use std::time::{Duration, Instant};
+        daw_host::sandbox::set_launcher(|| {
+            let mut child = std::process::Command::new(std::env::current_exe().unwrap());
+            child.args(["tests::profile_plugin_worker", "--exact", "--ignored", "--nocapture", "--test-threads=1"]);
+            child
+        });
+        let mut p = daw_core::file::open(Path::new(&std::env::var_os("DAW_QA_RPP").unwrap())).unwrap();
+        p.looping = false;
+        let rate = 44_100;
+        let info = DeviceInfo { host: "Live test".into(), name: String::new(), sample_rate: rate, channels: 2, error: None, note: None, input: None, input_error: None };
+        let Parts { mut engine, mut processor, .. } = parts(&p, info);
+        let catalog = std::env::var_os("DAW_QA_CATALOG").unwrap();
+        engine.set_catalog(daw_host::Catalog::load(Path::new(&catalog)));
+        let mut clips = std::collections::HashMap::new();
+        for file in p.tracks.iter().flat_map(|t| &t.items).filter_map(|i| i.source_key()) {
+            clips.entry(file.clone()).or_insert_with(|| {
+                let c = daw_media::decode(&file, rate).map_err(|err| eprintln!("Media {file:?}: {err:?}")).ok()?;
+                c.ensure(0..c.frames()).unwrap();
+                Some(Arc::new(c))
+            });
+        }
+        eprintln!("{} media sources, {} tracks", clips.len(), p.tracks.len());
+        engine.sync(&p, |path| clips.get(path).cloned().flatten());
+        for _ in 0..250 {
+            engine.poll();
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        eprintln!("{} loaded, {} failed, latency {} frames", engine.plugins.len(), engine.failed_plugin_count(), engine.latency());
+        for slot in p.tracks.iter().flat_map(|t| &t.fx).chain(&p.master.fx) {
+            if let Some(key) = slot.plugin.as_ref().map(|x| x.instance)
+                && let Some(err) = engine.plugin_error(key) { eprintln!("{}: {err}", slot.name); }
+        }
+        let start = std::env::var("DAW_QA_START").ok().and_then(|s| s.parse().ok()).unwrap_or(238.8849);
+        engine.play();
+        for frames in [128, 256, 512, 1024] {
+            engine.seek(start);
+            let mut audio = vec![0.0; 2 * frames];
+            let budget = frames as f64 / rate as f64;
+            let mut times = Vec::new();
+            let mut loud = 0.0f32;
+            let mut next = Instant::now();
+            let warm = rate as usize / frames;
+            for i in 0..warm*6 {
+                let before = Instant::now();
+                processor.process(&mut audio, 2);
+                let elapsed = before.elapsed().as_secs_f64();
+                if i >= warm {
+                    times.push(elapsed / budget);
+                    loud = loud.max(peak(&audio));
+                }
+                if i == warm - 1 { engine.performance(); }
+                if i % 8 == 0 { engine.poll(); }
+                next += Duration::from_secs_f64(budget);
+                if next > Instant::now() { std::thread::sleep(next.saturating_duration_since(Instant::now())); }
+            }
+            times.sort_by(f64::total_cmp);
+            let mut perf = engine.performance();
+            eprintln!("frames {frames}, threads {}, peak {loud:.3}, budget {:.2}ms, p50 {:.1}%, p95 {:.1}%, p99 {:.1}%, over {}/{}", perf.threads, budget*1000.0, times[times.len()/2]*100.0, times[times.len()*95/100]*100.0, times[times.len()*99/100]*100.0, times.iter().filter(|&&t| t > 1.0).count(), times.len());
+            perf.tracks.sort_by(|a,b| b.cpu.total_cmp(&a.cpu));
+            for t in perf.tracks.iter().take(12) {
+                let name = t.track.and_then(|id| p.track(id)).map_or("Master", |t| t.name.as_str());
+                let chain = p.chain_of(t.track).unwrap_or_default();
+                let fx: Vec<_> = t.fx.iter().filter_map(|f| Some(format!("{} {:.1}%",chain.get(f.slot)?.name,f.cpu*100.0))).collect();
+                eprintln!("{name}: {:.1}% {fx:?}", t.cpu*100.0);
+            }
+        }
+        engine.pause();
+        processor.process(&mut [0.0; 256], 2);
+        let slot = driver::processor_slot(processor);
+        let lead = (rate as usize / 20).next_multiple_of(256);
+        let (reader, thread) = driver::ahead(&slot, &engine.shared, 2, rate, lead, true).unwrap();
+        let mut feeder = driver::Feeder::new(slot, engine.shared.clone(), 2, rate, Some(reader));
+        let mut callback = [0.0f32; 256];
+        feeder.fill(&mut callback, 0, 0);
+        std::thread::sleep(Duration::from_millis(100));
+        engine.seek(start);
+        engine.play();
+        let tick = Duration::from_secs_f64(128.0 / rate as f64);
+        let began = Instant::now();
+        let mut late = 0;
+        let mut loud = 0.0f32;
+        for i in 0..4000 {
+            std::thread::sleep((began + tick * i).saturating_duration_since(Instant::now()));
+            feeder.fill(&mut callback, 0, 0);
+            if i == 344 { late = engine.shared.starved.load(Ordering::Relaxed); }
+            loud = loud.max(peak(&callback));
+            if i % 8 == 0 { engine.poll(); }
+        }
+        eprintln!("128 frame callback: direct {}, peak {loud:.3}, startup underruns {late}, sustained underruns {}", feeder.direct(), engine.shared.starved.load(Ordering::Relaxed) - late);
+        engine.shared.stop.store(true, Ordering::Relaxed);
+        thread.join().unwrap();
+        drop(feeder);
+        drop(engine);
+        #[cfg(windows)]
+        daw_host::shutdown_vst3();
+    }
+
     fn live_test_engine(p: &Project) -> (Engine, Processor) {
         let info = DeviceInfo { host: "Live test".into(), name: String::new(), sample_rate: 48_000, channels: 2, error: None, note: None, input: None, input_error: None };
         let Parts { engine, processor, .. } = parts(p, info);
@@ -2704,6 +2812,33 @@ mod tests {
         p.tracks[0].fx[0].container.as_mut().unwrap().fx.push(daw_core::FxSlot::container(vec![utility(-6.0206)]));
         daw_core::FxSlot::number(&mut p.tracks[0].fx);
         assert!((at(&p) - 0.125).abs() < 1e-3, "containers nest");
+    }
+
+    #[test]
+    fn mute_and_solo_rest_eligible_chains_and_wake_in_the_first_block() {
+        for solo in [false, true] {
+            let mut p = with_item(0.0, 0.0, 5.0);
+            p.metronome = false;
+            p.tracks[0].fx.push(daw_core::FxSlot { auto_bypass: true, ..daw_core::FxSlot::builtin(daw_core::Builtin::new("Compressor").unwrap()) });
+            let other = p.new_track();
+            p.tracks.push(other);
+            let source = clip(240_000, 0.5);
+            let (mut engine, mut proc) = Engine::offline(&p, 48_000);
+            engine.sync(&p, |_| Some(source.clone()));
+            engine.play();
+            assert!(peak(&run(&mut proc, 4096)) > 0.1);
+            p.tracks[0].mute = !solo;
+            p.tracks[1].solo = solo;
+            engine.sync(&p, |_| Some(source.clone()));
+            run(&mut proc, 96_000);
+            engine.performance();
+            assert_eq!(peak(&run(&mut proc, 4096)), 0.0);
+            assert_eq!(engine.performance().tracks[0].fx[0].cpu, 0.0);
+            p.tracks[0].mute = false;
+            p.tracks[1].solo = false;
+            engine.sync(&p, |_| Some(source.clone()));
+            assert!(peak(&run(&mut proc, 128)) > 0.1);
+        }
     }
 
     #[test]

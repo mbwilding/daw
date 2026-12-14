@@ -17,7 +17,7 @@ pub struct AudioSettings {
     #[serde(default)]
     pub input: Option<String>,
     /// Work the sound out this many milliseconds ahead while nothing is armed or monitoring
-    /// input, so heavy sessions don't drop out. None or 0 works it out as it plays.
+    /// input. None chooses automatically for heavy mixes. Some(0) forces direct playback.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ahead_ms: Option<u32>,
 }

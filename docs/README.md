@@ -141,6 +141,16 @@ Save As stages copies before writing the project. Move removes originals only af
 
 The import report offers **Replace** for unavailable plug-ins on the master, track and input chains. Pick a replacement to keep the slot's routing, wet level and bypass. Canceling leaves the original in place. A different plug-in cannot interpret the original plug-in's saved state.
 
+## Editing across projects
+
+Use Ctrl+C or Ctrl+X and Ctrl+V in the arranger, piano roll or FX chain. Each editor shares its most recent selection with other DAW windows using the same local cache. The selection stays available after the source window closes until replaced or the cache is cleared. Text on the system clipboard stays intact.
+
+Audio clips reference their original files. Keep those files available. Copy related tracks together to preserve folder, send and sidechain connections between them. References to tracks left in the source project are dropped when pasting into a different project.
+
+## Comparing effects
+
+Click the power dot beside FX to bypass or restore a track or master chain. Individual insert switches keep their states. Ctrl-click a track power dot to apply the same state to all regular track chains. In Performance, expand a track and click an effect to open its editor while keeping the meters visible.
+
 ## Item names
 
 Take markers show on items as REAPER draws them: Item > Take > Add take marker at cursor puts one on the selected items, drag one to move it, double click to rename it and right click to rename or delete it; Item > Take > Delete take markers clears them. A track's playback offset, which moves its items earlier or later in milliseconds, is set in its Routing window, where REAPER has it.
@@ -586,7 +596,7 @@ The ASIO test plays silence with input disabled at the current sample rate. It f
 
 The script takes the median of three runs at 48 kHz with 48 audio tracks, four synths, effects, sends and automation at 32, 64, 128 and 256 frames. It also tests 128 audio tracks at 256 frames. The report includes callback times in milliseconds, blocks over budget, peak process working set, graph compile and edit times and the offline render hash. Comparisons fail if samples change or p50, p99, fader time, item gain edit time or peak memory regress by more than 25% (adjust with `-Tolerance`). Use the same machine, duration and worker count without other heavy workloads. Offline block timings exclude device and driver latency.
 
-Preferences > Audio > Audio device settings… > Work ahead (50, 100 or 200 ms, off by default) works the sound out ahead of the device on a thread of its own while nothing is armed or monitoring input, so a block that runs long is absorbed instead of dropping out. Play, stop, seeks and previews throw away what was ready and are heard straight away; other changes take up to that long. Arming a track hands back to working the sound out live once what was ready has played, with nothing skipped. The Console counts any callbacks that found nothing ready as late blocks. Over MCP it's `ahead_ms` in the `settings` tool's audio settings.
+Preferences > Audio > Audio device settings… > Work ahead defaults to Auto. When stopped with at least 32 processing stages and at least 50 ms of plugin latency, DAW can buffer 50 ms on a worker thread for playback. Smaller sessions use the device callback directly. Choose Off to always use direct playback, or select 50, 100 or 200 ms. Recording and live monitoring use direct processing. Play, stop, seeks and previews throw away what was ready and are heard straight away; other changes take up to that long. Arming a track hands back to working the sound out live once what was ready has played, with nothing skipped. The Console counts any callbacks that found nothing ready as late blocks. Over MCP it's `ahead_ms` in the `settings` tool's audio settings.
 
 ## Driving it from Claude
 

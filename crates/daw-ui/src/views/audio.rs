@@ -167,10 +167,18 @@ fn buffers(s: &State, d: &AudioDialog) -> Vec<(String, String)> {
     buffer_sizes(lo, hi).into_iter().map(|b| (b.to_string(), buffer_text(b, rate))).collect()
 }
 
-const AHEADS: [u32; 4] = [0, 50, 100, 200];
+const AHEADS: [Option<u32>; 5] = [None, Some(0), Some(50), Some(100), Some(200)];
 
-fn ahead_label(ms: u32) -> String {
-    if ms == 0 { "Off".to_string() } else { format!("{ms} ms") }
+fn ahead_label(ms: Option<u32>) -> String {
+    match ms {
+        None => "Auto (heavy mixes)".to_string(),
+        Some(0) => "Off".to_string(),
+        Some(n) => format!("{n} ms"),
+    }
+}
+
+fn ahead_key(ms: Option<u32>) -> String {
+    ms.map_or_else(|| "auto".into(), |n| n.to_string())
 }
 
 /// The buffer sizes to offer within the device's range: the usual powers of two, or the
@@ -294,7 +302,7 @@ pub fn view(s: &State, d: &AudioDialog) -> El {
         _ => format!("This device sets its own buffer size of {buffer} samples."),
     });
     let buffer_name = buffer_text(buffer, rate);
-    let ahead = d.draft.ahead_ms.unwrap_or(0);
+    let ahead = d.draft.ahead_ms;
 
     let running = match s.engine.as_ref() {
         Some(e) if e.info().error.is_none() => format!("Running: {} on {}", e.info().name, e.info().host),
@@ -316,7 +324,7 @@ pub fn view(s: &State, d: &AudioDialog) -> El {
         .child(field("Device", picker("audio-device", &device_name, host.map_or(0, |h| h.devices.len()) + 1, d.draft.device.clone().unwrap_or(DEFAULT.into()), devices, |d, id| d.draft.device = (id != DEFAULT).then(|| id.to_string()))))
         .child(field("Sample rate", picker("audio-rate", &rate_name, device.map_or(0, |x| x.rates.len()) + 1, d.draft.sample_rate.map_or(DEFAULT.into(), |r| r.to_string()), rates, |d, id| d.draft.sample_rate = id.parse().ok())))
         .child(field("Buffer size", picker("audio-buffer", &buffer_name, buffer_sizes(lo, hi).len(), buffer.to_string(), buffers, |d, id| d.draft.buffer = id.parse().ok())))
-        .child(field("Work ahead", picker("audio-ahead", &ahead_label(ahead), AHEADS.len(), ahead.to_string(), |_, _| AHEADS.into_iter().map(|ms| (ms.to_string(), ahead_label(ms))).collect(), |d, id| d.draft.ahead_ms = id.parse().ok().filter(|&ms: &u32| ms > 0))))
+        .child(field("Work ahead", picker("audio-ahead", &ahead_label(ahead), AHEADS.len(), ahead_key(ahead), |_, _| AHEADS.into_iter().map(|ms| (ahead_key(ms), ahead_label(ms))).collect(), |d, id| d.draft.ahead_ms = id.parse().ok())))
         .children(d.channels.as_ref().map(channels))
         .child(text(running).font(SMALL).color(DIM()))
         .children(note.map(|n| text(format!("Note: {n}")).font(SMALL).color(AMBER_TEXT())))

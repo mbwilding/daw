@@ -174,6 +174,8 @@ pub struct Node {
     /// Plays into the master: it sends up and has no folder.
     pub to_master: bool,
     pub audible: bool,
+    /// Plain playback with no live, MIDI or stateful source that needs transport continuity.
+    pub can_rest_source: bool,
     pub items: Vec<Region>,
     /// Its click source items.
     pub clicks: Vec<ClickRegion>,
@@ -1583,28 +1585,24 @@ pub struct Graph {
 
 /// Sort nodes, given in an order where each comes after what it hears, into levels.
 fn leveled(nodes: Vec<Node>, count: usize) -> (Vec<Node>, Vec<usize>) {
-    let mut level = vec![0usize; count];
-    let mut done = vec![false; count];
-    let mut of = Vec::with_capacity(nodes.len());
+    // Work back from the output. Independent final chains share one dispatch,
+    // even when one sits above several levels of folders. Leave plain routing
+    // between DSP levels so a wire doesn't make a whole extra FX barrier.
+    let mut remaining = vec![None; count];
     let mut keyed: Vec<Vec<usize>> = vec![Vec::new(); count];
     for n in &nodes {
         for k in &n.keys {
             keyed[k.from].push(n.slot);
         }
     }
-    for node in &nodes {
-        let l = level[node.slot];
-        of.push(l);
-        done[node.slot] = true;
-        let outs = node.parent.filter(|&p| p != node.slot).into_iter().chain(node.sends.iter().map(|s| s.slot)).chain(node.outs.iter().map(|o| o.to));
-        for to in outs.filter(|&to| !done[to]) {
-            level[to] = level[to].max(l + 1);
-        }
-        for &other in keyed[node.slot].iter().filter(|&&o| !done[o]) {
-            level[other] = level[other].max(l + 1);
-        }
+    for node in nodes.iter().rev() {
+        let outs = node.parent.into_iter().chain(node.sends.iter().map(|s| s.slot))
+            .chain(node.outs.iter().map(|o| o.to)).chain(keyed[node.slot].iter().copied());
+        // Only destinations later in the original topological order participate.
+        let (depth, step) = outs.filter_map(|to| remaining[to]).max().unwrap_or((0usize, 0usize));
+        remaining[node.slot] = Some(if node.fx.is_empty() { (depth, step + 1) } else { (depth + 1, 0) });
     }
-    let mut paired: Vec<(usize, Node)> = of.into_iter().zip(nodes).collect();
+    let mut paired: Vec<_> = nodes.into_iter().map(|n| (std::cmp::Reverse(remaining[n.slot]), n)).collect();
     paired.sort_by_key(|p| p.0);
     let mut levels = Vec::new();
     for (k, w) in paired.windows(2).enumerate() {
@@ -1714,7 +1712,7 @@ pub fn compile(project: &Project, sample_rate: f64, generation: u64, clips: &dyn
             let parent_chans = pc;
             let frames = |secs: f64| (secs * sample_rate).round() as i64;
             let heard = t.heard(project.auto_crossfade);
-            let items = heard
+            let items: Vec<Region> = heard
                 .iter()
                 .filter_map(|h| {
                     let i = h.item.as_ref();
@@ -1774,6 +1772,11 @@ pub fn compile(project: &Project, sample_rate: f64, generation: u64, clips: &dyn
             let fx = chain(&t.fx, (t.fx_oversample, t.fx_bypass), t.pairs() as usize * 2, sample_rate, project.tempo.bpm, clips, plugins);
             let wet = wets(&t.fx, &fx);
             let quiet = quiets(&t.fx, &fx, sample_rate);
+            // A muted source can feed silence into an explicitly auto-bypassed chain.
+            // Keep all delay, stretch, MIDI, routing and recording paths primed.
+            let can_rest_source = !t.armed && !hears && !instruments && !plays && t.id.input_track().is_none()
+                && t.sends.is_empty() && t.automation.is_empty()
+                && items.iter().all(|r| r.live.plain()) && t.items.iter().all(|i| i.audio_path().is_some());
             let compensates = t.fx_pdc.compensates(false);
             let over = crate::over::overs(&t.fx, t.fx_oversample, &fx, t.pairs() as usize);
             let flow = if t.fx_bypass { None } else { crate::flow::build(&t.fx, &fx, t.pairs() as usize) };
@@ -1814,7 +1817,7 @@ pub fn compile(project: &Project, sample_rate: f64, generation: u64, clips: &dyn
                 VcaLead { volume_db: l.volume_db, pan: l.pan, auto: autos(l, &[]), pre_fx: daw_core::group::vca_pre_fx(&project.tracks, &project.groups, slot, j) }
             }).collect();
             let stage = t.stage(project.pan_law);
-            (rank[slot], Node { track: t.id, slot, gain: vca_stage(stage, &leads[slot], &project.tracks, &project.groups, slot).gains(), feeding: feeding[slot], vca, parent, to_master, audible: audible[slot], items, clicks, input, mono: t.mono, midi, controllers, prev: None, live, out: None, fx, wet, quiet, compensates, over, flow, stage, auto, sends, events: Vec::with_capacity(if has_plugins || instruments || sends_midi || hears || t.fx.iter().any(|s| s.modulation.hears_notes()) { EVENTS } else { 0 }), sent: Vec::new(), sent_sysex: Vec::new(), passes_midi: false, faded: None, took: (0, 0), source_delay: None, out_delay: None, cost: 0, compensation: 0, input_latency: 0, stage_inputs: Vec::new(), latency: 0, keys, hw, outs, parent_chans, voices: Vec::new() })
+            (rank[slot], Node { track: t.id, slot, gain: vca_stage(stage, &leads[slot], &project.tracks, &project.groups, slot).gains(), feeding: feeding[slot], vca, parent, to_master, audible: audible[slot], can_rest_source, items, clicks, input, mono: t.mono, midi, controllers, prev: None, live, out: None, fx, wet, quiet, compensates, over, flow, stage, auto, sends, events: Vec::with_capacity(if has_plugins || instruments || sends_midi || hears || t.fx.iter().any(|s| s.modulation.hears_notes()) { EVENTS } else { 0 }), sent: Vec::new(), sent_sysex: Vec::new(), passes_midi: false, faded: None, took: (0, 0), source_delay: None, out_delay: None, cost: 0, compensation: 0, input_latency: 0, stage_inputs: Vec::new(), latency: 0, keys, hw, outs, parent_chans, voices: Vec::new() })
         })
         .collect();
     nodes.sort_by_key(|n| n.0);

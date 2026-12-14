@@ -1244,6 +1244,13 @@ impl Processor {
         !self.graph.armed && !self.graph.monitoring && self.reamp.is_none() && f64::from_bits(self.shared.scrub_to.load(Ordering::Relaxed)).is_nan()
     }
 
+    /// Reserve automatic buffering for dense, high-latency mixes. Leave small
+    /// sessions and low-latency playing on the direct callback.
+    pub(crate) fn needs_headroom(&self) -> bool {
+        self.graph.latency >= (self.graph.sample_rate * 0.05) as usize
+            && self.graph.master_fx.len() + self.graph.nodes.iter().map(|n| n.fx.len()).sum::<usize>() >= 32
+    }
+
     /// Counts the transport moves `process` has applied.
     pub fn jumps(&self) -> u64 {
         self.jumps
@@ -1844,6 +1851,7 @@ impl Processor {
             let input = (g.monitoring && self.in_ch > 0).then_some((&self.in_buf[..n * self.in_ch], self.in_ch));
             let span = &span;
             let misses = AtomicU64::new(0);
+            let taps = &g.taps;
             let nodes = Shards::new(&mut g.nodes);
             let buffers = Shards::new(&mut g.buffers);
             self.pool.run(nodes.len, g.source_helpers, &|index| {
@@ -1852,6 +1860,14 @@ impl Processor {
                 // SAFETY: each index is one node, and each node has a buffer of its own.
                 let node = unsafe { nodes.get(i) };
                 let buf = unsafe { &mut buffers.get(node.slot)[..n * 2] };
+                if !node.audible && node.can_rest_source && span.unit && taps[node.slot].is_none()
+                    && node.input.is_none() && node.live.is_none() && node.out.is_none() && node.outs.is_empty()
+                    && node.source_delay.is_none() && node.latency == 0 && node.keys.is_empty() && node.events.is_empty()
+                    && node.quiet.iter().all(|q| q.hold != 0)
+                {
+                    node.took.0 = 0;
+                    return;
+                }
                 let missed = sources(node, buf, heard, span, fade, input);
                 if missed > 0 {
                     misses.fetch_add(missed, Ordering::Relaxed);

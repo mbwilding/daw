@@ -142,6 +142,7 @@ pub(crate) struct Ahead {
     rolling: AtomicBool,
     /// Frames to keep ready.
     lead: usize,
+    automatic: bool,
 }
 
 /// Work the sound out ahead into `ring`, `lead` frames deep, while nothing needs it live. Hands
@@ -164,7 +165,7 @@ fn render_ahead(a: Arc<Ahead>, slot: Slot, mut ring: rtrb::Producer<f32>, channe
             std::thread::park_timeout(block_time);
             continue;
         };
-        if !p.can_anticipate() {
+        if !p.can_anticipate() || (a.automatic && !p.needs_headroom()) {
             p.set_lead(0);
             slot.store(held.take());
             a.on.store(false, Ordering::Release);
@@ -252,11 +253,11 @@ pub(crate) fn processor_slot(processor: Processor) -> Slot {
 /// Open the probed device. The processor waits in `slot` until the first callback takes it, so
 /// on failure it is still there for the null driver.
 /// Start a render-ahead thread keeping `lead` frames ready, when `lead` isn't 0.
-pub(crate) fn ahead(slot: &Slot, shared: &Arc<Shared>, channels: usize, rate: u32, lead: usize) -> Option<(AheadReader, std::thread::JoinHandle<()>)> {
+pub(crate) fn ahead(slot: &Slot, shared: &Arc<Shared>, channels: usize, rate: u32, lead: usize, automatic: bool) -> Option<(AheadReader, std::thread::JoinHandle<()>)> {
     if lead == 0 {
         return None;
     }
-    let a = Arc::new(Ahead { on: AtomicBool::new(false), flush_to: AtomicU64::new(0), device_delay: AtomicU64::new(0), rolling: AtomicBool::new(false), lead });
+    let a = Arc::new(Ahead { on: AtomicBool::new(false), flush_to: AtomicU64::new(0), device_delay: AtomicU64::new(0), rolling: AtomicBool::new(false), lead, automatic });
     let (producer, consumer) = rtrb::RingBuffer::new(lead * channels);
     let (a2, slot2, shared2) = (a.clone(), slot.clone(), shared.clone());
     let h = std::thread::Builder::new().name("audio-ahead".into()).spawn(move || render_ahead(a2, slot2, producer, channels, rate, shared2)).ok()?;
@@ -271,15 +272,15 @@ pub(crate) struct AheadReader {
     thread: std::thread::Thread,
 }
 
-pub(crate) fn open(probe: &Probe, slot: &Slot, shared: Arc<Shared>, ahead_ms: u32) -> Result<Driver, String> {
+pub(crate) fn open(probe: &Probe, slot: &Slot, shared: Arc<Shared>, ahead_ms: Option<u32>) -> Result<Driver, String> {
     let mut config: cpal::StreamConfig = probe.config.config();
     if let Some(buffer) = probe.buffer && let cpal::SupportedBufferSize::Range { min, max } = probe.config.buffer_size() {
         config.buffer_size = cpal::BufferSize::Fixed(buffer.clamp(*min, *max));
     }
     let channels = probe.config.channels() as usize;
     let rate = probe.config.sample_rate();
-    let lead = (ahead_ms as usize * rate as usize / 1000).next_multiple_of(AHEAD_BLOCK);
-    let (r, handle) = ahead(slot, &shared, channels, rate, lead).unzip();
+    let lead = (ahead_ms.unwrap_or(50).min(500) as usize * rate as usize / 1000).next_multiple_of(AHEAD_BLOCK);
+    let (r, handle) = ahead(slot, &shared, channels, rate, lead, ahead_ms.is_none()).unzip();
     let stream = match build_any(probe, config, slot, shared.clone(), r) {
         Ok(s) => s,
         Err(_) if config.buffer_size != cpal::BufferSize::Default => {
@@ -322,7 +323,7 @@ impl AheadReader {
             c.commit_all();
             self.read += n as u64;
         }
-        self.thread.unpark();
+        if on { self.thread.unpark(); }
         (n, on)
     }
 }
@@ -426,7 +427,7 @@ pub(crate) struct Feeder {
 }
 
 impl Feeder {
-    fn new(slot: Slot, shared: Arc<Shared>, channels: usize, rate: u32, ahead: Option<AheadReader>) -> Feeder {
+    pub(crate) fn new(slot: Slot, shared: Arc<Shared>, channels: usize, rate: u32, ahead: Option<AheadReader>) -> Feeder {
         Feeder { held: None, scratch: vec![0.0; 8192 * channels], ahead, slot, shared, channels, rate: rate as f64 }
     }
 
@@ -484,6 +485,8 @@ impl Feeder {
             && done == 0
             && !p.transport().0
             && p.can_anticipate()
+            && (!r.a.automatic || p.needs_headroom())
+            && frames as usize + AHEAD_BLOCK <= r.a.lead
         {
             self.slot.store(self.held.take());
             r.a.on.store(true, Ordering::Release);
@@ -651,7 +654,7 @@ mod tests {
         let crate::Parts { mut engine, processor, .. } = crate::parts(&p, probe.info.clone());
         engine.sync(&p, |_| Some(clip.clone()));
         let slot = processor_slot(processor);
-        engine.driver = Some(open(&probe, &slot, engine.shared.clone(), 0).unwrap());
+        engine.driver = Some(open(&probe, &slot, engine.shared.clone(), Some(0)).unwrap());
         engine.play();
         std::thread::sleep(Duration::from_millis(400));
         let start = engine.performance();
@@ -699,6 +702,19 @@ mod tests {
     }
 
     #[test]
+    fn automatic_buffering_leaves_small_projects_on_the_device_thread() {
+        let p = project();
+        let (engine, processor) = Engine::offline(&p, RATE);
+        let slot = processor_slot(processor);
+        let (reader, handle) = ahead(&slot, &engine.shared, 2, RATE, 2048, true).unwrap();
+        let mut f = Feeder::new(slot, engine.shared.clone(), 2, RATE, Some(reader));
+        callback(&mut f, 128);
+        assert!(f.direct());
+        engine.shared.stop.store(true, Ordering::Relaxed);
+        handle.join().unwrap();
+    }
+
+    #[test]
     fn working_ahead_sounds_the_same_hands_back_for_an_armed_track_and_drops_audio_from_before_a_seek() {
         let mut p = project();
         let clip = ramp();
@@ -715,7 +731,7 @@ mod tests {
         let (mut engine, processor) = Engine::offline(&p, RATE);
         engine.sync(&p, |_| Some(clip.clone()));
         let slot = processor_slot(processor);
-        let (reader, handle) = ahead(&slot, &engine.shared, 2, RATE, 2048).unwrap();
+        let (reader, handle) = ahead(&slot, &engine.shared, 2, RATE, 2048, false).unwrap();
         let mut f = Feeder::new(slot, engine.shared.clone(), 2, RATE, Some(reader));
         callback(&mut f, 128);
         assert!(!f.direct(), "stopped with nothing armed, the render-ahead thread takes over");

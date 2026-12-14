@@ -682,7 +682,7 @@ fn matches(page: &Page, group: &str, row: &Row, query: &str) -> bool {
     if matches!(row, Row::Group(_) | Row::Note(_) | Row::Text(_)) { return false; }
     let aliases = match row {
         Row::Button { id, .. } if id == "plugin-pictures" => "plugin pictures images screenshots thumbnails regenerate missing previews",
-        Row::Button { id, .. } if id == "audio-settings" => "asio driver buffer size sample rate input output channel names",
+        Row::Button { id, .. } if id == "audio-settings" => "asio driver buffer size sample rate input output channel names work ahead automatic heavy mixes anticipative playback",
         Row::Toggle { id, .. } if id == "parent-colors" => "inherit inheritance nested folder children child tracks",
         Row::Toggle { id, .. } if id == "height-per-tab" => "dock size separate",
         Row::Button { id, .. } if id == "actions" => "keyboard shortcuts hotkeys mouse midi bindings macros triggers",
@@ -1055,5 +1055,7 @@ mod tests {
         let s = State::new();
         let found: Vec<_> = Window::Preferences.pages().iter().flat_map(|p| search_rows(&s, p, "color").into_iter().filter(|r| !matches!(r, Row::Group(_)))).collect();
         assert!(!found.is_empty(), "searching finds the colors options");
+        assert!(Window::Preferences.pages().iter().flat_map(|p| search_rows(&s, p, "work ahead"))
+            .any(|r| matches!(r, Row::Button { id, .. } if id == "audio-settings")));
     }
 }
