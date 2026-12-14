@@ -97,6 +97,11 @@ impl State {
 
     /// Show the MIDI editor's rows as `view` does.
     pub fn set_note_rows(&mut self, view: super::piano::RowView) {
+        if self.piano.rows != view && view == super::piano::RowView::All {
+            // Pitches changed in a filtered view may lie outside the previous viewport.
+            self.piano.fitted = None;
+            self.fit_piano();
+        }
         self.piano.rows = view;
         self.piano.first = 0;
     }

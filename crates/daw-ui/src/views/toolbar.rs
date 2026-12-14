@@ -286,7 +286,68 @@ fn status(s: &State, summarize: bool, compact: bool) -> El {
     p.child(cpu)
 }
 
+fn snap_button(s: &State) -> El {
+    let grid = s.grid;
+    let on = s.snap;
+    let toggle = row()
+        .key("snap-toggle")
+        .size(38.0, 26.0)
+        .center()
+        .radius(7.0)
+        .fill(if on { AMBER().alpha(0.16) } else { fg(0.0) })
+        .hover_fill(fg(0.08))
+        .role("switch")
+        .label(if on { "Snapping to the grid is on (Alt+S)" } else { "Snapping to the grid is off (Alt+S)" })
+        .on_press(|s: &mut State| { menus::run(s, menus::Cmd::Snap); })
+        .child(text("Snap").font(SMALL).color(if on { AMBER_TEXT() } else { FAINT() }));
+    let pick = row()
+        .key("snap")
+        .size(62.0, 26.0)
+        .center()
+        .radius(7.0)
+        .hover_fill(fg(0.08))
+        .role("button")
+        .label("Grid")
+        .on_press(move |_: &mut State, tx: &mut Tx| {
+            tx.popup_menu(crate::grid::menu(grid), "snap", |s: &mut State, picked, tx| {
+                if let Some(id) = picked {
+                    menus::pick(s, id, tx);
+                }
+            });
+        })
+        .child(text(grid.label()).font(MONO).color(if on { AMBER_TEXT() } else { FAINT() }));
+    row().h(28.0).padding(1.0).gap(1.0).center_y().radius(8.0).fill(fg(0.04)).border(1.0, fg(0.08)).child(toggle).child(pick)
+}
+
+/// The grid menu always exposes every division and feel, including dotted.
+fn editing_tools(s: &State, width: f32, pad: f32) -> El {
+    use crate::grid::{Feel, Grid};
+    let colors = !s.settings.hide_track_colors;
+    let divisions = crate::grid::DIVS.into_iter().map(|div| {
+        let pair = [Feel::Straight, Feel::Triplet].map(|feel| {
+            let grid = Grid { div, feel };
+            let on = s.grid == grid;
+            let title = format!("1/{div} {}", feel.name());
+            row().key(format!("grid-{}", grid.id())).size(if feel == Feel::Straight { 42.0 } else { 26.0 }, 26.0)
+                .center().radius(5.0).fill(if on { AMBER().alpha(0.20) } else { fg(0.0) }).hover_fill(fg(0.12))
+                .role("button").label(title.clone()).help(title).focusable(true).press_on_return()
+                .on_press(move |s: &mut State| { menus::run(s, menus::Cmd::Grid(grid)); })
+                .child(text(if feel == Feel::Straight { grid.label() } else { "T".into() })
+                    .font(SMALL).color(if on { AMBER_TEXT() } else if feel == Feel::Straight { TEXT_2() } else { DIM() }))
+        });
+        row().padding(1.0).gap(1.0).radius(6.0).fill(fg(0.045)).children(pair)
+    });
+    let room = width - 120.0 - 2.0 * pad;
+    let grid_w = if colors { (room * 0.55).min(room - 150.0) } else { room };
+    let buttons = kit::scroll_bar_x(row().key("grid-presets").w(grid_w.clamp(44.0, 603.0)).h_full()
+        .scroll_x().scroll_edge_fade(8.0).center_y().gap(4.0).pb(6.0).children(divisions));
+    row().key("editing-tools").w_full().px(pad).h(40.0).gap(8.0).center_y()
+        .child(row().pb(6.0).child(snap_button(s))).child(buttons)
+        .children(colors.then(|| super::track_colors::view(s).cache()))
+}
+
 pub fn view(s: &State, width: f32, chrome: rune_ui::ChromeInsets) -> El {
+    let total = width;
     let width = width - chrome.leading - chrome.trailing;
     let width = width - if s.settings.hide_tuner { 0.0 } else { crate::tuner::WIDTH + 12.0 };
     let (full, summarize) = fits(s, width);
@@ -316,6 +377,7 @@ pub fn view(s: &State, width: f32, chrome: rune_ui::ChromeInsets) -> El {
         .gap(4.0).fill(PANEL().alpha(0.78)).backdrop_blur(crate::theme::blur(18.0)).child(head)
         .children(stacked.then(|| crate::kit::scroll_bar_x(row().key("transport-row").w_full().px(pad).pb(5.0).center_y().gap(8.0).scroll_x()
             .child(transport(s, true)).child(el().grow(1.0)).child(time(s, true)))))
+        .child(editing_tools(s, total, pad))
 }
 
 #[cfg(test)]

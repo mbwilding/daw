@@ -3895,40 +3895,6 @@ fn tempo_track(s: &State, width: f32) -> El {
         .child(el().w_full().h(1.0).fill(fg(0.07)))
 }
 
-fn snap_button(s: &State) -> El {
-    let grid = s.grid;
-    let on = s.snap;
-    let toggle = row()
-        .key("snap-toggle")
-        .size(38.0, 26.0)
-        .center()
-        .radius(7.0)
-        .fill(if on { AMBER().alpha(0.16) } else { fg(0.0) })
-        .hover_fill(fg(0.08))
-        .role("switch")
-        .label(if on { "Snapping to the grid is on (Alt+S)" } else { "Snapping to the grid is off (Alt+S)" })
-        .on_press(|s: &mut State| s.snap = !s.snap)
-        .child(text("Snap").font(SMALL).color(if on { AMBER_TEXT() } else { FAINT() }));
-    let pick = row()
-        .key("snap")
-        .size(46.0, 26.0)
-        .center()
-        .radius(7.0)
-        .hover_fill(fg(0.08))
-        .role("button")
-        .label("Grid")
-        .on_press(move |_: &mut State, tx: &mut Tx| {
-            tx.popup_menu(crate::grid::divisions(grid), "snap", |s: &mut State, picked, _| {
-                if let Some(g) = picked.and_then(|v| Grid::parse(v.trim_start_matches("grid-"))) {
-                    s.grid = g;
-                }
-            });
-        })
-        .child(text(format!("1/{}", grid.div)).font(MONO).color(if on { AMBER_TEXT() } else { FAINT() }));
-    row().h(28.0).padding(1.0).gap(1.0).center_y().radius(8.0).fill(fg(0.04)).border(1.0, fg(0.08)).child(toggle).child(pick)
-        .child(crate::grid::feel_selector(grid.feel, true, |s, feel| s.grid.feel = feel))
-}
-
 /// Keep a long clip's label at the left edge as its start moves off screen.
 pub(crate) struct FollowTitle {
     x: f32,
@@ -3986,7 +3952,7 @@ pub fn view(s: &State, height: f32) -> El {
                 .px(6.0)
                 .center_y()
                 .justify_between()
-                .child(row().gap(4.0).center_y().child(crate::tighten::panel_button(s)).child(snap_button(s)))
+                .child(crate::tighten::panel_button(s))
                 .child(ghost_button("add-track", icon::PLUS, 28.0, "Add track (Ctrl+T)").on_press(|s: &mut State| s.add_track())),
         )
         .child(ruler(s, width));
@@ -4510,15 +4476,17 @@ mod tests {
             .headless_runtime((1600.0, 960.0), rune_ui::Env::new(true, 1.0));
         let mut time = 0.5;
         rt.frame(time);
-        click_with(&mut rt, "snap-feel-Triplet", Default::default(), &mut time);
+        click_with(&mut rt, "grid-16T", Default::default(), &mut time);
         click_with(&mut rt, "snap", Default::default(), &mut time);
         rt.frame(time + 0.1);
         click_with(&mut rt, "popup-item-grid-128T", Default::default(), &mut time);
         assert_eq!(rt.state.grid, Grid::parse("128T").unwrap());
-        click_with(&mut rt, "snap-feel-Dotted", Default::default(), &mut time);
+        click_with(&mut rt, "snap", Default::default(), &mut time);
+        rt.frame(time + 0.1);
+        click_with(&mut rt, "popup-item-grid-feel-Dotted", Default::default(), &mut time);
         assert_eq!(rt.state.grid, Grid::parse("128.").unwrap());
         let mut end = 0.0;
-        for key in ["auto-edit", "snap-toggle", "snap", "snap-feel-Straight", "snap-feel-Triplet", "snap-feel-Dotted", "add-track"] {
+        for key in ["snap-toggle", "snap", "grid-4", "grid-4T", "grid-16", "grid-16T", "grid-128", "grid-128T", "track-color-reset"] {
             let [x, _, w, _] = rect(&rt, key);
             assert!(x >= end && w > 0.0, "{key} at {x} after {end}");
             end = x + w;

@@ -465,6 +465,12 @@ fn project_settings(s: &State) -> Vec<Row> {
         choice("Timebase for regions", menus::anchor_menu(s, "region", p.region_timebase)),
         toggle("follow-tempo", "Edit cursor and time selection follow the tempo", p.follows_tempo()),
         Row::Group("Editing"),
+        toggle("snap", "Snap to grid", s.snap),
+        choice("Snap grid division", crate::grid::divisions(s.grid)),
+        choice("Snap grid feel", PopupMenu::picker(
+            crate::grid::Feel::ALL.map(|feel| (format!("grid-feel-{}", feel.name()), feel.name().to_owned())),
+            &format!("grid-feel-{}", s.grid.feel.name()),
+        )),
         toggle("auto-crossfade", "Auto-crossfade media items when editing", p.auto_crossfade),
         toggle("metronome", "Enable metronome", p.metronome),
         Row::Group("Mixing"),
@@ -539,7 +545,7 @@ pub struct Prefs {
 /// What Cancel puts back.
 enum Undo {
     Settings(Box<daw_core::Settings>),
-    History(usize),
+    History(usize, bool, crate::grid::Grid),
 }
 
 impl State {
@@ -550,7 +556,7 @@ impl State {
         let page = page.and_then(|n| pages.iter().position(|p| p.name == n)).unwrap_or(last).min(pages.len() - 1);
         let undo = match window {
             Window::Preferences => Undo::Settings(Box::new(self.settings.clone())),
-            Window::Project => Undo::History(self.history.depth()),
+            Window::Project => Undo::History(self.history.depth(), self.snap, self.grid),
         };
         self.prefs = Some(Prefs { window, page, search: TextEdit::default(), fields: Vec::new(), undo });
     }
@@ -559,7 +565,7 @@ impl State {
     pub fn prefs_ok(&mut self) {
         let Some(p) = self.prefs.take() else { return };
         self.prefs_page[p.window.slot()] = p.page;
-        if let Undo::History(depth) = p.undo {
+        if let Undo::History(depth, ..) = p.undo {
             self.history.squash(depth, "Project settings");
         }
     }
@@ -601,7 +607,8 @@ impl State {
                 self.effects_dropped = false;
                 self.save_settings();
             }
-            Undo::History(depth) => {
+            Undo::History(depth, snap, grid) => {
+                (self.snap, self.grid) = (snap, grid);
                 if self.history.depth() > depth {
                     self.history.squash(depth, "Project settings");
                     self.undo();
@@ -613,7 +620,7 @@ impl State {
 }
 
 fn search_edit(s: &mut State) -> &mut TextEdit {
-    &mut s.prefs.get_or_insert_with(|| Prefs { window: Window::Preferences, page: 0, search: TextEdit::default(), fields: Vec::new(), undo: Undo::History(0) }).search
+    &mut s.prefs.get_or_insert_with(|| Prefs { window: Window::Preferences, page: 0, search: TextEdit::default(), fields: Vec::new(), undo: Undo::History(0, true, Default::default()) }).search
 }
 
 /// A field's text to edit, hidden as it's typed when it's `secret`.
@@ -627,7 +634,7 @@ fn field_edit<'a>(s: &'a mut State, id: &str, value: &str, secret: bool) -> &'a 
     let fields = if let Some(a) = s.actions.as_mut().filter(|a| a.settings) {
         &mut a.fields
     } else {
-        &mut s.prefs.get_or_insert_with(|| Prefs { window: Window::Preferences, page: 0, search: TextEdit::default(), fields: Vec::new(), undo: Undo::History(0) }).fields
+        &mut s.prefs.get_or_insert_with(|| Prefs { window: Window::Preferences, page: 0, search: TextEdit::default(), fields: Vec::new(), undo: Undo::History(0, true, Default::default()) }).fields
     };
     let k = match fields.iter().position(|(f, _)| f == id) {
         Some(k) => k,
@@ -1041,6 +1048,9 @@ mod tests {
         };
         let s = State::new();
         let pages: Vec<_> = Window::Preferences.pages().iter().map(|p| (p, (p.rows)(&s))).collect();
+        for query in ["snap to grid", "grid division", "grid triplet", "grid dotted"] {
+            assert!(Window::Project.pages().iter().any(|p| !search_rows(&s, p, query).is_empty()), "missing {query}");
+        }
         for (field, query) in queries {
             assert!(pages.iter().any(|(page, rows)| {
                 let mut group = "";
@@ -1050,6 +1060,23 @@ mod tests {
                 })
             }), "{field} missing from settings search for {query}");
         }
+    }
+
+    #[test]
+    fn search_edits_snapping_and_project_cancel_restores_the_grid() {
+        let mut s = State::new();
+        cmd(&mut s, "project-settings");
+        cmd(&mut s, "grid-128T");
+        cmd(&mut s, "snap");
+        s.prefs_cancel();
+        assert!(s.snap);
+        assert_eq!(s.grid, crate::grid::Grid::default());
+        menus::pick(&mut s, "settings-search", &mut Tx::default());
+        s.actions.as_mut().unwrap().query = TextEdit::new("snap to grid");
+        let mut rt = crate::cursor::window(s);
+        let mut t = 0.2;
+        crate::cursor::click_with(&mut rt, "pref-snap", Default::default(), &mut t);
+        assert!(!rt.state.snap && rt.state.actions.is_some());
     }
 
     #[test]

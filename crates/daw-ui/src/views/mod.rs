@@ -398,16 +398,19 @@ impl State {
         let sizes = &self.settings.sizes;
         // Explicit panel heights always win.
         let mut h = sizes.dock_for(self.dock);
-        if sizes.saved_height(self.dock).is_none() && self.timing_height() > 0.0 {
-            h -= self.timing_height() + arrange::ROW_H;
+        if sizes.saved_height(self.dock).is_none() {
+            // Leave room for the arranger under the editing toolbar on small displays.
+            h = h.min((self.lives.work_h.get() * 0.46).max(340.0));
+            if self.timing_height() > 0.0 {
+                h -= self.timing_height() + arrange::ROW_H;
+            }
         }
         h.max(daw_core::layout::DOCK_MIN).min(self.dock_most())
     }
 
     /// How wide the browser can be: until the arrange is down to its track panel and some lanes.
     pub fn browser_most(&self) -> f32 {
-        let palette = if self.settings.hide_track_colors { 0.0 } else { track_colors::WIDTH };
-        (self.lives.screen_w.get() - arrange::LEAST_W - palette).max(daw_core::layout::BROWSER_MIN)
+        (self.lives.screen_w.get() - arrange::LEAST_W).max(daw_core::layout::BROWSER_MIN)
     }
 
     pub fn browser_w(&self) -> f32 {
@@ -496,7 +499,6 @@ pub fn root(s: &State, z: Sizes) -> El {
                 .children(crate::tighten::panel(s))
                 .children(crate::tighten::controls(s))
                 .child(row().w_full().grow(1.0).min_h(arrange::LEAST_H).clip_rounded(0.0)
-                    .children((!s.settings.hide_track_colors).then(|| track_colors::view(s, z.arrange_h).cache()))
                     .child(row().key("timeline-host").grow(1.).min_w(0.).h_full()
                         .retained(&s.lives.timeline, move |s: &State, _| arrange::view(s, z.arrange_h))))
                 .child(dock::view(s, mixer::Geo::docked(z.dock, z.dock_fader_h, s.project.tracks.len()))))

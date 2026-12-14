@@ -27,7 +27,9 @@ pub fn scroll_bar(viewport: rune_ui::El) -> rune_ui::El {
 
 #[track_caller]
 pub fn scroll_bar_x(viewport: rune_ui::El) -> rune_ui::El {
-    rune_kit::ScrollBar::scroll_bar_styled(viewport, bar_style().horizontal())
+    // A wheel over a horizontal strip advances through its contents. Rune
+    // preserves two-axis gestures and chains at the ends to a vertical parent.
+    rune_kit::ScrollBar::scroll_bar_styled(viewport.scroll_x_wheel(true), bar_style().horizontal())
 }
 
 #[track_caller]

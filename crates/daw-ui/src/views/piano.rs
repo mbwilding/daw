@@ -3607,7 +3607,8 @@ mod tests {
             (*n, *c) = (notes, cc);
         }
         s.set_item("Notes", r, item);
-        s.piano.fitted = Some(target(&s).unwrap().1.id);
+        s.piano.fitted = None;
+        s.fit_piano();
         s
     }
 
@@ -3955,8 +3956,12 @@ wide world"), "it reads back as it was written");
 
     #[test]
     fn ctrl_drag_shows_the_source_and_the_copy_before_release() {
+        for snap in [false, true] { check_copy_preview(snap); }
+    }
+
+    fn check_copy_preview(snap: bool) {
         let mut s = with_item(vec![note(2.0, 64, 0)], Vec::new());
-        s.snap = false;
+        s.snap = snap;
         s.set_note_rows(RowView::Used);
         let mut rt = window(s);
         let g = rect(&rt, "piano-grid");
@@ -3966,17 +3971,17 @@ wide world"), "it reads back as it was written");
         rt.pointer_move(x(2.5), y);
         rt.pointer_down(x(2.5), y);
         rt.frame(0.1);
-        rt.pointer_move(x(5.5), y);
+        rt.pointer_move(x(5.56), y);
         rt.frame(0.2);
         let expected = read(&mut rt, |s| {
             let (r, item) = target(s).unwrap();
             let (shown, selected) = preview(s, r, item);
             assert_eq!(selected, [false, true]);
             assert_eq!(shown[0].start, 2.0);
-            assert!((shown[1].start - 5.0).abs() < 0.01);
+            assert!((shown[1].start - if snap { 5.0 } else { 5.06 }).abs() < 0.01);
             shown[1].start
         });
-        rt.pointer_up(x(5.5), y);
+        rt.pointer_up(x(5.56), y);
         rt.frame(0.3);
         assert_eq!(read(&mut rt, pitches), [(2.0, 64), (expected, 64)]);
     }
