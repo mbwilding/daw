@@ -3116,6 +3116,47 @@ mod stream_tests {
     }
 
     #[test]
+    fn disabled_click_stays_silent_while_recording_with_tuner() {
+        let dir = daw_core::scratch::path("silent-tuner");
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut p = Project { metronome: false, ..Default::default() };
+        let mut t = p.new_track();
+        let id = t.id;
+        t.armed = true;
+        t.monitor = false;
+        p.tracks.push(t);
+        let (mut engine, mut proc) = Engine::offline(&p, 44_100);
+        let mut capture = engine.capture.take().unwrap();
+        capture.input(&[0.0; 2], 2, || None);
+        engine.sync(&p, |_| None);
+        let from = engine.tune_input(Some(1));
+        let mut input = target(&dir, id, false);
+        input.left = 1;
+        engine.record(RecordPlan { targets: vec![input], from: 0, looping: None, speed: None }).unwrap();
+        armed(&engine);
+        engine.play();
+        let mut out = [0.0; 882];
+        let samples: Vec<_> = (0..30 * 44100).map(|i| 0.1 * (i as f32 * 0.003).sin()).collect();
+        for (i, chunk) in samples.chunks(441).enumerate() {
+            let mut data = [0.; 882];
+            for (frame, v) in data.as_chunks_mut::<2>().0.iter_mut().zip(chunk) { frame[1] = *v; }
+            if i == 1500 { engine.sync(&p, |_| None); }
+            if i % 4 == 0 { engine.tuner_samples(from); }
+            assert_no_alloc::assert_no_alloc(|| {
+                capture.input(&data, 2, || Some((i * 441) as i64));
+                proc.process(&mut out, 2);
+            });
+            assert!(out.iter().all(|&v| v == 0.0), "output at block {i}");
+            if i % 64 == 0 { std::thread::sleep(Duration::from_millis(1)); }
+        }
+        engine.stop_recording();
+        capture.input(&[], 2, || None);
+        let rec = recording(&mut engine);
+        assert!(read_wav(&rec[0].files[0]) == samples);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
     fn playback_recording_edits_and_snapshots() {
         exercise_transport(1);
     }
