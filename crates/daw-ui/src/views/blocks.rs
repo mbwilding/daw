@@ -101,7 +101,7 @@ pub struct Grid {
 /// A deeper graph scrolls inside the same full-height viewport.
 pub(super) fn panel_grid(chain: &[FxSlot], width: f32, room: f32) -> (f32, Grid) {
     let pane = |lanes: usize| {
-        let lane = (width * 0.24).clamp(180., 300.);
+        let lane = (width * 0.215).clamp(180., 264.);
         let limit = (width - 520.).min(width * 0.6).max(lane);
         (lane * lanes as f32).min(limit)
     };
@@ -148,7 +148,8 @@ fn layout(chain: &[FxSlot], width: impl FnOnce(usize) -> f32, height: f32) -> Gr
     let bh = if tall { 52.0 } else { 26.0 };
     let bw = ((width(lanes) - PAD * 2.0 + LANE_GAP) / lanes as f32 - LANE_GAP).max(MIN_LANE);
     let gap = ((height - PAD * 2.0 - IO * 2.0 - bh * depth as f32) / (depth + 1) as f32)
-        .max(if tall { 36.0 } else { 28.0 });
+        // Leave room for the live waveform and cable drops without stretching short chains.
+        .clamp(if tall { 34.0 } else { 28.0 }, 44.0);
     let mut g = Grid { depth, lanes, detours: 0, at, tall, bh, bw, gap, wires: Vec::new() };
     for (from, to, gain, mapped) in cables(chain) {
         let a = out_of(&g, from);
@@ -759,7 +760,8 @@ mod tests {
         let mut chain = vec![slot("Gate"), slot("Amp"), slot("Cab")];
         flow::branch(&mut chain, From::Slot(0), slot("Delay"));
         let g = layout(&chain, |_| 500., 700.);
-        assert_eq!(size(&g), [500., 700.]);
+        assert_eq!(size(&g), [500., 380.]);
+        assert_eq!(size(&g), size(&layout(&chain, |_| 500., 1200.)));
         let (pane, wide) = panel_grid(&chain, 1800., 740.);
         assert!(pane > 432. && size(&wide)[0] == pane - 14.);
         let (pane, small) = panel_grid(&chain, 650., 200.);

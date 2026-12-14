@@ -2336,6 +2336,7 @@ pub(crate) fn theme_for(s: &State, cx: &mut Cx<State>) {
         daw_engine::daw_host::set_dark(dark);
     }
     cx.foreground(crate::theme::TEXT());
+    cx.caption_color(crate::theme::TEXT_2());
     cx.zoom(s.settings.ui_zoom());
 }
 
@@ -3079,6 +3080,13 @@ pub fn run(options: Options) {
             }),
             ("midi", crate::demo::midi),
             ("fx", fx_scene),
+            ("fx-parallel-window", |s| {
+                fx_scene(s);
+                s.change_chain(s.selected, "Parallel", Gesture::Step, |fx| {
+                    daw_core::flow::beside(fx, 1, daw_core::FxSlot::builtin(daw_core::fx::Builtin::new("Delay").unwrap()));
+                });
+                s.snap_window = Some(Dock::Fx);
+            }),
             ("fx-window", |s| {
                 fx_scene(s);
                 s.snap_window = Some(Dock::Fx);

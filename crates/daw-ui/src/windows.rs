@@ -13,6 +13,22 @@ thread_local! {
     static MAIN: RefCell<Option<WindowHandle>> = const { RefCell::new(None) };
 }
 
+/// Back the Windows caption glyphs with the same tiles as the neighboring pin and dock.
+/// Rune owns the full hit boxes, Snap Layouts, restore glyph and red close hover.
+pub(crate) fn caption_tiles(chrome: rune_ui::ChromeInsets, width: f32, inset: [f32; 2]) -> Option<El> {
+    if !cfg!(windows) || chrome.trailing <= 0.0 || chrome.height <= 0.0 {
+        return None;
+    }
+    let cell = chrome.trailing / 3.0;
+    let w = (cell - 6.0).clamp(0.0, 36.0);
+    let h = (chrome.height - 6.0).clamp(0.0, 28.0);
+    let x = width - inset[0] - chrome.trailing;
+    let y = (chrome.height - h) * 0.5 - inset[1];
+    Some(row().key("caption-tiles").absolute(x, y).size(chrome.trailing, h)
+        .children((0..3).map(|_| row().size(cell, h).center()
+            .child(el().size(w, h).radius(7.0).fill(fg(0.045)).border(1.0, fg(0.065))))))
+}
+
 /// Keep the main window's handle, from `App::on_window`.
 pub fn set_main(handle: &WindowHandle) {
     MAIN.with(|m| *m.borrow_mut() = Some(handle.clone()));
@@ -421,10 +437,12 @@ pub fn window_view(s: &State, cx: &mut Cx<State>, p: Panel) -> El {
         Panel::Mixer => mixer::view(s, mixer::Geo::fit(cx.layout_size("mixer"), cx.layout_size("fader-well").map(|[_, h]| h - 16.0), s.project.tracks.len())),
         other => dock::body(s, other, mixer::Geo::fit(None, None, s.project.tracks.len())),
     };
+    cx.titlebar_height(40.0 * s.settings.ui_zoom());
     let chrome = cx.chrome_insets();
     let pinned = s.pinned_panels.contains(&p);
     let bar = row().window_drag().w_full()
         .key("window-bar")
+        .children(caption_tiles(chrome, cx.window_size().0, [0.0; 2]))
         .h(40.0)
         .pl(14.0 + chrome.leading).pr(8.0 + chrome.trailing)
         .gap(8.0)

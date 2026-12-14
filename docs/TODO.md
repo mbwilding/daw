@@ -27,7 +27,7 @@ Captured December 14, 2026. Check items off after verifying the behavior. Start 
 
 ## FX chains and plugin management
 
-- [ ] Compact the vertical FX chain while keeping routing and plugin controls accessible.
+- [x] Compact the vertical FX chain while keeping routing and plugin controls accessible.
 
 - [x] Keep scrollbars below FX controls and labels clear of cable ports. Check the 980 × 620 FX window and keyboard entry in compact editors.
 
@@ -42,7 +42,7 @@ Captured December 14, 2026. Check items off after verifying the behavior. Start 
 
 ## Windows, panels and analysis
 
-- [ ] Improve minimize, maximize, restore and close controls across the main window and detached tools.
+- [x] Improve minimize, maximize, restore and close controls across the main window and detached tools.
 
 - [x] Move the Performance track and plugin list to the right. Format it for a tall, narrow panel, use the full available height and keep expanded plugin rows and meters readable without horizontal scrolling.
 - [x] Fix the stereo image display colors. Check the color mapping against known left, center, right and out-of-phase signals.

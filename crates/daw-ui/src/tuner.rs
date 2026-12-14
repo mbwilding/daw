@@ -305,8 +305,10 @@ fn expanded(s: &State, cx: &mut Cx<State>) -> El {
         (Some(hz), Some(c)) => format!("{hz:.2} Hz    {c:+.1} ct"),
         _ => "Waiting for signal".into(),
     };
+    cx.titlebar_height(54.0 * s.settings.ui_zoom());
     let chrome = cx.chrome_insets();
     let header = row().window_drag().pl(chrome.leading).pr(chrome.trailing).w_full().center_y().gap(10.0)
+        .children(crate::windows::caption_tiles(chrome, w, [24.0, 12.0]))
         .child(text(channel).font(NAME).color(TEXT_2()).grow(1.0).min_w(0.0).truncate())
         .child(text(format!("A4 {reference} Hz   \u{b1}{tolerance} ct")).font(SMALL).color(DIM()))
         .child(row().radius(7.0).fill(if pin { CYAN().alpha(0.18) } else { fg(0.04) })

@@ -379,6 +379,7 @@ pub fn view(s: &State, width: f32, chrome: rune_ui::ChromeInsets) -> El {
     let head = row().key("toolbar-head").w_full().window_drag()
         .pl(pad + chrome.leading).pr(pad + chrome.trailing).py(if compact { 5.0 } else { 9.0 })
         .center_y().gap(if compact { 7.0 } else { 12.0 })
+        .children(crate::windows::caption_tiles(chrome, total, [0.0; 2]))
         .child(brand.key("project-title")).child(menu_bar(full)).child(el().grow(1.0))
         .children((!stacked).then(|| transport(s, compact)))
         .children((!stacked).then(|| time(s, compact)))

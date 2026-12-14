@@ -263,12 +263,14 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
             .child(views::blocks::power_switch("inspector-power".into(), fx, 28.).on_press(toggle.clone()))
             .child(text(if fx.bypass { "Bypassed" } else { "Enabled" }).font(SMALL).color(if fx.bypass { AMBER_TEXT() } else { TEAL() }).on_press(toggle))
     });
+    cx.titlebar_height(60.0 * s.settings.ui_zoom());
     let chrome = cx.chrome_insets();
     let bar = row().window_drag().pl(chrome.leading).pr(chrome.trailing)
         .w_full()
         .h(36.)
         .gap(8.)
         .center_y()
+        .children(crate::windows::caption_tiles(chrome, width, [12.0, 12.0]))
         .children(bypass)
         .child(text(window.title.clone()).font(NAME).color(TEXT_2()).grow(1.).min_w(0.).truncate())
         .child(row().radius(7.).fill(if pinned { CYAN().alpha(0.2) } else { fg(0.05) }).child(
