@@ -2111,8 +2111,8 @@ pub(crate) fn tick(s: &mut State, t: f64) -> bool {
         let feed = engine.feed();
         let stats = crate::console::Stats {
             load: (feed.load * 100.0).round() / 100.0,
-            misses: feed.misses,
-            dropouts: engine.dropouts(),
+            misses: feed.misses.saturating_sub(feed.underruns),
+            dropouts: engine.total_dropouts(),
             generation,
             frame_ms: (dt * 10_000.0).round() / 10.0,
         };

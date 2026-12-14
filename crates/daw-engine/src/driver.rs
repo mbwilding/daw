@@ -428,8 +428,11 @@ where
                 if err.kind() != cpal::ErrorKind::Xrun {
                     watch.input_errors.fetch_add(1, Ordering::Relaxed);
                     stream_status(&watch, err.kind());
-                } else if watch.recording.load(Ordering::Relaxed) {
+                } else {
                     watch.dropouts.fetch_add(1, Ordering::Relaxed);
+                    if watch.recording.load(Ordering::Relaxed) {
+                        watch.recording_dropouts.fetch_add(1, Ordering::Relaxed);
+                    }
                 }
             },
             None,

@@ -1227,7 +1227,7 @@ impl Engine {
             return Err("no armed tracks".into());
         }
         self.shared.overruns.store(0, Ordering::Relaxed);
-        self.shared.dropouts.store(0, Ordering::Relaxed);
+        self.shared.recording_dropouts.store(0, Ordering::Relaxed);
         self.session = Some(record::Session::start(self.shared.clone(), (self.tap.clone(), self.wet.clone()), plan, self.info.sample_rate, self.live.clone()));
         Ok(())
     }
@@ -1293,7 +1293,6 @@ impl Engine {
     }
 
     /// Blocks of input dropped because the disk fell behind, during this recording.
-    /// Times the input device dropped samples during the last recording.
     /// Where the audio thread's time has gone since the last call, and the latency each
     /// track and effect adds.
     pub fn performance(&mut self) -> Performance {
@@ -1317,6 +1316,16 @@ impl Engine {
         }
     }
 
+    /// Input xruns during this take, independent of output and previous takes.
+    pub fn recording_dropouts(&self) -> u64 {
+        self.shared.recording_dropouts.load(Ordering::Relaxed)
+    }
+
+    pub fn total_dropouts(&self) -> u64 {
+        self.dropouts().saturating_add(self.shared.starved.load(Ordering::Relaxed))
+    }
+
+    /// Device xruns since this engine opened.
     pub fn dropouts(&self) -> u64 {
         self.shared.dropouts.load(Ordering::Relaxed)
     }
@@ -3035,6 +3044,10 @@ mod tests {
         proc.set_workers(0);
         engine.shared.frames.store(128, Ordering::Relaxed);
         engine.shared.starved.store(3, Ordering::Relaxed);
+        engine.shared.dropouts.store(5, Ordering::Relaxed);
+        engine.shared.recording_dropouts.store(1, Ordering::Relaxed);
+        assert_eq!(engine.total_dropouts(), 8);
+        assert_eq!(engine.recording_dropouts(), 1);
         proc.process(&mut [0.; 512], 2);
         let p = engine.performance();
         assert_eq!(p.buffer, Some(128));

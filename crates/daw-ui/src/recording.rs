@@ -193,7 +193,7 @@ impl State {
             None
         };
         let overruns = engine.overruns();
-        let dropouts = engine.dropouts();
+        let dropouts = engine.recording_dropouts();
         let rec = self.recording.take().expect("checked above");
         self.commit_recording(done, rate, rec, overruns, dropouts);
         true

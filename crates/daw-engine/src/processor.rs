@@ -269,8 +269,10 @@ pub(crate) struct Shared {
     /// A recording wants what input FX give, so the processor hands it to the writer.
     pub printing: AtomicBool,
     pub overruns: AtomicU64,
-    /// Times the input device dropped samples while recording.
+    /// Input and output device xruns since opening the engine.
     pub dropouts: AtomicU64,
+    /// Input xruns during the current recording.
+    pub recording_dropouts: AtomicU64,
     pub input_errors: AtomicU64,
     pub output_errors: AtomicU64,
     /// The device asked to be opened again, as ASIO drivers do after their settings change.
@@ -425,6 +427,7 @@ impl Shared {
             printing: AtomicBool::new(false),
             overruns: AtomicU64::new(0),
             dropouts: AtomicU64::new(0),
+            recording_dropouts: AtomicU64::new(0),
             input_errors: AtomicU64::new(0),
             output_errors: AtomicU64::new(0),
             reopen: AtomicBool::new(false),
