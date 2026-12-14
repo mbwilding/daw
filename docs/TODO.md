@@ -35,6 +35,12 @@ Captured December 14, 2026. Check items off after verifying the behavior. Start 
 
 ## FX chains and plugin management
 
+- [x] Give Output a matching centered receiving pin and converge output cables there.
+
+- [x] Size FX lanes to their labels within sensible bounds and expose full names on hover.
+
+- [x] Center shared FX stages around parallel lanes and draw one input pin per receiving effect.
+
 - [x] Simplify parallel FX routing and make drag targets, previews and moves between lanes reliable.
 
 - [x] Tighten FX nodes and cables and keep Input and Output fixed above and below scrolling effects.

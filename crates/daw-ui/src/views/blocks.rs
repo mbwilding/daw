@@ -125,16 +125,30 @@ pub struct Grid {
     bw: f32,
     gap: f32,
     viewport: f32,
+    center: f32,
+    offsets: Vec<f32>,
+    incoming: Vec<usize>,
     wires: Vec<Wire>,
 }
 
 /// Widen the path as branches appear, leaving the editor useful space.
 /// A deeper graph scrolls inside the same full-height viewport.
 pub(super) fn panel_grid(chain: &[FxSlot], width: f32, room: f32) -> (f32, Grid) {
+    // Use a common lane width so controls and ports do not jump from row to row.
+    let preferred = chain.iter().map(|slot| {
+        let badge = if slot.oversample.max(slot.container_oversample) == Oversampling::Off { 0.0 } else { 32.0 };
+        let label = slot.name.chars().take(48).map(|ch| match ch {
+            'i' | 'l' | 'I' | ' ' | '.' => 4.,
+            'M' | 'W' | 'm' | 'w' => 11.,
+            _ if ch.is_ascii() => 7.5,
+            _ => 13.,
+        }).sum::<f32>();
+        (76.0 + badge + label).ceil()
+    }).fold(MIN_LANE, f32::max).min(234.);
     let pane = |lanes: usize| {
-        let lane = (width * 0.215).clamp(180., 264.);
-        let limit = (width - 520.).min(width * 0.6).max(lane);
-        (lane * lanes as f32).min(limit)
+        let lane = preferred.min((width * 0.24).max(MIN_LANE));
+        let needed = (lane + LANE_GAP) * lanes as f32 - LANE_GAP + 2. * PAD + 14.;
+        needed.min((width - 520.).min(width * 0.6).max(MIN_LANE + 2. * PAD + 14.))
     };
     let grid = layout(chain, |lanes| pane(lanes) - 14., room - 24.0 - 2.0 * (PAD + IO));
     (pane(grid.lanes), grid)
@@ -179,25 +193,39 @@ fn layout(chain: &[FxSlot], width: impl FnOnce(usize) -> f32, height: f32) -> Gr
     let detail = chain.iter().any(|f| f.offline || f.container.is_some() || f.plugin.is_some()
         || matches!(f.builtin, Some(Builtin::Amp(_) | Builtin::Cab(_))));
     let bh = if !tall { 26.0 } else if detail { 44.0 } else { 36.0 };
-    let bw = ((width(lanes) - PAD * 2.0 + LANE_GAP) / lanes as f32 - LANE_GAP).max(MIN_LANE);
+    let available = width(lanes);
+    let bw = ((available - PAD * 2.0 + LANE_GAP) / lanes as f32 - LANE_GAP).max(MIN_LANE);
     // Keep cable drop targets clear of the output jacks. Only the final run
     // stretches to meet the fixed output strip in a short chain.
     let gap = if tall { 30.0 } else { 26.0 };
-    let mut g = Grid { depth, lanes, detours: 0, at, tall, bh, bw, gap, viewport: height, wires: Vec::new() };
-    let edges = cables(chain);
-    let mut counts = vec![0usize; chain.len()];
-    let mut index = vec![0usize; chain.len()];
-    for (_, to, _, _) in &edges {
-        if let Some(k) = *to { counts[k] += 1; }
+    let center = available * 0.5;
+    let mut spans = vec![(usize::MAX, 0); depth];
+    for &(row, lane) in &at {
+        spans[row].0 = spans[row].0.min(lane);
+        spans[row].1 = spans[row].1.max(lane);
     }
-    for (from, to, gain, mapped) in edges {
-        let a = out_of(&g, from);
-        let mut b = into(&g, from, to);
-        if let Some(k) = to {
-            let step = ((bw - 28.) / counts[k] as f32).min(22.);
-            b[0] += (index[k] as f32 - (counts[k] - 1) as f32 * 0.5) * step;
-            index[k] += 1;
+    // A short branch that runs directly to Output still occupies its lane
+    // beside later effects. Keep its cable clear until the paths really join.
+    let mut pass = vec![(usize::MAX, 0); depth];
+    for (&(row, lane), &out) in at.iter().zip(&outs) {
+        if out {
+            pass[row].0 = pass[row].0.min(lane);
+            pass[row].1 = pass[row].1.max(lane);
         }
+    }
+    let mut through = (usize::MAX, 0);
+    let offsets = spans.into_iter().zip(pass).map(|((first, last), (lo, hi))| {
+        through = (through.0.min(lo), through.1.max(hi));
+        let (first, last) = (first.min(through.0), last.max(through.1));
+        if first == usize::MAX { return 0.; }
+        ((lanes - 1) as f32 - first as f32 - last as f32) * (bw + LANE_GAP) * 0.5
+    }).collect();
+    let mut g = Grid { depth, lanes, detours: 0, at, tall, bh, bw, gap, viewport: height,
+        center, offsets, incoming: vec![0; chain.len()], wires: Vec::new() };
+    for (from, to, gain, mapped) in cables(chain) {
+        let a = out_of(&g, from);
+        let b = into(&g, to);
+        if let Some(k) = to { g.incoming[k] += 1; }
         let curves = route(&mut g, a, b);
         g.wires.push(Wire { from, to, gain, mapped, curves });
     }
@@ -205,7 +233,7 @@ fn layout(chain: &[FxSlot], width: impl FnOnce(usize) -> f32, height: f32) -> Gr
 }
 
 fn block_xy(g: &Grid, (depth, lane): (usize, usize)) -> [f32; 2] {
-    [PAD + lane as f32 * (g.bw + LANE_GAP), g.gap + depth as f32 * (g.bh + g.gap)]
+    [PAD + g.offsets[depth] + lane as f32 * (g.bw + LANE_GAP), g.gap + depth as f32 * (g.bh + g.gap)]
 }
 
 fn size(g: &Grid) -> [f32; 2] {
@@ -215,7 +243,7 @@ fn size(g: &Grid) -> [f32; 2] {
 
 fn out_of(g: &Grid, f: From) -> [f32; 2] {
     match f {
-        From::Input => [PAD + g.bw / 2.0, 0.0],
+        From::Input => [g.center, 0.0],
         From::Slot(j) => {
             let [x, y] = block_xy(g, g.at[j]);
             [x + g.bw / 2.0, y + g.bh]
@@ -223,13 +251,13 @@ fn out_of(g: &Grid, f: From) -> [f32; 2] {
     }
 }
 
-fn into(g: &Grid, from: From, to: Option<usize>) -> [f32; 2] {
+fn into(g: &Grid, to: Option<usize>) -> [f32; 2] {
     match to {
         Some(k) => {
             let [x, y] = block_xy(g, g.at[k]);
             [x + g.bw / 2.0, y]
         }
-        None => [out_of(g, from)[0], size(g)[1]],
+        None => [g.center, size(g)[1]],
     }
 }
 
@@ -411,7 +439,7 @@ fn block(s: &State, g: &Grid, owner: Option<TrackId>, k: usize, f: &FxSlot, focu
         .hover_fill(color.alpha(0.1))
         .role("button")
         .label(f.name.clone())
-        .help("Click to edit, double-click to open. Drag onto a block for parallel or a cable for series. Ctrl-drag to copy.")
+        .help(format!("{} · Click to edit, double-click to open. Drag onto a block for parallel or a cable for series. Ctrl-drag to copy.", f.name))
         .child(row().gap(4.0).center_y().child(power)
             .child(text(f.name.clone()).font(BODY).color(if on { TEXT() } else { FAINT() }).truncate().grow(1.0).min_w(0.0))
             .children(oversample_badge(f))
@@ -762,9 +790,11 @@ pub fn view(s: &State, owner: Option<TrackId>, focus: Option<usize>, pane: f32, 
     let strip = pane - 2.0 * PAD - 14.0;
     let input = el().w_full().h(PAD + IO)
         .child(io_node("blocks-in", "Input", PAD, PAD, strip))
-        .child(port("blocks-in-port", CYAN(), From::Input, owner).absolute(PAD + g.bw / 2.0 - 7.0, PAD + IO - 7.0));
+        .child(port("blocks-in-port", CYAN(), From::Input, owner).absolute(g.center - 7.0, PAD + IO - 7.0));
     let output = el().w_full().h(PAD + IO).child(
         io_node("blocks-out", "Output", PAD, 0.0, strip)
+            .child(el().key("blocks-out-port").absolute(strip * 0.5 - 7., -7.).size(14., 14.)
+                .radius(7.).fill(PANEL()).border(2., CYAN()))
             .help("Drop a block's output here to play it at the output too")
             .accepts_payload(|_: &State, p: &DragPayload| p.downcast_ref::<MoveCable>().is_some() || matches!(p.downcast_ref::<WireDrag>(), Some(WireDrag(From::Slot(_)))))
             .on_payload_drop(move |s: &mut State, p: &DragPayload, _, _| {
@@ -781,6 +811,11 @@ pub fn view(s: &State, owner: Option<TrackId>, focus: Option<usize>, pane: f32, 
     for (k, f) in chain.iter().enumerate() {
         let [x, y] = block_xy(&g, g.at[k]);
         board = board.child(block(s, &g, owner, k, f, focus == Some(k)).absolute(x, y));
+        if g.incoming[k] > 1 {
+            board = board.child(el().key(format!("merge-{k}")).absolute(x + g.bw * 0.5 - 5., y - 5.)
+                .size(10., 10.).radius(5.).fill(PANEL()).border(1.5, TEAL())
+                .help("Shared input. Drag the + on an incoming cable to move that connection."));
+        }
     }
     for (n, wire) in g.wires.iter().enumerate() {
         let Wire { from, to, .. } = *wire;
@@ -804,7 +839,7 @@ pub fn view(s: &State, owner: Option<TrackId>, focus: Option<usize>, pane: f32, 
                 .on_payload_drop(move |s: &mut State, p: &DragPayload, _, tx: &mut Tx| drop_block(s, owner, p, place, tx)));
         } else {
             board = board.child(plug(owner, n, wire));
-            if let Some(k) = to {
+            if let Some(k) = to && g.incoming[k] == 1 {
                 let [x, y] = wire.curves.last().unwrap()[3];
                 board = board.child(row().key(format!("receiver-{n}")).absolute(x - 7., y - 7.).size(14., 14.).center()
                     .radius(7.).hover_fill(TEAL().alpha(0.4))
@@ -866,16 +901,36 @@ mod tests {
     }
 
     #[test]
+    fn split_and_join_share_a_centerline_with_one_receiver() {
+        let mut chain = vec![slot("EQ"), slot("Gate"), slot("Compressor")];
+        flow::beside(&mut chain, 1, slot("Delay"));
+        let g = layout(&chain, |_| 400., 480.);
+        assert_eq!(out_of(&g, From::Input)[0], 200.);
+        assert_eq!(out_of(&g, From::Slot(0))[0], 200.);
+        assert_eq!(g.incoming[3], 2);
+        for wire in g.wires.iter().filter(|w| w.to == Some(3)) {
+            assert_eq!(wire.curves.last().unwrap()[3][0], 200.);
+        }
+        assert_eq!(out_of(&g, From::Slot(3))[0], 200.);
+        assert_eq!(into(&g, None)[0], 200.);
+    }
+
+    #[test]
     fn parallel_paths_take_lanes_of_their_own() {
         let mut chain = vec![slot("Gate"), slot("Amp"), slot("Cab")];
         flow::branch(&mut chain, From::Slot(0), slot("Delay"));
         let g = layout(&chain, |_| 500., 700.);
         assert_eq!(size(&g), [500., 700.]);
+        assert_eq!(block_xy(&g, (2, 0))[0], block_xy(&g, (1, 0))[0]);
         let taller = layout(&chain, |_| 500., 1200.);
         assert_eq!(block_xy(&g, (2, 0)), block_xy(&taller, (2, 0)));
-        assert_eq!(into(&taller, From::Slot(2), None)[1], 1200.);
+        assert_eq!(into(&taller, None)[1], 1200.);
         let (pane, wide) = panel_grid(&chain, 1800., 740.);
-        assert!(pane > 432. && size(&wide)[0] == pane - 14.);
+        assert_eq!(size(&wide)[0], pane - 14.);
+        assert_eq!(wide.bw, MIN_LANE);
+        let mut named = chain.clone();
+        named[0].name = "A very long external plugin title".into();
+        assert!(panel_grid(&named, 1800., 740.).0 > pane);
         let (pane, small) = panel_grid(&chain, 650., 200.);
         assert!(size(&small)[0] > pane);
         let delay = chain.iter().position(|s| s.name == "Delay").unwrap();
