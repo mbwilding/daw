@@ -644,7 +644,7 @@ fn plugins(s: &State) -> El {
     let rescan = kit::text_button("browser-rescan", s.rescan_label(), None).on_press(|s: &mut State| s.rescan_plugins());
     list(
         "browser-plugins",
-        col().gap(14.0).child(super::prefs::paths_button("browser-paths")).child(rescan).children(section("Built in", builtin)).children(section("Effect plugins", effects)).children(section("Instrument plugins", instruments)),
+        col().gap(14.0).child(super::prefs::paths_button("browser-paths")).child(rescan).children(super::prefs::retry_button(s, "browser-retry")).children(section("Built in", builtin)).children(section("Effect plugins", effects)).children(section("Instrument plugins", instruments)),
     )
 }
 

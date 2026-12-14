@@ -149,7 +149,7 @@ pub fn view(s: &State, p: &FxPicker) -> El {
             &mut p.query
         }))
         .child(crate::kit::scroll_bar(col().key("fx-picker-list").w_full().max_h(420.0).gap(2.0).scroll(rune_ui::ScrollSpec::default()).children(rows).children(empty)))
-        .child(row().gap(6.0).child(super::prefs::paths_button("picker-paths")).child(kit::text_button("fx-picker-rescan", s.rescan_label(), None).on_press(|s: &mut State| s.rescan_plugins())));
+        .child(row().gap(6.0).child(super::prefs::paths_button("picker-paths")).child(kit::text_button("fx-picker-rescan", s.rescan_label(), None).on_press(|s: &mut State| s.rescan_plugins())).children(super::prefs::retry_button(s, "fx-picker-retry")));
     kit::scrim("fx-picker-scrim", card, |s: &mut State| s.close_fx_picker())
 }
 

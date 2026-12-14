@@ -688,6 +688,7 @@ Control surfaces, kept in this machine's settings. Each surface added gets its o
 | --- | --- |
 | VST2 / VST3 and CLAP paths | Preferences > Plug-ins, also available from the browser and FX search |
 | Rescan plugins | `rescan-plugins` |
+| Retry failed | `retry-failed-plugins` |
 | Import settings from another DAW… | `import-settings` |
 | Take plug-in pictures | `plugin-pictures` |
 | Show modulation flow | `mod-flow` |

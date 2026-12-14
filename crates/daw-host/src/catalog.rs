@@ -51,6 +51,42 @@ impl Catalog {
         std::fs::write(path, text)
     }
 
+    /// Recheck only failed files. Keep working installations intact, including when
+    /// a recovered file exports an ID already provided by another installation.
+    pub fn retry_failed(&mut self, mut probe: impl FnMut(Format, &Path) -> Result<Vec<PluginInfo>>) {
+        for Failed { format, path, .. } in std::mem::take(&mut self.failed) {
+            let matches = |f, p: &Path| f == format && p == path;
+            self.plugins.retain(|p| !matches(p.format, &p.path));
+            let now = (format != Format::Au).then(|| stamp(&path)).flatten();
+            if let Some((size, modified)) = now {
+                if let Some(seen) = self.seen.iter_mut().find(|p| matches(p.format, &p.path)) {
+                    seen.size = size;
+                    seen.modified = modified;
+                } else {
+                    self.seen.push(Seen { format, path: path.clone(), size, modified });
+                }
+            } else {
+                self.seen.retain(|p| !matches(p.format, &p.path));
+            }
+            let result = if format == Format::Js { describe(format, &path) } else { probe(format, &path) };
+            self.record(format, path, result);
+        }
+        self.plugins.sort_by_key(|a| (a.format as u8, a.name.to_lowercase()));
+    }
+
+    fn record(&mut self, format: Format, path: PathBuf, result: Result<Vec<PluginInfo>>) {
+        match result {
+            Ok(found) => {
+                for p in found {
+                    if !self.plugins.iter().any(|q| q.format == p.format && q.id == p.id) {
+                        self.plugins.push(p);
+                    }
+                }
+            }
+            Err(e) => self.failed.push(Failed { format, path, reason: e.0 }),
+        }
+    }
+
     pub fn of(&self, format: Format) -> impl Iterator<Item = &PluginInfo> {
         self.plugins.iter().filter(move |p| p.format == format)
     }
@@ -300,16 +336,7 @@ pub fn update_in<'a>(known: &Catalog, extra: impl Fn(Format) -> &'a [PathBuf], m
             } else {
                 describe(format, &path)
             };
-            match result {
-                Ok(found) => {
-                    for p in found {
-                        if !catalog.plugins.iter().any(|q| q.format == p.format && q.id == p.id) {
-                            catalog.plugins.push(p);
-                        }
-                    }
-                }
-                Err(e) => catalog.failed.push(Failed { format, path, reason: e.0 }),
-            }
+            catalog.record(format, path, result);
         }
     }
     catalog.plugins.sort_by_key(|a| (a.format as u8, a.name.to_lowercase()));
@@ -339,6 +366,26 @@ mod tests {
         assert!(catalog.resolve(Format::Clap, &r).is_some());
         catalog.failed.push(Failed { format: Format::Clap, path, reason: "scanner crashed".into() });
         assert!(catalog.resolve(Format::Clap, &r).is_none());
+    }
+
+    #[test]
+    fn retry_probes_only_failures_and_keeps_working_plugins() {
+        let plugin = |id: &str| PluginInfo { format: Format::Vst2, id: id.into(), path: id.into(), name: id.into(), vendor: String::new(), version: String::new(), instrument: false };
+        let failed = |id: &str| Failed { format: Format::Vst2, path: id.into(), reason: "old".into() };
+        let mut catalog = Catalog { plugins: vec![plugin("working")], failed: vec![failed("recover"), failed("broken")], ..Default::default() };
+        let mut probes = Vec::new();
+        catalog.retry_failed(|_, path| {
+            probes.push(path.to_path_buf());
+            if path == Path::new("recover") {
+                Ok(vec![plugin("recover"), plugin("working")])
+            } else {
+                Err(crate::Error("still broken".into()))
+            }
+        });
+        assert_eq!(probes, [PathBuf::from("recover"), PathBuf::from("broken")]);
+        assert_eq!(catalog.plugins, [plugin("recover"), plugin("working")]);
+        assert_eq!(catalog.failed.len(), 1);
+        assert_eq!(catalog.failed[0].reason, "still broken");
     }
 
     #[test]

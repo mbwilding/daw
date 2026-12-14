@@ -699,6 +699,7 @@ pub enum Cmd {
     Actions,
     InsertMedia,
     RescanPlugins,
+    RetryFailedPlugins,
     ImportSettings,
     ImportReport,
     PluginPictures,
@@ -1183,6 +1184,7 @@ impl Cmd {
             "crash-reports" => Cmd::CrashReports,
             "actions" => Cmd::Actions,
             "rescan-plugins" => Cmd::RescanPlugins,
+            "retry-failed-plugins" => Cmd::RetryFailedPlugins,
             "import-report" => Cmd::ImportReport,
             "import-settings" => Cmd::ImportSettings,
             "js-new" => Cmd::JsNew,
@@ -1757,6 +1759,7 @@ pub fn run(s: &mut State, cmd: Cmd) -> Ran {
             return Ran::Ui(Ui::CrashReports);
         }
         Cmd::RescanPlugins => s.rescan_plugins(),
+        Cmd::RetryFailedPlugins => s.retry_failed_plugins(),
         Cmd::ImportReport => s.report_open = s.import_report.is_some(),
         Cmd::ImportSettings => s.offer_settings_import(),
         Cmd::JsNew => {

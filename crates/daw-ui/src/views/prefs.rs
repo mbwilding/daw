@@ -287,6 +287,12 @@ pub(super) fn paths_button(key: &'static str) -> El {
     })
 }
 
+pub(super) fn retry_button(s: &State, key: &'static str) -> Option<El> {
+    (s.plugin_scan.is_none() && !s.catalog.failed.is_empty()).then(|| {
+        kit::text_button(key, &format!("Retry failed ({})", s.catalog.failed.len()), None).on_press(|s: &mut State| s.retry_failed_plugins())
+    })
+}
+
 const VST: &str = "paths-vst";
 const CLAP: &str = "paths-clap";
 
@@ -323,6 +329,7 @@ fn plugins(s: &State) -> Vec<Row> {
         Row::Group("Plug-ins"),
         button("import-settings", "Import settings from another DAW…"),
         button("rescan-plugins", s.rescan_label()).enabled(s.plugin_scan.is_none() || (s.plugin_scan_quiet && s.plugin_scan_again != Some(crate::plugins::PendingScan::Full))),
+        button("retry-failed-plugins", &format!("Retry failed ({})", s.catalog.failed.len())).enabled(s.plugin_scan.is_none() && !s.catalog.failed.is_empty()),
         button("plugin-pictures", if s.picture_run.is_some() { "Taking plug-in pictures…" } else { "Take plug-in pictures" }).enabled(s.picture_run.is_none()),
         Row::Group("Plugin paths"),
         Row::Note("Browse or paste full folder paths separated by semicolons. Startup checks new and changed plugins. Standard system folders are always scanned."),
@@ -333,7 +340,7 @@ fn plugins(s: &State) -> Vec<Row> {
     rows.extend(super::modulation_flow::Pref::ALL.into_iter().map(|p| toggle(p.id(), p.label(), p.on(s))));
     if !s.catalog.failed.is_empty() {
         rows.push(Row::Group("Failed plugins"));
-        rows.push(Row::Note("Use Rescan plugins to retry failed files after a repair."));
+        rows.push(Row::Note("Use Retry failed after a repair to recheck only these files."));
         rows.extend(s.catalog.failed.iter().map(|f| Row::Text(format!("{} — {}", f.path.display(), f.reason))));
     }
     rows

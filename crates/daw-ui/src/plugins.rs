@@ -144,6 +144,22 @@ impl State {
         }
     }
 
+    pub fn retry_failed_plugins(&mut self) {
+        if self.plugin_scan.is_some() || self.catalog.failed.is_empty() {
+            return;
+        }
+        let mut catalog = self.catalog.clone();
+        let (done, rx) = std::sync::mpsc::channel();
+        std::thread::Builder::new().name("plugin-retry".into()).spawn(move || {
+            init();
+            catalog.retry_failed(describe_apart);
+            let _ = done.send(catalog);
+        }).expect("spawn plugin retry");
+        self.plugin_scan = Some(rx);
+        self.plugin_scan_quiet = false;
+        self.notice = Some(format!("Retrying {} failed plugin files…", self.catalog.failed.len()));
+    }
+
     /// Check every plugin file again, and say what was found.
     pub fn rescan_plugins(&mut self) {
         if self.plugin_scan.is_some() {

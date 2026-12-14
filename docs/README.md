@@ -145,7 +145,7 @@ Click **FX** on a track to search for a plugin and append it to that track. Righ
 
 Open **Plugin paths** from search or the plugin browser, or go to **Preferences > Plug-ins**. Browse or paste full paths separated by semicolons into the VST2/VST3 or CLAP field. Remove drops a folder from the list and leaves its files alone. Standard system folders remain active.
 
-Startup loads the cached catalog and checks for changes in the background. Failed plugins appear with their paths and errors in Preferences. After repairing a dependency, use **Rescan plugins** to retry unchanged files. A full rescan requested during startup runs after the background check.
+Startup loads the cached catalog and checks for changes in the background. Failed plugins appear with their paths and errors in Preferences. After repairing a dependency, use **Retry failed** to check only failed files or **Rescan plugins** to check everything. A full rescan requested during startup runs after the background check.
 
 ## Plugins in their own process
 
