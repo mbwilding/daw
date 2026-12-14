@@ -429,7 +429,7 @@ pub fn view(s: &State, a: &Actions) -> El {
     );
     let rows = if a.settings { super::prefs::inline_results(s, a) } else { rows };
     let empty = (!a.settings && len == 0).then(|| text("No action matches").font(SMALL).color(DIM()).py(10.0));
-    let card = kit::dialog::<State>("actions", "Actions and keys", 760.0, 16.0)
+    let card = kit::dialog::<State>("actions", if a.settings { "Search settings" } else { "Actions and keys" }, 760.0, 16.0)
         .max_h(580.0)
         .gap(10.0)
         .child(row().gap(8.).center_y().children([(false, "Actions"), (true, "Settings")].map(|(settings, title)| {
@@ -594,6 +594,20 @@ mod tests {
         assert!(s.save_custom(None, "Bad", vec!["no-such-thing".into()], true).is_err());
         run(&mut s, Cmd::MacroRemove("Again".into()));
         assert!(s.settings.triggers.is_empty() && !s.settings.keys.contains_key("macro:Again"));
+    }
+
+    #[test]
+    fn settings_search_opens_directly_and_edits_parent_colors() {
+        let mut s = State::new();
+        super::super::menus::pick(&mut s, "settings-search", &mut Tx::default());
+        let a = s.actions.as_mut().unwrap();
+        assert!(a.settings);
+        a.query = TextEdit::new("inherit folder colors");
+        let mut rt = crate::cursor::window(s);
+        let mut t = 0.2;
+        crate::cursor::click_with(&mut rt, "pref-parent-colors", Default::default(), &mut t);
+        assert!(!rt.state.settings.parent_colors());
+        assert!(rt.state.actions.is_some() && !rt.state.history.dirty());
     }
 
     #[test]

@@ -234,7 +234,7 @@ impl State {
     }
 
     fn track_color_edits(&self, ids: &[TrackId], mut pick: impl FnMut(usize) -> Option<Rgb>) -> Vec<Edit> {
-        if !self.settings.parent_colors {
+        if !self.settings.parent_colors() {
             return ids.iter().enumerate().map(|(i, &id)| {
                 let color = pick(i);
                 let independent = color.is_some() && self.project.track(id).is_some_and(|t| t.parent.is_some());
@@ -529,7 +529,7 @@ impl State {
         if !p.live {
             return;
         }
-        if p.before.iter().all(|&b| b == p.chosen) && !(self.settings.parent_colors && matches!(p.target, Target::Tracks(_))) {
+        if p.before.iter().all(|&b| b == p.chosen) && !(self.settings.parent_colors() && matches!(p.target, Target::Tracks(_))) {
             self.gesture(p.target.undo(), Edit::Batch(Vec::new()), Gesture::Cancel);
             return;
         }
@@ -674,7 +674,7 @@ mod tests {
     #[test]
     fn direct_colors_protect_nested_branches_until_reset() {
         let (mut s, ids) = tracks(4);
-        s.settings.parent_colors = true;
+        assert!(s.settings.parent_colors());
         s.project.tracks[0].collapsed = true;
         s.project.tracks[1].parent = Some(ids[0]);
         s.project.tracks[2].parent = Some(ids[1]);

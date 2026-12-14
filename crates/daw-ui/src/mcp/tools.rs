@@ -603,8 +603,8 @@ pub(crate) fn run_command(s: &mut State, id: &str, cx: &mut Ctx) -> Result<bool,
         Ran::Ui(Ui::LayoutReset) => s.reset_layout(cx.tx.as_deref_mut()),
         Ran::Ui(Ui::LayoutSave) => return Err("use the layout tool with a name".into()),
         Ran::Ui(Ui::CrashReports | Ui::PaletteFile | Ui::PaletteFolder | Ui::ScriptFile | Ui::ScriptFolder) => {}
-        Ran::Ui(Ui::Actions) => match cx.tx.as_deref_mut() {
-            Some(tx) => s.open_actions(tx),
+        Ran::Ui(ui @ (Ui::Actions | Ui::SearchSettings | Ui::ModelFolder)) => match cx.tx.as_deref_mut() {
+            Some(tx) => menus::finish(s, ui, tx),
             None => return Ok(false),
         },
         Ran::Ui(Ui::Collaborate(join)) => match cx.tx.as_deref_mut() {

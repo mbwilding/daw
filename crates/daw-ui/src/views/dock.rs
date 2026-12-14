@@ -206,7 +206,7 @@ fn height_option(s: &State) -> PopupItem {
     PopupItem::new("height-per-tab", "Remember height per tab").checked(s.settings.sizes.per_tab)
 }
 
-fn toggle_heights(s: &mut State) {
+pub(super) fn toggle_heights(s: &mut State) {
     let height = s.dock_h();
     let sizes = &mut s.settings.sizes;
     sizes.per_tab = !sizes.per_tab;

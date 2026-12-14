@@ -112,8 +112,8 @@ pub struct Settings {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub hide_track_colors: bool,
     /// Color a folder's descendants unless a child has its own override.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub parent_colors: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent_colors: Option<bool>,
     /// The panel under the arrange view shows only its tabs.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub hide_dock: bool,
@@ -303,6 +303,10 @@ pub const RECENT_COLORS: usize = 10;
 pub const CUSTOM_COLORS: usize = 16;
 
 impl Settings {
+    pub fn parent_colors(&self) -> bool {
+        self.parent_colors.unwrap_or(true)
+    }
+
     pub fn nudge(&self) -> f64 {
         self.nudge.unwrap_or(0.010).max(0.0001)
     }
@@ -897,6 +901,14 @@ impl Settings {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn parent_colors_default_on_and_remember_an_explicit_opt_out() {
+        assert!(Settings::default().parent_colors());
+        let off: Settings = serde_yaml_ng::from_str("parent_colors: false").unwrap();
+        assert!(!off.parent_colors());
+        assert!(!serde_yaml_ng::from_str::<Settings>(&serde_yaml_ng::to_string(&off).unwrap()).unwrap().parent_colors());
+    }
 
     #[test]
     fn settings_round_trip_and_default_when_missing() {

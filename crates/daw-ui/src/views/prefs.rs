@@ -112,6 +112,7 @@ pub const PREFERENCES: &[Page] = &[
     Page { name: "Editing behavior", child: false, rows: editing },
     Page { name: "Mouse modifiers", child: true, rows: mouse },
     Page { name: "Appearance", child: false, rows: appearance },
+    Page { name: "Workspace", child: true, rows: workspace },
     Page { name: "Track previews", child: true, rows: previews },
     Page { name: "Tuner", child: false, rows: tuner },
     Page { name: "Analyzer", child: false, rows: analyzer },
@@ -149,6 +150,10 @@ fn general(s: &State) -> Vec<Row> {
         Row::Group("Files"),
         toggle("file-type", "Open .daw files with this app", !s.settings.leave_daw_files && crate::file_type::registered()),
         choice("Recent projects to keep", keep),
+        Row::Group("Render"),
+        toggle("close-after-render", "Close the render window when finished", s.settings.close_render_window),
+        Row::Group("Collaboration"),
+        button("collab-host", "Host session name and port…").enabled(s.collab.is_none()),
         Row::Group("Keys and actions"),
         button("actions", "Action list and keys…"),
     ]
@@ -156,7 +161,14 @@ fn general(s: &State) -> Vec<Row> {
 
 fn project_defaults(s: &State) -> Vec<Row> {
     let d = s.settings.loop_defaults;
+    use daw_core::gather::MediaMode;
+    let save = s.settings.save_as;
+    let files = PopupMenu::picker([("save-media-leave", "Leave files in place"), ("save-media-copy", "Copy media"), ("save-media-move", "Move media")],
+        match save.media { MediaMode::Leave => "save-media-leave", MediaMode::Copy => "save-media-copy", MediaMode::Move => "save-media-move" });
     vec![
+        Row::Group("Save As defaults"),
+        toggle("save-subfolder", "Create a project subfolder", save.subfolder),
+        choice("Project media handling", files),
         Row::Group("Media item defaults: loop source for"),
         toggle("loop-default-imported", "Imported items", d.imported),
         toggle("loop-default-midi", "MIDI items", d.midi),
@@ -189,6 +201,9 @@ fn audio(s: &State) -> Vec<Row> {
 fn recording(s: &State) -> Vec<Row> {
     let m = &s.settings.metronome;
     vec![
+        Row::Group("Recording mode"),
+        toggle("punch", "Time selection auto-punch", s.settings.record.punch),
+        choice("Guitar timing after recording", crate::tighten::record_menu(s)),
         Row::Group("Before recording"),
         toggle("count-in", "Count in before recording", m.count_in.record),
         toggle("pre-roll", "Pre-roll before recording", m.pre_roll.record),
@@ -210,7 +225,11 @@ fn editing(s: &State) -> Vec<Row> {
         button("external-editor-clear", "Use the system's editor").enabled(s.settings.external_editor.is_some()),
         Row::Note("Alt double click on an audio item opens it in the external editor, or in what the system opens the file with when none is chosen."),
         Row::Group("Grouping"),
+        toggle("item-grouping", "Enable item and track media grouping", !s.settings.no_item_grouping),
         choice("Track media and razor edit grouping affects", media),
+        Row::Group("Editing tools"),
+        button("nudge-dialog", "Nudge amount…"),
+        button("dynamic-split", "Dynamic split settings…"),
     ]
 }
 
@@ -232,6 +251,34 @@ fn mouse(s: &State) -> Vec<Row> {
             std::iter::once(Row::Group(p.name)).chain(combos)
         }));
     rows
+}
+
+fn workspace(s: &State) -> Vec<Row> {
+    let settings = &s.settings;
+    let midi = settings.midi_view;
+    vec![
+        Row::Group("Arrange view"),
+        toggle("toggle-browser", "Show the browser sidebar", !settings.hide_browser),
+        toggle("toggle-tempo", "Show tempo track", settings.show_tempo),
+        choice("Ruler and transport secondary time unit", menus::clock_menu(s)),
+        Row::Group("Bottom panel"),
+        toggle("toggle-dock", "Show the bottom panel", !settings.hide_dock),
+        toggle("height-per-tab", "Remember height per tab", settings.sizes.per_tab),
+        Row::Group("Mixer"),
+        toggle("mixer-top-level", "Show only top level tracks", settings.mixer_top_level),
+        toggle("master-left", "Show the master on the left", settings.master_left),
+        toggle("mixer-routing", "Show routing cables", settings.mixer_routing),
+        Row::Group("MIDI editor"),
+        toggle("midi-velocity-handles", "Show velocity handles on notes", midi.velocity_handles),
+        toggle("midi-note-names", "Show note names on notes", midi.note_names),
+        toggle("midi-velocity-numbers", "Show velocity numbers on notes", midi.velocity_numbers),
+        toggle("midi-key-names", "Show note names on piano roll keys", midi.key_names),
+        Row::Group("FX presets"),
+        toggle("preset-lock-mix", "Keep mix when loading a preset", settings.fx_locks.mix),
+        toggle("preset-lock-output", "Keep gain and output when loading a preset", settings.fx_locks.output),
+        button("fx-chain-save-default", "Save current FX chain as default for new tracks").enabled(s.fx_owner().is_some()),
+        button("model-folder", "Add an amp model folder…"),
+    ]
 }
 
 fn previews(s: &State) -> Vec<Row> {
@@ -303,6 +350,8 @@ fn appearance(s: &State) -> Vec<Row> {
         choice("Blur and glow", effects),
         toggle("ambient", "Ambient background", s.settings.ambient),
         Row::Group("Track and item colors"),
+        toggle("toggle-track-colors", "Show track color palette", !s.settings.hide_track_colors),
+        toggle("parent-colors", "Parent colors", s.settings.parent_colors()),
         choice("New tracks get", new_track),
         toggle("color-recording-pass", "Automatically color any recording pass that adds takes or lanes", s.settings.color_recording_pass),
         toggle("tint-pooled", "Automatically color any media items that share pooled MIDI events", s.settings.tint.pooled),
@@ -370,7 +419,8 @@ fn plugins(s: &State) -> Vec<Row> {
         button("import-settings", "Import settings from another DAW…"),
         button("rescan-plugins", s.rescan_label()).enabled(s.plugin_scan.is_none() || (s.plugin_scan_quiet && s.plugin_scan_again != Some(crate::plugins::PendingScan::Full))),
         button("retry-failed-plugins", &format!("Retry failed ({})", s.catalog.failed.len())).enabled(s.plugin_scan.is_none() && !s.catalog.failed.is_empty()),
-        button("plugin-pictures", if s.picture_run.is_some() { "Taking plug-in pictures…" } else { "Take plug-in pictures" }).enabled(s.picture_run.is_none()),
+        button("plugin-pictures", if s.picture_run.is_some() { "Generating plugin previews…" } else { "Generate missing previews" }).enabled(s.picture_run.is_none()),
+        Row::Note("Capture missing effect and instrument previews. Right-click a plugin in the browser to regenerate just its preview."),
         Row::Group("Crash protection"),
         toggle("isolate-plugins", "Run all external plugins in separate processes", s.settings.isolate_plugins),
         Row::Note("Applies on the next load. Automatic protection isolates known risks and interrupted startups. Separate processes can increase CPU use and limit communication between instances."),
@@ -411,6 +461,9 @@ fn project_settings(s: &State) -> Vec<Row> {
         choice("Timebase for markers", menus::anchor_menu(s, "marker", p.marker_timebase)),
         choice("Timebase for regions", menus::anchor_menu(s, "region", p.region_timebase)),
         toggle("follow-tempo", "Edit cursor and time selection follow the tempo", p.follows_tempo()),
+        Row::Group("Editing"),
+        toggle("auto-crossfade", "Auto-crossfade media items when editing", p.auto_crossfade),
+        toggle("metronome", "Enable metronome", p.metronome),
         Row::Group("Mixing"),
         choice("Default pan law", pan_law),
         toggle("solo-cuts-parent", "Soloed senders play only through soloed tracks", p.solo_cuts_parent),
@@ -628,7 +681,14 @@ fn search_rows(s: &State, page: &Page, query: &str) -> Vec<Row> {
 fn matches(page: &Page, group: &str, row: &Row, query: &str) -> bool {
     if matches!(row, Row::Group(_) | Row::Note(_) | Row::Text(_)) { return false; }
     let aliases = match row {
+        Row::Button { id, .. } if id == "plugin-pictures" => "plugin pictures images screenshots thumbnails regenerate missing previews",
         Row::Button { id, .. } if id == "audio-settings" => "asio driver buffer size sample rate input output channel names",
+        Row::Toggle { id, .. } if id == "parent-colors" => "inherit inheritance nested folder children child tracks",
+        Row::Toggle { id, .. } if id == "height-per-tab" => "dock size separate",
+        Row::Button { id, .. } if id == "actions" => "keyboard shortcuts hotkeys mouse midi bindings macros triggers",
+        Row::Button { id, .. } if id == "metronome-settings" => "click count in sound volume bars playback",
+        Row::Button { id, .. } if id == "model-folder" => "nam guitar capture library path",
+        Row::Choice { title, .. } if title == "Guitar timing after recording" => "auto edit takes lanes",
         Row::Toggle { id, .. } if id == "wheel-adjusts" => "scroll dial knob",
         Row::Toggle { id, .. } if id.starts_with("toggle-parent-") => "folder children",
         _ => "",
@@ -936,6 +996,58 @@ mod tests {
         assert_eq!(s.history.depth(), depth + 1, "OK keeps the changes as one step");
         s.undo();
         assert_eq!((s.project.sample_rate, s.project.follow_tempo), (rate, follow), "one undo takes back both");
+    }
+
+    #[test]
+    fn every_preference_has_a_search_term_or_is_saved_state() {
+        // Exhaustive destructuring makes adding a Settings field a compile-time reminder.
+        // Remembered history, user content and window geometry are not controls.
+        macro_rules! coverage {
+            ($($field:ident => $query:literal),+ $(,)?) => {{
+                let daw_core::Settings {
+                    floating: _, dock_tabs: _, frames: _, recent: _, layouts: _, folded: _,
+                    custom_colors: _, recent_colors: _, $($field: _,)+
+                } = daw_core::Settings::default();
+                [$( (stringify!($field), $query) ),+]
+            }};
+        }
+        let queries = coverage! {
+            plugin_folders => "vst3 paths", isolate_plugins => "separate processes",
+            audio => "audio device", input_ports => "input names", output_ports => "output names",
+            collab => "host session", default_track_fx => "default fx chain", record => "guitar timing",
+            theme => "theme", ui_scale => "interface size", effects => "blur", palette => "colors file",
+            ambient => "ambient", hide_browser => "browser", hide_track_colors => "track color palette",
+            parent_colors => "parent colors", hide_dock => "bottom panel", master_wave_seconds => "waveform duration",
+            master_wave_mono => "waveform mono", plain_waveform => "waveform frequency",
+            plain_stereo_image => "stereo image frequency", tuner_input => "tuner input", tuner_enabled => "tuner off",
+            hide_tuner => "show tuner", tuner_tolerance => "tuner tolerance", tuner_reference => "tuner reference",
+            hide_master_audio_preview => "master audio waveform", hide_master_midi_preview => "master midi",
+            hide_parent_audio_preview => "parent audio waveform", hide_parent_midi_preview => "parent midi",
+            show_tempo => "tempo track", center_playhead => "center playhead", hide_mod_flow => "modulation flow",
+            keep_mod_open => "modulation source time", hide_mod_sources => "hide modulation",
+            save_as => "save as defaults", sizes => "height per tab", leave_daw_files => "open .daw",
+            metronome => "metronome", model_folders => "amp model folder", recent_max => "recent projects",
+            macros => "macros", keys => "keys", triggers => "bindings", mouse => "mouse modifiers",
+            wheel_adjusts => "mouse wheel", show_adjust_cursor => "hide pointer", fx_locks => "preset output",
+            mixer_top_level => "mixer top level", master_left => "mixer master left", mixer_routing => "mixer routing",
+            midi_view => "midi velocity handles", no_item_grouping => "enable grouping", media_match => "razor grouping",
+            transients => "transient detection", dynamic_split => "dynamic split", clock => "secondary time unit",
+            seek_on_click => "seek playback", loop_defaults => "loop source", limit_edges => "limit item edge",
+            video_stretch => "video aspect", video_fit_window => "resize video", external_editor => "external editor",
+            surfaces => "control surfaces", new_track_color => "new tracks", color_recording_pass => "color recording pass",
+            tint => "track label background", nudge => "nudge amount", close_render_window => "close render window",
+        };
+        let s = State::new();
+        let pages: Vec<_> = Window::Preferences.pages().iter().map(|p| (p, (p.rows)(&s))).collect();
+        for (field, query) in queries {
+            assert!(pages.iter().any(|(page, rows)| {
+                let mut group = "";
+                rows.iter().any(|row| {
+                    if let Row::Group(g) = row { group = g; }
+                    matches(page, group, row, query)
+                })
+            }), "{field} missing from settings search for {query}");
+        }
     }
 
     #[test]

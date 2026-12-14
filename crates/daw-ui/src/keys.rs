@@ -66,6 +66,7 @@ pub const DEFAULTS: &[(&str, &[&str])] = &[
     ("loop", &["r"]),
     ("record", &["mod+r"]),
     ("actions", &["mod+shift+p", "?"]),
+    ("settings-search", &["mod+shift+comma"]),
     ("play-stop", &["space"]),
     ("play-pause", &["enter", "mod+space"]),
     ("go-start", &["home", "w"]),

@@ -465,6 +465,7 @@ The menu bar, left to right. In a narrow window they fold into one menu, so ever
 | Themes > Colors file > Each colors file | `palette-{name}` |
 | Themes > New colors file… | `palette-new` |
 | Themes > Show colors files | `palette-folder` |
+| Search settings… (Ctrl+Shift+Comma) | `settings-search` |
 | Preferences… | `preferences` |
 
 ### Actions
@@ -602,7 +603,23 @@ Options > Preferences… (`preferences`, Ctrl+P). Pages on the left, a search bo
 | A click in the piano roll's empty space: each key combination > each action | `mouse:midi-roll-click:{keys}:{action}` |
 | A double click in the piano roll's empty space: each key combination > each action | `mouse:midi-roll-double:{keys}:{action}` |
 
+### Workspace
+
+| Setting | Command |
+| --- | --- |
+| Browser, tempo track and bottom panel | `toggle-browser`, `toggle-tempo`, `toggle-dock` |
+| Remember height per tab | `height-per-tab` |
+| Mixer routing, top level tracks and master position | `mixer-routing`, `mixer-top-level`, `master-left` |
+| MIDI note and key names | `midi-note-names`, `midi-key-names` |
+| MIDI velocity handles and numbers | `midi-velocity-handles`, `midi-velocity-numbers` |
+| Keep mix or output when loading FX presets | `preset-lock-mix`, `preset-lock-output` |
+| Add amp model folder | `model-folder` |
+| Default FX for new tracks | `fx-chain-save-default` |
+| Secondary ruler and transport time unit | `clock-{unit}` |
+
 ### Appearance
+
+The track color palette (`toggle-track-colors`) and Parent colors (`parent-colors`) are on by default.
 
 | Option | Cmd |
 | --- | --- |
@@ -684,13 +701,15 @@ Control surfaces, kept in this machine's settings. Each surface added gets its o
 
 ### Plug-ins
 
+Generate missing previews skips saved images. Right-click a plugin in the browser for Capture preview or Regenerate preview.
+
 | Option | Cmd |
 | --- | --- |
 | VST2 / VST3 and CLAP paths | Preferences > Plug-ins, also available from the browser and FX search |
 | Rescan plugins | `rescan-plugins` |
 | Retry failed | `retry-failed-plugins` |
 | Import settings from another DAW… | `import-settings` |
-| Take plug-in pictures | `plugin-pictures` |
+| Generate missing previews | `plugin-pictures` |
 | Show modulation flow | `mod-flow` |
 | Open one modulation source at a time | `mod-auto-collapse` |
 | Hide modulation sources but XY pads | `mod-hide-sources` |

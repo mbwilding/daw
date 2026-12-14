@@ -14,15 +14,15 @@ fn apply(s: &mut State, color: Option<Rgb>) {
     }
 }
 
-fn toggle_parent(s: &mut State) {
-    s.settings.parent_colors = !s.settings.parent_colors;
+pub(super) fn toggle_parent(s: &mut State) {
+    s.settings.parent_colors = Some(!s.settings.parent_colors());
     s.save_settings();
 }
 
 fn context(s: &mut State, at: rune_ui::PointerPress, tx: &mut rune_ui::Tx) {
     use rune_ui::{PopupItem, PopupMenu};
     let menu = PopupMenu::new()
-        .item(PopupItem::new("parent-colors", "Parent colors").checked(s.settings.parent_colors))
+        .item(PopupItem::new("parent-colors", "Parent colors").checked(s.settings.parent_colors()))
         .separator()
         .item(PopupItem::new("hide-track-colors", "Hide track colors"));
     tx.popup_menu(menu, at, |s: &mut State, picked, _| match picked {
@@ -46,7 +46,7 @@ pub fn view(s: &State, height: f32) -> El {
             button(format!("track-custom-{}", 2 * pair + i), c, &daw_core::color::hex(c), 16.0)
         }))
     });
-    let enabled = s.settings.parent_colors;
+    let enabled = s.settings.parent_colors();
     let folder = el().key("track-color-parent").size(24.0, 24.0).center().radius(6.0)
         .fill(if enabled { CYAN().alpha(0.18) } else { fg(0.06) }).hover_fill(fg(0.14))
         .role("switch").checked(enabled).focusable(true).press_on_return()

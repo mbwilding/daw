@@ -597,6 +597,7 @@ fn options_menu(s: &State) -> PopupMenu {
         .item(item("metronome-settings", "Metronome and pre-roll settings…"))
         .separator()
         .submenu("Themes", themes_menu(s))
+        .item(item("settings-search", "Search settings…"))
         .item(item("preferences", "Preferences…"))
 }
 
@@ -705,6 +706,7 @@ pub enum Cmd {
     About,
     CrashReports,
     Actions,
+    SearchSettings,
     InsertMedia,
     RescanPlugins,
     RetryFailedPlugins,
@@ -726,6 +728,13 @@ pub enum Cmd {
     InsertClick,
     ToggleBrowser,
     ToggleTrackColors,
+    ParentColors,
+    HeightPerTab,
+    CloseAfterRender,
+    LockPreset(bool),
+    SaveSubfolder,
+    SaveMedia(daw_core::gather::MediaMode),
+    ModelFolder,
     CenterPlayhead,
     ToggleDock,
     ToggleTempo,
@@ -1199,6 +1208,17 @@ impl Cmd {
             "about" => Cmd::About,
             "crash-reports" => Cmd::CrashReports,
             "actions" => Cmd::Actions,
+            "settings-search" => Cmd::SearchSettings,
+            "parent-colors" => Cmd::ParentColors,
+            "height-per-tab" => Cmd::HeightPerTab,
+            "close-after-render" => Cmd::CloseAfterRender,
+            "preset-lock-output" => Cmd::LockPreset(true),
+            "preset-lock-mix" => Cmd::LockPreset(false),
+            "save-subfolder" => Cmd::SaveSubfolder,
+            "save-media-leave" => Cmd::SaveMedia(daw_core::gather::MediaMode::Leave),
+            "save-media-copy" => Cmd::SaveMedia(daw_core::gather::MediaMode::Copy),
+            "save-media-move" => Cmd::SaveMedia(daw_core::gather::MediaMode::Move),
+            "model-folder" => Cmd::ModelFolder,
             "rescan-plugins" => Cmd::RescanPlugins,
             "retry-failed-plugins" => Cmd::RetryFailedPlugins,
             "import-report" => Cmd::ImportReport,
@@ -1634,6 +1654,7 @@ fn recent_menu(s: &State) -> PopupMenu {
 /// What a command leaves to the window: a file dialog, quitting, or a text field.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Ui {
+    ModelFolder,
     Open,
     OpenVersion,
     Recent(usize),
@@ -1653,6 +1674,7 @@ pub enum Ui {
     /// Open the crash reports folder in the system's file manager.
     CrashReports,
     Actions,
+    SearchSettings,
     InsertMedia,
     /// Open the colors file in use in the system's editor.
     PaletteFile,
@@ -1759,6 +1781,23 @@ pub fn run(s: &mut State, cmd: Cmd) -> Ran {
         Cmd::MasterOutput(k) => s.toggle_master_output(k),
         Cmd::About => s.about = Some(0),
         Cmd::Actions => return Ran::Ui(Ui::Actions),
+        Cmd::SearchSettings => return Ran::Ui(Ui::SearchSettings),
+        Cmd::ModelFolder => return Ran::Ui(Ui::ModelFolder),
+        Cmd::ParentColors => super::track_colors::toggle_parent(s),
+        Cmd::HeightPerTab => super::dock::toggle_heights(s),
+        Cmd::LockPreset(output) => s.set_lock(output, if output { !s.settings.fx_locks.output } else { !s.settings.fx_locks.mix }),
+        Cmd::CloseAfterRender => {
+            s.settings.close_render_window = !s.settings.close_render_window;
+            s.save_settings();
+        }
+        Cmd::SaveSubfolder => {
+            s.settings.save_as.subfolder = !s.settings.save_as.subfolder;
+            s.save_settings();
+        }
+        Cmd::SaveMedia(mode) => {
+            s.settings.save_as.media = mode;
+            s.save_settings();
+        }
         Cmd::Collaborate(join) => return Ran::Ui(Ui::Collaborate(join)),
         Cmd::CollabPeople => return Ran::Ui(Ui::Collaborate(false)),
         Cmd::CollabCopy => {
@@ -2570,6 +2609,11 @@ pub fn finish(s: &mut State, ui: Ui, tx: &mut Tx) {
         }
         Ui::LayoutReset => s.reset_layout(Some(tx)),
         Ui::Actions => s.open_actions(tx),
+        Ui::SearchSettings => {
+            s.actions = Some(super::actions::Actions { settings: true, ..Default::default() });
+            tx.focus("actions-search", false);
+        }
+        Ui::ModelFolder => super::model_library::add_folder(s, tx),
         Ui::InsertMedia => s.insert_media(tx),
         Ui::Collaborate(join) => s.open_collab(join, tx),
         Ui::CopyText(text) => tx.copy(text),

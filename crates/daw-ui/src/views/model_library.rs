@@ -248,7 +248,7 @@ fn model_row(m: &Model, owner: Option<TrackId>, slot: usize, current: bool) -> E
         .child(col().gap(2.0).grow(1.0).min_w(0.0).child(text(m.name.clone()).font(BODY).color(TEXT()).truncate()).child(text(sub).font(SUB).color(FAINT()).truncate()))
 }
 
-fn add_folder(_: &mut State, tx: &mut Tx) {
+pub(super) fn add_folder(_: &mut State, tx: &mut Tx) {
     let options = rune_ui::FileDialogOptions { title: "A folder of NAM models".into(), ..Default::default() };
     tx.open_folder(options, |s: &mut State, r, _| {
         if let Some(dir) = s.chosen(r)
