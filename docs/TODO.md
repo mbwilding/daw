@@ -4,8 +4,9 @@ Captured December 14, 2026. Check items off after verifying the behavior. Start 
 
 ## Stability and audio
 
+- [ ] Profile Hiron while loading and reduce UI stalls during project preparation.
 - [ ] Add a new-files-only plugin scan. Group scan commands in one menu across the browser, FX picker, settings and plugin status.
-- [ ] Reveal scrollbars on hover and during drags without changing layout or wheel behavior.
+- [x] Reveal scrollbars on hover and during drags without changing layout or wheel behavior.
 - [ ] Resize the Performance sidebar by dragging its edge. Remember its width and support reset and collapsed layouts.
 - [x] Ask whether to open a project in a new tab or replace existing work. Protect unsaved edits and skip the question for empty tabs and explicit new-tab commands.
 - [x] Offer only the newest recoverable project once at startup. List all available snapshots under File, newest first, without prompting again after a choice.

@@ -13,11 +13,11 @@ pub mod scale;
 pub mod surface;
 pub mod tabs;
 
-// All standard viewports use the same overflow rule. Rune hides each
-// thumb when its contents fit and updates it without rebuilding the view.
+// Rune's native overlay shows while the pointer is anywhere in the viewport
+// or a thumb is being dragged. It never changes the layout or wheel target.
 fn bar_style() -> rune_kit::ScrollBarStyle {
     use crate::theme::fg;
-    rune_kit::ScrollBarStyle::native(fg(0.42), fg(0.7)).width(8.0).hover_width(10.0).inside().always_visible()
+    rune_kit::ScrollBarStyle::native(fg(0.42), fg(0.7)).width(8.0).hover_width(10.0).inside()
 }
 
 #[track_caller]

@@ -4125,6 +4125,7 @@ pub fn view(s: &State, height: f32) -> El {
     let cursor_x = pos_x(s, s.cursor);
 
     el().key("arrange")
+        .hover_group_pointer()
         .grow(1.0)
         .min_w(0.0)
         .h_full()
@@ -4165,10 +4166,11 @@ fn span_bars(s: &State) -> f64 {
 /// The scroll bar along the bottom of the timeline: drag the thumb, or press beside it to jump.
 fn across_bar(s: &State, width: f32) -> El {
     let span = span_bars(s);
-    let w = ((s.bars as f64 / span) as f32 * width).clamp(24.0, width);
+    let width = width.max(0.0);
+    let w = ((s.bars as f64 / span) as f32 * width).max(24.0).min(width);
     let x = ((s.view / span) as f32 * width).clamp(0.0, width - w);
     let held = s.across_drag.is_some();
-    row().key("across-bar").w_full().h(ACROSS_H).child(el().w(PANEL_W)).child(
+    row().key("across-bar").w_full().h(ACROSS_H).group_opacity(if held { 1.0 } else { 0.0 }, 1.0).child(el().w(PANEL_W)).child(
         el().key("across-track")
             .w(width)
             .h_full()
@@ -4927,7 +4929,7 @@ mod tests {
     }
 
     #[test]
-    fn the_track_list_always_has_a_scroll_bar_inside_the_arranger_as_reapers_does() {
+    fn the_track_list_reveals_scrollbars_on_hover_without_changing_layout() {
         for n in [3usize, 40] {
             let mut s = State::new();
             for _ in 0..n {
@@ -4936,10 +4938,20 @@ mod tests {
             let mut rt = crate::cursor::window(s);
             rt.frame(0.5);
             let arrange = crate::cursor::rect(&rt, "arrange");
+            let rows = crate::cursor::rect(&rt, "rows");
+            let opacity = |rt: &rune_ui::Runtime<State>, key: &str| rt.elements().into_iter().find(|e|
+                e.key.as_deref() == Some(key) && (key == "across-thumb" || e.path.contains("rows-scroll-area"))).unwrap().opacity;
+            assert_eq!(opacity(&rt, "scroll-bar"), 0.0);
+            assert_eq!(opacity(&rt, "across-thumb"), 0.0);
+            rt.pointer_move(rows[0] + rows[2] / 2., rows[1] + 12.);
+            rt.frame(0.6);
+            rt.frame(1.1);
+            assert_eq!(opacity(&rt, "scroll-bar"), 1.0);
+            assert_eq!(opacity(&rt, "across-thumb"), 1.0);
+            assert_eq!(crate::cursor::rect(&rt, "rows"), rows);
             let bar = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("scroll-bar")
                 && e.path.contains("rows-scroll-area")).expect("arrange scrollbar").rect;
             assert!(bar[0] >= arrange[0] && bar[0] + bar[2] <= arrange[0] + arrange[2], "{n} tracks: the bar {bar:?} is inside the arranger {arrange:?}, not clipped off its edge");
-            let rows = crate::cursor::rect(&rt, "rows");
             let below = crate::cursor::rect(&rt, "arrange-empty");
             assert!(below[3] >= rows[3] - ROW_H - 1.0, "{n} tracks: the list scrolls until its last track is at the top");
         }

@@ -2514,12 +2514,13 @@ fn roll_bar(s: &State, f: &Frame, length: f32, vertical: bool) -> El {
     let travel = length - thumb;
     let start = pos.clamp(0.0, 1.0) * travel;
     let track = if vertical { el().w(BAR).h_full() } else { el().h(BAR).grow(1.0) };
-    let track = track.key(key).fill(WELL()).role("scrollbar").label(label);
+    let track = track.key(key).role("scrollbar").label(label);
     if travel <= 0.0 {
         return track;
     }
     let handle = if vertical { el().absolute(2.0, start).size(BAR - 4.0, thumb) } else { el().absolute(start, 2.0).size(thumb, BAR - 4.0) };
-    track.child(handle.radius(5.0).fill(fg(0.42)).hover_fill(fg(0.7)))
+    track.fill(WELL()).group_opacity(if s.piano.scroll_grab.is_some() { 1.0 } else { 0.0 }, 1.0)
+        .child(handle.radius(5.0).fill(fg(0.42)).hover_fill(fg(0.7)))
         .on_drag(move |s: &mut State, d: &mut Drag, tx: &mut Tx| {
             let point = if vertical { d.y } else { d.x };
             if d.phase == Phase::Down {
@@ -3015,7 +3016,7 @@ pub fn view(s: &State) -> El {
     })).child(el().w(BAR));
     let across = row().h(BAR).child(el().w(KEYS_W)).child(roll_bar(s, &f, w, false)).child(el().w(BAR));
     let body = match s.piano.mode {
-        MidiMode::PianoRoll => col().grow(1.0).min_h(0.0).child(lane).child(vel).child(across),
+        MidiMode::PianoRoll => col().hover_group_pointer().grow(1.0).min_h(0.0).child(lane).child(vel).child(across),
         MidiMode::EventList => event_list(s, item, f.anchor),
     };
     col()
@@ -3984,6 +3985,37 @@ wide world"), "it reads back as it was written");
         rt.pointer_up(x(5.56), y);
         rt.frame(0.3);
         assert_eq!(read(&mut rt, pitches), [(2.0, 64), (expected, 64)]);
+    }
+
+    #[test]
+    fn reveal_both_piano_scrollbars_on_hover_and_keep_them_while_dragging_outside() {
+        let mut s = with_item(Vec::new(), Vec::new());
+        s.zoom_notes(2.0);
+        let mut rt = window(s);
+        let grid = rect(&rt, "piano-grid");
+        let check = |rt: &rune_ui::Runtime<State>, shown: bool| {
+            let elements = rt.elements();
+            for key in ["piano-down", "piano-across"] {
+                let bar = elements.iter().find(|e| e.key.as_deref() == Some(key)).unwrap();
+                assert_eq!(bar.opacity > 0.5, shown, "{key} opacity {}", bar.opacity);
+            }
+            assert_eq!(rect(rt, "piano-grid"), grid);
+        };
+        check(&rt, false);
+        rt.pointer_move(grid[0] + 20., grid[1] + 20.);
+        rt.frame(0.1);
+        rt.frame(0.6);
+        check(&rt, true);
+        let (x, y) = crate::cursor::middle(&rt, "piano-down");
+        rt.pointer_down(x, y);
+        rt.pointer_move(x, 10.);
+        rt.frame(0.7);
+        rt.frame(1.2);
+        check(&rt, true);
+        rt.pointer_up(x, 10.);
+        rt.frame(1.3);
+        rt.frame(1.8);
+        check(&rt, false);
     }
 
     #[test]

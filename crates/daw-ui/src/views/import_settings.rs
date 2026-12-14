@@ -276,13 +276,19 @@ mod tests {
         rt.frame(0.5);
         let before = crate::cursor::rect(&rt, "import-apply");
         let top = crate::cursor::rect(&rt, "import-choice-0")[1];
-        let bar = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("scroll-bar")
-            && e.path.contains("import-settings-list-scroll-area")).expect("import scrollbar").rect;
+        let scrollbar = |rt: &rune_ui::Runtime<State>| rt.elements().into_iter().find(|e| e.key.as_deref() == Some("scroll-bar")
+            && e.path.contains("import-settings-list-scroll-area")).expect("import scrollbar");
+        assert_eq!(scrollbar(&rt).opacity, 0.0);
+        let (x, y) = crate::cursor::middle(&rt, "import-settings-list");
+        rt.pointer_move(x, y);
+        rt.frame(0.6);
+        rt.frame(0.9);
+        assert_eq!(scrollbar(&rt).opacity, 1.0);
+        let bar = scrollbar(&rt).rect;
         assert!(bar[2] > 0.0 && bar[3] > 100.0);
         let mut clock = 1.0;
         crate::cursor::drag_with(&mut rt, (bar[0]+bar[2]/2.0, bar[1]+12.0), (0.0, 120.0), Default::default(), &mut clock);
         assert!(crate::cursor::rect(&rt, "import-choice-0")[1] < top - 20.0);
-        let (x,y) = crate::cursor::middle(&rt, "import-settings-list");
         let scrolled = crate::cursor::rect(&rt, "import-choice-0")[1];
         rt.wheel_event(rune_ui::WheelEvent::new(0.0, -80.0).at(x,y).ticks(Some(-2.0)).notch(true));
         for i in 1..=30 { rt.frame(clock + i as f64 / 60.0); }
