@@ -94,7 +94,7 @@ pub(crate) fn launch(s: &mut State, panel: Panel, title: String, tx: &mut Tx) {
         _ => size,
     };
     let spec = SharedWindowSpec::new(key.clone(), title.clone(), size, view)
-        .titlebar(rune_ui::Titlebar::new(48.0).own_frame(true))
+        .titlebar(rune_ui::Titlebar::new(60.0).own_frame(true))
         .options(options)
         .centered()
         .on_key_capture(|s, e, tx| {
@@ -274,7 +274,7 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
         .children(bypass)
         .child(text(window.title.clone()).font(NAME).color(TEXT_2()).grow(1.).min_w(0.).truncate())
         .child(row().radius(7.).fill(if pinned { CYAN().alpha(0.2) } else { fg(0.05) }).child(
-            kit::ghost_button("inspector-pin", crate::tuner::PIN, 30., if pinned { "Unpin" } else { "Pin on top" }).on_press(move |s: &mut State| {
+            kit::ghost_button("inspector-pin", crate::tuner::PIN, crate::windows::CONTROL, if pinned { "Unpin" } else { "Pin on top" }).on_press(move |s: &mut State| {
                 if let Some(w) = s.popouts.iter_mut().find(|w| w.key == key) {
                     w.pinned = !w.pinned;
                     w.handle.set_always_on_top(w.pinned);

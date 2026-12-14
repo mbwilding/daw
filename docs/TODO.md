@@ -25,7 +25,7 @@ Captured December 14, 2026. Check items off after verifying the behavior. Start 
 - [x] Add automation copy and paste, including Ctrl+C and Ctrl+V. Preserve relative timing and curve shapes, respect editor focus and support undo.
 - [x] Make track nesting and folder boundaries easier to see, including at minimum track height. Show where a dragged track will land when moving into, out of or between folders, as in REAPER.
 - [x] Add a searchable app-wide clip gloss or shine setting. Keep it out of project files.
-- [x] Create a second top toolbar for snap/grid division buttons and move the track color controls there. The reference in Pictures/image.png pairs straight and triplet buttons at each division (1/4, 1/8, 1/16, 1/32). Use clearer icons or labels, retain divisions through 1/128 and keep dotted available in the grid menu off the bar.
+- [x] Align toolbar and window controls, restore the S/T/D selector with divisions through 1/128 and keep the color palette on the editing bar.
 
 ## FX chains and plugin management
 

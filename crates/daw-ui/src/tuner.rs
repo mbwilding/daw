@@ -260,7 +260,7 @@ fn expand(s: &mut State, tx: &mut Tx) {
     let mut options = WindowOptions::default();
     options.min_size = Some((380.0, 236.0));
     let spec = SharedWindowSpec::new("tuner-window", "Tuner", (564.0, 288.0), expanded)
-        .titlebar(rune_ui::Titlebar::new(46.0).own_frame(true))
+        .titlebar(rune_ui::Titlebar::new(60.0).own_frame(true))
         .options(options)
         .centered()
         .on_key_capture(|s, key, _| {
@@ -305,14 +305,14 @@ fn expanded(s: &State, cx: &mut Cx<State>) -> El {
         (Some(hz), Some(c)) => format!("{hz:.2} Hz    {c:+.1} ct"),
         _ => "Waiting for signal".into(),
     };
-    cx.titlebar_height(54.0 * s.settings.ui_zoom());
+    cx.titlebar_height(60.0 * s.settings.ui_zoom());
     let chrome = cx.chrome_insets();
     let header = row().window_drag().pl(chrome.leading).pr(chrome.trailing).w_full().center_y().gap(10.0)
         .children(crate::windows::caption_tiles(chrome, w, [24.0, 12.0]))
         .child(text(channel).font(NAME).color(TEXT_2()).grow(1.0).min_w(0.0).truncate())
         .child(text(format!("A4 {reference} Hz   \u{b1}{tolerance} ct")).font(SMALL).color(DIM()))
         .child(row().radius(7.0).fill(if pin { CYAN().alpha(0.18) } else { fg(0.04) })
-            .child(kit::ghost_button("tuner-pin", PIN, 30.0, if pin { "Unpin tuner" } else { "Pin tuner on top" })
+            .child(kit::ghost_button("tuner-pin", PIN, crate::windows::CONTROL, if pin { "Unpin tuner" } else { "Pin tuner on top" })
                 .on_press(|s: &mut State| s.tuner.pin())));
     let marks = row().w(width).justify_between().children(["-50", "-25", "0", "+25", "+50"].map(|n| text(n).font(MONO).color(DIM())));
     let face = row().center_y().gap(size * 0.2)

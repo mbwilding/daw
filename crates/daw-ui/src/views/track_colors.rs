@@ -38,9 +38,9 @@ pub fn view(s: &State) -> El {
             .help(format!("{name} • Apply to selected tracks"))
             .on_press(move |s: &mut State| apply(s, Some(c)))
     };
-    let colors = SWATCHES.iter().enumerate().map(|(i, &(c, name))| button(format!("track-swatch-{i}"), Rgb(c), name, 22.0));
+    let colors = SWATCHES.iter().enumerate().map(|(i, &(c, name))| button(format!("track-swatch-{i}"), Rgb(c), name, 24.0));
     let custom = s.settings.custom_colors.iter().enumerate().map(|(i, &c)| {
-        button(format!("track-custom-{i}"), c, &daw_core::color::hex(c), 22.0)
+        button(format!("track-custom-{i}"), c, &daw_core::color::hex(c), 24.0)
     });
     let enabled = s.settings.parent_colors();
     let folder = el().key("track-color-parent").size(24.0, 24.0).center().radius(6.0)
@@ -50,17 +50,17 @@ pub fn view(s: &State) -> El {
         .on_press(toggle_parent)
         .child(crate::kit::icon::FOLDER.el(16.0, if enabled { CYAN() } else { TEXT_2() }));
     let tools = row().center_y().pb(6.0).gap(6.0)
-        .child(default_swatch("track-color-reset", TRACK(), "Reset selected tracks to the default color", common == Some(None), 22.0)
+        .child(default_swatch("track-color-reset", TRACK(), "Reset selected tracks to the default color", common == Some(None), 24.0)
             .on_press(|s: &mut State| apply(s, None)))
-        .child(el().key("track-color-more").size(22.0, 22.0).center().radius(6.0).fill(fg(0.06)).hover_fill(fg(0.14))
+        .child(el().key("track-color-more").size(24.0, 24.0).center().radius(6.0).fill(fg(0.06)).hover_fill(fg(0.14))
             .role("button").label("Custom track color").help("Choose or save a custom track color").focusable(true).press_on_return()
             .on_press(|s: &mut State| s.open_color_picker(s.track_target(), None))
             .child(text("+").font(NAME).color(TEXT())));
     row().key("track-colors").grow(1.0).min_w(0.0).h_full().center_y().gap(8.0)
         .label("Track colors").on_secondary_press(context)
         .child(tools.child(folder))
-        .child(el().w(1.0).h(22.0).fill(fg(0.12)))
-        .child(crate::kit::scroll_bar_x(row().key("track-swatches").h_full().grow(1.0).min_w(0.0).center_y().gap(6.0).pb(6.0)
+        .child(el().w(1.0).h(24.0).fill(fg(0.12)))
+        .child(crate::kit::scroll_bar_x(row().key("track-swatches").h_full().grow(1.0).min_w(0.0).center_y().gap(4.0).pb(6.0)
             .scroll_x().scroll_edge_fade(7.0).children(custom).children(colors)))
 }
 
