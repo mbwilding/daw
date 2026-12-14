@@ -115,20 +115,29 @@ pub fn spelt(pattern: Option<&[u8]>, n: usize) -> Vec<u8> {
 /// A cell for each click of a measure spelt out as `letters`, pressing one stepping it through
 /// sounds A to D and none and handing `set` the pattern it makes.
 pub fn cells(key: &str, letters: &[u8], set: fn(&mut State, String)) -> El {
-    row().gap(2.0).wrap().children(letters.iter().enumerate().map(|(k, &l)| {
-        let accent = match l {
-            b'A' => Some(VIOLET()),
-            b'B' => Some(CYAN()),
-            b'C' | b'D' => Some(AMBER()),
-            _ => None,
-        };
-        let all = letters.to_vec();
-        kit::text_button(&format!("{key}-{k}"), &(l as char).to_string(), accent).help("Press to step through sounds A to D and none").on_press(move |s: &mut State| {
-            let mut p = all.clone();
-            p[k] = next_letter(p[k]);
-            set(s, String::from_utf8(p).unwrap_or_default());
-        })
-    }))
+    // Keep subdivisions together, including the 16 steps of a 4/4 bar at 4x.
+    let steps: std::rc::Rc<[u8]> = letters.into();
+    let rows = col().key(format!("{key}-rows")).gap(4.0).pr(12.0)
+        .children(letters.chunks(8).enumerate().map(|(i, group)| {
+            row().gap(4.0).children(group.iter().enumerate().map(|(j, &l)| {
+                let k = i * 8 + j;
+                let accent = match l {
+                    b'A' => Some(VIOLET()),
+                    b'B' => Some(CYAN()),
+                    b'C' | b'D' => Some(AMBER()),
+                    _ => None,
+                };
+                let all = steps.clone();
+                kit::text_button(&format!("{key}-{k}"), &(l as char).to_string(), accent).size(30.0, 28.0).px(0.0).help("Press to step through sounds A to D and none").on_press(move |s: &mut State| {
+                    let mut p = all.to_vec();
+                    p[k] = next_letter(p[k]);
+                    set(s, String::from_utf8(p).unwrap_or_default());
+                })
+            }))
+        }));
+    if letters.len() <= 24 { rows } else {
+        kit::scroll_bar(rows.max_h(92.0).scroll(rune_ui::ScrollSpec::default()))
+    }
 }
 
 /// The next sound a pattern cell steps to when pressed.

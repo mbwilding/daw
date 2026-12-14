@@ -228,6 +228,20 @@ mod lead_tests {
 
     /// The metronome's pattern and speed are the project's, set as one undo step each.
     #[test]
+    fn four_times_speed_fits_all_sixteen_steps_inside_the_card() {
+        let mut s = State::new();
+        s.metronome_open = true;
+        s.project.tempo.click_speed = ClickSpeed::Four;
+        let mut rt = rune_ui::Runtime::new(s, crate::app::view, (920., 780.), rune_ui::Env::new(true, 1.0));
+        for i in 0..4 { rt.frame(i as f64); }
+        let [x, y, w, h] = crate::cursor::rect(&rt, "metronome-settings");
+        for i in 0..16 {
+            let [a, b, width, height] = crate::cursor::rect(&rt, &format!("metronome-cell-{i}"));
+            assert!(a >= x && b >= y && a + width <= x + w && b + height <= y + h, "step {i}");
+        }
+    }
+
+    #[test]
     fn the_metronome_pattern_belongs_to_the_project() {
         let mut s = State::new();
         s.metronome_pattern(|t| t.click_speed = ClickSpeed::Half);
