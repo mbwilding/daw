@@ -37,6 +37,7 @@ pub struct Swipe {
 pub struct State {
     pub project: Project,
     pub history: History,
+    pub(crate) tabs: crate::project_tabs::Tabs,
     pub(crate) project_io: crate::project_io::ProjectIo,
     pub path: Option<PathBuf>,
     pub engine: Option<Engine>,
@@ -599,6 +600,7 @@ impl State {
         let mut s = Self {
             project: Project::default(),
             history: History::default(),
+            tabs: Default::default(),
             project_io: Default::default(),
             path: None,
             engine: None,
@@ -1537,7 +1539,7 @@ impl State {
         self.install_project(project, path, false);
     }
 
-    fn install_project(&mut self, project: Project, path: Option<PathBuf>, interactive: bool) {
+    pub(crate) fn install_project(&mut self, project: Project, path: Option<PathBuf>, interactive: bool) {
         self.wave_hold = false;
         for live in &self.lives.master_wave { live.set([0.0; 4]); }
         if self.collab.as_ref().is_some_and(|c| c.is_guest()) {
@@ -1667,6 +1669,10 @@ impl State {
     }
 
     pub fn open_path(&mut self, path: &Path) {
+        if self.history.dirty() {
+            self.new_tab();
+            if self.history.dirty() { return; }
+        }
         let result = if self.waker.is_some() { self.begin_open(path.to_owned()) } else { self.try_open(path) };
         if let Err(e) = result {
             self.notice = Some(e);
@@ -1915,6 +1921,10 @@ pub(crate) fn boot(s: &mut State, wake: Waker) {
 }
 
 fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
+    s.finish_tab_save(tx);
+    if let Some(y) = s.tabs.scroll.take() {
+        tx.scroll_to_y("rows", y);
+    }
     let dirty = s.history.dirty();
     if s.title.is_empty() || s.title_of.1 != dirty || s.title_of.0 != s.project.name {
         s.title_of.0.clone_from(&s.project.name);
@@ -2209,6 +2219,14 @@ fn copy_feed(to: &mut daw_engine::Feed, from: &daw_engine::Feed) {
 pub(crate) fn on_key_capture(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
     if s.popup.is_some() {
         return false;
+    }
+    if s.tabs.confirm {
+        if e.key == Key::Escape { s.tabs.confirm = false; }
+        return true;
+    }
+    if e.key == Key::Tab && e.mods.cmd && !e.mods.alt && !s.dialog_open() && !tx.text_focused() {
+        if !tx.key_repeat() { s.cycle_tab(e.mods.shift); }
+        return true;
     }
     if e.is_command('s') && !e.mods.shift && !e.mods.alt && s.code_owns_save() {
         s.save_code();
@@ -3712,7 +3730,7 @@ pub fn run(options: Options) {
         min_size: Some((1100.0, 720.0)),
         ..AppSpec::new("daw", WINDOW_SIZE, State::new, view)
     };
-    rune_ui::App::new(spec).titlebar(rune_ui::Titlebar::new(66.0).own_frame(true)).in_window_popup_menus(true).on_popup_menu(crate::popup::open).on_key_capture(on_key_capture).on_window(crate::windows::set_main).args(rune).run();
+    rune_ui::App::new(spec).on_close_request(|s, _| s.request_exit()).titlebar(rune_ui::Titlebar::new(66.0).own_frame(true)).in_window_popup_menus(true).on_popup_menu(crate::popup::open).on_key_capture(on_key_capture).on_window(crate::windows::set_main).args(rune).run();
 }
 
 #[cfg(test)]

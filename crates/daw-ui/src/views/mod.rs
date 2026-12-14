@@ -246,7 +246,7 @@ pub fn solo_chip(key: &str, t: &daw_core::Track, w: f32) -> El {
 impl State {
     /// Whether one of the dialogs [`root`] lays over the window is open.
     pub fn dialog_open(&self) -> bool {
-        self.fx_expanded || self.metronome_open
+        self.tabs.confirm || self.fx_expanded || self.metronome_open
             || self.transient_dialog
             || self.report_open || self.plugin_status.open
             || self.settings_import.is_some()
@@ -517,7 +517,7 @@ pub fn root(s: &State, z: Sizes) -> El {
         .on_any_press(any_press)
         .radial_gradient([0.78, -0.12], [1100.0, 520.0], [(0.0, hex(0x5B8CFF).alpha(0.10)), (1.0, hex(0x5B8CFF).alpha(0.0))])
         .child(el().absolute(0.0, 0.0).w_full().h_full().radial_gradient([0.06, 1.12], [900.0, 480.0], [(0.0, TEAL().alpha(0.07)), (1.0, TEAL().alpha(0.0))]))
-        .child(col().w_full().h_full().child(toolbar::view(s, z.toolbar, z.chrome)).child(hairline()).child(body));
+        .child(col().w_full().h_full().child(toolbar::view(s, z.toolbar, z.chrome)).children(crate::project_tabs::strip(s)).child(hairline()).child(body));
     if s.fx_expanded {
         let close = crate::kit::ghost_button("fx-collapse-chain", crate::kit::icon::CLOSE, 28., "Return to dock")
             .on_press(|s: &mut State| s.fx_expanded = false);
@@ -677,7 +677,7 @@ pub fn root(s: &State, z: Sizes) -> El {
             ),
         );
     }
-    root
+    root.children(s.tabs.confirm.then(|| crate::project_tabs::confirmation(s)))
 }
 
 #[cfg(test)]

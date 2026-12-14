@@ -7,6 +7,7 @@ mod auto_record;
 mod track_templates;
 mod autosave;
 mod project_io;
+mod project_tabs;
 mod capture;
 mod clicks;
 mod color;

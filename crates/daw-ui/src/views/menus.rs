@@ -206,7 +206,12 @@ fn file_menu(s: &State) -> PopupMenu {
         .item(item("render-queue-clear", "Clear the queue").enabled(!s.render_queue.is_empty()));
     PopupMenu::new()
         .item(item("new", "New project"))
+        .item(item("new-project-tab", "New project tab"))
+        .item(item("close-project-tab", "Close project tab"))
+        .item(item("next-project-tab", "Next project tab"))
+        .item(item("prev-project-tab", "Previous project tab"))
         .item(item("open", "Open project…"))
+        .item(item("open-project-tab", "Open project in new tab…"))
         .item(item("open-version", "Open previous save as copy…").enabled(s.path.is_some()))
         .item(item("example", "Open the example song"))
         .submenu("Recent projects", recent_menu(s))
@@ -685,7 +690,11 @@ const SEMITONE: f32 = 1.059_463_1;
 pub enum Cmd {
     Example,
     New,
+    NewTab,
+    CloseTab,
+    CycleTab(bool),
     Open,
+    OpenTab,
     OpenVersion,
     Recover,
     FindMissing,
@@ -1189,8 +1198,13 @@ impl Cmd {
     pub fn parse(id: &str) -> Option<Cmd> {
         Some(match id {
             "new" => Cmd::New,
+            "new-project-tab" => Cmd::NewTab,
+            "close-project-tab" => Cmd::CloseTab,
+            "next-project-tab" => Cmd::CycleTab(false),
+            "prev-project-tab" => Cmd::CycleTab(true),
             "example" => Cmd::Example,
             "open" => Cmd::Open,
+            "open-project-tab" => Cmd::OpenTab,
             "open-version" => Cmd::OpenVersion,
             "find-missing" => Cmd::FindMissing,
             "recover" => Cmd::Recover,
@@ -1659,6 +1673,7 @@ fn recent_menu(s: &State) -> PopupMenu {
 pub enum Ui {
     ModelFolder,
     Open,
+    OpenTab,
     OpenVersion,
     Recent(usize),
     Save,
@@ -1734,9 +1749,14 @@ pub enum Ran {
 pub fn run(s: &mut State, cmd: Cmd) -> Ran {
     use daw_core::Edit;
     match cmd {
+        Cmd::New if s.history.dirty() => s.new_tab(),
         Cmd::New => s.new_project(),
+        Cmd::NewTab => s.new_tab(),
+        Cmd::CloseTab => s.request_tab_close(),
+        Cmd::CycleTab(back) => s.cycle_tab(back),
         Cmd::Example => s.replace_project(daw_core::example::song(), None),
         Cmd::Open => return Ran::Ui(Ui::Open),
+        Cmd::OpenTab => return Ran::Ui(Ui::OpenTab),
         Cmd::OpenVersion => return Ran::Ui(Ui::OpenVersion),
         Cmd::InsertMedia => return Ran::Ui(Ui::InsertMedia),
         Cmd::Save if s.path.is_none() => return Ran::Ui(Ui::SaveAs),
@@ -2586,6 +2606,7 @@ pub fn pick(s: &mut State, id: &str, tx: &mut Tx) {
 pub fn finish(s: &mut State, ui: Ui, tx: &mut Tx) {
     match ui {
         Ui::Open => s.open(tx),
+        Ui::OpenTab => s.open_in_tab(tx),
         Ui::OpenVersion => s.open_version(tx),
         Ui::Recent(i) => {
             if let Some(path) = s.settings.recent.get(i).cloned() {
@@ -2595,7 +2616,7 @@ pub fn finish(s: &mut State, ui: Ui, tx: &mut Tx) {
         Ui::Save => s.save(tx),
         Ui::SaveAs => s.save_as(tx),
         Ui::Render => s.render(tx),
-        Ui::Quit => tx.quit(),
+        Ui::Quit => if s.request_exit() == rune_ui::CloseResponse::Close { tx.quit(); },
         Ui::Rename(id) => s.start_rename(id, tx),
         Ui::RenameItem(r) => s.start_item_rename(r, tx),
         Ui::Instant => tx.instant(),

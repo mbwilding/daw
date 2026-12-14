@@ -12,7 +12,7 @@ Captured December 14, 2026. Check items off after verifying the behavior. Start 
 
 ## Navigation and editing
 
-- [ ] Add REAPER-style project tabs for multiple open projects. Preserve each project's edits, undo history and view when switching.
+- [x] Add REAPER-style project tabs for multiple open projects. Preserve each project's edits, undo history and view when switching.
 - [x] Match REAPER's default scrolling by area. Check wheel and trackpad direction, vertical scrolling, zoom and modifier behavior over tracks, the arranger, lists and panels.
 - [x] Fix scrolling inside the MIDI editor. Verify both timeline and pitch navigation with the pointer over the editor.
 - [x] Add visible MIDI editor scrollbars when content overflows. Keep the thumbs synchronized with scrolling and zoom.

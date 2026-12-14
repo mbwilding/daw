@@ -112,6 +112,20 @@ impl State {
         Ok(())
     }
 
+    pub(crate) fn track_project_load(&mut self, name: String) {
+        let mut media = std::collections::HashSet::new();
+        daw_session::request_media(&self.project, &self.settings.metronome, |p| {
+            if self.media.progress(p).is_some() { media.insert(p.to_owned()); }
+        });
+        let total = media.len() + self.engine.as_ref().map_or(0, |e| e.plugins_left());
+        if total > 0 {
+            self.project_io.load = Some(Load {
+                name, media: media.into_iter().collect(),
+                total, left: total, progress: 0.0, revision: None,
+            });
+        }
+    }
+
     pub(crate) fn advance_open(&mut self, t: f64) -> bool {
         if !self.project_io.loading() { return false; }
         if self.project_io.load.is_none() {
@@ -173,17 +187,7 @@ impl State {
                     let report = (opened.path.is_none() && opened.report.is_none()) || !opened.found.is_empty();
                     self.accept_open(&job.path, *opened, true);
                     if !report { self.notice = None; }
-                    let mut media = std::collections::HashSet::new();
-                    daw_session::request_media(&self.project, &self.settings.metronome, |p| {
-                        if self.media.progress(p).is_some() { media.insert(p.to_owned()); }
-                    });
-                    let total = media.len() + self.engine.as_ref().map_or(0, |e| e.plugins_left());
-                    if total > 0 {
-                        self.project_io.load = Some(Load {
-                            name: daw_session::project_name(&job.path), media: media.into_iter().collect(),
-                            total, left: total, progress: 0.0, revision: None,
-                        });
-                    }
+                    self.track_project_load(daw_session::project_name(&job.path));
                 } else {
                     self.notice = Some("Opening canceled because the current project changed or recording started.".into());
                 }

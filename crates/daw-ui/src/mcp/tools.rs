@@ -594,7 +594,7 @@ pub(crate) fn run_command(s: &mut State, id: &str, cx: &mut Ctx) -> Result<bool,
             let path = s.path.clone().ok_or("the project has no file yet: use the file tool with a path")?;
             s.try_save(&path)?;
         }
-        Ran::Ui(Ui::Open | Ui::OpenVersion | Ui::SaveAs | Ui::Render) => return Err("this asks for a file: use the file tool with a path".into()),
+        Ran::Ui(Ui::Open | Ui::OpenTab | Ui::OpenVersion | Ui::SaveAs | Ui::Render) => return Err("this asks for a file: use the file tool with a path".into()),
         Ran::Ui(Ui::InsertMedia) => return Err("this asks for files: use import_audio with their paths".into()),
         Ran::Ui(Ui::Rename(_)) => return Err("use edit with Rename".into()),
         Ran::Ui(Ui::RenameItem(_)) => return Err("use edit with SetItem, changing the active take's name".into()),
