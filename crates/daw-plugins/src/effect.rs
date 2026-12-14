@@ -135,7 +135,8 @@ pub fn kinds() -> &'static [Kind] {
     static KINDS: OnceLock<Vec<Kind>> = OnceLock::new();
     KINDS.get_or_init(|| {
         let schema = serde_json::to_value(schemars::schema_for!(Builtin)).unwrap_or_default();
-        Builtin::KINDS.iter().filter_map(|&name| Builtin::new(name).map(|b| kind(name, b, &schema))).collect()
+        // Tuner uses the DAW's live insert taps and calibration, unavailable in external hosts.
+        Builtin::KINDS.iter().filter_map(|&name| Builtin::new(name).filter(|b| !matches!(b, Builtin::Tuner)).map(|b| kind(name, b, &schema))).collect()
     })
 }
 
@@ -780,7 +781,8 @@ mod tests {
 
     #[test]
     fn every_kind_has_its_numbers_switches_and_choices_with_ids_of_their_own() {
-        assert_eq!(kinds().len(), Builtin::KINDS.len());
+        assert_eq!(kinds().len(), Builtin::KINDS.len() - 1);
+        assert!(kinds().iter().all(|k| k.default != Builtin::Tuner));
         for k in kinds() {
             assert_eq!(k.by_id.len(), k.params.len(), "{}: two parameters share an id", k.name);
             assert!(k.params.iter().filter(|p| matches!(p.what, What::Number { .. })).count() == k.default.params().len());

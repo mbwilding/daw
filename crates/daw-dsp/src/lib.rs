@@ -124,6 +124,7 @@ pub fn mono(buf: &mut [f32]) {
 }
 
 enum Kind {
+    Tuner(std::sync::Arc<pitch::Tap>),
     Eq(Box<biquad::EqFx>),
     Multiband(Box<multiband::MultibandFx>),
     Compressor(Box<dynamics::Compressor>),
@@ -145,6 +146,7 @@ enum Kind {
 impl Fx {
     pub fn new(settings: &Builtin, rate: f32, bpm: f32) -> Fx {
         let kind = match settings {
+            Builtin::Tuner => Kind::Tuner(std::sync::Arc::new(pitch::Tap::new(rate))),
             Builtin::Eq(e) => Kind::Eq(Box::new(biquad::EqFx::new(e, rate))),
             Builtin::Multiband(m) => Kind::Multiband(Box::new(multiband::MultibandFx::with(m, rate))),
             Builtin::Compressor(_) => Kind::Compressor(Box::new(dynamics::Compressor::new(rate))),
@@ -212,6 +214,10 @@ impl Fx {
             k.set_model(model);
             self.impulse = id;
         }
+    }
+
+    pub fn tuner(&self) -> Option<&std::sync::Arc<pitch::Tap>> {
+        if let Kind::Tuner(tap) = &self.kind { Some(tap) } else { None }
     }
 
     /// The model an amp plays.
@@ -293,6 +299,8 @@ impl Fx {
     /// Take over `old`'s running state when it is the same kind of effect at the same rate
     /// and tempo, keeping this one's settings. `old` is left with this one's fresh state.
     pub fn adopt(&mut self, old: &mut Fx) -> bool {
+        // The control thread already holds this graph's tap. There is no DSP state to carry.
+        if matches!(self.kind, Kind::Tuner(_)) { return false; }
         let same = std::mem::discriminant(&self.kind) == std::mem::discriminant(&old.kind) && self.running.kind() == old.running.kind() && self.rate == old.rate && self.bpm == old.bpm && self.running.layout() == old.running.layout() && self.impulse == old.impulse;
         if same {
             let settings = self.base;
@@ -498,6 +506,7 @@ fn set(kind: &mut Kind, settings: &Builtin, rate: f32, bpm: f32) -> bool {
         (Kind::Filter(k), Builtin::Filter(s)) => k.configure(s),
         (Kind::Cab(k), Builtin::Cab(s)) => k.configure(s, rate),
         (Kind::Amp(k), Builtin::Amp(s)) => k.configure(s),
+        (Kind::Tuner(_), Builtin::Tuner) => {}
         (Kind::Motion(k), s) => return k.configure(s, bpm),
         _ => return false,
     }
@@ -579,6 +588,7 @@ fn process(kind: &mut Kind, (input, output): (&mut [f32; 2], &mut [f32; 2]), run
         (Kind::Filter(k), _) => k.process(buf),
         (Kind::Cab(k), _) => k.process(buf),
         (Kind::Amp(k), _) => k.process(buf),
+        (Kind::Tuner(tap), _) => tap.capture(buf),
     }
     ramp(buf, output, to_out);
 }

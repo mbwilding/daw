@@ -618,6 +618,9 @@ pub(crate) fn editor(s: &State, owner: Option<TrackId>, focus: Option<usize>) ->
             else { crate::kit::scroll_bar(viewport.scroll(rune_ui::ScrollSpec::default()).child(body)) };
     }
     s.fx_ui.fx_lives.graph.set([0.0, -60.0, 0.0]);
+    if matches!(f.builtin, Some(Builtin::Tuner)) {
+        return crate::tuner::insert(s, owner, k, f);
+    }
     let learning = s.midi.learning.filter(|t| t.owner == owner && t.fx == f.id).map(|t| t.param);
     let view = super::fx_kit::ModView { owner, slot: k, m: f.modulation.clone(), live: s.mod_out, midi: s.midi_maps_of(owner, f.id), learning, drawn: Vec::new() };
     let body = super::fx_kit::with_modulation(view, || match &f.builtin {

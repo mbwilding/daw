@@ -3120,6 +3120,7 @@ pub enum Builtin {
     Amp(Amp),
     Cab(Cab),
     Tone(Tone),
+    Tuner,
 }
 
 const EQ_DYN: [Param; EQ_DYN_PARAMS] = [
@@ -3338,7 +3339,7 @@ const SAT_FILTER: [Param; 4] = [
 ];
 
 impl Builtin {
-    pub const KINDS: [&'static str; 22] = ["EQ", "Multiband", "Compressor", "Gate", "Delay", "Reverb", "Convolution", "Limiter", "Clipper", "Transient", "Saturation", "De-esser", "Chorus", "Flanger", "Phaser", "Frequency shifter", "Dimension", "Filter", "Utility", "Amp", "Cab", "Tone generator"];
+    pub const KINDS: [&'static str; 23] = ["EQ", "Multiband", "Compressor", "Gate", "Delay", "Reverb", "Convolution", "Limiter", "Clipper", "Transient", "Saturation", "De-esser", "Chorus", "Flanger", "Phaser", "Frequency shifter", "Dimension", "Filter", "Utility", "Amp", "Cab", "Tone generator", "Tuner"];
 
     /// A built-in by name from [`Builtin::KINDS`], at its defaults.
     pub fn new(kind: &str) -> Option<Builtin> {
@@ -3363,6 +3364,7 @@ impl Builtin {
             "Filter" => Builtin::Filter(FilterFx::default()),
             "Utility" => Builtin::Utility(Utility::default()),
             "Tone generator" => Builtin::Tone(Tone::default()),
+            "Tuner" => Builtin::Tuner,
             "Amp" => Builtin::Amp(Amp::default()),
             "Cab" => Builtin::Cab(Cab::default()),
             _ => return None,
@@ -3498,6 +3500,7 @@ impl Builtin {
             Builtin::Filter(_) => "Filter",
             Builtin::Utility(_) => "Utility",
             Builtin::Tone(_) => "Tone generator",
+            Builtin::Tuner => "Tuner",
             Builtin::Amp(_) => "Amp",
             Builtin::Cab(_) => "Cab",
         }
@@ -3526,6 +3529,7 @@ impl Builtin {
             Builtin::Filter(_) => &filter::PARAMS,
             Builtin::Utility(_) => &motion::UTILITY,
             Builtin::Tone(_) => &motion::TONE,
+            Builtin::Tuner => &[],
             Builtin::Amp(_) => &amp::AMP,
             Builtin::Cab(_) => &amp::CAB,
         }
@@ -3657,6 +3661,7 @@ impl Builtin {
                 Builtin::Filter(f) => sub!(f, i),
                 Builtin::Utility(u) => sub!(u, i),
                 Builtin::Tone(t) => sub!(t, i),
+                    Builtin::Tuner => None,
                 Builtin::Amp(a) => sub!(a, i),
                 Builtin::Cab(c) => sub!(c, i),
             }
@@ -3740,7 +3745,8 @@ mod tests {
             let mut b = Builtin::new(kind).unwrap();
             assert_eq!(b.kind(), kind);
             let params = b.params();
-            assert!(b.field(params.len() - 1).is_some() && b.field(params.len()).is_none(), "{kind}");
+            assert!(b.field(params.len()).is_none(), "{kind}");
+            assert_eq!(params.is_empty(), matches!(b, Builtin::Tuner), "{kind}");
             for (i, p) in params.iter().enumerate() {
                 assert_eq!(b.get(i), Some(p.default), "{kind} {}", p.name);
                 assert!((p.denormalize(p.normalize(p.default)) - p.default).abs() < p.default.abs() * 1e-4 + 1e-4);

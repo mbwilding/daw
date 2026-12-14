@@ -1,4 +1,62 @@
 //! Monophonic pitch tracking. Work on decimated, DC-free samples away from the audio thread.
+use std::sync::{
+    Arc, OnceLock,
+    atomic::{AtomicU32, AtomicUsize, Ordering::{Acquire, Relaxed, Release}},
+};
+
+/// A single insert's stereo feed. The UI allocates the history on first use.
+/// The audio writer never waits on initialization, sends messages or runs detection.
+pub struct Tap {
+    rate: u32,
+    listeners: AtomicUsize,
+    written: AtomicUsize,
+    data: OnceLock<Box<[AtomicU32]>>,
+}
+
+impl Tap {
+    pub(crate) fn new(rate: f32) -> Self {
+        Self { rate: rate as u32, listeners: AtomicUsize::new(0), written: AtomicUsize::new(0), data: OnceLock::new() }
+    }
+
+    pub fn listen(self: &Arc<Self>) -> Listener {
+        let size = (self.rate as usize * 2 / 3).max(1).next_power_of_two();
+        self.data.get_or_init(|| (0..size).map(|_| AtomicU32::new(0)).collect());
+        self.listeners.fetch_add(1, Release);
+        Listener(self.clone())
+    }
+
+    pub(crate) fn capture(&self, buf: &[f32]) {
+        if self.listeners.load(Acquire) == 0 { return; }
+        let Some(ring) = self.data.get() else { return };
+        let mut pos = self.written.load(Relaxed);
+        for &[l, r] in buf.as_chunks::<2>().0 {
+            ring[pos & (ring.len() - 1)].store(((l + r) * 0.5).to_bits(), Relaxed);
+            pos = pos.wrapping_add(1);
+        }
+        self.written.store(pos, Release);
+    }
+}
+
+/// One UI listener serves every view of the same insert.
+pub struct Listener(Arc<Tap>);
+
+impl Listener {
+    pub fn listens_to(&self, tap: &Arc<Tap>) -> bool { Arc::ptr_eq(&self.0, tap) }
+    pub fn rate(&self) -> u32 { self.0.rate }
+    pub fn end(&self) -> usize { self.0.written.load(Acquire) }
+
+    pub fn samples(&self, from: usize) -> (usize, Vec<f32>) {
+        let ring = self.0.data.get().unwrap();
+        let end = self.end();
+        let count = end.saturating_sub(from).min(self.rate() as usize / 3);
+        (end, (end - count..end).map(|i| f32::from_bits(ring[i & (ring.len() - 1)].load(Relaxed))).collect())
+    }
+}
+
+impl Drop for Listener {
+    fn drop(&mut self) { self.0.listeners.fetch_sub(1, Release); }
+}
+
 fn reduce(samples: &[f32], rate: u32, target: usize) -> (Vec<f32>, f32) {
     let n = (rate as usize / target.max(1)).max(1);
     let mut out: Vec<_> = samples.chunks_exact(n).map(|x| x.iter().sum::<f32>() / n as f32).collect();

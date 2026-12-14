@@ -1005,7 +1005,7 @@ pub struct ChainPatch {
 impl ChainPatch {
     /// Only an isolated change to a latency-free native chain can reuse the route,
     /// MIDI buffers and delay compensation of the running graph.
-    pub fn prepare(before: &mut Project, next: &Project, places: &Places, staged: &mut Staged, costs: &mut crate::perf::Costs, generation: u64, rate: f64) -> Option<Box<Self>> {
+    pub fn prepare(before: &mut Project, next: &Project, places: &mut Places, staged: &mut Staged, costs: &mut crate::perf::Costs, generation: u64, rate: f64) -> Option<Box<Self>> {
         let k = before.tracks.iter().zip(&next.tracks).position(|(a, b)| a.fx != b.fx)?;
         let t = &next.tracks[k];
         let node = places.node(t.id)?;
@@ -1031,7 +1031,12 @@ impl ChainPatch {
             before.tracks[k].fx = old;
             return None;
         }
-        let keep = fx.iter().map(|(slot, _)| staged.tracks[k].iter().position(|&i| old[i] == t.fx[*slot])).collect();
+        places.tuners.retain(|(owner, _, _), _| *owner != Some(t.id));
+        places.register_tuners(Some(t.id), &fx, &over.ids);
+        let keep = fx.iter().map(|(slot, stage)| {
+            if matches!(stage, Stage::Builtin(f) if f.tuner().is_some()) { return None; }
+            staged.tracks[k].iter().position(|&i| old[i] == t.fx[*slot])
+        }).collect();
         staged.tracks[k] = crate::flow::staged(&fx);
         Some(Box::new(Self {
             node, generation, keep, stage_inputs, wet: wets(&t.fx, &fx), quiet: quiets(&t.fx, &fx, rate),
@@ -1258,6 +1263,7 @@ impl Graph {
 #[derive(Default)]
 pub struct Places {
     nodes: HashMap<TrackId, usize>,
+    tuners: HashMap<(Option<TrackId>, u32, usize), Arc<daw_dsp::pitch::Tap>>,
     plugins: HashMap<u64, (Option<usize>, usize)>,
     /// Where each audio item is among its track's items.
     items: HashMap<daw_core::ItemId, usize>,
@@ -1269,10 +1275,24 @@ impl Places {
         self.nodes.get(&track).copied()
     }
 
+    pub fn tuner(&self, owner: Option<TrackId>, id: u32, slot: usize) -> Option<&Arc<daw_dsp::pitch::Tap>> {
+        self.tuners.get(&(owner, id, if id == 0 { slot } else { 0 }))
+    }
+
+    fn register_tuners(&mut self, owner: Option<TrackId>, fx: &[(usize, Stage)], ids: &[u32]) {
+        for ((slot, stage), &id) in fx.iter().zip(ids) {
+            if let Stage::Builtin(fx) = stage && let Some(tap) = fx.tuner() {
+                self.tuners.insert((owner, id, if id == 0 { *slot } else { 0 }), tap.clone());
+            }
+        }
+    }
+
     pub fn of(g: &Graph) -> Places {
         let mut p = Places::default();
+        p.register_tuners(None, &g.master_fx, &g.master_over.ids);
         for (k, n) in g.nodes.iter().enumerate() {
             p.nodes.entry(n.track).or_insert(k);
+            p.register_tuners(Some(n.track), &n.fx, &n.over.ids);
             for (j, r) in n.items.iter().enumerate() {
                 p.items.insert(r.live.item, j);
             }

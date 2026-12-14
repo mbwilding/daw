@@ -73,6 +73,12 @@ pub(crate) fn prune(windows: &mut Vec<Window>, project: Option<&daw_core::Projec
     });
 }
 
+pub(crate) fn visible_effects(s: &State, mut visit: impl FnMut(Option<TrackId>, usize)) {
+    for w in &s.popouts {
+        if let Panel::Effect { owner, .. } = w.panel && let Some(slot) = w.panel.slot(s) { visit(owner, slot); }
+    }
+}
+
 pub(crate) fn open(s: &State, panel: &Panel) -> bool {
     s.popouts.iter().any(|w| &w.panel == panel)
 }
@@ -87,7 +93,9 @@ pub(crate) fn launch(s: &mut State, panel: Panel, title: String, tx: &mut Tx) {
     let key = format!("inspector-{}", NEXT.fetch_add(1, Ordering::Relaxed));
     let mut options = WindowOptions::default();
     options.min_size = Some(if panel.persistent() { (540., 320.) } else { (340., 300.) });
-    let size = panel.size();
+    let tuner = matches!(panel, Panel::Effect { owner, .. } if panel.slot(s)
+        .and_then(|slot| s.chain(owner).get(slot)).is_some_and(|fx| matches!(fx.builtin, Some(daw_core::Builtin::Tuner))));
+    let size = if tuner { (564., 336.) } else { panel.size() };
     #[cfg(windows)]
     let size = match panel {
         Panel::Plugin { key, .. } if s.embedded.key == Some(key) => s.embedded.points().map(frame_size).unwrap_or(size),

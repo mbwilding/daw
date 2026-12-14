@@ -12,6 +12,20 @@ pub(crate) const WIDTH: f32 = 148.0;
 pub(crate) struct Tuner {
     window: Option<WindowHandle>,
     pinned: bool,
+    input: Meter,
+    inserts: std::collections::HashMap<InsertKey, Insert>,
+}
+
+type InsertKey = (Option<daw_core::TrackId>, u32, usize);
+
+struct Insert {
+    source: daw_dsp::pitch::Listener,
+    meter: Meter,
+    visible: bool,
+}
+
+#[derive(Default)]
+struct Meter {
     in_tune: bool,
     worker: Option<Worker>,
     note: Option<i32>,
@@ -61,7 +75,7 @@ impl State {
         if on {
             self.settings.hide_tuner = false;
         }
-        self.tuner.reset();
+        self.tuner.input.reset();
         if let Some(e) = &self.engine {
             e.tune_input(None);
         }
@@ -79,20 +93,46 @@ impl State {
         }
     }
     pub(crate) fn poll_tuner(&mut self, t: f64) -> bool {
-        if self.tuning() {
-            let reference = self.settings.tuner_reference.unwrap_or(440).clamp(430, 450);
-            let changed = self.tuner.poll(self.engine.as_ref(), self.settings.tuner_input.unwrap_or(0), reference, t);
-            let cents = self.tuner.pitch.zip(self.tuner.note).map(|(hz, n)| 100.0 * (69.0 + 12.0 * (hz / reference as f32).log2() - n as f32));
-            return changed | self.tuner.update_lock(cents, self.settings.tuner_tolerance.unwrap_or(DEFAULT_TOLERANCE));
+        let reference = self.settings.tuner_reference.unwrap_or(440).clamp(430, 450);
+        let tolerance = self.settings.tuner_tolerance.unwrap_or(DEFAULT_TOLERANCE);
+        // Only visible editors need audio. A pinned window and dock for the same
+        // slot share one listener, detector and smoothing history.
+        let mut inserts = std::mem::take(&mut self.tuner.inserts);
+        let mut changed = false;
+        let mut visit = |owner, slot: usize| {
+            let Some(f) = self.chain(owner).get(slot) else { return };
+            if f.bypass || !matches!(f.builtin, Some(daw_core::Builtin::Tuner)) { return; }
+            let Some(tap) = self.engine.as_ref().and_then(|e| e.insert_tuner(owner, f.id, slot)) else { return };
+            let key = (owner, f.id, slot);
+            let create = || Insert { source: tap.listen(), meter: Meter::default(), visible: false };
+            let insert = inserts.entry(key).or_insert_with(create);
+            if !insert.source.listens_to(tap) { *insert = create(); }
+            if insert.visible { return; }
+            insert.visible = true;
+            let source = &insert.source;
+            changed |= insert.meter.analyze(reference, t, source.end(), source.rate(), |from| source.samples(from));
+            changed |= insert.meter.calibrate(reference, tolerance);
+        };
+        if self.fx_visible() && let Some(owner) = self.fx_owner() && let Some(slot) = self.focused_fx(owner) {
+            visit(owner, slot);
         }
-        if self.tuner.from.is_some() {
-            self.tuner.reset();
+        crate::popout::visible_effects(self, visit);
+        let count = inserts.len();
+        inserts.retain(|_, i| std::mem::take(&mut i.visible));
+        changed |= count != inserts.len();
+        self.tuner.inserts = inserts;
+        if self.tuning() {
+            changed |= self.tuner.input.poll(self.engine.as_ref(), self.settings.tuner_input.unwrap_or(0), reference, t);
+            return changed | self.tuner.input.calibrate(reference, tolerance);
+        }
+        if self.tuner.input.from.is_some() {
+            self.tuner.input.reset();
             if let Some(e) = &self.engine {
                 e.tune_input(None);
             }
             return true;
         }
-        false
+        changed
     }
 }
 
@@ -111,11 +151,20 @@ impl Tuner {
         if let Some(handle) = &self.window { handle.set_always_on_top(self.pinned); }
     }
 
-    pub(crate) fn demo_note(&mut self) {
+    pub(crate) fn demo_note(&mut self) { self.input.demo_note(); }
+}
+
+impl Meter {
+    fn demo_note(&mut self) {
         self.pitch=Some(20.615);
         self.note=Some(16);
         self.in_tune=true;
         self.due=f64::INFINITY;
+    }
+
+    fn calibrate(&mut self, reference: u16, tolerance: u8) -> bool {
+        let cents = self.pitch.zip(self.note).map(|(hz, n)| 100.0 * (69.0 + 12.0 * (hz / reference as f32).log2() - n as f32));
+        self.update_lock(cents, tolerance)
     }
 
     fn update_lock(&mut self, cents: Option<f32>, tolerance: u8) -> bool {
@@ -147,7 +196,10 @@ impl Tuner {
             self.reset();
             return dirty;
         }
-        let end = e.tune_input(Some(channel));
+        self.analyze(reference, t, e.tune_input(Some(channel)), e.sample_rate() as u32, |from| e.tuner_samples(from))
+    }
+
+    fn analyze(&mut self, reference: u16, t: f64, end: usize, rate: u32, read: impl FnOnce(usize) -> (usize, Vec<f32>)) -> bool {
         if end < self.last {
             self.reset();
         }
@@ -160,11 +212,11 @@ impl Tuner {
         let prev = self.pitch;
         // Rate-limit new analyses, but show a result as soon as it arrives.
         if t >= self.due && end != self.last {
-            let (at, samples) = e.tuner_samples(from);
+            let (at, samples) = read(from);
             self.last = at;
             self.due = t + 0.04;
             self.stale = t + 0.25;
-            let _ = worker.send.try_send((samples, e.sample_rate() as u32, at));
+            let _ = worker.send.try_send((samples, rate, at));
         }
         if let Some(pitch) = worker.recv.try_iter().last() {
             self.pitch = pitch;
@@ -186,7 +238,6 @@ pub(crate) fn label(s: &State, i: usize) -> String {
 
 fn choices(s: &State) -> PopupMenu {
     let count = s.engine.as_ref().map_or(0, |e| e.input_channels());
-    let reference = s.settings.tuner_reference.unwrap_or(440).clamp(430, 450);
     let mut menu = PopupMenu::new().item(PopupItem::new("off", "Off").checked(!s.tuning())).separator();
     let selected = s.settings.tuner_input.unwrap_or(0);
     for i in 0..count {
@@ -197,15 +248,19 @@ fn choices(s: &State) -> PopupMenu {
     } else if selected >= count {
         menu = menu.item(PopupItem::new("missing", format!("{} unavailable", label(s, selected))).enabled(false));
     }
+    calibration_menu(s, menu.separator()).item(PopupItem::new("hide", "Hide tuner"))
+}
+
+fn calibration_menu(s: &State, menu: PopupMenu) -> PopupMenu {
+    let reference = s.settings.tuner_reference.unwrap_or(440).clamp(430, 450);
     let tolerance = s.settings.tuner_tolerance.unwrap_or(DEFAULT_TOLERANCE).min(25);
     let window =
         (0u8..=25).fold(PopupMenu::new(), |m, i| m.item(PopupItem::new(format!("tol-{i}"), format!("\u{b1}{i} cents")).checked(i == tolerance)));
     let calibration =
         (430..=450).fold(PopupMenu::new(), |m, i| m.item(PopupItem::new(format!("a-{i}"), format!("{i} Hz")).checked(i == reference)));
-    menu.separator()
+    menu
         .submenu(format!("In tune \u{b7} \u{b1}{tolerance} cents"), window)
         .submenu(format!("A4 · {reference} Hz"), calibration)
-        .item(PopupItem::new("hide", "Hide tuner"))
 }
 
 pub(crate) fn choose(s: &mut State, id: &str) {
@@ -215,12 +270,14 @@ pub(crate) fn choose(s: &mut State, id: &str) {
         "audio" => s.open_audio_settings(),
         _ if id.starts_with("tol-") => {
             s.settings.tuner_tolerance = id[4..].parse().ok();
-            s.tuner.in_tune = false;
+            s.tuner.input.in_tune = false;
+            for insert in s.tuner.inserts.values_mut() { insert.meter.in_tune = false; }
             s.save_settings();
         }
         _ if id.starts_with("a-") => {
             s.settings.tuner_reference = id[2..].parse().ok();
-            s.tuner.note = None;
+            s.tuner.input.note = None;
+            for insert in s.tuner.inserts.values_mut() { insert.meter.note = None; }
             s.save_settings();
         }
         _ => {
@@ -232,11 +289,7 @@ pub(crate) fn choose(s: &mut State, id: &str) {
     }
 }
 
-fn reading(s: &State) -> (Option<u8>, Option<f32>, rune_ui::Color) {
-    let t = &s.tuner;
-    let enabled = s.tuning();
-    let input = s.settings.tuner_input.unwrap_or(0);
-    let available = s.engine.as_ref().is_some_and(|e| input < e.input_channels());
+fn reading(s: &State, t: &Meter, enabled: bool, available: bool) -> (Option<u8>, Option<f32>, rune_ui::Color) {
     let reference = s.settings.tuner_reference.unwrap_or(440).clamp(430, 450);
     let midi = t.pitch.map(|hz| 69.0 + 12.0 * (hz / reference as f32).log2());
     let note = midi.map(|n| t.note.unwrap_or(n.round() as i32) as u8);
@@ -288,23 +341,56 @@ fn gauge(width: f32, height: f32, cents: Option<f32>, color: rune_ui::Color) -> 
             .size(needle, height).radius(1.5).fill(color).box_shadow(glow(color, 4.0, 0.7))))
 }
 
+fn display(s: &State, t: &Meter, width: f32, h: f32, available: bool, idle: &str) -> El {
+    let size = (h * 0.26).clamp(44.0, 120.0).min(width * 0.17);
+    let (note, cents, color) = reading(s, t, true, available);
+    let (raise, lower) = arrows(cents, t.in_tune);
+    let light = |on| if on { hex(0x48E68A) } else { fg(0.12) };
+    let value = match (t.pitch, cents) {
+        (Some(hz), Some(c)) => format!("{hz:.2} Hz    {c:+.1} ct"),
+        _ => idle.into(),
+    };
+    let marks = row().w(width).justify_between().children(["-50", "-25", "0", "+25", "+50"].map(|n| text(n).font(MONO).color(DIM())));
+    let face = row().center_y().gap(size * 0.2)
+        .child(kit::icon::PLAY.el(size * 0.68, light(raise)).key("tuner-raise"))
+        .child(row().w(size * 2.5).center().child(text(note.map(note_name).unwrap_or_else(|| "--".into()))
+            .key("tuner-large-note").font(rune_ui::TextStyle::new(size, 650.0).mono()).color(color)))
+        .child(LEFT.el(size * 0.68, light(lower)).key("tuner-lower"));
+    col().w_full().grow(1.0).center().gap(6.0)
+        .child(marks).child(gauge(width, (h * 0.14).clamp(24.0, 72.0), cents, color).key("tuner-large-gauge"))
+        .child(face).child(text(value).font(MONO_MID).color(TEXT_2()))
+}
+
+pub(crate) fn insert(s: &State, owner: Option<daw_core::TrackId>, slot: usize, f: &daw_core::FxSlot) -> El {
+    let reference = s.settings.tuner_reference.unwrap_or(440).clamp(430, 450);
+    let tolerance = s.settings.tuner_tolerance.unwrap_or(DEFAULT_TOLERANCE).min(25);
+    let calibration = kit::text_button("insert-calibration", &format!("A4 {reference} Hz   ±{tolerance} ct"), None)
+        .help("Change A4 and in-tune range for all tuners");
+    let bypass = f.bypass || crate::views::fx_chain::chain_bypass(s, owner).unwrap_or(false);
+    let live = s.tuner.inserts.get(&(owner, f.id, slot)).filter(|_| !bypass);
+    let idle = if bypass { "Bypassed" } else if live.is_none() { "Inactive" } else { "Waiting for signal" };
+    let blank = Meter::default();
+    let meter = live.map_or(&blank, |i| &i.meter);
+    let [w, h] = s.fx_ui.fx_lives.room.get();
+    let header = row().w_full().gap(8.).center_y()
+        .child(text("Tuner").font(NAME).color(TEXT()).grow(1.).min_w(0.).truncate())
+        .child(kit::on_menu(calibration, "insert-calibration", |s| calibration_menu(s, PopupMenu::new()), choose))
+        .child(crate::views::fx_kit::full_screen_button(s.fx_full));
+    let body = col().w_full().min_h((h - 4.).max(210.)).radius(10.).fill(WELL()).padding(12.).gap(6.)
+        .child(header)
+        .child(display(s, meter, (w - 42.).max(120.), (h - 38.).max(165.), live.is_some(), idle));
+    kit::scroll_bar(col().key("fx-editor").grow(1.).min_w(0.).min_h(0.).pr(12.).scroll(rune_ui::ScrollSpec::default()).child(body))
+}
+
 fn expanded(s: &State, cx: &mut Cx<State>) -> El {
     crate::app::theme_for(s, cx);
     let (w, h) = cx.window_size();
     let width = (w - 48.0).max(100.0);
-    let size = (h * 0.26).clamp(44.0, 120.0).min(width * 0.17);
-    let (note, cents, color) = reading(s);
-    let (raise, lower) = arrows(cents, s.tuner.in_tune);
-    let light = |on| if on { hex(0x48E68A) } else { fg(0.12) };
     let reference = s.settings.tuner_reference.unwrap_or(440).clamp(430, 450);
     let tolerance = s.settings.tuner_tolerance.unwrap_or(DEFAULT_TOLERANCE).min(25);
     let pin = s.tuner.pinned;
     let input = s.settings.tuner_input.unwrap_or(0);
     let channel = if s.engine.as_ref().is_some_and(|e| input < e.input_channels()) { label(s, input) } else { "No input".into() };
-    let value = match (s.tuner.pitch, cents) {
-        (Some(hz), Some(c)) => format!("{hz:.2} Hz    {c:+.1} ct"),
-        _ => "Waiting for signal".into(),
-    };
     cx.titlebar_height(52.0 * s.settings.ui_zoom());
     let chrome = cx.chrome_insets();
     let header = row().window_drag().pl(chrome.leading).pr(chrome.trailing).w_full().center_y().gap(10.0)
@@ -314,17 +400,9 @@ fn expanded(s: &State, cx: &mut Cx<State>) -> El {
         .child(row().radius(7.0).fill(if pin { CYAN().alpha(0.18) } else { fg(0.04) })
             .child(kit::ghost_button("tuner-pin", PIN, crate::windows::CONTROL, if pin { "Unpin tuner" } else { "Pin tuner on top" })
                 .on_press(|s: &mut State| s.tuner.pin())));
-    let marks = row().w(width).justify_between().children(["-50", "-25", "0", "+25", "+50"].map(|n| text(n).font(MONO).color(DIM())));
-    let face = row().center_y().gap(size * 0.2)
-        .child(kit::icon::PLAY.el(size * 0.68, light(raise)).key("tuner-raise"))
-        .child(row().w(size * 2.5).center().child(text(note.map(note_name).unwrap_or_else(|| "--".into()))
-            .key("tuner-large-note").font(rune_ui::TextStyle::new(size, 650.0).mono()).color(color)))
-        .child(LEFT.el(size * 0.68, light(lower)).key("tuner-lower"));
     col().key("root").w_full().h_full().fill(BG()).px(24.0).py(12.0)
         .child(header)
-        .child(col().w_full().grow(1.0).center().gap(6.0)
-            .child(marks).child(gauge(width, (h * 0.14).clamp(24.0, 72.0), cents, color).key("tuner-large-gauge"))
-            .child(face).child(text(value).font(MONO_MID).color(TEXT_2())))
+        .child(display(s, &s.tuner.input, width, h, true, "Waiting for signal"))
         .on_window_focus(|s: &mut State, focused, _| {
             if !focused && !s.tuner.pinned { s.tuner.close(); }
         })
@@ -334,12 +412,12 @@ pub(crate) fn view(s: &State) -> Option<El> {
     if s.settings.hide_tuner {
         return None;
     }
-    let (note, cents, color) = reading(s);
-    let t = &s.tuner;
+    let t = &s.tuner.input;
     let enabled = s.tuning();
     let input = s.settings.tuner_input.unwrap_or(0);
     let available = s.engine.as_ref().is_some_and(|e| input < e.input_channels());
     let reference = s.settings.tuner_reference.unwrap_or(440).clamp(430, 450);
+    let (note, cents, color) = reading(s, t, enabled, available);
     let detail = if !enabled {
         "Off".into()
     } else if !available {
@@ -408,7 +486,7 @@ mod tests {
 
     #[test]
     fn green_range_is_adjustable_with_hysteresis() {
-        let mut t = Tuner::default();
+        let mut t = Meter::default();
         assert!(t.update_lock(Some(-0.049), 0));
         assert!(t.in_tune);
         assert!(t.update_lock(Some(0.051), 0));
@@ -426,9 +504,56 @@ mod tests {
         assert!(!t.in_tune);
     }
     #[test]
+    fn visible_insert_detects_with_transport_tuner_hidden_and_stops_when_hidden() {
+        use daw_core::{Builtin, FxSlot, fx::Tone};
+        let mut s = State::new();
+        s.settings.hide_tuner = true;
+        s.settings.tuner_reference = Some(442);
+        s.project.metronome = false;
+        s.project.master.fx.push(FxSlot::builtin(Builtin::Tone(Tone { freq: 110.5, ..Default::default() })));
+        s.add_fx(None, "Tuner");
+        s.fx_master = true;
+        s.fx_full = true;
+        let key = (None, s.project.master.fx[1].id, 1);
+        let (mut e, mut proc) = daw_engine::Engine::offline(&s.project, 48000);
+        e.play();
+        s.engine = Some(e);
+        s.poll_tuner(0.);
+        for i in 1..=60 {
+            for _ in 0..8 { proc.process(&mut [0.; 512], 2); }
+            s.poll_tuner(i as f64 * 0.05);
+            if s.tuner.inserts[&key].meter.in_tune { break; }
+            std::thread::sleep(std::time::Duration::from_millis(12));
+        }
+        let meter = &s.tuner.inserts[&key].meter;
+        assert_eq!(meter.note, Some(45));
+        assert!(meter.in_tune);
+        assert!(s.tuner.input.worker.is_none());
+        s.fx_focus = Some(0);
+        s.poll_tuner(4.);
+        assert!(s.tuner.inserts.is_empty());
+    }
+
+    #[test]
+    fn tuner_insert_shows_the_expanded_gauge_and_fits_a_small_editor() {
+        let mut s = State::new();
+        s.add_fx(None, "Tuner");
+        s.fx_master = true;
+        s.fx_full = true;
+        let mut rt = rune_ui::Runtime::new(s, crate::app::view, (620., 360.), rune_ui::Env::new(true, 1.));
+        for i in 0..5 { rt.frame(i as f64 * 0.05); }
+        let editor = crate::cursor::rect(&rt, "fx-editor");
+        let gauge = crate::cursor::rect(&rt, "tuner-large-gauge");
+        let note = crate::cursor::rect(&rt, "tuner-large-note");
+        assert!(gauge[0] >= editor[0] && gauge[0] + gauge[2] <= editor[0] + editor[2]);
+        assert!(gauge[1] + gauge[3] <= note[1] && note[1] + note[3] <= editor[1] + editor[3]);
+        assert!(gauge[2] > editor[2] * 0.75);
+    }
+
+    #[test]
     fn raw_input_worker_locks_to_e_zero_without_monitoring() {
         let (mut e, _) = daw_engine::Engine::offline(&Default::default(), 48000);
-        let mut t = Tuner::default();
+        let mut t = Meter::default();
         let samples: Vec<_> = (0..16000).map(|j| (j as f32 * std::f32::consts::TAU * 20.602 / 48000.0).sin()).collect();
         e.offline_input(&[0.0], 1, None);
         t.poll(Some(&e), 0, 440, 0.0);

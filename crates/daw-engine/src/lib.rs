@@ -555,7 +555,7 @@ impl Engine {
                 smooth = old.master.fx_bypass != project.master.fx_bypass || changed(&old.master.fx, &project.master.fx)
                     || old.tracks.iter().zip(&project.tracks).any(|(x, y)| x.id == y.id && (x.fx_bypass != y.fx_bypass || changed(&x.fx, &y.fx)));
             }
-            if same_media && let Some(patch) = graph::ChainPatch::prepare(&mut b.project, project, &self.places, &mut b.staged, &mut self.costs, self.generation, rate) {
+            if same_media && let Some(patch) = graph::ChainPatch::prepare(&mut b.project, project, &mut self.places, &mut b.staged, &mut self.costs, self.generation, rate) {
                 self.send(Command::Chain(patch, smooth));
                 return;
             }

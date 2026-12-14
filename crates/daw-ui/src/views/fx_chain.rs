@@ -372,7 +372,7 @@ impl State {
     }
 }
 
-fn chain_bypass(s: &State, owner: Option<TrackId>) -> Option<bool> {
+pub(crate) fn chain_bypass(s: &State, owner: Option<TrackId>) -> Option<bool> {
     match owner {
         Some(id) => Some(s.project.track(id)?.fx_bypass),
         None => Some(s.project.master.fx_bypass),
