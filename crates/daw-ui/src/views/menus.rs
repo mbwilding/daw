@@ -158,10 +158,10 @@ pub fn transport_menu(s: &State) -> PopupMenu {
         m.item(item(&format!("goto-marker-{k}"), &name).enabled(k <= s.project.markers.len()))
     });
     PopupMenu::new()
-        .item(item("play-stop", if s.playing { "Stop" } else { "Play" }))
-        .item(item("play-pause", if s.playing { "Pause" } else { "Play" }))
+        .item(item("play-stop", if s.playing { "Stop" } else { "Play" }).enabled(s.playing || !s.project_io.loading()))
+        .item(item("play-pause", if s.playing { "Pause" } else { "Play" }).enabled(s.playing || !s.project_io.loading()))
         .item(item("stop", "Stop"))
-        .item(item("record", if s.is_recording() { "Stop recording" } else { "Record" }))
+        .item(item("record", if s.is_recording() { "Stop recording" } else { "Record" }).enabled(s.is_recording() || !s.project_io.loading()))
         .separator()
         .item(item("loop", "Repeat").checked(s.project.looping))
         .item(item("loop-to-selection", "Set loop points to time selection").enabled(s.selection.is_some_and(|(a, b)| b > a)))

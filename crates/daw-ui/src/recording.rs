@@ -99,7 +99,7 @@ impl State {
     }
 
     pub fn start_record(&mut self) {
-        if self.recording.is_some() {
+        if self.recording.is_some() || self.project_io.loading() {
             return;
         }
         let Some(engine) = self.engine.as_ref() else { return };

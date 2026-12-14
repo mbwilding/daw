@@ -70,12 +70,16 @@ fn menu_bar(full: bool) -> El {
 fn transport(s: &State) -> El {
     let size = [CONTROL; 2];
     let playing = s.playing;
+    let play_blocked = !playing && s.project_io.loading();
+    let record_blocked = !s.is_recording() && s.project_io.loading();
     row()
         .gap(5.0)
         .child(icon_button("to-start", icon::TO_START, size, None, "Go to start").radius(6.0).on_press(|s: &mut State| s.seek(0.0)).on_secondary_press(transport_context))
         .child(icon_button("stop", icon::STOP, size, None, "Stop").radius(6.0).on_press(|s: &mut State| s.stop()).on_secondary_press(transport_context))
-        .child(icon_button("play", if playing { icon::PAUSE } else { icon::PLAY }, size, playing.then_some(CYAN()), if playing { "Pause" } else { "Play" }).radius(6.0).on_press(|s: &mut State| s.play_pause()).on_secondary_press(transport_context))
-        .child(icon_button("record", icon::RECORD, size, s.is_recording().then_some(REC()), if s.is_recording() { "Stop recording (Ctrl+R)" } else { "Record (Ctrl+R)" }).radius(6.0).on_press(|s: &mut State| s.toggle_record()).on_secondary_press(transport_context))
+        .child(icon_button("play", if playing { icon::PAUSE } else { icon::PLAY }, size, playing.then_some(CYAN()), if playing { "Pause" } else if play_blocked { "Play available after project loading" } else { "Play" })
+            .disabled(play_blocked).opacity(if play_blocked { 0.4 } else { 1. }).radius(6.0).on_press(|s: &mut State| s.play_pause()).on_secondary_press(transport_context))
+        .child(icon_button("record", icon::RECORD, size, s.is_recording().then_some(REC()), if s.is_recording() { "Stop recording (Ctrl+R)" } else if record_blocked { "Record available after project loading" } else { "Record (Ctrl+R)" })
+            .disabled(record_blocked).opacity(if record_blocked { 0.4 } else { 1. }).radius(6.0).on_press(|s: &mut State| s.toggle_record()).on_secondary_press(transport_context))
         .child(icon_button("loop", icon::LOOP, size, s.project.looping.then_some(AMBER()), "Loop").radius(6.0).on_press(|s: &mut State| s.toggle_loop()).on_secondary_press(transport_context))
         .child(ripple_button(s, size))
         .child(icon_button("metronome", icon::METRONOME, size, s.project.metronome.then_some(VIOLET()), "Metronome").help("Metronome: right click for its sound").radius(6.0).on_press(|s: &mut State| s.toggle_metronome()).on_secondary_press(|s: &mut State, _, _| s.metronome_open = !s.metronome_open))

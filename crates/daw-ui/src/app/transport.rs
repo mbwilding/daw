@@ -15,7 +15,7 @@ impl State {
             return self.stop_record();
         }
         let pause_at = (!on && self.playing).then(|| self.display_position());
-        if on && self.project_io.staging() { self.sync(); }
+        if on && self.project_io.loading() { return; }
         if let Some(e) = self.engine.as_mut() {
             if on { e.play() } else { e.pause() }
         }
@@ -136,6 +136,7 @@ impl State {
             Action::StopRecording => return self.stop_record(),
             Action::Stop => return self.stop(),
             Action::Pause => return self.set_playing(false),
+            Action::Play if self.project_io.loading() => return,
             Action::Play => {}
         }
         let Some(e) = self.engine.as_mut() else { return self.set_playing(true) };
@@ -195,6 +196,7 @@ impl State {
     /// and looped jog; `None` lets go, leaving the edit cursor where it got to.
     pub fn scrub_to(&mut self, to: Option<(f64, daw_engine::ScrubMode)>) {
         let at = to.map_or(self.cursor, |(secs, _)| secs.max(0.0));
+        let to = to.filter(|_| !self.project_io.loading());
         if let Some(e) = self.engine.as_mut() {
             e.scrub(to.map(|(_, mode)| (at, mode)));
             if to.is_none() {

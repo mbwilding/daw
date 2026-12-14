@@ -1571,6 +1571,7 @@ impl State {
             self.leave_session();
         }
         if let Some(e) = self.engine.as_mut() {
+            e.scrub(None);
             e.stop();
             e.seek(0.0);
             e.reset_master_analysis();

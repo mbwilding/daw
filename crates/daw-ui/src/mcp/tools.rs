@@ -365,6 +365,11 @@ pub enum ScrubArg {
 }
 
 fn transport(s: &mut State, a: Transport, _: &mut Ctx) -> Result<Value, String> {
+    if s.project_io.loading() && (matches!(a.action, Some(Action::Play) if !s.playing)
+        || matches!(a.action, Some(Action::Record) if !s.is_recording()))
+    {
+        return Err("Wait for the project to finish loading.".into());
+    }
     if let Some(r) = a.rate {
         if !r.is_finite() {
             return Err("the rate must be a number".into());

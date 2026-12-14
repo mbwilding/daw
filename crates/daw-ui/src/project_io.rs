@@ -36,6 +36,8 @@ struct Load {
 }
 
 impl ProjectIo {
+    /// Includes source decoding and plugin startup, excludes background saves
+    /// and visual work such as drawing waveform previews.
     pub fn loading(&self) -> bool {
         self.load.is_some() || self.job.as_ref().is_some_and(|job| !job.writing)
     }
@@ -263,14 +265,25 @@ mod tests {
         s.engine = Some(engine);
         s.begin_open(path, false).unwrap();
         assert!(s.project_io.progress().unwrap().1.is_none());
+        s.play_stop();
+        assert!(!s.playing, "Space during parsing must not play the outgoing project");
         assert!(s.try_save(&output).is_err());
         finish(&mut s);
         assert_eq!(s.project.tracks.len(), 1);
         assert!(s.project_io.progress().unwrap().1.is_some());
         assert!(s.begin_save(output.clone(), None).is_err());
         assert!(!output.exists());
+        s.play_pause();
+        s.play_stop();
+        s.set_playing(true);
+        s.toggle_record();
+        assert!(!s.playing && !s.is_recording() && !s.project.tracks[0].armed);
         s.advance_open(1.0);
         assert!(s.project_io.progress().is_none());
+        assert!(!s.playing, "a blocked request must not start later");
+        s.play_stop();
+        assert!(s.playing);
+        s.stop();
         s.try_save(&output).unwrap();
         let copy = daw_session::open(&output).unwrap();
         assert_eq!(copy.project.tracks[0].fx[0].plugin.as_ref().unwrap().state, plugin.state);

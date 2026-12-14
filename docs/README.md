@@ -157,7 +157,7 @@ When media has moved, the loader looks for matching filenames in the project fol
 
 Over MCP the `file` tool returns pending paths on open. Use `missing` to rescan, `locate` with a file for the first pending path or a directory for all pending paths, `skip` for one file or `offline` for all.
 
-Desktop file loading, media gathering and project writes run in the background. A pending open is canceled if you edit the current project. Edits made during saving remain unsaved and Move keeps the original media in that case. Scripts and MCP wait for file operations to finish before returning.
+Desktop file loading, media gathering and project writes run in the background. Play and Record are unavailable until the project, source audio and plugins are ready. Press Play again when loading finishes. Waveform previews can continue drawing during playback. A pending open is canceled if you edit the current project. Edits made during saving remain unsaved and Move keeps the original media in that case. Scripts and MCP wait for file operations to finish before returning.
 
 Save As stages copies before writing the project. Move removes originals only after the project has been saved, so it needs space for the copies. Instrument samples stay in their original library even when a timeline item uses the same file.
 
