@@ -7,7 +7,6 @@ use daw_engine::daw_host::{self, Catalog, PluginInfo};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, Stdio};
-use std::sync::mpsc::Receiver;
 use std::time::{Duration, Instant};
 
 const SUBCOMMAND: &str = "scan-plugin";
@@ -83,11 +82,22 @@ pub fn scan_one(format: &str, path: &Path, watch: bool) -> ExitCode {
         Ok(text) => (text, ExitCode::SUCCESS),
         Err(message) => (message, ExitCode::from(2)),
     };
+    // Some DLLs write resource warnings directly to stdout during initialization.
+    let text = if watch { format!("{BEGIN}{text}{END}") } else { text };
     let mut out = std::io::stdout().lock();
     if out.write_all(text.as_bytes()).and_then(|_| out.flush()).is_err() {
         return ExitCode::FAILURE;
     }
     status
+}
+
+const BEGIN: &str = "\x1eDAW-SCAN\n";
+const END: &str = "\x1f";
+
+fn payload(output: &[u8]) -> String {
+    let output = String::from_utf8_lossy(output);
+    output.rsplit_once(BEGIN).and_then(|(_, body)| body.split_once(END))
+        .map(|(text, _)| text.to_owned()).unwrap_or_default()
 }
 
 fn describe_apart(format: PluginFormat, path: &Path) -> daw_host::Result<Vec<PluginInfo>> {
@@ -98,9 +108,9 @@ fn describe_apart(format: PluginFormat, path: &Path) -> daw_host::Result<Vec<Plu
     let mut child = daw_host::worker::Worker::spawn(&mut cmd, format, path).map_err(|e| fail(&e.to_string()))?;
     let mut out = child.take_stdout().expect("piped stdout");
     let reader = std::thread::spawn(move || {
-        let mut text = String::new();
-        let _ = out.read_to_string(&mut text);
-        text
+        let mut bytes = Vec::new();
+        let _ = out.read_to_end(&mut bytes);
+        payload(&bytes)
     });
     let started = Instant::now();
     let status = loop {
@@ -125,18 +135,21 @@ fn describe_apart(format: PluginFormat, path: &Path) -> daw_host::Result<Vec<Plu
     }
 }
 
-/// Scan every format's usual folders off the main thread: only files that are new or changed
-/// since `known`, or every file without it.
-fn scan(known: Option<Catalog>, folders: daw_core::settings::PluginFolders) -> Receiver<Catalog> {
-    let (done, rx) = std::sync::mpsc::channel();
-    std::thread::Builder::new()
-        .name("plugin-scan".into())
-        .spawn(move || {
-            init();
-            let _ = done.send(daw_host::update_in(&known.unwrap_or_default(), |format| folders.for_format(format), describe_apart));
-        })
-        .expect("spawn plugin scan");
-    rx
+pub(crate) struct ScanProgress {
+    pub completed: usize,
+    pub total: usize,
+    pub file: String,
+}
+
+pub(crate) enum ScanEvent {
+    Checking(ScanProgress),
+    Finished(Catalog),
+}
+
+enum Scan {
+    Refresh(Catalog),
+    Full,
+    Retry(Catalog),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -160,16 +173,42 @@ impl State {
         if self.plugin_scan.is_some() || self.catalog.failed.is_empty() {
             return;
         }
-        let mut catalog = self.catalog.clone();
-        let (done, rx) = std::sync::mpsc::channel();
-        std::thread::Builder::new().name("plugin-retry".into()).spawn(move || {
+        self.start_scan(Scan::Retry(self.catalog.clone()));
+    }
+
+    fn start_scan(&mut self, scan: Scan) {
+        let quiet = matches!(scan, Scan::Refresh(_));
+        self.plugin_scan_quiet = quiet;
+        self.scan_progress = (!quiet).then(|| ScanProgress {
+            completed: 0, total: 0, file: "Finding plugin files…".into(),
+        });
+        let folders = self.settings.plugin_folders.clone();
+        let wake = self.waker.clone();
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::Builder::new().name("plugin-scan".into()).spawn(move || {
             init();
-            catalog.retry_failed(describe_apart);
-            let _ = done.send(catalog);
-        }).expect("spawn plugin retry");
+            let send = |event| {
+                if tx.send(event).is_ok() && let Some(wake) = &wake { wake(); }
+            };
+            let report = |completed, total, format, path: &Path| {
+                // AudioUnits always enumerate the system registry, even on unchanged starts.
+                if quiet && format == PluginFormat::Au { return; }
+                let name = path.file_name().unwrap_or_default().to_string_lossy();
+                send(ScanEvent::Checking(ScanProgress { completed, total, file: name.into_owned() }));
+            };
+            let result = match scan {
+                Scan::Retry(mut catalog) => {
+                    catalog.retry_with_progress(describe_apart, report);
+                    catalog
+                }
+                other => {
+                    let known = if let Scan::Refresh(c) = other { c } else { Catalog::default() };
+                    daw_host::update_with_progress(&known, |format| folders.for_format(format), describe_apart, report)
+                }
+            };
+            send(ScanEvent::Finished(result));
+        }).expect("spawn plugin scan");
         self.plugin_scan = Some(rx);
-        self.plugin_scan_quiet = false;
-        self.notice = Some(format!("Retrying {} failed plugin files…", self.catalog.failed.len()));
     }
 
     /// Check every plugin file again, and say what was found.
@@ -180,9 +219,7 @@ impl State {
                 self.notice = Some("Full rescan queued after the current plugin check.".into());
             }
         } else {
-            self.plugin_scan = Some(scan(None, self.settings.plugin_folders.clone()));
-            self.plugin_scan_quiet = false;
-            self.notice = Some("Looking for plugins…".into());
+            self.start_scan(Scan::Full);
         }
     }
 
@@ -190,8 +227,7 @@ impl State {
     /// that finds something.
     pub fn refresh_plugins(&mut self) {
         if self.plugin_scan.is_none() {
-            self.plugin_scan = Some(scan(Some(self.catalog.clone()), self.settings.plugin_folders.clone()));
-            self.plugin_scan_quiet = true;
+            self.start_scan(Scan::Refresh(self.catalog.clone()));
         }
     }
 
@@ -204,27 +240,37 @@ impl State {
         }
     }
 
-    /// Take a finished scan. Returns whether one finished.
+    /// Coalesce rapid checks into a single redraw per frame.
     pub fn plugin_scan_poll(&mut self) -> bool {
-        let catalog = match self.plugin_scan.as_ref().map(|rx| rx.try_recv()) {
-            Some(Ok(c)) => c,
-            Some(Err(std::sync::mpsc::TryRecvError::Disconnected)) => {
-                self.plugin_scan = None;
-                self.notice = Some("The plug-in scan stopped unexpectedly.".into());
-                match self.plugin_scan_again.take() {
-                    Some(PendingScan::Full) => self.rescan_plugins(),
-                    Some(PendingScan::Refresh) => self.refresh_plugins(),
-                    None => {}
+        let Some(rx) = &self.plugin_scan else { return false };
+        let mut changed_progress = false;
+        let catalog = loop {
+            match rx.try_recv() {
+                Ok(ScanEvent::Checking(progress)) => {
+                    self.scan_progress = Some(progress);
+                    changed_progress = true;
                 }
-                return true;
+                Ok(ScanEvent::Finished(c)) => break c,
+                Err(std::sync::mpsc::TryRecvError::Empty) => return changed_progress,
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                    self.plugin_scan = None;
+                    self.scan_progress = None;
+                    self.notice = Some("The plug-in scan stopped unexpectedly.".into());
+                    match self.plugin_scan_again.take() {
+                        Some(PendingScan::Full) => self.rescan_plugins(),
+                        Some(PendingScan::Refresh) => self.refresh_plugins(),
+                        None => {}
+                    }
+                    return true;
+                }
             }
-            _ => return false,
         };
         self.plugin_scan = None;
+        self.scan_progress = None;
         if let Some(next) = self.plugin_scan_again.take() {
             match next {
                 PendingScan::Full => self.rescan_plugins(),
-                PendingScan::Refresh => self.plugin_scan = Some(scan(Some(catalog), self.settings.plugin_folders.clone())),
+                PendingScan::Refresh => self.start_scan(Scan::Refresh(catalog)),
             }
             return true;
         }
@@ -235,21 +281,24 @@ impl State {
         if !unchanged && let Some(path) = catalog_path() {
             let _ = catalog.save(&path);
         }
+        let summary = |count: usize, broken: usize| {
+            let new = if self.plugin_scan_quiet { "new " } else { "" };
+            let suffix = if count == 1 { "" } else { "s" };
+            let mut message = format!("Found {count} {new}plugin{suffix}");
+            if broken > 0 {
+                let files = if broken == 1 { "file" } else { "files" };
+                message.push_str(&format!(" · {broken} {files} failed to load"));
+            }
+            message
+        };
         let found = if self.plugin_scan_quiet {
             let added = catalog.plugins.iter().filter(|p| !self.catalog.plugins.iter().any(|q| q.format == p.format && q.id == p.id)).count();
             let broken = catalog.failed.iter().filter(|f| !self.catalog.failed.iter().any(|g| g.path == f.path)).count();
-            match (added, broken) {
-                (0, 0) => None,
-                (n, 0) => Some(format!("Found {n} new plugin(s)")),
-                (n, f) => Some(format!("Found {n} new plugin(s); {f} file(s) couldn't be loaded")),
-            }
+            (added + broken > 0).then(|| summary(added, broken))
         } else {
-            Some(match (catalog.plugins.len(), catalog.failed.len()) {
-                (n, 0) => format!("Found {n} plugin(s)"),
-                (n, f) => format!("Found {n} plugin(s); {f} file(s) couldn't be loaded"),
-            })
+            Some(summary(catalog.plugins.len(), catalog.failed.len()))
         };
-        if found.is_some() {
+        if found.is_some() && self.notice_actions().is_empty() {
             self.notice = found;
         }
         if unchanged {
@@ -279,6 +328,31 @@ mod scan_tests {
     use super::*;
 
     #[test]
+    fn plugin_stdout_is_not_part_of_the_scan_result() {
+        let output = format!("Warning: Unable to load resource: combo-background.png\r\n{BEGIN}[]{END}cleanup");
+        assert_eq!(payload(output.as_bytes()), "[]");
+        assert!(payload(b"plugin output only").is_empty());
+    }
+
+    #[test]
+    fn startup_stays_quiet_until_a_file_needs_checking() {
+        let mut s = State::new();
+        let (send, rx) = std::sync::mpsc::channel();
+        s.plugin_scan_quiet = true;
+        s.plugin_scan = Some(rx);
+        assert!(!s.plugin_scan_poll());
+        assert!(s.scan_progress.is_none());
+        for i in 0..3 {
+            assert!(send.send(ScanEvent::Checking(ScanProgress { completed: i, total: 3, file: format!("{i}.dll") })).is_ok());
+        }
+        assert!(s.plugin_scan_poll());
+        assert_eq!(s.scan_progress.as_ref().unwrap().file, "2.dll");
+        assert!(send.send(ScanEvent::Finished(s.catalog.clone())).is_ok());
+        assert!(s.plugin_scan_poll());
+        assert!(s.scan_progress.is_none() && s.notice.is_none());
+    }
+
+    #[test]
     fn manual_rescan_takes_priority_over_queued_folder_changes() {
         let mut s = State::new();
         s.plugin_scan = Some(std::sync::mpsc::channel().1);
@@ -295,7 +369,7 @@ mod scan_tests {
         let mut s = State::new();
         let (send, rx) = std::sync::mpsc::channel();
         s.plugin_scan = Some(rx);
-        send.send(s.catalog.clone()).unwrap();
+        assert!(send.send(ScanEvent::Finished(s.catalog.clone())).is_ok());
         assert!(s.plugin_scan_poll());
         assert!(s.notice.as_deref().unwrap().starts_with("Found "));
         assert_eq!(s.rescan_label(), "Rescan plugins");

@@ -432,6 +432,24 @@ fn browser_edge(folded: bool) -> El {
     )
 }
 
+fn scan_card(scan: &crate::plugins::ScanProgress, bottom: f32) -> El {
+    let width = 340.0;
+    let mut header = row().center_y().gap(8.0)
+        .child(text("Scanning plugins").font(NAME).color(TEXT()).grow(1.0));
+    let mut track = row().w(width).h(3.0).radius(1.5).fill(fg(0.09));
+    if scan.total > 0 {
+        header = header.child(text(format!("{} / {}", scan.completed + 1, scan.total)).font(SMALL).color(CYAN()));
+        let fraction = scan.completed as f32 / scan.total as f32;
+        track = track.child(el().w((width * fraction).max(3.0)).h(3.0).radius(1.5).fill(CYAN()));
+    }
+    col().key("plugin-scan-progress").role("status").pin(None, None, Some(20.0), Some(bottom))
+        .radius(10.0).fill(PANEL()).border(1.0, fg(0.12)).shadow(10.0, 30.0, SHADOW())
+        .px(16.0).py(14.0).gap(8.0)
+        .child(header.w(width))
+        .child(text(scan.file.clone()).font(SMALL).color(TEXT_2()).max_w(width).truncate())
+        .child(track)
+}
+
 pub fn root(s: &State, z: Sizes) -> El {
     if s.fx_full && !s.windows.iter().any(|(p, _)| *p == crate::app::Dock::Fx) {
         let editor = dock::body(s, crate::app::Dock::Fx, mixer::Geo::fit(None, None, s.project.tracks.len()));
@@ -568,6 +586,10 @@ pub fn root(s: &State, z: Sizes) -> El {
         root = root.child(import_settings::view(s, d));
     }
     let loading = s.project_io.progress();
+    if let Some(scan) = &s.scan_progress {
+        let bottom = if loading.is_some() || s.notice.is_some() { 84.0 } else { 20.0 };
+        root = root.child(scan_card(scan, bottom));
+    }
     if let Some(notice) = loading.as_ref().map(|l| &l.0).or(s.notice.as_ref()) {
         let bar = el().key(format!("notice-bar-{}", s.notice_id)).h(2.0).radius(1.0).fill(CYAN().alpha(0.75));
         let bar = if s.notice_running { bar.w(0.0).frame_motion(Curve::tween(s.notice_secs() as f32, Easing::LINEAR)) } else { bar.w_full() };

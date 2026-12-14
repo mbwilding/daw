@@ -411,7 +411,8 @@ pub struct State {
     pub live: daw_engine::Live,
     /// The installed plugins, as last scanned.
     pub catalog: daw_engine::daw_host::Catalog,
-    pub plugin_scan: Option<std::sync::mpsc::Receiver<daw_engine::daw_host::Catalog>>,
+    pub(crate) plugin_scan: Option<std::sync::mpsc::Receiver<crate::plugins::ScanEvent>>,
+    pub(crate) scan_progress: Option<crate::plugins::ScanProgress>,
     pub plugin_scan_quiet: bool,
     pub(crate) plugin_scan_again: Option<crate::plugins::PendingScan>,
     pub import_report: Option<Vec<String>>,
@@ -821,6 +822,7 @@ impl State {
             live: Default::default(),
             catalog: Default::default(),
             plugin_scan: None,
+            scan_progress: None,
             plugin_scan_quiet: false,
             plugin_scan_again: None,
             import_report: None,
@@ -1881,11 +1883,11 @@ pub(crate) fn boot(s: &mut State, wake: Waker) {
     if let Some(path) = crate::plugins::catalog_path() {
         s.catalog = daw_engine::daw_host::Catalog::load(&path);
     }
+    s.waker = Some(wake.clone());
     s.refresh_plugins();
     engine.set_catalog(s.catalog.clone());
     s.media = Pool::new(engine.info().sample_rate, workers(), crate::dirs::cache(), wake.clone());
     s.thumbs = crate::video::Thumbs::new(Some(wake.clone()));
-    s.waker = Some(wake);
     s.refresh_menu_sources();
     s.media_seen = 0;
     s.media_completed = 0;
@@ -3538,6 +3540,10 @@ pub fn run(options: Options) {
             ("render-progress", crate::demo::render_progress),
             ("render-done", crate::demo::render_done),
             ("big", crate::demo::big),
+            ("plugin-scan", |s| {
+                crate::demo::items(s);
+                s.scan_progress = Some(crate::plugins::ScanProgress { completed: 37, total: 64, file: "FabFilter Pro-Q 4.vst3".into() });
+            }),
             ("plugin-status", |s| {
                 crate::demo::items(s);
                 for (i, t) in s.project.tracks.iter_mut().enumerate() {

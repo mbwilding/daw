@@ -53,8 +53,14 @@ impl Catalog {
 
     /// Recheck only failed files. Keep working installations intact, including when
     /// a recovered file exports an ID already provided by another installation.
-    pub fn retry_failed(&mut self, mut probe: impl FnMut(Format, &Path) -> Result<Vec<PluginInfo>>) {
-        for Failed { format, path, .. } in std::mem::take(&mut self.failed) {
+    pub fn retry_failed(&mut self, probe: impl FnMut(Format, &Path) -> Result<Vec<PluginInfo>>) {
+        self.retry_with_progress(probe, |_, _, _, _| {});
+    }
+
+    pub fn retry_with_progress(&mut self, mut probe: impl FnMut(Format, &Path) -> Result<Vec<PluginInfo>>, mut progress: impl FnMut(usize, usize, Format, &Path)) {
+        let total = self.failed.len();
+        for (i, Failed { format, path, .. }) in std::mem::take(&mut self.failed).into_iter().enumerate() {
+            progress(i, total, format, &path);
             let matches = |f, p: &Path| f == format && p == path;
             self.plugins.retain(|p| !matches(p.format, &p.path));
             let now = (format != Format::Au).then(|| stamp(&path)).flatten();
@@ -311,7 +317,19 @@ pub fn update(known: &Catalog, extra: &[PathBuf], describe: impl FnMut(Format, &
 }
 
 /// Scan custom folders only for the formats they were configured for.
-pub fn update_in<'a>(known: &Catalog, extra: impl Fn(Format) -> &'a [PathBuf], mut describe: impl FnMut(Format, &Path) -> Result<Vec<PluginInfo>>) -> Catalog {
+pub fn update_in<'a>(known: &Catalog, extra: impl Fn(Format) -> &'a [PathBuf], describe: impl FnMut(Format, &Path) -> Result<Vec<PluginInfo>>) -> Catalog {
+    update_with_progress(known, extra, describe, |_, _, _, _| {})
+}
+
+/// Report only actual checks, excluding cached successes and failures. Keep the original
+/// discovery order when merging results so duplicate plugin IDs keep the same priority.
+pub fn update_with_progress<'a>(
+    known: &Catalog,
+    extra: impl Fn(Format) -> &'a [PathBuf],
+    mut describe: impl FnMut(Format, &Path) -> Result<Vec<PluginInfo>>,
+    mut progress: impl FnMut(usize, usize, Format, &Path),
+) -> Catalog {
+    let mut files = Vec::new();
     let mut catalog = Catalog::default();
     for format in crate::formats() {
         let mut dirs = search_paths(format);
@@ -326,18 +344,27 @@ pub fn update_in<'a>(known: &Catalog, extra: impl Fn(Format) -> &'a [PathBuf], m
             if let Some((size, modified)) = now {
                 catalog.seen.push(Seen { format, path: path.clone(), size, modified });
             }
-            let result = if unchanged {
-                match known.failed.iter().find(|f| f.format == format && f.path == path) {
-                    Some(f) => Err(crate::Error(f.reason.clone())),
-                    None => Ok(known.plugins.iter().filter(|p| p.format == format && p.path == path).cloned().collect()),
-                }
-            } else if format == Format::Js {
-                crate::catalog::describe(format, &path)
-            } else {
-                describe(format, &path)
-            };
-            catalog.record(format, path, result);
+            files.push((format, path, unchanged));
         }
+    }
+    let total = files.iter().filter(|(_, _, cached)| !cached).count();
+    let mut completed = 0;
+    for (format, path, unchanged) in files {
+        if !unchanged {
+            progress(completed, total, format, &path);
+            completed += 1;
+        }
+        let result = if unchanged {
+            match known.failed.iter().find(|f| f.format == format && f.path == path) {
+                Some(f) => Err(crate::Error(f.reason.clone())),
+                None => Ok(known.plugins.iter().filter(|p| p.format == format && p.path == path).cloned().collect()),
+            }
+        } else if format == Format::Js {
+            crate::catalog::describe(format, &path)
+        } else {
+            describe(format, &path)
+        };
+        catalog.record(format, path, result);
     }
     catalog.plugins.sort_by_key(|a| (a.format as u8, a.name.to_lowercase()));
     catalog
@@ -374,14 +401,16 @@ mod tests {
         let failed = |id: &str| Failed { format: Format::Vst2, path: id.into(), reason: "old".into() };
         let mut catalog = Catalog { plugins: vec![plugin("working")], failed: vec![failed("recover"), failed("broken")], ..Default::default() };
         let mut probes = Vec::new();
-        catalog.retry_failed(|_, path| {
+        let mut steps = Vec::new();
+        catalog.retry_with_progress(|_, path| {
             probes.push(path.to_path_buf());
             if path == Path::new("recover") {
                 Ok(vec![plugin("recover"), plugin("working")])
             } else {
                 Err(crate::Error("still broken".into()))
             }
-        });
+        }, |completed, total, _, path| steps.push((completed, total, path.to_owned())));
+        assert_eq!(steps, [(0, 2, PathBuf::from("recover")), (1, 2, PathBuf::from("broken"))]);
         assert_eq!(probes, [PathBuf::from("recover"), PathBuf::from("broken")]);
         assert_eq!(catalog.plugins, [plugin("recover"), plugin("working")]);
         assert_eq!(catalog.failed.len(), 1);

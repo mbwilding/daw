@@ -384,7 +384,11 @@ fn plugins(s: &State) -> Vec<Row> {
     if !s.catalog.failed.is_empty() {
         rows.push(Row::Group("Failed plugins"));
         rows.push(Row::Note("Use Retry failed after a repair to recheck only these files."));
-        rows.extend(s.catalog.failed.iter().map(|f| Row::Text(format!("{} — {}", f.path.display(), f.reason))));
+        rows.extend(s.catalog.failed.iter().map(|f| {
+            let path = f.path.display();
+            let reason = f.reason.strip_prefix(&format!("couldn't load {path}: ")).unwrap_or(&f.reason);
+            Row::Text(format!("{path} — {reason}"))
+        }));
     }
     rows
 }
