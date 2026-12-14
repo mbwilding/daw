@@ -36,11 +36,11 @@ impl Drop for Inbox {
 }
 
 fn file() -> Option<PathBuf> {
-    crate::dirs::data().map(|d| d.join("mcp.json"))
+    crate::dirs::data().map(|d| d.join("mcp.yaml"))
 }
 
 fn read(path: &std::path::Path) -> Option<(u16, String)> {
-    let v: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(path).ok()?).ok()?;
+    let v: serde_json::Value = serde_yaml_ng::from_str(&std::fs::read_to_string(path).ok()?).ok()?;
     Some((v["port"].as_u64()? as u16, v["token"].as_str()?.to_string()))
 }
 
@@ -61,7 +61,7 @@ pub fn listen(wake: Waker) -> Option<Inbox> {
     let token = token();
     let path = file()?;
     std::fs::create_dir_all(path.parent()?).ok()?;
-    std::fs::write(&path, serde_json::json!({ "port": port, "token": token, "pid": std::process::id() }).to_string()).ok()?;
+    std::fs::write(&path, daw_core::yaml::to_string(&serde_json::json!({ "port": port, "token": token, "pid": std::process::id() })).ok()?).ok()?;
     let (tx, rx) = mpsc::channel();
     let expected = token.clone();
     std::thread::Builder::new()

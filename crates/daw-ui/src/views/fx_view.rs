@@ -13,8 +13,21 @@ pub fn load_refs(s: &mut State) {
         return;
     }
     s.fx_ui.fx_view.refs_loaded = true;
-    if let Some(text) = refs_path().and_then(|p| std::fs::read_to_string(p).ok()) {
-        s.fx_ui.fx_view.refs = serde_json::from_str(&text).unwrap_or_default();
+    if let Some(path) = refs_path() {
+        s.fx_ui.fx_view.refs = read_refs(&path).unwrap_or_default();
+    }
+}
+
+fn read_refs(path: &std::path::Path) -> Option<Vec<Reference>> {
+    match std::fs::read_to_string(path) {
+        Ok(text) => serde_yaml_ng::from_str(&text).ok(),
+        // Leave the old file in place for older builds. Once YAML exists,
+        // even an empty collection must take precedence over the old list.
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            let text = std::fs::read_to_string(path.with_extension("json")).ok()?;
+            serde_json::from_str(&text).ok()
+        }
+        Err(_) => None,
     }
 }
 
@@ -24,13 +37,13 @@ pub fn save_refs(s: &State) {
     if let Some(dir) = path.parent() {
         let _ = std::fs::create_dir_all(dir);
     }
-    if let Ok(text) = serde_json::to_string_pretty(&s.fx_ui.fx_view.refs) {
+    if let Ok(text) = daw_core::yaml::to_string(&s.fx_ui.fx_view.refs) {
         let _ = std::fs::write(path, text);
     }
 }
 
 fn refs_path() -> Option<std::path::PathBuf> {
-    crate::dirs::data().map(|d| d.join("spectra.json"))
+    crate::dirs::data().map(|d| d.join("spectra.yaml"))
 }
 
 /// The built-in in the effect editor, with its chain and slot.
@@ -138,6 +151,27 @@ pub fn keep_reference(s: &mut State, name: String) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn spectra_yaml_replaces_legacy_json_on_next_save() {
+        let folder = daw_core::scratch::path("reference-spectra");
+        std::fs::create_dir_all(&folder).unwrap();
+        let path = folder.join("spectra.yaml");
+        let old = path.with_extension("json");
+        std::fs::write(&old, r#"[{"name":"Bass","db":[-30.5,-35],"tilt":2}]"#).unwrap();
+        let mut refs = read_refs(&path).unwrap();
+        assert_eq!(refs[0].name, "Bass");
+        refs[0].shown = true;
+        std::fs::write(&path, daw_core::yaml::to_string(&refs).unwrap()).unwrap();
+        let loaded = read_refs(&path).unwrap();
+        assert!(loaded[0].shown);
+        assert_eq!(loaded[0].db, [-30.5, -35.]);
+        std::fs::write(&path, "[]").unwrap();
+        assert!(read_refs(&path).unwrap().is_empty());
+        std::fs::remove_file(path).unwrap();
+        std::fs::remove_file(old).unwrap();
+        std::fs::remove_dir(folder).unwrap();
+    }
 
     #[test]
     fn the_external_spectrum_follows_its_source_and_never_the_open_eq() {

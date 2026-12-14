@@ -329,21 +329,31 @@ fn report(s: &State) -> serde_json::Value {
     })
 }
 
+fn save_report(s: &State, folder: &std::path::Path, stamp: u128) -> std::io::Result<std::path::PathBuf> {
+    use std::io::Write;
+    let path = folder.join(format!("daw-report-{stamp}.yml"));
+    let text = daw_core::yaml::to_string(&report(s)).map_err(std::io::Error::other)?;
+    std::fs::File::create_new(&path)?.write_all(text.as_bytes())?;
+    Ok(path)
+}
+
 fn diagnostics(tx: &mut rune_ui::Tx, screenshot: bool) {
     let title = if screenshot { "Save report and app screenshot (visible names included)" } else { "Save local performance report" };
     tx.open_folder(rune_ui::FileDialogOptions { title: title.into(), ..Default::default() }, move |s: &mut State, r, tx| {
         let Some(folder) = s.chosen(r) else { return };
         let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_millis();
-        let dir = folder.join(format!("daw-report-{stamp}"));
-        if let Err(e) = std::fs::create_dir(&dir).and_then(|_| std::fs::write(dir.join("report.json"), report(s).to_string())) {
-            s.notice = Some(format!("Could not save diagnostics: {e}"));
-            return;
-        }
-        s.notice = Some("Diagnostics saved locally".into());
+        let path = match save_report(s, &folder, stamp) {
+            Ok(path) => path,
+            Err(e) => {
+                s.notice = Some(format!("Could not save diagnostics: {e}"));
+                return;
+            }
+        };
+        s.notice = Some(format!("Saved daw-report-{stamp}.yml"));
         if screenshot {
             tx.capture_frame(move |s: &mut State, frame, _| {
                 let result = frame.map_err(|e| format!("{e:?}")).and_then(|p| {
-                    let file = std::fs::File::create_new(dir.join("window.png")).map_err(|e| e.to_string())?;
+                    let file = std::fs::File::create_new(path.with_extension("png")).map_err(|e| e.to_string())?;
                     let mut enc = png::Encoder::new(file, p.width, p.height);
                     enc.set_color(png::ColorType::Rgba);
                     enc.set_depth(png::BitDepth::Eight);
@@ -507,9 +517,17 @@ mod tests {
         s.project.tracks[0].name = "PRIVATE_TRACK".into();
         s.path = Some("PRIVATE_PATH.daw".into());
         demo(&mut s);
-        let json = report(&s);
-        assert!(json["performance"]["load"].is_number());
-        assert!(!json.to_string().contains("PRIVATE"));
+        let folder = daw_core::scratch::path("perf-export");
+        std::fs::create_dir_all(&folder).unwrap();
+        let path = save_report(&s, &folder, 1234).unwrap();
+        assert_eq!(path, folder.join("daw-report-1234.yml"));
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(!text.contains("PRIVATE") && !text.starts_with('{'));
+        let saved: serde_yaml_ng::Value = serde_yaml_ng::from_str(&text).unwrap();
+        assert!(saved["performance"]["load"].is_number());
+        assert_eq!(save_report(&s, &folder, 1234).unwrap_err().kind(), std::io::ErrorKind::AlreadyExists);
+        std::fs::remove_file(path).unwrap();
+        std::fs::remove_dir(folder).unwrap();
     }
 
     #[test]

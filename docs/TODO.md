@@ -4,10 +4,10 @@ Captured December 14, 2026. Check items off after verifying the behavior. Start 
 
 ## Stability and audio
 
+- [ ] Offer automatic audition on Media selection as a searchable app preference, off by default.
+- [ ] Check blank content after switching Media and Plugins during continuous playback.
 - [ ] Keep clip labels anchored to the clip during centered playback follow. Check clip flicker with Hiron.
-
-- [ ] Save performance diagnostics directly as YAML with optional adjacent screenshot. Audit app-owned JSON files.
-
+- [x] Save performance diagnostics directly as YAML with optional adjacent screenshot. Audit app-owned JSON files.
 - [ ] Indent nested track panels and automation headers using the default REAPER theme’s 20-point step. Keep timeline lanes aligned.
 - [ ] Let multiple floating FX chain windows stay open independently by track. Bind each to its owner and show mastering tools alongside the standard master FX chain automatically.
 - [x] Let each track sleep after its tail falls silent on pause and clear stale processing meters.
