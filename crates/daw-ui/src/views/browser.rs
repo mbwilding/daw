@@ -354,7 +354,7 @@ fn folder_name(dir: &Path) -> String {
 
 fn favorite_button(s: &State, key: &str, dir: PathBuf) -> El {
     let favorite = s.favorite_media(&dir);
-    let star = icon::Icon { paths: &["M12 2L15 8.5L22 9.3L16.8 14.2L18.2 21.5L12 18L5.8 21.5L7.2 14.2L2 9.3L9 8.5Z"], filled: favorite };
+    let star = icon::Icon { filled: favorite, ..icon::STAR };
     let help = if favorite { "Remove from Favorites" } else { "Add folder to Favorites" };
     kit::icon_button(key, star, [26.; 2], favorite.then(AMBER), help)
         .on_press(move |s: &mut State| s.toggle_favorite_media(dir.clone()))

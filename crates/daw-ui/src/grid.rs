@@ -32,6 +32,15 @@ pub const MIN_BARS: f32 = 0.125;
 impl Feel {
     pub const ALL: [Self; 3] = [Self::Straight, Self::Triplet, Self::Dotted];
 
+    fn icon(self) -> crate::kit::Icon {
+        use crate::kit::icon;
+        match self {
+            Self::Straight => icon::GRID_STRAIGHT,
+            Self::Triplet => icon::GRID_TRIPLET,
+            Self::Dotted => icon::GRID_DOTTED,
+        }
+    }
+
     pub fn name(self) -> &'static str {
         match self {
             Self::Straight => "Straight",
@@ -130,8 +139,8 @@ pub fn feel_selector(current: Feel, compact: bool, set: fn(&mut crate::app::Stat
     let color = if compact { crate::theme::AMBER() } else { crate::theme::VIOLET() };
     rune_ui::row().gap(if compact { 1.0 } else { 3.0 }).children(Feel::ALL.into_iter().map(|feel| {
         let name = feel.name();
-        let label = if compact { &name[..1] } else { name };
-        crate::kit::chip(&format!("{key}-feel-{name}"), label, current == feel, color, format!("{name} grid"), if compact { 24.0 } else { 88.0 })
+        crate::kit::icon_chip(&format!("{key}-feel-{name}"), feel.icon(), (!compact).then_some(name), current == feel,
+            color, format!("{name} grid"), if compact { 24.0 } else { 88.0 })
             .h(if compact { 22.0 } else { 24.0 })
             .help(name)
             .on_press(move |s: &mut crate::app::State| set(s, feel))
@@ -141,6 +150,83 @@ pub fn feel_selector(current: Feel, compact: bool, set: fn(&mut crate::app::Stat
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn grid_icons_keep_accessible_names_and_full_division_range() {
+        let mut s = crate::app::State::new();
+        s.grid.div = 128;
+        let mut rt = crate::cursor::window(s);
+        let mut clock = 0.5;
+        for feel in Feel::ALL {
+            let name = feel.name();
+            let key = format!("snap-feel-{name}");
+            let control = rt.elements().into_iter().find(|e| e.key.as_ref() == Some(&key)).unwrap();
+            assert_eq!(control.label, Some(format!("{name} grid")));
+            assert_eq!(control.role, "switch");
+            assert_eq!(&control.rect[2..], &[24., 22.]);
+            crate::cursor::click_with(&mut rt, key.as_str(), Default::default(), &mut clock);
+            assert_eq!(rt.state.grid, Grid { div: 128, feel });
+        }
+    }
+
+    /// Exercise a live theme change and multiple display scales on a real
+    /// renderer. Set DAW_QA_GRID_DIR to keep the compact and labeled samples.
+    #[test]
+    #[ignore = "requires a GPU and switches the process-wide theme"]
+    fn grid_svg_theme_contrast() {
+        use crate::{app::State, kit, theme::*};
+        use rune_ui::{AppSpec, Cx, El, row};
+
+        fn view(s: &State, cx: &mut Cx<State>) -> El {
+            crate::app::theme_for(s, cx);
+            row().w_full().h_full().center().gap(12.).fill(PANEL())
+                .child(feel_selector(s.grid.feel, true, |_, _| {}))
+                .child(feel_selector(s.grid.feel, false, |_, _| {}))
+                .child(kit::unavailable(kit::icon_chip("disabled-grid", Feel::Dotted.icon(), None, false, AMBER(), "Dotted grid", 24.), "Disabled"))
+        }
+
+        let size = (430., 56.);
+        let mut ui = AppSpec::new("Snap icons", size, State::new, view).with_state(State::new())
+            .headless_stepper(rune_ui::tooling::HeadlessStepperConfig::default()).unwrap();
+        for scale in [1., 1.25, 1.5, 2.] {
+            ui.resize(size, scale).unwrap();
+            for (theme, light) in [(daw_core::Theme::Dark, false), (daw_core::Theme::Light, true)] {
+                for selected in Feel::ALL {
+                    ui.runtime_mut().update(|s, tx| {
+                        s.settings.theme = theme;
+                        s.grid.feel = selected;
+                        tx.instant();
+                    });
+                    ui.step_frames(3).unwrap();
+                    let image = ui.read_rgba_buffer().unwrap();
+                    assert_eq!(image.bytes[1] > 128, light);
+                    for feel in Feel::ALL {
+                        let key = format!("snap-feel-{}", feel.name());
+                        let [x, y, w, h] = crate::cursor::rect(ui.runtime(), &key);
+                        // Compare foreground pixels with the face, excluding
+                        // borders, shadows and surrounding controls.
+                        let green = |dx: usize, dy: usize| image.bytes[(dy * image.width as usize + dx) * 4 + 1];
+                        let face = green(((x + 2.) * scale) as usize, ((y + h * 0.5) * scale) as usize);
+                        let mut ink = 0;
+                        for j in ((y + 2.) * scale).round() as usize..((y + h - 2.) * scale).round() as usize {
+                            for i in ((x + 3.) * scale).round() as usize..((x + w - 3.) * scale).round() as usize {
+                                if green(i, j).abs_diff(face) >= 56 { ink += 1; }
+                            }
+                        }
+                        assert!(ink as f32 > 20. * scale * scale, "{theme:?} {scale}x {feel:?} selected {selected:?}: {ink} contrasting pixels");
+                    }
+                    if selected == Feel::Triplet && let Some(dir) = std::env::var_os("DAW_QA_GRID_DIR") {
+                        std::fs::create_dir_all(&dir).unwrap();
+                        let path = std::path::PathBuf::from(dir).join(format!("grid-{theme:?}-{scale}x.png"));
+                        let file = std::fs::File::create(path).unwrap();
+                        let mut png = png::Encoder::new(file, image.width, image.height);
+                        png.set_color(png::ColorType::Rgba);
+                        png.write_header().unwrap().write_image_data(&image.bytes).unwrap();
+                    }
+                }
+            }
+        }
+    }
 
     #[test]
     fn grids_name_and_measure_themselves() {

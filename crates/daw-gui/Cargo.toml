@@ -15,5 +15,8 @@ rune-kit.workspace = true
 rune-plugin.workspace = true
 serde.workspace = true
 
+[build-dependencies]
+roxmltree = "0.21"
+
 [dev-dependencies]
 serde_json.workspace = true

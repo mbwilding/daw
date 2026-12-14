@@ -82,7 +82,7 @@ pub fn shown(p: &std::path::Path) -> String {
     if cfg!(windows) { s.replace('/', "\\") } else { s }
 }
 
-pub use button::{chip, ghost_button, icon_button, text_button, unavailable};
+pub use button::{chip, ghost_button, icon_button, icon_chip, text_button, unavailable};
 pub use dialog::{cancel, clear_scrim, dialog, dialog_actions, dialog_footer, scrim};
 pub use control::{Bipolar, Gesture, NumberRange, dial_face, dial_face_with, drag_number, fader, hfader, knob, pan_knob, pan_text, value_tile, value_tile_with, width_text};
 pub use icon::Icon;

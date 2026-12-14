@@ -97,7 +97,7 @@ The **DSP** percentage measures how much of the time available for each audio bl
 
 The mixer starts below the arranger. Press Ctrl+M to hide or show it, or search settings for **Show docked mixer**. Other tools open in separate windows by default. To work in one window, turn off **View → Open tools in separate windows** or use the Dock button on a panel. Alt+D restores the bottom panel. Drag its edge up even when only the tabs are showing.
 
-Choose a grid division through 1/128 beside **Snap**. Use **S**, **T** or **D** for straight, triplet or dotted timing. Reset, custom colors and the parent color switch stay visible when the palette scrolls. Search Preferences for **Clip shine** to adjust the highlight across all projects.
+Choose a grid division through 1/128 beside **Snap**. Choose the plain note for straight timing, the bracketed 3 for triplets or the dotted note for dotted timing. Hover for a label. Reset, custom colors and the parent color switch stay visible when the palette scrolls. Search Preferences for **Clip shine** to adjust the highlight across all projects.
 
 Move the pointer over a scrollable area to reveal its scrollbars. They stay visible while you drag. Drag the thumb to move through a long list or across a wide editor. In the settings import window the actions stay in place while the choices scroll.
 

@@ -56,7 +56,22 @@ pub fn ghost_button(key: &str, icon: Icon, size: f32, aria: impl Into<Cow<'stati
 
 /// A small latching toggle such as record arm, mute or solo.
 pub fn chip(key: &str, label: &str, on: bool, color: Color, aria: impl Into<Cow<'static, str>>, w: f32) -> El {
-    let c = row()
+    let c = chip_face(key, on, color, w).child(text(label).font(MONO).color(if on { INK() } else { DIM() }));
+    named(c, aria)
+}
+
+/// A latching icon using the same interaction and color states as a text chip.
+/// The title remains available to screen readers even in the icon-only layout.
+pub fn icon_chip(key: &str, icon: Icon, label: Option<&str>, on: bool, color: Color, aria: impl Into<Cow<'static, str>>, w: f32) -> El {
+    let ink = if on { INK() } else { TEXT_2() };
+    let c = chip_face(key, on, color, w).gap(5.).checked(on).press_on_return()
+        .child(icon.el(19., ink))
+        .children(label.map(|title| text(title).font(SMALL).color(ink)));
+    named(c, aria)
+}
+
+fn chip_face(key: &str, on: bool, color: Color, w: f32) -> El {
+    row()
         .key(key)
         .size(w, 24.0)
         .center()
@@ -67,8 +82,6 @@ pub fn chip(key: &str, label: &str, on: bool, color: Color, aria: impl Into<Cow<
         .border(1.0, if on { color } else { fg(0.1) })
         .hover_fill(if on { color.mix(TEXT(), 0.15) } else { fg(0.08) })
         .box_shadow(glow(color, if on { 10.0 } else { 0.0 }, if on { 0.45 } else { 0.0 }))
-        .child(text(label).font(MONO).color(if on { INK() } else { DIM() }));
-    named(c, aria)
 }
 
 fn base(key: &str, [w, h]: [f32; 2], accent: Option<Color>) -> El {

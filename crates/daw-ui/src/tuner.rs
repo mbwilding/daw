@@ -3,8 +3,8 @@ use daw_core::{Input, instrument::note_name};
 use rune_ui::{Cx, El, PopupItem, PopupMenu, SharedWindowSpec, Tx, WindowHandle, WindowOptions, col, el, row, text};
 
 pub(crate) const DEFAULT_TOLERANCE: u8 = 1;
-pub(crate) const PIN: kit::icon::Icon = kit::icon::Icon { paths: &["M8 3h8M9 3v7l-4 5h14l-4-5V3M12 15v6"], filled: false };
-const LEFT: kit::icon::Icon = kit::icon::Icon { paths: &["M16 5L5 12l11 7z"], filled: true };
+pub(crate) use kit::icon::PIN;
+use kit::icon::LEFT;
 
 pub(crate) const WIDTH: f32 = 148.0;
 
