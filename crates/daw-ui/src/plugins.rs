@@ -39,12 +39,12 @@ fn format_name(f: PluginFormat) -> String {
 /// parent exits during a stalled plug-in call, its timeout loop is gone too.
 pub(crate) fn isolated(exe: PathBuf) -> Command {
     let mut cmd = Command::new(exe);
-    cmd.env("DAW_PLUGIN_CHECK_PIPE", "1").stdin(Stdio::piped());
+    cmd.stdin(Stdio::piped());
     cmd
 }
 
-pub(crate) fn watch_parent() {
-    if std::env::var_os("DAW_PLUGIN_CHECK_PIPE").is_some() {
+pub(crate) fn watch_parent(watch: bool) {
+    if watch {
         std::thread::spawn(|| {
             let _ = std::io::copy(&mut std::io::stdin().lock(), &mut std::io::sink());
             // Plug-in initialization can hold the loader lock. Avoid running
@@ -60,12 +60,16 @@ pub(crate) fn watch_parent() {
 }
 
 /// The child side of an isolated check: describe one file and print what it holds.
-pub fn scan_one(format: &str, path: &Path) -> ExitCode {
-    watch_parent();
+pub fn scan_one(format: &str, path: &Path, watch: bool) -> ExitCode {
+    watch_parent(watch);
     // The parent can exit while a background scan is still loading a plug-in.
     // A closed result pipe is a canceled scan and should never trigger a crash report.
     let result = match PluginFormat::ALL.into_iter().find(|f| format_name(*f) == format) {
-        Some(f) => daw_host::describe(f, path).map_err(|e| e.0)
+        Some(f) => if !watch && daw_host::worker::requires_legacy_layout(f, path) {
+            describe_apart(f, path)
+        } else {
+            daw_host::describe(f, path)
+        }.map_err(|e| e.0)
             .and_then(|found| daw_core::yaml::to_string(&found).map_err(|e| e.to_string())),
         None => Err(format!("unknown format {format}")),
     };
@@ -83,8 +87,10 @@ pub fn scan_one(format: &str, path: &Path) -> ExitCode {
 fn describe_apart(format: PluginFormat, path: &Path) -> daw_host::Result<Vec<PluginInfo>> {
     let fail = |m: &str| daw_host::Error(m.to_string());
     let exe = std::env::current_exe().map_err(|e| fail(&e.to_string()))?;
-    let mut child = isolated(exe).arg(SUBCOMMAND).arg(format_name(format)).arg(path).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().map_err(|e| fail(&e.to_string()))?;
-    let mut out = child.stdout.take().expect("piped stdout");
+    let mut cmd = isolated(exe);
+    cmd.arg(SUBCOMMAND).arg("--watch-parent").arg(format_name(format)).arg(path).stdout(Stdio::piped()).stderr(Stdio::null());
+    let mut child = daw_host::worker::Worker::spawn(&mut cmd, format, path).map_err(|e| fail(&e.to_string()))?;
+    let mut out = child.take_stdout().expect("piped stdout");
     let reader = std::thread::spawn(move || {
         let mut text = String::new();
         let _ = out.read_to_string(&mut text);

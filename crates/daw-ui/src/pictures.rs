@@ -92,14 +92,20 @@ impl Pictures {
 }
 
 /// `daw snap-plugin`: load one plugin, open its window out of sight and keep a picture of it.
-pub fn snap_one(format: &str, path: &Path, id: &str) -> ExitCode {
-    crate::plugins::watch_parent();
+pub fn snap_one(format: &str, path: &Path, id: &str, watch: bool) -> ExitCode {
+    crate::plugins::watch_parent(watch);
     let fail = |m: &str| {
         use std::io::Write;
         let _ = std::io::stdout().write_all(m.as_bytes());
         ExitCode::from(2)
     };
     let Some(format) = PluginFormat::ALL.into_iter().find(|f| format!("{f:?}") == format) else { return fail("unknown format") };
+    if !watch && daw_host::worker::requires_legacy_layout(format, path) {
+        return match snap_file(format, path, id) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(e) => fail(&e),
+        };
+    }
     let info = match daw_host::describe(format, path) {
         Ok(found) => match found.into_iter().find(|p| p.id == id) {
             Some(i) => i,
@@ -107,7 +113,7 @@ pub fn snap_one(format: &str, path: &Path, id: &str) -> ExitCode {
         },
         Err(e) => return fail(&e.0),
     };
-    let mut plugin = match daw_host::load(&info) {
+    let mut plugin = match daw_host::load_local(&info) {
         Ok(p) => p,
         Err(e) => return fail(&e.0),
     };
@@ -122,16 +128,14 @@ pub fn snap_one(format: &str, path: &Path, id: &str) -> ExitCode {
 }
 
 fn snap_apart(p: &PluginInfo) -> Result<(), String> {
+    snap_file(p.format, &p.path, &p.id)
+}
+
+fn snap_file(format: PluginFormat, path: &Path, id: &str) -> Result<(), String> {
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
-    let mut child = crate::plugins::isolated(exe)
-        .arg(SUBCOMMAND)
-        .arg(format!("{:?}", p.format))
-        .arg(&p.path)
-        .arg(&p.id)
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-        .map_err(|e| e.to_string())?;
+    let mut cmd = crate::plugins::isolated(exe);
+    cmd.arg(SUBCOMMAND).arg("--watch-parent").arg(format!("{format:?}")).arg(path).arg(id).stdout(Stdio::null()).stderr(Stdio::null());
+    let mut child = daw_host::worker::Worker::spawn(&mut cmd, format, path).map_err(|e| e.to_string())?;
     let started = Instant::now();
     loop {
         match child.try_wait() {

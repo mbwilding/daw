@@ -10,6 +10,7 @@ mod plugin;
 mod queue;
 mod run_loop;
 pub mod sandbox;
+pub mod worker;
 mod threads;
 
 #[cfg(feature = "clap")]
@@ -27,7 +28,7 @@ pub use audio::{AudioValue, Event, Key, MAX_POINTS, MAX_WIDTH, ParamPoint, Proce
 pub use catalog::{Catalog, Failed, Seen, candidates, describe, scan, search_paths, update, update_in};
 pub use daw_core::PluginFormat as Format;
 pub use editor::{Picture, Place, set_dark};
-pub use plugin::{PICTURE_AFTER, Plugin, load, load_sandboxed};
+pub use plugin::{PICTURE_AFTER, Plugin, load, load_local, load_sandboxed};
 #[cfg(feature = "vst3")]
 #[doc(hidden)]
 pub use vst3::host_context as vst3_host_context;

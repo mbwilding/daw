@@ -8,7 +8,8 @@ use crate::audio::{Audio, Event, Io};
 use crate::queue::{self, AudioEnd};
 use crate::{Driver, Error, Idle, ParamInfo, PluginInfo, Result, err};
 use std::io::{Read, Write};
-use std::process::{Child, ChildStdin, Command, Stdio};
+use std::process::{Command, Stdio};
+use crate::worker::Worker;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::sync::{Arc, OnceLock};
@@ -486,8 +487,8 @@ impl Drop for Signal {
 
 /// The main thread half of a plugin in its own process.
 pub(crate) struct Remote {
-    child: Child,
-    to: Option<ChildStdin>,
+    child: Worker,
+    to: Option<Box<dyn Write + Send>>,
     from: Receiver<Vec<u8>>,
     dead: Arc<AtomicBool>,
     has_editor: Option<bool>,
@@ -499,9 +500,9 @@ pub(crate) struct Remote {
 impl Remote {
     pub fn open(info: &PluginInfo) -> Result<Remote> {
         let mut cmd = launch()?;
-        let mut child = cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::inherit()).spawn().map_err(|e| Error(format!("couldn't start the plugin's process: {e}")))?;
-        let to = child.stdin.take();
-        let from = reader(child.stdout.take().expect("piped stdout"), true);
+        let mut child = Worker::spawn(cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::inherit()), info.format, &info.path).map_err(|e| Error(format!("couldn't start the plugin's process: {e}")))?;
+        let to = child.take_stdin();
+        let from = reader(child.take_stdout().expect("piped stdout"), true);
         let mut r = Remote { child, to, from, dead: Arc::new(AtomicBool::new(false)), has_editor: None, window_open: false, nudged: false };
         let yaml = serde_yaml_ng::to_string(info).map_err(|e| Error(e.to_string()))?;
         r.call(W::new(op::OPEN).str(&yaml))?;

@@ -50,6 +50,14 @@ pub const PICTURE_AFTER: std::time::Duration = std::time::Duration::from_millis(
 
 /// Load a plugin, ready to restore and activate. Call on the main thread.
 pub fn load(info: &PluginInfo) -> Result<Plugin> {
+    if crate::worker::requires_legacy_layout(info.format, &info.path) {
+        return load_sandboxed(info);
+    }
+    load_local(info)
+}
+
+/// Only for a picture worker already launched with the required memory layout.
+pub fn load_local(info: &PluginInfo) -> Result<Plugin> {
     threads::mark_main();
     Ok(Plugin::new(info, driver(info)?))
 }
