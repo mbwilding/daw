@@ -94,6 +94,7 @@ pub(crate) fn launch(s: &mut State, panel: Panel, title: String, tx: &mut Tx) {
         _ => size,
     };
     let spec = SharedWindowSpec::new(key.clone(), title.clone(), size, view)
+        .titlebar(rune_ui::Titlebar::new(48.0).own_frame(true))
         .options(options)
         .centered()
         .on_key_capture(|s, e, tx| {
@@ -262,7 +263,8 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
             .child(views::blocks::power_switch("inspector-power".into(), fx, 28.).on_press(toggle.clone()))
             .child(text(if fx.bypass { "Bypassed" } else { "Enabled" }).font(SMALL).color(if fx.bypass { AMBER_TEXT() } else { TEAL() }).on_press(toggle))
     });
-    let bar = row()
+    let chrome = cx.chrome_insets();
+    let bar = row().window_drag().pl(chrome.leading).pr(chrome.trailing)
         .w_full()
         .h(36.)
         .gap(8.)

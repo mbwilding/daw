@@ -218,6 +218,7 @@ pub struct State {
     pub color_seed: u64,
     /// Panels open in windows of their own.
     pub windows: Vec<(Dock, rune_ui::WindowHandle)>,
+    pub pinned_panels: Vec<Dock>,
     /// The pop-up menu open in the main window, drawn there.
     pub popup: Option<rune_ui::PopupMenuRequest>,
     pub menu_sources: views::menus::Sources,
@@ -703,6 +704,7 @@ impl State {
             color_picker: None,
             color_seed: 0,
             windows: Vec::new(),
+            pinned_panels: Vec::new(),
             popup: None,
             menu_sources: Default::default(),
             windows_opened: false,

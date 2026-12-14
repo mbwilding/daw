@@ -112,7 +112,19 @@ impl State {
         Panel::ALL.into_iter().filter(|p| self.panel_offered(*p) && !self.is_floating(*p) && self.has_tab(*p))
     }
 
-    /// Give `p` a window of its own, or bring its window forward.
+    fn toggle_panel_pin(&mut self, p: Panel) {
+        let pin = !self.pinned_panels.contains(&p);
+        if pin {
+            self.pinned_panels.push(p);
+        } else {
+            self.pinned_panels.retain(|q| *q != p);
+        }
+        if let Some((_, h)) = self.windows.iter().find(|(q, _)| *q == p) {
+            h.set_always_on_top(pin);
+        }
+    }
+
+    /// Float a panel or bring its window forward.
     pub fn float_panel(&mut self, p: Panel, tx: Option<&mut Tx>) {
         if let Some((_, h)) = self.windows.iter().find(|(q, _)| *q == p) {
             h.focus();
@@ -134,12 +146,16 @@ impl State {
             options.physical_size = Some((f.w, f.h));
         }
         let spec = SharedWindowSpec::new(key(p), format!("{} · daw", p.name()), p.window_size(), view_for(p))
-            .options(options)
+            .titlebar(rune_ui::Titlebar::new(40.0).own_frame(true))
+        .options(options)
             .on_key(crate::app::on_key)
             .on_key_capture(crate::app::on_key_capture)
             .on_close_request(close_request_for(p))
             .on_close(closed_for(p));
         let handle = tx.open_shared_window(spec);
+        if self.pinned_panels.contains(&p) {
+            handle.set_always_on_top(true);
+        }
         self.windows.push((p, handle));
     }
 
@@ -378,14 +394,19 @@ pub fn window_view(s: &State, cx: &mut Cx<State>, p: Panel) -> El {
         Panel::Mixer => mixer::view(s, mixer::Geo::fit(cx.layout_size("mixer"), cx.layout_size("fader-well").map(|[_, h]| h - 16.0), s.project.tracks.len())),
         other => dock::body(s, other, mixer::Geo::fit(None, None, s.project.tracks.len())),
     };
-    let bar = row()
+    let chrome = cx.chrome_insets();
+    let pinned = s.pinned_panels.contains(&p);
+    let bar = row().window_drag().w_full()
         .key("window-bar")
         .h(40.0)
-        .px(14.0)
-        .gap(10.0)
+        .pl(14.0 + chrome.leading).pr(8.0 + chrome.trailing)
+        .gap(8.0)
         .center_y()
         .child(text(p.name()).font(SMALL).color(TEXT_2()))
         .child(el().grow(1.0))
+        .child(row().radius(7.0).fill(if pinned { CYAN().alpha(0.2) } else { fg(0.05) })
+            .child(kit::ghost_button("window-pin", crate::tuner::PIN, 28.0, if pinned { "Unpin" } else { "Pin on top" })
+                .on_press(move |s: &mut State| s.toggle_panel_pin(p))))
         .child(kit::ghost_button("window-dock", icon::DOCK, 28.0, "Dock it back under the arrange view").on_press(move |s: &mut State| s.dock_panel(p)));
     let picker = s.fx_picker.as_ref().filter(|f| f.window.as_deref() == Some(key(p).as_str())).map(|f| crate::views::fx_picker::view(s, f));
     el().key("root").w_full().h_full().fill(BG()).child(col().w_full().h_full().child(bar).child(kit::hairline()).child(col().grow(1.0).min_h(0.0).child(body))).children(picker)
@@ -437,5 +458,23 @@ fn confirm_name(s: &mut State) {
     match s.save_layout(&name) {
         Ok(()) => s.layout_name = None,
         Err(e) => s.notice = Some(e),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn floating_panels_pin_independently() {
+        let mut s = State::new();
+        s.snap_window = Some(Panel::Mixer);
+        let mut rt = crate::cursor::window(s);
+        let mut t = 0.1;
+        crate::cursor::click_with(&mut rt, "window-pin", Default::default(), &mut t);
+        assert_eq!(rt.state.pinned_panels, [Panel::Mixer]);
+        rt.state.toggle_panel_pin(Panel::Fx);
+        crate::cursor::click_with(&mut rt, "window-pin", Default::default(), &mut t);
+        assert_eq!(rt.state.pinned_panels, [Panel::Fx]);
     }
 }

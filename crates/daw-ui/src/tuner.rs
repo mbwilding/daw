@@ -260,6 +260,7 @@ fn expand(s: &mut State, tx: &mut Tx) {
     let mut options = WindowOptions::default();
     options.min_size = Some((380.0, 236.0));
     let spec = SharedWindowSpec::new("tuner-window", "Tuner", (564.0, 288.0), expanded)
+        .titlebar(rune_ui::Titlebar::new(46.0).own_frame(true))
         .options(options)
         .centered()
         .on_key_capture(|s, key, _| {
@@ -304,7 +305,8 @@ fn expanded(s: &State, cx: &mut Cx<State>) -> El {
         (Some(hz), Some(c)) => format!("{hz:.2} Hz    {c:+.1} ct"),
         _ => "Waiting for signal".into(),
     };
-    let header = row().w_full().center_y().gap(10.0)
+    let chrome = cx.chrome_insets();
+    let header = row().window_drag().pl(chrome.leading).pr(chrome.trailing).w_full().center_y().gap(10.0)
         .child(text(channel).font(NAME).color(TEXT_2()).grow(1.0).min_w(0.0).truncate())
         .child(text(format!("A4 {reference} Hz   \u{b1}{tolerance} ct")).font(SMALL).color(DIM()))
         .child(row().radius(7.0).fill(if pin { CYAN().alpha(0.18) } else { fg(0.04) })

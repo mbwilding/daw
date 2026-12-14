@@ -37,8 +37,8 @@ Captured December 14, 2026. Check items off after verifying the behavior. Start 
 
 - [x] Move the Performance track and plugin list to the right. Format it for a tall, narrow panel, use the full available height and keep expanded plugin rows and meters readable without horizontal scrolling.
 - [x] Fix the stereo image display colors. Check the color mapping against known left, center, right and out-of-phase signals.
-- [ ] Add always-on-top controls to detached windows and popped-out tabs. Verify pinning and unpinning across monitors.
-- [ ] Match the main window's frameless styling on DAW-owned windows. Preserve dragging, resizing, closing and keyboard access.
+- [x] Add always-on-top controls to detached windows and popped-out tabs. Verify pinning and unpinning across monitors.
+- [x] Match the main window's frameless styling on DAW-owned windows. Preserve dragging, resizing, closing and keyboard access.
 - [x] Fix the bottom panel splitter so the FX Chain panel can be dragged back up after shrinking or collapsing it.
 - [ ] Evaluate replacing the bottom dock with pop-out windows for its tools. Verify that tools remain easy to open, recover and switch between. Keep the splitter fix applicable wherever docking remains available.
 
