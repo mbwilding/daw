@@ -4,8 +4,8 @@ Captured December 14, 2026. Check items off after verifying the behavior. Start 
 
 ## Stability and audio
 
-- [ ] Fix the crash that can occur when stopping a render. Test early, mid-render and near completion with hosted plugins, then start another render.
-- [ ] Investigate incorrect input detection on the Steinberg UR22. Confirm the exact model and driver, then compare available inputs, channel names, mono/stereo selection and recorded audio with REAPER on the same machine.
+- [x] Fix the crash that can occur when stopping a render. Reproduce with Hiron by starting a render and pressing Stop before progress appears. Test early, mid-render and near completion with hosted plugins, then start another render.
+- [ ] Investigate incorrect input detection on the Steinberg UR22. Check shared USB and ASIO discovery across UR22, UR22mkII and UR22C while the model is unknown. Compare available inputs, channel names, mono/stereo selection and recorded audio with REAPER on the same machine.
 - [ ] Add support for 32-bit plugins in the 64-bit host. Verify scanning, loading, editing, state recall and rendering.
 - [ ] Keep the click pattern editor within its bounds at 4×, including on narrow windows. Keep every step accessible.
 

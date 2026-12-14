@@ -1223,6 +1223,7 @@ impl State {
                 let one_pass = |j: &daw_core::render::Job| j.item.is_none() && j.sound == StemSound::Track && j.solo.is_some() && j.tracks.is_empty();
                 let mut finished = vec![false; jobs.len()];
                 for (k, job) in jobs.iter().enumerate() {
+                    if w.stopped() { return w.tell(RenderMsg::Stopped) }
                     if finished[k] {
                         continue;
                     }
@@ -1235,11 +1236,18 @@ impl State {
                     w.file(k, job.path.file_name().map_or(String::new(), |n| n.to_string_lossy().into_owned()), mono);
                     let fail = |e: String| RenderMsg::Done(Err(format!("{}: {e}", job.path.display())));
                     let mut written: Vec<(usize, Vec<f32>, u16, daw_engine::finish::Shaped)> = Vec::new();
+                    let control = w.control.clone();
+                    let mut render = |project: &daw_core::Project, tracks: &[daw_core::TrackId], wide: bool, pass: usize, total: usize| {
+                        daw_engine::render_interruptible(project, rate, &catalog, |p| clips.get(p).cloned(), span, spec.tail, (tracks, wide),
+                            || control.stopped.load(std::sync::atomic::Ordering::Relaxed),
+                            |c| w.chunk(c, (pass as f32 + c.done) / total as f32 * 0.85))
+                    };
                     if one_pass(job) {
                         let group: Vec<usize> = (k..jobs.len()).filter(|&j| !finished[j] && one_pass(&jobs[j]) && (jobs[j].start, jobs[j].end) == span).collect();
                         let ids: Vec<_> = group.iter().filter_map(|&j| jobs[j].solo).collect();
-                        let outs = daw_engine::render_stems(&p, rate, &catalog, |p| clips.get(p).cloned(), span, spec.tail, &ids, |c| w.chunk(c, c.done * 0.85));
+                        let Some((_, outs)) = render(&p, &ids, false, 0, 1) else { return w.tell(RenderMsg::Stopped) };
                         for (&j, mut out) in group.iter().zip(outs) {
+                            if w.stopped() { return w.tell(RenderMsg::Stopped) }
                             let want = spec.job_channels(&jobs[j], &p);
                             let mono = want == 1 || (jobs[j].channels.is_none() && jobs[j].mono_media(&project, &spec, channels_of));
                             match finish_stem(&mut out, rate, &spec, mono, together) {
@@ -1254,18 +1262,22 @@ impl State {
                         }
                     } else if !job.tracks.is_empty() {
                         let outs: Vec<Vec<f32>> = if job.sound == StemSound::Track {
-                            daw_engine::render_stems(&p, rate, &catalog, |p| clips.get(p).cloned(), span, spec.tail, &job.tracks, |c| w.chunk(c, c.done * 0.85))
+                            let Some((_, outs)) = render(&p, &job.tracks, false, 0, 1) else { return w.tell(RenderMsg::Stopped) };
+                            outs
                         } else {
-                            let n = job.tracks.len() as f32;
-                            job.tracks.iter().enumerate().map(|(i, &t)| {
+                            let mut outs = Vec::with_capacity(job.tracks.len());
+                            for (i, &t) in job.tracks.iter().enumerate() {
                                 let one = daw_core::render::Job { solo: Some(t), tracks: Vec::new(), ..job.clone() };
-                                daw_engine::render_range(&one.project(&project), rate, &catalog, |p| clips.get(p).cloned(), span, spec.tail, |c| w.chunk(c, (i as f32 + c.done) / n * 0.85))
-                            }).collect()
+                                let Some((out, _)) = render(&one.project(&project), &[], false, i, job.tracks.len()) else { return w.tell(RenderMsg::Stopped) };
+                                outs.push(out);
+                            }
+                            outs
                         };
                         let mut lanes: Vec<Vec<f32>> = Vec::new();
                         let mut shaped = daw_engine::finish::Shaped { rate, gain: 0.0, shift: 0.0 };
                         let unshifted = daw_core::render::RenderSpec { trim_start: None, trim_end: None, pad_start: 0.0, pad_end: 0.0, ..spec.clone() };
                         for (&t, mut out) in job.tracks.iter().zip(outs) {
+                            if w.stopped() { return w.tell(RenderMsg::Stopped) }
                             let mono = spec.mono || (spec.mono_media && daw_core::render::mono_media(&project, t, job.sound != StemSound::Raw, None, channels_of));
                             match finish_stem(&mut out, rate, &unshifted, mono, together) {
                                 Ok(f) => shaped = f,
@@ -1282,7 +1294,7 @@ impl State {
                         shaped.shift = daw_engine::finish::trim_and_pad(&mut audio, lanes.len(), shaped.rate, &spec);
                         written.push((k, audio, lanes.len() as u16, shaped));
                     } else if want > 2 {
-                        let out = daw_engine::render_master(&p, rate, &catalog, |p| clips.get(p).cloned(), span, spec.tail, |c| w.chunk(c, c.done * 0.85));
+                        let Some((out, _)) = render(&p, &[], true, 0, 1) else { return w.tell(RenderMsg::Stopped) };
                         let even = want.next_multiple_of(2);
                         let mut out = widen(&out, p.master.pairs() as usize * 2, even);
                         match daw_engine::finish::finish_wide(&mut out, even, rate, &spec, together) {
@@ -1294,7 +1306,7 @@ impl State {
                             Err(e) => return w.tell(fail(e)),
                         }
                     } else {
-                        let mut out = daw_engine::render_range(&p, rate, &catalog, |p| clips.get(p).cloned(), span, spec.tail, |c| w.chunk(c, c.done * 0.85));
+                        let Some((mut out, _)) = render(&p, &[], false, 0, 1) else { return w.tell(RenderMsg::Stopped) };
                         let mono = want == 1 || (job.channels.is_none() && job.mono_media(&project, &spec, channels_of));
                         match finish_stem(&mut out, rate, &spec, mono, together) {
                             Ok(shaped) => {
@@ -1310,6 +1322,7 @@ impl State {
                         return w.tell(RenderMsg::Stopped);
                     }
                     for (j, audio, ch, shaped) in written {
+                        if w.stopped() { return w.tell(RenderMsg::Stopped) }
                         finished[j] = true;
                         let job = &jobs[j];
                         let at = shaped.rate;
@@ -1324,6 +1337,7 @@ impl State {
                                 return w.tell(RenderMsg::Done(Err(format!("{}: {e}", job.path.display()))));
                             }
                             if let (Some(path), Some(sec)) = (&job.second, spec.secondary) {
+                                if w.stopped() { return w.tell(RenderMsg::Stopped) }
                                 let second = sec.spec(&spec);
                                 let (audio, ch, at) = match for_secondary(&audio, ch, at, &second) {
                                     Ok(x) => x,
@@ -1341,6 +1355,7 @@ impl State {
                         done_files.push(Rendered { path: job.path.clone(), start: job.start + shaped.shift, secs, levels, gain: shaped.gain });
                     }
                 }
+                if w.stopped() { return w.tell(RenderMsg::Stopped) }
                 w.tell(RenderMsg::Done(Ok(Finished { files: done_files, dry_run: spec.dry_run, add: spec.add_to_project })));
             })
             .expect("spawn render thread");
@@ -1354,7 +1369,12 @@ impl State {
     pub fn render_poll(&mut self) -> bool {
         let Some(rx) = &self.rendering else { return false };
         let mut changed = false;
-        while let Ok(m) = rx.try_recv() {
+        loop {
+            let m = match rx.try_recv() {
+                Ok(m) => m,
+                Err(std::sync::mpsc::TryRecvError::Empty) => break,
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => RenderMsg::Done(Err("The render worker stopped unexpectedly".into())),
+            };
             changed = true;
             if let Some(w) = &mut self.render_watch {
                 w.hear(&m);
@@ -1362,7 +1382,9 @@ impl State {
             match m {
                 RenderMsg::Progress(p) => {
                     self.render_progress = p;
-                    self.notice = Some(format!("Rendering… {:.0}%", p * 100.0));
+                    if !self.render_watch.as_ref().is_some_and(|w| w.stopping()) {
+                        self.notice = Some(format!("Rendering… {:.0}%", p * 100.0));
+                    }
                 }
                 RenderMsg::File { .. } | RenderMsg::Wave { .. } => {}
                 RenderMsg::Stopped => {
@@ -1630,6 +1652,39 @@ fn write_render(project: &daw_core::Project, spec: &daw_core::render::RenderSpec
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn stop_render_before_first_progress_and_restart() {
+        use daw_core::render::{RenderSpec, RenderSpeed};
+        let mut s = State::new();
+        s.add_track();
+        s.new_midi_item();
+        let path = daw_core::scratch::path("stop-render.wav");
+        let spec = RenderSpec { dry_run: true, speed: RenderSpeed::Limit1x, ..Default::default() };
+        s.start_render(spec.clone(), path.clone()).unwrap();
+        s.start_render(spec, path.clone()).unwrap();
+        s.pause_render();
+        s.stop_render();
+        assert!(s.render_watch.as_ref().unwrap().stopping());
+        s.await_renders().unwrap();
+        assert!(s.render_watch.as_ref().unwrap().stopped);
+        assert!(!s.render_queue_running);
+        assert_eq!(s.render_queue.len(), 1);
+        s.start_render(RenderSpec { dry_run: true, ..Default::default() }, path.clone()).unwrap();
+        s.await_renders().unwrap();
+        assert!(!s.render_watch.as_ref().is_some_and(|w| w.stopped));
+        assert!(!s.render_stats.is_empty());
+        assert!(!path.exists());
+    }
+
+    #[test]
+    fn a_lost_render_worker_cannot_leave_the_queue_running() {
+        let mut s = State::new();
+        s.rendering = Some(std::sync::mpsc::channel().1);
+        s.render_queue_running = true;
+        assert!(s.await_renders().is_err());
+        assert!(s.rendering.is_none() && !s.render_queue_running);
+    }
 
     /// A one track MIDI file at 200 BPM with a kick on its first beat.
     fn kick_at_200() -> Vec<u8> {

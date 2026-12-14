@@ -129,6 +129,10 @@ impl Watch {
         }
     }
 
+    pub fn stopping(&self) -> bool {
+        self.took.is_none() && self.control.stopped.load(Ordering::Relaxed)
+    }
+
     pub fn stop(&mut self) {
         self.control.stopped.store(true, Ordering::Relaxed);
         self.set_paused(false);
@@ -177,6 +181,7 @@ impl crate::app::State {
         if self.rendering.is_some()
             && let Some(w) = &mut self.render_watch
         {
+            if w.stopping() { return }
             let on = !w.paused();
             w.set_paused(on);
             self.notice = Some(if on { "Render paused" } else { "Rendering…" }.into());
@@ -189,6 +194,8 @@ impl crate::app::State {
             && let Some(w) = &mut self.render_watch
         {
             w.stop();
+            self.render_queue_running = false;
+            self.notice = Some("Stopping render…".into());
         }
     }
 
@@ -256,7 +263,7 @@ impl Watcher {
 
     /// Wait out a pause before publishing progress, even on the first chunk.
     pub fn step(&mut self, p: f32) -> bool {
-        self.pace.wait(p / 0.85);
+        self.pace.wait(p / 0.85, &self.control);
         while self.control.paused.load(Ordering::Relaxed) && !self.stopped() {
             std::thread::sleep(Duration::from_millis(20));
         }
@@ -328,11 +335,12 @@ impl Pace {
     }
 
     /// Wait until the share `done` of the job is due.
-    pub fn wait(&self, done: f32) {
+    fn wait(&self, done: f32, control: &Control) {
         let Some(x) = self.limit else { return };
         let due = std::time::Duration::from_secs_f64((self.secs * done.clamp(0.0, 1.0) as f64 / x).max(0.0));
-        if let Some(rest) = due.checked_sub(self.began.elapsed()) {
-            std::thread::sleep(rest);
+        while let Some(rest) = due.checked_sub(self.began.elapsed()) {
+            if control.stopped.load(Ordering::Relaxed) { break }
+            std::thread::sleep(rest.min(Duration::from_millis(20)));
         }
     }
 }

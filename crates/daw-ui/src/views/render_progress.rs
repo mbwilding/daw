@@ -16,6 +16,7 @@ const WAVE_H: f32 = 132.0;
 pub fn view(s: &State, w: &Watch) -> El {
     let running = s.rendering.is_some() && w.took.is_none();
     let title = match (running, w.paused(), w.stopped) {
+        (true, _, _) if w.stopping() => "Stopping render…",
         (true, true, _) => "Render paused",
         (true, false, _) => "Rendering",
         (false, _, true) => "Render stopped",
@@ -125,7 +126,9 @@ fn footer(s: &State, w: &Watch, running: bool) -> El {
         s.settings.close_render_window = !s.settings.close_render_window;
         s.save_settings();
     });
-    let buttons: Vec<El> = if running {
+    let buttons: Vec<El> = if running && w.stopping() {
+        vec![kit::text_button("render-progress-hide", "Hide", None).on_press(State::close_render_window)]
+    } else if running {
         vec![
             kit::text_button("render-progress-hide", "Hide", None).help("Keep rendering out of sight; File > Show render progress brings it back").on_press(State::close_render_window),
             kit::text_button("render-progress-stop", "Stop", None).on_press(State::stop_render),

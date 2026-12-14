@@ -121,13 +121,13 @@ pub fn render<K: Keep>(project: &Project, rate: u32, catalog: &daw_host::Catalog
 
 /// Render from `start` to `end` seconds, and `tail` seconds on for effects to ring out.
 pub fn render_range<K: Keep>(project: &Project, rate: u32, catalog: &daw_host::Catalog, clips: impl Fn(&Path) -> Option<Arc<Clip>>, span: (f64, f64), tail: f64, progress: impl FnMut(&Chunk<'_>) -> K) -> Vec<f32> {
-    run(project, rate, catalog, clips, span, tail, (&[], false), progress).0
+    render_interruptible(project, rate, catalog, clips, span, tail, (&[], false), || false, progress).unwrap_or_default().0
 }
 
 /// [`render_range`] with every channel the master carries, interleaved: as many as the
 /// project's master has.
 pub fn render_master<K: Keep>(project: &Project, rate: u32, catalog: &daw_host::Catalog, clips: impl Fn(&Path) -> Option<Arc<Clip>>, span: (f64, f64), tail: f64, progress: impl FnMut(&Chunk<'_>) -> K) -> Vec<f32> {
-    run(project, rate, catalog, clips, span, tail, (&[], true), progress).0
+    render_interruptible(project, rate, catalog, clips, span, tail, (&[], true), || false, progress).unwrap_or_default().0
 }
 
 /// Render each of `tracks` as it leaves the track, after its effects, fader and pan, in one
@@ -135,11 +135,15 @@ pub fn render_master<K: Keep>(project: &Project, rate: u32, catalog: &daw_host::
 /// interleaved stereo lined up with the timeline.
 #[allow(clippy::too_many_arguments)]
 pub fn render_stems<K: Keep>(project: &Project, rate: u32, catalog: &daw_host::Catalog, clips: impl Fn(&Path) -> Option<Arc<Clip>>, span: (f64, f64), tail: f64, tracks: &[TrackId], progress: impl FnMut(&Chunk<'_>) -> K) -> Vec<Vec<f32>> {
-    run(project, rate, catalog, clips, span, tail, (tracks, false), progress).1
+    render_interruptible(project, rate, catalog, clips, span, tail, (tracks, false), || false, progress).unwrap_or_default().1
 }
 
+/// Render a master or stems. Cancellation discards partial buffers and checks
+/// between plugin loads, before reserving output storage and between blocks.
+/// An in-flight plugin call must return before its instance can be released.
 #[allow(clippy::too_many_arguments)]
-fn run<K: Keep>(project: &Project, rate: u32, catalog: &daw_host::Catalog, clips: impl Fn(&Path) -> Option<Arc<Clip>>, (start, end): (f64, f64), tail: f64, (tracks, wide): (&[TrackId], bool), mut progress: impl FnMut(&Chunk<'_>) -> K) -> (Vec<f32>, Vec<Vec<f32>>) {
+pub fn render_interruptible<K: Keep>(project: &Project, rate: u32, catalog: &daw_host::Catalog, clips: impl Fn(&Path) -> Option<Arc<Clip>>, (start, end): (f64, f64), tail: f64, (tracks, wide): (&[TrackId], bool), stopped: impl Fn() -> bool, mut progress: impl FnMut(&Chunk<'_>) -> K) -> Option<(Vec<f32>, Vec<Vec<f32>>)> {
+    if stopped() { return None }
     let mut project = Project { metronome: false, looping: false, ..daw_core::play::playable(project).into_owned() };
     let channels = if wide { project.master.pairs() as usize * 2 } else { 2 };
     project.master.outputs = (0..channels as u16 / 2).map(|k| daw_core::HwOut { from: k as u8, ..daw_core::HwOut::new(k) }).collect();
@@ -157,7 +161,8 @@ fn run<K: Keep>(project: &Project, rate: u32, catalog: &daw_host::Catalog, clips
     engine.set_catalog(catalog.clone());
     // Before the graph is built, so it comes with every stretcher a play rate keeping the pitch needs.
     engine.set_rate(1.0, project.preserve_pitch);
-    engine.sync(&project, clips);
+    engine.sync_until(&project, clips, &stopped);
+    if stopped() { return None }
     if !engine.failed.is_empty() {
         let reasons: std::collections::BTreeSet<_> = engine.failed.values().map(String::as_str).collect();
         log::warn!("Rendering with {} unavailable plug-in instances: {}", engine.failed_plugin_count(), reasons.into_iter().collect::<Vec<_>>().join(", "));
@@ -167,8 +172,10 @@ fn run<K: Keep>(project: &Project, rate: u32, catalog: &daw_host::Catalog, clips
     let (spans, samples) = processor.prepare_export();
     let _pins: Vec<_> = spans.iter().map(|s| s.clip.pin()).chain(samples.iter().map(|c| c.pin())).collect();
     for c in &samples {
+        if stopped() { return None }
         let _ = c.ensure(0..c.frames());
     }
+    if stopped() { return None }
     let latencies: Vec<usize> = tracks.iter().map(|&t| engine.track_latency(t)).collect();
     let lead = engine.latency();
     let skip = latencies.iter().copied().fold(lead, usize::max);
@@ -182,6 +189,7 @@ fn run<K: Keep>(project: &Project, rate: u32, catalog: &daw_host::Catalog, clips
     let mut scratch = vec![0.0f32; CHUNK.min(frames + skip) * channels];
     let mut at = first;
     for k in 0..chunks {
+        if stopped() { return None }
         let chunk = &mut scratch[..(frames + skip - k * CHUNK).min(CHUNK) * channels];
         if k > 0 {
             at = processor.position();
@@ -198,8 +206,8 @@ fn run<K: Keep>(project: &Project, rate: u32, catalog: &daw_host::Catalog, clips
         engine.poll();
         let (offset, audio) = master_window(chunk, channels, k * CHUNK, lead, frames);
         if tracks.is_empty() { out.extend_from_slice(audio); }
-        if !progress(&Chunk { done: (k + 1) as f32 / chunks as f32, audio, channels, at: offset, frames }).keep() {
-            break;
+        if !progress(&Chunk { done: (k + 1) as f32 / chunks as f32, audio, channels, at: offset, frames }).keep() || stopped() {
+            return None;
         }
     }
     let stems = processor
@@ -214,12 +222,32 @@ fn run<K: Keep>(project: &Project, rate: u32, catalog: &daw_host::Catalog, clips
         })
         .collect();
     if tracks.is_empty() { out.resize(frames * channels, 0.0); }
-    (out, stems)
+    Some((out, stems))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cancellation_discards_partial_stems_and_allows_another_render() {
+        let mut p = Project::default();
+        let track = p.new_track();
+        let ids = [track.id];
+        p.tracks.push(track);
+        let catalog = daw_host::Catalog::default();
+        for last in [1, 3, 12] {
+            let mut count = 0;
+            let out = render_interruptible(&p, 48000, &catalog, |_| None, (0., 1.), 0., (&ids, false), || false, |_| {
+                count += 1;
+                count != last
+            });
+            assert!(out.is_none());
+            assert_eq!(count, last);
+        }
+        let out = render_stems(&p, 48000, &catalog, |_| None, (0., 1.), 0., &ids, |_| {});
+        assert_eq!(out[0].len(), 96_000);
+    }
 
     #[test]
     fn master_window_skips_whole_latency_blocks_and_stem_padding() {

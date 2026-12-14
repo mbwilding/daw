@@ -40,7 +40,7 @@ pub use instrument::source_audio;
 pub use perf::{FxCost, Performance, TrackCost};
 pub use processor::{Captured, Feed, Lead, LiveMidi, Processor, SCRUB_SEGMENT, ScrubMode};
 pub use record::{LIVE_FRAMES, Live, LiveTake, MAX_INPUTS, RecordPlan, RecordTarget, Recording, Speed};
-pub use render::{Chunk, Keep, TAIL_SECS, clips, interleaved_clip, needs_render, render, render_master, render_range, render_stems, subproject};
+pub use render::{Chunk, Keep, TAIL_SECS, clips, interleaved_clip, needs_render, render, render_interruptible, render_master, render_range, render_stems, subproject};
 pub use daw_host;
 
 use daw_core::{Project, TrackId};
@@ -518,6 +518,11 @@ impl Engine {
     /// Recompile the render graph from the project and hand it to the audio thread. `clips`
     /// gives the decoded audio for a path; items whose audio isn't ready stay silent.
     pub fn sync(&mut self, project: &Project, clips: impl Fn(&Path) -> Option<Arc<Clip>>) {
+        self.sync_until(project, clips, &|| false);
+    }
+
+    // A canceled offline engine is discarded. Never abort a live graph replacement.
+    fn sync_until(&mut self, project: &Project, clips: impl Fn(&Path) -> Option<Arc<Clip>>, stopped: &dyn Fn() -> bool) {
         let playable = daw_core::play::playable(project);
         let project: &Project = &playable;
         self.generation += 1;
@@ -586,6 +591,7 @@ impl Engine {
                 o.queue.push_back(Startup { slot: slot.clone(), channels, factor });
                 return None;
             }
+            if offline && stopped() { return None }
             match start_plugin(catalog, slot, (rate, channels, factor), offline) {
                 Ok((plugin, run)) => {
                     hosted.insert(key, plugin);
@@ -601,6 +607,7 @@ impl Engine {
             o.ready.clear();
             if o.queue.is_empty() { *opening = None; }
         }
+        if offline && stopped() { return }
         g.click = graph::ClickSpec::new(&self.metronome, rate, &clips);
         graph::extra_outs(&mut g, &|key| hosted.get(&key).map_or(0, |p| p.extra_pairs()));
         // A live bypass must not resize the delay lines on parallel tracks. Keep the
@@ -1950,15 +1957,52 @@ mod tests {
         }
     }
 
-    #[test]
-    #[ignore = "requires DAW_QA_RPP, DAW_QA_CATALOG and installed plugins"]
-    fn profile_live_project() {
-        use std::time::{Duration, Instant};
+    fn use_test_plugin_worker() {
         daw_host::sandbox::set_launcher(|| {
             let mut child = std::process::Command::new(std::env::current_exe().unwrap());
             child.args(["tests::profile_plugin_worker", "--exact", "--ignored", "--nocapture", "--test-threads=1"]);
             child
         });
+    }
+
+    #[test]
+    #[ignore = "requires DAW_QA_RPP, DAW_QA_CATALOG and installed plugins"]
+    fn stop_render_during_plugin_startup_and_restart() {
+        use_test_plugin_worker();
+        let p = daw_core::file::open(Path::new(&std::env::var_os("DAW_QA_RPP").unwrap())).unwrap();
+        let catalog = daw_host::Catalog::load(Path::new(&std::env::var_os("DAW_QA_CATALOG").unwrap()));
+        let mut clips = std::collections::HashMap::new();
+        let rate = 44_100;
+        for file in p.tracks.iter().flat_map(|t| &t.items).filter_map(|i| i.source_key()) {
+            clips.entry(file.clone()).or_insert_with(|| daw_media::decode(&file, rate).ok().map(Arc::new));
+        }
+        let source = |path: &Path| clips.get(path).cloned().flatten();
+        let checks = std::cell::Cell::new(0);
+        let early = render_interruptible(&p, rate, &catalog, source, (0., p.end()), 0., (&[], false), || {
+            checks.set(checks.get() + 1);
+            checks.get() >= 12
+        }, |_| -> bool { panic!("Reached audio processing despite canceling during startup") });
+        assert!(early.is_none());
+        eprintln!("Stopped during startup after {} checks", checks.get());
+        let mut progress = 0.;
+        let partial = render_interruptible(&p, rate, &catalog, source, (60., 62.), 0., (&[], false), || false, |c| {
+            progress = c.done;
+            c.done < 0.5
+        });
+        assert!(partial.is_none() && progress >= 0.5);
+        eprintln!("Stopped during processing at {progress}");
+        let audio = render_range(&p, rate, &catalog, source, (60., 61.), 0., |_| {});
+        assert_eq!(audio.len(), 88200);
+        assert!(peak(&audio) > 0.0001);
+        #[cfg(windows)]
+        daw_host::shutdown_vst3();
+    }
+
+    #[test]
+    #[ignore = "requires DAW_QA_RPP, DAW_QA_CATALOG and installed plugins"]
+    fn profile_live_project() {
+        use std::time::{Duration, Instant};
+        use_test_plugin_worker();
         let mut p = daw_core::file::open(Path::new(&std::env::var_os("DAW_QA_RPP").unwrap())).unwrap();
         p.looping = false;
         let rate = 44_100;
