@@ -131,8 +131,8 @@ pub fn feel_selector(current: Feel, compact: bool, set: fn(&mut crate::app::Stat
     rune_ui::row().gap(if compact { 1.0 } else { 3.0 }).children(Feel::ALL.into_iter().map(|feel| {
         let name = feel.name();
         let label = if compact { &name[..1] } else { name };
-        crate::kit::chip(&format!("{key}-feel-{name}"), label, current == feel, color, format!("{name} grid"), if compact { 28.0 } else { 88.0 })
-            .h(if compact { 26.0 } else { 24.0 })
+        crate::kit::chip(&format!("{key}-feel-{name}"), label, current == feel, color, format!("{name} grid"), if compact { 24.0 } else { 88.0 })
+            .h(if compact { 22.0 } else { 24.0 })
             .help(name)
             .on_press(move |s: &mut crate::app::State| set(s, feel))
     }))

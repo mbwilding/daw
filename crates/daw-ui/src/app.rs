@@ -3779,7 +3779,7 @@ pub fn run(options: Options) {
         min_size: Some((1100.0, 720.0)),
         ..AppSpec::new("daw", WINDOW_SIZE, State::new, view)
     };
-    rune_ui::App::new(spec).on_close_request(|s, _| s.request_exit()).titlebar(rune_ui::Titlebar::new(66.0).own_frame(true)).in_window_popup_menus(true).on_popup_menu(crate::popup::open).on_key_capture(on_key_capture).on_window(crate::windows::set_main).args(rune).run();
+    rune_ui::App::new(spec).on_close_request(|s, _| s.request_exit()).titlebar(rune_ui::Titlebar::new(56.0).own_frame(true)).in_window_popup_menus(true).on_popup_menu(crate::popup::open).on_key_capture(on_key_capture).on_window(crate::windows::set_main).args(rune).run();
 }
 
 #[cfg(test)]

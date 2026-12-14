@@ -260,7 +260,7 @@ fn expand(s: &mut State, tx: &mut Tx) {
     let mut options = WindowOptions::default();
     options.min_size = Some((380.0, 236.0));
     let spec = SharedWindowSpec::new("tuner-window", "Tuner", (564.0, 288.0), expanded)
-        .titlebar(rune_ui::Titlebar::new(60.0).own_frame(true))
+        .titlebar(rune_ui::Titlebar::new(52.0).own_frame(true))
         .options(options)
         .centered()
         .on_key_capture(|s, key, _| {
@@ -305,7 +305,7 @@ fn expanded(s: &State, cx: &mut Cx<State>) -> El {
         (Some(hz), Some(c)) => format!("{hz:.2} Hz    {c:+.1} ct"),
         _ => "Waiting for signal".into(),
     };
-    cx.titlebar_height(60.0 * s.settings.ui_zoom());
+    cx.titlebar_height(52.0 * s.settings.ui_zoom());
     let chrome = cx.chrome_insets();
     let header = row().window_drag().pl(chrome.leading).pr(chrome.trailing).w_full().center_y().gap(10.0)
         .children(crate::windows::caption_tiles(chrome, w, [24.0, 12.0]))
@@ -363,8 +363,8 @@ pub(crate) fn view(s: &State) -> Option<El> {
             .child(text(if enabled && !available { "No input" } else { "Tuner" }).font(NAME).color(color))
     };
     let scale = gauge(WIDTH - 20.0, 14.0, cents, color);
-    Some(rune_ui::col().key("tuner").size(WIDTH, crate::views::toolbar::READOUT_H).center().gap(4.0).fill(WELL()).hover_fill(fg(0.07))
-        .radius(11.0).border(1.0,if enabled {color.alpha(0.4)}else{fg(0.07)})
+    Some(rune_ui::col().key("tuner").size(WIDTH, crate::views::toolbar::READOUT_H).center().gap(2.0).fill(WELL()).hover_fill(fg(0.07))
+        .radius(7.0).border(1.0,if enabled {color.alpha(0.4)}else{fg(0.07)})
         .role("button").label(format!("Tuner · {detail}"))
         .help(format!("Tuner · {detail} · A4 {reference} Hz\nLeft is flat, right is sharp. Click to expand. Right-click for input and calibration."))
         .child(face).child(scale)

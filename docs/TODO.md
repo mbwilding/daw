@@ -17,7 +17,7 @@ Captured December 14, 2026. Check items off after verifying the behavior. Start 
 
 ## Navigation and editing
 
-- [ ] Compact the desktop toolbar, title buttons, secondary controls and project tabs.
+- [x] Compact the desktop toolbar, title buttons, secondary controls and project tabs.
 
 - [x] Move Auto Edit beside Snap and S/T/D and show the track count in the arranger header.
 

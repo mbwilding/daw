@@ -13,7 +13,7 @@ thread_local! {
     static MAIN: RefCell<Option<WindowHandle>> = const { RefCell::new(None) };
 }
 
-pub(crate) const CONTROL: f32 = 36.0;
+pub(crate) const CONTROL: f32 = 28.0;
 
 /// Back the Windows caption glyphs with the same tiles as the neighboring pin and dock.
 /// Rune owns the full hit boxes, Snap Layouts, restore glyph and red close hover.
@@ -27,7 +27,7 @@ pub(crate) fn caption_tiles(chrome: rune_ui::ChromeInsets, width: f32, inset: [f
     let y = (chrome.height - side) * 0.5 - inset[1];
     Some(row().key("caption-tiles").absolute(x, y).size(chrome.trailing, side)
         .children((0..3).map(|_| row().size(cell, side).center()
-            .child(el().size(side, side).radius(8.0).fill(fg(0.045)).border(1.0, fg(0.065))))))
+            .child(el().size(side, side).radius(6.0).fill(fg(0.045)).border(1.0, fg(0.065))))))
 }
 
 /// Keep the main window's handle, from `App::on_window`.
@@ -182,7 +182,7 @@ impl State {
             options.physical_size = Some((f.w, f.h));
         }
         let spec = SharedWindowSpec::new(key(p), format!("{} · daw", p.name()), p.window_size(), view_for(p))
-            .titlebar(rune_ui::Titlebar::new(44.0).own_frame(true))
+            .titlebar(rune_ui::Titlebar::new(38.0).own_frame(true))
         .options(options)
             .on_key(crate::app::on_key)
             .on_key_capture(crate::app::on_key_capture)
@@ -438,13 +438,13 @@ pub fn window_view(s: &State, cx: &mut Cx<State>, p: Panel) -> El {
         Panel::Mixer => mixer::view(s, mixer::Geo::fit(cx.layout_size("mixer"), cx.layout_size("fader-well").map(|[_, h]| h - 16.0), s.project.tracks.len())),
         other => dock::body(s, other, mixer::Geo::fit(None, None, s.project.tracks.len())),
     };
-    cx.titlebar_height(44.0 * s.settings.ui_zoom());
+    cx.titlebar_height(38.0 * s.settings.ui_zoom());
     let chrome = cx.chrome_insets();
     let pinned = s.pinned_panels.contains(&p);
     let bar = row().window_drag().w_full()
         .key("window-bar")
         .children(caption_tiles(chrome, cx.window_size().0, [0.0; 2]))
-        .h(44.0)
+        .h(38.0)
         .pl(14.0 + chrome.leading).pr(8.0 + chrome.trailing)
         .gap(8.0)
         .center_y()

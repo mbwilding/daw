@@ -5,11 +5,11 @@ use crate::theme::*;
 use daw_core::tempo;
 use rune_ui::{El, PopupMenu, Tx, col, el, row, text};
 
-pub(crate) const READOUT_H: f32 = 56.0;
+pub(crate) const READOUT_H: f32 = 46.0;
 use crate::windows::CONTROL;
 
 fn logo() -> El {
-    row().size(CONTROL, CONTROL).center().gap(2.0).radius(11.0).gradient(hex(0x1A2030), hex(0x0E1118)).border(1.0, fg(0.1)).children(
+    row().size(CONTROL, CONTROL).center().gap(2.0).radius(7.0).gradient(hex(0x1A2030), hex(0x0E1118)).border(1.0, fg(0.1)).children(
         [(CYAN(), 10.0), (VIOLET(), 18.0), (TEAL(), 13.0), (hex(0xFF5C8A), 7.0)].into_iter().map(|(c, h)| el().size(3.0, h).radius(1.5).fill(c).box_shadow(glow(c, 6.0, 0.8))),
     )
 }
@@ -66,14 +66,14 @@ fn transport(s: &State) -> El {
     let size = [CONTROL; 2];
     let playing = s.playing;
     row()
-        .gap(8.0)
-        .child(icon_button("to-start", icon::TO_START, size, None, "Go to start").on_press(|s: &mut State| s.seek(0.0)).on_secondary_press(transport_context))
-        .child(icon_button("stop", icon::STOP, size, None, "Stop").on_press(|s: &mut State| s.stop()).on_secondary_press(transport_context))
-        .child(icon_button("play", if playing { icon::PAUSE } else { icon::PLAY }, size, playing.then_some(CYAN()), if playing { "Pause" } else { "Play" }).on_press(|s: &mut State| s.play_pause()).on_secondary_press(transport_context))
-        .child(icon_button("record", icon::RECORD, size, s.is_recording().then_some(REC()), if s.is_recording() { "Stop recording (Ctrl+R)" } else { "Record (Ctrl+R)" }).on_press(|s: &mut State| s.toggle_record()).on_secondary_press(transport_context))
-        .child(icon_button("loop", icon::LOOP, size, s.project.looping.then_some(AMBER()), "Loop").on_press(|s: &mut State| s.toggle_loop()).on_secondary_press(transport_context))
+        .gap(5.0)
+        .child(icon_button("to-start", icon::TO_START, size, None, "Go to start").radius(6.0).on_press(|s: &mut State| s.seek(0.0)).on_secondary_press(transport_context))
+        .child(icon_button("stop", icon::STOP, size, None, "Stop").radius(6.0).on_press(|s: &mut State| s.stop()).on_secondary_press(transport_context))
+        .child(icon_button("play", if playing { icon::PAUSE } else { icon::PLAY }, size, playing.then_some(CYAN()), if playing { "Pause" } else { "Play" }).radius(6.0).on_press(|s: &mut State| s.play_pause()).on_secondary_press(transport_context))
+        .child(icon_button("record", icon::RECORD, size, s.is_recording().then_some(REC()), if s.is_recording() { "Stop recording (Ctrl+R)" } else { "Record (Ctrl+R)" }).radius(6.0).on_press(|s: &mut State| s.toggle_record()).on_secondary_press(transport_context))
+        .child(icon_button("loop", icon::LOOP, size, s.project.looping.then_some(AMBER()), "Loop").radius(6.0).on_press(|s: &mut State| s.toggle_loop()).on_secondary_press(transport_context))
         .child(ripple_button(s, size))
-        .child(icon_button("metronome", icon::METRONOME, size, s.project.metronome.then_some(VIOLET()), "Metronome").help("Metronome: right click for its sound").on_press(|s: &mut State| s.toggle_metronome()).on_secondary_press(|s: &mut State, _, _| s.metronome_open = !s.metronome_open))
+        .child(icon_button("metronome", icon::METRONOME, size, s.project.metronome.then_some(VIOLET()), "Metronome").help("Metronome: right click for its sound").radius(6.0).on_press(|s: &mut State| s.toggle_metronome()).on_secondary_press(|s: &mut State, _, _| s.metronome_open = !s.metronome_open))
 }
 
 /// The transport buttons' right click menu, as REAPER's: the Transport menu.
@@ -91,7 +91,7 @@ fn ripple_button(s: &State, size: [f32; 2]) -> El {
         Mode::PerTrack => (icon::RIPPLE_ONE, Some(TEAL())),
         Mode::AllTracks => (icon::RIPPLE_ALL, Some(TEAL())),
     };
-    icon_button("ripple", face, size, tint, mode.label())
+    icon_button("ripple", face, size, tint, mode.label()).radius(6.0)
         .help(format!("{}: click to change (Alt+P), right click for options", mode.label()))
         .on_press(|s: &mut State| s.set_ripple(None))
         .on_secondary_press(|s: &mut State, at, tx: &mut Tx| {
@@ -123,13 +123,13 @@ fn time(s: &State, compact: bool) -> El {
         .key("time-panel")
         .h(READOUT_H)
         .gap(if compact { 7.0 } else { 16.0 })
-        .py(7.0)
-        .px(if compact { 8.0 } else { 16.0 })
-        .radius(11.0)
+        .py(3.0)
+        .px(if compact { 8.0 } else { 12.0 })
+        .radius(7.0)
         .fill(WELL())
         .border(1.0, fg(0.07))
         .center_y()
-        .child(col().gap(4.0).w(128.0).child(text("1.1.000").key("bbt").font(MONO_BIG).color(CYAN_TEXT()).live_text(&s.lives.bbt)).child(clock(s)))
+        .child(col().gap(1.0).w(128.0).child(text("1.1.000").key("bbt").font(MONO_BIG).color(CYAN_TEXT()).live_text(&s.lives.bbt)).child(clock(s)))
         .child(vrule(34.0))
         .child(tempo_control(s, bpm))
         .child(tap)
@@ -272,7 +272,7 @@ fn status(s: &State, summarize: bool, compact: bool) -> El {
         .child(text("CPU").font(MONO).color(DIM()))
         .children((!compact).then(|| kit::meter::horizontal(&s.lives.cpu_bar, 44.0, 5.0, TEAL())))
         .child(text("0%").key("cpu").font(MONO).color(DIM()).w(32.0).live_text(&s.lives.cpu));
-    let mut p = pill().key("status").h(CONTROL).radius(9.0).role("button").label("Audio device settings").hover_fill(fg(0.06))
+    let mut p = pill().key("status").h(CONTROL).radius(6.0).role("button").label("Audio device settings").hover_fill(fg(0.06))
         .help(format!("{summary} · Click for Audio Settings"))
         .on_press(|s: &mut State| s.open_audio_settings())
         .on_secondary_press(|s: &mut State, _, _| s.open_audio_settings());
@@ -289,7 +289,7 @@ fn snap_button(s: &State) -> El {
     let on = s.snap;
     let toggle = row()
         .key("snap-toggle")
-        .size(38.0, 26.0)
+        .size(38.0, 22.0)
         .center()
         .radius(7.0)
         .fill(if on { AMBER().alpha(0.16) } else { fg(0.0) })
@@ -300,7 +300,7 @@ fn snap_button(s: &State) -> El {
         .child(text("Snap").font(SMALL).color(if on { AMBER_TEXT() } else { FAINT() }));
     let pick = row()
         .key("snap")
-        .size(60.0, 26.0)
+        .size(60.0, 22.0)
         .center()
         .radius(7.0)
         .hover_fill(fg(0.08))
@@ -314,7 +314,7 @@ fn snap_button(s: &State) -> El {
             });
         })
         .child(text(format!("1/{} ▾", grid.div)).font(MONO).color(if on { AMBER_TEXT() } else { FAINT() }));
-    row().h(28.0).padding(1.0).gap(1.0).center_y().radius(8.0).fill(fg(0.04)).border(1.0, fg(0.08)).child(toggle).child(pick)
+    row().h(24.0).padding(1.0).gap(1.0).center_y().radius(8.0).fill(fg(0.04)).border(1.0, fg(0.08)).child(toggle).child(pick)
 }
 
 /// Changing the division keeps the selected straight, triplet or dotted feel.
@@ -324,13 +324,13 @@ fn editing_tools(s: &State, pad: f32) -> El {
     let feel = crate::grid::feel_selector(s.grid.feel, true, |s, feel| {
         menus::run(s, menus::Cmd::GridFeel(feel));
     });
-    row().key("editing-tools").w_full().px(pad).h(40.0).gap(12.0).center_y()
+    row().key("editing-tools").w_full().px(pad).h(34.0).gap(10.0).center_y()
         .child(row().pb(6.0).gap(6.0).center_y().child(snap_button(s))
             .child(row().padding(1.0).radius(8.0).fill(fg(0.04)).border(1.0, fg(0.08)).child(feel))
             .child(crate::tighten::panel_button(s)))
         .children((!colors).then(|| el().grow(1.0)))
         .children(colors.then(|| super::track_colors::view(s).cache()))
-        .children(detached.then(|| row().pb(6.0).child(kit::text_button("panels-menu", "Panels ▾", None).h(28.0)
+        .children(detached.then(|| row().pb(6.0).child(kit::text_button("panels-menu", "Panels ▾", None).h(24.0)
             .help("Open a tool or bring its window forward")
             .on_press(|s: &mut State, tx: &mut rune_ui::Tx| {
                 use crate::app::Dock;
@@ -350,9 +350,9 @@ pub fn view(s: &State, width: f32, chrome: rune_ui::ChromeInsets) -> El {
     let dirty = if s.history.dirty() { " •" } else { "" };
     let available = width - if s.collab.is_some() { 120.0 } else { 0.0 };
     let compact = available < 1300.0;
-    let stacked = available < 860.0;
+    let stacked = available < 790.0;
     // Keep both readouts together whenever the transport row can fit them.
-    let tuner_below = stacked && total >= 840.0 && !s.settings.hide_tuner;
+    let tuner_below = stacked && total >= 760.0 && !s.settings.hide_tuner;
     let title = format!("{}{dirty}", s.project.name);
     let brand = if compact {
         row().gap(6.0).center_y().help(title.clone()).child(logo())
@@ -362,7 +362,7 @@ pub fn view(s: &State, width: f32, chrome: rune_ui::ChromeInsets) -> El {
         row().gap(10.0).center_y().child(logo()).child(text("daw").font(TITLE).color(TEXT())).child(text("/").font(BODY).color(SUBTLE())).child(text(title).font(BODY).color(TEXT_2()).max_w(200.0).truncate())
     };
     // Only the first row shares the system caption. Interactive children keep their presses.
-    let pad = if compact { 8.0 } else { 16.0 };
+    let pad = if compact { 8.0 } else { 12.0 };
     let head = row().key("toolbar-head").w_full().window_drag()
         .pl(pad + chrome.leading).pr(pad + chrome.trailing).py(5.0)
         .center_y().gap(if compact { 8.0 } else { 12.0 })
@@ -373,7 +373,7 @@ pub fn view(s: &State, width: f32, chrome: rune_ui::ChromeInsets) -> El {
         .children((!tuner_below).then(|| crate::tuner::view(s)).flatten())
         .child(el().grow(1.0)).children(crate::views::collab::pill(s)).child(status(s, summarize, compact));
     col().key("toolbar").w_full()
-        .gap(4.0).fill(PANEL().alpha(0.78)).backdrop_blur(crate::theme::blur(18.0)).child(head)
+        .gap(2.0).fill(PANEL().alpha(0.78)).backdrop_blur(crate::theme::blur(18.0)).child(head)
         .children(stacked.then(|| crate::kit::scroll_bar_x(row().key("transport-row").w_full().px(pad).pb(5.0).center_y().gap(8.0).scroll_x()
             .child(transport(s)).child(el().grow(1.0)).child(time(s, true))
             .children(tuner_below.then(|| crate::tuner::view(s)).flatten()))))
@@ -460,7 +460,7 @@ mod tests {
             let mut chrome = rune_ui::ChromeInsets::default();
             chrome.leading = leading;
             chrome.trailing = trailing;
-            chrome.height = 66.0;
+            chrome.height = 56.0;
             rt.set_chrome_insets(chrome);
             rt.frame(0.0);
             rt.frame(0.016);

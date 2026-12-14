@@ -234,17 +234,17 @@ pub fn strip(s: &State) -> Option<El> {
         let active = i == s.tabs.current;
         let name = if p.name.is_empty() { "Untitled" } else { &p.name };
         let label = format!("{name}{}", if h.dirty() { " •" } else { "" });
-        row().center_y().gap(4.).radius(7.).pl(6.).pr(3.).h(28.)
+        row().center_y().gap(4.).radius(7.).pl(6.).pr(3.).h(24.)
             .fill(if active { CYAN().alpha(0.14) } else { fg(0.035) })
             .child(text(label).key(format!("project-tab-{i}")).font(NAME).color(if active { CYAN() } else { TEXT_2() })
-                .px(6.).py(4.).max_w(220.).truncate().cursor(rune_ui::Cursor::Pointer)
+                .px(6.).py(2.).max_w(220.).truncate().cursor(rune_ui::Cursor::Pointer)
                 .on_press(move |s: &mut State| s.switch_tab(i)))
             .children(active.then(|| kit::ghost_button("close-project-tab", kit::icon::CLOSE, 22., "Close project tab")
                 .on_press(|s: &mut State| s.request_tab_close())))
     });
-    Some(row().w_full().gap(6.).px(10.).py(4.).center_y()
+    Some(row().w_full().gap(6.).px(10.).py(3.).center_y()
         .child(kit::scroll_bar_x(row().key("project-tabs").gap(5.).min_w(0.).shrink().scroll_x().children(tabs)))
-        .child(kit::text_button("new-project-tab", "+", None).help("New project tab").on_press(|s: &mut State| s.new_tab())))
+        .child(kit::text_button("new-project-tab", "+", None).size(24., 24.).px(0.).radius(6.).help("New project tab").on_press(|s: &mut State| s.new_tab())))
 }
 
 pub fn confirmation(s: &State) -> El {
