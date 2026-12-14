@@ -10,7 +10,13 @@ use daw_core::fx::{Builtin, Oversampling};
 use daw_core::{FxSlot, TrackId};
 use rune_ui::{Color, DragPayload, El, ElementShader, LineCap, Path, PopupItem, PopupMenu, ShaderSpec, Shape, Tx, canvas, col, el, row, text};
 
-const MIN_LANE: f32 = 148.0;
+const MIN_LANE: f32 = 118.0;
+const AUTO_LANE: f32 = 148.0;
+pub(super) const MIN_PANE: f32 = MIN_LANE + 2. * PAD + 14.;
+
+pub(super) fn max_pane(width: f32) -> f32 {
+    (width - 360.).min(width * 0.72).max(MIN_PANE)
+}
 const LANE_GAP: f32 = 12.0;
 const PAD: f32 = 6.0;
 const IO: f32 = 18.0;
@@ -133,7 +139,7 @@ pub struct Grid {
 
 /// Widen the path as branches appear, leaving the editor useful space.
 /// A deeper graph scrolls inside the same full-height viewport.
-pub(super) fn panel_grid(chain: &[FxSlot], width: f32, room: f32) -> (f32, Grid) {
+pub(super) fn panel_grid(chain: &[FxSlot], width: f32, room: f32, saved: Option<f32>) -> (f32, Grid) {
     // Use a common lane width so controls and ports do not jump from row to row.
     let preferred = chain.iter().map(|slot| {
         let badge = if slot.oversample.max(slot.container_oversample) == Oversampling::Off { 0.0 } else { 32.0 };
@@ -144,11 +150,14 @@ pub(super) fn panel_grid(chain: &[FxSlot], width: f32, room: f32) -> (f32, Grid)
             _ => 13.,
         }).sum::<f32>();
         (76.0 + badge + label).ceil()
-    }).fold(MIN_LANE, f32::max).min(234.);
+    }).fold(AUTO_LANE, f32::max).min(234.);
     let pane = |lanes: usize| {
-        let lane = preferred.min((width * 0.24).max(MIN_LANE));
+        if let Some(w) = saved.filter(|w| w.is_finite()) {
+            return w.clamp(MIN_PANE, max_pane(width));
+        }
+        let lane = preferred.min((width * 0.24).max(AUTO_LANE));
         let needed = (lane + LANE_GAP) * lanes as f32 - LANE_GAP + 2. * PAD + 14.;
-        needed.min((width - 520.).min(width * 0.6).max(MIN_LANE + 2. * PAD + 14.))
+        needed.min((width - 520.).min(width * 0.6).max(AUTO_LANE + 2. * PAD + 14.))
     };
     let grid = layout(chain, |lanes| pane(lanes) - 14., room - 24.0 - 2.0 * (PAD + IO));
     (pane(grid.lanes), grid)
@@ -925,13 +934,13 @@ mod tests {
         let taller = layout(&chain, |_| 500., 1200.);
         assert_eq!(block_xy(&g, (2, 0)), block_xy(&taller, (2, 0)));
         assert_eq!(into(&taller, None)[1], 1200.);
-        let (pane, wide) = panel_grid(&chain, 1800., 740.);
+        let (pane, wide) = panel_grid(&chain, 1800., 740., None);
         assert_eq!(size(&wide)[0], pane - 14.);
-        assert_eq!(wide.bw, MIN_LANE);
+        assert_eq!(wide.bw, AUTO_LANE);
         let mut named = chain.clone();
         named[0].name = "A very long external plugin title".into();
-        assert!(panel_grid(&named, 1800., 740.).0 > pane);
-        let (pane, small) = panel_grid(&chain, 650., 200.);
+        assert!(panel_grid(&named, 1800., 740., None).0 > pane);
+        let (pane, small) = panel_grid(&chain, 650., 200., None);
         assert!(size(&small)[0] > pane);
         let delay = chain.iter().position(|s| s.name == "Delay").unwrap();
         assert_eq!((g.depth, g.lanes), (3, 2));

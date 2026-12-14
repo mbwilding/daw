@@ -253,6 +253,15 @@ fn mouse(s: &State) -> Vec<Row> {
     rows
 }
 
+fn fx_width(current: Option<f32>) -> PopupMenu {
+    let mut options = vec![("fx-width-auto".to_owned(), "Automatic".to_owned())];
+    let current = current.map(|w| w.round() as u16);
+    let mut widths = vec![144, 180, 240, 320, 420, 560];
+    if let Some(w) = current && !widths.contains(&w) { widths.push(w); widths.sort_unstable(); }
+    options.extend(widths.into_iter().map(|w| (format!("fx-width-{w}"), format!("{w} px"))));
+    PopupMenu::picker(options, &current.map_or_else(|| "fx-width-auto".into(), |w| format!("fx-width-{w}")))
+}
+
 fn workspace(s: &State) -> Vec<Row> {
     let settings = &s.settings;
     let midi = settings.midi_view;
@@ -261,6 +270,8 @@ fn workspace(s: &State) -> Vec<Row> {
         toggle("toggle-browser", "Show the browser sidebar", !settings.hide_browser),
         toggle("toggle-tempo", "Show tempo track", settings.show_tempo),
         choice("Ruler and transport secondary time unit", menus::clock_menu(s)),
+        Row::Group("FX chain"),
+        choice("FX chain width", fx_width(settings.sizes.fx_chain)),
         Row::Group("Bottom panel"),
         toggle("separate-panels", "Open tools in separate windows", s.separate_panels()),
         toggle("toggle-dock", "Show the bottom panel", !s.separate_panels() && !settings.hide_dock),
@@ -695,6 +706,7 @@ fn matches(page: &Page, group: &str, row: &Row, query: &str) -> bool {
         Row::Button { id, .. } if id == "audio-settings" => "asio driver buffer size sample rate input device output channel names work ahead automatic heavy mixes anticipative playback",
         Row::Toggle { id, .. } if id == "parent-colors" => "inherit inheritance nested folder children child tracks",
         Row::Toggle { id, .. } if id == "height-per-tab" => "dock size separate",
+        Row::Choice { title, .. } if title == "FX chain width" => "horizontal resize splitter divider plugin routing nodes automatic",
         Row::Button { id, .. } if id == "actions" => "keyboard shortcuts hotkeys mouse midi bindings macros triggers",
         Row::Button { id, .. } if id == "metronome-settings" => "click count in sound volume bars playback",
         Row::Button { id, .. } if id == "model-folder" => "nam guitar capture library path",
@@ -812,7 +824,7 @@ fn row_el(s: &State, fields: &[(String, TextEdit)], r: Row, n: usize) -> Option<
         }
         Row::Choice { title, menu, enabled } => {
             let value = current(&menu).unwrap_or_default();
-            let key = format!("pref-choice-{n}");
+            let key = if title == "FX chain width" { "pref-fx-width".to_owned() } else { format!("pref-choice-{n}") };
             let anchor = key.clone();
             let face = kit::picker::face(&key, &value, 260.0).label(format!("{title}: {value}"));
             let face = if enabled {
@@ -1052,6 +1064,7 @@ mod tests {
         for query in ["snap to grid", "grid division", "grid triplet", "grid dotted"] {
             assert!(Window::Project.pages().iter().any(|p| !search_rows(&s, p, query).is_empty()), "missing {query}");
         }
+        assert!(Window::Preferences.pages().iter().any(|p| !search_rows(&s, p, "fx chain width").is_empty()));
         for (field, query) in queries {
             assert!(pages.iter().any(|(page, rows)| {
                 let mut group = "";
@@ -1060,6 +1073,23 @@ mod tests {
                     matches(page, group, row, query)
                 })
             }), "{field} missing from settings search for {query}");
+        }
+    }
+
+    #[test]
+    fn search_changes_and_resets_the_shared_fx_width() {
+        let spec = rune_ui::AppSpec::new("daw", (1600., 960.), State::new, crate::app::view);
+        let mut rt = rune_ui::App::new(spec).in_window_popup_menus(true).on_popup_menu(crate::popup::open)
+            .headless_runtime((1600., 960.), rune_ui::Env::new(true, 1.));
+        menus::pick(&mut rt.state, "settings-search", &mut Tx::default());
+        rt.state.actions.as_mut().unwrap().query = TextEdit::new("fx chain width");
+        let mut t = 0.2;
+        rt.frame(t);
+        for (id, width) in [("240", Some(240.)), ("auto", None)] {
+            crate::cursor::click_with(&mut rt, "pref-fx-width", Default::default(), &mut t);
+            rt.frame(t + 0.05);
+            crate::cursor::click_with(&mut rt, format!("popup-item-fx-width-{id}").as_str(), Default::default(), &mut t);
+            assert_eq!(rt.state.settings.sizes.fx_chain, width);
         }
     }
 

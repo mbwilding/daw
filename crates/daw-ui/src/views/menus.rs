@@ -745,6 +745,7 @@ pub enum Cmd {
     ToggleTrackColors,
     ParentColors,
     HeightPerTab,
+    FxChainWidth(Option<u16>),
     CloseAfterRender,
     LockPreset(bool),
     SaveSubfolder,
@@ -1232,6 +1233,10 @@ impl Cmd {
             "settings-search" => Cmd::SearchSettings,
             "parent-colors" => Cmd::ParentColors,
             "height-per-tab" => Cmd::HeightPerTab,
+            id if id.starts_with("fx-width-") => {
+                let width = id.strip_prefix("fx-width-")?;
+                Cmd::FxChainWidth(if width == "auto" { None } else { Some(width.parse().ok()?) })
+            }
             "close-after-render" => Cmd::CloseAfterRender,
             "preset-lock-output" => Cmd::LockPreset(true),
             "preset-lock-mix" => Cmd::LockPreset(false),
@@ -1820,6 +1825,10 @@ pub fn run(s: &mut State, cmd: Cmd) -> Ran {
         Cmd::ModelFolder => return Ran::Ui(Ui::ModelFolder),
         Cmd::ParentColors => super::track_colors::toggle_parent(s),
         Cmd::HeightPerTab => super::dock::toggle_heights(s),
+        Cmd::FxChainWidth(width) => {
+            s.settings.sizes.fx_chain = width.map(f32::from);
+            s.save_settings();
+        }
         Cmd::LockPreset(output) => s.set_lock(output, if output { !s.settings.fx_locks.output } else { !s.settings.fx_locks.mix }),
         Cmd::CloseAfterRender => {
             s.settings.close_render_window = !s.settings.close_render_window;

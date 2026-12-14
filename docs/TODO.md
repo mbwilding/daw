@@ -35,6 +35,8 @@ Captured December 14, 2026. Check items off after verifying the behavior. Start 
 
 ## FX chains and plugin management
 
+- [x] Resize the FX chain horizontally, remember the width across windows and offer automatic sizing in Settings.
+
 - [x] Give Output a matching centered receiving pin and converge output cables there.
 
 - [x] Size FX lanes to their labels within sensible bounds and expose full names on hover.

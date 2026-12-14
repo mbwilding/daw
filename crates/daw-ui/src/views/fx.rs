@@ -656,6 +656,34 @@ pub(crate) fn editor(s: &State, owner: Option<TrackId>, focus: Option<usize>) ->
     if native { crate::kit::scroll_bars_xy(viewport) } else { crate::kit::scroll_bar(viewport) }
 }
 
+fn chain_divider(pane: f32, width: f32) -> El {
+    row().key("fx-chain-divider").w(12.).h_full().center()
+        .cursor(rune_ui::Cursor::ResizeEw).role("separator")
+        .label("Resize FX chain").help("Drag to resize all FX chains. Double-click to fit automatically.")
+        .hover_fill(CYAN().alpha(0.1))
+        .child(el().w(2.).h(38.).radius(1.).fill(fg(0.22)))
+        .on_double_press(|s: &mut State| {
+            s.settings.sizes.fx_chain = None;
+            s.save_settings();
+        })
+        .on_drag(move |s: &mut State, drag: &mut rune_ui::Drag, tx: &mut Tx| {
+            tx.instant();
+            match drag.phase {
+                rune_ui::Phase::Down => s.resize_from = Some(pane),
+                rune_ui::Phase::Move => {
+                    if let Some(start) = s.resize_from {
+                        s.settings.sizes.fx_chain = Some((start + drag.dx).round()
+                            .clamp(super::blocks::MIN_PANE, super::blocks::max_pane(width)));
+                    }
+                }
+                _ => {
+                    s.resize_from = None;
+                    s.save_settings();
+                }
+            }
+        })
+}
+
 pub fn panel(s: &State) -> El {
     // Only the window building this panel can invalidate its native editor.
     s.embedded.built.set(false);
@@ -698,7 +726,7 @@ pub fn panel(s: &State) -> El {
     let rigs = text_button("fx-rigs", "Rigs", Some(AMBER())).help("Insert a saved FX chain, replace this chain with a rig, or keep it as a rig").on_press(move |s: &mut State, tx: &mut Tx| super::rigs::menu(s, owner, "fx-rigs", tx));
     let [width, room] = s.lives.fx_panel.get();
     // Reserve a scrollbar gutter on both axes when deep or parallel chains overflow.
-    let (pane, grid) = super::blocks::panel_grid(s.chain(owner), width, room);
+    let (pane, grid) = super::blocks::panel_grid(s.chain(owner), width, room, s.settings.sizes.fx_chain);
     let blocks = super::blocks::view(s, owner, focus, pane, grid);
     let expand = (!s.fx_expanded && !s.windows.iter().any(|(p, _)| *p == crate::app::Dock::Fx)).then(|| {
         crate::kit::ghost_button("fx-expand-chain", crate::kit::icon::FULL_SCREEN, 28.0, "Expand FX chain")
@@ -716,8 +744,8 @@ pub fn panel(s: &State) -> El {
         .child(super::devices::target(header, target))
         .children(super::capture_bar::bar(s)).children(super::pins::view(s, owner))
         .child(editor(s, owner, focus));
-    row().key("fx-panel").grow(1.0).min_h(0.0).min_w(0.).gap(12.0).padding(12.0)
-        .child(super::devices::target(blocks, target)).child(tools)
+    row().key("fx-panel").grow(1.0).min_h(0.0).min_w(0.).padding(12.0)
+        .child(super::devices::target(blocks, target)).child(chain_divider(pane, width)).child(tools)
 }
 
 impl daw_gui::fx_host::FxHost for State {
@@ -919,6 +947,30 @@ impl daw_gui::fx_host::FxHost for State {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn fx_width_is_shared_and_double_click_restores_automatic_sizing() {
+        use crate::cursor::{double_with, drag_with, rect};
+        let mut s = State::new();
+        s.add_track();
+        let owner = Some(s.project.tracks[0].id);
+        s.add_fx(owner, "EQ");
+        s.show_fx(owner, 0);
+        let mut rt = crate::cursor::window(s);
+        for i in 1..5 { rt.frame(i as f64 / 60.); }
+        let mut t = 1.;
+        let auto = rect(&rt, "fx-blocks")[2];
+        drag_with(&mut rt, "fx-chain-divider", (73., 0.), Default::default(), &mut t);
+        let saved = rt.state.settings.sizes.fx_chain;
+        assert_eq!(saved, Some(auto + 73.));
+        assert_eq!(rect(&rt, "fx-blocks")[2], auto + 73.);
+        rt.state.fx_expanded = true;
+        for _ in 0..4 { t += 0.1; rt.frame(t); }
+        assert_eq!(rect(&rt, "fx-blocks")[2], auto + 73.);
+        double_with(&mut rt, "fx-chain-divider", Default::default(), &mut t);
+        assert_eq!(rt.state.settings.sizes.fx_chain, None);
+        assert_eq!(rect(&rt, "fx-blocks")[2], auto);
+    }
 
     #[test]
     fn narrow_chain_opens_editors_and_expands_without_covering_nodes() {
