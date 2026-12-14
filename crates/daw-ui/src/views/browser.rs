@@ -544,9 +544,10 @@ pub fn view(s: &State, window_h: f32) -> El {
         )
         .child(row().center_y().gap(6.)
             .child(caption("Media").grow(1.0))
-            .children(b.project_dir.as_ref().filter(|dir| Some(*dir) != b.dir.as_ref()).map(|dir| {
-                let dir = dir.clone();
-                kit::icon_button("media-project", icon::FOLDER, [26.; 2], None, format!("Project folder · {}", dir.display()))
+            .children(b.project_dir.clone().map(|dir| {
+                let here = b.dir.as_ref().is_some_and(|p| daw_core::settings::same_file(p, &dir));
+                kit::text_button("media-project", "Project", here.then(CYAN)).h(26.)
+                    .help(format!("Open project folder · {}", dir.display()))
                     .on_press(move |s: &mut State| s.browse_media(dir.clone()))
             }))
             .child(kit::icon_button("auto-audition", icon::PLAY, [26.; 2], s.settings.auto_audition.then(|| hex(0x39D980)),
@@ -799,6 +800,7 @@ mod tests {
         rt.frame(t);
         crate::cursor::click_with(&mut rt,"media-project",Default::default(),&mut t);
         assert_eq!(rt.state.browser.dir.as_deref(),rpp.parent());
+        assert!(crate::cursor::rect(&rt,"media-project")[2] > 0.);
         std::fs::remove_dir(&samples).unwrap();
         crate::cursor::click_with(&mut rt,"unfavorite-0",Default::default(),&mut t);
         assert!(rt.state.settings.favorite_folders.is_empty());
@@ -821,9 +823,17 @@ mod tests {
     fn narrow_media_browser_fits_search_and_auto_audition() {
         let mut s = State::new();
         s.settings.sizes.browser = Some(0.);
-        let rt = crate::cursor::window(s);
+        let mut rt = crate::cursor::window(s);
+        assert!(!rt.elements().iter().any(|el| el.key.as_deref() == Some("media-project")));
+        let root = daw_core::scratch::path("browser-save");
+        std::fs::create_dir_all(&root).unwrap();
+        rt.state.try_save(&root.join("new.daw")).unwrap();
+        rt.invalidate();
+        rt.frame(0.1);
+        assert_eq!(rt.state.browser.dir.as_ref(),Some(&root));
+        let _ = std::fs::remove_dir_all(&root);
         let [left, _, width, _] = crate::cursor::rect(&rt, "browser");
-        for key in ["browser-search", "auto-audition", "browser-hide", "media-favorite"] {
+        for key in ["browser-search", "auto-audition", "browser-hide", "media-favorite", "media-project"] {
             let [x, _, w, _] = crate::cursor::rect(&rt, key);
             assert!(w > 0. && x >= left && x + w <= left + width + 0.5, "{key} outside media browser");
         }

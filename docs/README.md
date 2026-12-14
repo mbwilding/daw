@@ -121,7 +121,7 @@ Waveform and stereo image colors blend orange for lows, teal for mids and violet
 
 Click any analyzer plot or meter to enlarge it. Analyzer windows close when you click away unless you pin them. Press Escape or close the window when done.
 
-The Media sidebar starts in the folder containing the opened project, including imported REAPER sessions. Each tab remembers its current folder. After browsing elsewhere, click the folder icon beside **Media** to return to the project. Click the star beside a folder name to add it to **Favorites** across projects. Click a filled star to remove just the shortcut.
+The Media sidebar starts in the folder containing the opened project, including imported REAPER sessions. Each tab remembers its current folder. Click **Project** beside **Media** to return to that folder. The button stays highlighted there. A new tab shows it after its first save. Click the star beside a folder name to add it to **Favorites** across projects. Click a filled star to remove just the shortcut.
 
 Enter words in **Search media** to include its subfolders. DAW searches in the background and shows up to 400 matching files. Selecting a result keeps the filter in place. Use **Show in folder** to reveal the file or use its play button to preview it. The play button beside **Media** turns green when **Audition** is on and previews audio as you select it. This option starts off and applies across projects. Open projects from **File**.
 
