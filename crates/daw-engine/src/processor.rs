@@ -1238,10 +1238,17 @@ impl Processor {
         let _ = self.midi_out.push(OutMidi { port, clock: self.clock + at as i64, message: [status, message[1], message[2]] });
     }
 
-    /// Whether the sound can be worked out ahead of time: nothing is armed or listening to input,
-    /// and no loop through gear is playing, which waits to be worked out as it's heard.
+    /// Dry capture goes directly from the input callback to disk. Keep any path
+    /// carrying live sound, MIDI or printed effects on the device thread. A buffered
+    /// recording anchor assumes one timeline frame per device frame within a block.
     pub fn can_anticipate(&self) -> bool {
-        !self.graph.armed && !self.graph.monitoring && self.reamp.is_none() && f64::from_bits(self.shared.scrub_to.load(Ordering::Relaxed)).is_nan()
+        let g = &self.graph;
+        let linear_capture = g.dry_capture && !g.looping && g.rate.is_none()
+            && f32::from_bits(self.shared.rate.load(Ordering::Relaxed)) == 1.0
+            && !self.shared.midi_recording.load(Ordering::Relaxed);
+        (!g.armed || linear_capture) && !g.monitoring && !self.shared.monitoring.load(Ordering::Relaxed)
+            && self.reamp.is_none()
+            && f64::from_bits(self.shared.scrub_to.load(Ordering::Relaxed)).is_nan()
     }
 
     /// Reserve automatic buffering for dense, high-latency mixes. Leave small

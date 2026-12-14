@@ -1529,6 +1529,8 @@ pub struct Graph {
     pub loop_whole: bool,
     pub monitoring: bool,
     pub armed: bool,
+    /// Every armed input can go straight to disk without the output graph.
+    pub dry_capture: bool,
     pub master_fx: Vec<(usize, Stage)>,
     pub master_wet: Box<[f32]>,
     pub master_quiet: Box<[Quiet]>,
@@ -1851,6 +1853,8 @@ pub fn compile(project: &Project, sample_rate: f64, generation: u64, clips: &dyn
     Graph {
         monitoring,
         armed: project.tracks.iter().any(|t| t.armed),
+        dry_capture: project.tracks.iter().filter(|t| t.armed)
+            .all(|t| !t.monitor && t.input.audio().is_some() && t.input_fx.is_empty()),
         generation,
         order: (0..nodes.len()).collect(),
         spent: vec![(0, 0); nodes.len()].into_boxed_slice(),

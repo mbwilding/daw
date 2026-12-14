@@ -44,4 +44,5 @@ Captured December 14, 2026. Check items off after verifying the behavior. Start 
 
 ## Recording performance follow-up
 
-- [ ] Investigate keeping independent playback tracks buffered while armed tracks and their live signal paths run directly. Verify timing, monitoring latency, sends, sidechains and dropouts during actual ASIO recording. The prior Hiron playback measurements used simulated callbacks.
+- [x] Investigate recording with playback buffered. Allow unmonitored dry audio inputs and align recorded frames to the hardware callback. Check sends, sidechains and live fallback with simulated callbacks.
+- [ ] Verify timing, monitoring latency and dropouts on the physical ASIO interface. Software-monitored sessions currently use the direct graph. A mixed live and buffered graph would need separate scheduling and timestamped routing across both paths.

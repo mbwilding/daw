@@ -4,7 +4,7 @@ use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{FromSample, SampleFormat, SizedSample};
 use std::sync::Arc;
 use crossbeam_utils::atomic::AtomicCell;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 const PREFERRED_FRAMES: u32 = 256;
@@ -140,6 +140,10 @@ pub(crate) struct Ahead {
     device_delay: AtomicU64,
     /// The transport was rolling in the latest frames worked out.
     rolling: AtomicBool,
+    /// Timeline frame at each block boundary, published with the audio ring.
+    /// A stopped block has no anchor. Never timestamp input from the worker's
+    /// current position, which can lead the hardware by the whole queue.
+    positions: Box<[AtomicI64]>,
     /// Frames to keep ready.
     lead: usize,
     automatic: bool,
@@ -183,8 +187,11 @@ fn render_ahead(a: Arc<Ahead>, slot: Slot, mut ring: rtrb::Producer<f32>, channe
         if p.jumps() != jumps {
             a.flush_to.store(written, Ordering::Release);
         }
-        a.rolling.store(p.transport().0, Ordering::Relaxed);
+        let (rolling, from) = p.transport();
+        a.rolling.store(rolling, Ordering::Relaxed);
         if let Ok(chunk) = ring.write_chunk_uninit(buf.len()) {
+            let slot = (written / AHEAD_BLOCK as u64) as usize % a.positions.len();
+            a.positions[slot].store(if rolling { from } else { i64::MIN }, Ordering::Relaxed);
             chunk.fill_from_iter(buf.iter().copied());
             written += AHEAD_BLOCK as u64;
         }
@@ -257,7 +264,8 @@ pub(crate) fn ahead(slot: &Slot, shared: &Arc<Shared>, channels: usize, rate: u3
     if lead == 0 {
         return None;
     }
-    let a = Arc::new(Ahead { on: AtomicBool::new(false), flush_to: AtomicU64::new(0), device_delay: AtomicU64::new(0), rolling: AtomicBool::new(false), lead, automatic });
+    let positions = (0..lead.div_ceil(AHEAD_BLOCK)).map(|_| AtomicI64::new(i64::MIN)).collect();
+    let a = Arc::new(Ahead { positions, on: AtomicBool::new(false), flush_to: AtomicU64::new(0), device_delay: AtomicU64::new(0), rolling: AtomicBool::new(false), lead, automatic });
     let (producer, consumer) = rtrb::RingBuffer::new(lead * channels);
     let (a2, slot2, shared2) = (a.clone(), slot.clone(), shared.clone());
     let h = std::thread::Builder::new().name("audio-ahead".into()).spawn(move || render_ahead(a2, slot2, producer, channels, rate, shared2)).ok()?;
@@ -300,8 +308,8 @@ fn build_any(probe: &Probe, config: cpal::StreamConfig, slot: &Slot, shared: Arc
 
 impl AheadReader {
     /// Fill the start of `out` from the ring, skipping anything from before a transport move.
-    /// Gives back the frames filled, and whether the render-ahead thread still has the sound.
-    fn fill<T: SizedSample + FromSample<f32>>(&mut self, out: &mut [T], channels: usize, delay: u64) -> (usize, bool) {
+    /// Returns frames filled, worker ownership, and the first frame's capture anchor.
+    fn fill<T: SizedSample + FromSample<f32>>(&mut self, out: &mut [T], channels: usize, delay: u64) -> (usize, bool, Option<i64>) {
         let on = self.a.on.load(Ordering::Acquire);
         self.a.device_delay.store(delay, Ordering::Relaxed);
         let ready = self.ring.slots() / channels;
@@ -315,16 +323,24 @@ impl AheadReader {
         }
         let want = out.len() / channels;
         let n = (ready - skip).min(want);
+        let mut anchor = None;
         if n > 0
             && let Ok(c) = self.ring.read_chunk(n * channels)
         {
+            // Observe the matching timestamp after acquiring the samples, before
+            // committing the read lets the worker recycle this block.
+            let slot = (self.read / AHEAD_BLOCK as u64) as usize % self.a.positions.len();
+            let from = self.a.positions[slot].load(Ordering::Relaxed);
+            if from != i64::MIN {
+                anchor = Some(from.saturating_add((self.read % AHEAD_BLOCK as u64) as i64));
+            }
             let (a, b) = c.as_slices();
             convert(out, a.iter().chain(b));
             c.commit_all();
             self.read += n as u64;
         }
         if on { self.thread.unpark(); }
-        (n, on)
+        (n, on, anchor)
     }
 }
 
@@ -446,8 +462,13 @@ impl Feeder {
         }
         let mut done = 0;
         if let Some(r) = self.ahead.as_mut() {
-            let (n, on) = assert_no_alloc::assert_no_alloc(|| r.fill(out, channels, delay));
+            let (n, on, from) = assert_no_alloc::assert_no_alloc(|| r.fill(out, channels, delay));
             done = n;
+            if let Some(from) = from {
+                self.shared.anchor.set(from, playback);
+            } else if on || n > 0 {
+                self.shared.anchor.clear();
+            }
             if on {
                 if n * channels < out.len() {
                     out[n * channels..].iter_mut().for_each(|s| *s = T::EQUILIBRIUM);
@@ -455,7 +476,6 @@ impl Feeder {
                         self.shared.starved.fetch_add(1, Ordering::Relaxed);
                     }
                 }
-                self.shared.anchor.clear();
                 return;
             }
         }
@@ -721,7 +741,103 @@ mod tests {
     }
 
     #[test]
-    fn working_ahead_sounds_the_same_hands_back_for_an_armed_track_and_drops_audio_from_before_a_seek() {
+    fn dry_recording_anchors_to_buffered_samples_not_the_worker_position() {
+        let mut p = project();
+        let mut bus = p.new_track();
+        let mut gate = daw_core::FxSlot::builtin(daw_core::Builtin::new("Gate").unwrap());
+        gate.sidechain = Some(p.tracks[0].id);
+        bus.fx.push(gate);
+        p.tracks[0].sends.push(daw_core::TrackSend::new(bus.id));
+        p.tracks.push(bus);
+        let mut dry = p.new_track();
+        dry.armed = true;
+        dry.monitor = false;
+        p.tracks.push(dry);
+        let clip = ramp();
+        let (mut engine, processor) = Engine::offline(&p, RATE);
+        engine.sync(&p, |_| Some(clip.clone()));
+        let mut capture = engine.capture.take().unwrap();
+        assert_eq!(engine.shared.anchor.get(), None);
+        let (mut reference, mut direct) = Engine::offline(&p, RATE);
+        reference.sync(&p, |_| Some(clip.clone()));
+        // Prime the gate with identical stopped blocks in both runs.
+        direct.process(&mut [0.; 192], 2);
+        for _ in 0..2048 / AHEAD_BLOCK {
+            direct.process(&mut [0.; AHEAD_BLOCK * 2], 2);
+        }
+        reference.shared.recording.store(true, Ordering::Release);
+        reference.seek(1.0);
+        reference.play();
+        let mut expected = vec![0.; 96 * 96 * 2];
+        for block in expected.chunks_mut(AHEAD_BLOCK * 2) {
+            direct.process(block, 2);
+        }
+        let slot = processor_slot(processor);
+        let (reader, handle) = ahead(&slot, &engine.shared, 2, RATE, 2048, false).unwrap();
+        let mut f = Feeder::new(slot, engine.shared.clone(), 2, RATE, Some(reader));
+        callback(&mut f, 96);
+        assert!(!f.direct());
+        // Wait for the initial queue to be full without consuming any audio.
+        callback(&mut f, 0);
+        assert_eq!(engine.shared.anchor.get(), None);
+
+        let mut first = None;
+        engine.shared.recording.store(true, Ordering::Release);
+        engine.seek(1.0);
+        engine.play();
+        for _ in 0..96 {
+            let heard = callback(&mut f, 96);
+            let anchor = engine.shared.anchor.get();
+            assert_no_alloc::assert_no_alloc(|| capture.input(&[0.2; 192], 2, || anchor.map(|a| a.0)));
+            if let Some((at, _)) = anchor {
+                let next = first.get_or_insert(RATE as i64);
+                assert_eq!(at, *next, "96-frame reads split 256-frame worker blocks");
+                let start = (at - RATE as i64) as usize * 2;
+                assert!(heard == expected[start..start + 192], "send and sidechain timing changed at {at}: {} vs {}", heard[0], expected[start]);
+                *next += 96;
+            }
+            assert!(!f.direct());
+        }
+        assert!(first.is_some());
+        assert_eq!(engine.shared.rec_start.load(Ordering::Acquire), RATE as i64);
+        assert_eq!(engine.shared.overruns.load(Ordering::Relaxed), 0);
+        assert_eq!(engine.shared.starved.load(Ordering::Relaxed), 0);
+        engine.shared.recording.store(false, Ordering::Release);
+        engine.shared.stop.store(true, Ordering::Relaxed);
+        handle.join().unwrap();
+    }
+
+    #[test]
+    fn monitoring_input_fx_midi_and_loops_keep_armed_tracks_direct() {
+        let mut p = project();
+        p.tracks[0].armed = true;
+        let can_buffer = |p: &Project| {
+            let (engine, mut proc) = Engine::offline(p, RATE);
+            assert_no_alloc::assert_no_alloc(|| proc.process(&mut [0.; 256], 2));
+            let can = proc.can_anticipate();
+            drop(engine);
+            can
+        };
+        assert!(can_buffer(&p));
+        let (mut engine, processor) = Engine::offline(&p, RATE);
+        engine.set_rate(0.5, true);
+        assert!(!processor.can_anticipate());
+        p.tracks[0].monitor = true;
+        assert!(!can_buffer(&p));
+        p.tracks[0].monitor = false;
+        p.tracks[0].input_fx.push(daw_core::FxSlot::builtin(daw_core::Builtin::new("Utility").unwrap()));
+        assert!(!can_buffer(&p));
+        p.tracks[0].input_fx.clear();
+        p.tracks[0].input = daw_core::Input::Midi { device: None, channel: 0 };
+        assert!(!can_buffer(&p));
+        p.tracks[0].input = daw_core::Input::default();
+        p.looping = true;
+        p.loop_range = (1.0, 2.0);
+        assert!(!can_buffer(&p));
+    }
+
+    #[test]
+    fn working_ahead_sounds_the_same_hands_back_for_monitoring_and_drops_audio_from_before_a_seek() {
         let mut p = project();
         let clip = ramp();
         let (mut reference, mut direct) = Engine::offline(&p, RATE);
@@ -755,6 +871,7 @@ mod tests {
         assert_eq!(engine.shared.starved.load(Ordering::Relaxed), 0);
 
         p.tracks[0].armed = true;
+        p.tracks[0].monitor = true;
         engine.sync(&p, |_| Some(clip.clone()));
         let mut after = Vec::new();
         for _ in 0..200 {
@@ -763,7 +880,7 @@ mod tests {
                 break;
             }
         }
-        assert!(f.direct(), "an armed track hands the sound back to the callback");
+        assert!(f.direct(), "a monitored track hands the sound back to the callback");
         let joined: Vec<f32> = heard[heard.len() - 1024..].iter().chain(&after).step_by(2).copied().collect();
         let step = joined[1] - joined[0];
         let broken = joined.windows(2).position(|w| (w[1] - w[0] - step).abs() > step * 0.5);

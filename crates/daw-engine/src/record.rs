@@ -145,11 +145,17 @@ pub type Live = Arc<Mutex<Vec<LiveTake>>>;
 
 /// A playhead position and the time its first frame reaches the speakers, written by the
 /// output callback and read by the input callback without locking.
-#[derive(Default)]
 pub(crate) struct Anchor {
     seq: AtomicU64,
     pos: AtomicI64,
     nanos: AtomicU64,
+}
+
+impl Default for Anchor {
+    fn default() -> Self {
+        // An input callback can arrive before the first output callback.
+        Self { seq: AtomicU64::new(0), pos: AtomicI64::new(i64::MIN), nanos: AtomicU64::new(0) }
+    }
 }
 
 impl Anchor {
