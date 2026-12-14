@@ -194,6 +194,7 @@ mod op {
     pub const EMBED: u8 = 22;
     #[cfg(windows)]
     pub const DETACH: u8 = 23;
+    pub const VALUES: u8 = 24;
 }
 
 // Shared memory and the wake signal.
@@ -640,6 +641,14 @@ impl Driver for Remote {
         self.call(W::new(op::VALUE).u32(id)).ok().and_then(|b| R(&b).opt_f64().ok().flatten())
     }
 
+    fn values(&mut self, params: &[ParamInfo]) -> Vec<f64> {
+        if params.is_empty() { return Vec::new(); }
+        let request = params.iter().fold(W::new(op::VALUES), |w, p| w.u32(p.id));
+        let reply = self.call(request).unwrap_or_default();
+        let mut r = R(&reply);
+        params.iter().map(|p| r.opt_f64().ok().flatten().unwrap_or(p.default)).collect()
+    }
+
     fn set_value(&mut self, id: u32, value: f64, active: bool) -> Option<f64> {
         if active {
             self.tell(W::new(op::NUDGE).u32(id).f64(value));
@@ -1064,6 +1073,12 @@ impl Host {
                     w = w.u32(p.id).str(&p.name).f64(p.min).f64(p.max).f64(p.default).u32(p.steps).bool(p.hidden);
                 }
                 w
+            }
+            op::VALUES => {
+                let driver = self.driver()?;
+                let mut reply = w;
+                while !r.0.is_empty() { reply = reply.opt_f64(driver.value(r.u32()?)); }
+                reply
             }
             op::VALUE => {
                 let id = r.u32()?;

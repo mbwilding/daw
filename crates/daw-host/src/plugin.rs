@@ -75,6 +75,69 @@ pub fn load_sandboxed(info: &PluginInfo) -> Result<Plugin> {
     Ok(Plugin::new(info, Box::new(crate::sandbox::Remote::open(info)?)))
 }
 
+fn load_state(driver: &mut dyn Driver, info: &PluginInfo, r: &PluginRef) -> Result<()> {
+    if let Some(channel) = crate::zilla::missing_ir(info.format, &info.id, r) {
+        return err(crate::zilla::problem(channel));
+    }
+    let parts: Vec<_> = r.state.iter().filter(|(k, _)| k.as_str() != "reaper-raw")
+        .map(|(k, b)| (k.clone(), b.as_bytes().to_vec())).collect();
+    if !parts.is_empty() { driver.load(&parts)?; }
+    Ok(())
+}
+
+/// Interactive opens keep native plugin calls on the UI thread. For plugins
+/// that already run in another process, only the pipe handle crosses threads.
+pub struct ProjectLoad {
+    info: PluginInfo,
+    remote: Option<std::sync::mpsc::Receiver<Result<crate::sandbox::Remote>>>,
+    local: Option<Box<dyn Driver>>,
+    protection: crate::protection::Startup,
+}
+
+impl ProjectLoad {
+    pub fn begin(info: PluginInfo, r: &PluginRef) -> Result<Self> {
+        threads::mark_main();
+        let protection = crate::protection::begin(&info, r.sandboxed);
+        let mut load = Self { info, remote: None, local: None, protection };
+        if load.protection.isolated || crate::worker::requires_legacy_layout(load.info.format, &load.info.path) {
+            let (tx, rx) = std::sync::mpsc::channel();
+            let info = load.info.clone();
+            let saved = r.clone();
+            std::thread::Builder::new().name("plugin-start".into()).spawn(move || {
+                let result = crate::sandbox::Remote::open(&info).and_then(|mut remote| {
+                    load_state(&mut remote, &info, &saved)?;
+                    Ok(remote)
+                });
+                let _ = tx.send(result);
+            }).map_err(|e| crate::Error(e.to_string()))?;
+            load.remote = Some(rx);
+        } else {
+            load.local = Some(driver(&load.info)?);
+        }
+        Ok(load)
+    }
+
+    /// Keep the startup marker alive through activation. Poll until ready,
+    /// then take the plugin once.
+    pub fn poll(&mut self, r: &PluginRef) -> Result<Option<Plugin>> {
+        if let Some(rx) = &self.remote {
+            let remote = match rx.try_recv() {
+                Err(std::sync::mpsc::TryRecvError::Empty) => return Ok(None),
+                Err(_) => return err("Plugin startup worker disconnected"),
+                Ok(result) => result?,
+            };
+            self.remote = None;
+            let mut p = Plugin::new(&self.info, Box::new(remote));
+            p.apply_saved_params(r);
+            return Ok(Some(p));
+        }
+        let Some(driver) = self.local.take() else { return err("Plugin already loaded") };
+        let mut p = Plugin::unread(&self.info, driver);
+        p.restore(r)?;
+        Ok(Some(p))
+    }
+}
+
 pub(crate) fn driver(info: &PluginInfo) -> Result<Box<dyn Driver>> {
     Ok(match info.format {
         #[cfg(feature = "clap")]
@@ -97,10 +160,16 @@ fn tidy(v: f64) -> f64 {
 
 impl Plugin {
     fn new(info: &PluginInfo, driver: Box<dyn Driver>) -> Plugin {
-        let mut p = Plugin { info: info.clone(), window: None, embed: None, queue: None, pending: Vec::new(), params: Vec::new(), names: Vec::new(), by_id: HashMap::new(), by_name: HashMap::new(), values: Vec::new(), dirty: false, known: Params::default(), driver, opened: None, pictured: false, keyed: false, extra_pairs: 0, channels: 2, width: 2, rate: 0.0, offline: false, running: std::sync::Weak::new(), note_names: Vec::new(), names_changed: false, last_latency: None, latency_changed: false };
+        let mut p = Self::unread(info, driver);
         p.refresh();
         p.refresh_names();
         p
+    }
+
+    // When restoring a project, read parameter metadata only after applying
+    // the saved state. Large instruments expose thousands of parameters.
+    fn unread(info: &PluginInfo, driver: Box<dyn Driver>) -> Self {
+        Plugin { info: info.clone(), window: None, embed: None, queue: None, pending: Vec::new(), params: Vec::new(), names: Vec::new(), by_id: HashMap::new(), by_name: HashMap::new(), values: Vec::new(), dirty: false, known: Params::default(), driver, opened: None, pictured: false, keyed: false, extra_pairs: 0, channels: 2, width: 2, rate: 0.0, offline: false, running: std::sync::Weak::new(), note_names: Vec::new(), names_changed: false, last_latency: None, latency_changed: false }
     }
 
     /// The plugin's own process stopped, so it's passed over until loaded again.
@@ -140,7 +209,7 @@ impl Plugin {
         self.names = param_names(self.params.iter().map(|p| (p.id, p.name.as_str())));
         self.by_id = self.params.iter().enumerate().map(|(i, p)| (p.id, i)).collect();
         self.by_name = self.names.iter().enumerate().map(|(i, n)| (n.clone(), i)).collect();
-        self.values = self.params.iter().map(|p| self.driver.value(p.id).unwrap_or(p.default)).collect();
+        self.values = self.driver.values(&self.params);
     }
 
     /// The names the plugin gives its notes, as it last said.
@@ -262,15 +331,14 @@ impl Plugin {
     /// Bring back what the project saved: the plugin's own state first, then any parameter
     /// whose saved value differs from what that state gave, so edits to the file take effect.
     pub fn restore(&mut self, r: &PluginRef) -> Result<()> {
-        if let Some(channel) = crate::zilla::missing_ir(self.info.format, &self.info.id, r) {
-            return err(crate::zilla::problem(channel));
-        }
-        let parts = r.state.iter().filter(|(k, _)| k.as_str() != "reaper-raw").map(|(k, b)| (k.clone(), b.as_bytes().to_vec())).collect::<Vec<_>>();
-        if !parts.is_empty() {
-            self.driver.load(&parts)?;
-        }
+        load_state(self.driver.as_mut(), &self.info, r)?;
         self.refresh();
         self.refresh_names();
+        self.apply_saved_params(r);
+        Ok(())
+    }
+
+    fn apply_saved_params(&mut self, r: &PluginRef) {
         for (name, v) in &r.params.0 {
             let Some(i) = self.index_of(name) else { continue };
             let span = (self.params[i].max - self.params[i].min).abs().max(1e-9);
@@ -280,7 +348,6 @@ impl Plugin {
         }
         self.known = r.params.clone();
         self.dirty = false;
-        Ok(())
     }
 
     /// Take on the values in `r` that changed since the project last held them, as when someone

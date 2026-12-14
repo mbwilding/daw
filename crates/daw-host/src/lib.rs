@@ -32,7 +32,7 @@ pub use daw_core::PluginFormat as Format;
 pub use editor::{Picture, Place, set_dark};
 #[cfg(windows)]
 pub use editor::space::take_editor_space;
-pub use plugin::{PICTURE_AFTER, Plugin, load, load_local, load_sandboxed};
+pub use plugin::{PICTURE_AFTER, Plugin, ProjectLoad, load, load_local, load_sandboxed};
 #[cfg(feature = "vst3")]
 #[doc(hidden)]
 pub use vst3::host_context as vst3_host_context;
@@ -154,6 +154,9 @@ pub(crate) struct Idle {
 pub(crate) trait Driver {
     fn params(&mut self) -> Vec<ParamInfo>;
     fn value(&mut self, id: u32) -> Option<f64>;
+    fn values(&mut self, params: &[ParamInfo]) -> Vec<f64> {
+        params.iter().map(|p| self.value(p.id).unwrap_or(p.default)).collect()
+    }
     /// Set a parameter from the main thread, and return the value to send the audio half,
     /// which gets every change through the queue once it runs, or `None` when the driver
     /// has already passed it on.

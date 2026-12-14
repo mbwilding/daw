@@ -337,7 +337,17 @@ fn a_plugin_in_its_own_process_renders_the_same_and_its_crash_is_reported() {
     let key = project.tracks[0].fx[0].plugin.as_ref().unwrap().instance;
     let (mut engine, mut proc) = Engine::offline(&project, 48_000);
     engine.set_catalog(catalog.clone());
+    engine.stage_project_plugins(true);
     engine.sync(&project, |_| Some(source.clone()));
+    assert_eq!(engine.plugins_left(), 1);
+    let started = std::time::Instant::now();
+    while !engine.prepare_project_plugins() {
+        assert!(started.elapsed().as_secs() < 30);
+        assert_eq!(engine.plugins_left(), 1);
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+    engine.sync(&project, |_| Some(source.clone()));
+    assert_eq!(engine.plugins_left(), 0);
     engine.play();
     let pid = engine.plugin(key).and_then(|p| p.process_id()).expect("it runs apart");
     level(&mut proc);

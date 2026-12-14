@@ -16,7 +16,7 @@ Captured December 14, 2026. Check items off after verifying the behavior. Start 
 - [x] Distinguish process CPU from audio deadlines, verify the toolbar and Performance panel across threads and buffering modes.
 - [x] Add the expanded tuner as an insertable built-in effect. Reuse the detector and display, pass audio through unchanged and keep the transport tuner independent.
 - [x] Scroll tracks with the wheel by default, support REAPER wheel modifiers, and offer plain-wheel timeline zoom as a searchable option.
-- [ ] Profile Hiron while loading and reduce UI stalls during project preparation.
+- [x] Profile Hiron while loading and reduce UI stalls during project preparation.
 - [x] Add a new-files-only plugin scan. Group scan commands in one menu across the browser, FX picker, settings and plugin status.
 - [x] Reveal scrollbars on hover and during drags without changing layout or wheel behavior.
 - [x] Resize the Performance sidebar by dragging its edge. Remember its width and support reset and collapsed layouts.

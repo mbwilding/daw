@@ -32,6 +32,7 @@ struct Load {
     left: usize,
     progress: f32,
     revision: Option<u64>,
+    partial: f32,
 }
 
 impl ProjectIo {
@@ -121,7 +122,7 @@ impl State {
         if total > 0 {
             self.project_io.load = Some(Load {
                 name, media: media.into_iter().collect(),
-                total, left: total, progress: 0.0, revision: None,
+                total, left: total, progress: 0.0, revision: None, partial: 0.0,
             });
         }
     }
@@ -132,30 +133,33 @@ impl State {
             self.project_io.phase = 0.5 - 0.5 * (t as f32 * 4.0).cos();
             return true;
         }
+        let published = self.engine.as_mut().is_some_and(|e| e.prepare_project_plugins());
+        if published { self.sync(); }
+        let load = self.project_io.load.as_mut().unwrap();
+        let plugins = self.engine.as_ref().map_or(0, |e| e.plugins_left());
+        // Waiting on a worker or yielding between startup phases doesn't
+        // change waveforms. Don't re-query every file or rebuild the whole UI.
         let revision = self.media.revision();
-        if self.engine.as_ref().is_none_or(|e| e.plugins_left() == 0) && self.project_io.load.as_ref().is_some_and(|l| l.revision == Some(revision)) {
+        if load.revision != Some(revision) {
+            load.revision = Some(revision);
+            let mut partial = 0.0;
+            load.media.retain(|p| {
+                if let Some(progress) = self.media.progress(p) {
+                    partial += progress;
+                    true
+                } else { false }
+            });
+            load.partial = partial;
+        } else if !published && plugins + load.media.len() == load.left {
             return false;
         }
-        if self.engine.as_mut().is_some_and(|e| e.prepare_project_plugins()) {
-            self.sync();
-        }
-        let load = self.project_io.load.as_mut().unwrap();
-        load.revision = Some(revision);
-        let plugins = self.engine.as_ref().map_or(0, |e| e.plugins_left());
-        let mut partial = 0.0;
-        load.media.retain(|p| {
-            if let Some(progress) = self.media.progress(p) {
-                partial += progress;
-                true
-            } else { false }
-        });
         load.left = plugins + load.media.len();
         load.total = load.total.max(load.left);
-        load.progress = 1.0 - (load.left as f32 - partial) / load.total as f32;
+        load.progress = 1.0 - (load.left as f32 - load.partial) / load.total as f32;
         if load.left == 0 {
             self.project_io.load = None;
-            // Publish all clips that arrived while the transport was stopped.
-            if !self.playing { self.sync(); }
+            // Publish clips once, even when the last plugin and file finish together.
+            if !self.playing && !published { self.sync(); }
         }
         true
     }
@@ -425,6 +429,7 @@ mod tests {
             let start = Instant::now();
             s.begin_open(path.clone(), false).unwrap();
             let mut longest = Duration::ZERO;
+            let mut stalls = [0; 3];
             let mut frames = 0;
             while s.project_io.loading() {
                 assert!(start.elapsed() < Duration::from_secs(180));
@@ -435,13 +440,17 @@ mod tests {
                     eprintln!("tracks visible at {:?}, {} tracks, {} plugins queued", start.elapsed(), s.project.tracks.len(), s.engine.as_ref().unwrap().plugins_left());
                 }
                 s.media_poll();
-                longest = longest.max(frame.elapsed());
+                let elapsed = frame.elapsed();
+                for (n, ms) in stalls.iter_mut().zip([8, 16, 50]) {
+                    *n += usize::from(elapsed >= Duration::from_millis(ms));
+                }
+                longest = longest.max(elapsed);
                 processor.process(&mut [0.0; 512], 2);
                 frames += 1;
                 std::thread::sleep(Duration::from_millis(8));
             }
             let e = s.engine.as_ref().unwrap();
-            eprintln!("ready in {:?}, {frames} polls, longest {longest:?}, {} graph builds, {} unavailable", start.elapsed(), e.builds(), e.failed_plugin_count());
+            eprintln!("ready in {:?}, {frames} polls, >=8/16/50ms {stalls:?}, longest {longest:?}, {} graph builds, {} unavailable", start.elapsed(), e.builds(), e.failed_plugin_count());
             assert!(s.project.tracks.len() > 1, "{:?}", s.notice);
             assert_eq!(e.plugins_left(), 0);
             if path == &input { daw_core::file::save_copy(&s.project, &native).unwrap(); }

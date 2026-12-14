@@ -234,13 +234,31 @@ const CRASHED: &str = "It stopped in its own process; its sound is passed by unt
 #[derive(Default)]
 struct Opening {
     queue: VecDeque<Startup>,
+    pending: Option<Preparing>,
     ready: HashMap<u64, (Startup, daw_host::Plugin, daw_host::Processor)>,
 }
 
+struct Preparing {
+    spec: Startup,
+    loading: daw_host::ProjectLoad,
+    restored: Option<daw_host::Plugin>,
+}
+
+#[derive(PartialEq)]
 struct Startup {
     slot: daw_core::FxSlot,
     channels: usize,
     factor: usize,
+}
+
+fn profile_startup(spec: &Startup, stage: &str, start: std::time::Instant) {
+    let elapsed = start.elapsed();
+    if elapsed >= Duration::from_millis(8) {
+        log::debug!("{stage} {} took {elapsed:?}", spec.slot.name);
+        if cfg!(debug_assertions) && std::env::var_os("DAW_QA_LOAD_PROFILE").is_some() {
+            eprintln!("{stage} {}: {elapsed:?}", spec.slot.name);
+        }
+    }
 }
 
 fn start_plugin(catalog: &daw_host::Catalog, slot: &daw_core::FxSlot, (rate, channels, factor): (f64, usize, usize), offline: bool) -> Result<(daw_host::Plugin, daw_host::Processor), String> {
@@ -607,8 +625,15 @@ impl Engine {
             }
         });
         if let Some(o) = opening {
+            if let Some(p) = &o.pending {
+                if let Some(i) = o.queue.iter().position(|spec| spec == &p.spec) {
+                    o.queue.remove(i);
+                } else {
+                    o.pending = None;
+                }
+            }
             o.ready.clear();
-            if o.queue.is_empty() { *opening = None; }
+            if o.queue.is_empty() && o.pending.is_none() { *opening = None; }
         }
         if offline && stopped() { return }
         g.click = graph::ClickSpec::new(&self.metronome, rate, &clips);
@@ -691,23 +716,66 @@ impl Engine {
     }
 
     pub fn plugins_left(&self) -> usize {
-        self.opening.as_ref().map_or(0, |o| o.queue.len())
+        self.opening.as_ref().map_or(0, |o| o.queue.len() + usize::from(o.pending.is_some()))
     }
 
     /// Return true when the caller should publish the prepared processors with a fresh sync.
     pub fn prepare_project_plugins(&mut self) -> bool {
         let rate = self.sample_rate();
         let Some(o) = self.opening.as_mut() else { return false };
+        let offline = self.info.host == "Offline";
         let start = std::time::Instant::now();
-        while let Some(spec) = o.queue.pop_front() {
-            let key = spec.slot.plugin.as_ref().unwrap().instance;
-            match start_plugin(&self.catalog, &spec.slot, (rate, spec.channels, spec.factor), self.info.host == "Offline") {
-                Ok((plugin, run)) => { o.ready.insert(key, (spec, plugin, run)); }
-                Err(e) => { self.failed.insert(key, e); }
+        // Yield between opening, restoring and activating. In-process vendor
+        // calls cannot safely be preempted or moved away from their UI thread.
+        while start.elapsed() < Duration::from_millis(2) {
+            if o.pending.is_none() {
+                let Some(spec) = o.queue.pop_front() else { break };
+                let r = spec.slot.plugin.as_ref().unwrap();
+                if !daw_host::supports(spec.slot.format) {
+                    self.failed.insert(r.instance, format!("{} plugins can't be hosted here", spec.slot.format.label()));
+                    continue;
+                }
+                let info = self.catalog.resolve(spec.slot.format, r);
+                let Some(info) = info else {
+                    self.failed.insert(r.instance, format!("{} isn't installed", spec.slot.name));
+                    continue;
+                };
+                let step = std::time::Instant::now();
+                let loading = daw_host::ProjectLoad::begin(info, r);
+                profile_startup(&spec, "Open", step);
+                match loading {
+                    Ok(loading) => o.pending = Some(Preparing { spec, loading, restored: None }),
+                    Err(error) => { self.failed.insert(r.instance, error.0); }
+                }
+                continue;
             }
-            if start.elapsed() >= Duration::from_millis(6) { break; }
+            let pending = o.pending.as_mut().unwrap();
+            let spec = &pending.spec;
+            let r = spec.slot.plugin.as_ref().unwrap();
+            let key = r.instance;
+            let step = std::time::Instant::now();
+            if let Some(mut plugin) = pending.restored.take() {
+                let run = restart(&mut plugin, (rate, spec.channels, spec.factor), offline);
+                profile_startup(spec, "Activate", step);
+                let spec = o.pending.take().unwrap().spec;
+                match run {
+                    Ok(run) => { o.ready.insert(key, (spec, plugin, run)); }
+                    Err(e) => { self.failed.insert(key, e); }
+                }
+            } else {
+                let result = pending.loading.poll(r);
+                profile_startup(spec, "Restore", step);
+                match result {
+                    Ok(None) => return false,
+                    Ok(Some(p)) => pending.restored = Some(p),
+                    Err(error) => {
+                        self.failed.insert(key, error.0);
+                        o.pending = None;
+                    }
+                }
+            }
         }
-        if !o.queue.is_empty() { return false; }
+        if o.pending.is_some() || !o.queue.is_empty() { return false; }
         self.built = None;
         true
     }
@@ -3944,7 +4012,9 @@ mod stream_tests {
         engine.stage_project_plugins(true);
         engine.sync(&p, |_| None);
         assert_eq!(engine.plugins_left(), 1);
-        assert!(engine.prepare_project_plugins());
+        while !engine.prepare_project_plugins() {
+            assert_eq!(engine.plugins_left(), 1);
+        }
         engine.sync(&p, |_| None);
         assert_eq!(engine.plugins_left(), 0);
         engine.play();
