@@ -366,7 +366,7 @@ pub fn view(s: &State, width: f32, chrome: rune_ui::ChromeInsets) -> El {
     let head = row().key("toolbar-head").w_full().window_drag()
         .pl(pad + chrome.leading).pr(pad + chrome.trailing).py(5.0)
         .center_y().gap(if compact { 8.0 } else { 12.0 })
-        .children(crate::windows::caption_tiles(chrome, total, [0.0; 2]))
+        .children(crate::windows::caption_strip(chrome, total, [0.0; 2]))
         .child(brand.key("project-title")).child(menu_bar(full)).child(el().grow(1.0))
         .children((!stacked).then(|| transport(s)))
         .children((!stacked).then(|| time(s, compact)))
@@ -468,9 +468,10 @@ mod tests {
             assert!(x + w <= width - trailing + 1.0, "status at {x} + {w} for {width}");
             assert!(crate::cursor::rect(&rt, "project-title")[0] >= leading);
             if cfg!(windows) && trailing > 0.0 {
-                let [left, _, width_of_buttons, height] = crate::cursor::rect(&rt, "caption-tiles");
-                assert_eq!((width_of_buttons, height), (trailing, CONTROL));
-                assert!((left + width_of_buttons - width).abs() <= 1.0);
+                let [left, _, width_of_buttons, height] = crate::cursor::rect(&rt, "caption-strip");
+                assert_eq!(height, CONTROL);
+                assert_eq!(width_of_buttons, trailing * 2.0 / 3.0 + CONTROL);
+                assert_eq!(left + width_of_buttons * 0.5, width - trailing * 0.5);
             }
             for key in ["project-title", "play-rate", "status", "record"] {
                 let (x, y) = crate::cursor::middle(&rt, key);

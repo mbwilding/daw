@@ -270,7 +270,7 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
         .h(36.)
         .gap(8.)
         .center_y()
-        .children(crate::windows::caption_tiles(chrome, width, [12.0, 12.0]))
+        .children(crate::windows::caption_strip(chrome, width, [12.0, 12.0]))
         .children(bypass)
         .child(text(window.title.clone()).font(NAME).color(TEXT_2()).grow(1.).min_w(0.).truncate())
         .child(row().radius(7.).fill(if pinned { CYAN().alpha(0.2) } else { fg(0.05) }).child(

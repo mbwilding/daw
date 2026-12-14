@@ -15,9 +15,9 @@ thread_local! {
 
 pub(crate) const CONTROL: f32 = 28.0;
 
-/// Back the Windows caption glyphs with the same tiles as the neighboring pin and dock.
+/// One continuous background with dividers at the native hit boundaries.
 /// Rune owns the full hit boxes, Snap Layouts, restore glyph and red close hover.
-pub(crate) fn caption_tiles(chrome: rune_ui::ChromeInsets, width: f32, inset: [f32; 2]) -> Option<El> {
+pub(crate) fn caption_strip(chrome: rune_ui::ChromeInsets, width: f32, inset: [f32; 2]) -> Option<El> {
     if !cfg!(windows) || chrome.trailing <= 0.0 || chrome.height <= 0.0 {
         return None;
     }
@@ -25,9 +25,12 @@ pub(crate) fn caption_tiles(chrome: rune_ui::ChromeInsets, width: f32, inset: [f
     let side = (cell.min(chrome.height) - 6.0).clamp(0.0, CONTROL);
     let x = width - inset[0] - chrome.trailing;
     let y = (chrome.height - side) * 0.5 - inset[1];
-    Some(row().key("caption-tiles").absolute(x, y).size(chrome.trailing, side)
-        .children((0..3).map(|_| row().size(cell, side).center()
-            .child(el().size(side, side).radius(6.0).fill(fg(0.045)).border(1.0, fg(0.065))))))
+    let margin = (cell - side) * 0.5;
+    let divider = (side * 0.5).round();
+    Some(row().key("caption-strip").absolute(x + margin, y).size(chrome.trailing - 2.0 * margin, side)
+        .radius(7.0).fill(fg(0.045)).border(1.0, fg(0.08))
+        .children([1.0, 2.0].map(|i| el().absolute(i * cell - margin, (side - divider) * 0.5)
+            .size(1.0, divider).fill(fg(0.12)))))
 }
 
 /// Keep the main window's handle, from `App::on_window`.
@@ -443,7 +446,7 @@ pub fn window_view(s: &State, cx: &mut Cx<State>, p: Panel) -> El {
     let pinned = s.pinned_panels.contains(&p);
     let bar = row().window_drag().w_full()
         .key("window-bar")
-        .children(caption_tiles(chrome, cx.window_size().0, [0.0; 2]))
+        .children(caption_strip(chrome, cx.window_size().0, [0.0; 2]))
         .h(38.0)
         .pl(14.0 + chrome.leading).pr(8.0 + chrome.trailing)
         .gap(8.0)

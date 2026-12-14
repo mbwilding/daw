@@ -48,6 +48,10 @@ Captured December 14, 2026. Check items off after verifying the behavior. Start 
 
 ## Windows, panels and analysis
 
+- [ ] Fold Performance into a right-hand rail like the browser, preserving expanded tracks and sort order.
+
+- [x] Group Windows caption controls in a single compact strip across the workspace and detached tools.
+
 - [x] Improve minimize, maximize, restore and close controls across the main window and detached tools.
 
 - [x] Move the Performance track and plugin list to the right. Format it for a tall, narrow panel, use the full available height and keep expanded plugin rows and meters readable without horizontal scrolling.
