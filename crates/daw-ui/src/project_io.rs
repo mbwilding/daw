@@ -115,6 +115,17 @@ impl State {
         Ok(())
     }
 
+    /// A device change may replace both the staged engine and the media pool.
+    /// Preserve the loading guard, but count work against the replacement pair.
+    pub(crate) fn sync_reopened_audio(&mut self) {
+        let name = self.project_io.load.take().map(|load| load.name);
+        if name.is_some() && let Some(engine) = self.engine.as_mut() {
+            engine.stage_project_plugins(true);
+        }
+        self.sync();
+        if let Some(name) = name { self.track_project_load(name); }
+    }
+
     pub(crate) fn track_project_load(&mut self, name: String) {
         let mut media = std::collections::HashSet::new();
         daw_session::request_media(&self.project, &self.settings.metronome, |p| {
@@ -287,6 +298,31 @@ mod tests {
         s.try_save(&output).unwrap();
         let copy = daw_session::open(&output).unwrap();
         assert_eq!(copy.project.tracks[0].fx[0].plugin.as_ref().unwrap().state, plugin.state);
+    }
+
+    #[test]
+    fn replacing_the_audio_engine_while_loading_restages_plugins_before_playback() {
+        let mut s = State::new();
+        let mut track = s.project.new_track();
+        let preset = daw_core::plugin::PluginRef::new("missing", "Missing", None);
+        track.fx.push(daw_core::FxSlot::plugin("Absent", daw_core::PluginFormat::Js, preset));
+        s.project.tracks.push(track);
+        let (mut original, _proc) = daw_engine::Engine::offline(&s.project, 48_000);
+        original.stage_project_plugins(true);
+        s.engine = Some(original);
+        s.sync();
+        s.track_project_load("Session".into());
+        let before = s.project_io.progress().unwrap().0;
+        let (replacement, _new_proc) = daw_engine::Engine::offline(&s.project, 44_100);
+        s.engine = Some(replacement);
+        s.sync_reopened_audio();
+        assert_eq!(s.project_io.progress().unwrap().0, before);
+        assert_eq!(s.engine.as_ref().unwrap().plugins_left(), 1);
+        s.play_stop();
+        assert!(!s.playing);
+        s.advance_open(1.0);
+        assert!(s.project_io.ready().is_ok());
+        assert_eq!(s.engine.as_ref().unwrap().failed_plugin_count(), 1);
     }
 
     #[test]

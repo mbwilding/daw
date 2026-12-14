@@ -626,7 +626,12 @@ impl Engine {
         });
         if let Some(o) = opening {
             if let Some(p) = &o.pending {
-                if let Some(i) = o.queue.iter().position(|spec| spec == &p.spec) {
+                // Project equality ignores runtime instance IDs. The same preset can
+                // occupy the same slot number on several independent tracks.
+                let instance = p.spec.slot.plugin.as_ref().unwrap().instance;
+                if let Some(i) = o.queue.iter().position(|spec| {
+                    spec.slot.plugin.as_ref().is_some_and(|r| r.instance == instance) && spec == &p.spec
+                }) {
                     o.queue.remove(i);
                 } else {
                     o.pending = None;
@@ -4003,6 +4008,46 @@ mod stream_tests {
         let sent: Vec<_> = std::iter::from_fn(|| ring.pop().ok()).collect();
         let at = |clock: i64, message: [u8; 3]| midi_out::OutMidi { port: 1, clock, message };
         assert_eq!(sent, vec![at(1000 + 24_000, [0x92, 60, 100]), at(1000 + 48_000, [0xB2, 123, 0]), at(1000 + 48_000, [0xB2, 64, 0])]);
+    }
+
+    #[test]
+    fn a_pending_plugin_survives_track_reordering_without_consuming_an_identical_sibling() {
+        let dir = daw_core::scratch::path("staged-twins");
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("gain");
+        std::fs::write(&path, "desc:Gain\n@sample\nspl0 *= 0.5; spl1 *= 0.5;\n").unwrap();
+        let info = daw_host::describe(daw_host::Format::Js, &path).unwrap().remove(0);
+        let mut p = Project::default();
+        for _ in 0..2 {
+            let mut t = p.new_track();
+            t.fx.push(daw_core::FxSlot::plugin(&info.name, daw_core::PluginFormat::Js, info.reference()));
+            p.tracks.push(t);
+        }
+        assert_eq!(p.tracks[0].fx, p.tracks[1].fx);
+        let key = |slot: &daw_core::FxSlot| slot.plugin.as_ref().unwrap().instance;
+        let (mut engine, _proc) = Engine::offline(&p, 48_000);
+        engine.set_catalog(daw_host::Catalog { plugins: vec![info.clone()], ..Default::default() });
+        engine.stage_project_plugins(true);
+        engine.sync(&p, |_| None);
+        // Hold the launch between phases independent of the per-frame time budget.
+        let opening = engine.opening.as_mut().unwrap();
+        let spec = opening.queue.pop_front().unwrap();
+        let first = key(&spec.slot);
+        let other = key(&opening.queue.front().unwrap().slot);
+        assert_ne!(first, other);
+        let loading = daw_host::ProjectLoad::begin(info, spec.slot.plugin.as_ref().unwrap()).unwrap();
+        opening.pending = Some(Preparing { spec, loading, restored: None });
+        p.tracks.swap(0, 1);
+        engine.sync(&p, |_| None);
+        let opening = engine.opening.as_ref().unwrap();
+        assert_eq!(key(&opening.pending.as_ref().unwrap().spec.slot), first);
+        assert_eq!(key(&opening.queue.front().unwrap().slot), other);
+        p.tracks.retain(|t| key(&t.fx[0]) == other);
+        engine.sync(&p, |_| None);
+        let opening = engine.opening.as_ref().unwrap();
+        assert!(opening.pending.is_none());
+        assert_eq!(key(&opening.queue.front().unwrap().slot), other);
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]

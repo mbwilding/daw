@@ -13,17 +13,8 @@ pub struct Plugin {
     /// Its editor inside the app's own window, and the size it draws at in pixels.
     embed: Option<(Embed, (u32, u32))>,
     queue: Option<MainEnd>,
-    /// Changes made before the plugin ran, for its audio half once it does.
-    pending: Vec<(u32, f64)>,
-    params: Vec<ParamInfo>,
-    names: Vec<String>,
-    /// Where each parameter is in `params`, by its id and by its name.
-    by_id: HashMap<u32, usize>,
-    by_name: HashMap<String, usize>,
-    values: Vec<f64>,
+    parameters: Parameters,
     dirty: bool,
-    /// The values the project last held, to tell what someone else changed.
-    known: Params,
     driver: Box<dyn Driver>,
     opened: Option<std::time::Instant>,
     pictured: bool,
@@ -85,11 +76,94 @@ fn load_state(driver: &mut dyn Driver, info: &PluginInfo, r: &PluginRef) -> Resu
     Ok(())
 }
 
-/// Interactive opens keep native plugin calls on the UI thread. For plugins
-/// that already run in another process, only the pipe handle crosses threads.
+/// Metadata and pre-activation edits have no thread-affine handles. Use the
+/// same reconciliation logic during interactive and synchronous restores.
+#[derive(Default)]
+struct Parameters {
+    /// Changes made before the plugin ran, for its audio half once it does.
+    pending: Vec<(u32, f64)>,
+    params: Vec<ParamInfo>,
+    names: Vec<String>,
+    /// Where each parameter is in `params`, by its id and by its name.
+    by_id: HashMap<u32, usize>,
+    by_name: HashMap<String, usize>,
+    values: Vec<f64>,
+    /// The values the project last held, to tell what someone else changed.
+    known: Params,
+}
+
+impl Parameters {
+    fn refresh(&mut self, driver: &mut dyn Driver) {
+        self.params = driver.params();
+        self.names = param_names(self.params.iter().map(|p| (p.id, p.name.as_str())));
+        self.by_id = self.params.iter().enumerate().map(|(i, p)| (p.id, i)).collect();
+        self.by_name = self.names.iter().enumerate().map(|(i, n)| (n.clone(), i)).collect();
+        self.values = driver.values(&self.params);
+    }
+
+    fn automate(&mut self, driver: &mut dyn Driver, queue: Option<&mut MainEnd>, index: usize, value: f64) {
+        let Some(p) = self.params.get(index) else { return };
+        let v = value.clamp(p.min.min(p.max), p.max.max(p.min));
+        let id = p.id;
+        self.values[index] = v;
+        let Some(audio) = driver.set_value(id, v, queue.is_some()) else { return };
+        match queue {
+            Some(q) => q.send(id, audio),
+            None => {
+                self.pending.retain(|&(i, _)| i != id);
+                self.pending.push((id, audio));
+            }
+        }
+    }
+
+    /// Where a parameter saved under `name` is: by its name, or for `#n`, a name the plugin
+    /// doesn't use, by its id `n`, as values saved from another host by index are named.
+    fn index_of(&self, name: &str) -> Option<usize> {
+        self.by_name.get(name).copied().or_else(|| self.by_id.get(&name.strip_prefix('#')?.parse().ok()?).copied())
+    }
+
+    fn apply(&mut self, driver: &mut dyn Driver, mut queue: Option<&mut MainEnd>, r: &PluginRef) {
+        for (name, v) in &r.params.0 {
+            let Some(i) = self.index_of(name) else { continue };
+            let span = (self.params[i].max - self.params[i].min).abs().max(1e-9);
+            if (self.values[i] - v).abs() > span * 1e-5 {
+                self.automate(driver, queue.as_deref_mut(), i, *v);
+            }
+        }
+        self.known = r.params.clone();
+    }
+}
+
+fn read_note_names(driver: &mut dyn Driver) -> Vec<daw_core::note_names::NoteName> {
+    let mut names = driver.note_names();
+    daw_core::note_names::tidy(&mut names);
+    names
+}
+
+struct RemoteReady {
+    driver: crate::sandbox::Remote,
+    parameters: Parameters,
+    note_names: Vec<daw_core::note_names::NoteName>,
+}
+
+impl RemoteReady {
+    fn open(info: &PluginInfo, r: &PluginRef) -> Result<Self> {
+        let mut driver = crate::sandbox::Remote::open(info)?;
+        load_state(&mut driver, info, r)?;
+        let mut parameters = Parameters::default();
+        parameters.refresh(&mut driver);
+        let note_names = read_note_names(&mut driver);
+        parameters.apply(&mut driver, None, r);
+        if driver.crashed() { return err("Plugin process stopped while restoring parameters") }
+        Ok(Self { driver, parameters, note_names })
+    }
+}
+
+/// Interactive opens keep native calls on the UI thread. For protected
+/// plugins the startup worker only moves the pipe handle and owned data.
 pub struct ProjectLoad {
     info: PluginInfo,
-    remote: Option<std::sync::mpsc::Receiver<Result<crate::sandbox::Remote>>>,
+    remote: Option<std::sync::mpsc::Receiver<Result<RemoteReady>>>,
     local: Option<Box<dyn Driver>>,
     protection: crate::protection::Startup,
 }
@@ -104,11 +178,7 @@ impl ProjectLoad {
             let info = load.info.clone();
             let saved = r.clone();
             std::thread::Builder::new().name("plugin-start".into()).spawn(move || {
-                let result = crate::sandbox::Remote::open(&info).and_then(|mut remote| {
-                    load_state(&mut remote, &info, &saved)?;
-                    Ok(remote)
-                });
-                let _ = tx.send(result);
+                let _ = tx.send(RemoteReady::open(&info, &saved));
             }).map_err(|e| crate::Error(e.to_string()))?;
             load.remote = Some(rx);
         } else {
@@ -127,8 +197,10 @@ impl ProjectLoad {
                 Ok(result) => result?,
             };
             self.remote = None;
-            let mut p = Plugin::new(&self.info, Box::new(remote));
-            p.apply_saved_params(r);
+            let mut p = Plugin::unread(&self.info, Box::new(remote.driver));
+            p.parameters = remote.parameters;
+            p.names_changed = !remote.note_names.is_empty();
+            p.note_names = remote.note_names;
             return Ok(Some(p));
         }
         let Some(driver) = self.local.take() else { return err("Plugin already loaded") };
@@ -169,7 +241,7 @@ impl Plugin {
     // When restoring a project, read parameter metadata only after applying
     // the saved state. Large instruments expose thousands of parameters.
     fn unread(info: &PluginInfo, driver: Box<dyn Driver>) -> Self {
-        Plugin { info: info.clone(), window: None, embed: None, queue: None, pending: Vec::new(), params: Vec::new(), names: Vec::new(), by_id: HashMap::new(), by_name: HashMap::new(), values: Vec::new(), dirty: false, known: Params::default(), driver, opened: None, pictured: false, keyed: false, extra_pairs: 0, channels: 2, width: 2, rate: 0.0, offline: false, running: std::sync::Weak::new(), note_names: Vec::new(), names_changed: false, last_latency: None, latency_changed: false }
+        Plugin { info: info.clone(), window: None, embed: None, queue: None, parameters: Parameters::default(), dirty: false, driver, opened: None, pictured: false, keyed: false, extra_pairs: 0, channels: 2, width: 2, rate: 0.0, offline: false, running: std::sync::Weak::new(), note_names: Vec::new(), names_changed: false, last_latency: None, latency_changed: false }
     }
 
     /// The plugin's own process stopped, so it's passed over until loaded again.
@@ -187,29 +259,25 @@ impl Plugin {
     }
 
     pub fn param_by_id(&self, id: u32) -> Option<&ParamInfo> {
-        self.params.get(*self.by_id.get(&id)?)
+        self.parameters.params.get(*self.parameters.by_id.get(&id)?)
     }
 
     pub fn params(&self) -> &[ParamInfo] {
-        &self.params
+        &self.parameters.params
     }
 
     /// Each parameter's name as the project saves it.
     pub fn names(&self) -> &[String] {
-        &self.names
+        &self.parameters.names
     }
 
     pub fn values(&self) -> &[f64] {
-        &self.values
+        &self.parameters.values
     }
 
     /// Read the parameter list and values from the plugin again.
     pub fn refresh(&mut self) {
-        self.params = self.driver.params();
-        self.names = param_names(self.params.iter().map(|p| (p.id, p.name.as_str())));
-        self.by_id = self.params.iter().enumerate().map(|(i, p)| (p.id, i)).collect();
-        self.by_name = self.names.iter().enumerate().map(|(i, n)| (n.clone(), i)).collect();
-        self.values = self.driver.values(&self.params);
+        self.parameters.refresh(self.driver.as_mut());
     }
 
     /// The names the plugin gives its notes, as it last said.
@@ -223,8 +291,7 @@ impl Plugin {
     }
 
     fn refresh_names(&mut self) {
-        let mut names = self.driver.note_names();
-        daw_core::note_names::tidy(&mut names);
+        let names = read_note_names(self.driver.as_mut());
         if names != self.note_names {
             self.note_names = names;
             self.names_changed = true;
@@ -233,13 +300,13 @@ impl Plugin {
 
     /// What the plugin shows for a parameter at `value`, when it says.
     pub fn text_at(&mut self, index: usize, value: f64) -> Option<String> {
-        let id = self.params.get(index)?.id;
+        let id = self.parameters.params.get(index)?.id;
         self.driver.text(id, value).filter(|t| !t.trim().is_empty())
     }
 
     /// A parameter's value as the plugin shows it.
     pub fn text(&mut self, index: usize) -> String {
-        let (Some(p), Some(&v)) = (self.params.get(index), self.values.get(index)) else { return String::new() };
+        let (Some(p), Some(&v)) = (self.parameters.params.get(index), self.parameters.values.get(index)) else { return String::new() };
         self.driver.text(p.id, v).filter(|t| !t.trim().is_empty()).unwrap_or_else(|| format!("{v:.2}"))
     }
 
@@ -257,8 +324,8 @@ impl Plugin {
     /// Set a parameter by its id as automation plays, without marking the plugin changed.
     /// Returns whether the plugin has that parameter.
     pub fn automate_id(&mut self, id: u32, value: f64) -> bool {
-        let Some(&index) = self.by_id.get(&id) else { return false };
-        if (self.values[index] - value).abs() > 1e-9 {
+        let Some(&index) = self.parameters.by_id.get(&id) else { return false };
+        if (self.parameters.values[index] - value).abs() > 1e-9 {
             self.automate(index, value);
         }
         true
@@ -267,8 +334,8 @@ impl Plugin {
     /// Set a parameter by its place in the list to `t` of its range, from 0 to 1, as
     /// modulation moves it, without marking the plugin changed.
     pub fn modulate(&mut self, index: usize, t: f64) {
-        let Some(v) = self.params.get(index).map(|p| p.denormalize(t)) else { return };
-        if (self.values[index] - v).abs() > 1e-9 {
+        let Some(v) = self.parameters.params.get(index).map(|p| p.denormalize(t)) else { return };
+        if (self.parameters.values[index] - v).abs() > 1e-9 {
             self.automate(index, v);
         }
     }
@@ -276,19 +343,19 @@ impl Plugin {
     /// What the audio thread needs to move parameter `id` itself: its place in the list, its
     /// range and steps, and how its value becomes what the audio half takes.
     pub fn audio_target(&mut self, id: u32) -> Option<(usize, ParamInfo, crate::AudioValue)> {
-        let index = *self.by_id.get(&id)?;
-        let p = self.params[index].clone();
+        let index = *self.parameters.by_id.get(&id)?;
+        let p = self.parameters.params[index].clone();
         Some((index, p, self.driver.audio_value(id)))
     }
 
     /// Show a value the audio thread gave parameter `id` itself, as automation and modulation
     /// move it, without passing it on or marking the plugin changed.
     pub fn show_id(&mut self, id: u32, value: f64) -> bool {
-        let Some(&index) = self.by_id.get(&id) else { return false };
-        let p = &self.params[index];
+        let Some(&index) = self.parameters.by_id.get(&id) else { return false };
+        let p = &self.parameters.params[index];
         let v = value.clamp(p.min.min(p.max), p.max.max(p.min));
-        if (self.values[index] - v).abs() > 1e-9 {
-            self.values[index] = v;
+        if (self.parameters.values[index] - v).abs() > 1e-9 {
+            self.parameters.values[index] = v;
             self.driver.show_value(id, v);
         }
         true
@@ -296,7 +363,7 @@ impl Plugin {
 
     /// [`Plugin::show_id`] by its place in the list, at `t` of its range.
     pub fn show_normalized(&mut self, index: usize, t: f64) {
-        if let Some(p) = self.params.get(index) {
+        if let Some(p) = self.parameters.params.get(index) {
             let (id, v) = (p.id, p.denormalize(t));
             self.show_id(id, v);
         }
@@ -304,28 +371,11 @@ impl Plugin {
 
     /// A parameter's value from 0 to 1 across its range, by its place in the list.
     pub fn normalized(&self, index: usize) -> Option<f64> {
-        Some(self.params.get(index)?.normalize(*self.values.get(index)?))
+        Some(self.parameters.params.get(index)?.normalize(*self.parameters.values.get(index)?))
     }
 
     fn automate(&mut self, index: usize, value: f64) {
-        let Some(p) = self.params.get(index) else { return };
-        let v = value.clamp(p.min.min(p.max), p.max.max(p.min));
-        let id = p.id;
-        self.values[index] = v;
-        let Some(audio) = self.driver.set_value(id, v, self.queue.is_some()) else { return };
-        match self.queue.as_mut() {
-            Some(q) => q.send(id, audio),
-            None => {
-                self.pending.retain(|&(i, _)| i != id);
-                self.pending.push((id, audio));
-            }
-        }
-    }
-
-    /// Where a parameter saved under `name` is: by its name, or for `#n`, a name the plugin
-    /// doesn't use, by its id `n`, as values saved from another host by index are named.
-    fn index_of(&self, name: &str) -> Option<usize> {
-        self.by_name.get(name).copied().or_else(|| self.by_id.get(&name.strip_prefix('#')?.parse().ok()?).copied())
+        self.parameters.automate(self.driver.as_mut(), self.queue.as_mut(), index, value);
     }
 
     /// Bring back what the project saved: the plugin's own state first, then any parameter
@@ -334,54 +384,43 @@ impl Plugin {
         load_state(self.driver.as_mut(), &self.info, r)?;
         self.refresh();
         self.refresh_names();
-        self.apply_saved_params(r);
-        Ok(())
-    }
-
-    fn apply_saved_params(&mut self, r: &PluginRef) {
-        for (name, v) in &r.params.0 {
-            let Some(i) = self.index_of(name) else { continue };
-            let span = (self.params[i].max - self.params[i].min).abs().max(1e-9);
-            if (self.values[i] - v).abs() > span * 1e-5 {
-                self.set(i, *v);
-            }
-        }
-        self.known = r.params.clone();
+        self.parameters.apply(self.driver.as_mut(), self.queue.as_mut(), r);
         self.dirty = false;
+        Ok(())
     }
 
     /// Take on the values in `r` that changed since the project last held them, as when someone
     /// else in a shared session turned them, unless this plugin has changes of its own to save.
     pub fn follow(&mut self, r: &PluginRef) {
-        if self.dirty || r.params == self.known {
+        if self.dirty || r.params == self.parameters.known {
             return;
         }
-        let old = std::mem::take(&mut self.known);
+        let old = std::mem::take(&mut self.parameters.known);
         let known: HashMap<&str, f64> = old.0.iter().map(|(n, v)| (n.as_str(), *v)).collect();
         for (name, v) in &r.params.0 {
             if known.get(name.as_str()).is_some_and(|k| (k - v).abs() < 1e-9) {
                 continue;
             }
-            if let Some(i) = self.index_of(name) {
+            if let Some(i) = self.parameters.index_of(name) {
                 self.automate(i, *v);
             }
         }
-        self.known = r.params.clone();
+        self.parameters.known = r.params.clone();
     }
 
     /// Write the plugin's current state and parameter values into the project's reference.
     pub fn capture(&mut self, r: &mut PluginRef) -> Result<()> {
         let parts = self.driver.save()?;
-        for (i, p) in self.params.iter().enumerate() {
+        for (i, p) in self.parameters.params.iter().enumerate() {
             if let Some(v) = self.driver.value(p.id) {
-                self.values[i] = v;
+                self.parameters.values[i] = v;
             }
         }
         let raw = r.state.remove("reaper-raw");
         r.state = parts.into_iter().map(|(k, b)| (k, Blob::from_bytes(&b))).collect();
         if let Some(raw) = raw { r.state.insert("reaper-raw".into(), raw); }
-        r.params = Params(self.params.iter().zip(&self.names).zip(&self.values).filter(|((p, _), _)| !p.hidden).map(|((_, n), &v)| (n.clone(), tidy(v))).collect());
-        self.known = r.params.clone();
+        r.params = Params(self.parameters.params.iter().zip(&self.parameters.names).zip(&self.parameters.values).filter(|((p, _), _)| !p.hidden).map(|((_, n), &v)| (n.clone(), tidy(v))).collect());
+        self.parameters.known = r.params.clone();
         self.dirty = false;
         Ok(())
     }
@@ -405,7 +444,7 @@ impl Plugin {
         let channels = channels.clamp(2, crate::MAX_WIDTH);
         let (mut main, audio) = queue::pair();
         let a = self.driver.activate(rate, max_frames.max(1), channels, audio)?;
-        for (id, v) in self.pending.drain(..) {
+        for (id, v) in self.parameters.pending.drain(..) {
             main.send(id, v);
         }
         self.queue = Some(main);
@@ -496,7 +535,7 @@ impl Plugin {
         }
         let mut changed = idle.dirty || idle.rescan;
         for (id, v, audio) in idle.edits {
-            if v.is_finite() && self.by_id.contains_key(&id) { edit(id, v); }
+            if v.is_finite() && self.parameters.by_id.contains_key(&id) { edit(id, v); }
             changed |= self.note(id, v);
             if let Some(q) = self.queue.as_mut() {
                 q.send(id, audio);
@@ -505,7 +544,7 @@ impl Plugin {
         let reported: Vec<_> = self.queue.as_mut().map(|q| q.received().collect()).unwrap_or_default();
         for (id, audio, live) in reported {
             let v = self.driver.plain(id, audio);
-            if live && v.is_finite() && self.by_id.contains_key(&id) { edit(id, v); }
+            if live && v.is_finite() && self.parameters.by_id.contains_key(&id) { edit(id, v); }
             changed |= self.note(id, v);
         }
         if self.window.as_ref().is_some_and(|w| w.closed()) {
@@ -526,9 +565,9 @@ impl Plugin {
     }
 
     fn note(&mut self, id: u32, v: f64) -> bool {
-        match self.by_id.get(&id).copied() {
-            Some(i) if self.values[i] != v => {
-                self.values[i] = v;
+        match self.parameters.by_id.get(&id).copied() {
+            Some(i) if self.parameters.values[i] != v => {
+                self.parameters.values[i] = v;
                 true
             }
             _ => false,

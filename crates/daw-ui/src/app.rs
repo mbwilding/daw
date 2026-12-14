@@ -1554,7 +1554,7 @@ impl State {
         });
         self.port_keys = crate::ports::keys(engine.info());
         self.engine = Some(engine);
-        self.sync();
+        self.sync_reopened_audio();
         let at = self.cursor;
         self.seek(at);
     }

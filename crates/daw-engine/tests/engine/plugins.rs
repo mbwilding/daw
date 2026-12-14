@@ -348,6 +348,10 @@ fn a_plugin_in_its_own_process_renders_the_same_and_its_crash_is_reported() {
     }
     engine.sync(&project, |_| Some(source.clone()));
     assert_eq!(engine.plugins_left(), 0);
+    let restored = engine.plugin_ref(key).expect("the startup worker handed off the loaded plugin");
+    assert_eq!(restored.names()[0], "Gain");
+    assert_eq!(restored.values()[0], -6.0, "restore the saved override before automation runs");
+    assert!(!engine.unsaved_plugins());
     engine.play();
     let pid = engine.plugin(key).and_then(|p| p.process_id()).expect("it runs apart");
     level(&mut proc);
