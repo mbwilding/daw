@@ -2990,6 +2990,11 @@ pub fn run(options: Options) {
                 crate::views::performance::demo(s);
                 s.perf.sidebar = true;
             }),
+            ("collapsed-sidebars", |s| {
+                crate::demo::items(s);
+                s.settings.hide_browser = true;
+                s.settings.panels_in_windows = Some(true);
+            }),
             ("performance", |s| {
                 crate::demo::items(s);
                 crate::views::performance::demo(s);

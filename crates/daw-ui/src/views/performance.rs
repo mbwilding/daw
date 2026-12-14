@@ -256,6 +256,28 @@ fn diagnostics(tx: &mut rune_ui::Tx, screenshot: bool) {
     });
 }
 
+/// Mirror the browser rail. Floating windows own their controls, and in dock
+/// mode other panels already provide a Performance tab.
+pub(super) fn sidebar(s: &State, width: f32) -> Option<El> {
+    if s.is_floating(Panel::Performance) || (!s.separate_panels() && s.dock != Panel::Performance) {
+        return None;
+    }
+    let panel = col().key("perf-sidebar").h_full().min_h(0.0);
+    if !s.perf_shown() {
+        return Some(panel.w(48.0).py(14.0).items_center().fill(SIDE().alpha(0.72))
+            .child(kit::ghost_button("perf-show", icon::SIDEBAR_RIGHT, 30.0, "Show Performance")
+                .on_press(|s: &mut State| s.show_dock(Panel::Performance))));
+    }
+    Some(panel.w((width * 0.25).clamp(342.0, 480.0)).fill(SIDE())
+        .child(row().w_full().pl(12.0).pr(9.0).pt(14.0).center_y().justify_between()
+            .child(label("Performance"))
+            .child(kit::ghost_button("perf-hide", icon::SIDEBAR_RIGHT, 30.0, "Collapse Performance")
+                .on_press(|s: &mut State| {
+                    if s.separate_panels() { s.perf.sidebar = false; } else { s.toggle_dock(); }
+                })))
+        .child(view(s)))
+}
+
 pub fn view(s: &State) -> El {
     let actions = row().gap(8.0)
         .child(kit::text_button("save-report", "Save report…", None).on_press(|_: &mut State, tx: &mut rune_ui::Tx| diagnostics(tx, false)))
@@ -311,6 +333,33 @@ mod tests {
         let json = report(&s);
         assert!(json["performance"]["load"].is_number());
         assert!(!json.to_string().contains("PRIVATE"));
+    }
+
+    #[test]
+    fn performance_folds_and_reopens_in_place_without_losing_track_details() {
+        use crate::cursor::{click_with, rect};
+        for separate in [true, false] {
+            let mut s = State::new();
+            crate::demo::items(&mut s);
+            demo(&mut s);
+            s.settings.panels_in_windows = Some(separate);
+            s.perf.sidebar = separate;
+            s.perf.in_order = true;
+            let open = s.perf.open.clone();
+            let mut rt = crate::cursor::window(s);
+            let mut time = 0.5;
+            let width = rect(&rt, "work")[2];
+            let button = rect(&rt, "perf-hide");
+            click_with(&mut rt, "perf-hide", Default::default(), &mut time);
+            assert!(!rt.state.perf_shown());
+            assert_eq!(rect(&rt, "perf-sidebar")[2], 48.0);
+            assert!(rect(&rt, "work")[2] > width + 200.0);
+            assert_eq!(rect(&rt, "perf-show"), button);
+            click_with(&mut rt, "perf-show", Default::default(), &mut time);
+            assert!(rt.state.perf_shown() && rt.state.perf.in_order);
+            assert_eq!(rt.state.perf.open, open);
+            assert_eq!(rect(&rt, "work")[2], width);
+        }
     }
 
     #[test]

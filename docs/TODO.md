@@ -48,7 +48,9 @@ Captured December 14, 2026. Check items off after verifying the behavior. Start 
 
 ## Windows, panels and analysis
 
-- [ ] Fold Performance into a right-hand rail like the browser, preserving expanded tracks and sort order.
+- [ ] Center each caption icon within an equal-width section of the Windows strip.
+
+- [x] Fold Performance into a right-hand rail like the browser, preserving expanded tracks and sort order.
 
 - [x] Group Windows caption controls in a single compact strip across the workspace and detached tools.
 
