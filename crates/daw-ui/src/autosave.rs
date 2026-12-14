@@ -67,6 +67,22 @@ pub(crate) struct TabSave {
     saving: Option<(u64, Receiver<bool>)>,
 }
 
+/// A reader or scanner can briefly deny replacement on Windows. Retry on
+/// the autosave worker before falling back to the regular 30-second timer.
+fn save_with_retry(mut save: impl FnMut() -> Result<(), file::FileError>) -> bool {
+    let mut delays = [10, 30, 90, 180].into_iter();
+    loop {
+        match save() {
+            Ok(()) => return true,
+            Err(file::FileError::Io(e)) if cfg!(windows) && matches!(e.raw_os_error(), Some(5 | 32 | 33)) => {
+                let Some(ms) = delays.next() else { return false };
+                std::thread::sleep(Duration::from_millis(ms));
+            }
+            Err(_) => return false,
+        }
+    }
+}
+
 impl TabSave {
     pub(crate) fn clear(&mut self) {
         if let Some(snapshot) = self.snapshot.take() { snapshot.discard(); }
@@ -100,7 +116,7 @@ impl TabSave {
         let original = path.clone();
         let project = project.clone();
         let done = s.on_thread("autosave", move || {
-            file::save_recovery(&project, &snapshot.path, original.as_deref()).is_ok()
+            save_with_retry(|| file::save_recovery(&project, &snapshot.path, original.as_deref()))
         })?;
         self.saving = Some((history.revision(), done));
         Ok(())
@@ -262,6 +278,23 @@ mod tests {
             assert!(start.elapsed() < Duration::from_secs(10), "autosave timed out: {:?}", s.notice);
             std::thread::sleep(Duration::from_millis(5));
         }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_transient_sharing_violation_retries_but_disk_full_does_not() {
+        let mut attempts = 0;
+        assert!(save_with_retry(|| {
+            attempts += 1;
+            if attempts == 1 { return Err(std::io::Error::from_raw_os_error(32).into()); }
+            Ok(())
+        }));
+        assert_eq!(attempts, 2);
+        assert!(!save_with_retry(|| {
+            attempts += 1;
+            Err(std::io::Error::from_raw_os_error(112).into())
+        }));
+        assert_eq!(attempts, 3);
     }
 
     #[test]

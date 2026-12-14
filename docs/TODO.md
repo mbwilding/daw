@@ -4,6 +4,8 @@ Captured December 14, 2026. Check items off after verifying the behavior. Start 
 
 ## Stability and audio
 
+- [x] Retry brief Windows file locks when replacing an autosave in the background.
+
 - [x] Fix the crash that can occur when stopping a render. Reproduce with Hiron by starting a render and pressing Stop before progress appears. Test early, mid-render and near completion with hosted plugins, then start another render.
 - [x] Fix ASIO input selection by following the active output driver. Add an input selector, status and retry for disconnected devices.
 - [x] Keep per-tab autosaves independent across switches, crashes and multiple DAW instances. Reopen existing documents in their original tabs.
@@ -25,6 +27,8 @@ Captured December 14, 2026. Check items off after verifying the behavior. Start 
 
 ## FX chains and plugin management
 
+- [ ] Compact the vertical FX chain while keeping routing and plugin controls accessible.
+
 - [x] Keep scrollbars below FX controls and labels clear of cable ports. Check the 980 × 620 FX window and keyboard entry in compact editors.
 
 - [x] Fix dragging plugins into parallel paths. Test creating a branch, moving between branches, reconnecting and undoing without losing routing.
@@ -37,6 +41,8 @@ Captured December 14, 2026. Check items off after verifying the behavior. Start 
 - [x] Store plugin metadata and recent plugins in separate YAML files. Migrate existing data without losing scan results, paths or recent ordering.
 
 ## Windows, panels and analysis
+
+- [ ] Improve minimize, maximize, restore and close controls across the main window and detached tools.
 
 - [x] Move the Performance track and plugin list to the right. Format it for a tall, narrow panel, use the full available height and keep expanded plugin rows and meters readable without horizontal scrolling.
 - [x] Fix the stereo image display colors. Check the color mapping against known left, center, right and out-of-phase signals.
