@@ -17,6 +17,10 @@ Captured December 14, 2026. Check items off after verifying the behavior. Start 
 
 ## Navigation and editing
 
+- [ ] Compact the desktop toolbar, title buttons, secondary controls and project tabs.
+
+- [x] Move Auto Edit beside Snap and S/T/D and show the track count in the arranger header.
+
 - [x] Add REAPER-style project tabs for multiple open projects. Preserve each project's edits, undo history and view when switching. File > Open project in new tab waits for a file choice before creating the tab.
 - [x] Match REAPER's default scrolling by area. Check wheel and trackpad direction, vertical scrolling, zoom and modifier behavior over tracks, the arranger, lists and panels.
 - [x] Fix scrolling inside the MIDI editor. Verify both timeline and pitch navigation with the pointer over the editor.

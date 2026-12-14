@@ -326,7 +326,8 @@ fn editing_tools(s: &State, pad: f32) -> El {
     });
     row().key("editing-tools").w_full().px(pad).h(40.0).gap(12.0).center_y()
         .child(row().pb(6.0).gap(6.0).center_y().child(snap_button(s))
-            .child(row().padding(1.0).radius(8.0).fill(fg(0.04)).border(1.0, fg(0.08)).child(feel)))
+            .child(row().padding(1.0).radius(8.0).fill(fg(0.04)).border(1.0, fg(0.08)).child(feel))
+            .child(crate::tighten::panel_button(s)))
         .children((!colors).then(|| el().grow(1.0)))
         .children(colors.then(|| super::track_colors::view(s).cache()))
         .children(detached.then(|| row().pb(6.0).child(kit::text_button("panels-menu", "Panels ▾", None).h(28.0)
@@ -508,7 +509,7 @@ mod tests {
             s.project.name = "A very long project name with a lot of detail".into();
             let mut rt = rune_ui::Runtime::new(s, crate::app::view, (width, 720.0), rune_ui::Env::new(true, 1.0));
             for i in 0..3 { rt.frame(i as f64); }
-            for key in ["status", "record", "play-rate", "tap-tempo", "tuner", "track-color-reset", "track-color-more", "track-swatch-0"] {
+            for key in ["status", "record", "play-rate", "tap-tempo", "tuner", "auto-edit", "track-color-reset", "track-color-more", "track-swatch-0"] {
                 let [x, _, w, _] = crate::cursor::rect(&rt, key);
                 assert!(x >= 0.0 && x + w <= width + 1.0, "{key} outside {width} at {x} + {w}");
             }

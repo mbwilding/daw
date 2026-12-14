@@ -133,7 +133,9 @@ impl State {
 }
 
 pub(crate) fn panel_button(s: &State) -> El {
-    chip("auto-edit", "Auto Edit", s.timing.panel.is_some(), TEAL(), "Auto Edit. Right-click for vocal Correction.", 72.0)
+    crate::kit::text_button("auto-edit", "Auto Edit", s.timing.panel.is_some().then(TEAL))
+        .h(28.0)
+        .help("Edit timing. Right-click for vocal Correction.")
         .on_secondary_press(|s: &mut State, _, _| s.toggle_correction())
         .on_press(|s: &mut State| {
             if s.timing.panel.take().is_some() { s.cancel_timing(); return }

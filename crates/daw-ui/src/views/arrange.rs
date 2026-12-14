@@ -3952,7 +3952,9 @@ pub fn view(s: &State, height: f32) -> El {
                 .px(6.0)
                 .center_y()
                 .justify_between()
-                .child(crate::tighten::panel_button(s))
+                .child(row().pl(6.0).gap(8.0).center_y()
+                    .child(crate::kit::caption("Tracks"))
+                    .child(text(p.tracks.len().to_string()).font(SMALL).color(DIM())))
                 .child(ghost_button("add-track", icon::PLUS, 28.0, "Add track (Ctrl+T)").on_press(|s: &mut State| s.add_track())),
         )
         .child(ruler(s, width));
@@ -4486,7 +4488,7 @@ mod tests {
         click_with(&mut rt, "snap-feel-Straight", Default::default(), &mut time);
         assert_eq!(rt.state.grid, Grid::parse("128").unwrap());
         let mut end = 0.0;
-        for key in ["snap-toggle", "snap", "snap-feel-Straight", "snap-feel-Triplet", "snap-feel-Dotted", "track-color-reset"] {
+        for key in ["snap-toggle", "snap", "snap-feel-Straight", "snap-feel-Triplet", "snap-feel-Dotted", "auto-edit", "track-color-reset"] {
             let [x, _, w, _] = rect(&rt, key);
             assert!(x >= end && w > 0.0, "{key} at {x} after {end}");
             end = x + w;
