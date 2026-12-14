@@ -470,8 +470,11 @@ mod tests {
             if cfg!(windows) && trailing > 0.0 {
                 let [left, _, width_of_buttons, height] = crate::cursor::rect(&rt, "caption-strip");
                 assert_eq!(height, CONTROL);
-                assert_eq!(width_of_buttons, trailing * 2.0 / 3.0 + CONTROL);
-                assert_eq!(left + width_of_buttons * 0.5, width - trailing * 0.5);
+                assert_eq!((left, width_of_buttons), (width - trailing, trailing));
+                for (key, boundary) in [("caption-first", 1.0), ("caption-second", 2.0)] {
+                    let [x, ..] = crate::cursor::rect(&rt, key);
+                    assert!((x - left - boundary * trailing / 3.0).abs() < 1.0);
+                }
             }
             for key in ["project-title", "play-rate", "status", "record"] {
                 let (x, y) = crate::cursor::middle(&rt, key);

@@ -33,6 +33,8 @@ Captured December 14, 2026. Check items off after verifying the behavior. Start 
 
 ## FX chains and plugin management
 
+- [ ] Tighten FX nodes and cables and keep Input and Output fixed above and below scrolling effects.
+
 - [x] Compact the vertical FX chain while keeping routing and plugin controls accessible.
 
 - [x] Keep scrollbars below FX controls and labels clear of cable ports. Check the 980 × 620 FX window and keyboard entry in compact editors.
@@ -48,7 +50,7 @@ Captured December 14, 2026. Check items off after verifying the behavior. Start 
 
 ## Windows, panels and analysis
 
-- [ ] Center each caption icon within an equal-width section of the Windows strip.
+- [x] Center each caption icon within an equal-width section of the Windows strip.
 
 - [x] Fold Performance into a right-hand rail like the browser, preserving expanded tracks and sort order.
 

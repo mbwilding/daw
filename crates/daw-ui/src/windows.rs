@@ -25,11 +25,10 @@ pub(crate) fn caption_strip(chrome: rune_ui::ChromeInsets, width: f32, inset: [f
     let side = (cell.min(chrome.height) - 6.0).clamp(0.0, CONTROL);
     let x = width - inset[0] - chrome.trailing;
     let y = (chrome.height - side) * 0.5 - inset[1];
-    let margin = (cell - side) * 0.5;
     let divider = (side * 0.5).round();
-    Some(row().key("caption-strip").absolute(x + margin, y).size(chrome.trailing - 2.0 * margin, side)
+    Some(row().key("caption-strip").absolute(x, y).size(chrome.trailing, side)
         .radius(7.0).fill(fg(0.045)).border(1.0, fg(0.08))
-        .children([1.0, 2.0].map(|i| el().absolute(i * cell - margin, (side - divider) * 0.5)
+        .children([("caption-first", 1.0), ("caption-second", 2.0)].map(|(key, i)| el().key(key).absolute(i * cell, (side - divider) * 0.5)
             .size(1.0, divider).fill(fg(0.12)))))
 }
 
