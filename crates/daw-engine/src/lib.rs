@@ -255,7 +255,7 @@ fn profile_startup(spec: &Startup, stage: &str, start: std::time::Instant) {
     let elapsed = start.elapsed();
     if elapsed >= Duration::from_millis(8) {
         log::debug!("{stage} {} took {elapsed:?}", spec.slot.name);
-        if cfg!(debug_assertions) && std::env::var_os("DAW_QA_LOAD_PROFILE").is_some() {
+        if (cfg!(test) || cfg!(debug_assertions)) && std::env::var_os("DAW_QA_LOAD_PROFILE").is_some() {
             eprintln!("{stage} {}: {elapsed:?}", spec.slot.name);
         }
     }
@@ -2122,7 +2122,22 @@ mod tests {
             });
         }
         eprintln!("{} media sources, {} tracks", clips.len(), p.tracks.len());
+        let opened = Instant::now();
+        engine.stage_project_plugins(true);
         engine.sync(&p, |path| clips.get(path).cloned().flatten());
+        let mut longest = Duration::ZERO;
+        let mut calls = 0;
+        while engine.plugins_left() > 0 {
+            let before = Instant::now();
+            if engine.prepare_project_plugins() {
+                engine.sync(&p, |path| clips.get(path).cloned().flatten());
+            }
+            longest = longest.max(before.elapsed());
+            calls += 1;
+            processor.process(&mut [0.; 256], 2);
+            std::thread::sleep(Duration::from_millis(8));
+        }
+        eprintln!("Plugin startup {:?}, {calls} polls, longest {longest:?}",opened.elapsed());
         for _ in 0..250 {
             engine.poll();
             std::thread::sleep(Duration::from_millis(20));
@@ -2165,6 +2180,41 @@ mod tests {
                 let fx: Vec<_> = t.fx.iter().filter_map(|f| Some(format!("{} {:.1}%",chain.get(f.slot)?.name,f.cpu*100.0))).collect();
                 eprintln!("{name}: {:.1}% {fx:?}", t.cpu*100.0);
             }
+        }
+        let mut block = [0.0; 1024];
+        for phase in ["playing", "tail", "settled", "resumed"] {
+            match phase {
+                "tail" => engine.pause(),
+                "resumed" => engine.play(),
+                _ => {}
+            }
+            engine.performance();
+            let mut high = 0.0_f32;
+            let mut spent = Duration::ZERO;
+            let deadline = Instant::now();
+            let seconds = if phase == "tail" { 8 } else { 2 };
+            let count = seconds * rate as usize / 512;
+            for i in 0..count {
+                let before = Instant::now();
+                processor.process(&mut block, 2);
+                spent += before.elapsed();
+                assert!(block.iter().all(|x| x.is_finite()));
+                high = high.max(peak(&block));
+                if i % 8 == 0 { engine.poll(); }
+                let until = deadline + Duration::from_secs_f64(((i+1)*512) as f64 / rate as f64);
+                std::thread::sleep(until.saturating_duration_since(Instant::now()));
+            }
+            let perf = engine.performance();
+            let active = perf.tracks.iter().filter(|t| t.track.is_some() && t.fx.iter().any(|f| f.cpu > 0.)).count();
+            eprintln!("{phase}: {:.2}% DSP budget, {active} tracks with active FX, peak {high:.6}, {} late reads", spent.as_secs_f64()*100./seconds as f64,perf.late);
+            if phase == "settled" {
+                for t in &perf.tracks {
+                    if let Some(track) = t.track.and_then(|id| p.track(id)) && t.fx.iter().any(|f| f.cpu > 0.) {
+                        eprintln!("Still active: {} {:.2}%",track.name,t.cpu*100.);
+                    }
+                }
+            }
+            if matches!(phase,"playing"|"resumed") { assert!(high > 1e-5); }
         }
         engine.pause();
         processor.process(&mut [0.0; 256], 2);
