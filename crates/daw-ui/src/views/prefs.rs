@@ -422,7 +422,6 @@ fn plugins(s: &State) -> Vec<Row> {
         button("plugin-pictures", if s.picture_run.is_some() { "Generating plugin previews…" } else { "Generate missing previews" }).enabled(s.picture_run.is_none()),
         Row::Note("Capture missing effect and instrument previews. Right-click a plugin in the browser to regenerate just its preview."),
         Row::Group("Crash protection"),
-        toggle("isolate-plugins", "Run all external plugins in separate processes", s.settings.isolate_plugins),
         Row::Note("Applies on the next load. Automatic protection isolates known risks and interrupted startups. Separate processes can increase CPU use and limit communication between instances."),
         Row::Group("Plugin paths"),
         Row::Note("Browse or paste full folder paths separated by semicolons. Startup checks new and changed plugins. Standard system folders are always scanned."),
@@ -590,7 +589,6 @@ impl State {
                 was.sizes = std::mem::take(&mut self.settings.sizes);
                 let unregister = registered && was.leave_daw_files;
                 self.settings = was;
-                if self.settings_loaded { crate::plugins::configure_protection(self.settings.isolate_plugins); }
                 if rescan { self.plugin_folders_changed(); }
                 if unregister || (!registered && !self.settings.leave_daw_files) {
                     self.settings.leave_daw_files = !self.settings.leave_daw_files;
@@ -1012,7 +1010,7 @@ mod tests {
             }};
         }
         let queries = coverage! {
-            plugin_folders => "vst3 paths", isolate_plugins => "separate processes",
+            plugin_folders => "vst3 paths",
             audio => "audio device", input_ports => "input names", output_ports => "output names",
             collab => "host session", default_track_fx => "default fx chain", record => "guitar timing",
             theme => "theme", ui_scale => "interface size", effects => "blur", palette => "colors file",

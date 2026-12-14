@@ -291,17 +291,6 @@ impl State {
         slot.plugin.as_ref().zip(self.engine.as_ref()).is_some_and(|(r, e)| e.plugin_crashed(r.instance))
     }
 
-    /// Run a slot's plugin in a process of its own, or back in the app's, keeping its settings.
-    pub fn set_plugin_sandboxed(&mut self, owner: Option<TrackId>, slot: usize, on: bool) {
-        self.capture_plugins();
-        self.change_chain(owner, if on { "Run in its own process" } else { "Run in the app" }, Gesture::Step, |fx| {
-            if let Some(r) = fx.get_mut(slot).and_then(|f| f.plugin.as_mut()) {
-                r.sandboxed = on;
-                *r = r.duplicate();
-            }
-        });
-    }
-
     fn locate_zilla_ir(&self, owner: Option<TrackId>, slot: usize, channel: u8, tx: &mut Tx) {
         let Some(key) = self.chain(owner).get(slot).and_then(|f| f.plugin.as_ref()).map(|r| r.instance) else { return };
         let options = rune_ui::FileDialogOptions {
@@ -546,19 +535,12 @@ fn plugin_body(s: &State, owner: Option<TrackId>, slot: usize, f: &FxSlot) -> El
         let code = code.map(|c| row().child(c));
         return col().gap(6.0).child(text(problem.to_string()).font(SMALL).color(AMBER_TEXT()).wrap()).child(text("Its saved settings stay in the project for when it's back.").font(SMALL).color(FAINT())).children(locate).children(again).children(code);
     }
-    let apart = f.plugin.as_ref().is_some_and(|r| r.sandboxed);
-    let protected = !apart && f.plugin.as_ref().and_then(|r| s.engine.as_ref()?.plugin_ref(r.instance)?.process_id()).is_some();
-    let apart = if protected {
-        text_button("fx-plugin-apart", "Protected", Some(TEAL())).help("Running in a separate process under app crash protection")
-    } else {
-        text_button("fx-plugin-apart", "Own process", apart.then(VIOLET))
-            .help("Run it in a process of its own, so a crash there leaves the rest running")
-            .on_press(move |s: &mut State| s.set_plugin_sandboxed(owner, slot, !apart))
-    };
+    let protected = f.plugin.as_ref().and_then(|r| s.engine.as_ref()?.plugin_ref(r.instance)?.process_id())
+        .map(|_| text("Protected").font(SMALL).color(TEAL()).help("DAW runs this plugin in a separate process for crash protection"));
     let r = f.plugin.as_ref();
     let vendor = r.map(|r| r.vendor.clone()).filter(|v| !v.is_empty());
     let about = text(vendor.map_or(f.format.label().to_string(), |v| format!("{v} · {}", f.format.label()))).font(SMALL).color(FAINT()).grow(1.0);
-    let Some(panel) = s.plugin_panel.as_ref().filter(|p| Some(p.key) == r.map(|r| r.instance)) else { return row().gap(16.0).items_end().child(about).children(code).child(apart) };
+    let Some(panel) = s.plugin_panel.as_ref().filter(|p| Some(p.key) == r.map(|r| r.instance)) else { return row().gap(16.0).items_end().child(about).children(code).children(protected) };
     let key = panel.key;
     #[cfg(windows)]
     if crate::popout::floating(s, key) {
@@ -593,7 +575,7 @@ fn plugin_body(s: &State, owner: Option<TrackId>, slot: usize, f: &FxSlot) -> El
     let toggle = panel.gfx.map(|_| text_button("fx-js-sliders", "Sliders", sliders.then(TEAL)).help("Show its sliders beside its drawing").on_press(move |s: &mut State| s.toggle_js_sliders(key)));
     let drawing = panel.gfx.map(|size| super::js_gfx::surface(s, key, size));
     let params = (sliders && embedded.is_none()).then_some(params);
-    col().grow(1.0).min_h(0.0).gap(10.0).child(row().gap(16.0).items_end().child(about).children(key_picker).children(outs).children(code).children(toggle).child(apart)).children(drawing).children(embedded).children(params)
+    col().grow(1.0).min_h(0.0).gap(10.0).child(row().gap(16.0).items_end().child(about).children(key_picker).children(outs).children(code).children(toggle).children(protected)).children(drawing).children(embedded).children(params)
 }
 
 pub(crate) fn editor(s: &State, owner: Option<TrackId>, focus: Option<usize>) -> El {

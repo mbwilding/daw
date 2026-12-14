@@ -856,7 +856,6 @@ pub enum Cmd {
     TapTempo,
     Tuner,
     ShowTuner,
-    IsolatePlugins,
     PluginStatus,
     TunerSetting(String),
     WaveSeconds(u8),
@@ -1377,7 +1376,6 @@ impl Cmd {
             "tuner" => Cmd::Tuner,
             "show-tuner" => Cmd::ShowTuner,
             "plugin-status" => Cmd::PluginStatus,
-            "isolate-plugins" => Cmd::IsolatePlugins,
             "wave-mono" => Cmd::WaveMono,
             "wave-colors" => Cmd::WaveColors,
             "image-colors" => Cmd::ImageColors,
@@ -1988,11 +1986,6 @@ pub fn run(s: &mut State, cmd: Cmd) -> Ran {
         Cmd::PluginStatus => {
             s.plugin_status.pending = false;
             s.plugin_status.open = true;
-        }
-        Cmd::IsolatePlugins => {
-            s.settings.isolate_plugins = !s.settings.isolate_plugins;
-            if s.settings_loaded { crate::plugins::configure_protection(s.settings.isolate_plugins); }
-            s.save_settings();
         }
         Cmd::ShowTuner => s.show_tuner(s.settings.hide_tuner),
         Cmd::TunerSetting(id) => crate::tuner::choose(s, &id),

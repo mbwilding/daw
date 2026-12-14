@@ -4,16 +4,11 @@ use crate::{Format, PluginInfo};
 use std::fs::File;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::{Path, PathBuf};
-use std::sync::{
-    OnceLock,
-    atomic::{AtomicBool, Ordering},
-};
+use std::sync::OnceLock;
 
 static FOLDER: OnceLock<PathBuf> = OnceLock::new();
-static ALL: AtomicBool = AtomicBool::new(false);
 
-pub fn configure(folder: Option<PathBuf>, all: bool) {
-    ALL.store(all, Ordering::Relaxed);
+pub fn configure(folder: Option<PathBuf>) {
     if let Some(dir) = folder {
         let _ = std::fs::create_dir_all(&dir);
         let _ = FOLDER.set(dir);
@@ -68,7 +63,7 @@ pub fn begin(info: &PluginInfo, requested: bool) -> Startup {
         isolated: true,
         marker: None,
     };
-    if requested || ALL.load(Ordering::Relaxed) {
+    if requested {
         return remote;
     }
     let Some(dir) = FOLDER.get() else { return local };
