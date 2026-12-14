@@ -18,6 +18,7 @@ struct Location {
     path: Vec<u32>,
     index: usize,
     instance: u64,
+    inactive: bool,
     label: String,
     problem: String,
 }
@@ -30,33 +31,34 @@ struct Group {
 
 fn collect(s: &State) -> BTreeMap<String, Group> {
     let mut groups = BTreeMap::new();
-    let mut add = |owner, label: &str, chain: &[FxSlot]| {
-        visit(s, owner, label, chain, &mut Vec::new(), &mut groups);
+    let mut add = |owner, label: &str, chain: &[FxSlot], inactive| {
+        visit(s, owner, label, chain, inactive, &mut Vec::new(), &mut groups);
     };
-    add(None, "Master", &s.project.master.fx);
+    add(None, "Master", &s.project.master.fx, false);
     for (i, t) in s.project.tracks.iter().enumerate() {
         let label = format!("{:02}  {}", i + 1, t.name);
-        add(Some(t.id), &label, &t.fx);
-        add(Some(t.id.input_chain()), &format!("{label} · Input"), &t.input_fx);
-        for item in &t.items {
-            if let Some(take) = item.take()
-                && !take.fx.is_empty()
-            {
-                add(Some(item.id.chain()), &format!("{label} · Take {}", take.name), &take.fx);
+        add(Some(t.id), &label, &t.fx, false);
+        add(Some(t.id.input_chain()), &format!("{label} · Input"), &t.input_fx, false);
+        for (clip, item) in t.items.iter().enumerate() {
+            for (k, take) in item.takes.iter().enumerate().filter(|(_, take)| !take.fx.is_empty()) {
+                let inactive = k != item.active_take;
+                let tag = if inactive { " (inactive)" } else { "" };
+                let place = format!("{label} · Clip {} · Take {}{tag} {}", clip + 1, k + 1, take.name);
+                add(Some(item.id.chain()), place.trim_end(), &take.fx, inactive);
             }
         }
     }
     groups
 }
 
-fn visit(s: &State, owner: Option<TrackId>, label: &str, chain: &[FxSlot], path: &mut Vec<u32>, groups: &mut BTreeMap<String, Group>) {
+fn visit(s: &State, owner: Option<TrackId>, label: &str, chain: &[FxSlot], inactive: bool, path: &mut Vec<u32>, groups: &mut BTreeMap<String, Group>) {
     for (index, f) in chain.iter().enumerate() {
         if f.offline {
             continue;
         }
         if let Some(c) = &f.container {
             path.push(f.id);
-            visit(s, owner, &format!("{label} / {}", f.name), &c.fx, path, groups);
+            visit(s, owner, &format!("{label} / {}", f.name), &c.fx, inactive, path, groups);
             path.pop();
         }
         let Some(r) = &f.plugin else { continue };
@@ -84,6 +86,7 @@ fn visit(s: &State, owner: Option<TrackId>, label: &str, chain: &[FxSlot], path:
                 index,
                 path: path.clone(),
                 instance: r.instance,
+                inactive,
                 label: label.into(),
                 problem,
             });
@@ -151,7 +154,8 @@ fn close(s: &mut State) {
 fn card(s: &State, key: String, group: Group) -> El {
     let id = group.slots[0].instance;
     let expanded = s.plugin_status.expanded.contains(&key);
-    let names = group.slots.iter().map(|p| p.label.as_str()).collect::<Vec<_>>().join("    ·    ");
+    let mut seen = HashSet::new();
+    let names = group.slots.iter().map(|p| p.label.as_str()).filter(|label| seen.insert(*label)).collect::<Vec<_>>().join("    ·    ");
     let mut body = col()
         .key(format!("issue-{id}"))
         .w_full()
@@ -200,6 +204,7 @@ fn card(s: &State, key: String, group: Group) -> El {
             path,
             index,
             instance,
+            inactive,
             label,
             problem,
         } = loc;
@@ -207,9 +212,15 @@ fn card(s: &State, key: String, group: Group) -> El {
             .grow(1.)
             .min_w(0.)
             .gap(3.)
-            .child(text(format!("{label} · FX {}", index + 1)).font(BODY).color(TEXT_2()).truncate());
+            .child(text(format!("{label} · FX {}", index + 1)).font(BODY).color(TEXT_2()).wrap().w_full());
         if !same {
             details = details.child(text(problem).font(SMALL).color(AMBER_TEXT()).wrap());
+        }
+        // A take chain owner resolves to the active take only. Never send a
+        // retry or editor action for a different lane to that owner.
+        if inactive {
+            body = body.child(details);
+            continue;
         }
         body = body.child(
             row()
@@ -296,8 +307,49 @@ pub(crate) fn view(s: &State) -> El {
 }
 
 #[cfg(test)]
+pub(crate) fn verify_failures(s: &State) {
+    let engine = s.engine.as_ref().unwrap();
+    let mut shown = HashSet::new();
+    for group in collect(s).into_values() {
+        eprintln!("{} {} => {:?}", group.format, group.name, group.slots.iter().map(|l| &l.label).collect::<Vec<_>>());
+        for loc in group.slots {
+            if engine.plugin_error(loc.instance).is_some() {
+                shown.insert(loc.instance);
+            }
+        }
+    }
+    assert_eq!(shown.len(), engine.failed_plugin_count(), "every failed instance must have a location");
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn identical_names_and_all_take_lanes_keep_their_own_locations() {
+        let mut s = State::new();
+        let missing = || FxSlot::plugin("Room", daw_core::PluginFormat::Vst3, daw_core::PluginRef::new("room", "", None));
+        s.project.master.fx.push(missing());
+        for _ in 0..2 {
+            let mut t = s.project.new_track();
+            t.name = "Guitar".into();
+            t.fx.push(FxSlot::container(vec![missing()]));
+            t.input_fx.push(missing());
+            let mut item = daw_core::Item::audio("one.wav", 0., 1.);
+            item.takes.push(daw_core::Take::audio("two.wav"));
+            item.active_take = 1;
+            for take in &mut item.takes { take.fx.push(missing()); }
+            t.items.push(item);
+            s.project.tracks.push(t);
+        }
+        let groups = collect(&s);
+        assert_eq!(groups.len(), 1);
+        let slots = &groups.values().next().unwrap().slots;
+        assert_eq!(slots.len(), 9);
+        assert_eq!(slots.iter().filter(|l| l.inactive).count(), 2);
+        assert_eq!(slots.iter().filter(|l| !l.path.is_empty()).count(), 2);
+        assert_eq!(slots.iter().map(|l| &l.label).collect::<HashSet<_>>().len(), 9);
+    }
+
     #[test]
     fn issues_group_by_plugin_and_wait_for_other_dialogs() {
         let mut s = State::new();

@@ -506,6 +506,7 @@ mod tests {
             eprintln!("ready in {:?}, {frames} polls, >=8/16/50ms {stalls:?}, longest {longest:?}, {} graph builds, {} unavailable", start.elapsed(), e.builds(), e.failed_plugin_count());
             assert!(s.project.tracks.len() > 1, "{:?}", s.notice);
             assert_eq!(e.plugins_left(), 0);
+            crate::views::plugin_status::verify_failures(&s);
             if path == &input { daw_core::file::save_copy(&s.project, &native).unwrap(); }
         }
     }
