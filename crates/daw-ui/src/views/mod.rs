@@ -432,8 +432,18 @@ fn browser_edge(folded: bool) -> El {
     )
 }
 
-fn scan_card(scan: &crate::plugins::ScanProgress, bottom: f32) -> El {
-    let width = 340.0;
+fn scan_card(s: &State, scan: &crate::plugins::ScanProgress, bottom: f32) -> El {
+    let width = 384.0;
+    let number = scan.completed + 1;
+    let skip = s.scan_control.clone();
+    let group = skip.clone();
+    let actions = row().w(width).gap(6.0)
+        .children(scan.skippable.then(|| crate::kit::text_button(&format!("skip-plugin-{number}"), "Skip plugin", None)
+            .on_press(move |_: &mut State| skip.skip(number))))
+        .children(crate::plugins::waves(&scan.file).then(|| crate::kit::text_button("skip-waves", "Skip all Waves", None)
+            .on_press(move |_: &mut State| group.skip_waves())))
+        .child(el().grow(1.0))
+        .child(crate::kit::text_button("cancel-scan", "Cancel scan", None).on_press(|s: &mut State| s.cancel_scan()));
     let mut header = row().center_y().gap(8.0)
         .child(text("Scanning plugins").font(NAME).color(TEXT()).grow(1.0));
     let mut track = row().w(width).h(3.0).radius(1.5).fill(fg(0.09));
@@ -448,6 +458,7 @@ fn scan_card(scan: &crate::plugins::ScanProgress, bottom: f32) -> El {
         .child(header.w(width))
         .child(text(scan.file.clone()).font(SMALL).color(TEXT_2()).max_w(width).truncate())
         .child(track)
+        .child(actions)
 }
 
 pub fn root(s: &State, z: Sizes) -> El {
@@ -456,7 +467,8 @@ pub fn root(s: &State, z: Sizes) -> El {
         return col().key("root").w_full().h_full().fill(BG()).on_any_press(any_press)
             .children((z.chrome.height > 0.0).then(|| row().w_full().h(z.chrome.height).window_drag().fill(PANEL())
                 .pl(z.chrome.leading + 16.0).pr(z.chrome.trailing + 16.0).center_y().child(text(s.project.name.clone()).font(NAME).color(TEXT_2()).truncate())))
-            .child(el().grow(1.0).min_h(0.0).w_full().child(editor));
+            .child(el().grow(1.0).min_h(0.0).w_full().child(editor))
+            .children(s.scan_progress.as_ref().map(|scan| scan_card(s, scan, 20.0)));
     }
     let body = row()
         .key("arrange-screen")
@@ -588,7 +600,7 @@ pub fn root(s: &State, z: Sizes) -> El {
     let loading = s.project_io.progress();
     if let Some(scan) = &s.scan_progress {
         let bottom = if loading.is_some() || s.notice.is_some() { 84.0 } else { 20.0 };
-        root = root.child(scan_card(scan, bottom));
+        root = root.child(scan_card(s, scan, bottom));
     }
     if let Some(notice) = loading.as_ref().map(|l| &l.0).or(s.notice.as_ref()) {
         let bar = el().key(format!("notice-bar-{}", s.notice_id)).h(2.0).radius(1.0).fill(CYAN().alpha(0.75));

@@ -412,6 +412,7 @@ pub struct State {
     /// The installed plugins, as last scanned.
     pub catalog: daw_engine::daw_host::Catalog,
     pub(crate) plugin_scan: Option<std::sync::mpsc::Receiver<crate::plugins::ScanEvent>>,
+    pub(crate) scan_control: std::sync::Arc<crate::plugins::ScanControl>,
     pub(crate) scan_progress: Option<crate::plugins::ScanProgress>,
     pub plugin_scan_quiet: bool,
     pub(crate) plugin_scan_again: Option<crate::plugins::PendingScan>,
@@ -822,6 +823,7 @@ impl State {
             live: Default::default(),
             catalog: Default::default(),
             plugin_scan: None,
+            scan_control: Default::default(),
             scan_progress: None,
             plugin_scan_quiet: false,
             plugin_scan_again: None,
@@ -3544,7 +3546,7 @@ pub fn run(options: Options) {
             ("big", crate::demo::big),
             ("plugin-scan", |s| {
                 crate::demo::items(s);
-                s.scan_progress = Some(crate::plugins::ScanProgress { completed: 37, total: 64, file: "FabFilter Pro-Q 4.vst3".into() });
+                s.scan_progress = Some(crate::plugins::ScanProgress { completed: 37, total: 64, skippable: true, file: "WaveShell1-VST3 17.2_x64.vst3".into() });
             }),
             ("plugin-status", |s| {
                 crate::demo::items(s);

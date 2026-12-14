@@ -54,13 +54,13 @@ impl Catalog {
     /// Recheck only failed files. Keep working installations intact, including when
     /// a recovered file exports an ID already provided by another installation.
     pub fn retry_failed(&mut self, probe: impl FnMut(Format, &Path) -> Result<Vec<PluginInfo>>) {
-        self.retry_with_progress(probe, |_, _, _, _| {});
+        self.retry_with_progress(probe, |_, _, _, _| true);
     }
 
-    pub fn retry_with_progress(&mut self, mut probe: impl FnMut(Format, &Path) -> Result<Vec<PluginInfo>>, mut progress: impl FnMut(usize, usize, Format, &Path)) {
+    pub fn retry_with_progress(&mut self, mut probe: impl FnMut(Format, &Path) -> Result<Vec<PluginInfo>>, mut progress: impl FnMut(usize, usize, Format, &Path) -> bool) {
         let total = self.failed.len();
         for (i, Failed { format, path, .. }) in std::mem::take(&mut self.failed).into_iter().enumerate() {
-            progress(i, total, format, &path);
+            if !progress(i, total, format, &path) { return; }
             let matches = |f, p: &Path| f == format && p == path;
             self.plugins.retain(|p| !matches(p.format, &p.path));
             let now = (format != Format::Au).then(|| stamp(&path)).flatten();
@@ -318,7 +318,7 @@ pub fn update(known: &Catalog, extra: &[PathBuf], describe: impl FnMut(Format, &
 
 /// Scan custom folders only for the formats they were configured for.
 pub fn update_in<'a>(known: &Catalog, extra: impl Fn(Format) -> &'a [PathBuf], describe: impl FnMut(Format, &Path) -> Result<Vec<PluginInfo>>) -> Catalog {
-    update_with_progress(known, extra, describe, |_, _, _, _| {})
+    update_with_progress(known, extra, describe, |_, _, _, _| true)
 }
 
 /// Report only actual checks, excluding cached successes and failures. Keep the original
@@ -327,7 +327,7 @@ pub fn update_with_progress<'a>(
     known: &Catalog,
     extra: impl Fn(Format) -> &'a [PathBuf],
     mut describe: impl FnMut(Format, &Path) -> Result<Vec<PluginInfo>>,
-    mut progress: impl FnMut(usize, usize, Format, &Path),
+    mut progress: impl FnMut(usize, usize, Format, &Path) -> bool,
 ) -> Catalog {
     let mut files = Vec::new();
     let mut catalog = Catalog::default();
@@ -351,7 +351,7 @@ pub fn update_with_progress<'a>(
     let mut completed = 0;
     for (format, path, unchanged) in files {
         if !unchanged {
-            progress(completed, total, format, &path);
+            if !progress(completed, total, format, &path) { return catalog; }
             completed += 1;
         }
         let result = if unchanged {
@@ -409,7 +409,7 @@ mod tests {
             } else {
                 Err(crate::Error("still broken".into()))
             }
-        }, |completed, total, _, path| steps.push((completed, total, path.to_owned())));
+        }, |completed, total, _, path| { steps.push((completed, total, path.to_owned())); true });
         assert_eq!(steps, [(0, 2, PathBuf::from("recover")), (1, 2, PathBuf::from("broken"))]);
         assert_eq!(probes, [PathBuf::from("recover"), PathBuf::from("broken")]);
         assert_eq!(catalog.plugins, [plugin("recover"), plugin("working")]);
