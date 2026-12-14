@@ -2005,6 +2005,7 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
     let asked = crate::mcp::answer(s, tx);
     let view = s.view;
     let rebuild = tick(s, t) | asked | midi | s.js_gfx_poll(t, Some(tx)) | views::plugin_status::poll(s);
+    s.browser.finish_reveal(tx);
     // Process CPU still changes after the audio graph sleeps. Sample only
     // while visible and never force the engine to wake the UI every block.
     if s.perf_shown() && s.engine.is_some() { tx.wake_at(s.perf.next_sample()); }

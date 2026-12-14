@@ -23,6 +23,7 @@ pub struct Entry {
 pub struct Browser {
     pub dir: Option<PathBuf>,
     pub(crate) project_dir: Option<PathBuf>,
+    reveal: Option<Entry>,
     listing: Option<std::sync::mpsc::Receiver<std::io::Result<Vec<Entry>>>>,
     pub entries: Vec<Entry>,
     /// The file last clicked.
@@ -143,7 +144,7 @@ fn listable(path: &Path, dir: bool) -> bool {
 
 impl Browser {
     pub fn new() -> Self {
-        let mut b = Self { dir: None, project_dir: None, listing: None, entries: Vec::new(), selected: None, picked: HashSet::new(), anchor: None, picks: 0, search: TextEdit::new(""), error: None, matches: Default::default(), tools: Default::default(), generation: 0 };
+        let mut b = Self { dir: None, project_dir: None, listing: None, reveal: None, entries: Vec::new(), selected: None, picked: HashSet::new(), anchor: None, picks: 0, search: TextEdit::new(""), error: None, matches: Default::default(), tools: Default::default(), generation: 0 };
         if let Some((_, p)) = places().into_iter().next() {
             b.go(p);
         }
@@ -152,6 +153,7 @@ impl Browser {
 
     fn start_folder(&mut self, dir: PathBuf) {
         self.listing = None;
+        self.reveal = None;
         self.matches = Default::default();
         self.search = TextEdit::new("");
         self.selected = None;
@@ -210,21 +212,22 @@ impl Browser {
         if q.is_empty() { f(&self.entries) } else { f(&self.found(q)) }
     }
 
-    /// Explicitly reveal a search result without changing selection on ordinary clicks.
-    fn show_found(&mut self, path: &Path) {
-        let Some(at) = path.parent() else { return };
-        let picked = self.found(self.search.text.trim()).iter().find(|e| e.path == path).cloned();
-        self.search = TextEdit::new("");
-        self.go(at.to_path_buf());
-        // A recursive match may lie beyond the folder listing's display cap.
-        if let Some(picked) = picked && self.error.is_none() && self.entries.len() == LIMIT
-            && !self.entries.iter().any(|e| e.path == path)
-        {
+    /// Wait for a background folder read before scrolling to a recursive result.
+    pub(crate) fn finish_reveal(&mut self, tx: &mut Tx) {
+        if self.listing.is_some() { return; }
+        let Some(picked) = self.reveal.take() else { return };
+        if self.error.is_some() || !self.search.text.is_empty() { return; }
+        let path = picked.path.clone();
+        if !self.entries.iter().any(|e| e.path == path) {
+            // A recursive match may lie beyond the folder listing's display cap.
+            if self.entries.len() != LIMIT { return; }
             self.entries.pop();
             self.entries.push(picked);
             self.entries.sort_by_cached_key(|e| (!e.dir, e.name.to_lowercase()));
+            self.generation += 1;
         }
-        self.click(path, Mods::default());
+        self.click(&path, Mods::default());
+        tx.scroll_into_view(format!("entry-{}", path.display()));
     }
 
     /// A click on the file at `path`: alone it chooses just that file, Ctrl or Cmd adds or
@@ -277,10 +280,13 @@ impl Browser {
     pub fn poll(&mut self, wake: Option<&rune_ui::Waker>, visible: bool) -> bool {
         let folder = self.poll_folder();
         let q = self.search.text.trim();
-        let Some(dir) = self.dir.as_ref().filter(|_| visible && !q.is_empty()) else {
-            return self.matches.clear() || folder;
+        let changed = if let Some(dir) = self.dir.as_ref().filter(|_| visible && !q.is_empty()) {
+            self.matches.poll(q, || search::Scope::Folder(dir.clone()), wake)
+        } else {
+            self.matches.clear()
         };
-        self.matches.poll(q, || search::Scope::Folder(dir.clone()), wake) || folder
+        if changed { self.generation += 1; }
+        changed || folder
     }
 
     pub fn indexing(&self) -> bool { self.matches.busy() }
@@ -437,8 +443,11 @@ fn entry_row(e: &Entry, selected: bool, playing: bool, show_dir: bool) -> El {
             let path = e.path.clone();
             kit::icon_button(&format!("reveal-{}", path.display()), icon::FOLDER, [24.; 2], None, "Show in folder")
                 .on_press(move |s: &mut State, tx: &mut Tx| {
-                    s.browser.show_found(&path);
-                    tx.scroll_into_view(format!("entry-{}", path.display()));
+                    let Some(at) = path.parent() else { return };
+                    let picked = s.browser.found(s.browser.search.text.trim()).iter().find(|e| e.path == path).cloned();
+                    s.browse_media(at.to_path_buf());
+                    s.browser.reveal = picked;
+                    s.browser.finish_reveal(tx);
                 })
         }))
         .children(audible.then(|| {
@@ -522,7 +531,12 @@ fn results(s: &State, q: &str) -> El {
     } else {
         col().gap(2.0).children(searching(b))
             .children(b.truncated().then(|| text(format!("Showing the first {LIMIT} matches. Refine your search to see more.")).font(SUB).color(FAINT()).wrap()))
-            .children(found.iter().map(|e| entry_row(e, b.picked.contains(&e.path), s.previewing(&e.path), true)))
+            .child({
+                let playing = found.iter().position(|e| s.previewing(&e.path));
+                crate::theme::memo("browser-search-entries", (b.generation, b.picks, q.to_owned(), found.len(), playing), || {
+                    col().gap(2.0).children(found.iter().enumerate().map(|(k, e)| entry_row(e, b.picked.contains(&e.path), playing == Some(k), true)))
+                })
+            })
     };
     list("browser-results", body)
 }
