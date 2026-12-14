@@ -4,7 +4,6 @@
 use crate::app::State;
 use daw_core::PluginFormat;
 use daw_engine::daw_host::{self, Catalog, PluginInfo};
-use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, Stdio};
 use std::sync::{Arc, atomic::{AtomicBool, AtomicUsize, Ordering}};
@@ -44,9 +43,11 @@ pub(crate) fn isolated(exe: PathBuf) -> Command {
 }
 
 pub(crate) use daw_host::worker::watch_parent;
-use daw_host::worker::{BEGIN, payload};
 #[cfg(test)]
-use daw_host::worker::END;
+use daw_host::worker::{BEGIN, END, payload};
+
+mod scan;
+pub(crate) use scan::Detail;
 
 /// The child side of an isolated check: describe one file and print what it holds.
 pub fn scan_one(format: &str, path: &Path, watch: bool) -> ExitCode {
@@ -55,9 +56,9 @@ pub fn scan_one(format: &str, path: &Path, watch: bool) -> ExitCode {
     // A closed result pipe is a canceled scan and should never trigger a crash report.
     let result = match PluginFormat::ALL.into_iter().find(|f| format_name(*f) == format) {
         Some(f) => if !watch && daw_host::worker::requires_legacy_layout(f, path) {
-            describe_apart(f, path, || false)
+            scan::probe(f, path, 1, &ScanControl::default(), |_| {}, &mut Vec::new())
         } else {
-            daw_host::describe(f, path)
+            daw_host::worker::members::describe(f, path, watch)
         }.map_err(|e| e.0)
             .and_then(|found| daw_core::yaml::to_string(&found).map_err(|e| e.to_string())),
         None => Err(format!("unknown format {format}")),
@@ -65,53 +66,9 @@ pub fn scan_one(format: &str, path: &Path, watch: bool) -> ExitCode {
     daw_host::worker::write_scan(result, watch)
 }
 
-fn describe_apart(format: PluginFormat, path: &Path, interrupted: impl Fn() -> bool) -> daw_host::Result<Vec<PluginInfo>> {
-    let fail = |m: &str| daw_host::Error(m.to_string());
-    if interrupted() { return Err(fail(SKIPPED)); }
-    let exe = std::env::current_exe().map_err(|e| fail(&e.to_string()))?;
-    let mut cmd = isolated(exe);
-    cmd.arg(SUBCOMMAND).arg("--watch-parent").arg(format_name(format)).arg(path).stdout(Stdio::piped()).stderr(Stdio::null());
-    let mut child = daw_host::worker::Worker::spawn(&mut cmd, format, path).map_err(|e| fail(&e.to_string()))?;
-    let mut out = child.take_stdout().expect("piped stdout");
-    let (send, result) = std::sync::mpsc::sync_channel(1);
-    std::thread::spawn(move || {
-        // A vendor helper may inherit stdout and keep it open after the worker exits.
-        // Finish at the framed response instead of waiting for that helper to quit.
-        let mut bytes = Vec::new();
-        let mut buf = [0; 8192];
-        while let Ok(n) = out.read(&mut buf) {
-            if n == 0 { break; }
-            bytes.extend_from_slice(&buf[..n]);
-            if buf[..n].contains(&0x1f) && bytes.windows(BEGIN.len()).any(|w| w == BEGIN.as_bytes()) {
-                break;
-            }
-        }
-        let _ = send.send(payload(&bytes));
-        let _ = std::io::copy(&mut out, &mut std::io::sink());
-    });
-    let status = wait_for_scan(&mut child, &interrupted)?;
-    let text = if matches!(status.code(), Some(0 | 2)) {
-        loop {
-            match result.recv_timeout(Duration::from_millis(50)) {
-                Ok(text) => break text,
-                Err(std::sync::mpsc::RecvTimeoutError::Timeout) if !interrupted() => continue,
-                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => return Err(fail(SKIPPED)),
-                Err(_) => return Err(fail("Scanner returned no plugin information")),
-            }
-        }
-    } else { String::new() };
-    match status.code() {
-        Some(0) => serde_yaml_ng::from_str(&text).map_err(|e| fail(&e.to_string())),
-        Some(2) => Err(fail(text.trim())),
-        #[cfg(windows)]
-        Some(code) if code == 0xc0000005u32 as i32 => Err(fail("access violation while loading (0xC0000005)")),
-        _ => Err(fail("crashed while loading")),
-    }
-}
-
 const SKIPPED: &str = "Skipped during scan";
 
-fn wait_for_scan(child: &mut daw_host::worker::Worker, interrupted: impl Fn() -> bool) -> daw_host::Result<std::process::ExitStatus> {
+fn wait_for_scan(child: &mut daw_host::worker::Worker, mut interrupted: impl FnMut() -> bool) -> daw_host::Result<std::process::ExitStatus> {
     loop {
         let reason = match child.try_wait() {
             Ok(Some(status)) => return Ok(status),
@@ -137,6 +94,7 @@ pub(crate) struct ScanControl {
     canceled: AtomicBool,
     skip: AtomicUsize,
     skip_waves: AtomicBool,
+    member: std::sync::Mutex<Option<(usize, usize)>>,
 }
 
 impl ScanControl {
@@ -149,6 +107,10 @@ impl ScanControl {
         self.skip.store(number, Ordering::Relaxed);
     }
 
+    pub fn skip_member(&self, file: usize, index: usize) {
+        *self.member.lock().unwrap() = Some((file, index));
+    }
+
     pub fn skip_waves(&self) {
         self.skip_waves.store(true, Ordering::Relaxed);
     }
@@ -159,6 +121,15 @@ pub(crate) struct ScanProgress {
     pub total: usize,
     pub file: String,
     pub skippable: bool,
+    pub member: Option<Detail>,
+}
+
+impl ScanProgress {
+    pub fn label(&self) -> String {
+        let Some(m) = self.member.as_ref().filter(|m| !m.label.is_empty()) else { return self.file.clone() };
+        let shell = if waves(&self.file) { "Waves" } else { &self.file };
+        format!("{shell} {}", m.label)
+    }
 }
 
 pub(crate) enum ScanEvent {
@@ -210,7 +181,7 @@ impl State {
         let quiet = matches!(scan, Scan::Refresh(_));
         self.plugin_scan_quiet = quiet;
         self.scan_progress = (!quiet).then(|| ScanProgress {
-            completed: 0, total: 0, skippable: false, file: "Finding plugin files…".into(),
+            completed: 0, total: 0, skippable: false, member: None, file: "Finding plugin files…".into(),
         });
         let control = Arc::new(ScanControl::default());
         self.scan_control = control.clone();
@@ -224,17 +195,24 @@ impl State {
                     control.canceled.store(true, Ordering::Relaxed);
                 } else if let Some(wake) = &wake { wake(); }
             };
-            let number = std::cell::Cell::new(0);
+            let position = std::cell::Cell::new((0, 0));
+            let mut partial = Vec::new();
             let report = |completed: usize, total, format, path: &Path| {
                 if control.canceled.load(Ordering::Relaxed) { return false; }
-                number.set(completed + 1);
+                position.set((completed, total));
                 let file = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
                 let skippable = format != PluginFormat::Js;
-                send(ScanEvent::Checking(ScanProgress { completed, total, file, skippable }));
+                send(ScanEvent::Checking(ScanProgress { completed, total, file, skippable, member: None }));
                 true
             };
-            let probe = |format, path: &Path| describe_apart(format, path, || control.interrupted(number.get(), path));
-            let result = match scan {
+            let probe = |format, path: &Path| {
+                let (completed, total) = position.get();
+                scan::probe(format, path, completed + 1, &control, |member| {
+                    let file = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
+                    send(ScanEvent::Checking(ScanProgress { completed, total, file, skippable: true, member }));
+                }, &mut partial)
+            };
+            let mut result = match scan {
                 Scan::Retry(mut catalog) => {
                     catalog.retry_with_progress(probe, report);
                     catalog
@@ -244,6 +222,12 @@ impl State {
                     daw_host::update_with_progress(&known, |format| folders.for_format(format), probe, report)
                 }
             };
+            for mut failure in partial {
+                // A retry of an unchanged shell can retain previously healthy
+                // members, even if this pass failed before reaching any of them.
+                failure.partial |= result.plugins.iter().any(|p| p.path == failure.path && p.format == failure.format);
+                result.failed.push(failure);
+            }
             send(ScanEvent::Finished(result));
         }).expect("spawn plugin scan");
         self.plugin_scan = Some(rx);
@@ -423,7 +407,7 @@ mod scan_tests {
         assert!(!s.plugin_scan_poll());
         assert!(s.scan_progress.is_none());
         for i in 0..3 {
-            assert!(send.send(ScanEvent::Checking(ScanProgress { completed: i, total: 3, skippable: true, file: format!("{i}.dll") })).is_ok());
+            assert!(send.send(ScanEvent::Checking(ScanProgress { completed: i, total: 3, skippable: true, member: None, file: format!("{i}.dll") })).is_ok());
         }
         assert!(s.plugin_scan_poll());
         assert_eq!(s.scan_progress.as_ref().unwrap().file, "2.dll");

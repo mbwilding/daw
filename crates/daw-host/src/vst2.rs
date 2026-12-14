@@ -198,7 +198,7 @@ impl Drop for Instance {
 
 /// The plugins in a library, or none when it isn't a VST2 plugin at all, as with the helper
 /// libraries that often sit beside plugins.
-pub fn describe(path: &Path) -> Result<Vec<PluginInfo>> {
+pub fn describe(path: &Path, scanner: &crate::worker::members::Scanner) -> Result<Vec<PluginInfo>> {
     let lib = library::open(path)?;
     let entry = unsafe { lib.get::<v::PluginMain>(b"VSTPluginMain\0").is_ok() || lib.get::<v::PluginMain>(b"main\0").is_ok() };
     if !entry {
@@ -209,13 +209,18 @@ pub fn describe(path: &Path) -> Result<Vec<PluginInfo>> {
         return Ok(vec![inst.info(path, inst.e().unique_id, String::new())]);
     }
     let mut out = Vec::new();
-    loop {
+    // VST2 has no upfront count or random access. Checkpoint each result
+    // immediately, even if the next call to the iterator never returns.
+    for index in 0..4096 {
         let mut name = [0 as c_char; 256];
         let id = inst.call(op::SHELL_GET_NEXT_PLUGIN, 0, 0, name.as_mut_ptr() as *mut c_void, 0.0) as i32;
-        if id == 0 || out.len() > 4096 {
-            break;
-        }
-        out.push(inst.info(path, id, library::field(&name)));
+        if id == 0 { break; }
+        if scanner.skips(index) { continue; }
+        let name = library::field(&name);
+        scanner.checking(index, index + 1, 0, &name);
+        let info = inst.info(path, id, name);
+        scanner.found(&info);
+        out.push(info);
     }
     Ok(out)
 }

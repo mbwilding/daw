@@ -90,24 +90,32 @@ unsafe fn features(mut p: *const *const c_char) -> Vec<String> {
     out
 }
 
-pub fn describe(path: &Path) -> Result<Vec<PluginInfo>> {
+pub fn describe(path: &Path, scanner: &crate::worker::members::Scanner) -> Result<Vec<PluginInfo>> {
     let e = entry(path)?;
     let f = factory(&e)?;
     let count = unsafe { f.get_plugin_count.map_or(0, |c| c(f)) };
     let mut out = Vec::new();
     for i in 0..count {
+        if scanner.skips(i as usize) { continue; }
+        if count > 1 { scanner.checking(i as usize, i as usize + 1, count as usize, "Reading plugin"); }
         let d = unsafe { f.get_plugin_descriptor.map_or(std::ptr::null(), |g| g(f, i)) };
-        let Some(d) = (unsafe { d.as_ref() }) else { continue };
+        let Some(d) = (unsafe { d.as_ref() }) else {
+            if count > 1 { scanner.failed("Missing plugin descriptor"); }
+            continue;
+        };
+        let name = unsafe { text(d.name) };
+        if count > 1 { scanner.checking(i as usize, i as usize + 1, count as usize, &name); }
         let features = unsafe { features(d.features) };
         out.push(PluginInfo {
             format: Format::Clap,
             id: unsafe { text(d.id) },
-            name: unsafe { text(d.name) },
+            name,
             vendor: unsafe { text(d.vendor) },
             version: unsafe { text(d.version) },
             path: path.to_path_buf(),
             instrument: features.iter().any(|f| f == "instrument"),
         });
+        if count > 1 { scanner.found(out.last().unwrap()); }
     }
     Ok(out)
 }

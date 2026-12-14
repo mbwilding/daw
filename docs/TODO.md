@@ -4,6 +4,9 @@ Captured December 14, 2026. Check items off after verifying the behavior. Start 
 
 ## Stability and audio
 
+- [ ] Deferred by request. Investigate why the original Hiron Zilla state loads on Bodine’s PC but fails on this machine. Keep the existing crash protection.
+- [x] Report shell member names and progress on startup and manual scans. Keep successful entries, resume after a failed member, warn without timing out, and allow Skip or Cancel.
+
 - [x] Capture inputs beyond channel eight and report only the enabled range to meters and tuner. Check the last stereo pair of a 12-channel device.
 
 - [x] Retry brief Windows file locks when replacing an autosave in the background.

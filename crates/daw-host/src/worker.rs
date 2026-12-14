@@ -50,6 +50,8 @@ pub fn write_scan(result: Result<String, String>, watch: bool) -> ExitCode {
     status
 }
 
+pub mod members;
+
 pub const BEGIN: &str = "\x1eDAW-SCAN\n";
 pub const END: &str = "\x1f";
 
@@ -88,7 +90,12 @@ impl Worker {
             let mut child = bridge::command()?;
             match cmd.get_args().next().and_then(|a| a.to_str()) {
                 Some("snap-plugin") => return cmd.spawn().map(Self::Standard),
-                Some("scan-plugin") => { child.args(cmd.get_args()).stderr(Stdio::null()); }
+                Some("scan-plugin") => {
+                    child.args(cmd.get_args()).stderr(Stdio::null());
+                    for (key, value) in cmd.get_envs() {
+                        if key == members::EXCLUDE && let Some(value) = value { child.env(key, value); }
+                    }
+                }
                 _ => { child.arg("plugin-host"); }
             }
             return child.stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().map(Self::Standard);

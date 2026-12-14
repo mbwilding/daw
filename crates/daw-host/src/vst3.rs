@@ -148,18 +148,32 @@ impl Module {
     }
 }
 
-pub fn describe(path: &Path) -> Result<Vec<PluginInfo>> {
+pub fn describe(path: &Path, scanner: &crate::worker::members::Scanner) -> Result<Vec<PluginInfo>> {
     let m = module(path)?;
     let f = m.factory();
     let mut factory_info: PFactoryInfo = unsafe { std::mem::zeroed() };
     unsafe { f.getFactoryInfo(&mut factory_info) };
     let f2 = f.cast::<IPluginFactory2>();
     let mut out = Vec::new();
-    for i in 0..unsafe { f.countClasses() } {
+    // VST3 counts controllers and other classes too. Cache the audio entries
+    // once so their progress denominator describes actual plugins.
+    let count = unsafe { f.countClasses() };
+    let mut audio = Vec::new();
+    for i in 0..count {
+        if scanner.skips(i as usize) { continue; }
+        if count > 1 { scanner.checking(i as usize, i as usize + 1, count as usize, "Reading classes"); }
         let mut info: PClassInfo = unsafe { std::mem::zeroed() };
-        if !ok(unsafe { f.getClassInfo(i, &mut info) }) || text8(&info.category) != "Audio Module Class" {
+        if !ok(unsafe { f.getClassInfo(i, &mut info) }) {
+            if count > 1 { scanner.failed("Could not read class information"); }
             continue;
         }
+        if text8(&info.category) == "Audio Module Class" { audio.push((i, info)); }
+    }
+    if count > 1 { scanner.idle(); }
+    let total = audio.len();
+    for (i, info) in audio {
+        let name = text8(&info.name);
+        if count > 1 { scanner.checking(i as usize, out.len() + 1, total, &name); }
         let mut more: PClassInfo2 = unsafe { std::mem::zeroed() };
         let has_more = f2.as_ref().is_some_and(|f2| ok(unsafe { f2.getClassInfo2(i, &mut more) }));
         let sub = if has_more { text8(&more.subCategories) } else { String::new() };
@@ -167,12 +181,13 @@ pub fn describe(path: &Path) -> Result<Vec<PluginInfo>> {
         out.push(PluginInfo {
             format: Format::Vst3,
             id: hex(&info.cid),
-            name: text8(&info.name),
+            name,
             vendor,
             version: if has_more { text8(&more.version) } else { String::new() },
             path: path.to_path_buf(),
             instrument: sub.split('|').any(|s| s == "Instrument"),
         });
+        if count > 1 { scanner.found(out.last().unwrap()); }
     }
     Ok(out)
 }

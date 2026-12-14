@@ -17,7 +17,7 @@ fn main() -> ExitCode {
                 return ExitCode::FAILURE;
             };
             let Some(path) = args.next() else { return ExitCode::FAILURE };
-            let result = daw_host::describe(format, path.as_ref()).map_err(|e| e.0)
+            let result = worker::members::describe(format, path.as_ref(), watch).map_err(|e| e.0)
                 .and_then(|found| daw_core::yaml::to_string(&found).map_err(|e| e.to_string()));
             worker::write_scan(result, true)
         }

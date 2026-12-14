@@ -39,6 +39,9 @@ pub struct Failed {
     pub format: Format,
     pub path: PathBuf,
     pub reason: String,
+    /// Other members in this same library were successfully scanned.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub partial: bool,
 }
 
 impl Catalog {
@@ -62,13 +65,14 @@ impl Catalog {
 
     pub fn retry_with_progress(&mut self, mut probe: impl FnMut(Format, &Path) -> Result<Vec<PluginInfo>>, mut progress: impl FnMut(usize, usize, Format, &Path) -> bool) {
         let total = self.failed.len();
-        for (i, Failed { format, path, .. }) in std::mem::take(&mut self.failed).into_iter().enumerate() {
+        for (i, Failed { format, path, partial, reason }) in std::mem::take(&mut self.failed).into_iter().enumerate() {
             if !progress(i, total, format, &path) { return; }
             let matches = |f, p: &Path| f == format && p == path;
-            self.plugins.retain(|p| !matches(p.format, &p.path));
             let now = (format != Format::Au).then(|| stamp(&path)).flatten();
+            let mut keep_siblings = false;
             if let Some((size, modified)) = now {
                 if let Some(seen) = self.seen.iter_mut().find(|p| matches(p.format, &p.path)) {
+                    keep_siblings = partial && seen.size == size && seen.modified == modified;
                     seen.size = size;
                     seen.modified = modified;
                     seen.bridged = crate::worker::needs_bridge(format, &path);
@@ -79,6 +83,13 @@ impl Catalog {
                 self.seen.retain(|p| !matches(p.format, &p.path));
             }
             let result = if format == Format::Js { describe(format, &path) } else { probe(format, &path) };
+            if partial && let Err(e) = &result {
+                // A shell-wide failure on retry must not remove working siblings.
+                let previous = reason.split_once("\nRetry: ").map_or(reason.as_str(), |(prior, _)| prior);
+                self.failed.push(Failed { format, path, partial, reason: format!("{previous}\nRetry: {}", e.0) });
+                continue;
+            }
+            if !keep_siblings { self.plugins.retain(|p| !matches(p.format, &p.path)); }
             self.record(format, path, result);
         }
         self.plugins.sort_by_key(|a| (a.format as u8, a.name.to_lowercase()));
@@ -97,7 +108,7 @@ impl Catalog {
                     }
                 }
             }
-            Err(e) => self.failed.push(Failed { format, path, reason: e.0 }),
+            Err(e) => self.failed.push(Failed { format, path, reason: e.0, partial: false }),
         }
     }
 
@@ -109,7 +120,7 @@ impl Catalog {
     /// path when two installations advertise the same ID.
     pub fn installed(&self, format: Format, r: &daw_core::PluginRef) -> Option<&PluginInfo> {
         let mut candidates = self.of(format).filter(|p| same_id(format, &p.id, &r.id)
-            && !self.failed.iter().any(|f| daw_core::settings::same_file(&f.path, &p.path)));
+            && !self.failed.iter().any(|f| !f.partial && daw_core::settings::same_file(&f.path, &p.path)));
         let first = candidates.next()?;
         if let Some(path) = r.path.as_ref() && !daw_core::settings::same_file(&first.path, path) {
             return candidates.find(|p| daw_core::settings::same_file(&p.path, path)).or(Some(first));
@@ -309,6 +320,10 @@ pub fn candidates(format: Format, dirs: &[PathBuf]) -> Vec<PathBuf> {
 
 /// The plugins in one file or bundle.
 pub fn describe(format: Format, path: &Path) -> Result<Vec<PluginInfo>> {
+    crate::worker::members::describe(format, path, false)
+}
+
+pub(crate) fn describe_with(format: Format, path: &Path, scanner: &crate::worker::members::Scanner) -> Result<Vec<PluginInfo>> {
     crate::threads::mark_main();
     #[cfg(all(windows, target_arch = "x86_64", target_env = "msvc"))]
     if crate::worker::needs_bridge(format, path) {
@@ -316,11 +331,11 @@ pub fn describe(format: Format, path: &Path) -> Result<Vec<PluginInfo>> {
     }
     match format {
         #[cfg(feature = "clap")]
-        Format::Clap => crate::clap::describe(path),
+        Format::Clap => crate::clap::describe(path, scanner),
         #[cfg(feature = "vst2")]
-        Format::Vst2 => crate::vst2::describe(path),
+        Format::Vst2 => crate::vst2::describe(path, scanner),
         #[cfg(feature = "vst3")]
-        Format::Vst3 => crate::vst3::describe(path),
+        Format::Vst3 => crate::vst3::describe(path, scanner),
         #[cfg(all(feature = "au", target_os = "macos"))]
         Format::Au => crate::au::describe(),
         #[cfg(feature = "js")]
@@ -391,10 +406,10 @@ pub fn update_with_progress<'a>(
             completed += 1;
         }
         let result = if unchanged {
-            match known.failed.iter().find(|f| f.format == format && f.path == path) {
-                Some(f) => Err(crate::Error(f.reason.clone())),
-                None => Ok(known.plugins.iter().filter(|p| p.format == format && p.path == path).cloned().collect()),
-            }
+            let failed = known.failed.iter().find(|f| f.format == format && f.path == path);
+            if let Some(f) = failed { catalog.failed.push(f.clone()); }
+            if failed.is_some_and(|f| !f.partial) { continue; }
+            Ok(known.plugins.iter().filter(|p| p.format == format && p.path == path).cloned().collect())
         } else if format == Format::Js {
             crate::catalog::describe(format, &path)
         } else {
@@ -427,14 +442,29 @@ mod tests {
         let r = plugin.reference();
         let mut catalog = Catalog { plugins: vec![plugin], ..Default::default() };
         assert!(catalog.resolve(Format::Clap, &r).is_some());
-        catalog.failed.push(Failed { format: Format::Clap, path, reason: "scanner crashed".into() });
+        catalog.failed.push(Failed { format: Format::Clap, path, partial: false, reason: "scanner crashed".into() });
         assert!(catalog.resolve(Format::Clap, &r).is_none());
+    }
+
+    #[test]
+    fn partial_shell_failure_survives_save_and_retry_without_blocking_siblings() {
+        let path = PathBuf::from("shell.clap");
+        let plugin = PluginInfo { format: Format::Clap, id: "ok".into(), path: path.clone(), name: "Healthy".into(), vendor: String::new(), version: String::new(), instrument: false };
+        let mut catalog = Catalog { plugins: vec![plugin.clone()], ..Default::default() };
+        catalog.failed.push(Failed { format: Format::Clap, path, partial: true, reason: "Broken: crashed".into() });
+        let mut catalog: Catalog = serde_yaml_ng::from_str(&daw_core::yaml::to_string(&catalog).unwrap()).unwrap();
+        catalog.retry_failed(|_, _| Err(crate::Error("unavailable".into())));
+        assert_eq!(catalog.installed(Format::Clap, &plugin.reference()), Some(&plugin));
+        assert!(catalog.failed[0].reason.contains("Broken"));
+        catalog.retry_failed(|_, _| Ok(vec![plugin.clone()]));
+        assert_eq!(catalog.plugins, [plugin]);
+        assert!(catalog.failed.is_empty());
     }
 
     #[test]
     fn retry_probes_only_failures_and_keeps_working_plugins() {
         let plugin = |id: &str| PluginInfo { format: Format::Vst2, id: id.into(), path: id.into(), name: id.into(), vendor: String::new(), version: String::new(), instrument: false };
-        let failed = |id: &str| Failed { format: Format::Vst2, path: id.into(), reason: "old".into() };
+        let failed = |id: &str| Failed { format: Format::Vst2, path: id.into(), partial: false, reason: "old".into() };
         let mut catalog = Catalog { plugins: vec![plugin("working")], failed: vec![failed("recover"), failed("broken")], ..Default::default() };
         let mut probes = Vec::new();
         let mut steps = Vec::new();
