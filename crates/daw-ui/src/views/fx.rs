@@ -273,6 +273,28 @@ impl State {
         });
     }
 
+    fn locate_zilla_ir(&self, owner: Option<TrackId>, slot: usize, channel: u8, tx: &mut Tx) {
+        let Some(key) = self.chain(owner).get(slot).and_then(|f| f.plugin.as_ref()).map(|r| r.instance) else { return };
+        let options = rune_ui::FileDialogOptions {
+            title: format!("Locate Zilla channel {channel} impulse response"),
+            filters: vec![("WAV".into(), vec!["wav".into()])],
+            ..Default::default()
+        };
+        tx.open_file(options, move |s: &mut State, result, _| {
+            let Some(path) = s.chosen(result) else { return };
+            let Some(r) = s.chain(owner).get(slot).and_then(|f| f.plugin.as_ref()).filter(|r| r.instance == key) else { return };
+            if !path.extension().is_some_and(|e| e.eq_ignore_ascii_case("wav")) || daw_media::load(&path, 48000, None).is_err() {
+                s.notice = Some("Choose a readable WAV impulse response.".into());
+                return;
+            }
+            let Some(next) = daw_host::zilla::relink(r, channel, &path) else {
+                s.notice = Some("Could not relink the Zilla impulse response.".into());
+                return;
+            };
+            s.change_chain(owner, "Relink Zilla impulse response", Gesture::Step, |fx| fx[slot].plugin = Some(next));
+        });
+    }
+
     /// Start a slot's plugin again from its saved settings, as after its process stopped.
     pub fn restart_plugin(&mut self, owner: Option<TrackId>, slot: usize) {
         self.change_chain(owner, "Start plugin again", Gesture::Step, |fx| {
@@ -488,9 +510,12 @@ fn plugin_body(s: &State, owner: Option<TrackId>, slot: usize, f: &FxSlot) -> El
         })
     });
     if let Some(problem) = s.plugin_problem(f) {
+        let locate = daw_host::zilla::problem_channel(problem).map(|channel| {
+            row().child(text_button("fx-zilla-ir", "Locate IR...", Some(TEAL())).on_press(move |s: &mut State, tx: &mut Tx| s.locate_zilla_ir(owner, slot, channel, tx)))
+        });
         let again = s.plugin_crashed(f).then(|| row().child(text_button("fx-plugin-restart", "Start it again", Some(TEAL())).on_press(move |s: &mut State| s.restart_plugin(owner, slot))));
         let code = code.map(|c| row().child(c));
-        return col().gap(6.0).child(text(problem.to_string()).font(SMALL).color(AMBER_TEXT())).child(text("Its saved settings stay in the project for when it's back.").font(SMALL).color(FAINT())).children(again).children(code);
+        return col().gap(6.0).child(text(problem.to_string()).font(SMALL).color(AMBER_TEXT()).wrap()).child(text("Its saved settings stay in the project for when it's back.").font(SMALL).color(FAINT())).children(locate).children(again).children(code);
     }
     let apart = f.plugin.as_ref().is_some_and(|r| r.sandboxed);
     let apart = text_button("fx-plugin-apart", "Own process", apart.then(VIOLET))

@@ -12,6 +12,7 @@ mod run_loop;
 pub mod sandbox;
 pub mod worker;
 mod threads;
+pub mod zilla;
 
 #[cfg(feature = "clap")]
 mod clap;

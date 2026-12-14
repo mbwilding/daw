@@ -259,6 +259,9 @@ impl Plugin {
     /// Bring back what the project saved: the plugin's own state first, then any parameter
     /// whose saved value differs from what that state gave, so edits to the file take effect.
     pub fn restore(&mut self, r: &PluginRef) -> Result<()> {
+        if let Some(channel) = crate::zilla::missing_ir(self.info.format, &self.info.id, r) {
+            return err(crate::zilla::problem(channel));
+        }
         let parts = r.state.iter().filter(|(k, _)| k.as_str() != "reaper-raw").map(|(k, b)| (k.clone(), b.as_bytes().to_vec())).collect::<Vec<_>>();
         if !parts.is_empty() {
             self.driver.load(&parts)?;
