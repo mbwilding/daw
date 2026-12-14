@@ -1778,6 +1778,16 @@ impl State {
         }
     }
 
+    pub fn open_in_tab(&mut self, tx: &mut Tx) {
+        tx.open_file(dialog("Open project in new tab", self.path.as_deref()), |s: &mut State, r, _| {
+            if let Some(path) = s.chosen(r) {
+                let old = s.tabs.count();
+                s.new_tab();
+                if s.tabs.count() > old { s.open_path(&path); }
+            }
+        });
+    }
+
     pub fn open(&mut self, tx: &mut Tx) {
         tx.open_file(dialog("Open project", self.path.as_deref()), |s: &mut State, r, _| {
             if let Some(path) = s.chosen(r) {
