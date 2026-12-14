@@ -42,7 +42,7 @@ pub fn focused(s: &State) -> Option<(Option<TrackId>, usize, Builtin)> {
 
 /// Whether the effect editor shows an EQ, so its comparisons are wanted.
 fn eq_open(s: &State) -> bool {
-    s.dock == crate::app::Dock::Fx && matches!(focused(s), Some((_, _, Builtin::Eq(_))))
+    s.fx_visible() && matches!(focused(s), Some((_, _, Builtin::Eq(_))))
 }
 
 /// What the analyzer should measure: as this person set it, frozen while grabbing after a
@@ -52,7 +52,7 @@ pub fn analyzer_wanted(s: &State) -> AnalyzerSettings {
     if s.fx_ui.fx_view.hover_grab {
         a.freeze = true;
     }
-    if s.dock == crate::app::Dock::Fx
+    if s.fx_visible()
         && let Some((_, _, b)) = focused(s)
         && b.side().is_some_and(|side| side.trigger == Trigger::Sound && side.eq.iter().any(|band| band.used))
     {

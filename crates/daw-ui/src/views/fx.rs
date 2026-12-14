@@ -146,9 +146,13 @@ impl State {
         Some(self.chain(owner).get(slot)?.plugin.as_ref()?.instance)
     }
 
+    pub(crate) fn fx_visible(&self) -> bool {
+        self.fx_expanded || self.fx_full || self.panel_shown(crate::app::Dock::Fx)
+    }
+
     /// Read the focused plugin's parameters again. Returns whether anything shown changed.
     pub fn plugin_panel_poll(&mut self) -> bool {
-        let key = (self.dock == crate::app::Dock::Fx).then(|| self.fx_owner()).flatten().and_then(|o| self.plugin_key(o, self.focused_fx(o)?));
+        let key = self.fx_visible().then(|| self.fx_owner()).flatten().and_then(|o| self.plugin_key(o, self.focused_fx(o)?));
         let old = self.plugin_panel.take();
         let next = key.and_then(|key| Some(PluginPanel::read(key, self.engine.as_mut()?.plugin(key)?, old.as_ref())));
         let changed = next != old;
@@ -388,7 +392,7 @@ impl State {
 
     /// The effect the engine should follow for the editor's spectrum and meters.
     pub fn watch_target(&self) -> Option<(Option<usize>, usize)> {
-        if self.dock != crate::app::Dock::Fx {
+        if !self.fx_visible() {
             return None;
         }
         let owner = self.fx_owner()?;
@@ -398,8 +402,11 @@ impl State {
             None => None,
         };
         let Some(played) = self.played_chain(owner) else { return Some((track, slot)) };
-        let id = self.chain(owner).get(slot)?.id;
-        let slot = played.iter().position(|s| s.id == id)?;
+        let selected = self.chain(owner).get(slot)?;
+        // A container can disappear when the engine flattens its children.
+        // Keep its cables live while the container itself has focus.
+        let slot = daw_core::container::walk(std::slice::from_ref(selected))
+            .filter_map(|child| played.iter().position(|s| s.id == child.id)).max().unwrap_or(0);
         Some((track, slot))
     }
 
@@ -418,25 +425,27 @@ impl State {
     /// in the order of the chain the FX tab shows: inside an open container, or past one, the
     /// two differ. A container reads as what comes out of its last effect, and the input of
     /// the chain inside one as what the container hears.
-    pub fn shown_flow(&self, (input, outs): (f32, [f32; daw_engine::FLOW_SLOTS])) -> (f32, [f32; daw_engine::FLOW_SLOTS]) {
+    pub fn shown_flow(&self, (input, outs): (f32, [f32; daw_engine::FLOW_SLOTS])) -> crate::lives::FlowLevels {
+        let input = (input, 0);
+        let outs = std::array::from_fn(|i| (outs[i], i + 1));
         let Some(owner) = self.fx_owner() else { return (input, outs) };
         let Some(played) = self.played_chain(owner) else { return (input, outs) };
         let at = |id: u32| played.iter().position(|s| s.id == id);
         let level = |f: daw_core::flow::From| match f {
             daw_core::flow::From::Input => input,
-            daw_core::flow::From::Slot(j) => outs.get(j).copied().unwrap_or(0.0),
+            daw_core::flow::From::Slot(j) => outs.get(j).copied().unwrap_or_default(),
         };
         let of = |f: &FxSlot| match f.container.as_deref() {
             None => at(f.id),
             Some(c) => daw_core::container::walk(&c.fx).filter_map(|x| at(x.id)).max().or_else(|| at(f.id)),
         };
         let shown = self.chain(owner);
-        let mut levels = [0.0; daw_engine::FLOW_SLOTS];
+        let mut levels = [(0.0, 0); daw_engine::FLOW_SLOTS];
         for (l, f) in levels.iter_mut().zip(shown) {
-            *l = of(f).and_then(|j| outs.get(j)).copied().unwrap_or(0.0);
+            *l = of(f).and_then(|j| outs.get(j)).copied().unwrap_or_default();
         }
         let heard = match shown.first().and_then(|f| daw_core::container::walk(std::slice::from_ref(f)).find_map(|x| at(x.id))) {
-            Some(j) if !self.fx_path(owner).is_empty() => daw_core::flow::sources(&played, j).map(|(f, _)| level(f)).fold(0.0, f32::max),
+            Some(j) if !self.fx_path(owner).is_empty() => daw_core::flow::sources(&played, j).map(|(f, _)| level(f)).max_by(|a, b| a.0.total_cmp(&b.0)).unwrap_or_default(),
             _ => input,
         };
         (heard, levels)
@@ -647,10 +656,9 @@ pub(crate) fn editor(s: &State, owner: Option<TrackId>, focus: Option<usize>) ->
     if native { crate::kit::scroll_bars_xy(viewport) } else { crate::kit::scroll_bar(viewport) }
 }
 
-/// The height an editor wants, with the panel's padding and the gap above it.
-const EDITOR_H: f32 = 336.0 + 2.0 * 12.0 + 8.0 + 16.0;
-
 pub fn panel(s: &State) -> El {
+    // Only the window building this panel can invalidate its native editor.
+    s.embedded.built.set(false);
     let Some(owner) = s.fx_owner() else {
         return crate::kit::empty_state(crate::kit::icon::PLUG, "No track selected", "Select a track to see its FX chain, or open the master's.");
     };
@@ -688,39 +696,29 @@ pub fn panel(s: &State) -> El {
         .children(super::rigs::naming(s));
     let add = text_button("fx-add", "+ Add", Some(TEAL())).help(if owner.is_some() { "Add an instrument or effect" } else { "Add an effect" }).on_press(move |s: &mut State, tx: &mut Tx| s.open_fx_picker(owner, tx));
     let rigs = text_button("fx-rigs", "Rigs", Some(AMBER())).help("Insert a saved FX chain, replace this chain with a rig, or keep it as a rig").on_press(move |s: &mut State, tx: &mut Tx| super::rigs::menu(s, owner, "fx-rigs", tx));
-    let room = s.lives.fx_panel.get()[1];
-    let mut grid = super::blocks::grid(s.chain(owner), true);
-    if room > 0.0 && room - super::blocks::size(&grid)[1] < EDITOR_H {
-        grid = super::blocks::grid(s.chain(owner), false);
-    }
-    // A scroll viewport no longer contributes its content height to the header.
-    let [board_width, board_height] = super::blocks::size(&grid);
-    let width = s.lives.fx_panel.get()[0];
-    let compact = width > 0.0 && width < 1080.0;
-    // Reserve room below the blocks for the horizontal scroll bar.
-    let scroll = board_width + if compact { 24.0 } else { 464.0 } > width;
-    let height = (board_height + if scroll { 14.0 } else { 0.0 }).min(220.0);
-    let blocks = crate::kit::scroll_bars_xy(row().key("fx-blocks").grow(1.0).min_w(0.0).min_h(height).max_h(220.0).scroll_xy()
+    let [width, room] = s.lives.fx_panel.get();
+    // Reserve a scrollbar gutter on both axes when deep or parallel chains overflow.
+    let (pane, grid) = super::blocks::panel_grid(s.chain(owner), width, room);
+    let blocks = crate::kit::scroll_bars_xy(col().key("fx-blocks").w(pane).min_w(pane).min_h(0.0).scroll_xy()
         .child(super::blocks::view(s, owner, focus, grid)));
-    // Keep the header short when the dock has little vertical space.
     let expand = (!s.fx_expanded && !s.windows.iter().any(|(p, _)| *p == crate::app::Dock::Fx)).then(|| {
         crate::kit::ghost_button("fx-expand-chain", crate::kit::icon::FULL_SCREEN, 28.0, "Expand FX chain")
             .on_press(|s: &mut State| s.fx_expanded = true)
     });
     let add = row().gap(4.0).center_y().child(add).children(expand);
-    let buttons = if !compact && width > 0.0 && width < 1200.0 && (width < 600.0 || room >= 480.0) { col() } else { row() }.gap(6.0).child(add)
+    let buttons = row().gap(6.0).center_y().child(add)
         .children(serial_master.then(|| text_button("master-workspace", "Mastering", Some(CYAN())).on_press(|s: &mut State| {
             if s.project.master.fx.is_empty() { s.mastering_chain(); } else { s.mastering = true; }
         }))).child(rigs);
-    let board = if compact {
-        col().key("fx-header").w_full().min_h(height + 56.0).gap(6.0)
-            .child(row().w_full().min_h(50.).gap(8.0).center_y().child(title).child(el().grow(1.0)).child(buttons))
-            .child(blocks.h(height).min_h(height).w_full())
-    } else {
-        row().key("fx-header").w_full().min_h(height).gap(12.0).center_y().child(title).child(blocks.h(height)).child(buttons.center_y())
-    };
-    let board = if s.device_hover == Some(target) { board.radius(10.0).fill(CYAN().alpha(0.05)).border(1.5, CYAN().alpha(0.6)) } else { board };
-    col().key("fx-panel").grow(1.0).min_h(0.0).gap(8.0).padding(12.0).child(super::devices::target(board, target)).children(super::capture_bar::bar(s)).children(super::pins::view(s, owner)).child(editor(s, owner, focus))
+    let header = row().key("fx-header").w_full().min_h(50.).gap(8.0).center_y()
+        .child(title).child(el().grow(1.0)).child(buttons);
+    let blocks = if s.device_hover == Some(target) { blocks.radius(10.0).fill(CYAN().alpha(0.05)).border(1.5, CYAN().alpha(0.6)) } else { blocks };
+    let tools = col().grow(1.).min_h(0.).min_w(0.).gap(8.)
+        .child(super::devices::target(header, target))
+        .children(super::capture_bar::bar(s)).children(super::pins::view(s, owner))
+        .child(editor(s, owner, focus));
+    row().key("fx-panel").grow(1.0).min_h(0.0).min_w(0.).gap(12.0).padding(12.0)
+        .child(super::devices::target(blocks, target)).child(tools)
 }
 
 impl daw_gui::fx_host::FxHost for State {
@@ -936,15 +934,25 @@ mod tests {
             for i in 0..5 { rt.frame(i as f64 / 60.); }
             let mut t = 1.0;
             let check = |rt: &rune_ui::Runtime<State>| {
-                let [_, y, _, h] = crate::cursor::rect(rt, "fx-blocks");
-                let [_, top, _, height] = crate::cursor::rect(rt, "block-1");
-                assert!(top >= y && top + height <= y + h);
-                assert!(y + h <= crate::cursor::rect(rt, "fx-editor")[1]);
+                let [x, y, w, h] = crate::cursor::rect(rt, "fx-blocks");
+                let key = if rt.state.fx_expanded { "block-2" } else { "block-0" };
+                let [_, top, _, height] = crate::cursor::rect(rt, key);
+                assert!(top >= y && top + height <= y + h, "{size:?} node {top}+{height}, viewport {y}+{h}");
+                let [editor_x, editor_y, _, editor_h] = crate::cursor::rect(rt, "fx-editor");
+                assert!(x + w <= editor_x);
+                assert!(y < editor_y && (y + h - editor_y - editor_h).abs() <= 1.0);
             };
             check(&rt);
             crate::cursor::click_with(&mut rt, "block-0", Default::default(), &mut t);
             assert_eq!(rt.state.fx_focus, Some(0));
             assert!(rt.state.popouts.is_empty());
+            let [x, y, w, h] = crate::cursor::rect(&rt, "fx-blocks");
+            if crate::cursor::rect(&rt, "blocks")[3] > h {
+                rt.wheel_xy(x + w / 2., y + h / 2., 0., -60.);
+                t += 0.1;
+                rt.frame(t);
+                assert!(rt.scroll_offset_f64("fx-blocks").unwrap().1 > 0.);
+            }
             crate::cursor::click_with(&mut rt, "fx-expand-chain", Default::default(), &mut t);
             rt.frame(t + 0.1);
             assert!(rt.state.fx_expanded);

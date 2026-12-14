@@ -10,10 +10,22 @@ use std::collections::HashMap;
 use std::fmt::Write;
 use std::rc::Rc;
 
+/// Pair each displayed peak with its tap in the engine's flattened chain.
+pub type FlowLevels = ((f32, usize), [(f32, usize); daw_engine::FLOW_SLOTS]);
+
+pub struct Cable {
+    /// One-based displayed slot, or zero at the edge of the graph.
+    pub endpoints: Cell<(usize, usize)>,
+    pub level: Live<f32>,
+    pub samples: [Live<[f32; 4]>; 8],
+}
+
 pub struct Lives {
     /// How loud the shown chain's input and each of its blocks are, 0 to 1, for its graph.
     pub flow_in: Live<f32>,
     pub flow: [Live<f32>; daw_engine::FLOW_SLOTS],
+    pub flow_waves: Box<[Cable]>,
+    pub cable_count: Cell<usize>,
     pub playhead: Live<[f32; 2]>,
     pub bbt: LiveText,
     pub clock: LiveText,
@@ -94,6 +106,12 @@ impl Lives {
         Self {
             flow_in: Live::new(0.0),
             flow: std::array::from_fn(|_| Live::new(0.0)),
+            cable_count: Cell::new(0),
+            flow_waves: (0..daw_engine::FLOW_SLOTS * 2).map(|_| Cable {
+                endpoints: Cell::new((0, 0)),
+                level: Live::new(0.),
+                samples: std::array::from_fn(|_| Live::new([0.; 4])),
+            }).collect(),
             playhead: Live::new([0.0, 0.0]),
             bbt: LiveText::new("1.1.000".to_string()),
             clock: LiveText::new(clock(0.0)),
@@ -251,8 +269,8 @@ impl Lives {
         moving
     }
 
-        /// Follow the shown chain's levels, falling back slowly so flow fades rather than blinks.
-    pub fn apply_flow(&self, (input, outs): (f32, [f32; daw_engine::FLOW_SLOTS]), dt: f32) {
+    /// Follow the shown chain's levels, falling back slowly so flow fades rather than blinks.
+    pub fn apply_flow(&self, (input, outs): FlowLevels, engine: Option<&daw_engine::Engine>, dt: f32) {
         let fall = (-dt / 0.25).exp();
         let follow = |live: &Live<f32>, peak: f32| {
             let v = ((peak_db(peak) + 60.0) / 60.0).clamp(0.0, 1.0);
@@ -262,9 +280,24 @@ impl Lives {
                 live.set(if next < 0.01 { 0.0 } else { next });
             }
         };
-        follow(&self.flow_in, input);
-        for (live, peak) in self.flow.iter().zip(outs) {
+        follow(&self.flow_in, input.0);
+        for (live, (peak, _)) in self.flow.iter().zip(outs) {
             follow(live, peak);
+        }
+        let Some(engine) = engine else { return };
+        for wave in self.flow_waves.iter().take(self.cable_count.get()) {
+            let (from, to) = wave.endpoints.get();
+            let (peak, source) = if from == 0 { input } else { outs.get(from - 1).copied().unwrap_or_default() };
+            let target = to.checked_sub(1).and_then(|k| outs.get(k)).map_or(0, |v| v.1);
+            let routed = engine.routed_waveform(source, target);
+            let peak = routed.as_ref().map_or(peak, |v| v.0);
+            follow(&wave.level, peak);
+            if peak > 0. {
+                let samples = routed.map_or_else(|| engine.flow_waveform(source), |v| v.1);
+                for (group, values) in wave.samples.iter().zip(samples.as_chunks::<4>().0) {
+                    if group.get() != *values { group.set(*values); }
+                }
+            }
         }
     }
 

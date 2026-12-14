@@ -1,7 +1,5 @@
-//! A chain as blocks on a grid, as on an amp modeller: the input on the left, the output on the
-//! right, and cables between, with dots running along them while sound flows. Paths split and
-//! merge: press a cable's plus to put a block on it, drag a block onto one to move it there,
-//! and drag from a block's output to another block to send it there too.
+//! Top-to-bottom signal flow. Parallel paths occupy neighboring lanes.
+//! Drop on a cable to move an effect in series or pull from an output to add a send.
 
 use super::fx_chain::FxCmd;
 use crate::app::State;
@@ -12,12 +10,11 @@ use daw_core::fx::{Builtin, Oversampling};
 use daw_core::{FxSlot, TrackId};
 use rune_ui::{Color, DragPayload, El, ElementShader, LineCap, Path, PopupItem, PopupMenu, ShaderSpec, Shape, Tx, canvas, col, el, row, text};
 
-/// The narrowest and widest a block gets: each is as wide as its name, up to the widest.
-const BW_MIN: f32 = 78.0;
-const BW_MAX: f32 = 200.0;
-const GX: f32 = 44.0;
+const MIN_LANE: f32 = 148.0;
+const LANE_GAP: f32 = 12.0;
 const PAD: f32 = 6.0;
-const IO: f32 = 44.0;
+const IO: f32 = 18.0;
+const DETOUR: f32 = 52.0;
 
 thread_local! {
     static FLOW: ShaderSpec = ShaderSpec::new(include_str!("blockflow.wgsl"));
@@ -86,25 +83,33 @@ pub fn replace(old: &mut FxSlot, new: FxSlot) {
     (old.id, old.inputs, old.out, old.out_chans, old.bypass, old.pins, old.wet) = (keep.id, keep.inputs, keep.out, keep.out_chans, keep.bypass, keep.pins, keep.wet);
 }
 
-/// Each slot's column and row, how many of each there are, and how tall a block is: full
-/// blocks show what they play and their level, short ones only their name.
+/// Each slot has a depth and a lane. A cable skipping a block can use a
+/// narrow gutter on the right without displacing the other lanes.
 pub struct Grid {
-    pub at: Vec<(usize, usize)>,
-    pub rows: usize,
-    pub tall: bool,
+    at: Vec<(usize, usize)>,
+    depth: usize,
+    lanes: usize,
+    detours: usize,
+    tall: bool,
     bh: f32,
-    gy: f32,
-    /// Each column's left edge from the first column's and its width, the widest of its blocks.
-    cols_x: Vec<(f32, f32)>,
+    bw: f32,
+    gap: f32,
     wires: Vec<Wire>,
 }
 
-/// How wide a block needs to be for `f`'s name beside its power switch, roughly.
-fn block_w(f: &FxSlot) -> f32 {
-    (f.name.chars().count() as f32 * 8.0 + 54.0 + if f.oversample.max(f.container_oversample) != Oversampling::Off { 32.0 } else { 0.0 }).clamp(BW_MIN, BW_MAX)
+/// Widen the path as branches appear, leaving the editor useful space.
+/// A deeper graph scrolls inside the same full-height viewport.
+pub(super) fn panel_grid(chain: &[FxSlot], width: f32, room: f32) -> (f32, Grid) {
+    let pane = |lanes: usize| {
+        let lane = (width * 0.24).clamp(180., 300.);
+        let limit = (width - 520.).min(width * 0.6).max(lane);
+        (lane * lanes as f32).min(limit)
+    };
+    let grid = layout(chain, |lanes| pane(lanes) - 14., room - 38.);
+    (pane(grid.lanes), grid)
 }
 
-pub fn grid(chain: &[FxSlot], tall: bool) -> Grid {
+fn layout(chain: &[FxSlot], width: impl FnOnce(usize) -> f32, height: f32) -> Grid {
     let cols = flow::columns(chain);
     let outs = flow::outputs(chain);
     let mut heir: std::collections::HashMap<From, usize> = std::collections::HashMap::new();
@@ -137,59 +142,49 @@ pub fn grid(chain: &[FxSlot], tall: bool) -> Grid {
         }
         at.push((col, r));
     }
-    let (bh, gy) = if tall { (52.0, 12.0) } else { (30.0, 8.0) };
-    let n = cols.iter().max().map_or(0, |c| c + 1);
-    let mut widths = vec![BW_MIN; n];
-    for (f, &c) in chain.iter().zip(&cols) {
-        widths[c] = widths[c].max(block_w(f));
-    }
-    let cols_x = widths.iter().scan(0.0, |x, &w| {
-        let at = *x;
-        *x += w + GX;
-        Some((at, w))
-    }).collect();
-    let mut g = Grid { rows: at.iter().map(|a| a.1 + 1).max().unwrap_or(1), at, tall, bh, gy, cols_x, wires: Vec::new() };
+    let depth = cols.iter().max().map_or(0, |c| c + 1);
+    let lanes = at.iter().map(|a| a.1 + 1).max().unwrap_or(1);
+    let tall = height >= 320.0;
+    let bh = if tall { 52.0 } else { 26.0 };
+    let bw = ((width(lanes) - PAD * 2.0 + LANE_GAP) / lanes as f32 - LANE_GAP).max(MIN_LANE);
+    let gap = ((height - PAD * 2.0 - IO * 2.0 - bh * depth as f32) / (depth + 1) as f32)
+        .max(if tall { 36.0 } else { 28.0 });
+    let mut g = Grid { depth, lanes, detours: 0, at, tall, bh, bw, gap, wires: Vec::new() };
     for (from, to, gain, mapped) in cables(chain) {
         let a = out_of(&g, from);
-        let b = into(&g, from, to, size(&g)[0]);
+        let b = into(&g, from, to);
         let curves = route(&mut g, a, b);
         g.wires.push(Wire { from, to, gain, mapped, curves });
     }
     g
 }
 
-fn block_xy(g: &Grid, (c, r): (usize, usize)) -> [f32; 2] {
-    [PAD + IO + GX + g.cols_x[c].0, PAD + r as f32 * (g.bh + g.gy)]
+fn block_xy(g: &Grid, (depth, lane): (usize, usize)) -> [f32; 2] {
+    [PAD + lane as f32 * (g.bw + LANE_GAP), PAD + IO + g.gap + depth as f32 * (g.bh + g.gap)]
 }
 
-fn block_wide(g: &Grid, k: usize) -> f32 {
-    g.cols_x[g.at[k].0].1
-}
-
-pub(super) fn size(g: &Grid) -> [f32; 2] {
-    let across = g.cols_x.last().map_or(0.0, |&(x, w)| x + w + GX);
-    [PAD * 2.0 + IO * 2.0 + GX + across, PAD * 2.0 + g.rows as f32 * (g.bh + g.gy) - g.gy]
+fn size(g: &Grid) -> [f32; 2] {
+    [PAD * 2.0 + g.lanes as f32 * (g.bw + LANE_GAP) - LANE_GAP + g.detours as f32 * DETOUR,
+     PAD * 2.0 + IO * 2.0 + g.gap + g.depth as f32 * (g.bh + g.gap)]
 }
 
 fn out_of(g: &Grid, f: From) -> [f32; 2] {
     match f {
-        From::Input => [PAD + IO, PAD + g.bh / 2.0],
+        From::Input => [PAD + g.bw / 2.0, PAD + IO],
         From::Slot(j) => {
             let [x, y] = block_xy(g, g.at[j]);
-            [x + block_wide(g, j), y + g.bh / 2.0]
+            [x + g.bw / 2.0, y + g.bh]
         }
     }
 }
 
-/// Where a cable from `from` ends: at block `to`, or level with `from` at the output, which
-/// spans every row so each path runs straight into it.
-fn into(g: &Grid, from: From, to: Option<usize>, w: f32) -> [f32; 2] {
+fn into(g: &Grid, from: From, to: Option<usize>) -> [f32; 2] {
     match to {
         Some(k) => {
             let [x, y] = block_xy(g, g.at[k]);
-            [x, y + g.bh / 2.0]
+            [x + g.bw / 2.0, y]
         }
-        None => [w - PAD - IO, out_of(g, from)[1]],
+        None => [out_of(g, from)[0], size(g)[1] - PAD - IO],
     }
 }
 
@@ -203,35 +198,33 @@ struct Wire {
     curves: Vec<Curve>,
 }
 
-// A removed effect can leave a dry path spanning several columns. Turn in the
-// gaps between columns and keep the plus and the moving dots on the same path.
 fn route(g: &mut Grid, a: [f32; 2], b: [f32; 2]) -> Vec<Curve> {
     let blocked = g.at.iter().any(|&pos| {
         let [x, y] = block_xy(g, pos);
-        x > a[0] && x < b[0] && y < a[1].max(b[1]) && y + g.bh > a[1].min(b[1])
+        y > a[1] && y < b[1] && x < a[0].max(b[0]) && x + g.bw > a[0].min(b[0])
     });
     if !blocked {
         return vec![handles(a, b)];
     }
-    let y = PAD + g.rows as f32 * (g.bh + g.gy) + g.bh / 2.0;
-    g.rows += 1;
-    let left = [a[0] + GX, y];
-    let right = [b[0] - GX, y];
-    vec![handles(a, left), handles(left, right), handles(right, b)]
+    let x = size(g)[0] - PAD + DETOUR / 2.0;
+    g.detours += 1;
+    let top = [x, a[1] + g.gap];
+    let bottom = [x, b[1] - g.gap];
+    vec![handles(a, top), handles(top, bottom), handles(bottom, b)]
 }
 
 fn handles(a: [f32; 2], b: [f32; 2]) -> Curve {
-    let bend = ((b[0] - a[0]).abs() * 0.5).max(30.0);
-    [a, [a[0] + bend, a[1]], [b[0] - bend, b[1]], b]
+    let mid = (a[1] + b[1]) * 0.5;
+    [a, [a[0], mid], [b[0], mid], b]
 }
 
-// Match the shader's arc length so dots keep their phase through bends.
+// Measure each segment the same way the shader does to keep samples continuous through bends.
 fn curve_length([a, b, c, d]: Curve) -> f32 {
-    if a[1] == d[1] { return d[0] - a[0]; }
+    if a[0] == d[0] { return d[1] - a[1]; }
     let mut prev = a;
     let mut length = 0.0;
-    for i in 1..=40 {
-        let t = i as f32 / 40.0;
+    for i in 1..=16 {
+        let t = i as f32 / 16.0;
         let u = 1.0 - t;
         let p = [0, 1].map(|j| u*u*u*a[j] + 3.0*u*u*t*b[j] + 3.0*u*t*t*c[j] + t*t*t*d[j]);
         length += (p[0] - prev[0]).hypot(p[1] - prev[1]);
@@ -314,14 +307,52 @@ pub(crate) fn power_switch(key: String, f: &FxSlot, size: f32) -> El {
         .help(format!("{action} {} without removing it", f.name))
 }
 
+fn copy_block(s: &mut State, owner: Option<TrackId>, k: usize, place: Place) {
+    s.capture_plugins();
+    let reserved = daw_core::container::walk(s.project.chain_of(owner).unwrap_or(&[])).map(|x| x.id).max().unwrap_or(0);
+    s.rewire(owner, "Copy block", |fx| {
+        let mut copy = fx.get(k)?.duplicate();
+        (copy.inputs, copy.out, copy.out_chans) = (Vec::new(), false, None);
+        let mut fresh = Vec::new();
+        flow::insert_chain(&mut fresh, None, vec![copy], reserved)?;
+        Some(put(fx, fresh.pop()?, Some(place)))
+    });
+}
+
+/// A cable means series, a block means parallel, and the violet plus
+/// creates a path straight to Out. Ctrl copies to the same destinations.
+fn drop_block(s: &mut State, owner: Option<TrackId>, p: &DragPayload, place: Place, tx: &mut Tx) {
+    if let Some(d) = p.downcast_ref::<super::devices::DeviceDrag>() {
+        s.fx_place = Some(place);
+        s.device_hover = None;
+        s.drop_device(owner.map_or(super::devices::Target::Master, super::devices::Target::Track), &d.0);
+        s.fx_place = None;
+    } else if let Some(&BlockDrag(k)) = p.downcast_ref::<BlockDrag>() {
+        if tx.mods().ctrl || tx.mods().cmd {
+            copy_block(s, owner, k, place);
+        } else {
+            s.rewire(owner, "Move block", |fx| match place {
+                Place::Wire(from, to) => flow::shift(fx, k, from, to),
+                Place::Beside(j) => flow::shift_parallel(fx, k, From::Slot(j), true),
+                Place::Branch(from) => flow::shift_parallel(fx, k, from, false),
+            });
+        }
+    }
+    if let Some(k) = s.fx_focus { tx.scroll_into_view(format!("block-{k}")); }
+}
+
+fn accepts_block(p: &DragPayload) -> bool {
+    p.downcast_ref::<BlockDrag>().is_some() || p.downcast_ref::<super::devices::DeviceDrag>().is_some()
+}
+
 fn block(s: &State, g: &Grid, owner: Option<TrackId>, k: usize, f: &FxSlot, focused: bool) -> El {
     let color = tint(f);
     let on = !f.bypass;
     let power = power_switch(format!("block-on-{k}"), f, if g.tall { 20.0 } else { 16.0 })
         .on_press(move |s: &mut State| toggle_bypass(s, owner, k));
-    let bw = block_wide(g, k);
+    let bw = g.bw;
     let detail = g.tall.then(|| subtitle(s, f)).flatten();
-    let top = if !g.tall { 7.0 } else if detail.is_some() { 5.0 } else { (g.bh - 20.0) / 2.0 };
+    let top = if !g.tall || detail.is_some() { 5.0 } else { (g.bh - 20.0) / 2.0 };
     let meter = el().absolute(8.0, g.bh - 7.0).h(3.0).w(bw - 16.0).radius(1.5).fill(fg(0.06)).child(el().h_full().w_full().radius(1.5).fill(color.alpha(if on { 0.9 } else { 0.25 })).live_w_frac(level(s, From::Slot(k))));
     let face = col()
         .key(format!("block-{k}"))
@@ -334,7 +365,7 @@ fn block(s: &State, g: &Grid, owner: Option<TrackId>, k: usize, f: &FxSlot, focu
         .hover_fill(color.alpha(0.1))
         .role("button")
         .label(f.name.clone())
-        .help("Click to edit here, double-click to open, drag to move, or right-click for more")
+        .help("Click to edit, double-click to open. Drag onto a block for parallel or a cable for series. Ctrl-drag to copy.")
         .child(row().gap(6.0).center_y().child(power).child(text(f.name.clone()).font(BODY).color(if on { TEXT() } else { FAINT() }).truncate().grow(1.0).min_w(0.0)).children(oversample_badge(f)))
         .children(detail.map(|t| text(t).font(TINY).color(if on { TEXT_2() } else { GHOST() }).truncate().min_w(0.0)))
         .children(g.tall.then_some(meter))
@@ -362,8 +393,8 @@ fn block(s: &State, g: &Grid, owner: Option<TrackId>, k: usize, f: &FxSlot, focu
         .on_secondary_press(move |s: &mut State, _, tx: &mut Tx| block_menu(s, owner, k, tx))
         .drag_payload(BlockDrag(k))
         .drag_preview_label(f.name.clone())
-        .accepts_payload(move |_: &State, p: &DragPayload| p.downcast_ref::<WireDrag>().is_some_and(|w| w.0 != From::Slot(k)))
-        .on_payload_drop(move |s: &mut State, p: &DragPayload, _, _| {
+        .accepts_payload(move |_: &State, p: &DragPayload| accepts_block(p) || p.downcast_ref::<WireDrag>().is_some_and(|w| w.0 != From::Slot(k)))
+        .on_payload_drop(move |s: &mut State, p: &DragPayload, _, tx: &mut Tx| {
             if let Some(w) = p.downcast_ref::<WireDrag>() {
                 let from = w.0;
                 let mut refused = false;
@@ -374,10 +405,12 @@ fn block(s: &State, g: &Grid, owner: Option<TrackId>, k: usize, f: &FxSlot, focu
                 if refused {
                     s.notice = Some("That would feed the block back into itself".into());
                 }
+            } else {
+                drop_block(s, owner, p, Place::Beside(k), tx);
             }
         });
     let port = port(&format!("block-port-{k}"), color, From::Slot(k), owner);
-    el().size(bw + 8.0, g.bh).child(face.absolute(0.0, 0.0)).child(port.absolute(bw - 6.0, g.bh / 2.0 - 7.0))
+    el().size(bw, g.bh + 7.0).child(face.absolute(0.0, 0.0)).child(port.absolute(bw / 2.0 - 7.0, g.bh - 7.0))
 }
 
 /// A block's output: drag it onto another block to send there too, or press it to start a new
@@ -436,11 +469,7 @@ fn block_menu(s: &mut State, owner: Option<TrackId>, k: usize, tx: &mut Tx) {
             s.fx_place = Some(Place::Branch(From::Slot(k)));
             s.open_fx_picker(owner, tx);
         }
-        Some("duplicate") => s.rewire(owner, "Duplicate block", |fx| {
-            let copy = fx.get(k)?.duplicate();
-            let from = flow::sources(fx, k).next().map_or(From::Input, |(f, _)| f);
-            Some(flow::branch(fx, from, copy))
-        }),
+        Some("duplicate") => copy_block(s, owner, k, Place::Beside(k)),
         Some("capture") => s.setup_capture(owner, k),
         Some(v) if v.starts_with("os") => {
             let Some((all, os)) = picked_oversample(v) else { return };
@@ -531,14 +560,14 @@ fn plug(owner: Option<TrackId>, n: usize, wire: &Wire) -> El {
     let Wire { from, to, gain, mapped, .. } = *wire;
     let [a, _, _, b] = wire.curves[wire.curves.len() / 2];
     let mid = [(a[0] + b[0]) * 0.5, (a[1] + b[1]) * 0.5];
-    let width = if a[1] == b[1] { b[0] - a[0] } else { GX };
+    let width = 60.0;
     let x = width * 0.5;
     let key = format!("block-wire-{n}");
     let menu_anchor = key.clone();
     let fork = from != From::Input || to.is_some();
     let insert = el()
         .key(key)
-        .absolute(if fork { x - 15.0 } else { x - 9.0 }, 1.0)
+        .absolute(x - 9.0, 1.0)
         .focusable(true).press_on_return()
         .size(18.0, 18.0)
         .radius(9.0)
@@ -593,43 +622,28 @@ fn plug(owner: Option<TrackId>, n: usize, wire: &Wire) -> El {
                 None => {}
             });
         })
-        .accepts_payload(|_: &State, p: &DragPayload| p.downcast_ref::<BlockDrag>().is_some())
-        .on_payload_drop(move |s: &mut State, p: &DragPayload, _, tx: &mut Tx| {
-            if let Some(&BlockDrag(k)) = p.downcast_ref::<BlockDrag>() {
-                if tx.mods().ctrl || tx.mods().cmd {
-                    s.capture_plugins();
-                    s.rewire(owner, "Copy block", |fx| {
-                        let mut copy = fx.get(k)?.duplicate();
-                        daw_core::container::visit_mut(std::slice::from_mut(&mut copy), &mut |x| x.id = 0);
-                        (copy.inputs, copy.out, copy.out_chans) = (Vec::new(), false, None);
-                        Some(flow::insert(fx, from, to, copy))
-                    });
-                } else {
-                    s.rewire(owner, "Move block", |fx| flow::shift(fx, k, from, to));
-                }
-            }
-        });
-    let controls = el().absolute(mid[0] - x, mid[1] - 10.0).size(width, 29.0).hover_group();
+        .accepts_payload(|_: &State, p: &DragPayload| accepts_block(p))
+        .on_payload_drop(move |s: &mut State, p: &DragPayload, _, tx: &mut Tx| drop_block(s, owner, p, Place::Wire(from, to), tx));
+    let controls = el().absolute(mid[0] - x, mid[1] - 8.0).size(width, 20.0).hover_group();
     if !fork {
         return controls.child(insert);
     }
-    let stem = Path::new().move_to([9.0, 10.0]).cubic_to([16.0, 10.0], [14.0, 19.0], [24.0, 19.0]);
-    let shape = Shape::new().view_box(36.0, 29.0).stroke_path(&stem, 1.6, LineCap::Round, VIOLET());
-    controls.child(canvas(shape).absolute(x - 15.0, 0.0).size(36.0, 29.0).group_opacity(0.0, 1.0))
-        .child(insert)
-        .child(el().key(format!("block-branch-{n}")).absolute(x + 3.0, 10.0).size(18.0, 18.0)
+    controls.child(insert)
+        .child(el().key(format!("block-branch-{n}")).absolute(x + 12.0, 1.0).size(18.0, 18.0)
             .radius(9.0).center().fill(PANEL()).border(1.0, VIOLET()).hover_fill(VIOLET().alpha(0.4))
             .group_opacity(0.0, 1.0).role("button").focusable(true).press_on_return()
             .label("Add parallel FX to Out").help("Split here and send a new effect directly to Out. Keep the existing path.")
             .child(text("+").font(NAME).color(VIOLET()))
+            .accepts_payload(|_: &State, p: &DragPayload| accepts_block(p))
+            .on_payload_drop(move |s: &mut State, p: &DragPayload, _, tx: &mut Tx| drop_block(s, owner, p, Place::Branch(from), tx))
             .on_press(move |s: &mut State, tx: &mut Tx| {
                 s.fx_place = Some(Place::Branch(from));
                 s.open_fx_picker(owner, tx);
             }))
 }
 
-fn io_node(key: &str, label: &str, x: f32, y: f32, h: f32) -> El {
-    col().key(key).absolute(x, y).size(IO, h).hover_fill(fg(0.06)).center().radius(10.0).fill(fg(0.03)).border(1.0, fg(0.08)).child(text(label).font(TINY).color(DIM()))
+fn io_node(key: &str, label: &str, x: f32, y: f32, w: f32) -> El {
+    col().key(key).absolute(x, y).size(w, IO).hover_fill(fg(0.06)).center().radius(10.0).fill(fg(0.03)).border(1.0, fg(0.08)).child(text(label).font(TINY).color(DIM()))
 }
 
 /// Draw the same board that the panel measured for its scroll viewport.
@@ -648,24 +662,33 @@ pub fn view(s: &State, owner: Option<TrackId>, focus: Option<usize>, g: Grid) ->
         sh = sh.stroke_path(&path, 6.0, LineCap::Round, tone.alpha(0.07)).stroke_path(&path, 1.8, LineCap::Round, tone.alpha(if gain != 0.0 { 0.9 } else { 0.5 }));
     }
     let mut board = el().key("blocks").size(w, h).min_w(w).min_h(h).child(canvas(sh).absolute(0.0, 0.0).size(w, h));
-    for wire in &g.wires {
+    s.lives.cable_count.set(g.wires.len());
+    for (wire, wave) in g.wires.iter().zip(&s.lives.flow_waves) {
         let f = wire.from;
         let mut offset = 0.0;
-        for (i, &[a, b, c, d]) in wire.curves.iter().enumerate() {
-            let (lo, hi) = ([a[0].min(d[0]) - 6.0, a[1].min(d[1]) - 6.0], [a[0].max(d[0]) + 6.0, a[1].max(d[1]) + 6.0]);
+        let tap = match f { From::Input => 0, From::Slot(i) => i + 1 };
+        wave.endpoints.set((tap, wire.to.map_or(0, |k| k + 1)));
+        let length = wire.curves.iter().copied().map(curve_length).sum::<f32>();
+        let gain = 10.0f32.powf(wire.gain / 20.);
+        for &[a, b, c, d] in &wire.curves {
+            let (lo, hi) = ([a[0].min(d[0]) - 22., a[1].min(d[1]) - 22.], [a[0].max(d[0]) + 22., a[1].max(d[1]) + 22.]);
             let (bw, bh) = (hi[0] - lo[0], hi[1] - lo[1]);
             let local = |p: [f32; 2]| [(p[0] - lo[0]) / bw, (p[1] - lo[1]) / bh];
             let color = match f {
                 From::Slot(j) => tint(&chain[j]),
                 From::Input => CYAN(),
             };
-            let shader = FLOW.with(|sp| ElementShader::new(sp.clone())).uniform_color(color).uniform_vec4([local(a)[0], local(a)[1], local(b)[0], local(b)[1]]).uniform_vec4([local(c)[0], local(c)[1], local(d)[0], local(d)[1]]).uniform_vec4([bh, offset, (i == 0) as u8 as f32, (i + 1 == wire.curves.len()) as u8 as f32]).with_clock();
-            board = board.child(el().absolute(lo[0], lo[1]).size(hi[0] - lo[0], hi[1] - lo[1]).fill(fg(0.0).alpha(0.001)).shader(shader).live_opacity(level(s, f)));
-            if i + 1 < wire.curves.len() { offset += curve_length([a, b, c, d]); }
+            let mut shader = FLOW.with(|sp| ElementShader::new(sp.clone())).uniform_color(color)
+                .uniform_vec4([local(a)[0], local(a)[1], local(b)[0], local(b)[1]])
+                .uniform_vec4([local(c)[0], local(c)[1], local(d)[0], local(d)[1]])
+                .uniform_vec4([bh, offset, length, gain]);
+            for v in &wave.samples { shader = shader.live_vec4(v); }
+            board = board.child(el().absolute(lo[0], lo[1]).size(hi[0] - lo[0], hi[1] - lo[1]).fill(fg(0.0).alpha(0.001)).shader(shader).live_opacity(&wave.level));
+            offset += curve_length([a, b, c, d]);
         }
     }
-    board = board.child(io_node("blocks-in", "In", PAD, PAD, g.bh)).child(port("blocks-in-port", CYAN(), From::Input, owner).absolute(PAD + IO - 7.0, PAD + g.bh / 2.0 - 7.0)).child(
-        io_node("blocks-out", "Out", w - PAD - IO, PAD, h - 2.0 * PAD)
+    board = board.child(io_node("blocks-in", "In", PAD, PAD, g.bw)).child(port("blocks-in-port", CYAN(), From::Input, owner).absolute(PAD + g.bw / 2.0 - 7.0, PAD + IO - 7.0)).child(
+        io_node("blocks-out", "Out", PAD, h - PAD - IO, w - 2.0 * PAD)
             .help("Drop a block's output here to play it at the output too")
             .accepts_payload(|_: &State, p: &DragPayload| matches!(p.downcast_ref::<WireDrag>(), Some(WireDrag(From::Slot(_)))))
             .on_payload_drop(move |s: &mut State, p: &DragPayload, _, _| {
@@ -706,14 +729,14 @@ mod tests {
         let delay = flow::beside(&mut fx, 1, slot("Delay"));
         flow::remove(&mut fx, delay);
         for tall in [true, false] {
-            let g = grid(&fx, tall);
+            let g = layout(&fx, |_| 240., if tall { 512. } else { 240. });
             let dry = g.wires.iter().find(|w| w.from == From::Slot(0) && w.to == Some(2)).unwrap();
             assert_eq!(dry.curves.len(), 3);
             let [a, _, _, b] = dry.curves[1];
             let [x, y] = block_xy(&g, g.at[1]);
-            assert!(a[1] > y + g.bh && b[1] == a[1]);
-            assert!(a[0] <= x && b[0] >= x + block_wide(&g, 1) - 0.01);
-            assert!(a[1] + 18.0 <= size(&g)[1]);
+            assert!(a[0] > x + g.bw && b[0] == a[0]);
+            assert!(a[1] <= y + 0.01 && b[1] >= y + g.bh - 0.01);
+            assert!(a[0] + 18.0 <= size(&g)[0]);
         }
     }
 
@@ -732,13 +755,18 @@ mod tests {
     }
 
     #[test]
-    fn parallel_paths_take_rows_of_their_own() {
+    fn parallel_paths_take_lanes_of_their_own() {
         let mut chain = vec![slot("Gate"), slot("Amp"), slot("Cab")];
         flow::branch(&mut chain, From::Slot(0), slot("Delay"));
-        let g = grid(&chain, true);
+        let g = layout(&chain, |_| 500., 700.);
+        assert_eq!(size(&g), [500., 700.]);
+        let (pane, wide) = panel_grid(&chain, 1800., 740.);
+        assert!(pane > 432. && size(&wide)[0] == pane - 14.);
+        let (pane, small) = panel_grid(&chain, 650., 200.);
+        assert!(size(&small)[0] > pane);
         let delay = chain.iter().position(|s| s.name == "Delay").unwrap();
-        assert_eq!((g.cols_x.len(), g.rows), (3, 2));
-        assert_eq!(g.at[delay], (1, 1), "beside the amp, under it");
+        assert_eq!((g.depth, g.lanes), (3, 2));
+        assert_eq!(g.at[delay], (1, 1), "beside the amp");
         assert_eq!(cables(&chain).iter().filter(|c| c.1.is_none()).count(), 2, "both paths reach the output");
     }
 
@@ -759,6 +787,30 @@ mod tests {
         assert!(!flow::is_plain(s.chain(id)));
         s.undo();
         assert_eq!(s.chain(id).len(), 3, "each is one step");
+    }
+
+    #[test]
+    fn dragging_onto_a_block_moves_it_in_parallel_and_ctrl_drag_copies() {
+        for ctrl in [false, true] {
+            let mut s = State::new();
+            s.add_track();
+            let owner = Some(s.project.tracks[0].id);
+            s.add_fx(owner, "Amp");
+            s.add_fx(owner, "Cab");
+            s.show_fx(owner, 1);
+            let mut rt = crate::cursor::window(s);
+            let (x, y) = crate::cursor::middle(&rt, "block-1");
+            let (a, b) = crate::cursor::middle(&rt, "block-0");
+            rt.pointer_move(x, y);
+            let mut clock = 1.;
+            crate::cursor::drag_with(&mut rt, "block-1", (a-x, b-y), rune_ui::Mods { ctrl, ..Default::default() }, &mut clock);
+            let fx = rt.state.chain(owner);
+            assert_eq!(flow::columns(fx), if ctrl { vec![0, 0, 1] } else { vec![0, 0] });
+            assert_ne!(fx[1].id, fx[0].id);
+            rt.state.undo();
+            assert!(flow::is_plain(rt.state.chain(owner)));
+            assert_eq!(rt.state.chain(owner).len(), 2);
+        }
     }
 
     #[test]
@@ -838,10 +890,11 @@ mod tests {
         let mut outs = [0.0; daw_engine::FLOW_SLOTS];
         outs[..4].copy_from_slice(&[0.1, 0.2, 0.3, 0.4]);
         let (input, levels) = s.shown_flow((0.05, outs));
-        assert_eq!((input, &levels[..3]), (0.05, &[0.1, 0.3, 0.4][..]), "the container reads as its last effect, the delay as itself");
-        s.fx_focus = Some(1);
+        assert_eq!((input, &levels[..3]), ((0.05, 0), &[(0.1, 1), (0.3, 3), (0.4, 4)][..]), "the container reads as its last effect, the delay as itself");
+        s.show_fx(Some(id), 1);
+        assert_eq!(s.watch_target(), Some((Some(0), 2)));
         s.fx_command(super::super::fx_chain::FxCmd::Open);
         let (input, levels) = s.shown_flow((0.05, outs));
-        assert_eq!((input, &levels[..2]), (0.1, &[0.2, 0.3][..]), "inside, the amp and cab, hearing the gate");
+        assert_eq!((input, &levels[..2]), ((0.1, 1), &[(0.2, 2), (0.3, 3)][..]), "inside, the amp and cab, hearing the gate");
     }
 }

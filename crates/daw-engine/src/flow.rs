@@ -5,10 +5,84 @@
 use crate::graph::{Buffer, Delay, MAX_BLOCK, Stage};
 use daw_core::chans::{ChanBits, ChanMap, channels, first};
 use daw_core::flow::{From, outputs, sources};
+use crate::processor::{FlowTap, FLOW_SLOTS};
+use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
+
+/// Extra views of signals that differ from a stage's stereo output.
+/// A route uses one-based engine slot indices, zero for input or output.
+pub(crate) struct Routes {
+    taps: Box<[(AtomicU32, FlowTap)]>,
+    count: AtomicUsize,
+}
+
+fn route_key(from: usize, to: usize) -> u32 {
+    if from > FLOW_SLOTS || to > FLOW_SLOTS { return u32::MAX; }
+    ((from as u32) << 16) | to as u32
+}
+
+impl Default for Routes {
+    fn default() -> Self {
+        Self { taps: (0..FLOW_SLOTS * 2).map(|_| Default::default()).collect(), count: AtomicUsize::new(0) }
+    }
+}
+
+impl Routes {
+    pub(crate) fn writer(&self) -> RouteWriter<'_> {
+        RouteWriter { routes: self, used: 0 }
+    }
+
+    pub(crate) fn read(&self, from: usize, to: usize) -> Option<(f32, [f32; 32])> {
+        let key = route_key(from, to);
+        let n = self.count.load(Ordering::Acquire);
+        self.taps[..n].iter().find(|(id, _)| id.load(Ordering::Acquire) == key)
+            .map(|(_, tap)| (tap.take_peak(), tap.waveform()))
+    }
+}
+
+pub(crate) struct RouteWriter<'a> {
+    routes: &'a Routes,
+    used: usize,
+}
+
+impl RouteWriter<'_> {
+    pub(crate) fn finish(self) {
+        self.routes.count.store(self.used, Ordering::Release);
+    }
+
+    /// Measure this tap after compensation, before it mixes with the next
+    /// one. Sum any channels sharing a destination before measuring peaks.
+    fn capture(&mut self, key: u32, src: &[Buffer], map: Option<&ChanMap>, len: usize) {
+        if key == u32::MAX || len < 2 { return; }
+        let Some((id, tap)) = self.routes.taps.get(self.used) else { return; };
+        let frames = len / 2;
+        let mut wave = [0.0_f32; 32];
+        let width = (2 * src.len()).min(ChanBits::BITS as usize);
+        for d in 0..width {
+            let mask = map.map_or(1_u128 << d, |m| m.get(d)) & first(width);
+            if mask == 0 { continue; }
+            let channel = mask.trailing_zeros() as usize;
+            let rest = mask & (mask - 1);
+            let main = &src[channel / 2];
+            for (i, peak) in wave.iter_mut().enumerate() {
+                let start = i * frames / 32;
+                let end = ((i + 1) * frames / 32).max(start + 1);
+                for frame in start..end {
+                    let mut sample = main[2 * frame + channel % 2];
+                    for c in channels(rest) { sample += src[c / 2][2 * frame + c % 2]; }
+                    if sample.abs() > peak.abs() && sample.is_finite() { *peak = sample; }
+                }
+            }
+        }
+        tap.publish_wave(wave);
+        id.store(key, Ordering::Release);
+        self.used += 1;
+    }
+}
 
 /// One sound a stage hears: a stage's output, or the chain's input at `from == stages`.
 pub struct Tap {
     from: usize,
+    route: u32,
     gain: f32,
     /// For each channel heard, the source's channels feeding it; each its own with none.
     chans: Option<ChanMap>,
@@ -50,8 +124,11 @@ fn add(taps: &mut Taps, from: usize, gain: f32, chans: Option<ChanMap>) {
     }
 }
 
-fn taps(list: Taps) -> Box<[Tap]> {
-    list.into_iter().map(|(from, gain, chans)| Tap { from, gain, chans, delay: None }).collect()
+fn taps(list: Taps, staged: &[usize], to: usize) -> Box<[Tap]> {
+    list.into_iter().map(|(from, gain, chans)| Tap {
+        from, gain, chans, delay: None,
+        route: route_key(staged.get(from).map_or(0, |slot| slot + 1), to),
+    }).collect()
 }
 
 /// The slots that have a stage, in order, for a chain.
@@ -116,8 +193,9 @@ pub fn build(slots: &[daw_core::FxSlot], chain: &[(usize, Stage)], pairs: usize)
     }
     let n = chain.len();
     let (inputs, outs) = if graph {
-        let (heard, outs) = plan(slots, &staged(chain));
-        (heard.into_iter().map(taps).collect(), taps(outs))
+        let staged = staged(chain);
+        let (heard, outs) = plan(slots, &staged);
+        (heard.into_iter().zip(&staged).map(|(list, slot)| taps(list, &staged, slot + 1)).collect(), taps(outs, &staged, 0))
     } else {
         (Box::default(), Box::default())
     };
@@ -244,7 +322,12 @@ impl Flow {
     }
 
     /// Fill the chain's channels with what stage `stage` hears, or with the output for `None`.
+    #[cfg(test)]
     pub fn gather(&mut self, stage: Option<usize>, buf: &mut [f32], own: &mut [Buffer]) {
+        self.gather_watched(stage, buf, own, None)
+    }
+
+    pub(crate) fn gather_watched(&mut self, stage: Option<usize>, buf: &mut [f32], own: &mut [Buffer], mut routes: Option<&mut RouteWriter<'_>>) {
         if !self.graph {
             return;
         }
@@ -272,6 +355,10 @@ impl Flow {
                 }
                 None => from,
             };
+            if let Some(writer) = routes.as_deref_mut()
+                && (pairs > 1 || t.chans.is_some() || t.delay.is_some()) {
+                writer.capture(t.route, src, t.chans.as_ref(), len);
+            }
             match &t.chans {
                 None => {
                     for (p, s) in src.iter().enumerate() {
@@ -452,6 +539,30 @@ mod tests {
         f.keep(2, &b3, &o3);
         f.gather(None, &mut buf, &mut own);
         assert_eq!(read(&buf, &own), [5.0, 5.0, 4.0, 5.0], "the swapped path and the straight one sum at the output");
+    }
+
+    #[test]
+    fn watched_route_uses_delayed_mapped_audio_without_allocating() {
+        let mut slots = vec![utility(0.0)];
+        branch(&mut slots, From::Input, utility(0.0));
+        let mut map = ChanMap::default();
+        map.put(0, (1 << 2) | (1 << 3));
+        slots[1].out_chans = Some(map);
+        let mut f = build(&slots, &stages(&slots), 2).unwrap();
+        f.align(&mut [3, 0]);
+        let (mut buf, mut own) = four([0.9, 0.9, -0.5, 0.25]);
+        f.keep(1, &buf, &own);
+        let routes = Routes::default();
+        assert_no_alloc::assert_no_alloc(|| {
+            let mut writer = routes.writer();
+            f.gather_watched(None, &mut buf, &mut own, Some(&mut writer));
+            writer.finish();
+        });
+        let (peak, wave) = routes.read(2, 0).unwrap();
+        assert_eq!(peak, 0.25);
+        assert_eq!(wave[..24], [0.0; 24]);
+        assert_eq!(wave[24..], [-0.25; 8]);
+        assert_eq!(buf[6], -0.25);
     }
 
     #[test]

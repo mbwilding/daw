@@ -310,9 +310,10 @@ impl State {
                 self.selected
             }
         };
+        let placing = self.fx_place.is_some();
         self.fx_master = owner.is_none();
         if let Some(id) = owner {
-            self.selected = Some(id);
+            self.selected = self.project.chain_track(id).or(Some(id));
         }
         match kind {
             Kind::Effect(k) => self.add_fx(owner, k),
@@ -323,7 +324,13 @@ impl State {
                 }
             }
         }
-        self.show_added(owner);
+        if placing {
+            if self.fx_path(owner).is_empty() && let Some(slot) = self.fx_focus {
+                self.show_inserted(owner, slot);
+            }
+        } else {
+            self.show_added(owner);
+        }
     }
 }
 

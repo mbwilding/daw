@@ -2,7 +2,9 @@
 //! plugin draws in, kept over the panel's place for it and hidden whenever that isn't showing.
 //! Double-clicking moves the editor to its own window. Closing it brings it back.
 
-use crate::app::{Dock, State};
+use crate::app::State;
+#[cfg(windows)]
+use crate::app::Dock;
 use daw_engine::daw_host::Place;
 use std::cell::Cell;
 
@@ -10,6 +12,8 @@ use std::cell::Cell;
 pub struct Embedded {
     #[cfg(windows)]
     pub(crate) windows: Vec<(Option<daw_core::TrackId>, u64)>,
+    #[cfg(windows)]
+    host: Option<isize>,
     /// The plugin whose editor sits in the app's window, and the size it draws at in pixels.
     pub key: Option<u64>,
     pub size: Option<(u32, u32)>,
@@ -53,7 +57,7 @@ impl State {
         let p = self.plugin_panel.as_ref()?;
         #[cfg(windows)]
         if crate::popout::floating(self, p.key) { return None; }
-        (p.has_editor && !p.editor_open && p.gfx.is_none() && self.dock == Dock::Fx && !self.settings.hide_dock).then_some(p.key)
+        (p.has_editor && !p.editor_open && p.gfx.is_none() && self.fx_visible()).then_some(p.key)
     }
 
     /// Put the focused plugin's editor in the FX panel, take out one no longer focused, and
@@ -62,11 +66,17 @@ impl State {
         let target = self.embed_target();
         let Some(engine) = self.engine.as_mut() else { return false };
         #[cfg(windows)]
-        let host = || self.windows.iter().find(|(dock, _)| *dock == Dock::Fx)
-            .and_then(|(_, w)| hwnd(w)).or_else(|| crate::windows::main_handle().as_ref().and_then(hwnd));
+        let host = target.and_then(|_| match self.windows.iter().find(|(dock, _)| *dock == Dock::Fx) {
+            Some((_, w)) => hwnd(w),
+            None => crate::windows::main_handle().as_ref().and_then(hwnd),
+        });
         let e = &mut self.embedded;
+        #[cfg(windows)]
+        let moved = std::mem::replace(&mut e.host, host) != host;
+        #[cfg(not(windows))]
+        let moved = false;
         let before = (e.key, e.size);
-        if e.key != target {
+        if e.key != target || moved {
             if let Some(p) = e.key.take().and_then(|k| engine.plugin(k)) {
                 p.unembed_editor();
             }
@@ -75,7 +85,7 @@ impl State {
                 && p.can_embed()
                 && let Ok(size) = {
                     #[cfg(windows)]
-                    { if let Some(handle) = host() { p.embed_editor_in(handle) } else { p.embed_editor() } }
+                    { if let Some(handle) = host { p.embed_editor_in(handle) } else { p.embed_editor() } }
                     #[cfg(not(windows))]
                     { p.embed_editor() }
                 }
@@ -85,7 +95,7 @@ impl State {
         } else if let Some(p) = e.key.and_then(|k| engine.plugin(k)) {
             e.size = p.embedded_size();
         }
-        let changed = (e.key, e.size) != before;
+        let changed = moved || (e.key, e.size) != before;
         self.place_embedded();
         changed
     }
@@ -94,7 +104,7 @@ impl State {
     /// built or a menu is open over it.
     pub fn place_embedded(&mut self) {
         let e = &self.embedded;
-        let at = if e.built.get() && self.popup.is_none() && self.fx_picker.is_none() && self.prefs.is_none() { e.rect.zip(e.viewport).and_then(|(r, v)| place(r, v, e.scale)) } else { None };
+        let at = if e.built.get() && self.popup.is_none() && self.fx_picker.is_none() && self.prefs.is_none() && !self.tabs.confirm { e.rect.zip(e.viewport).and_then(|(r, v)| place(r, v, e.scale)) } else { None };
         if at == e.placed {
             return;
         }

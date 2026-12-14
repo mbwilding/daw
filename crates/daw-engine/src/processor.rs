@@ -296,8 +296,9 @@ pub(crate) struct Shared {
     /// The loudest peak out of the watched effect on each channel since the UI last looked.
     pub watch_out: [AtomicU32; 2],
     /// The watched chain's input peak and each of its slots' output peaks, for its graph.
-    pub flow_in: AtomicU32,
-    pub flow_out: [AtomicU32; FLOW_SLOTS],
+    pub flow_in: FlowTap,
+    pub flow_out: Box<[FlowTap]>,
+    pub flow_routes: crate::flow::Routes,
     /// The watched effect's modulation sources' outputs as f32 bits, two to a source.
     pub mod_out: [AtomicU32; 2 * daw_core::modulation::SOURCES],
     /// Start the watched effect's loudness readings again, now, or whenever playback starts;
@@ -330,6 +331,63 @@ pub(crate) const OUT: usize = u32::MAX as usize;
 /// Packs a watched effect: the track's position (`None` for the master) and the chain slot.
 /// How many of a chain's slots report their level to its graph.
 pub const FLOW_SLOTS: usize = 64;
+
+/// The signed peak in each of 32 intervals of the most recent stereo
+/// block. Both channels contribute, including out-of-phase stereo. This
+/// replaces the meter scan, with no queue, lock or allocation in process().
+#[derive(Default)]
+pub(crate) struct FlowTap {
+    peak: AtomicU32,
+    samples: [AtomicU32; 32],
+}
+
+impl FlowTap {
+    fn publish(&self, buf: &[f32]) {
+        let frames = buf.len() / 2;
+        if frames == 0 { return; }
+        self.publish_wave(std::array::from_fn(|i| {
+            let start = frames * i / 32;
+            let end = (frames * (i + 1) / 32).max(start + 1);
+            buf[2 * start..2 * end].iter().copied()
+                .fold(0.0_f32, |v, x| if x.abs() > v.abs() && x.is_finite() { x } else { v })
+        }));
+    }
+
+    pub(crate) fn publish_wave(&self, wave: [f32; 32]) {
+        let mut peak = 0.0_f32;
+        for (cell, sample) in self.samples.iter().zip(wave) {
+            peak = peak.max(sample.abs());
+            cell.store(sample.to_bits(), Ordering::Relaxed);
+        }
+        self.peak.fetch_max(peak.to_bits(), Ordering::Release);
+    }
+
+    pub(crate) fn take_peak(&self) -> f32 {
+        f32::from_bits(self.peak.swap(0, Ordering::Acquire))
+    }
+
+    pub(crate) fn waveform(&self) -> [f32; 32] {
+        std::array::from_fn(|i| f32::from_bits(self.samples[i].load(Ordering::Relaxed)))
+    }
+}
+
+#[test]
+fn cable_waveforms_preserve_sign_and_short_stereo_transients() {
+    let tap = FlowTap::default();
+    let mut samples = [0.0; 254];
+    samples[0] = -0.5;
+    samples[1] = 0.5;
+    samples[253] = 0.75;
+    tap.publish(&samples);
+    assert_eq!(tap.take_peak(), 0.75);
+    assert_eq!(tap.take_peak(), 0.0);
+    assert_eq!(tap.waveform()[0], -0.5);
+    assert_eq!(tap.waveform()[31], 0.75);
+    tap.publish(&[0.0, -0.25]);
+    assert_eq!(tap.waveform(), [-0.25; 32]);
+    tap.publish(&[0.0; 128]);
+    assert_eq!(tap.waveform(), [0.0; 32]);
+}
 
 pub(crate) fn watch_code(track: Option<usize>, slot: usize) -> u64 {
     let node = track.map_or(1, |t| t as u64 + 2);
@@ -378,8 +436,9 @@ impl Shared {
             change_count: AtomicU32::new(0),
             watch_in: AtomicU32::new(0),
             watch_out: Default::default(),
-            flow_in: AtomicU32::new(0),
-            flow_out: std::array::from_fn(|_| AtomicU32::new(0)),
+            flow_in: FlowTap::default(),
+            flow_routes: Default::default(),
+            flow_out: (0..FLOW_SLOTS).map(|_| FlowTap::default()).collect(),
             mod_out: Default::default(),
             reset_watch: AtomicBool::new(false),
             auto_reset_watch: AtomicBool::new(false),
@@ -518,6 +577,7 @@ fn silent(buf: &[f32], own: &[crate::graph::Buffer], frames: usize) -> bool {
 fn run_chain((chain, wet, overs, quiet): (&mut [(usize, crate::graph::Stage)], &[f32], &mut crate::over::Overs, &mut [crate::graph::Quiet]), mut flow: Option<&mut crate::flow::Flow>, buf: &mut [f32], (keys, keyed, (slot, own)): Keys, (events, tempo, transport, clock, inputs): (&[daw_host::Event], &daw_core::TempoMap, &daw_host::Transport, GainClock, &[usize]), watch: u64, node: u64, (mut taps, mut other): (Option<&mut rtrb::Producer<f32>>, Option<&mut rtrb::Producer<f32>>), shared: &Shared, spent: Option<&[AtomicU64]>, sent: Sent) -> bool {
     let compared = if other.is_some() { shared.other.load(Ordering::Relaxed) } else { 0 };
     let flowing = watch >> 32 == node >> 32;
+    let mut routes = flowing.then(|| shared.flow_routes.writer());
     if let Some(f) = flow.as_deref_mut() {
         f.start(buf, own);
     }
@@ -526,8 +586,7 @@ fn run_chain((chain, wet, overs, quiet): (&mut [(usize, crate::graph::Stage)], &
     let mut passed_len = None;
     let mut sysex: &[u8] = &[];
     if flowing {
-        let peak = buf.iter().fold(0.0f32, |m, s| m.max(s.abs()));
-        shared.flow_in.fetch_max(peak.to_bits(), Ordering::Relaxed);
+        shared.flow_in.publish(buf);
     }
     let frames = buf.len() / 2;
     let mut owed = None;
@@ -535,7 +594,7 @@ fn run_chain((chain, wet, overs, quiet): (&mut [(usize, crate::graph::Stage)], &
         let span = spans.iter().position(|s| (s.first..=s.last).contains(&i));
         let first = span.is_none_or(|j| spans[j].first == i);
         if first && let Some(f) = flow.as_deref_mut() {
-            f.gather(Some(i), buf, own);
+            f.gather_watched(Some(i), buf, own, routes.as_mut());
         }
         let mut peak = None;
         'stage: {
@@ -740,13 +799,16 @@ fn run_chain((chain, wet, overs, quiet): (&mut [(usize, crate::graph::Stage)], &
             f.keep(i, buf, own);
         }
         if flowing && let Some(cell) = shared.flow_out.get(*k) {
-            let peak = if last { buf.iter().fold(0.0f32, |m, s| m.max(s.abs())) } else { peak.unwrap_or(0.0) };
-            cell.fetch_max(peak.to_bits(), Ordering::Relaxed);
+            match span {
+                Some(j) if !last => cell.publish(spans[j].high(frames).0),
+                _ => cell.publish(buf),
+            }
         }
     }
     if let Some(f) = flow {
-        f.gather(None, buf, own);
+        f.gather_watched(None, buf, own, routes.as_mut());
     }
+    if let Some(writer) = routes { writer.finish(); }
     if compared == node | OUT as u64
         && let Some(o) = other.as_mut()
     {

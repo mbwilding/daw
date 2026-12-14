@@ -25,10 +25,10 @@ Captured December 14, 2026. Check items off after verifying the behavior. Start 
 
 ## FX chains and plugin management
 
-- [ ] Fix dragging plugins into parallel paths. Test creating a branch, moving between branches, reconnecting and undoing without losing routing.
-- [ ] Arrange FX chain nodes vertically with signal flowing from top to bottom. Keep parallel branches and insertion targets clear.
-- [ ] Let the FX chain editor expand to fill all available width and height. Use the full canvas for the top-to-bottom layout and scroll when the chain exceeds the viewport.
-- [ ] Show live audio waveforms between plugins using the actual signal on each connection. Keep capture bounded and allocation-free on the audio thread.
+- [x] Fix dragging plugins into parallel paths. Test creating a branch, moving between branches, reconnecting and undoing without losing routing.
+- [x] Arrange FX chain nodes vertically with signal flowing from top to bottom. Keep parallel branches and insertion targets clear.
+- [x] Let the FX chain editor expand to fill all available width and height. Use the full canvas for the top-to-bottom layout and scroll when the chain exceeds the viewport.
+- [x] Show live audio waveforms between plugins using the actual signal on each connection. Keep capture bounded and allocation-free on the audio thread.
 - [x] Fix incomplete plugin usage reporting. Compare the reported tracks and instance counts against the actual chains, including repeated instances, containers and bypassed slots.
 - [x] Restore Spacebar play/stop while a plugin editor has focus. Check both embedded and floating editors and preserve normal text entry.
 - [x] Remove manual plugin isolation from the FX panel, menus, commands and global preferences. Keep automatic crash protection and show protected status as a read-only label.

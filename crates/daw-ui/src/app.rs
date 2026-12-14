@@ -2203,7 +2203,7 @@ pub(crate) fn tick(s: &mut State, t: f64) -> bool {
         m.apply(peaks, dt);
         rms.apply_rms(power, peaks, dt);
     }
-    s.lives.apply_flow(s.shown_flow(flow), dt);
+    s.lives.apply_flow(s.shown_flow(flow), s.engine.as_ref().filter(|_| watch.is_some()), dt);
     s.fx_ui.fx_lives.apply_watch(watch.map(|_| (&analysis.watch[..], &changes[..n_changes], watched_input)));
     match watch {
         Some(_) => s.fx_ui.fx_lives.apply_watch_more(&analysis.watch_pre, &analysis.watch_key),
@@ -2344,7 +2344,6 @@ pub(crate) fn view(s: &State, cx: &mut Cx<State>) -> El {
         return crate::windows::window_view(s, cx, p);
     }
     theme_for(s, cx);
-    s.embedded.built.set(false);
     crate::views::typing::mirror(s.fx_ui.typing.as_ref());
     if let Some([w, _]) = cx.layout_size("ruler") && s.lives.lane_width.replace(w) != w {
         // A layout pass can resize the ruler between transport ticks.
@@ -3080,6 +3079,10 @@ pub fn run(options: Options) {
             }),
             ("midi", crate::demo::midi),
             ("fx", fx_scene),
+            ("fx-window", |s| {
+                fx_scene(s);
+                s.snap_window = Some(Dock::Fx);
+            }),
             ("fx-cab", |s| {
                 crate::demo::items(s);
                 let id = s.project.tracks[0].id;

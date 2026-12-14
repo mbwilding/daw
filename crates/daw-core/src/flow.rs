@@ -268,7 +268,7 @@ pub fn insert_chain(chain: &mut Vec<FxSlot>, focus: Option<usize>, mut incoming:
 /// Put `slot` on the wire from `from` into `to` (the output with `None`), and return its index.
 pub fn insert(chain: &mut Vec<FxSlot>, from: From, to: Option<usize>, mut slot: FxSlot) -> usize {
     spell(chain);
-    let id = chain.iter().map(|s| s.id).max().unwrap_or(0) + 1;
+    let id = crate::container::walk(chain).map(|s| s.id).max().unwrap_or(0) + 1;
     let was = id_of(chain, from);
     slot.id = id;
     slot.inputs = vec![Link::new(was)];
@@ -278,7 +278,10 @@ pub fn insert(chain: &mut Vec<FxSlot>, from: From, to: Option<usize>, mut slot: 
                 l.from = id;
             }
         }
-        (None, From::Slot(j)) => chain[j].out = false,
+        (None, From::Slot(j)) => {
+            chain[j].out = false;
+            slot.out_chans = chain[j].out_chans.take();
+        }
         (None, From::Input) => {}
     }
     slot.out = false;
@@ -294,7 +297,7 @@ pub fn insert(chain: &mut Vec<FxSlot>, from: From, to: Option<usize>, mut slot: 
 /// Add `slot` as a path of its own beside the others: hearing `from` and playing at the output.
 pub fn branch(chain: &mut Vec<FxSlot>, from: From, mut slot: FxSlot) -> usize {
     spell(chain);
-    let id = chain.iter().map(|s| s.id).max().unwrap_or(0) + 1;
+    let id = crate::container::walk(chain).map(|s| s.id).max().unwrap_or(0) + 1;
     slot.id = id;
     slot.inputs = vec![Link::new(id_of(chain, from))];
     slot.out = false;
@@ -309,49 +312,49 @@ pub fn branch(chain: &mut Vec<FxSlot>, from: From, mut slot: FxSlot) -> usize {
 }
 
 /// Put `slot` in parallel with slot `k`: hearing what it hears and rejoining where it goes.
-pub fn beside(chain: &mut Vec<FxSlot>, k: usize, slot: FxSlot) -> usize {
+pub fn beside(chain: &mut Vec<FxSlot>, k: usize, mut slot: FxSlot) -> usize {
     spell(chain);
     let of = chain[k].id;
-    let at = |chain: &[FxSlot], id: u32| chain.iter().position(|s| s.id == id);
-    let from: Vec<Option<u32>> = sources(chain, k).map(|(f, _)| match f {
-        From::Input => None,
-        From::Slot(j) => Some(chain[j].id),
-    }).collect();
-    let into: Vec<u32> = (0..chain.len()).filter(|&j| sources(chain, j).any(|(f, _)| f == From::Slot(k))).map(|j| chain[j].id).collect();
-    let heard = outputs(chain)[k];
-    let from_of = |chain: &[FxSlot], id: Option<u32>| id.and_then(|id| at(chain, id)).map_or(From::Input, From::Slot);
-    let first = from_of(chain, from.first().copied().flatten());
-    let n = branch(chain, first, slot);
-    let new = chain[n].id;
-    for &id in from.iter().skip(1) {
-        let (f, to) = (from_of(chain, id), at(chain, new));
-        if let Some(to) = to {
-            connect(chain, f, to);
+    let id = crate::container::walk(chain).map(|s| s.id).max().unwrap_or(0) + 1;
+    slot.id = id;
+    slot.inputs.clone_from(&chain[k].inputs);
+    slot.out = chain[k].out;
+    slot.out_chans.clone_from(&chain[k].out_chans);
+    for next in chain.iter_mut().skip(k + 1) {
+        if let Some(link) = next.inputs.iter().find(|l| l.from == of) {
+            next.inputs.push(Link { from: id, ..link.clone() });
         }
     }
-    for id in into {
-        if let (Some(n), Some(to)) = (at(chain, new), at(chain, id)) {
-            connect(chain, From::Slot(n), to);
-        }
-    }
-    if let (true, Some(n), Some(k)) = (heard, at(chain, new), at(chain, of))
-        && outputs(chain)[k]
-    {
-        to_output(chain, n);
-    }
-    at(chain, new).unwrap_or(0)
+    chain.insert(k + 1, slot);
+    settle(chain);
+    chain.iter().position(|s| s.id == id).unwrap_or(0)
 }
 
 /// Take slot `k` out, the slots that heard it hearing what it heard instead.
 pub fn remove(chain: &mut Vec<FxSlot>, k: usize) -> Option<FxSlot> {
-    if k >= chain.len() {
-        return None;
-    }
+    detach(chain, k, false)
+}
+
+fn detach(chain: &mut Vec<FxSlot>, k: usize, moving: bool) -> Option<FxSlot> {
+    if k >= chain.len() { return None; }
     spell(chain);
     let was_out = outputs(chain)[k];
     let gone = chain.remove(k);
+    // A move off a parallel path should not introduce a dry feed at a
+    // merge where that signal still arrives via another path.
+    let mut alternate = std::collections::HashSet::new();
+    if moving {
+        for input in &gone.inputs {
+            for s in chain.iter() {
+                if s.inputs.iter().any(|l| l.from == input.from || alternate.contains(&(input.from, l.from))) {
+                    alternate.insert((input.from, s.id));
+                }
+            }
+        }
+    }
     if was_out {
         for l in &gone.inputs {
+            if alternate.iter().any(|&(src, _)| src == l.from) { continue; }
             if let Some(s) = chain.iter_mut().find(|s| s.id == l.from) {
                 s.out = true;
                 s.out_chans = ChanMap::after(gone.out_chans.as_ref(), l.chans.as_ref());
@@ -363,7 +366,7 @@ pub fn remove(chain: &mut Vec<FxSlot>, k: usize) -> Option<FxSlot> {
             let was = s.inputs.remove(i);
             let mut at = i;
             for l in &gone.inputs {
-                if !s.inputs.iter().any(|m| m.from == l.from) {
+                if !alternate.contains(&(l.from, s.id)) && !s.inputs.iter().any(|m| m.from == l.from) {
                     s.inputs.insert(at, Link { from: l.from, gain_db: l.gain_db + was.gain_db, chans: ChanMap::after(was.chans.as_ref(), l.chans.as_ref()) });
                     at += 1;
                 }
@@ -374,17 +377,36 @@ pub fn remove(chain: &mut Vec<FxSlot>, k: usize) -> Option<FxSlot> {
     Some(gone)
 }
 
+/// Move a block beside a sibling (rejoining) or from a split directly to Out.
+pub fn shift_parallel(chain: &mut Vec<FxSlot>, k: usize, target: From, rejoin: bool) -> Option<usize> {
+    if target == From::Slot(k) || (rejoin && target == From::Input) { return None; }
+    FxSlot::number(chain);
+    let target_id = match target {
+        From::Input => None,
+        From::Slot(j) => Some(chain.get(j)?.id),
+    };
+    let slot = detach(chain, k, true)?;
+    let id = slot.id;
+    let slot = FxSlot { inputs: Vec::new(), out: false, out_chans: None, ..slot };
+    let target = target_id.and_then(|i| chain.iter().position(|s| s.id == i));
+    let at = match target {
+        Some(j) if rejoin => beside(chain, j, slot),
+        _ => branch(chain, target.map_or(From::Input, From::Slot), slot),
+    };
+    restore_id(chain, at, id)
+}
+
 /// Move slot `k` onto the wire from `from` into `to`, closing the gap it leaves.
 pub fn shift(chain: &mut Vec<FxSlot>, k: usize, from: From, to: Option<usize>) -> Option<usize> {
+    FxSlot::number(chain);
     let id = chain.get(k)?.id;
     let (from_id, to_id) = {
-        FxSlot::number(chain);
         (id_of(chain, from), to.map(|t| chain[t].id))
     };
     if from_id == id || to_id == Some(id) {
         return None;
     }
-    let slot = remove(chain, k)?;
+    let slot = detach(chain, k, true)?;
     let find = |chain: &[FxSlot], id: u32| if id == INPUT { Some(From::Input) } else { chain.iter().position(|s| s.id == id).map(From::Slot) };
     let from = find(chain, from_id)?;
     let to = match to_id {
@@ -392,6 +414,11 @@ pub fn shift(chain: &mut Vec<FxSlot>, k: usize, from: From, to: Option<usize>) -
         None => None,
     };
     let at = insert(chain, from, to, FxSlot { inputs: Vec::new(), out: false, out_chans: None, ..slot });
+    restore_id(chain, at, id)
+}
+
+/// Keep automation and modulation targeting the moved instance.
+fn restore_id(chain: &mut [FxSlot], at: usize, id: u32) -> Option<usize> {
     let new = chain[at].id;
     for s in chain.iter_mut() {
         for l in s.inputs.iter_mut().filter(|l| l.from == new) {
@@ -558,6 +585,45 @@ mod tests {
         assert_eq!(names(&chain), ["EQ", "Gate", "Saturation"]);
         assert_eq!((at, chain[at].id), (0, id));
         assert!(is_plain(&chain), "a line again needs no links");
+    }
+
+    #[test]
+    fn dragging_in_and_out_of_parallel_keeps_identity_and_never_adds_a_dry_path() {
+        let mut chain = vec![slot("Gate"), slot("Amp"), slot("Delay"), slot("Cab")];
+        FxSlot::number(&mut chain);
+        let id = chain[2].id;
+        let k = shift_parallel(&mut chain, 2, From::Slot(1), true).unwrap();
+        assert_eq!(chain[k].id, id);
+        assert_eq!(heard(&chain, k), ["Gate"]);
+        assert_eq!(heard(&chain, 3), ["Amp", "Delay"]);
+        let k = shift(&mut chain, k, From::Slot(1), Some(3)).unwrap();
+        assert_eq!(chain[k].id, id);
+        assert!(is_plain(&chain));
+        let k = shift_parallel(&mut chain, k, From::Slot(0), false).unwrap();
+        assert_eq!(outputs(&chain), [false, false, true, true]);
+        let k = shift(&mut chain, k, From::Input, Some(0)).unwrap();
+        assert_eq!(chain[k].id, id);
+        assert!(is_plain(&chain));
+    }
+
+    #[test]
+    fn parallel_drop_preserves_gain_and_channel_routes() {
+        let mut chain = vec![slot("Gate"), slot("Amp"), slot("Cab"), slot("EQ")];
+        set_gain(&mut chain, From::Slot(0), 1, -3.);
+        set_gain(&mut chain, From::Slot(1), 2, -6.);
+        let mut swap = ChanMap::default();
+        swap.set(0, 1, true);
+        swap.set(1, 0, true);
+        set_chans(&mut chain, From::Slot(1), 2, Some(swap.clone()));
+        let moved = shift_parallel(&mut chain, 3, From::Slot(1), true).unwrap();
+        assert_eq!(chain[moved].inputs, chain[1].inputs);
+        let (_, link) = sources(&chain, 3).find(|(f, _)| *f == From::Slot(moved)).unwrap();
+        assert_eq!(link.gain_db, -6.);
+        assert_eq!(link.chans, Some(swap.clone()));
+        chain[3].out_chans = Some(swap.clone());
+        let k = shift(&mut chain, moved, From::Slot(3), None).unwrap();
+        assert_eq!(chain[k].out_chans, Some(swap));
+        assert_eq!(heard(&chain, 2), ["Amp"]);
     }
 
     #[test]

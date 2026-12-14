@@ -66,8 +66,23 @@ pub fn frame(s: &State, owner: Option<TrackId>, slot: usize, display: El, bar: E
                 .child(crate::kit::meter::horizontal(&live.out.mono, 60.0, 5.0, TEAL()))
                 .child(text("−∞").w(46.0).font(MONO).color(TEXT_2()).live_text(&live.out.readout))
         }));
-    col().key(super::modulation_flow::HOST).grow(1.0).min_w(0.0).gap(editor_gap(height))
-        .child(head).child(display).child(nav).children((!focused).then_some(cards)).children(flow)
+    // A short editor cannot fit a graph, source tabs and controls together.
+    // Keep the dials and their inline text fields in reach on the first
+    // unmeasured frame too. Expand graph can give the display the whole area.
+    let compact = if height > 0.0 {
+        height < 340.0 + if narrow { HEAD_H } else { 0.0 }
+    } else {
+        !s.fx_full && !s.fx_expanded && !s.is_floating(crate::app::Dock::Fx)
+    };
+    let body = col().key(super::modulation_flow::HOST).grow(1.0).min_w(0.0).gap(editor_gap(height)).child(head);
+    let cards = (!focused).then_some(cards);
+    // The EQ graph is also its band selection and editing surface.
+    let edits_graph = matches!(s.chain(owner).get(slot).and_then(|f| f.builtin.as_ref()), Some(daw_core::Builtin::Eq(_)));
+    if compact && !edits_graph {
+        body.child(nav).children(cards).child(display).children(flow)
+    } else {
+        body.child(display).child(nav).children(cards).children(flow)
+    }
 }
 
 pub fn key_button(s: &State, id: TrackId, slot: usize) -> El {

@@ -1106,7 +1106,19 @@ impl Engine {
     /// The watched chain's input peak and each of its slots' output peaks since this was last
     /// asked, linear, for drawing its graph.
     pub fn flow_levels(&self) -> (f32, [f32; FLOW_SLOTS]) {
-        (f32::from_bits(self.shared.flow_in.swap(0, Ordering::Relaxed)), std::array::from_fn(|k| f32::from_bits(self.shared.flow_out[k].swap(0, Ordering::Relaxed))))
+        (self.shared.flow_in.take_peak(), std::array::from_fn(|k| self.shared.flow_out[k].take_peak()))
+    }
+
+    /// Post-delay, channel-mapped cable signal, when it differs from its source.
+    pub fn routed_waveform(&self, from: usize, to: usize) -> Option<(f32, [f32; 32])> {
+        self.shared.flow_routes.read(from, to)
+    }
+
+    /// Latest signed audio samples for a watched cable. The input is index
+    /// zero, followed by the outputs in engine order.
+    pub fn flow_waveform(&self, index: usize) -> [f32; 32] {
+        if index == 0 { return self.shared.flow_in.waveform(); }
+        self.shared.flow_out.get(index - 1).map_or([0.; 32], |tap| tap.waveform())
     }
 
     /// The watched Synthesizer's mixer channels' loudest peaks on each side since this was last

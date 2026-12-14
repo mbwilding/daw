@@ -383,7 +383,7 @@ pub fn view(s: &State, d: &AudioDialog) -> El {
         .children(note.map(|n| text(format!("Note: {n}")).font(SMALL).color(AMBER_TEXT())))
         .children(fixed.map(|f| text(f).font(SMALL).color(DIM()).wrap().max_w(440.0)))
         .children(panel.then(|| row().child(kit::text_button("audio-driver-panel", "Driver settings", None).on_press(|s: &mut State| s.open_driver_panel()))))
-        .child(text("Smaller buffers lower latency but need more CPU headroom. Working ahead plays heavy sessions without dropouts while nothing is armed, at the cost of controls taking that long to be heard. Changing the sample rate reloads audio files.").font(SMALL).color(GHOST()).wrap().max_w(440.0))))
+        .child(text("Smaller buffers lower latency but need more CPU headroom. Work ahead buffers playback and dry audio recording. Monitoring or recording through effects uses direct processing. Buffered controls can take longer to be heard. Changing the sample rate reloads audio files.").font(SMALL).color(GHOST()).wrap().max_w(440.0))))
         .child(kit::dialog_actions([kit::text_button("audio-test", "Test active output", None).on_press(test_output), kit::cancel("audio-cancel", close), kit::text_button("audio-apply", "Apply", Some(CYAN())).on_press(|s: &mut State| s.apply_audio())]));
     kit::scrim("audio-scrim", card, close)
 }

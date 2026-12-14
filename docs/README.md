@@ -183,7 +183,7 @@ The built-in compressor, gate, limiter, de-esser, multiband and EQ, and any plug
 
 ## Plugin paths and search
 
-Click **FX** on a track to search for a plugin and append it to that track. Right-click **FX** to show its chain. Ctrl-click toggles bypass and Alt-click clears the chain.
+Click **FX** on an empty track to search for its first effect. When a chain exists, **FX** opens the chain and **+ Add** opens the same search. Right-click **FX** to show its chain. Ctrl-click toggles bypass and Alt-click clears the chain.
 
 Open **Plugin paths** from search or the plugin browser, or go to **Preferences > Plug-ins**. Browse or paste full paths separated by semicolons into the VST2/VST3 or CLAP field. Remove drops a folder from the list and leaves its files alone. Standard system folders remain active.
 
@@ -238,7 +238,7 @@ Right-click a track's R for REAPER's record arm menu. The input is none, a mono 
 
 ## Mixer and routing
 
-Select tracks and click a swatch to the left of the track controls. Right-click the palette to hide it or toggle **Parent colors**. **View > Track colors** brings it back. Scroll the standard colors with a mouse wheel or trackpad. Reset, **+** for custom colors, the folder switch and saved colors stay at the top.
+Select tracks and click a swatch on the editing toolbar. Right-click the palette to hide it or toggle **Parent colors**. **View > Track colors** brings it back. Scroll the standard colors with a mouse wheel or trackpad. Reset, **+** for custom colors, and the folder switch stay visible beside the swatches.
 
 **Parent colors** is on by default. Coloring a folder also colors its nested tracks, even when collapsed. Use the folder switch to turn this off. Color a child directly to override its parent. Reset the child with the crossed swatch to follow its parent again. Undo restores the previous colors and overrides together.
 
@@ -295,6 +295,10 @@ To set up your own band, enable **Dynamic**, **Spectral**, then **Adaptive**. Us
 **Track → Master track → Add mastering chain or open limiter** appends an EQ, a gentle compressor with automatic release and a 2× true-peak limiter with a −1 dB ceiling. Undo removes the chain in one step. If a built-in limiter already exists on the serial master, the command opens it. For parallel master routing, choose the final signal path manually. Match a top-level master EQ to a reference file or track before adjusting the limiter.
 
 ## FX chains, containers and the chain menu
+
+Audio runs down the canvas. Drag an effect onto a cable to put it in series or onto another effect for parallel processing. Hold Ctrl to copy. The cables show live samples from the watched chain, including channel mapping and compensation delays. Click a node to edit it, or double-click to open its own window. Use the pin button to keep that window in front.
+
+In the plugin browser or picker, use the instance count to find where a plugin is used. Recent external plugins appear first when the picker is empty. Searching groups VST3, CLAP and VST2 results in that order. The scan cache, recent plugins and recent projects are stored separately in `plugins.yaml`, `recent-plugins.yaml` and `recents.yaml`.
 
 A block's right-click menu is REAPER's FX chain menu, and the same commands sit under Track > FX > FX chain for the effect the FX tab shows. Replace FX… puts another plugin or built-in in a slot's place, keeping where it sits, its bypass, pins and wet. Copy, cut and paste work within and across tracks, takes, input chains and the master, Ctrl+C, Ctrl+X and Ctrl+V on a picked block as in REAPER's chain window, and Ctrl-dragging a block onto a cable copies it there; each copy gets its own plugin instance with the same settings.
 
