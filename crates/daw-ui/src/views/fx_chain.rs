@@ -165,7 +165,7 @@ pub fn menu(s: &State, owner: Option<TrackId>, k: Option<usize>, block: bool, ex
         .item(item(FxCmd::CopyAll, "Copy all FX").enabled(!chain.is_empty()))
         .item(item(FxCmd::Copy, "Copy selected FX").enabled(has))
         .item(item(FxCmd::Cut, "Cut selected FX").enabled(has))
-        .item(item(FxCmd::Paste, "Paste FX").enabled(!s.fx_clipboard.is_empty()))
+        .item(item(FxCmd::Paste, "Paste FX").enabled(!s.fx_clipboard.is_empty() || s.clipboard.has(crate::clipboard::FX)))
         .separator()
         .item(item(FxCmd::Remove, "Remove selected FX").enabled(has))
         .item(item(FxCmd::RemoveAll, "Remove all FX").enabled(!chain.is_empty()))
@@ -255,6 +255,7 @@ impl State {
             FxCmd::CopyAll => {
                 self.capture_plugins();
                 self.fx_clipboard = self.chain(owner).to_vec();
+                self.clipboard.publish(crate::clipboard::FX, &self.fx_clipboard, &mut self.notice);
             }
             FxCmd::Copy | FxCmd::Cut => {
                 self.capture_plugins();
@@ -263,11 +264,20 @@ impl State {
                 slot.out = false;
                 slot.out_chans = None;
                 self.fx_clipboard = vec![slot];
+                self.clipboard.publish(crate::clipboard::FX, &self.fx_clipboard, &mut self.notice);
                 if c == FxCmd::Cut {
                     self.remove_fx(owner, k?, "Cut FX");
                 }
             }
             FxCmd::Paste => {
+                match self.clipboard.read::<Vec<FxSlot>>(crate::clipboard::FX) {
+                    Ok(Some(mut fx)) => {
+                        container::visit_mut(&mut fx, &mut |slot| slot.sidechain = None);
+                        self.fx_clipboard = fx;
+                    }
+                    Ok(None) => {}
+                    Err(e) => { self.notice = Some(format!("Couldn't paste FX: {e}")); return None }
+                }
                 let fx: Vec<FxSlot> = self.fx_clipboard.iter().map(FxSlot::duplicate).collect();
                 self.add_slots(owner, "Paste FX", fx);
             }

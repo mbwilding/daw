@@ -243,7 +243,7 @@ fn edit_menu(s: &State) -> PopupMenu {
         .separator()
         .item(item("item-cut", "Cut items or tracks").enabled(s.item.is_some() || has))
         .item(item("item-copy", "Copy items or tracks").enabled(s.item.is_some() || has))
-        .item(item("item-paste", "Paste items or tracks").enabled(!s.item_clipboard.is_empty() || !s.track_clipboard.is_empty()))
+        .item(item("item-paste", "Paste items or tracks").enabled(!s.item_clipboard.is_empty() || !s.track_clipboard.is_empty() || s.clipboard.has(crate::clipboard::ARRANGE)))
         .item(item("items-select-all", "Select all items"))
         .item(item("split-selection", "Split items at time selection").enabled(s.selection.is_some()))
         .item(item("loop-set-start", "Set loop start point"))

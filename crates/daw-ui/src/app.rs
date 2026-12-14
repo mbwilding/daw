@@ -60,6 +60,7 @@ pub struct State {
     /// The views zoomed away from and back from, as REAPER's zoom history.
     pub zooms: crate::zoom_history::Zooms,
     /// Effects copied from a chain, to paste into any other.
+    pub(crate) clipboard: crate::clipboard::Clipboard,
     pub fx_clipboard: Vec<daw_core::FxSlot>,
     /// The slot the next effect added takes the place of, as REAPER's "Replace FX".
     pub fx_replace: Option<usize>,
@@ -611,6 +612,7 @@ impl State {
             fx_place: None,
             fx_inside: None,
             zooms: Default::default(),
+            clipboard: crate::clipboard::Clipboard::default(),
             fx_clipboard: Vec::new(),
             fx_replace: None,
             routing: None,
@@ -1553,6 +1555,7 @@ impl State {
         self.fx_expanded = false;
         #[cfg(windows)]
         self.embedded.windows.clear();
+        self.clipboard.new_project();
         self.project = project;
         for slot in self.project.tracks.iter_mut().flat_map(|t| t.fx.iter_mut()) {
             let format = slot.format;

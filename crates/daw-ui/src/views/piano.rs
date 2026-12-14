@@ -1156,6 +1156,7 @@ impl State {
         let at = self.project.tempo.qn_at(item.position - item.offset) + first;
         picked.iter_mut().for_each(|n| n.start -= first);
         (self.note_clipboard, self.note_clip_at) = (picked, at);
+        self.clipboard.publish(crate::clipboard::NOTES, (&self.note_clipboard, at), &mut self.notice);
     }
 
     pub fn cut_notes(&mut self) {
@@ -1177,6 +1178,11 @@ impl State {
     }
 
     fn paste_notes_how(&mut self, in_place: bool) {
+        match self.clipboard.read(crate::clipboard::NOTES) {
+            Ok(Some(data)) => (self.note_clipboard, self.note_clip_at) = data,
+            Ok(None) => {}
+            Err(e) => { self.notice = Some(format!("Couldn't paste notes: {e}")); return }
+        }
         let Some((r, item)) = target(self) else { return };
         let span = self.note_clipboard.iter().map(|n| n.start + n.length).fold(0.0, f64::max);
         if self.note_clipboard.is_empty() {

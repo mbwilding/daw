@@ -59,6 +59,7 @@ mod tighten;
 mod tuner;
 mod correction;
 mod item_selection;
+mod clipboard;
 mod item_clipboard;
 mod nudge;
 pub use daw_gui::{kit, theme};

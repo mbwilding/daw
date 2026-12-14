@@ -758,13 +758,20 @@ impl Edit {
     /// A copy whose folder is among them goes in that folder's copy, and sends to tracks that
     /// are gone are left behind.
     pub fn insert_copies(p: &Project, picked: &[&Track], index: usize) -> (Edit, Vec<TrackId>) {
+        Self::paste_tracks(p, picked, index, false)
+    }
+
+    /// Track IDs outside the copied set have meaning only in the original project.
+    pub fn paste_tracks(p: &Project, picked: &[&Track], index: usize, foreign: bool) -> (Edit, Vec<TrackId>) {
+        let mut groups = std::collections::HashMap::new();
+        let mut group = p.tracks.iter().flat_map(|t| &t.items).map(|i| i.group).max().unwrap_or_default();
         let mut next = p.next_id;
         let mut fresh = || {
             next += 1;
             next - 1
         };
         let new_ids: Vec<TrackId> = picked.iter().map(|_| TrackId(fresh())).collect();
-        let remap = |id: TrackId| picked.iter().position(|t| t.id == id).map(|j| new_ids[j]).or_else(|| p.track(id).map(|_| id));
+        let remap = |id: TrackId| picked.iter().position(|t| t.id == id).map(|j| new_ids[j]).or_else(|| (!foreign && p.track(id).is_some()).then_some(id));
         let mut fork = |slot: &mut crate::FxSlot| {
             slot.sidechain = slot.sidechain.and_then(remap);
             if let Some(plugin) = &mut slot.plugin { *plugin = plugin.duplicate(); }
@@ -779,6 +786,9 @@ impl Edit {
             crate::container::visit_mut(&mut copy.input_fx, &mut fork);
             for i in &mut copy.items {
                 i.id = ItemId(fresh());
+                if foreign && i.group != 0 {
+                    i.group = *groups.entry(i.group).or_insert_with(|| { group += 1; group });
+                }
                 for take in &mut i.takes {
                     crate::container::visit_mut(&mut take.fx, &mut fork);
                     if let Source::Midi { pool, .. } = &mut take.source {

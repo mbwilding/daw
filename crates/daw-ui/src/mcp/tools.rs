@@ -1619,7 +1619,7 @@ fn fx_chain(s: &mut State, a: FxChain, _: &mut Ctx) -> Result<Value, String> {
             s.fx_command(FxCmd::Cut);
         }
         ChainAction::Paste => {
-            if s.fx_clipboard.is_empty() {
+            if s.fx_clipboard.is_empty() && !s.clipboard.has(crate::clipboard::FX) {
                 return Err("nothing copied: copy or cut first".into());
             }
             s.fx_command(FxCmd::Paste);

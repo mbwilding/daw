@@ -7,6 +7,7 @@ use daw_core::{Edit, Item, ItemId, Source, Track, TrackId};
 
 /// A copied item: how many tracks below the first it was, how long after the earliest it
 /// started, and the item.
+#[derive(serde::Serialize, serde::Deserialize)]
 pub struct Copied {
     row: usize,
     after: f64,
@@ -14,6 +15,10 @@ pub struct Copied {
 }
 
 impl State {
+    fn publish_selection(&mut self) {
+        self.clipboard.publish(crate::clipboard::ARRANGE, (&self.item_clipboard, &self.track_clipboard), &mut self.notice);
+    }
+
     /// REAPER's copy, cut and paste: items while any are selected, the selected tracks while
     /// none are.
     pub fn copy_focused(&mut self) {
@@ -22,10 +27,12 @@ impl State {
             return;
         }
         let ids = self.selected_tracks();
+        self.capture_plugins();
         let tracks: Vec<Track> = self.project.tracks.iter().filter(|t| ids.contains(&t.id)).cloned().collect();
         if !tracks.is_empty() {
             self.track_clipboard = tracks;
             self.item_clipboard.clear();
+            self.publish_selection();
         }
     }
 
@@ -43,12 +50,25 @@ impl State {
     }
 
     pub fn paste_focused(&mut self) {
+        match self.clipboard.read::<(Vec<Copied>, Vec<Track>)>(crate::clipboard::ARRANGE) {
+            Ok(Some((items, tracks))) => {
+                if items.iter().any(|c| c.row > 65535 || !c.after.is_finite()) {
+                    self.notice = Some("Invalid clipboard layout".into());
+                    return;
+                }
+                self.item_clipboard = items;
+                self.track_clipboard = tracks;
+                self.clipboard.foreign_tracks = true;
+            }
+            Err(e) => { self.notice = Some(format!("Couldn't paste: {e}")); return }
+            Ok(None) => {}
+        }
         if self.track_clipboard.is_empty() {
             return self.paste_items();
         }
         let index = self.selected.and_then(|id| self.project.index_of(id)).map_or(self.project.tracks.len(), |i| i + 1);
         let picked: Vec<&Track> = self.track_clipboard.iter().collect();
-        let (edit, copies) = Edit::insert_copies(&self.project, &picked, index);
+        let (edit, copies) = Edit::paste_tracks(&self.project, &picked, index, self.clipboard.foreign_tracks);
         self.edit(if copies.len() > 1 { "Paste tracks" } else { "Paste track" }, edit);
         self.select_tracks(&copies);
     }
@@ -60,6 +80,7 @@ impl State {
         let (Some(top), Some(start)) = (found.iter().map(|f| f.0).min(), found.iter().map(|f| f.1.position).reduce(f64::min)) else { return false };
         self.item_clipboard = found.into_iter().map(|(k, i)| Copied { row: k - top, after: i.position - start, item: i.clone() }).collect();
         self.track_clipboard.clear();
+        self.publish_selection();
         true
     }
 
@@ -98,8 +119,12 @@ impl State {
             let mut item = c.item.clone();
             item.id = ItemId(0);
             item.position = at + c.after;
-            if let Some(Source::Midi { pool, .. }) = item.takes.get_mut(item.active_take).map(|t| &mut t.source) {
-                *pool = None;
+            for take in &mut item.takes {
+                if let Source::Midi { pool, .. } = &mut take.source { *pool = None; }
+                daw_core::container::visit_mut(&mut take.fx, &mut |fx| {
+                    if self.clipboard.foreign_tracks { fx.sidechain = None; }
+                    if let Some(p) = &mut fx.plugin { *p = p.duplicate(); }
+                });
             }
             if item.group != 0 {
                 let k = groups.iter().position(|&g| g == item.group).unwrap_or_else(|| {
