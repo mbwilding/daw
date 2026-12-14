@@ -215,9 +215,16 @@ impl State {
         self.windows.push((p, handle));
     }
 
+    fn dismiss_panel_picker(&mut self, p: Panel) {
+        if self.fx_picker.as_ref().is_some_and(|f| f.window.as_deref() == Some(key(p).as_str())) {
+            self.fx_picker = None;
+        }
+    }
+
     /// Put `p` back under the arrange view and close its window.
     pub fn dock_panel(&mut self, p: Panel) {
         self.remember_frames();
+        self.dismiss_panel_picker(p);
         if p == Panel::Fx {
             let owner = self.chains.active;
             let focus = self.fx_focus;
@@ -418,6 +425,7 @@ fn view_at<const K: usize>(s: &State, cx: &mut Cx<State>) -> El {
 fn close_request_at<const K: usize>(s: &mut State, _: &mut Tx) -> CloseResponse {
     let p = Panel::ALL[K];
     s.remember_frames();
+    s.dismiss_panel_picker(p);
     s.windows.retain(|(q, _)| *q != p);
     s.settings.floating.retain(|q| *q != p);
     if !s.separate_panels() {
@@ -431,6 +439,7 @@ fn close_request_at<const K: usize>(s: &mut State, _: &mut Tx) -> CloseResponse 
 
 /// A window gone some other way, as when the app quits, stays floating in the settings.
 fn closed_at<const K: usize>(s: &mut State, _: &mut Tx) {
+    s.dismiss_panel_picker(Panel::ALL[K]);
     s.windows.retain(|(q, _)| *q != Panel::ALL[K]);
 }
 
@@ -449,7 +458,10 @@ fn closed_for(p: Panel) -> fn(&mut State, &mut Tx) {
 /// A panel's window: the panel filling it, under a bar that docks it back.
 pub fn window_view(s: &State, cx: &mut Cx<State>, p: Panel) -> El {
     crate::app::theme_for(s, cx);
-    crate::views::typing::mirror(s.fx_ui.typing.as_ref());
+    let chain = s.chains.windows.iter().find(|w| Some(w.key.as_str()) == cx.window_key());
+    let owner = chain.map(|w| w.owner);
+    let ui = owner.map_or(&s.fx_ui, |o| s.chain_editor(o));
+    crate::views::typing::mirror(ui.typing.as_ref());
     if let Some(size) = cx.layout_size("piano-grid") {
         s.lives.piano_size.set(size);
     }
@@ -463,16 +475,14 @@ pub fn window_view(s: &State, cx: &mut Cx<State>, p: Panel) -> El {
         s.lives.spectrum_size.set(size);
     }
     if let Some(size) = cx.layout_size("fx-display") {
-        s.fx_ui.fx_lives.size.set(size);
+        ui.fx_lives.size.set(size);
     }
     if let Some(size) = cx.layout_size("fx-editor") {
-        s.fx_ui.fx_lives.room.set(size);
+        ui.fx_lives.room.set(size);
     }
     if let Some(size) = cx.layout_size("fx-panel") {
         s.lives.fx_panel.set(size);
     }
-    let chain = s.chains.windows.iter().find(|w| Some(w.key.as_str()) == cx.window_key());
-    let owner = chain.map(|w| w.owner);
     let body = match p {
         Panel::Fx if chain.is_some() => crate::views::fx::panel_for(s, owner.flatten()),
         Panel::Mixer => mixer::view(s, mixer::Geo::fit(cx.layout_size("mixer"), cx.layout_size("fader-well").map(|[_, h]| h - 16.0), s.project.tracks.len())),
@@ -488,7 +498,10 @@ pub fn window_view(s: &State, cx: &mut Cx<State>, p: Panel) -> El {
         .pl(14.0 + chrome.leading).pr(8.0 + chrome.trailing)
         .gap(8.0)
         .center_y()
-        .child(text(owner.map_or_else(|| p.name().to_string(), |o| s.chain_title(o))).font(SMALL).color(TEXT_2()))
+        .child(text(owner.map_or_else(|| p.name().to_string(), |o| s.chain_title(o))).font(SMALL).color(TEXT_2()).min_w(0.).truncate())
+        .children(owner.filter(|&o| s.inactive_chain(o).is_some() && cx.window_size().0 > 560.).map(|_| {
+            text("Meters paused").font(SMALL).color(FAINT()).help("Focus this FX chain to resume live meters")
+        }))
         .child(el().grow(1.0))
         .child(row().radius(7.0).fill(if pinned { CYAN().alpha(0.2) } else { fg(0.05) })
             .child(kit::ghost_button("window-pin", crate::tuner::PIN, CONTROL, if pinned { "Unpin" } else { "Pin on top" })
@@ -500,8 +513,22 @@ pub fn window_view(s: &State, cx: &mut Cx<State>, p: Panel) -> El {
                         }
                     } else { s.toggle_panel_pin(p); }
                 })))
-        .child(kit::ghost_button("window-dock", icon::DOCK, CONTROL, "Dock it back under the arrange view").on_press(move |s: &mut State| s.dock_panel(p)));
-    let picker = s.fx_picker.as_ref().filter(|f| f.window.as_deref() == cx.window_key()).map(|f| crate::views::fx_picker::view(s, f));
+        .child(kit::ghost_button("window-dock", icon::DOCK, CONTROL, "Dock it back under the arrange view").on_press(move |s: &mut State, tx: &mut Tx| {
+            if let Some(owner) = owner && s.chains.windows.len() > 1 {
+                // There is only one docked FX panel. Never silently close
+                // sibling windows, especially a chain pinned on another screen.
+                let menu = rune_ui::PopupMenu::new().item(rune_ui::PopupItem::new("dock-chain", "Dock this chain and close the other FX chains"));
+                tx.popup_menu(menu, "window-dock", move |s: &mut State, picked, _| {
+                    if picked == Some("dock-chain") && s.chains.get(owner).is_some() {
+                        s.activate_chain(owner);
+                        s.dock_panel(Panel::Fx);
+                    }
+                });
+            } else {
+                s.dock_panel(p);
+            }
+        }));
+    let picker = s.fx_picker.as_ref().filter(|f| f.window.as_deref() == cx.window_key()).map(|f| crate::views::fx_picker::view(s, f, cx.window_size()));
     el().key("root").w_full().h_full().fill(BG()).child(col().w_full().h_full().child(bar).child(kit::hairline()).child(col().grow(1.0).min_h(0.0).child(body))).children(picker)
         .on_window_focus(move |s: &mut State, focused, _| { if focused && let Some(o) = owner { s.activate_chain(o); } })
 }

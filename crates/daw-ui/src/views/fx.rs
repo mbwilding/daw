@@ -379,9 +379,14 @@ impl State {
     }
 
     pub(super) fn show_inserted(&mut self, owner: Option<TrackId>, slot: usize) {
+        // The slot index belongs to the displayed container, not necessarily
+        // the top-level chain that show_fx normally navigates to.
+        let path = self.fx_path(owner).to_vec();
+        if self.chain(owner).get(slot).is_none() { return; }
         self.show_fx(owner, slot);
-        let embeds = self.plugin_key(owner, slot).and_then(|k| self.engine.as_mut()?.plugin(k)).is_some_and(|p| p.can_embed());
-        if self.chain(owner)[slot].plugin.is_some() && !embeds {
+        if !path.is_empty() { self.fx_inside = Some((owner, path)); }
+        let Some(key) = self.plugin_key(owner, slot) else { return };
+        if !self.engine.as_mut().and_then(|e| e.plugin(key)).is_some_and(|p| p.can_embed()) {
             self.open_plugin_editor(owner, slot, None);
         }
     }
@@ -634,12 +639,13 @@ pub(crate) fn editor(s: &State, owner: Option<TrackId>, focus: Option<usize>) ->
         return if matches!(i, daw_core::Instrument::Synthesizer(_)) { viewport.child(body) }
             else { crate::kit::scroll_bar(viewport.scroll(rune_ui::ScrollSpec::default()).child(body)) };
     }
-    s.fx_ui.fx_lives.graph.set([0.0, -60.0, 0.0]);
+    s.chain_editor(owner).fx_lives.graph.set([0.0, -60.0, 0.0]);
     if matches!(f.builtin, Some(Builtin::Tuner)) {
         return crate::tuner::insert(s, owner, k, f);
     }
     let learning = s.midi.learning.filter(|t| t.owner == owner && t.fx == f.id).map(|t| t.param);
-    let view = super::fx_kit::ModView { owner, slot: k, m: f.modulation.clone(), live: s.mod_out, midi: s.midi_maps_of(owner, f.id), learning, drawn: Vec::new() };
+    let live = if s.inactive_chain(owner).is_some() { [0.; 2 * daw_core::modulation::SOURCES] } else { s.mod_out };
+    let view = super::fx_kit::ModView { owner, slot: k, m: f.modulation.clone(), live, midi: s.midi_maps_of(owner, f.id), learning, drawn: Vec::new() };
     let body = super::fx_kit::with_modulation(view, || match &f.builtin {
         None => {
             let title = row()
@@ -649,12 +655,17 @@ pub(crate) fn editor(s: &State, owner: Option<TrackId>, focus: Option<usize>) ->
                 .children(f.bypass.then(|| text("Bypassed").font(TINY).color(AMBER_TEXT())))
                 .children(super::blocks::oversample_badge(f))
                 .child(el().grow(1.0))
-                .child(super::fx_kit::full_screen_button(s.fx_full));
+                .child(super::fx_kit::full_screen_button(s.chain_full(owner)));
             let draws = s.panel_data(owner).is_some_and(|p| p.gfx.is_some() && f.plugin.as_ref().is_some_and(|r| r.instance == p.key));
             let page = col().gap(8.0).child(title).child(plugin_body(s, owner, k, f));
             if let Some(r) = f.plugin.as_ref().filter(|_| draws) { page.min_h(s.js_gfx.page(r.instance)) } else { page }
         }
-        Some(b) => daw_gui::editors::view(s, owner, k, b),
+        Some(b) => {
+            let prior = s.chains.rendering.replace(Some(owner));
+            let body = daw_gui::editors::view(s, owner, k, b);
+            s.chains.rendering.set(prior);
+            body
+        }
     });
     let native = f.plugin.as_ref().is_some_and(|p| s.chain_surface(owner).key == Some(p.instance));
     let viewport = col().key("fx-editor").grow(1.0).min_w(0.0).min_h(0.0).pr(12.0);
@@ -715,7 +726,7 @@ pub fn panel(s: &State) -> El {
 pub(crate) fn panel_for(s: &State, owner: Option<TrackId>) -> El {
     s.chain_surface(owner).built.set(false);
     let focus = s.focused_fx(owner);
-    if s.fx_full && s.fx_owner() == Some(owner) {
+    if s.chain_full(owner) {
         return col().key("fx-full").grow(1.0).w_full().h_full().min_h(0.0).padding(14.0).child(editor(s, owner, focus));
     }
     let target = owner.map_or(super::devices::Target::Master, super::devices::Target::Track);
@@ -765,7 +776,7 @@ pub(crate) fn panel_for(s: &State, owner: Option<TrackId>) -> El {
 impl daw_gui::fx_host::FxHost for State {
     const DOCKED: bool = true;
     fn ui(&self) -> &daw_gui::fx_ui::FxUi<State> {
-        &self.fx_ui
+        self.chains.rendering.get().map_or(&self.fx_ui, |owner| self.chain_editor(owner))
     }
 
     fn ui_mut(&mut self) -> &mut daw_gui::fx_ui::FxUi<State> {
@@ -908,6 +919,7 @@ impl daw_gui::fx_host::FxHost for State {
     }
 
     fn compare_layers(&self, v: daw_gui::fx_kit::FreqView, size: [f32; 2]) -> Vec<rune_ui::El> {
+        if self.chains.rendering.get().is_some_and(|o| self.inactive_chain(o).is_some()) { return Vec::new(); }
         super::eq_compare::layers(self, v, size)
     }
 

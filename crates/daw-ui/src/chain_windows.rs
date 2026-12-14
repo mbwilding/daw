@@ -8,11 +8,15 @@ use daw_core::TrackId;
 use rune_ui::{SharedWindowSpec, Tx, WindowHandle, WindowOptions};
 
 type Owner = Option<TrackId>;
+type EditorUi = daw_gui::fx_ui::FxUi<State>;
 
 #[derive(Default)]
 pub(crate) struct Chains {
     pub active: Option<Owner>,
     pub windows: Vec<Chain>,
+    /// Window currently building a built-in editor. Input handling always
+    /// uses the active editor, while rendering can read an inactive one.
+    pub rendering: std::cell::Cell<Option<Owner>>,
 }
 
 pub(crate) struct Chain {
@@ -24,6 +28,10 @@ pub(crate) struct Chain {
     pub path: Vec<u32>,
     pub panel: Option<PluginPanel>,
     pub embed: Embedded,
+    // The active editor lives in State. Other windows retain their own
+    // controls and last meter readings until their next focus event.
+    editor: Option<Box<EditorUi>>,
+    full: bool,
 }
 
 impl Chains {
@@ -35,6 +43,14 @@ impl Chains {
 impl State {
     pub(crate) fn inactive_chain(&self, owner: Owner) -> Option<&Chain> {
         if self.chains.active == Some(owner) { None } else { self.chains.get(owner) }
+    }
+
+    pub(crate) fn chain_editor(&self, owner: Owner) -> &EditorUi {
+        self.inactive_chain(owner).and_then(|w| w.editor.as_deref()).unwrap_or(&self.fx_ui)
+    }
+
+    pub(crate) fn chain_full(&self, owner: Owner) -> bool {
+        self.inactive_chain(owner).map_or(self.fx_full, |w| w.full)
     }
 
     pub(crate) fn chain_surface(&self, owner: Owner) -> &Embedded {
@@ -68,11 +84,28 @@ impl State {
         if self.chains.active == Some(owner) {
             return;
         }
-        if let Some(old) = self.chains.active
-            && let Some(w) = self.chains.windows.iter_mut().find(|w| w.owner == old)
-        {
-            w.focus = self.fx_focus;
-            w.path = self.fx_inside.take().filter(|(o, _)| *o == old).map(|(_, p)| p).unwrap_or_default();
+        let old = self.chains.windows.iter().position(|w| self.chains.active == Some(w.owner));
+        let next = self.chains.windows.iter_mut().find(|w| w.owner == owner);
+        let full = next.as_ref().is_some_and(|w| w.full);
+        let editor = next.and_then(|w| w.editor.take());
+        if old.is_some() || editor.is_some() {
+            // Exchange the editor only on focus transfer. The reference
+            // library, user preferences and clipboard are shared across FX.
+            let mut parked = editor.unwrap_or_default();
+            std::mem::swap(&mut self.fx_ui, parked.as_mut());
+            std::mem::swap(&mut self.fx_ui.fx_view.refs, &mut parked.fx_view.refs);
+            std::mem::swap(&mut self.fx_ui.fx_view.refs_loaded, &mut parked.fx_view.refs_loaded);
+            self.fx_ui.eq_clipboard = parked.eq_clipboard;
+            self.fx_ui.analyzer = parked.analyzer;
+            self.fx_ui.limiter_compact = parked.limiter_compact;
+            if let Some(i) = old {
+                let w = &mut self.chains.windows[i];
+                w.editor = Some(parked);
+                w.full = self.fx_full;
+                w.focus = self.fx_focus;
+                w.path = self.fx_inside.take().filter(|(o, _)| *o == w.owner).map(|(_, p)| p).unwrap_or_default();
+            }
+            self.fx_full = full;
         }
         self.chains.active = Some(owner);
         let w = self.chains.get(owner);
@@ -119,7 +152,7 @@ impl State {
                 }
             });
         let handle = tx.open_shared_window(spec);
-        self.chains.windows.push(Chain { owner, key, handle, pinned: false, focus: self.fx_focus, path: vec![], panel: None, embed: Embedded::default() });
+        self.chains.windows.push(Chain { owner, key, handle, pinned: false, focus: self.fx_focus, path: vec![], panel: None, embed: Embedded::default(), editor: None, full: false });
     }
 
     fn remove_chain_window(&mut self, i: usize, close: bool) {
@@ -165,6 +198,31 @@ impl State {
 mod tests {
     use super::*;
     use crate::cursor::{click_with, rect};
+
+    #[test]
+    fn inactive_chain_keeps_its_editor_and_cannot_replace_the_watched_cable_map() {
+        let mut s = State::new();
+        let mut track = s.project.new_track();
+        let owner = Some(track.id);
+        track.fx.push(daw_core::FxSlot::builtin(daw_core::Builtin::new("EQ").unwrap()));
+        s.project.tracks.push(track);
+        let mut rt = crate::cursor::window(s);
+        rt.update(|s, tx| {
+            s.float_chain(owner, Default::default(), tx);
+            s.fx_ui.graph_focus = true;
+            s.fx_ui.fx_lives.size.set([410., 200.]);
+            s.float_chain(None, Default::default(), tx);
+            s.fx_ui.fx_lives.size.set([640., 320.]);
+        });
+        assert!(!rt.state.fx_ui.graph_focus);
+        assert_eq!(rt.state.chain_editor(owner).fx_lives.size.get(), [410., 200.]);
+        rt.state.lives.cable_count.set(42);
+        let _ = crate::views::fx::panel_for(&rt.state, owner);
+        assert_eq!(rt.state.lives.cable_count.get(), 42);
+        rt.state.activate_chain(owner);
+        assert!(rt.state.fx_ui.graph_focus);
+        assert_eq!(rt.state.chain_editor(None).fx_lives.size.get(), [640., 320.]);
+    }
 
     #[test]
     fn two_chains_keep_independent_owners_selection_controls_and_picker() {

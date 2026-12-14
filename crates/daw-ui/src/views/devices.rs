@@ -206,6 +206,11 @@ impl State {
                 self.selected
             }
         };
+        if !self.chains.windows.is_empty() && self.chains.active != Some(owner) {
+            let place = self.fx_place.take();
+            self.activate_chain(owner);
+            self.fx_place = place;
+        }
         let placing = self.fx_place.is_some();
         self.fx_master = owner.is_none();
         if let Some(id) = owner {
@@ -233,6 +238,20 @@ impl State {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn dropping_a_second_effect_inside_a_container_keeps_it_open() {
+        let mut s = State::new();
+        s.project.master.fx = vec![FxSlot::container(vec![FxSlot::builtin(Builtin::new("EQ").unwrap())])];
+        FxSlot::number(&mut s.project.master.fx);
+        let container = s.project.master.fx[0].id;
+        s.fx_inside = Some((None, vec![container]));
+        s.drop_device(Target::Master, &Kind::Effect("Limiter"));
+        assert_eq!(s.fx_path(None), &[container]);
+        assert_eq!(s.project.master.fx.len(), 1);
+        assert_eq!(s.chain(None).len(), 2);
+        assert_eq!(s.focused_fx(None), Some(1));
+    }
 
     #[test]
     fn project_usages_include_nested_input_and_inactive_take_fx_without_loading_plugins() {

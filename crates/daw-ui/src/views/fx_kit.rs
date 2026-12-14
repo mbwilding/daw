@@ -24,7 +24,7 @@ pub fn full_screen_button(on: bool) -> El {
 /// flow, the project's other instances, and full screen.
 pub fn frame(s: &State, owner: Option<TrackId>, slot: usize, display: El, bar: El, cards: El) -> El {
     let (name, bypass) = s.chain(owner).get(slot).map_or((String::new(), false), |f| (f.name.clone(), f.bypass));
-    let [width, height] = s.fx_ui.fx_lives.room.get();
+    let [width, height] = s.chain_editor(owner).fx_lives.room.get();
     let narrow = width > 0.0 && width < 820.0;
     let presets = super::fx_chrome::head(s, owner, slot);
     let head = row()
@@ -36,7 +36,7 @@ pub fn frame(s: &State, owner: Option<TrackId>, slot: usize, display: El, bar: E
             .on_press(move |s: &mut State| super::blocks::toggle_bypass(s, owner, slot))))
         .child(text(name).font(NAME).max_w(135.0).truncate().color(if bypass { FAINT() } else { TEXT() }))
         .child(if narrow { crate::kit::scroll_bar_x(row().key("fx-presets-scroll").grow(1.0).min_w(0.0).pb(10.0).scroll_x().child(presets)) } else { presets });
-    let full = full_screen_button(s.fx_full);
+    let full = full_screen_button(s.chain_full(owner));
     let head = if narrow {
         col().w_full().child(head.child(full)).child(row().w_full().h(HEAD_H).center_y().child(bar))
     } else {
@@ -49,7 +49,7 @@ pub fn frame(s: &State, owner: Option<TrackId>, slot: usize, display: El, bar: E
         None => cards,
     };
     let flow = super::modulation_flow::overlay(s, owner, slot);
-    let focused = s.fx_ui.graph_focus;
+    let focused = s.chain_editor(owner).graph_focus;
     let graph = crate::kit::text_button("fx-graph-focus", if focused { "Show controls" } else { "Expand graph" }, focused.then_some(CYAN()))
         .help("Toggle the full-height graph")
         .on_press(|s: &mut State| s.fx_ui.graph_focus = !s.fx_ui.graph_focus);
@@ -58,7 +58,7 @@ pub fn frame(s: &State, owner: Option<TrackId>, slot: usize, display: El, bar: E
         .child(crate::kit::scroll_bar_x(row().key("fx-sources").min_w(0.0).grow(1.0).scroll_x().scroll_edge_fade(14.0)
             .child(super::modulation::tabs(s, owner, slot))))
         .children((width >= 640.0).then(|| {
-            let live = &s.fx_ui.fx_lives;
+            let live = &s.chain_editor(owner).fx_lives;
             row().center_y().gap(7.0)
                 .child(text("IN").font(TINY).color(FAINT()))
                 .child(crate::kit::meter::horizontal(&live.input_level, 60.0, 5.0, CYAN()))
@@ -72,7 +72,7 @@ pub fn frame(s: &State, owner: Option<TrackId>, slot: usize, display: El, bar: E
     let compact = if height > 0.0 {
         height < 340.0 + if narrow { HEAD_H } else { 0.0 }
     } else {
-        !s.fx_full && !s.fx_expanded && !s.is_floating(crate::app::Dock::Fx)
+        !s.chain_full(owner) && !s.fx_expanded && !s.is_floating(crate::app::Dock::Fx)
     };
     let body = col().key(super::modulation_flow::HOST).grow(1.0).min_w(0.0).gap(editor_gap(height)).child(head);
     let cards = (!focused).then_some(cards);

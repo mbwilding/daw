@@ -35,6 +35,23 @@ pub enum Place {
     Beside(usize),
 }
 
+// A slot number is only meaningful inside its original chain. Rune forwards
+// drags across windows, including to a different chain with the same slots.
+struct ChainDrag<T> {
+    owner: Option<TrackId>,
+    path: Vec<u32>,
+    payload: T,
+}
+
+fn chain_drag<T: Copy + Send + Sync + 'static>(owner: Option<TrackId>, payload: T) -> impl Fn(&State) -> Option<DragPayload> {
+    move |s| Some(DragPayload::new(ChainDrag { owner, path: s.fx_path(owner).to_vec(), payload }))
+}
+
+fn local<T: Copy + Send + Sync + 'static>(s: &State, owner: Option<TrackId>, p: &DragPayload) -> Option<T> {
+    let d = p.downcast_ref::<ChainDrag<T>>()?;
+    (d.owner == owner && d.path == s.fx_path(owner)).then_some(d.payload)
+}
+
 /// A block being dragged onto a cable.
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct BlockDrag(usize);
@@ -65,10 +82,10 @@ fn move_cable(s: &mut State, owner: Option<TrackId>, MoveCable(from, old): MoveC
     });
 }
 
-fn preview(s: &mut State, place: Place, hover: &rune_ui::PayloadHover) {
+fn preview(s: &mut State, owner: Option<TrackId>, place: Place, hover: &rune_ui::PayloadHover) {
     if hover.over() {
-        s.fx_drop = Some(place);
-    } else if s.fx_drop == Some(place) {
+        s.fx_drop = Some((owner, place));
+    } else if s.fx_drop == Some((owner, place)) {
         s.fx_drop = None;
     }
 }
@@ -409,7 +426,7 @@ fn drop_block(s: &mut State, owner: Option<TrackId>, p: &DragPayload, place: Pla
         s.device_hover = None;
         s.drop_device(owner.map_or(super::devices::Target::Master, super::devices::Target::Track), &d.0);
         s.fx_place = None;
-    } else if let Some(&BlockDrag(k)) = p.downcast_ref::<BlockDrag>() {
+    } else if let Some(BlockDrag(k)) = local::<BlockDrag>(s, owner, p) {
         if tx.mods().ctrl || tx.mods().cmd {
             copy_block(s, owner, k, place);
         } else {
@@ -423,8 +440,8 @@ fn drop_block(s: &mut State, owner: Option<TrackId>, p: &DragPayload, place: Pla
     if let Some(k) = s.fx_focus { tx.scroll_into_view(format!("block-{k}")); }
 }
 
-fn accepts_block(p: &DragPayload) -> bool {
-    p.downcast_ref::<BlockDrag>().is_some() || p.downcast_ref::<super::devices::DeviceDrag>().is_some()
+fn accepts_block(s: &State, owner: Option<TrackId>, p: &DragPayload) -> bool {
+    local::<BlockDrag>(s, owner, p).is_some() || p.downcast_ref::<super::devices::DeviceDrag>().is_some()
 }
 
 fn block(s: &State, g: &Grid, owner: Option<TrackId>, k: usize, f: &FxSlot, focused: bool) -> El {
@@ -436,7 +453,7 @@ fn block(s: &State, g: &Grid, owner: Option<TrackId>, k: usize, f: &FxSlot, focu
     let detail = g.tall.then(|| subtitle(s, f)).flatten();
     let top = if !g.tall { 5.0 } else if detail.is_some() { 2.0 } else { (g.bh - 20.0) / 2.0 };
     let meter = el().absolute(8.0, g.bh - 6.0).h(2.0).w(bw - 16.0).radius(1.5).fill(fg(0.06)).child(el().h_full().w_full().radius(1.5).fill(color.alpha(if on { 0.9 } else { 0.25 })).live_w_frac(level(s, From::Slot(k))));
-    let hovered = s.fx_drop == Some(Place::Beside(k));
+    let hovered = s.fx_drop == Some((owner, Place::Beside(k)));
     let face = col()
         .key(format!("block-{k}"))
         .size(bw, g.bh)
@@ -461,7 +478,7 @@ fn block(s: &State, g: &Grid, owner: Option<TrackId>, k: usize, f: &FxSlot, focu
                     s.open_fx_picker(owner, tx);
                 })))
         .children(detail.map(|t| text(t).font(TINY).color(if on { TEXT_2() } else { GHOST() }).truncate().min_w(0.0)))
-        .children(g.tall.then_some(meter))
+        .children((g.tall && s.inactive_chain(owner).is_none()).then_some(meter))
         .on_press(move |s: &mut State| s.fx_focus = Some(k))
         .focusable(true)
         // Delete on a picked block removes it, as in REAPER's FX chain, not the arrange's items.
@@ -487,20 +504,20 @@ fn block(s: &State, g: &Grid, owner: Option<TrackId>, k: usize, f: &FxSlot, focu
         .children(hovered.then(|| row().absolute(0., 0.).size(bw, g.bh).center().radius(8.)
             .fill(PANEL()).border(1.5, VIOLET())
             .child(text(if s.fx_dragging { "In parallel" } else { "Connect here" }).font(SMALL).color(TEXT()))))
-        .drag_payload(BlockDrag(k))
+        .draggable(chain_drag(owner, BlockDrag(k)))
         .on_payload_drag_start(|s: &mut State, _, _| s.fx_dragging = true)
         .on_payload_drag_end(|s: &mut State, _, _| {
             s.fx_dragging = false;
             s.fx_drop = None;
         })
-        .on_payload_hover(move |s: &mut State, h: &rune_ui::PayloadHover, _| preview(s, Place::Beside(k), h))
+        .on_payload_hover(move |s: &mut State, h: &rune_ui::PayloadHover, _| preview(s, owner, Place::Beside(k), h))
         .drag_preview_label(f.name.clone())
-        .accepts_payload(move |_: &State, p: &DragPayload| accepts_block(p) || p.downcast_ref::<MoveCable>().is_some() || p.downcast_ref::<WireDrag>().is_some_and(|w| w.0 != From::Slot(k)))
+        .accepts_payload(move |s: &State, p: &DragPayload| accepts_block(s, owner, p) || local::<MoveCable>(s, owner, p).is_some() || local::<WireDrag>(s, owner, p).is_some_and(|w| w.0 != From::Slot(k)))
         .on_payload_drop(move |s: &mut State, p: &DragPayload, _, tx: &mut Tx| {
             s.fx_drop = None;
-            if let Some(&cable) = p.downcast_ref::<MoveCable>() {
+            if let Some(cable) = local::<MoveCable>(s, owner, p) {
                 move_cable(s, owner, cable, Some(k));
-            } else if let Some(w) = p.downcast_ref::<WireDrag>() {
+            } else if let Some(w) = local::<WireDrag>(s, owner, p) {
                 let from = w.0;
                 let mut refused = false;
                 s.rewire(owner, "Connect blocks", |fx| {
@@ -532,7 +549,7 @@ fn port(key: &str, color: Color, from: From, owner: Option<TrackId>) -> El {
         .role("button")
         .label("Output")
         .help("Press to send this to a new parallel path, or drag onto a block to feed it too")
-        .drag_payload(WireDrag(from))
+        .draggable(chain_drag(owner, WireDrag(from)))
         .on_payload_drag_end(|s: &mut State, _, _| s.fx_drop = None)
         .drag_preview_label("Send to…")
         .on_press(move |s: &mut State, tx: &mut Tx| {
@@ -684,7 +701,7 @@ fn plug(owner: Option<TrackId>, n: usize, wire: &Wire) -> El {
         .group_opacity(if gain != 0.0 || mapped { 1.0 } else { 0.0 }, 1.0)
         .role("button")
         .label("Insert FX in series")
-        .drag_payload(MoveCable(from, to))
+        .draggable(chain_drag(owner, MoveCable(from, to)))
         .drag_preview_label("Move cable")
         .on_payload_drag_end(|s: &mut State, _, _| s.fx_drop = None)
         .help("Click to insert, drag to move this cable, right-click for level and channels")
@@ -731,7 +748,7 @@ fn plug(owner: Option<TrackId>, n: usize, wire: &Wire) -> El {
                 None => {}
             });
         })
-        .accepts_payload(|_: &State, p: &DragPayload| accepts_block(p))
+        .accepts_payload(move |s: &State, p: &DragPayload| accepts_block(s, owner, p))
         .on_payload_drop(move |s: &mut State, p: &DragPayload, _, tx: &mut Tx| drop_block(s, owner, p, Place::Wire(from, to), tx));
     let controls = el().absolute(mid[0] - x, mid[1] - 8.0).size(width, 20.0).hover_group();
     if !fork {
@@ -743,7 +760,7 @@ fn plug(owner: Option<TrackId>, n: usize, wire: &Wire) -> El {
             .group_opacity(0.0, 1.0).role("button").focusable(true).press_on_return()
             .label("Add parallel FX to Out").help("Split here and send a new effect directly to Out. Keep the existing path.")
             .child(text("+").font(NAME).color(VIOLET()))
-            .accepts_payload(|_: &State, p: &DragPayload| accepts_block(p))
+            .accepts_payload(move |s: &State, p: &DragPayload| accepts_block(s, owner, p))
             .on_payload_drop(move |s: &mut State, p: &DragPayload, _, tx: &mut Tx| drop_block(s, owner, p, Place::Branch(from), tx))
             .on_press(move |s: &mut State, tx: &mut Tx| {
                 s.fx_place = Some(Place::Branch(from));
@@ -771,8 +788,11 @@ pub fn view(s: &State, owner: Option<TrackId>, focus: Option<usize>, pane: f32, 
         sh = sh.stroke_path(&path, 6.0, LineCap::Round, tone.alpha(0.07)).stroke_path(&path, 1.8, LineCap::Round, tone.alpha(if gain != 0.0 { 0.9 } else { 0.5 }));
     }
     let mut board = el().key("blocks").size(w, h).min_w(w).min_h(h).child(canvas(sh).absolute(0.0, 0.0).size(w, h));
-    s.lives.cable_count.set(g.wires.len());
-    for (wire, wave) in g.wires.iter().zip(&s.lives.flow_waves) {
+    // The engine publishes a single watched chain. Inactive windows must
+    // neither consume its waveforms nor overwrite the watched cable mapping.
+    let watching = s.inactive_chain(owner).is_none();
+    if watching { s.lives.cable_count.set(g.wires.len()); }
+    for (wire, wave) in g.wires.iter().zip(&s.lives.flow_waves).take(if watching { g.wires.len() } else { 0 }) {
         let f = wire.from;
         let mut offset = 0.0;
         let tap = match f { From::Input => 0, From::Slot(i) => i + 1 };
@@ -805,11 +825,11 @@ pub fn view(s: &State, owner: Option<TrackId>, focus: Option<usize>, pane: f32, 
             .child(el().key("blocks-out-port").absolute(strip * 0.5 - 7., -7.).size(14., 14.)
                 .radius(7.).fill(PANEL()).border(2., CYAN()))
             .help("Drop a block's output here to play it at the output too")
-            .accepts_payload(|_: &State, p: &DragPayload| p.downcast_ref::<MoveCable>().is_some() || matches!(p.downcast_ref::<WireDrag>(), Some(WireDrag(From::Slot(_)))))
+            .accepts_payload(move |s: &State, p: &DragPayload| local::<MoveCable>(s, owner, p).is_some() || matches!(local::<WireDrag>(s, owner, p), Some(WireDrag(From::Slot(_)))))
             .on_payload_drop(move |s: &mut State, p: &DragPayload, _, _| {
-                if let Some(&cable) = p.downcast_ref::<MoveCable>() {
+                if let Some(cable) = local::<MoveCable>(s, owner, p) {
                     move_cable(s, owner, cable, None);
-                } else if let Some(&WireDrag(From::Slot(k))) = p.downcast_ref::<WireDrag>() {
+                } else if let Some(WireDrag(From::Slot(k))) = local::<WireDrag>(s, owner, p) {
                     s.rewire(owner, "Connect to the output", |fx| {
                         flow::to_output(fx, k);
                         None
@@ -835,7 +855,7 @@ pub fn view(s: &State, owner: Option<TrackId>, focus: Option<usize>, pane: f32, 
             let width = if wire.curves.len() > 1 { DETOUR - 4. }
                 else if a[0] == b[0] { g.bw - 8. } else { g.bw * 0.48 };
             let place = Place::Wire(from, to);
-            let active = s.fx_drop == Some(place);
+            let active = s.fx_drop == Some((owner, place));
             let mid = [(a[0] + b[0]) * 0.5, (a[1] + b[1]) * 0.5];
             let height = (b[1] - a[1] - 4.).clamp(18., 48.);
             board = board.child(row().key(format!("insert-{n}"))
@@ -843,8 +863,8 @@ pub fn view(s: &State, owner: Option<TrackId>, focus: Option<usize>, pane: f32, 
                 .radius(6.).center().fill(if active { PANEL() } else { CYAN().alpha(0.08) })
                 .border(1., CYAN().alpha(if active { 1. } else { 0.3 }))
                 .child(text(if active && width >= 68. { "In series" } else { "+" }).font(SMALL).color(CYAN_TEXT()))
-                .accepts_payload(|_: &State, p: &DragPayload| accepts_block(p))
-                .on_payload_hover(move |s: &mut State, h: &rune_ui::PayloadHover, _| preview(s, place, h))
+                .accepts_payload(move |s: &State, p: &DragPayload| accepts_block(s, owner, p))
+                .on_payload_hover(move |s: &mut State, h: &rune_ui::PayloadHover, _| preview(s, owner, place, h))
                 .on_payload_drop(move |s: &mut State, p: &DragPayload, _, tx: &mut Tx| drop_block(s, owner, p, place, tx)));
         } else {
             board = board.child(plug(owner, n, wire));
@@ -854,7 +874,7 @@ pub fn view(s: &State, owner: Option<TrackId>, focus: Option<usize>, pane: f32, 
                     .radius(7.).hover_fill(TEAL().alpha(0.4))
                     .child(el().size(8., 8.).radius(4.).fill(PANEL()).border(1.5, TEAL()))
                     .help("Drag this input to another effect to move just this cable")
-                    .drag_payload(MoveCable(from, Some(k))).drag_preview_label("Move cable")
+                    .draggable(chain_drag(owner, MoveCable(from, Some(k)))).drag_preview_label("Move cable")
                     .on_payload_drag_end(|s: &mut State, _, _| s.fx_drop = None));
             }
         }
@@ -876,6 +896,26 @@ mod tests {
     #[test]
     fn the_cable_shader_compiles() {
         crate::shaders::check(include_str!("blockflow.wgsl")).unwrap();
+    }
+
+    #[test]
+    fn block_and_cable_drags_are_local_to_their_source_chain_and_container() {
+        let mut s = State::new();
+        let track = Some(s.project.new_track().id);
+        let block = chain_drag(track, BlockDrag(1))(&s).unwrap();
+        let wire = chain_drag(track, WireDrag(From::Slot(1)))(&s).unwrap();
+        let cable = chain_drag(track, MoveCable(From::Input, Some(1)))(&s).unwrap();
+        let check = |s: &State, owner, accepted| {
+            assert_eq!(accepts_block(s, owner, &block), accepted);
+            assert_eq!(local::<WireDrag>(s, owner, &wire).is_some(), accepted);
+            assert_eq!(local::<MoveCable>(s, owner, &cable).is_some(), accepted);
+        };
+        check(&s, track, true);
+        check(&s, None, false);
+        s.fx_inside = Some((track, vec![7]));
+        check(&s, track, false);
+        let insert = DragPayload::new(super::super::devices::DeviceDrag(super::super::devices::Kind::Effect("EQ")));
+        assert!(accepts_block(&s, track, &insert));
     }
 
     #[test]

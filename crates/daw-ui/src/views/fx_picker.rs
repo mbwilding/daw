@@ -179,10 +179,10 @@ fn preview(s: &State, d: &Device, width: f32) -> El {
     panel.children(devices::usage_button(s, d, "fx-picker-usages"))
 }
 
-pub fn view(s: &State, p: &FxPicker) -> El {
+pub fn view(s: &State, p: &FxPicker, (window_w, window_h): (f32, f32)) -> El {
     let list = matching(s, p);
     let at = p.at.min(list.len().saturating_sub(1));
-    let compact = s.lives.screen_w.get() < 860.0 || p.window.is_some();
+    let compact = window_w < 860.0 || window_h < 510.;
     let rows = list.iter().enumerate().map(|(k, d)| {
         let kind = d.kind.clone();
         let sub = match d.format {
@@ -238,12 +238,15 @@ pub fn view(s: &State, p: &FxPicker) -> El {
     });
     let empty = list.is_empty().then(|| text("Nothing matches").font(SMALL).color(DIM()).py(10.0));
     let replacing = p.replace.and_then(|k| s.chain(p.owner).get(k)).map(|f| format!("Replace {}", f.name));
-    let (width, preview_width) = if compact { (560.0, 182.0) } else { (820.0, 304.0) };
-    let results = crate::kit::scroll_bar(col().key("fx-picker-list").w_full().h(390.0).gap(2.0)
+    let width = (window_w - 24.).clamp(1., if compact { 560. } else { 820. });
+    let preview_width = if compact { 182. } else { 304. };
+    let pad = if window_h < 320. { 8. } else { 16. };
+    let chrome = 2. * pad + 92. + if replacing.is_some() { 32. } else { 0. };
+    let height = (window_h - chrome - 24.).clamp(32., 390.);
+    let results = crate::kit::scroll_bar(col().key("fx-picker-list").w_full().h(height).gap(2.0)
         .scroll(rune_ui::ScrollSpec::default()).children(rows).children(empty));
-    let card = kit::dialog::<State>("fx-picker", replacing.as_deref().unwrap_or("Add FX"), width, 16.0)
-        .children(replacing.map(|label| text(label).font(BODY).color(AMBER_TEXT()).max_w(510.0).truncate()))
-        .max_h(580.0)
+    let card = kit::dialog::<State>("fx-picker", replacing.as_deref().unwrap_or("Add FX"), width, pad)
+        .children(replacing.map(|label| text(label).font(BODY).color(AMBER_TEXT()).max_w((width - pad * 2.).max(1.)).truncate()))
         .gap(10.0)
         .child(kit::field::search_with("fx-picker-search", &p.query, "Search effects and plugins",
             |s: &mut State| &mut s.fx_picker.get_or_insert_with(Default::default).query,
@@ -253,7 +256,10 @@ pub fn view(s: &State, p: &FxPicker) -> El {
             })))
         .child(row().w_full().gap(16.0)
             .child(col().grow(1.0).min_w(0.0).child(results))
-            .children(list.get(at).map(|d| preview(s, d, preview_width))))
+            .children(list.get(at).filter(|_| width >= 530. && height >= 216.).map(|d| {
+                kit::scroll_bar(col().key("fx-preview-scroll").w(preview_width + 10.).h(height)
+                    .scroll(rune_ui::ScrollSpec::default()).child(preview(s, d, preview_width)))
+            })))
         .child(row().gap(6.0).child(super::prefs::paths_button("picker-paths")).child(super::prefs::scan_button(s, "fx-picker-rescan")));
     kit::scrim("fx-picker-scrim", card, |s: &mut State| s.close_fx_picker())
 }
@@ -261,6 +267,27 @@ pub fn view(s: &State, p: &FxPicker) -> El {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn detached_picker_only_renders_in_its_owner_and_fits_a_small_window() {
+        let mut s = State::new();
+        s.fx_picker = Some(FxPicker { window: Some("fx-chain-test".into()), ..Default::default() });
+        let main = crate::cursor::window(s);
+        assert!(!main.elements().iter().any(|e| e.key.as_deref() == Some("fx-picker")));
+        for (w, h) in [(360., 220.), (640., 460.), (900., 650.)] {
+            let mut s = State::new();
+            s.fx_picker = Some(FxPicker { window: Some("fx-chain-test".into()), ..Default::default() });
+            let mut rt = rune_ui::Runtime::new(s, |s, cx| crate::windows::window_view(s, cx, crate::app::Dock::Fx), (w, h), rune_ui::Env::new(true, 1.));
+            rt.set_window_key(Some("fx-chain-test"));
+            rt.frame(0.);
+            rt.frame(0.5);
+            for key in ["fx-picker", "fx-picker-list", "fx-picker-search", "fx-picker-rescan"] {
+                let [x, y, width, height] = crate::cursor::rect(&rt, key);
+                assert!(width > 0. && height > 0. && x >= -0.5 && y >= -0.5 && x + width <= w + 0.5 && y + height <= h + 0.5,
+                    "{key} outside {w}×{h}: {x} {y} {width} {height}");
+            }
+        }
+    }
 
     #[test]
     fn right_click_on_a_picker_plugin_offers_preview_without_inserting() {

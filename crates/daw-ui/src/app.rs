@@ -57,7 +57,7 @@ pub struct State {
     /// Where the next block added to the chain goes, set by pressing a cable or a block's output.
     pub fx_place: Option<crate::views::blocks::Place>,
     pub fx_dragging: bool,
-    pub fx_drop: Option<crate::views::blocks::Place>,
+    pub fx_drop: Option<(Option<TrackId>, crate::views::blocks::Place)>,
     /// The containers the FX tab shows the inside of, by id, and whose chain they're in.
     pub fx_inside: Option<(Option<TrackId>, Vec<u32>)>,
     /// The views zoomed away from and back from, as REAPER's zoom history.

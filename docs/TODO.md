@@ -4,7 +4,7 @@ Captured December 14, 2026. Check items off after verifying the behavior. Start 
 
 ## Stability and audio
 
-- [ ] Review loading, pause processing, callback allocation safety, FX windows and media navigation. Run regression suites.
+- [x] Review loading, pause processing, callback allocation safety, FX windows and media navigation. Run regression suites.
 - [ ] Profile optimized Hiron project loading, playback, pause and restart with installed plugins.
 - [x] Block Play during parsing and plugin startup. Wait for source audio but allow playback while only waveform previews remain.
 - [x] Keep a labeled Project shortcut visible for saved or imported sessions only.

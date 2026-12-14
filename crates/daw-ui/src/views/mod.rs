@@ -498,7 +498,7 @@ pub fn root(s: &State, z: Sizes) -> El {
                 .pl(z.chrome.leading + 16.0).pr(z.chrome.trailing + 16.0).center_y()
                 .children(crate::windows::caption_strip(z.chrome, z.toolbar, [0.0; 2])).child(text(s.project.name.clone()).font(NAME).color(TEXT_2()).truncate())))
             .child(el().grow(1.0).min_h(0.0).w_full().child(editor))
-            .children(s.fx_picker.as_ref().filter(|p| p.window.is_none()).map(|p| fx_picker::view(s, p)))
+            .children(s.fx_picker.as_ref().filter(|p| p.window.is_none()).map(|p| fx_picker::view(s, p, (z.toolbar, z.height))))
             .children(s.scan_progress.as_ref().map(|scan| scan_card(s, scan, 20.0)))
             .children(crate::project_tabs::confirmation(s));
     }
@@ -602,8 +602,8 @@ pub fn root(s: &State, z: Sizes) -> El {
     if let Some(name) = &s.layout_name {
         root = root.child(crate::windows::name_dialog(s, name));
     }
-    if let Some(p) = s.fx_picker.as_ref().filter(|f| !s.windows.iter().any(|(q, _)| f.window.as_deref() == Some(crate::windows::key(*q).as_str()))) {
-        root = root.child(fx_picker::view(s, p));
+    if let Some(p) = s.fx_picker.as_ref().filter(|f| f.window.is_none()) {
+        root = root.child(fx_picker::view(s, p, (z.toolbar, z.height)));
     }
     if let Some(t) = &s.note_tool {
         root = root.child(note_tools::view(t));
