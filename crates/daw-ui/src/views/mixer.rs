@@ -627,7 +627,6 @@ fn routing(s: &State, shown: &[&Track], g: Geo) -> El {
     });
     band.child(nodes)
         .children(starts.collect::<Vec<_>>())
-        .child(routing_toggle("Routing ▾").absolute(8.0, 6.0))
         .child(
             row()
                 .pin(None, Some(12.0), Some(16.0), None)
@@ -641,12 +640,12 @@ fn routing(s: &State, shown: &[&Track], g: Geo) -> El {
         )
 }
 
-fn routing_toggle(label: &str) -> El {
-    kit::text_button("mixer-routing", label, None).help("Show or hide the routing cables").on_press(|s: &mut State, tx: &mut rune_ui::Tx| super::menus::pick(s, "mixer-routing", tx))
-}
-
-fn routing_folded() -> El {
-    row().w_full().child(routing_toggle("Routing ▸"))
+/// Keep the button anchored to the mixer viewport, independent of the centered strips.
+fn routing_toggle(open: bool) -> El {
+    let label = if open { "Routing ▾" } else { "Routing ▸" };
+    kit::text_button("mixer-routing", label, None).w(98.0).absolute(16.0, 16.0)
+        .help("Show or hide the routing cables")
+        .on_press(|s: &mut State, tx: &mut rune_ui::Tx| super::menus::pick(s, "mixer-routing", tx))
 }
 
 /// Mixer inserts always address the outer chain, even with a container open in the FX tab.
@@ -973,7 +972,7 @@ pub fn view(s: &State, g: Geo) -> El {
             kit::empty_state(icon::ROUTE, "Only the master so far", "Tracks you add show up here as channel strips.").grow(0.0).w(360.0).child(kit::text_button("mixer-add", "Add track", Some(CYAN())).on_press(|s: &mut State| s.add_track())),
         );
     }
-    crate::kit::scroll_bar_x(col()
+    let mixer = crate::kit::scroll_bar_x(col()
         .key(g.key("mixer"))
         .grow(1.0)
         .min_h(0.0)
@@ -983,7 +982,11 @@ pub fn view(s: &State, g: Geo) -> El {
         .label("Mixer: double click empty space to add a track, right click for the mixer's options")
         .on_double_press(|s: &mut State| s.add_track())
         .on_secondary_press(|s: &mut State, at, tx: &mut Tx| menus::show(s, menus::mixer_empty_menu(s), at, tx))
-        .child(col().gap(10.0).grow(1.0).min_h(0.0).items_center().children((!tracks.is_empty()).then(|| if s.settings.mixer_routing { routing(s, &tracks, g) } else { routing_folded() })).child(strip_row)))
+        .child(col().gap(10.0).grow(1.0).min_h(0.0).items_center()
+            .children((!tracks.is_empty()).then(|| if s.settings.mixer_routing { routing(s, &tracks, g) } else { el().h(30.0) }))
+            .child(strip_row)));
+    col().grow(1.0).min_h(0.0).w_full().child(mixer)
+        .children((!tracks.is_empty()).then(|| routing_toggle(s.settings.mixer_routing)))
 }
 
 fn track_spec<'a>(t: &'a Track, meter: &'a Meter, key: String, sub: String, index: usize) -> StripSpec<'a> {
@@ -1149,6 +1152,28 @@ BYPASS 0 0 0
         crate::cursor::click_with(&mut rt, chain_key.as_str(), Default::default(), &mut time);
         assert!(!rt.state.project.tracks[0].fx_bypass);
         assert_eq!(rt.state.project.tracks[0].fx, original);
+    }
+
+    #[test]
+    fn routing_toggle_stays_under_the_pointer() {
+        for count in [1, 18] {
+            let mut s = State::new();
+            for _ in 0..count { s.add_track(); }
+            s.settings.mixer_routing = false;
+            s.big_mixer();
+            let mut rt = crate::cursor::window(s);
+            let mut clock = 0.5;
+            rt.frame(clock);
+            let anchor = crate::cursor::rect(&rt, "mixer-routing");
+            let point = crate::cursor::middle(&rt, "mixer-routing");
+            for open in [true, false] {
+                crate::cursor::click_with(&mut rt, point, Default::default(), &mut clock);
+                clock += 0.6;
+                rt.frame(clock);
+                assert_eq!(rt.state.settings.mixer_routing, open);
+                assert_eq!(crate::cursor::rect(&rt, "mixer-routing"), anchor);
+            }
+        }
     }
 
     #[test]
