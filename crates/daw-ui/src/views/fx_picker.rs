@@ -161,7 +161,7 @@ fn preview(s: &State, d: &Device, width: f32) -> El {
                 .on_press(move |s: &mut State| s.capture_preview(format, &id))));
         }
     }
-    panel
+    panel.children(devices::usage_button(s, d, "fx-picker-usages"))
 }
 
 pub fn view(s: &State, p: &FxPicker) -> El {

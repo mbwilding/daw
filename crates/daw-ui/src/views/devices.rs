@@ -5,7 +5,7 @@ use crate::app::State;
 use crate::kit::icon;
 use crate::theme::*;
 use daw_core::fx::Builtin;
-use daw_core::{PluginFormat, TrackId};
+use daw_core::{FxSlot, PluginFormat, TrackId};
 use daw_engine::daw_host;
 use rune_ui::{El, PayloadHover, col, el, row, text};
 use std::cell::RefCell;
@@ -114,6 +114,75 @@ impl Device {
     }
 }
 
+impl Kind {
+    fn is_instance(&self, fx: &FxSlot) -> bool {
+        match self {
+            Self::Effect(kind) => fx.builtin.as_ref().is_some_and(|b| b.kind() == *kind),
+            Self::Instrument(kind) => fx.instrument.as_ref().is_some_and(|i| i.name() == *kind),
+            Self::Plugin { format, id } => fx.format == *format &&
+                fx.plugin.as_ref().is_some_and(|p| daw_host::Catalog::same_plugin_id(*format, id, &p.id)),
+        }
+    }
+}
+
+/// Include offline and bypassed instances. Inactive takes are listed but
+/// selecting a plugin must never change which recording plays.
+struct Usage {
+    label: String,
+    owner: Option<TrackId>,
+    id: u32,
+    active: bool,
+}
+
+fn usages(s: &State, kind: &Kind) -> Vec<Usage> {
+    let mut uses = Vec::new();
+    let mut visit = |chain: &[FxSlot], owner, label: &dyn Fn() -> String, active: bool| {
+        if chain.is_empty() { return; }
+        for (n, f) in daw_core::container::walk(chain).enumerate().filter(|(_, f)| kind.is_instance(f)) {
+            let state = if !active { " · inactive" } else if f.offline { " · offline" } else if f.bypass { " · bypassed" } else { "" };
+            uses.push(Usage { label: format!("{} · FX {}{state}", label(), n + 1), owner, id: f.id, active });
+        }
+    };
+    visit(&s.project.master.fx, None, &|| "Master".into(), true);
+    for (i, t) in s.project.tracks.iter().enumerate() {
+        let name = || format!("{}  {}", i + 1, t.name);
+        visit(&t.fx, Some(t.id), &name, true);
+        visit(&t.input_fx, Some(t.id.input_chain()), &|| format!("{} · Input", name()), true);
+        for (j, item) in t.items.iter().enumerate() {
+            for (k, take) in item.takes.iter().enumerate() {
+                visit(&take.fx, Some(item.id.chain()), &|| format!("{} · Clip {} · Take {}", name(), j + 1, k + 1), k == item.active_take);
+            }
+        }
+    }
+    uses
+}
+
+/// Only examine the highlighted device, never run a project scan per catalog row.
+pub(super) fn usage_button(s: &State, d: &Device, key: &'static str) -> Option<El> {
+    let uses = usages(s, &d.kind);
+    let label = match uses.len() {
+        0 => return None,
+        1 => "1 instance".into(),
+        n => format!("{n} instances"),
+    };
+    Some(crate::kit::text_button(key, &label, Some(CYAN()))
+        .help("Show where this device is used and open an instance")
+        .on_press(move |_: &mut State, tx: &mut rune_ui::Tx| {
+            let mut menu = rune_ui::PopupMenu::new();
+            let mut targets = Vec::new();
+            for (n, u) in uses.iter().enumerate() {
+                menu = menu.item(rune_ui::PopupItem::new(format!("use-{n}"), u.label.clone()).enabled(u.active));
+                targets.push((u.owner, u.id));
+            }
+            tx.popup_menu(menu, key, move |s: &mut State, picked, tx| {
+                let Some(n) = picked.and_then(|v| v.strip_prefix("use-")?.parse::<usize>().ok()) else { return; };
+                let Some(&(owner, id)) = targets.get(n) else { return; };
+                s.fx_picker = None;
+                s.show_fx_instance(owner, id, tx);
+            });
+        }))
+}
+
 /// The selected device's picture and how to use it, for the foot of the browser.
 pub fn card(s: &State, d: &Device) -> El {
     let picture = d.picture(s);
@@ -129,6 +198,7 @@ pub fn card(s: &State, d: &Device) -> El {
         .children(picture.map(|p| el().w_full().radius(8.0).border(1.0, fg(0.08)).pixels(&p)))
         .child(text(d.name.clone()).font(NAME).color(TEXT()).truncate())
         .children((!d.vendor.is_empty()).then(|| text(format!("{} · {}", d.vendor, d.format.label())).font(SUB).color(FAINT()).truncate()))
+        .children(usage_button(s, d, "device-usages"))
         .child(text(hint).font(SUB).color(FAINT()).wrap())
 }
 
@@ -260,6 +330,28 @@ impl State {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn project_usages_include_nested_input_and_inactive_take_fx_without_loading_plugins() {
+        let mut s = State::new();
+        crate::demo::items(&mut s);
+        let id = "0123456789ABCDEF0123456789ABCDEF";
+        let make = || FxSlot::plugin("Renamed", PluginFormat::Vst3, daw_core::PluginRef::new(id, "", None));
+        let t = &mut s.project.tracks[0];
+        t.fx.push(FxSlot::container(vec![make(), make()]));
+        t.input_fx.push(make());
+        t.input_fx[0].offline = true;
+        let item = &mut t.items[0];
+        item.takes[0].fx.push(make());
+        item.takes.push(item.takes[0].clone());
+        s.project.master.fx.push(make());
+        let list = usages(&s, &Kind::Plugin { format: PluginFormat::Vst3, id: id.to_lowercase() });
+        assert_eq!(list.len(), 6);
+        assert!(list[0].label.contains("Master"));
+        assert!(list[3].label.contains("Input") && list[3].label.contains("offline"));
+        assert!(list[4].active && !list[5].active);
+        assert!(usages(&s, &Kind::Plugin { format: PluginFormat::Clap, id: id.into() }).is_empty());
+    }
 
     #[test]
     fn right_click_on_a_browser_plugin_offers_preview_without_inserting() {

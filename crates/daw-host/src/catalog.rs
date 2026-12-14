@@ -147,6 +147,13 @@ impl Catalog {
     }
 }
 
+impl Catalog {
+    /// Compare saved IDs without scanning the catalog or inspecting a library.
+    pub fn same_plugin_id(format: Format, a: &str, b: &str) -> bool {
+        same_id(format, a, b)
+    }
+}
+
 fn same_id(format: Format, a: &str, b: &str) -> bool {
     if a == b { return true }
     match format {

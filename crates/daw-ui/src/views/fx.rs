@@ -196,8 +196,8 @@ impl State {
         }
     }
 
-    /// Resolve the measured instance after reordering or opening a container.
-    pub(super) fn open_perf_instance(&mut self, owner: Option<TrackId>, id: u32, tx: &mut Tx) {
+    /// Stable IDs survive reordering and distinguish slots in nested containers.
+    fn instance_location(&self, owner: Option<TrackId>, id: u32) -> Option<(Vec<u32>, usize)> {
         fn locate(chain: &[FxSlot], id: u32, path: &mut Vec<u32>) -> Option<usize> {
             for (i, fx) in chain.iter().enumerate() {
                 if fx.id == id { return Some(i) }
@@ -210,7 +210,20 @@ impl State {
             None
         }
         let mut path = Vec::new();
-        if let Some(slot) = self.project.chain_of(owner).and_then(|chain| locate(chain, id, &mut path)) {
+        let slot = locate(self.project.chain_of(owner)?, id, &mut path)?;
+        Some((path, slot))
+    }
+
+    pub(super) fn show_fx_instance(&mut self, owner: Option<TrackId>, id: u32, tx: &mut Tx) {
+        if let Some((path, slot)) = self.instance_location(owner, id) {
+            self.show_fx(owner, slot);
+            if !path.is_empty() { self.fx_inside = Some((owner, path)); }
+            tx.scroll_into_view(format!("block-{slot}"));
+        }
+    }
+
+    pub(super) fn open_perf_instance(&mut self, owner: Option<TrackId>, id: u32, tx: &mut Tx) {
+        if let Some((path, slot)) = self.instance_location(owner, id) {
             self.open_fx_instance(owner, path, slot, tx);
         }
     }
