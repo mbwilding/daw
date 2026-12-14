@@ -119,7 +119,7 @@ pub fn card(s: &State, d: &Device) -> El {
     let picture = d.picture(s);
     let hint = match (&d.kind, &picture, d.blocked) {
         (_, _, Some(why)) => why.to_string(),
-        (Kind::Plugin { .. }, None, _) => "No picture yet. Open its window once, or use Preferences > Plug-ins > Take plug-in pictures.".into(),
+        (Kind::Plugin { .. }, None, _) => "No picture yet. Open its window once, or use right-click the plugin to capture a preview.".into(),
         _ => "Drag onto a track, a mixer strip or below the tracks, or double click to add it to the selected track.".into(),
     };
     crate::kit::card()
@@ -179,6 +179,17 @@ pub fn row_el(s: &State, d: &Device) -> El {
             None => el().size(36.0, 26.0).center().child(glyph.el(16.0, color)),
         })
         .child(col().gap(2.0).grow(1.0).min_w(0.0).child(text(d.name.clone()).font(BODY).color(TEXT()).truncate()).child(text(d.blocked.unwrap_or(&sub).to_string()).font(SUB).color(FAINT()).truncate()));
+    if let Kind::Plugin { format, id } = &d.kind && crate::pictures::supported(*format) {
+        let (format, id) = (*format, id.clone());
+        r = r.on_secondary_press(move |s: &mut State, at, tx: &mut rune_ui::Tx| {
+            let title = if s.pictures.get(format, &id).is_some() { "Regenerate preview" } else { "Capture preview" };
+            let menu = rune_ui::PopupMenu::new().item(rune_ui::PopupItem::new("capture-preview", title).enabled(s.picture_run.is_none()));
+            let id = id.clone();
+            tx.popup_menu(menu, at, move |s: &mut State, picked, _| {
+                if picked == Some("capture-preview") { s.capture_preview(format, &id); }
+            });
+        });
+    }
     if usable {
         let kind = d.kind.clone();
         r = r
@@ -243,5 +254,33 @@ impl State {
             }
         }
         self.show_added(owner);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn right_click_on_a_browser_plugin_offers_preview_without_inserting() {
+        let format = PluginFormat::Vst3;
+        if !crate::pictures::supported(format) { return; }
+        let spec = rune_ui::AppSpec::new("daw", (1280., 800.), State::new, crate::app::view);
+        let mut rt = rune_ui::App::new(spec).in_window_popup_menus(true).on_popup_menu(crate::popup::open)
+            .headless_runtime((1280., 800.), rune_ui::Env::new(true, 1.));
+        rt.state.catalog.plugins.push(daw_host::PluginInfo {
+            format, id: "preview-test".into(), name: "PreviewTest".into(), vendor: "Example".into(),
+            version: String::new(), path: Default::default(), instrument: false,
+        });
+        rt.state.browser.search = rune_ui::TextEdit::new("PreviewTest");
+        rt.frame(0.);
+        rt.frame(0.1);
+        let (x,y) = crate::cursor::middle(&rt, "device-Vst3-preview-test");
+        rt.secondary_down(x, y);
+        rt.secondary_up(x, y);
+        rt.frame(0.2);
+        rt.frame(0.3);
+        assert!(crate::cursor::rect(&rt, "popup-item-capture-preview")[2] > 0.);
+        assert!(rt.state.project.master.fx.is_empty() && rt.state.picture_run.is_none());
     }
 }

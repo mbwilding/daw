@@ -6,7 +6,7 @@
 use super::arrange::{FADER_ROW_H, PANEL_W, READOUT_W};
 use super::automation::{master_color, master_height, master_rows};
 use super::devices::Target;
-use crate::app::{Dock, State};
+use crate::app::State;
 use crate::kit::{self, Bipolar, chip};
 use crate::theme::*;
 use daw_core::Edit;
@@ -62,10 +62,9 @@ fn header(s: &State) -> El {
         .gap(4.0)
         .child(super::strip::master_buttons(s, &|k| format!("arrange-{k}"), 2.0 * 24.0 + 38.0 + 8.0))
         .child(super::arrange::auto_chip_for(s, None, "master", m.auto_mode, m.show_automation))
-        .child(chip("fx-master-row", "FX", !m.fx.is_empty(), CYAN(), "Master FX chain", 30.0).on_press(|s: &mut State| {
-            s.fx_master = true;
-            s.show_dock(Dock::Fx);
-        }))
+        .child(chip("fx-master-row", "FX", !m.fx.is_empty(), CYAN(), "Open master FX or add the first effect", 30.0)
+            .on_press(|s: &mut State, tx: &mut rune_ui::Tx| s.open_chain_button(None, true, tx))
+            .on_secondary_press(|s: &mut State, _, tx| s.open_chain_button(None, false, tx)))
         .child(
             chip("io-master-row", "I/O", !m.outputs.is_empty(), TEAL(), "Master outputs; right click to add one", 34.0)
                 .on_press(|s: &mut State| s.io_window = Some(None))

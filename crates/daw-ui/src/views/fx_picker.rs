@@ -7,7 +7,7 @@ use crate::kit;
 use crate::theme::*;
 use daw_core::{PluginFormat, TrackId};
 use daw_engine::daw_host;
-use rune_ui::{El, Key, KeyEvent, TextEdit, Tx, col, row, text};
+use rune_ui::{El, Key, KeyEvent, TextEdit, Tx, col, el, row, text};
 
 #[derive(Default)]
 pub struct FxPicker {
@@ -25,11 +25,21 @@ pub struct FxPicker {
 
 fn matching(s: &State, p: &FxPicker) -> Vec<Device> {
     let words = super::browser::words(&p.query.text);
-    devices::all(s)
+    let mut list: Vec<_> = devices::all(s)
         .iter()
         .filter(|d| (p.owner.is_some() || !d.instrument) && daw_host::supports(d.format) && d.matches(&words))
         .cloned()
-        .collect()
+        .collect();
+    if !words.is_empty() {
+        // Device catalog entries are already sorted by name. Keep that order within formats.
+        list.sort_by_key(|d| match d.format {
+            PluginFormat::Vst3 => 0,
+            PluginFormat::Clap => 1,
+            PluginFormat::Vst2 => 2,
+            _ => 3,
+        });
+    }
+    list
 }
 
 fn routing(chain: &[daw_core::FxSlot]) -> Vec<(u32, bool, Vec<u32>)> {
@@ -37,14 +47,19 @@ fn routing(chain: &[daw_core::FxSlot]) -> Vec<(u32, bool, Vec<u32>)> {
 }
 
 impl State {
-    pub(super) fn open_track_chain(&mut self, id: TrackId) {
-        self.selected = Some(id);
-        self.fx_master = false;
+    /// Track and master FX buttons enter the top-level chain. Explicit insert buttons
+    /// always use open_fx_picker, preserving the selected wire or container.
+    pub(super) fn open_chain_button(&mut self, owner: Option<TrackId>, add_if_empty: bool, tx: &mut Tx) {
+        if let Some(id) = owner { self.selected = Some(id); }
+        self.fx_master = owner.is_none();
         self.fx_extra = None;
         self.fx_inside = None;
         self.fx_replace = None;
         self.fx_place = None;
         self.show_dock(crate::app::Dock::Fx);
+        if add_if_empty && self.chain(owner).is_empty() {
+            self.open_fx_picker(owner, tx);
+        }
     }
 
     pub fn open_fx_picker(&mut self, owner: Option<TrackId>, tx: &mut Tx) {
@@ -111,22 +126,53 @@ impl State {
     }
 }
 
+/// Only decode the highlighted picture. A large catalog can hold hundreds of editors.
+fn preview(s: &State, d: &Device, width: f32) -> El {
+    let mut panel = col().key("fx-preview").w(width).gap(10.0);
+    let picture = d.picture(s);
+    let missing = picture.is_none();
+    let image = el().w_full().h(width * 0.68).radius(8.0).clip_rounded(8.0)
+        .fill(BG()).border(1.0, fg(0.08)).center();
+    let image = match picture {
+        Some(p) => image.key("fx-preview-image").pixels_fit(&p, rune_ui::SurfaceFit::Fit),
+        None => image.child(if d.instrument { kit::icon::PIANO.el(40.0, VIOLET()) }
+            else if d.format == PluginFormat::Builtin { kit::icon::ENVELOPE.el(40.0, TEAL()) }
+            else { kit::icon::PLUG.el(40.0, DIM()) }),
+    };
+    let category = if d.instrument { "Instrument" } else { "Effect" };
+    panel = panel.child(image)
+        .child(text(d.name.clone()).font(NAME).color(TEXT()).wrap())
+        .child(text(format!("{category} · {}", d.format.label())).font(SMALL).color(TEXT_2()))
+        .children((!d.vendor.is_empty() && d.format != PluginFormat::Builtin).then(|| text(d.vendor.clone()).font(SUB).color(FAINT()).wrap()));
+    if missing && let Kind::Plugin { format, id } = &d.kind && crate::pictures::supported(*format) {
+        if s.picture_run.is_some() {
+            panel = panel.child(text("Capturing previews…").font(SMALL).color(DIM()));
+        } else {
+            let (format, id) = (*format, id.clone());
+            panel = panel.child(row().child(kit::text_button("fx-preview-capture", "Capture preview", None)
+                .on_press(move |s: &mut State| s.capture_preview(format, &id))));
+        }
+    }
+    panel
+}
+
 pub fn view(s: &State, p: &FxPicker) -> El {
     let list = matching(s, p);
     let at = p.at.min(list.len().saturating_sub(1));
+    let compact = s.lives.screen_w.get() < 860.0 || p.window.is_some();
     let rows = list.iter().enumerate().map(|(k, d)| {
         let kind = d.kind.clone();
         let sub = match d.format {
             PluginFormat::Builtin if d.instrument => "Built-in instrument".into(),
             PluginFormat::Builtin => "Built-in effect".into(),
-            f if d.vendor.is_empty() => f.label().to_string(),
+            f if compact || d.vendor.is_empty() => f.label().to_string(),
             f => format!("{} · {}", d.vendor, f.label()),
         };
         row()
             .key(format!("fx-pick-{k}"))
             .w_full()
             .h(30.0)
-            .px(10.0)
+            .pl(10.0).pr(20.0)
             .gap(10.0)
             .center_y()
             .radius(8.0)
@@ -135,12 +181,19 @@ pub fn view(s: &State, p: &FxPicker) -> El {
             .role("button")
             .label(d.name.clone())
             .child(text(d.name.clone()).font(BODY).color(TEXT()).truncate().grow(1.0).min_w(0.0))
-            .child(text(sub).font(SUB).color(FAINT()))
+            .child(text(sub).font(SUB).color(FAINT()).max_w(155.0).truncate())
+            // A list scrolling under a stationary pointer must not undo arrow navigation.
+            .on_pointer_move_local(move |s: &mut State, _: rune_ui::PointerEvent, _: &mut Tx| {
+                if let Some(p) = &mut s.fx_picker { p.at = k; }
+            })
             .on_press(move |s: &mut State, tx: &mut Tx| s.pick_fx(&kind, tx))
     });
     let empty = list.is_empty().then(|| text("Nothing matches").font(SMALL).color(DIM()).py(10.0));
     let replacing = p.replace.and_then(|k| s.chain(p.owner).get(k)).map(|f| format!("Replace {}", f.name));
-    let card = kit::dialog::<State>("fx-picker", replacing.as_deref().unwrap_or("Add FX"), 560.0, 16.0)
+    let (width, preview_width) = if compact { (560.0, 182.0) } else { (820.0, 304.0) };
+    let results = crate::kit::scroll_bar(col().key("fx-picker-list").w_full().h(390.0).gap(2.0)
+        .scroll(rune_ui::ScrollSpec::default()).children(rows).children(empty));
+    let card = kit::dialog::<State>("fx-picker", replacing.as_deref().unwrap_or("Add FX"), width, 16.0)
         .children(replacing.map(|label| text(label).font(BODY).color(AMBER_TEXT()).max_w(510.0).truncate()))
         .max_h(580.0)
         .gap(10.0)
@@ -150,7 +203,9 @@ pub fn view(s: &State, p: &FxPicker) -> El {
                 if let Some(p) = &mut s.fx_picker { p.at = 0; }
                 tx.scroll_to("fx-picker-list", 0.0, 0.0);
             })))
-        .child(crate::kit::scroll_bar(col().key("fx-picker-list").w_full().max_h(420.0).gap(2.0).scroll(rune_ui::ScrollSpec::default()).children(rows).children(empty)))
+        .child(row().w_full().gap(16.0)
+            .child(col().grow(1.0).min_w(0.0).child(results))
+            .children(list.get(at).map(|d| preview(s, d, preview_width))))
         .child(row().gap(6.0).child(super::prefs::paths_button("picker-paths")).child(kit::text_button("fx-picker-rescan", s.rescan_label(), None).on_press(|s: &mut State| s.rescan_plugins())).children(super::prefs::retry_button(s, "fx-picker-retry")));
     kit::scrim("fx-picker-scrim", card, |s: &mut State| s.close_fx_picker())
 }
@@ -158,6 +213,23 @@ pub fn view(s: &State, p: &FxPicker) -> El {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn search_groups_vst3_then_clap_then_vst2_even_across_different_names() {
+        use PluginFormat::{Clap, Vst2, Vst3};
+        let mut s = State::new();
+        for (format, name) in [(Vst2, "Alpha"), (Clap, "Beta"), (Vst3, "Zulu"), (Vst3, "Delta")] {
+            s.catalog.plugins.push(daw_host::PluginInfo {
+                name: name.into(), format, vendor: "TestLab".into(), id: name.into(),
+                path: Default::default(), instrument: false, version: String::new(),
+            });
+        }
+        let p = FxPicker { query: TextEdit::new("testlab"), ..Default::default() };
+        let names: Vec<_> = matching(&s, &p).into_iter().map(|d| d.name).collect();
+        let expected: Vec<_> = [(Vst3, "Delta"), (Vst3, "Zulu"), (Clap, "Beta"), (Vst2, "Alpha")].into_iter()
+            .filter_map(|(f, name)| daw_host::supports(f).then_some(name)).collect();
+        assert_eq!(names, expected);
+    }
 
     #[test]
     fn track_fx_click_targets_the_clicked_track() {
@@ -177,6 +249,28 @@ mod tests {
         rt.update(|s, tx| s.pick_fx(&Kind::Effect("Cab"), tx));
         assert_eq!(rt.state.project.tracks[0].fx.len(), 1);
         assert!(rt.state.project.tracks[1].fx.is_empty());
+        clock += 0.2;
+        rt.frame(clock);
+        crate::cursor::click_with(&mut rt, format!("fx-{}", id.0).as_str(), Default::default(), &mut clock);
+        assert!(rt.state.fx_picker.is_none());
+        assert_eq!(rt.state.fx_owner(), Some(Some(id)));
+        crate::cursor::click_with(&mut rt, "fx-add", Default::default(), &mut clock);
+        assert_eq!(rt.state.fx_picker.as_ref().unwrap().owner, Some(id));
+    }
+
+    #[test]
+    fn master_only_prompts_for_the_first_insert() {
+        let mut s = State::new();
+        s.add_track();
+        let selected = s.selected;
+        let mut tx = Tx::default();
+        s.open_chain_button(None, true, &mut tx);
+        assert_eq!(s.fx_picker.as_ref().unwrap().owner, None);
+        s.pick_fx(&Kind::Effect("EQ"), &mut tx);
+        s.open_chain_button(None, true, &mut tx);
+        assert!(s.fx_picker.is_none());
+        assert_eq!(s.fx_owner(), Some(None));
+        assert_eq!(s.selected, selected);
     }
 
     #[test]

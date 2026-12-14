@@ -7,7 +7,7 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::process::{ExitCode, Stdio};
-use std::sync::mpsc::Receiver;
+use std::sync::{Arc, atomic::{AtomicBool, Ordering}, mpsc::{Receiver, TryRecvError}};
 use std::time::{Duration, Instant};
 
 pub const SUBCOMMAND: &str = "snap-plugin";
@@ -54,11 +54,17 @@ pub fn save(format: PluginFormat, id: &str, picture: Picture) -> Result<PathBuf,
         std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
     }
     let p = shrink(picture);
-    let file = std::io::BufWriter::new(std::fs::File::create(&path).map_err(|e| e.to_string())?);
-    let mut enc = png::Encoder::new(file, p.width, p.height);
+    let mut bytes = Vec::new();
+    let mut enc = png::Encoder::new(&mut bytes, p.width, p.height);
     enc.set_color(png::ColorType::Rgba);
     enc.set_depth(png::BitDepth::Eight);
     enc.write_header().and_then(|mut w| w.write_image_data(&p.rgba)).map_err(|e| e.to_string())?;
+    // Publish a complete PNG, preserving the previous picture on failed recapture.
+    let tmp = path.with_extension(format!("{}.tmp", std::process::id()));
+    if let Err(e) = std::fs::write(&tmp, bytes).and_then(|()| std::fs::rename(&tmp, &path)) {
+        let _ = std::fs::remove_file(tmp);
+        return Err(e.to_string());
+    }
     Ok(path)
 }
 
@@ -101,7 +107,7 @@ pub fn snap_one(format: &str, path: &Path, id: &str, watch: bool) -> ExitCode {
     };
     let Some(format) = PluginFormat::ALL.into_iter().find(|f| format!("{f:?}") == format) else { return fail("unknown format") };
     if !watch && daw_host::worker::requires_legacy_layout(format, path) {
-        return match snap_file(format, path, id) {
+        return match snap_file(format, path, id, &AtomicBool::new(false)) {
             Ok(()) => ExitCode::SUCCESS,
             Err(e) => fail(&e),
         };
@@ -127,11 +133,7 @@ pub fn snap_one(format: &str, path: &Path, id: &str, watch: bool) -> ExitCode {
     }
 }
 
-fn snap_apart(p: &PluginInfo) -> Result<(), String> {
-    snap_file(p.format, &p.path, &p.id)
-}
-
-fn snap_file(format: PluginFormat, path: &Path, id: &str) -> Result<(), String> {
+fn snap_file(format: PluginFormat, path: &Path, id: &str, cancel: &AtomicBool) -> Result<(), String> {
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
     let mut cmd = crate::plugins::isolated(exe);
     cmd.arg(SUBCOMMAND).arg("--watch-parent").arg(format!("{format:?}")).arg(path).arg(id).stdout(Stdio::null()).stderr(Stdio::null());
@@ -141,7 +143,7 @@ fn snap_file(format: PluginFormat, path: &Path, id: &str) -> Result<(), String> 
         match child.try_wait() {
             Ok(Some(s)) if s.success() => return Ok(()),
             Ok(Some(_)) => return Err("couldn't take its picture".into()),
-            Ok(None) if started.elapsed() < PATIENCE => std::thread::sleep(Duration::from_millis(50)),
+            Ok(None) if !cancel.load(Ordering::Relaxed) && started.elapsed() < PATIENCE => std::thread::sleep(Duration::from_millis(50)),
             _ => {
                 let _ = child.kill();
                 let _ = child.wait();
@@ -151,70 +153,106 @@ fn snap_file(format: PluginFormat, path: &Path, id: &str) -> Result<(), String> 
     }
 }
 
-pub enum Progress {
+enum Progress {
+    Checking(usize, String),
     Took(PluginFormat, String),
     Done { took: usize, failed: usize },
 }
 
-/// Take pictures of `plugins` one at a time, each in its own process so a crash only loses
-/// that one.
-pub fn take_all(plugins: Vec<PluginInfo>) -> Receiver<Progress> {
-    let (tx, rx) = std::sync::mpsc::channel();
-    std::thread::Builder::new()
-        .name("plugin-pictures".into())
-        .spawn(move || {
-            let (mut took, mut failed) = (0, 0);
-            for p in plugins {
-                if snap_apart(&p).is_ok() {
-                    took += 1;
-                    let _ = tx.send(Progress::Took(p.format, p.id.clone()));
-                } else {
-                    failed += 1;
-                }
-            }
-            let _ = tx.send(Progress::Done { took, failed });
-        })
-        .expect("spawn plugin pictures");
-    rx
+pub struct Run {
+    rx: Receiver<Progress>,
+    cancel: Arc<AtomicBool>,
+    pub current: usize,
+    pub total: usize,
+    pub name: String,
+}
+
+impl Run {
+    pub fn cancel(&self) { self.cancel.store(true, Ordering::Relaxed); }
+    pub fn canceled(&self) -> bool { self.cancel.load(Ordering::Relaxed) }
+}
+
+impl Drop for Run {
+    fn drop(&mut self) { self.cancel(); }
+}
+
+pub(crate) fn supported(format: PluginFormat) -> bool {
+    !matches!(format, PluginFormat::Builtin | PluginFormat::Js) && daw_host::supports(format)
+}
+
+fn missing(info: &PluginInfo) -> bool {
+    supported(info.format) && path(info.format, &info.id).is_some_and(|p| !p.is_file())
 }
 
 impl crate::app::State {
-    /// Take pictures, in the background, of every effect plugin that hasn't got one.
+    fn start_pictures(&mut self, plugins: Vec<PluginInfo>, replace: bool) {
+        if self.picture_run.is_some() { return; }
+        let (tx, rx) = std::sync::mpsc::channel();
+        let cancel = Arc::new(AtomicBool::new(false));
+        let wake = self.waker.clone();
+        self.picture_run = Some(Run { rx, cancel: cancel.clone(), current: 0, total: plugins.len(), name: "Checking saved previews…".into() });
+        std::thread::Builder::new().name("plugin-pictures".into()).spawn(move || {
+            let send = |event| {
+                let _ = tx.send(event);
+                if let Some(wake) = &wake { wake(); }
+            };
+            let (mut took, mut failed) = (0, 0);
+            for (i, p) in plugins.into_iter().enumerate() {
+                if cancel.load(Ordering::Relaxed) { break; }
+                if !replace && !missing(&p) { continue; }
+                send(Progress::Checking(i + 1, p.name));
+                if snap_file(p.format, &p.path, &p.id, &cancel).is_ok() {
+                    took += 1;
+                    send(Progress::Took(p.format, p.id));
+                } else if !cancel.load(Ordering::Relaxed) {
+                    failed += 1;
+                }
+            }
+            send(Progress::Done { took, failed });
+        }).expect("spawn plugin pictures");
+    }
+
+    pub(crate) fn capture_preview(&mut self, format: PluginFormat, id: &str) {
+        if supported(format) && let Some(info) = self.catalog.plugins.iter().find(|p| p.format == format && p.id == id) {
+            self.start_pictures(vec![info.clone()], true);
+        }
+    }
+
+    /// Only missing external editors, including instruments. Browsing never launches plugins.
     pub fn take_plugin_pictures(&mut self) {
-        if self.picture_run.is_some() {
-            return;
-        }
-        let todo: Vec<PluginInfo> = self.catalog.plugins.iter().filter(|p| !p.instrument && daw_host::supports(p.format) && path(p.format, &p.id).is_some_and(|f| !f.exists())).cloned().collect();
+        let todo: Vec<_> = self.catalog.plugins.iter().filter(|p| missing(p)).cloned().collect();
         if todo.is_empty() {
-            self.notice = Some("Every plugin has a picture already".into());
-            return;
+            self.notice = Some("No missing plugin previews".into());
+        } else {
+            self.start_pictures(todo, false);
         }
-        self.notice = Some(format!("Taking pictures of {} plugin(s)…", todo.len()));
-        self.picture_run = Some(take_all(todo));
     }
 
     /// Show pictures as they're taken. Returns whether any were.
     pub fn pictures_poll(&mut self) -> bool {
-        let Some(rx) = &self.picture_run else { return false };
-        let mut any = false;
-        while let Ok(p) = rx.try_recv() {
-            any = true;
-            match p {
-                Progress::Took(f, id) => self.pictures.forget(f, &id),
-                Progress::Done { took, failed } => {
+        let Some(run) = &mut self.picture_run else { return false };
+        let mut changed = false;
+        loop {
+            match run.rx.try_recv() {
+                Ok(Progress::Checking(i, name)) => { run.current = i; run.name = name; }
+                Ok(Progress::Took(f, id)) => self.pictures.forget(f, &id),
+                Ok(Progress::Done { took, failed }) => {
+                    let title = if run.canceled() { "Preview capture canceled" } else { "Plugin previews" };
+                    self.notice = Some(format!("{title} · {took} saved · {failed} failed"));
                     self.picture_run = None;
-                    self.notice = Some(match failed {
-                        0 => format!("Took {took} plugin picture(s)"),
-                        f => format!("Took {took} plugin picture(s); {f} couldn't be taken"),
-                    });
-                    break;
+                    return true;
                 }
+                Err(TryRecvError::Disconnected) => {
+                    self.picture_run = None;
+                    self.notice = Some("Preview capture stopped unexpectedly".into());
+                    return true;
+                }
+                Err(TryRecvError::Empty) => return changed,
             }
+            changed = true;
         }
-        any
     }
 
-    /// Keep pictures of plugin windows the user has open. Returns whether any were kept.
     pub fn keep_editor_pictures(&mut self) -> bool {
         let Some(engine) = self.engine.as_mut() else { return false };
         let taken = engine.take_pictures();
@@ -235,6 +273,22 @@ impl crate::app::State {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn missing_previews_include_instruments_and_preserve_existing_files() {
+        let plugin = PluginInfo {
+            format: PluginFormat::Vst3, id: "test-preview-synth".into(), instrument: true,
+            name: "Test synth".into(), path: Default::default(), vendor: String::new(), version: String::new(),
+        };
+        if !supported(plugin.format) { return; }
+        assert!(missing(&plugin));
+        let picture = || Picture { width: 3, height: 2, rgba: vec![255; 24] };
+        let path = save(plugin.format, &plugin.id, picture()).unwrap();
+        assert!(!missing(&plugin));
+        save(plugin.format, &plugin.id, picture()).unwrap();
+        assert!(load(&path).is_some());
+        assert!(!supported(PluginFormat::Js));
+    }
 
     #[test]
     fn pictures_shrink_by_averaging_blocks() {

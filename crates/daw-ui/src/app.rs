@@ -323,7 +323,7 @@ pub struct State {
     pub pictures: crate::pictures::Pictures,
     pub video: crate::video::Monitor,
     pub thumbs: crate::video::Thumbs,
-    pub picture_run: Option<std::sync::mpsc::Receiver<crate::pictures::Progress>>,
+    pub picture_run: Option<crate::pictures::Run>,
     pub selection: Option<(f64, f64)>,
     /// A marker being dragged and how far, in points.
     /// The marker, region or tempo marker being dragged.
@@ -3544,6 +3544,14 @@ pub fn run(options: Options) {
             ("render-progress", crate::demo::render_progress),
             ("render-done", crate::demo::render_done),
             ("big", crate::demo::big),
+            ("fx-picker", |s| {
+                crate::demo::items(s);
+                if let Some(path) = crate::plugins::catalog_path() {
+                    s.catalog = daw_engine::daw_host::Catalog::load(&path);
+                }
+                s.open_fx_picker(Some(s.project.tracks[0].id), &mut Tx::default());
+                s.fx_picker.as_mut().unwrap().query = TextEdit::new("Archetype");
+            }),
             ("plugin-scan", |s| {
                 crate::demo::items(s);
                 s.scan_progress = Some(crate::plugins::ScanProgress { completed: 37, total: 64, skippable: true, file: "WaveShell1-VST3 17.2_x64.vst3".into() });

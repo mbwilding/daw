@@ -468,6 +468,7 @@ pub fn root(s: &State, z: Sizes) -> El {
             .children((z.chrome.height > 0.0).then(|| row().w_full().h(z.chrome.height).window_drag().fill(PANEL())
                 .pl(z.chrome.leading + 16.0).pr(z.chrome.trailing + 16.0).center_y().child(text(s.project.name.clone()).font(NAME).color(TEXT_2()).truncate())))
             .child(el().grow(1.0).min_h(0.0).w_full().child(editor))
+            .children(s.fx_picker.as_ref().filter(|p| p.window.is_none()).map(|p| fx_picker::view(s, p)))
             .children(s.scan_progress.as_ref().map(|scan| scan_card(s, scan, 20.0)));
     }
     let body = row()
@@ -598,6 +599,18 @@ pub fn root(s: &State, z: Sizes) -> El {
         root = root.child(import_settings::view(s, d));
     }
     let loading = s.project_io.progress();
+    if let Some(run) = &s.picture_run {
+        let bottom = if loading.is_some() || s.notice.is_some() { 84.0 } else { 20.0 };
+        let bottom = bottom + if s.scan_progress.is_some() { 132.0 } else { 0.0 };
+        root = root.child(col().key("preview-progress").pin(None, None, Some(20.), Some(bottom))
+            .radius(10.).fill(PANEL()).border(1., fg(0.12)).padding(14.).gap(6.)
+            .child(row().w(350.).center_y()
+                .child(text(format!("Plugin previews   {} / {}", run.current, run.total)).font(NAME).color(TEXT()).grow(1.))
+                .child(crate::kit::text_button("cancel-previews", if run.canceled() { "Canceling…" } else { "Cancel" }, None)
+                    .on_press(|s: &mut State| { if let Some(r) = &s.picture_run { r.cancel(); } })))
+            .child(text(run.name.clone()).font(SMALL).color(TEXT_2()).max_w(350.).truncate())
+            .child(el().h(3.).w(350. * run.current as f32 / run.total.max(1) as f32).radius(1.5).fill(CYAN())));
+    }
     if let Some(scan) = &s.scan_progress {
         let bottom = if loading.is_some() || s.notice.is_some() { 84.0 } else { 20.0 };
         root = root.child(scan_card(s, scan, bottom));
