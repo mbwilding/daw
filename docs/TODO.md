@@ -2,6 +2,16 @@
 
 Captured December 14, 2026. Check items off after verifying the behavior. Start with the render crash and recording inputs.
 
+## Project backups and recovery
+
+- [ ] Add REAPER-style backups for saved projects. Preserve the previous good `.daw` on save and offer timestamped versions, a backup folder and retention limits in searchable app settings. Keep crash recovery separate. Test restoring media links from another folder and handling interrupted saves without losing the last good copy.
+- [ ] Add cleanup to **File > Recover projects**. Show project names, dates and sizes, and let users review and discard selected stale snapshots. Offer automatic cleanup of superseded copies. Protect active tabs, other running instances and the last unsaved copy. Never delete project files, saved backups or media during recovery cleanup.
+
+## Custom icons
+
+- [ ] Store original SVG icons locally in the repository and embed them in the executable at build time. Use the shared icon controls for theme colors and hover, selected and disabled states. Verify the standalone Windows executable works without an assets folder.
+- [ ] Design matching Straight, Triplet and Dotted snap icons using a plain note, a triplet bracket with a 3, and a dotted note. Keep the existing selector, tooltips, accessible names and divisions through 1/128. Check legibility at compact sizes in both themes and at different display scales.
+
 ## Stability and audio
 
 - [x] Flag unavailable plugins beside track names and show hover help after one second across DAW windows.
