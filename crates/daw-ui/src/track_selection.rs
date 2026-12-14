@@ -151,6 +151,7 @@ impl State {
 
     /// A click on track `id` with `mods` held.
     pub fn click_track(&mut self, id: TrackId, mods: Mods) {
+        self.points = None;
         self.item = None;
         self.master_picked = false;
         if mods.shift

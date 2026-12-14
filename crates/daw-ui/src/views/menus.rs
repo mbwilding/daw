@@ -237,13 +237,16 @@ fn file_menu(s: &State) -> PopupMenu {
 
 fn edit_menu(s: &State) -> PopupMenu {
     let has = s.selected.is_some();
+    let lane = s.automation_focus();
+    let can_copy = lane.map_or(s.item.is_some() || has, |lane| !s.picked_points(lane).is_empty());
+    let can_paste = if lane.is_some() { s.can_paste_points() } else { !s.item_clipboard.is_empty() || !s.track_clipboard.is_empty() || s.clipboard.has(crate::clipboard::ARRANGE) };
     PopupMenu::new()
         .item(item("undo", &s.history.undo_label().map(|l| format!("Undo {l}")).unwrap_or("Undo".into())).enabled(s.history.undo_label().is_some()))
         .item(item("redo", &s.history.redo_label().map(|l| format!("Redo {l}")).unwrap_or("Redo".into())).enabled(s.history.redo_label().is_some()))
         .separator()
-        .item(item("item-cut", "Cut items or tracks").enabled(s.item.is_some() || has))
-        .item(item("item-copy", "Copy items or tracks").enabled(s.item.is_some() || has))
-        .item(item("item-paste", "Paste items or tracks").enabled(!s.item_clipboard.is_empty() || !s.track_clipboard.is_empty() || s.clipboard.has(crate::clipboard::ARRANGE)))
+        .item(item("item-cut", if lane.is_some() { "Cut automation points" } else { "Cut items or tracks" }).enabled(can_copy))
+        .item(item("item-copy", if lane.is_some() { "Copy automation points" } else { "Copy items or tracks" }).enabled(can_copy))
+        .item(item("item-paste", if lane.is_some() { "Paste automation points" } else { "Paste items or tracks" }).enabled(can_paste))
         .item(item("items-select-all", "Select all items"))
         .item(item("split-selection", "Split items at time selection").enabled(s.selection.is_some()))
         .item(item("loop-set-start", "Set loop start point"))

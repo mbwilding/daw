@@ -77,6 +77,7 @@ impl State {
 
     /// A click on item `r` with `mods`, as tracks and notes take one.
     pub fn click_item(&mut self, r: ItemRef, mods: Mods) {
+        self.points = None;
         let Some(id) = self.item(r).map(|i| i.id) else { return };
         self.marks_picked.clear();
         let mut now: Vec<ItemId> = self.selected_items().iter().filter_map(|&x| self.item(x).map(|i| i.id)).collect();

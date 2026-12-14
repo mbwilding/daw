@@ -22,6 +22,9 @@ impl State {
     /// REAPER's copy, cut and paste: items while any are selected, the selected tracks while
     /// none are.
     pub fn copy_focused(&mut self) {
+        if self.automation_focus().is_some() {
+            return self.copy_points(false);
+        }
         if self.item.is_some() {
             self.copy_items();
             return;
@@ -37,6 +40,9 @@ impl State {
     }
 
     pub fn cut_focused(&mut self) {
+        if self.automation_focus().is_some() {
+            return self.copy_points(true);
+        }
         if self.item.is_some() {
             return self.cut_items();
         }
@@ -50,6 +56,9 @@ impl State {
     }
 
     pub fn paste_focused(&mut self) {
+        if let Some(lane) = self.automation_focus() {
+            return self.paste_points(lane, self.cursor);
+        }
         match self.clipboard.read::<(Vec<Copied>, Vec<Track>)>(crate::clipboard::ARRANGE) {
             Ok(Some((items, tracks))) => {
                 if items.iter().any(|c| c.row > 65535 || !c.after.is_finite()) {

@@ -111,6 +111,79 @@ impl State {
         self.points = Some(Picked { lane, points, item: self.item, track: self.selected, marquee: None });
     }
 
+    /// An empty selection after a cut still targets the same envelope for paste.
+    pub fn automation_focus(&self) -> Option<LaneId> {
+        let lane = self.picked()?.lane;
+        self.envelope_bounds(lane).map(|_| lane)
+    }
+
+    fn envelope_bounds(&self, lane: LaneId) -> Option<(f64, f64)> {
+        match lane {
+            LaneId::Tempo => None,
+            LaneId::Auto(id, i) => self.project.lanes(id)?.get(i).map(|_| (0.0, f64::INFINITY)),
+            LaneId::AutoItem(id, i, k) => {
+                let item = self.auto_item(id, i, k)?;
+                Some((item.position, item.position + item.span))
+            }
+            LaneId::Take(id, item, kind) => {
+                let it = self.project.track(id)?.items.iter().find(|it| it.id == item)?;
+                it.envelope(kind)?;
+                Some((it.position, it.end()))
+            }
+        }
+    }
+
+    pub fn copy_points(&mut self, cut: bool) {
+        let Some(lane) = self.automation_focus() else { return };
+        let base = self.lane_points(lane);
+        let mut points: Vec<_> = self.picked_points(lane).iter().filter_map(|&i| base.get(i).copied()).collect();
+        points.sort_by(|a, b| a.at.total_cmp(&b.at));
+        let Some(start) = points.first().map(|p| p.at) else { return };
+        for p in &mut points { p.at -= start; }
+        self.clipboard.publish(crate::clipboard::AUTOMATION, &points, &mut self.notice);
+        self.clipboard.automation = points;
+        if cut {
+            self.delete_points();
+            self.pick_points(lane, Vec::new());
+        }
+    }
+
+    pub fn can_paste_points(&self) -> bool {
+        !self.clipboard.automation.is_empty() || self.clipboard.has(crate::clipboard::AUTOMATION)
+    }
+
+    pub fn paste_points(&mut self, lane: LaneId, at: f64) {
+        let Some((from, to)) = self.envelope_bounds(lane) else { return };
+        let mut pasted: Vec<Point> = match self.clipboard.read(crate::clipboard::AUTOMATION) {
+            Ok(Some(points)) => points,
+            Ok(None) => self.clipboard.automation.clone(),
+            Err(e) => { self.notice = Some(format!("Couldn't paste automation: {e}")); return }
+        };
+        let spec = self.lane_spec(lane);
+        for p in &mut pasted {
+            p.at += at;
+            if !p.at.is_finite() || !p.value.is_finite() || !p.tension.is_finite() || !(from..=to).contains(&p.at) {
+                self.notice = Some("The automation points don't fit in this envelope".into());
+                return;
+            }
+            p.value = p.value.clamp(spec.min, spec.max);
+            if spec.toggle {
+                p.value = p.value.round();
+                p.shape = Ease::Square;
+            }
+        }
+        pasted.sort_by(|a, b| a.at.total_cmp(&b.at));
+        let Some((a, b)) = pasted.first().zip(pasted.last()) else { return };
+        // Replace just the pasted span, including points coincident with its ends.
+        let mut pts = self.lane_points(lane).into_owned();
+        let first = pts.partition_point(|p| p.at < a.at - 1e-9);
+        let end = pts.partition_point(|p| p.at <= b.at + 1e-9);
+        let picked = (first..first + pasted.len()).collect();
+        pts.splice(first..end, pasted);
+        self.lane_set(lane, pts, Gesture::Step);
+        self.pick_points(lane, picked);
+    }
+
     /// Remove the picked points, all but a first one that has to stay. Returns whether any were.
     pub fn delete_points(&mut self) -> bool {
         let Some(p) = self.picked().filter(|p| !p.points.is_empty()) else { return false };
@@ -737,6 +810,12 @@ fn context(s: &mut State, lane: LaneId, e: PointerEvent, tx: &mut Tx) {
     }
     let t = &s.project.tempo;
     let mut menu = shape_menu(current, !removable.is_empty(), removable.len());
+    if lane != LaneId::Tempo {
+        menu = menu.separator()
+            .item(PopupItem::new("item-copy", "Copy automation points").enabled(!s.picked_points(lane).is_empty()))
+            .item(PopupItem::new("item-cut", "Cut automation points").enabled(!s.picked_points(lane).is_empty()))
+            .item(PopupItem::new("item-paste", "Paste automation points here").enabled(s.can_paste_points()));
+    }
     let bar = f.bar(e.x).floor().max(0.0);
     let bar_qn = t.qn_at_bar(bar);
     let here_qn = match spec.axis {
@@ -762,7 +841,11 @@ fn context(s: &mut State, lane: LaneId, e: PointerEvent, tx: &mut Tx) {
     tx.popup_menu(crate::keys::hint(&s.settings, menu), e.window(), move |s: &mut State, picked, _| {
         let Some(picked) = picked else { return };
         let mut pts = s.lane_points(lane).into_owned();
-        if picked == "edit-point" {
+        if picked == "item-copy" || picked == "item-cut" {
+            s.copy_points(picked == "item-cut");
+        } else if picked == "item-paste" {
+            s.paste_points(lane, at);
+        } else if picked == "edit-point" {
             if let Some(&i) = shaped.first() {
                 s.open_point_editor(lane, i);
             }
@@ -795,7 +878,7 @@ fn context(s: &mut State, lane: LaneId, e: PointerEvent, tx: &mut Tx) {
 
 /// Delete takes away the picked points and Escape lets them go.
 pub fn on_key(s: &mut State, e: &rune_ui::KeyEvent) -> bool {
-    if s.picked().is_none_or(|p| p.points.is_empty()) {
+    if s.picked().is_none() {
         return false;
     }
     match e.key {
@@ -1114,6 +1197,41 @@ mod tests {
         assert!((after[3] - before[3] - moved).abs() < 1e-9 && after[2] == before[2] && after[0] == 0.0, "both picked points move by as much: {before:?} {after:?}");
         assert!(on_key(&mut rt.state, &rune_ui::KeyEvent { key: rune_ui::Key::Delete, mods: rune_ui::Mods::default() }));
         assert_eq!(rt.state.lane_points(LaneId::Tempo).len(), 3, "Delete takes away the picked points");
+    }
+
+    #[test]
+    fn automation_shortcuts_preserve_shape_and_timing_and_cut_keeps_focus() {
+        let mut s = State::new();
+        crate::demo::items(&mut s);
+        let id = s.project.tracks[0].id;
+        s.add_lane(id, daw_core::Target::Volume);
+        let lane = LaneId::Auto(Some(id), 0);
+        let a = Point { shape: Ease::Square, tension: 0.4, ..Point::new(1.0, -12.0) };
+        let b = Point::new(2.5, -6.0);
+        s.lane_set(lane, vec![a, b, Point::new(4.0, -3.0), Point::new(6.0, -9.0)], Gesture::Step);
+        s.pick_points(lane, vec![1, 0]);
+        s.cursor = 4.0;
+        let mut rt = crate::cursor::window(s);
+        rt.on_key = Some(crate::app::on_key);
+        let mut time = 0.0;
+        let mut key = |rt: &mut rune_ui::Runtime<State>, ch| {
+            rt.key(rune_ui::KeyEvent { key: rune_ui::Key::Command(ch), mods: crate::cursor::mods(true, false, false) });
+            time += 0.1;
+            rt.frame(time);
+        };
+        key(&mut rt, 'c');
+        key(&mut rt, 'v');
+        assert_eq!(rt.state.lane_points(lane).as_ref(), &[a, b, Point { at: 4.0, ..a }, Point { at: 5.5, ..b }, Point::new(6.0, -9.0)]);
+        assert_eq!(rt.state.picked_points(lane), &[2, 3]);
+        key(&mut rt, 'x');
+        assert_eq!(rt.state.lane_points(lane).len(), 3);
+        rt.update(|s, _| s.cursor = 8.0);
+        key(&mut rt, 'v');
+        assert_eq!(rt.state.lane_points(lane)[3], Point { at: 8.0, ..a });
+        rt.update(|s, _| s.undo());
+        assert_eq!(rt.state.lane_points(lane).len(), 3);
+        rt.update(|s, _| s.click_track(id, Default::default()));
+        assert_eq!(rt.state.automation_focus(), None);
     }
 
     #[test]

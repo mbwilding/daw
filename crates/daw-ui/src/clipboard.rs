@@ -4,6 +4,7 @@ use serde::{Serialize, de::DeserializeOwned};
 use std::{fs, io::{self, Read, Write}, path::PathBuf, time::{SystemTime, UNIX_EPOCH}};
 
 pub(crate) const ARRANGE: &str = "arrange";
+pub(crate) const AUTOMATION: &str = "automation";
 pub(crate) const FX: &str = "fx";
 pub(crate) const NOTES: &str = "notes";
 
@@ -11,12 +12,13 @@ pub(crate) struct Clipboard {
     root: Option<PathBuf>,
     session: [u8; 16],
     pub foreign_tracks: bool,
+    pub automation: Vec<daw_core::Point>,
 }
 
 impl Default for Clipboard {
     fn default() -> Self {
         let root = if cfg!(test) { None } else { crate::dirs::cache().map(|d| d.with_file_name("clipboard-v1")) };
-        let mut clipboard = Self { root, session: [0; 16], foreign_tracks: false };
+        let mut clipboard = Self { root, session: [0; 16], foreign_tracks: false, automation: Vec::new() };
         clipboard.new_project();
         clipboard
     }
@@ -95,6 +97,12 @@ mod tests {
             s.add_fx(Some(id), "Compressor");
             s.fx_command(FxCmd::CopyAll);
             assert!(s.clipboard.has(FX), "{:?}", s.notice);
+            s.add_lane(id, daw_core::Target::Volume);
+            let lane = crate::views::curve::LaneId::Auto(Some(id), 0);
+            s.lane_set(lane, vec![daw_core::Point::new(2.0, -6.0)], crate::kit::Gesture::Step);
+            s.pick_points(lane, vec![0]);
+            s.copy_focused();
+            assert!(s.clipboard.has(AUTOMATION), "{:?}", s.notice);
             return;
         }
         let dir = daw_core::scratch::path("clipboard");
@@ -114,6 +122,10 @@ mod tests {
         s.new_midi_item();
         s.paste_notes();
         assert_eq!(s.note_clipboard.len(), 1);
+        s.add_lane(id, daw_core::Target::Volume);
+        let lane = crate::views::curve::LaneId::Auto(Some(id), 0);
+        s.paste_points(lane, 5.0);
+        assert!(s.lane_points(lane).contains(&daw_core::Point::new(5.0, -6.0)));
         fs::remove_dir_all(dir).unwrap();
     }
 
