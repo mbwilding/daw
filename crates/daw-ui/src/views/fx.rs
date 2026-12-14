@@ -518,9 +518,14 @@ fn plugin_body(s: &State, owner: Option<TrackId>, slot: usize, f: &FxSlot) -> El
         return col().gap(6.0).child(text(problem.to_string()).font(SMALL).color(AMBER_TEXT()).wrap()).child(text("Its saved settings stay in the project for when it's back.").font(SMALL).color(FAINT())).children(locate).children(again).children(code);
     }
     let apart = f.plugin.as_ref().is_some_and(|r| r.sandboxed);
-    let apart = text_button("fx-plugin-apart", "Own process", apart.then(VIOLET))
-        .help("Run it in a process of its own, so a crash there leaves the rest running")
-        .on_press(move |s: &mut State| s.set_plugin_sandboxed(owner, slot, !apart));
+    let protected = !apart && f.plugin.as_ref().and_then(|r| s.engine.as_ref()?.plugin_ref(r.instance)?.process_id()).is_some();
+    let apart = if protected {
+        text_button("fx-plugin-apart", "Protected", Some(TEAL())).help("Running in a separate process under app crash protection")
+    } else {
+        text_button("fx-plugin-apart", "Own process", apart.then(VIOLET))
+            .help("Run it in a process of its own, so a crash there leaves the rest running")
+            .on_press(move |s: &mut State| s.set_plugin_sandboxed(owner, slot, !apart))
+    };
     let r = f.plugin.as_ref();
     let vendor = r.map(|r| r.vendor.clone()).filter(|v| !v.is_empty());
     let about = text(vendor.map_or(f.format.label().to_string(), |v| format!("{v} · {}", f.format.label()))).font(SMALL).color(FAINT()).grow(1.0);

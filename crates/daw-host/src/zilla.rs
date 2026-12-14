@@ -5,7 +5,7 @@ use crate::Format;
 use daw_core::PluginRef;
 use std::path::Path;
 
-const CLASS: &str = "ABCDEF019182FAEB4747444C47535A32";
+pub(crate) const CLASS: &str = "ABCDEF019182FAEB4747444C47535A32";
 
 fn after(bytes: &[u8], key: &[u8]) -> Option<usize> {
     bytes
@@ -102,6 +102,13 @@ mod tests {
     use super::*;
 
     #[test]
+    fn worker() {
+        if std::env::var_os("DAW_ZILLA_TEST_WORKER").is_some() {
+            std::process::exit(crate::sandbox::serve());
+        }
+    }
+
+    #[test]
     #[ignore = "requires DAW_QA_RPP, DAW_QA_CATALOG and GGD Studio Cabs Zilla 1.5"]
     fn hiron_zilla_restores_only_after_relinking() {
         use std::path::PathBuf;
@@ -109,8 +116,18 @@ mod tests {
             daw_core::rpp::load(&PathBuf::from(std::env::var_os("DAW_QA_RPP").unwrap())).unwrap();
         let catalog =
             crate::Catalog::load(&PathBuf::from(std::env::var_os("DAW_QA_CATALOG").unwrap()));
-        let path = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../daw-assets/src/impulses/ZillaCabDjent.wav");
+        crate::sandbox::set_launcher(|| {
+            let mut child = std::process::Command::new(std::env::current_exe().unwrap());
+            child
+                .args([
+                    "zilla::tests::worker",
+                    "--exact",
+                    "--nocapture",
+                    "--test-threads=1",
+                ])
+                .env("DAW_ZILLA_TEST_WORKER", "1");
+            child
+        });
         let mut live = Vec::new();
         for track in &project.tracks {
             for slot in &track.fx {
@@ -118,14 +135,32 @@ mod tests {
                     continue;
                 };
                 let info = catalog.resolve(slot.format, r).unwrap();
-                let mut plugin = crate::load(&info).unwrap();
-                let error = plugin.restore(r).unwrap_err();
+                let mut plugin = crate::load_sandboxed(&info).unwrap();
+                assert!(plugin.process_id().is_some());
+                // Reproduce the broken reference only in memory, then relink
+                // to the fixture's real IR and check the exact original bytes.
+                let mut bytes = r.state["processor"].as_bytes().to_vec();
+                let (range, path) = path_range(&bytes, 1).unwrap();
+                let path = PathBuf::from(path);
+                assert!(
+                    path.is_file(),
+                    "Hiron needs its linked custom IR at {path:?}"
+                );
+                bytes.splice(range, [1, 2, 5, 0]);
+                let mut missing = r.duplicate();
+                missing.state.insert(
+                    "processor".into(),
+                    daw_core::plugin::Blob::from_bytes(&bytes),
+                );
+                let error = plugin.restore(&missing).unwrap_err();
                 assert_eq!(problem_channel(&error.0), Some(1));
-                let mut fixed = relink(r, 1, &path).unwrap();
+                let mut fixed = relink(&missing, 1, &path).unwrap();
+                assert_eq!(fixed.state, r.state);
                 plugin.restore(&fixed).unwrap();
                 let mut audio = plugin
                     .activate(48000., 256, track.channels as usize)
                     .unwrap();
+                audio.set_patience(std::time::Duration::from_secs(2));
                 let mut buf = [0.; 512];
                 buf[..2].fill(1.);
                 let mut energy = 0.;

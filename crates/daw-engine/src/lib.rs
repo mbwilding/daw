@@ -100,6 +100,7 @@ pub struct Engine {
     opening: Option<Opening>,
     /// Why a plugin slot couldn't start, by instance key, until the catalog changes.
     failed: HashMap<u64, String>,
+    stopped_plugins: Vec<u64>,
     latency: usize,
     /// Frames of plugin latency from each track's sources to its output.
     track_latency: HashMap<TrackId, usize>,
@@ -248,7 +249,8 @@ fn start_plugin(catalog: &daw_host::Catalog, slot: &daw_core::FxSlot, (rate, cha
         return Err(format!("{} plugins can't be hosted here", slot.format.label()));
     }
     let info = catalog.resolve(slot.format, r).ok_or_else(|| format!("{} isn't installed", slot.name))?;
-    let mut p = if r.sandboxed { daw_host::load_sandboxed(&info) } else { daw_host::load(&info) }.map_err(|e| e.0)?;
+    let startup = daw_host::protection::begin(&info, r.sandboxed);
+    let mut p = if startup.isolated { daw_host::load_sandboxed(&info) } else { daw_host::load(&info) }.map_err(|e| e.0)?;
     p.restore(r).map_err(|e| e.0)?;
     let run = restart(&mut p, (rate, channels, factor), offline)?;
     Ok((p, run))
@@ -337,6 +339,7 @@ fn parts(project: &Project, info: DeviceInfo) -> Parts {
         plugins: HashMap::new(),
         opening: None,
         failed: HashMap::new(),
+        stopped_plugins: Vec::new(),
         latency: 0,
         track_latency: HashMap::new(),
         costs: perf::Costs::default(),
@@ -804,6 +807,7 @@ impl Engine {
             if p.crashed() && !self.failed.contains_key(&key) {
                 log::warn!("{} stopped in its own process", p.info().name);
                 self.failed.insert(key, CRASHED.into());
+                self.stopped_plugins.push(key);
             }
             if p.take_dirty() {
                 self.stale.insert(key);
@@ -931,6 +935,11 @@ impl Engine {
     /// Whether the plugin's own process stopped, so its sound is passed by.
     pub fn plugin_crashed(&self, key: u64) -> bool {
         self.failed.get(&key).is_some_and(|e| e == CRASHED)
+    }
+
+    /// Newly stopped workers, reported once on the control thread.
+    pub fn take_stopped_plugins(&mut self) -> Vec<u64> {
+        std::mem::take(&mut self.stopped_plugins)
     }
 
     /// Instances that failed to load or stopped responding in the current graph.

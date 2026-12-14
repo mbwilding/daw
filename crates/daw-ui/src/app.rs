@@ -416,6 +416,7 @@ pub struct State {
     pub(crate) plugin_scan_again: Option<crate::plugins::PendingScan>,
     pub import_report: Option<Vec<String>>,
     pub report_open: bool,
+    pub(crate) plugin_status: views::plugin_status::Status,
     pub settings_import: Option<views::import_settings::Dialog>,
     pub plugin_panel: Option<views::fx::PluginPanel>,
     /// The focused plugin's own editor, inside the FX panel.
@@ -824,6 +825,7 @@ impl State {
             plugin_scan_again: None,
             import_report: None,
             report_open: false,
+            plugin_status: Default::default(),
             settings_import: None,
             plugin_panel: None,
             embedded: Default::default(),
@@ -1559,6 +1561,7 @@ impl State {
         self.path = path;
         self.import_report = None;
         self.report_open = false;
+        self.plugin_status = Default::default();
         self.missing = None;
         self.project_io.replaced();
         self.autosave.replaced();
@@ -1674,6 +1677,7 @@ impl State {
         let found = opened.found;
         self.install_project(opened.project, opened.path, interactive);
         self.import_report = opened.report;
+        self.plugin_status.pending = interactive;
         self.missing = views::missing::Missing::new(opened.missing);
         if !found.is_empty() {
             self.history.touch();
@@ -1935,7 +1939,7 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
     if s.tuning() || s.correction.busy() { tx.wake_at(t + 0.04); }
     let asked = crate::mcp::answer(s, tx);
     let view = s.view;
-    let rebuild = tick(s, t) | asked | midi | s.js_gfx_poll(t, Some(tx));
+    let rebuild = tick(s, t) | asked | midi | s.js_gfx_poll(t, Some(tx)) | views::plugin_status::poll(s);
     // Move every timeline layer on the same frame, as for manual scrolling.
     if s.view != view { tx.instant(); }
     if let Some(due) = s.js_gfx.due() {
@@ -2207,6 +2211,10 @@ pub(crate) fn on_key_capture(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
     }
     if tx.text_focused() || s.actions.is_some() || s.fx_picker.is_some() || s.note_tool.is_some() || s.custom.is_some() {
         return false;
+    }
+    if e.key == Key::Escape && s.plugin_status.open {
+        s.plugin_status.open = false;
+        return true;
     }
     if e.key == Key::Enter && e.mods == rune_ui::Mods::default() && s.dialog_open() {
         return !tx.key_repeat() && s.dialog_enter();
@@ -3530,6 +3538,16 @@ pub fn run(options: Options) {
             ("render-progress", crate::demo::render_progress),
             ("render-done", crate::demo::render_done),
             ("big", crate::demo::big),
+            ("plugin-status", |s| {
+                crate::demo::items(s);
+                for (i, t) in s.project.tracks.iter_mut().enumerate() {
+                    for name in ["Studio Compressor", "Room Echo", "Tape Delay", "Wide Chorus", "Studio Equalizer"].into_iter().skip(i) {
+                        let r = daw_core::PluginRef::new(name, "", None);
+                        t.fx.push(daw_core::FxSlot::plugin(name, daw_core::PluginFormat::Vst3, r));
+                    }
+                }
+                s.plugin_status.open = true;
+            }),
             ("settings-search", |s| {
                 crate::demo::items(s);
                 s.actions = Some(crate::views::actions::Actions { query: TextEdit::new("track preview"), settings: true, ..Default::default() });

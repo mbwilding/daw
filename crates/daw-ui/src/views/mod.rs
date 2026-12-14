@@ -85,6 +85,7 @@ pub mod strip;
 pub mod missing;
 pub mod import_settings;
 pub mod import_report;
+pub(crate) mod plugin_status;
 pub mod track_colors;
 pub mod save;
 pub mod toolbar;
@@ -240,7 +241,7 @@ impl State {
     pub fn dialog_open(&self) -> bool {
         self.fx_expanded || self.metronome_open
             || self.transient_dialog
-            || self.report_open
+            || self.report_open || self.plugin_status.open
             || self.settings_import.is_some()
             || self.prefs.is_some()
             || self.split_dialog
@@ -274,6 +275,7 @@ impl State {
     /// Enter in a dialog presses its default button, as REAPER's dialogs do: the topmost
     /// dialog's OK, Split or Close. False when the topmost dialog has none.
     pub fn dialog_enter(&mut self) -> bool {
+        if self.plugin_status.open { self.plugin_status.open = false; return true; }
         if self.metronome_open {
             self.metronome_open = false;
         } else if self.transient_dialog {
@@ -560,6 +562,7 @@ pub fn root(s: &State, z: Sizes) -> El {
     if let Some(m) = s.midi_imports.front() {
         root = root.child(midi_import::view(m));
     }
+    if s.plugin_status.open { root = root.child(plugin_status::view(s)); }
     if s.report_open { root = root.child(import_report::view(s)); }
     if let Some(d) = &s.settings_import {
         root = root.child(import_settings::view(s, d));

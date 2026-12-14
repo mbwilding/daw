@@ -167,7 +167,7 @@ fn chain_json(s: &State, owner: Option<TrackId>) -> Value {
                 "bypass": f.bypass,
                 "problem": s.plugin_problem(f),
                 "crashed": s.plugin_crashed(f),
-                "own_process": f.plugin.as_ref().is_some_and(|r| r.sandboxed),
+                "own_process": f.plugin.as_ref().is_some_and(|r| r.sandboxed || s.engine.as_ref().and_then(|e| e.plugin_ref(r.instance)?.process_id()).is_some()),
                 "oversample": f.oversample,
                 "container_oversample": f.container_oversample,
             })

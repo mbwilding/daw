@@ -371,6 +371,9 @@ fn plugins(s: &State) -> Vec<Row> {
         button("rescan-plugins", s.rescan_label()).enabled(s.plugin_scan.is_none() || (s.plugin_scan_quiet && s.plugin_scan_again != Some(crate::plugins::PendingScan::Full))),
         button("retry-failed-plugins", &format!("Retry failed ({})", s.catalog.failed.len())).enabled(s.plugin_scan.is_none() && !s.catalog.failed.is_empty()),
         button("plugin-pictures", if s.picture_run.is_some() { "Taking plug-in pictures…" } else { "Take plug-in pictures" }).enabled(s.picture_run.is_none()),
+        Row::Group("Crash protection"),
+        toggle("isolate-plugins", "Run all external plugins in separate processes", s.settings.isolate_plugins),
+        Row::Note("Applies on the next load. Automatic protection isolates known risks and interrupted startups. Separate processes can increase CPU use and limit communication between instances."),
         Row::Group("Plugin paths"),
         Row::Note("Browse or paste full folder paths separated by semicolons. Startup checks new and changed plugins. Standard system folders are always scanned."),
         Row::Field { id: VST.into(), title: "VST2 / VST3 paths".into(), value: String::new(), secret: false },
@@ -530,6 +533,7 @@ impl State {
                 was.sizes = std::mem::take(&mut self.settings.sizes);
                 let unregister = registered && was.leave_daw_files;
                 self.settings = was;
+                if self.settings_loaded { crate::plugins::configure_protection(self.settings.isolate_plugins); }
                 if rescan { self.plugin_folders_changed(); }
                 if unregister || (!registered && !self.settings.leave_daw_files) {
                     self.settings.leave_daw_files = !self.settings.leave_daw_files;

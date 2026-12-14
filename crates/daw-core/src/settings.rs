@@ -73,6 +73,8 @@ impl PluginFolders {
 pub struct Settings {
     #[serde(default, skip_serializing_if = "crate::serde_util::is_default")]
     pub plugin_folders: PluginFolders,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub isolate_plugins: bool,
     #[serde(default)]
     pub audio: AudioSettings,
     /// Each input device's channels as this machine uses them, by `host/device name`.

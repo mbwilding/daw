@@ -7,6 +7,7 @@ mod catalog;
 mod editor;
 mod library;
 mod plugin;
+pub mod protection;
 mod queue;
 mod run_loop;
 pub mod sandbox;

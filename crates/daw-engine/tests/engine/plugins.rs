@@ -353,6 +353,15 @@ fn a_plugin_in_its_own_process_renders_the_same_and_its_crash_is_reported() {
         std::thread::sleep(std::time::Duration::from_millis(10));
     }
     assert!(engine.plugin_error(key).is_some());
+    assert_eq!(engine.take_stopped_plugins(), [key]);
+    engine.poll();
+    assert!(engine.take_stopped_plugins().is_empty());
+    engine.reload_plugins(&mut project, &[key]);
+    engine.sync(&project, |_| Some(source.clone()));
+    let restored = engine.plugin(key).and_then(|p| p.process_id()).expect("worker restarted");
+    assert_ne!(restored, pid);
+    assert!(engine.plugin_error(key).is_none());
+    assert!(level(&mut proc).abs() > 0.);
 }
 
 #[test]

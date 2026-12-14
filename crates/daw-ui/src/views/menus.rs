@@ -211,6 +211,7 @@ fn file_menu(s: &State) -> PopupMenu {
         .item(item("example", "Open the example song"))
         .submenu("Recent projects", recent_menu(s))
         .item(item("find-missing", "Find missing media…"))
+        .item(item("plugin-status", "Plugin status\u{2026}"))
         .item(item("import-report", "Import report…").enabled(s.import_report.is_some()))
         .item(item("import-settings", "Import settings…"))
         .item(item("recover", "Recover unsaved changes").enabled(s.recovery.is_some()))
@@ -846,6 +847,8 @@ pub enum Cmd {
     TapTempo,
     Tuner,
     ShowTuner,
+    IsolatePlugins,
+    PluginStatus,
     TunerSetting(String),
     WaveSeconds(u8),
     WaveMono,
@@ -1353,6 +1356,8 @@ impl Cmd {
             "tap-tempo" => Cmd::TapTempo,
             "tuner" => Cmd::Tuner,
             "show-tuner" => Cmd::ShowTuner,
+            "plugin-status" => Cmd::PluginStatus,
+            "isolate-plugins" => Cmd::IsolatePlugins,
             "wave-mono" => Cmd::WaveMono,
             "wave-colors" => Cmd::WaveColors,
             "image-colors" => Cmd::ImageColors,
@@ -1941,6 +1946,15 @@ pub fn run(s: &mut State, cmd: Cmd) -> Ran {
         Cmd::PlayStop => s.play_stop(),
         Cmd::TapTempo => s.tap_tempo(),
         Cmd::Tuner => s.toggle_tuner(),
+        Cmd::PluginStatus => {
+            s.plugin_status.pending = false;
+            s.plugin_status.open = true;
+        }
+        Cmd::IsolatePlugins => {
+            s.settings.isolate_plugins = !s.settings.isolate_plugins;
+            if s.settings_loaded { crate::plugins::configure_protection(s.settings.isolate_plugins); }
+            s.save_settings();
+        }
         Cmd::ShowTuner => s.show_tuner(s.settings.hide_tuner),
         Cmd::TunerSetting(id) => crate::tuner::choose(s, &id),
         Cmd::WaveSeconds(n) => {

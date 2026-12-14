@@ -25,10 +25,16 @@ pub fn js_folder() -> Option<PathBuf> {
 /// Make the app's JS effects folder and tell the host about it. Call before loading the
 /// catalog or any plugin.
 pub fn init() {
+    let all = crate::dirs::settings().is_some_and(|p| daw_core::settings::Settings::load(&p).isolate_plugins);
+    configure_protection(all);
     if let Some(dir) = js_folder() {
         let _ = std::fs::create_dir_all(&dir);
         daw_host::set_js_folder(dir);
     }
+}
+
+pub(crate) fn configure_protection(all: bool) {
+    daw_host::protection::configure(crate::dirs::data().map(|p| p.join("plugin-startup")), all);
 }
 
 fn format_name(f: PluginFormat) -> String {
