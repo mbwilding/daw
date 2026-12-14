@@ -145,7 +145,7 @@ fn track_row(s: &State, t: &TrackCost, top: f32, rate: f64) -> El {
         Some(track) => (track.name.as_str(), track_rgb(track.color)),
         None => ("Master", TEXT_2()),
     };
-    let chain = s.chain(t.track);
+    let chain = s.project.chain_of(t.track).unwrap_or_default();
     let open = s.perf.open.contains(&t.track);
     let id = t.track;
     let chevron = if t.fx.is_empty() { el().w(12.0) } else { (if open { icon::CHEVRON_DOWN } else { icon::CHEVRON_RIGHT }).el(12.0, DIM()) };
@@ -175,9 +175,16 @@ fn track_row(s: &State, t: &TrackCost, top: f32, rate: f64) -> El {
         });
     let effects = open.then(|| {
         col().w_full().gap(1.0).children(t.fx.iter().map(|f| {
-            let fx = chain.get(f.slot).map_or("Effect", |c| c.name.as_str());
+            let effect = chain.get(f.slot).filter(|s| s.id == f.id)
+                .or_else(|| daw_core::container::find(chain, f.id));
+            let fx = effect.map_or("Effect", |c| c.name.as_str());
             let name = row().center_y().child(el().w(32.0)).child(text(fx).font(SMALL).color(TEXT_2()).truncate().min_w(0.0));
-            cells(name, against(f.cpu, top).key(format!("perf-fx-{}-{}", id.map_or(0, |id| id.0), f.slot)), percent(f.cpu), ms(f.latency, rate), String::new()).py(4.0)
+            let line = cells(name, against(f.cpu, top).key(format!("perf-fx-{}-{}", id.map_or(0, |id| id.0), f.slot)), percent(f.cpu), ms(f.latency, rate), String::new()).py(4.0);
+            if effect.is_some_and(|c| !c.is_container()) {
+                let fx_id = f.id;
+                line.hover_fill(fg(0.05)).role("button").label(format!("Open {fx} in a window"))
+                    .on_press(move |s: &mut State, tx: &mut rune_ui::Tx| s.open_perf_instance(id, fx_id, tx))
+            } else { line }
         }))
     });
     col().w_full().child(line).children(effects)
@@ -275,7 +282,7 @@ pub fn demo(s: &mut State) {
             cpu: [0.031, 0.012, 0.064, 0.008, 0.019][i % 5],
             latency: if n > 0 { 256 } else { 0 },
             compensation: if n > 0 { 0 } else { 256 },
-            fx: (0..n).map(|k| daw_engine::FxCost { slot: k, cpu: 0.01 + k as f32 * 0.006, latency: if k == 0 { 256 } else { 0 } }).collect(),
+            fx: (0..n).map(|k| daw_engine::FxCost { slot: k, id: s.project.track(id).unwrap().fx[k].id, cpu: 0.01 + k as f32 * 0.006, latency: if k == 0 { 256 } else { 0 } }).collect(),
         })
         .collect();
     tracks.push(TrackCost { track: None, cpu: 0.006, latency: 64, compensation: 0, fx: Vec::new() });
@@ -353,5 +360,11 @@ mod tests {
         let mut open = false;
         rt.update(|s, _| open = s.perf.open.contains(&Some(bass)));
         assert!(open, "pressing a track shows its effects");
+        let fx = crate::cursor::rect(&rt, &format!("perf-fx-{}-0", bass.0));
+        rt.pointer_down(fx[0] + 4.0, fx[1] + 3.0);
+        rt.pointer_up(fx[0] + 4.0, fx[1] + 3.0);
+        rt.frame(3.0);
+        assert_eq!(rt.state.dock, Panel::Performance);
+        assert_eq!(rt.state.popouts.len(), 1);
     }
 }

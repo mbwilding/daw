@@ -12,6 +12,8 @@ use std::time::Instant;
 pub struct FxCost {
     /// Its place in the chain.
     pub slot: usize,
+    /// Stable identity in the original chain, including nested effects.
+    pub id: u32,
     /// Share of one core it took since the last reading.
     pub cpu: f32,
     /// Frames of latency it reports.
@@ -57,7 +59,7 @@ struct Row {
     cell: usize,
     latency: usize,
     compensation: usize,
-    fx: Vec<(usize, usize)>,
+    fx: Vec<(usize, usize, u32)>,
 }
 
 /// The cells of the running graph and what each one is, kept by the engine.
@@ -79,7 +81,7 @@ impl Costs {
     pub fn of(g: &Graph, latency: &mut dyn FnMut(&Stage) -> usize) -> Costs {
         let mut fx = |chain: &[(usize, Stage)], over: &crate::graph::Overs| {
             let raw: Vec<usize> = chain.iter().map(|(_, s)| latency(s)).collect();
-            chain.iter().map(|(slot, _)| *slot).zip(over.reported(&raw)).collect::<Vec<_>>()
+            chain.iter().zip(over.reported(&raw)).zip(over.ids.iter()).map(|(((slot, _), latency), &id)| (*slot, latency, id)).collect::<Vec<_>>()
         };
         let mut rows: Vec<Row> = g.nodes.iter().map(|n| Row { track: Some(n.track), cell: n.cost, latency: 0, compensation: n.compensation, fx: fx(&n.fx, &n.over) }).collect();
         rows.push(Row { track: None, cell: g.master_cost, latency: 0, compensation: 0, fx: fx(&g.master_fx, &g.master_over) });
@@ -89,14 +91,14 @@ impl Costs {
         Costs { cells: g.costs.clone(), seen: vec![0; g.costs.len()], rows, at: Instant::now() }
     }
 
-    pub fn patch(&mut self, node: usize, fx: &[(usize, Stage)]) -> bool {
+    pub fn patch(&mut self, node: usize, fx: &[(usize, Stage)], ids: &[u32]) -> bool {
         let row = &mut self.rows[node];
         if row.latency != 0 { return false }
         row.fx.clear();
         for (i, (slot, _)) in fx.iter().enumerate() {
             let cell = row.cell + 1 + i;
             self.seen[cell] = self.cells[cell].load(Ordering::Relaxed);
-            row.fx.push((*slot, 0));
+            row.fx.push((*slot, 0, ids[i]));
         }
         true
     }
@@ -118,7 +120,7 @@ impl Costs {
                 cpu: share(r.cell),
                 latency: r.latency,
                 compensation: r.compensation,
-                fx: r.fx.iter().enumerate().map(|(i, &(slot, latency))| FxCost { slot, cpu: share(r.cell + 1 + i), latency }).collect(),
+                fx: r.fx.iter().enumerate().map(|(i, &(slot, latency, id))| FxCost { slot, id, cpu: share(r.cell + 1 + i), latency }).collect(),
             })
             .collect()
     }

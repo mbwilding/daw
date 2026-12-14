@@ -186,24 +186,53 @@ impl State {
     pub(super) fn open_fx_window(&mut self, owner: Option<TrackId>, slot: usize, tx: &mut Tx) {
         let Some(fx) = self.chain(owner).get(slot) else { return };
         let container = fx.is_container();
-        let external = fx.plugin.is_some();
-        let name = fx.name.clone();
-        let id = fx.id;
         self.fx_focus = Some(slot);
         if container {
             self.fx_command(super::fx_chain::FxCmd::Open);
-        } else if external {
-            self.open_plugin_editor(owner, slot, Some(tx));
         } else {
-            let panel = crate::popout::Panel::Effect { owner, path: self.fx_path(owner).to_vec(), id };
+            self.open_fx_instance(owner, self.fx_path(owner).to_vec(), slot, tx);
+        }
+    }
+
+    /// Resolve the measured instance after reordering or opening a container.
+    pub(super) fn open_perf_instance(&mut self, owner: Option<TrackId>, id: u32, tx: &mut Tx) {
+        fn locate(chain: &[FxSlot], id: u32, path: &mut Vec<u32>) -> Option<usize> {
+            for (i, fx) in chain.iter().enumerate() {
+                if fx.id == id { return Some(i) }
+                if let Some(c) = &fx.container {
+                    path.push(fx.id);
+                    if let Some(found) = locate(&c.fx, id, path) { return Some(found) }
+                    path.pop();
+                }
+            }
+            None
+        }
+        let mut path = Vec::new();
+        if let Some(slot) = self.project.chain_of(owner).and_then(|chain| locate(chain, id, &mut path)) {
+            self.open_fx_instance(owner, path, slot, tx);
+        }
+    }
+
+    fn open_fx_instance(&mut self, owner: Option<TrackId>, path: Vec<u32>, slot: usize, tx: &mut Tx) {
+        let Some(chain) = self.project.chain_of(owner) else { return };
+        let Some(fx) = daw_core::container::inner(chain, &path).and_then(|c| c.get(slot)) else { return };
+        let name = fx.name.clone();
+        if let Some(p) = &fx.plugin {
+            self.open_hosted_window(owner, p.instance, name, Some(tx));
+        } else if !fx.is_container() {
+            let panel = crate::popout::Panel::Effect { owner, path, id: fx.id };
             crate::popout::launch(self, panel, name, tx);
         }
     }
 
-    pub fn open_plugin_editor(&mut self, owner: Option<TrackId>, slot: usize, _tx: Option<&mut Tx>) {
+    pub fn open_plugin_editor(&mut self, owner: Option<TrackId>, slot: usize, tx: Option<&mut Tx>) {
         let Some(key) = self.plugin_key(owner, slot) else { return };
+        self.open_hosted_window(owner, key, self.chain(owner)[slot].name.clone(), tx);
+    }
+
+    fn open_hosted_window(&mut self, owner: Option<TrackId>, key: u64, name: String, _tx: Option<&mut Tx>) {
         let place = owner.and_then(|id| self.project.track(id)).map_or("Master".to_string(), |t| t.name.clone());
-        let title = format!("{} · {place}", self.chain(owner)[slot].name);
+        let title = format!("{name} · {place}");
         let Some(p) = self.engine.as_mut().and_then(|e| e.plugin(key)) else { return };
         #[cfg(windows)]
         if let Some(tx) = _tx && p.can_embed() && !p.editor_open() {

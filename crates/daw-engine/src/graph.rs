@@ -1025,7 +1025,7 @@ impl ChainPatch {
         let mut flow = crate::flow::build(&t.fx, &fx, pairs);
         let (latency, stage_inputs) = chain_latency(&fx, &mut over, flow.as_deref_mut(), &mut |_| 0, 0, true);
         if !fx.iter().all(|(_, s)| matches!(s, Stage::Builtin(f) if f.latency() == 0))
-            || latency != 0 || !costs.patch(node, &fx) {
+            || latency != 0 || !costs.patch(node, &fx, &over.ids) {
             before.tracks[k].fx = old;
             return None;
         }
