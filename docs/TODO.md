@@ -33,7 +33,7 @@ Captured December 14, 2026. Check items off after verifying the behavior. Start 
 
 ## FX chains and plugin management
 
-- [ ] Tighten FX nodes and cables and keep Input and Output fixed above and below scrolling effects.
+- [x] Tighten FX nodes and cables and keep Input and Output fixed above and below scrolling effects.
 
 - [x] Compact the vertical FX chain while keeping routing and plugin controls accessible.
 

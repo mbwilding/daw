@@ -94,6 +94,7 @@ pub struct Grid {
     bh: f32,
     bw: f32,
     gap: f32,
+    viewport: f32,
     wires: Vec<Wire>,
 }
 
@@ -105,7 +106,7 @@ pub(super) fn panel_grid(chain: &[FxSlot], width: f32, room: f32) -> (f32, Grid)
         let limit = (width - 520.).min(width * 0.6).max(lane);
         (lane * lanes as f32).min(limit)
     };
-    let grid = layout(chain, |lanes| pane(lanes) - 14., room - 38.);
+    let grid = layout(chain, |lanes| pane(lanes) - 14., room - 24.0 - 2.0 * (PAD + IO));
     (pane(grid.lanes), grid)
 }
 
@@ -144,13 +145,15 @@ fn layout(chain: &[FxSlot], width: impl FnOnce(usize) -> f32, height: f32) -> Gr
     }
     let depth = cols.iter().max().map_or(0, |c| c + 1);
     let lanes = at.iter().map(|a| a.1 + 1).max().unwrap_or(1);
-    let tall = height >= 320.0;
-    let bh = if tall { 52.0 } else { 26.0 };
+    let tall = height >= 220.0;
+    let detail = chain.iter().any(|f| f.offline || f.container.is_some() || f.plugin.is_some()
+        || matches!(f.builtin, Some(Builtin::Amp(_) | Builtin::Cab(_))));
+    let bh = if !tall { 26.0 } else if detail { 44.0 } else { 36.0 };
     let bw = ((width(lanes) - PAD * 2.0 + LANE_GAP) / lanes as f32 - LANE_GAP).max(MIN_LANE);
-    let gap = ((height - PAD * 2.0 - IO * 2.0 - bh * depth as f32) / (depth + 1) as f32)
-        // Leave room for the live waveform and cable drops without stretching short chains.
-        .clamp(if tall { 34.0 } else { 28.0 }, 44.0);
-    let mut g = Grid { depth, lanes, detours: 0, at, tall, bh, bw, gap, wires: Vec::new() };
+    // Keep cable drop targets clear of the output jacks. Only the final run
+    // stretches to meet the fixed output strip in a short chain.
+    let gap = if tall { 30.0 } else { 26.0 };
+    let mut g = Grid { depth, lanes, detours: 0, at, tall, bh, bw, gap, viewport: height, wires: Vec::new() };
     for (from, to, gain, mapped) in cables(chain) {
         let a = out_of(&g, from);
         let b = into(&g, from, to);
@@ -161,17 +164,17 @@ fn layout(chain: &[FxSlot], width: impl FnOnce(usize) -> f32, height: f32) -> Gr
 }
 
 fn block_xy(g: &Grid, (depth, lane): (usize, usize)) -> [f32; 2] {
-    [PAD + lane as f32 * (g.bw + LANE_GAP), PAD + IO + g.gap + depth as f32 * (g.bh + g.gap)]
+    [PAD + lane as f32 * (g.bw + LANE_GAP), g.gap + depth as f32 * (g.bh + g.gap)]
 }
 
 fn size(g: &Grid) -> [f32; 2] {
     [PAD * 2.0 + g.lanes as f32 * (g.bw + LANE_GAP) - LANE_GAP + g.detours as f32 * DETOUR,
-     PAD * 2.0 + IO * 2.0 + g.gap + g.depth as f32 * (g.bh + g.gap)]
+     g.viewport.max(g.gap + g.depth as f32 * (g.bh + g.gap))]
 }
 
 fn out_of(g: &Grid, f: From) -> [f32; 2] {
     match f {
-        From::Input => [PAD + g.bw / 2.0, PAD + IO],
+        From::Input => [PAD + g.bw / 2.0, 0.0],
         From::Slot(j) => {
             let [x, y] = block_xy(g, g.at[j]);
             [x + g.bw / 2.0, y + g.bh]
@@ -185,7 +188,7 @@ fn into(g: &Grid, from: From, to: Option<usize>) -> [f32; 2] {
             let [x, y] = block_xy(g, g.at[k]);
             [x + g.bw / 2.0, y]
         }
-        None => [out_of(g, from)[0], size(g)[1] - PAD - IO],
+        None => [out_of(g, from)[0], size(g)[1]],
     }
 }
 
@@ -353,14 +356,14 @@ fn block(s: &State, g: &Grid, owner: Option<TrackId>, k: usize, f: &FxSlot, focu
         .on_press(move |s: &mut State| toggle_bypass(s, owner, k));
     let bw = g.bw;
     let detail = g.tall.then(|| subtitle(s, f)).flatten();
-    let top = if !g.tall || detail.is_some() { 5.0 } else { (g.bh - 20.0) / 2.0 };
-    let meter = el().absolute(8.0, g.bh - 7.0).h(3.0).w(bw - 16.0).radius(1.5).fill(fg(0.06)).child(el().h_full().w_full().radius(1.5).fill(color.alpha(if on { 0.9 } else { 0.25 })).live_w_frac(level(s, From::Slot(k))));
+    let top = if !g.tall { 5.0 } else if detail.is_some() { 2.0 } else { (g.bh - 20.0) / 2.0 };
+    let meter = el().absolute(8.0, g.bh - 6.0).h(2.0).w(bw - 16.0).radius(1.5).fill(fg(0.06)).child(el().h_full().w_full().radius(1.5).fill(color.alpha(if on { 0.9 } else { 0.25 })).live_w_frac(level(s, From::Slot(k))));
     let face = col()
         .key(format!("block-{k}"))
         .size(bw, g.bh)
         .pl(if g.tall { 8.0 } else { 7.0 }).pr(12.0).pt(top)
-        .gap(2.0)
-        .radius(12.0)
+        .gap(0.0)
+        .radius(8.0)
         .fill(if focused { color.alpha(0.16) } else { fg(0.035) })
         .border(if focused { 1.5 } else { 1.0 }, if focused { color.alpha(0.8) } else { color.alpha(if on { 0.35 } else { 0.12 }) })
         .hover_fill(color.alpha(0.1))
@@ -648,7 +651,7 @@ fn io_node(key: &str, label: &str, x: f32, y: f32, w: f32) -> El {
 }
 
 /// Draw the same board that the panel measured for its scroll viewport.
-pub fn view(s: &State, owner: Option<TrackId>, focus: Option<usize>, g: Grid) -> El {
+pub fn view(s: &State, owner: Option<TrackId>, focus: Option<usize>, pane: f32, g: Grid) -> El {
     let chain = s.chain(owner);
     let [w, h] = size(&g);
 
@@ -688,8 +691,12 @@ pub fn view(s: &State, owner: Option<TrackId>, focus: Option<usize>, g: Grid) ->
             offset += curve_length([a, b, c, d]);
         }
     }
-    board = board.child(io_node("blocks-in", "Input", PAD, PAD, g.bw)).child(port("blocks-in-port", CYAN(), From::Input, owner).absolute(PAD + g.bw / 2.0 - 7.0, PAD + IO - 7.0)).child(
-        io_node("blocks-out", "Output", PAD, h - PAD - IO, w - 2.0 * PAD)
+    let strip = pane - 2.0 * PAD - 14.0;
+    let input = el().w_full().h(PAD + IO)
+        .child(io_node("blocks-in", "Input", PAD, PAD, strip))
+        .child(port("blocks-in-port", CYAN(), From::Input, owner).absolute(PAD + g.bw / 2.0 - 7.0, PAD + IO - 7.0));
+    let output = el().w_full().h(PAD + IO).child(
+        io_node("blocks-out", "Output", PAD, 0.0, strip)
             .help("Drop a block's output here to play it at the output too")
             .accepts_payload(|_: &State, p: &DragPayload| matches!(p.downcast_ref::<WireDrag>(), Some(WireDrag(From::Slot(_)))))
             .on_payload_drop(move |s: &mut State, p: &DragPayload, _, _| {
@@ -708,7 +715,10 @@ pub fn view(s: &State, owner: Option<TrackId>, focus: Option<usize>, g: Grid) ->
     for (n, wire) in g.wires.iter().enumerate() {
         board = board.child(plug(owner, n, wire));
     }
-    board
+    col().key("fx-blocks").w(pane).min_w(pane).min_h(0.0)
+        .child(input)
+        .child(crate::kit::scroll_bars_xy(col().key("fx-flow").w_full().grow(1.0).min_h(0.0).scroll_xy().child(board)))
+        .child(output)
 }
 
 #[cfg(test)]
@@ -760,8 +770,10 @@ mod tests {
         let mut chain = vec![slot("Gate"), slot("Amp"), slot("Cab")];
         flow::branch(&mut chain, From::Slot(0), slot("Delay"));
         let g = layout(&chain, |_| 500., 700.);
-        assert_eq!(size(&g), [500., 380.]);
-        assert_eq!(size(&g), size(&layout(&chain, |_| 500., 1200.)));
+        assert_eq!(size(&g), [500., 700.]);
+        let taller = layout(&chain, |_| 500., 1200.);
+        assert_eq!(block_xy(&g, (2, 0)), block_xy(&taller, (2, 0)));
+        assert_eq!(into(&taller, From::Slot(2), None)[1], 1200.);
         let (pane, wide) = panel_grid(&chain, 1800., 740.);
         assert!(pane > 432. && size(&wide)[0] == pane - 14.);
         let (pane, small) = panel_grid(&chain, 650., 200.);

@@ -699,8 +699,7 @@ pub fn panel(s: &State) -> El {
     let [width, room] = s.lives.fx_panel.get();
     // Reserve a scrollbar gutter on both axes when deep or parallel chains overflow.
     let (pane, grid) = super::blocks::panel_grid(s.chain(owner), width, room);
-    let blocks = crate::kit::scroll_bars_xy(col().key("fx-blocks").w(pane).min_w(pane).min_h(0.0).scroll_xy()
-        .child(super::blocks::view(s, owner, focus, grid)));
+    let blocks = super::blocks::view(s, owner, focus, pane, grid);
     let expand = (!s.fx_expanded && !s.windows.iter().any(|(p, _)| *p == crate::app::Dock::Fx)).then(|| {
         crate::kit::ghost_button("fx-expand-chain", crate::kit::icon::FULL_SCREEN, 28.0, "Expand FX chain")
             .on_press(|s: &mut State| s.fx_expanded = true)
@@ -946,12 +945,17 @@ mod tests {
             crate::cursor::click_with(&mut rt, "block-0", Default::default(), &mut t);
             assert_eq!(rt.state.fx_focus, Some(0));
             assert!(rt.state.popouts.is_empty());
-            let [x, y, w, h] = crate::cursor::rect(&rt, "fx-blocks");
+            let [x, y, w, h] = crate::cursor::rect(&rt, "fx-flow");
+            let input = crate::cursor::rect(&rt, "blocks-in");
+            let output = crate::cursor::rect(&rt, "blocks-out");
+            assert!((input[1] + input[3] - y).abs() < 1.0 && (output[1] - y - h).abs() < 1.0);
             if crate::cursor::rect(&rt, "blocks")[3] > h {
                 rt.wheel_xy(x + w / 2., y + h / 2., 0., -60.);
                 t += 0.1;
                 rt.frame(t);
-                assert!(rt.scroll_offset_f64("fx-blocks").unwrap().1 > 0.);
+                assert!(rt.scroll_offset_f64("fx-flow").unwrap().1 > 0.);
+                assert_eq!(input, crate::cursor::rect(&rt, "blocks-in"));
+                assert_eq!(output, crate::cursor::rect(&rt, "blocks-out"));
             }
             crate::cursor::click_with(&mut rt, "fx-expand-chain", Default::default(), &mut t);
             rt.frame(t + 0.1);
