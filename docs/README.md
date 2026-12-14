@@ -139,6 +139,14 @@ A track is stereo unless its Mono switch (beside the pan in the mixer, or Mono i
 
 The built-in compressor, gate, limiter, de-esser, multiband and EQ, and any plugin with a sidechain input (a second CLAP input port, a VST3 aux input bus, an AU's second input bus, or a VST2 plugin's third and fourth inputs), show a Key picker in the FX tab. Pick another track and its sound, after its effects and before its fader, drives the effect, even with that track muted. Delay compensation lines up an external key with the input of its receiving insert, including latency from earlier effects in that chain. The key can also come from another of the track's own pairs, such as 3/4, when it has more than two channels. Over MCP, it's the `sidechain` field of an FX slot.
 
+## Plugin paths and search
+
+Click **FX** on a track to search for a plugin and append it to that track. Right-click **FX** to show its chain. Ctrl-click toggles bypass and Alt-click clears the chain.
+
+Open **Plugin paths** from search or the plugin browser, or go to **Preferences > Plug-ins**. Browse or paste full paths separated by semicolons into the VST2/VST3 or CLAP field. Remove drops a folder from the list and leaves its files alone. Standard system folders remain active.
+
+Startup loads the cached catalog and checks for changes in the background. Failed plugins appear with their paths and errors in Preferences. After repairing a dependency, use **Rescan plug-ins** to retry unchanged files.
+
 ## Plugins in their own process
 
 Own process, in a plugin's FX panel, runs it in a `daw plugin-host` process of its own, so if it crashes the rest of the app keeps going: its sound passes by untouched, the rack marks it crashed, and Start it again brings it back from its saved settings. Its window opens from that process. Audio crosses in shared memory, and a block it doesn't finish in time also passes by dry rather than holding up the others; renders wait for it. Over MCP, it's the `sandboxed` field of a plugin in an FX slot, and get_state reports `own_process` and `crashed`.

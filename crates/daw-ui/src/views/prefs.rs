@@ -3,6 +3,8 @@
 //! they're made; OK keeps them and Cancel puts back what was there when the window opened.
 
 use super::menus;
+use std::path::PathBuf;
+use daw_core::settings::same_file;
 use crate::app::State;
 use crate::kit;
 use crate::theme::*;
@@ -278,15 +280,62 @@ fn appearance(s: &State) -> Vec<Row> {
     ]
 }
 
+pub(super) fn paths_button(key: &'static str) -> El {
+    kit::text_button(key, "Plugin paths…", None).on_press(|s: &mut State| {
+        s.fx_picker = None;
+        s.open_prefs(Window::Preferences, Some("Plug-ins"));
+    })
+}
+
+const VST: &str = "paths-vst";
+const CLAP: &str = "paths-clap";
+
+fn folder_id(id: &str) -> Option<&'static str> {
+    match id {
+        VST => Some(VST),
+        CLAP => Some(CLAP),
+        _ => None,
+    }
+}
+
+fn update_paths(s: &mut State, id: &str, change: impl FnOnce(&mut Vec<PathBuf>)) {
+    let paths = match id {
+        VST => &mut s.settings.plugin_folders.vst,
+        CLAP => &mut s.settings.plugin_folders.clap,
+        _ => return,
+    };
+    let old = paths.clone();
+    change(paths);
+    if *paths != old {
+        s.save_settings();
+        s.plugin_folders_changed();
+    }
+}
+
+fn add_path(paths: &mut Vec<PathBuf>, path: PathBuf) {
+    if !paths.iter().any(|p| same_file(p, &path)) {
+        paths.push(path);
+    }
+}
+
 fn plugins(s: &State) -> Vec<Row> {
     let mut rows = vec![
         Row::Group("Plug-ins"),
         button("import-settings", "Import settings from another DAW…"),
         button("rescan-plugins", if s.plugin_scan.is_some() { "Looking for plug-ins…" } else { "Rescan plug-ins" }).enabled(s.plugin_scan.is_none()),
         button("plugin-pictures", if s.picture_run.is_some() { "Taking plug-in pictures…" } else { "Take plug-in pictures" }).enabled(s.picture_run.is_none()),
+        Row::Group("Plugin paths"),
+        Row::Note("Browse or paste full folder paths separated by semicolons. Startup checks new and changed plugins. Standard system folders are always scanned."),
+        Row::Field { id: VST.into(), title: "VST2 / VST3 paths".into(), value: String::new(), secret: false },
+        Row::Field { id: CLAP.into(), title: "CLAP paths".into(), value: String::new(), secret: false },
         Row::Group("Effect editors"),
     ];
     rows.extend(super::modulation_flow::Pref::ALL.into_iter().map(|p| toggle(p.id(), p.label(), p.on(s))));
+    if !s.catalog.failed.is_empty() {
+        rows.push(Row::Group("Failed plugins"));
+        rows.push(Row::Note("Use Rescan plug-ins to retry failed files after a repair."));
+        rows.extend(s.catalog.failed.iter().map(|f| Row::Text(format!("{} — {}", f.path.display(), f.reason))));
+    }
     rows
 }
 
@@ -401,6 +450,16 @@ impl State {
         }
     }
 
+    /// Imports are confirmed separately and survive Cancel in Preferences.
+    pub(super) fn keep_imported_paths(&mut self, choices: &[daw_session::import_settings::Choice]) {
+        if let Some(Prefs { undo: Undo::Settings(was), .. }) = self.prefs.as_mut() {
+            use daw_session::import_settings::Kind;
+            for choice in choices.iter().filter(|c| matches!(c.kind, Kind::Vst | Kind::Clap)) {
+                choice.apply(was);
+            }
+        }
+    }
+
     /// Cancel: put back what was there when the window opened.
     pub fn prefs_cancel(&mut self) {
         let Some(p) = self.prefs.take() else { return };
@@ -414,12 +473,13 @@ impl State {
                 was.output_ports = std::mem::take(&mut self.settings.output_ports);
                 was.keys = std::mem::take(&mut self.settings.keys);
                 was.recent = std::mem::take(&mut self.settings.recent);
-                was.plugin_folders = std::mem::take(&mut self.settings.plugin_folders);
+                let rescan = was.plugin_folders != self.settings.plugin_folders;
                 was.frames = std::mem::take(&mut self.settings.frames);
                 was.floating = std::mem::take(&mut self.settings.floating);
                 was.sizes = std::mem::take(&mut self.settings.sizes);
                 let unregister = registered && was.leave_daw_files;
                 self.settings = was;
+                if rescan { self.plugin_folders_changed(); }
                 if unregister || (!registered && !self.settings.leave_daw_files) {
                     self.settings.leave_daw_files = !self.settings.leave_daw_files;
                     self.toggle_file_type();
@@ -466,7 +526,16 @@ fn field_done(s: &mut State, id: &str, value: &str, tx: &mut Tx) {
     let Some(p) = s.prefs.as_mut() else { return };
     let Some(k) = p.fields.iter().position(|(f, _)| f == id) else { return };
     let typed = p.fields.remove(k).1.text.clone();
-    if typed.trim() != value {
+    if let Some(group) = folder_id(id) {
+        let paths: Vec<_> = typed.split(';').map(|part| part.trim().trim_matches('"')).filter(|part| !part.is_empty()).map(PathBuf::from).collect();
+        if paths.iter().any(|path| !path.is_absolute()) {
+            s.notice = Some("Use full plugin folder paths, including the drive or root.".into());
+            return;
+        }
+        update_paths(s, group, |list| {
+            for path in paths { add_path(list, path); }
+        });
+    } else if typed.trim() != value {
         pick(s, &format!("{id}:{}", typed.trim()), tx);
     }
 }
@@ -481,7 +550,7 @@ fn pick(s: &mut State, id: &str, tx: &mut Tx) {
 }
 
 /// A row's controls: a tick, a dropdown, a button or a field, each running its command.
-fn row_el(p: &Prefs, r: Row, n: usize) -> Option<El> {
+fn row_el(s: &State, p: &Prefs, r: Row, n: usize) -> Option<El> {
     Some(match r {
         Row::Field { id, title, value, secret } => {
             let shown;
@@ -513,7 +582,28 @@ fn row_el(p: &Prefs, r: Row, n: usize) -> Option<El> {
                         field_done(s, &blur_id, &blur_value, tx);
                     }
                 });
-            kit::field::labeled(&title, 16.0, if secret { input.secure() } else { input })
+            if let Some(group) = folder_id(&id) {
+                let paths = &s.settings.plugin_folders;
+                let paths = if group == VST { &paths.vst } else { &paths.clap };
+                let browse = kit::text_button(&format!("browse-{group}"), "Browse…", None).on_press(move |_: &mut State, tx: &mut Tx| {
+                    tx.open_folder(rune_ui::FileDialogOptions { title: "Add plugin folder".into(), ..Default::default() }, move |s: &mut State, result, _| {
+                        if let Some(path) = s.chosen(result) {
+                            update_paths(s, group, |list| add_path(list, path));
+                        }
+                    });
+                });
+                let mut list = col().w_full().gap(6.0).child(kit::label(&title));
+                for (index, path) in paths.iter().cloned().enumerate() {
+                    let name = text(path.display().to_string()).font(SMALL).color(TEXT_2()).wrap().grow(1.0).min_w(0.0);
+                    let remove = kit::text_button(&format!("remove-{group}-{index}"), "Remove", None).on_press(move |s: &mut State| {
+                        update_paths(s, group, |list| list.retain(|p| p != &path));
+                    });
+                    list = list.child(row().w_full().center_y().gap(6.0).child(name).child(remove));
+                }
+                list.child(row().w_full().center_y().gap(6.0).child(input.grow(1.0).min_w(0.0)).child(browse))
+            } else {
+                kit::field::labeled(&title, 16.0, if secret { input.secure() } else { input })
+            }
         }
         Row::Group(t) => kit::label(t).pt(if n == 0 { 0.0 } else { 10.0 }),
         Row::Note(t) => text(t).font(SMALL).color(GHOST()).wrap(),
@@ -599,7 +689,7 @@ pub fn view(s: &State, p: &Prefs) -> El {
             body = body.child(kit::label(page.name).pt(if n == 0 { 0.0 } else { 10.0 }));
             for r in rows {
                 n += 1;
-                body = body.children(row_el(p, r, n));
+                body = body.children(row_el(s, p, r, n));
             }
         }
         if !any {
@@ -609,7 +699,7 @@ pub fn view(s: &State, p: &Prefs) -> El {
         let page = &pages[p.page.min(pages.len() - 1)];
         body = body.child(text(page.name).font(TITLE).color(TEXT()));
         for r in (page.rows)(s) {
-            body = body.children(row_el(p, r, n));
+            body = body.children(row_el(s, p, r, n));
             n += 1;
         }
     }
@@ -661,6 +751,29 @@ mod tests {
 
     fn cmd(s: &mut State, id: &str) {
         run(s, Cmd::parse(id).unwrap());
+    }
+
+    #[test]
+    fn plugin_paths_merge_and_cancel_preserves_only_confirmed_imports() {
+        use daw_session::import_settings::{Choice, Kind, Value};
+        let mut s = State::new();
+        s.plugin_scan = Some(std::sync::mpsc::channel().1);
+        s.open_prefs(Window::Preferences, Some("Plug-ins"));
+        let root = std::env::temp_dir();
+        let path = root.join("Extra VST");
+        let paste = format!(" \"{}\";{};", path.display(), path.display());
+        field_edit(&mut s, VST, "", false).text = paste;
+        field_done(&mut s, VST, "", &mut Tx::default());
+        assert_eq!(s.settings.plugin_folders.vst, [path]);
+        assert!(s.plugin_scan_again);
+        let choice = Choice { kind: Kind::Clap, selected: true, value: Value::Path(root.clone()) };
+        assert!(choice.apply(&mut s.settings));
+        s.keep_imported_paths(&[choice]);
+        s.plugin_scan_again = false;
+        s.prefs_cancel();
+        assert!(s.plugin_scan_again);
+        assert!(s.settings.plugin_folders.vst.is_empty());
+        assert_eq!(s.settings.plugin_folders.clap, [root]);
     }
 
     #[test]

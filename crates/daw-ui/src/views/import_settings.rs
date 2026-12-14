@@ -123,6 +123,7 @@ impl State {
         self.notice = Some(summary);
         self.save_settings();
         if folders > 0 {
+            self.keep_imported_paths(&dialog.choices);
             self.plugin_folders_changed();
         }
         if reopen { self.restart_audio(); }

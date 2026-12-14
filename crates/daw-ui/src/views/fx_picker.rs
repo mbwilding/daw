@@ -37,6 +37,16 @@ fn routing(chain: &[daw_core::FxSlot]) -> Vec<(u32, bool, Vec<u32>)> {
 }
 
 impl State {
+    pub(super) fn open_track_chain(&mut self, id: TrackId) {
+        self.selected = Some(id);
+        self.fx_master = false;
+        self.fx_extra = None;
+        self.fx_inside = None;
+        self.fx_replace = None;
+        self.fx_place = None;
+        self.show_dock(crate::app::Dock::Fx);
+    }
+
     pub fn open_fx_picker(&mut self, owner: Option<TrackId>, tx: &mut Tx) {
         self.fx_picker = Some(FxPicker {
             owner, window: tx.window_key().map(str::to_string),
@@ -140,13 +150,33 @@ pub fn view(s: &State, p: &FxPicker) -> El {
             &mut p.query
         }))
         .child(crate::kit::scroll_bar(col().key("fx-picker-list").w_full().max_h(420.0).gap(2.0).scroll(rune_ui::ScrollSpec::default()).children(rows).children(empty)))
-        .child(row().child(kit::text_button("fx-picker-rescan", if scanning { "Looking for plugins…" } else { "Rescan plugins" }, None).on_press(|s: &mut State| s.rescan_plugins())));
+        .child(row().gap(6.0).child(super::prefs::paths_button("picker-paths")).child(kit::text_button("fx-picker-rescan", if scanning { "Looking for plugins…" } else { "Rescan plugins" }, None).on_press(|s: &mut State| s.rescan_plugins())));
     kit::scrim("fx-picker-scrim", card, |s: &mut State| s.close_fx_picker())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn track_fx_click_targets_the_clicked_track() {
+        let mut s = State::new();
+        s.add_track();
+        s.add_track();
+        let id = s.project.tracks[0].id;
+        s.fx_master = true;
+        s.fx_place = Some(super::super::blocks::Place::Beside(0));
+        let mut rt = crate::cursor::window(s);
+        let mut clock = 0.5;
+        rt.frame(clock);
+        crate::cursor::click_with(&mut rt, format!("fx-{}", id.0).as_str(), Default::default(), &mut clock);
+        let picker = rt.state.fx_picker.as_ref().unwrap();
+        assert_eq!(picker.owner, Some(id));
+        assert!(picker.place.is_none());
+        rt.update(|s, tx| s.pick_fx(&Kind::Effect("Cab"), tx));
+        assert_eq!(rt.state.project.tracks[0].fx.len(), 1);
+        assert!(rt.state.project.tracks[1].fx.is_empty());
+    }
 
     #[test]
     fn the_branch_plus_splits_at_the_cable_and_plays_to_out() {

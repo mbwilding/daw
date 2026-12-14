@@ -1,5 +1,5 @@
 use super::menus;
-use crate::app::{Dock, State};
+use crate::app::State;
 use super::devices::{DeviceDrag, Target};
 use crate::grid::Grid;
 use daw_core::settings::Clicked;
@@ -913,7 +913,7 @@ fn header(s: &State, t: &Track, info: RowInfo) -> El {
         .child(super::strip::polarity_chip(&format!("polarity-{}", id.0), t, 24.0))
         .child(auto_chip_for(s, Some(t.id), &t.name, t.auto_mode, t.show_automation))
         .child(
-            chip(&format!("fx-{}", id.0), "FX", !t.fx.is_empty(), CYAN(), format!("{} FX chain: Ctrl click to bypass it, Alt click to clear it, drag onto another track to copy it (Shift to move)", t.name), 30.0)
+            chip(&format!("fx-{}", id.0), "FX", !t.fx.is_empty(), CYAN(), format!("{} FX: click to add, right click for the chain, Ctrl click to bypass it, Alt click to clear it, drag onto another track to copy it (Shift to move)", t.name), 30.0)
                 .opacity(if !t.fx.is_empty() && t.fx.iter().all(|f| f.bypass) { 0.5 } else { 1.0 })
                 .on_press(move |s: &mut State, tx: &mut Tx| {
                     let m = tx.mods();
@@ -922,10 +922,11 @@ fn header(s: &State, t: &Track, info: RowInfo) -> El {
                     } else if m.cmd {
                         s.toggle_chain_bypass(id);
                     } else {
-                        s.selected = Some(id);
-                        s.show_dock(Dock::Fx);
+                        s.open_track_chain(id);
+                        s.open_fx_picker(Some(id), tx);
                     }
                 })
+                .on_secondary_press(move |s: &mut State, _, _| s.open_track_chain(id))
                 .drag_payload(ChainDrag(id))
                 .drag_preview_label(format!("{} FX", t.name))
                 .accepts_payload(move |_: &State, p: &rune_ui::DragPayload| p.downcast_ref::<ChainDrag>().is_some_and(|c| c.0 != id))
