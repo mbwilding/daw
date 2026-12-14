@@ -397,17 +397,21 @@ fn video(s: &State) -> Vec<Row> {
 /// the action list and MCP list them with the menus.
 pub fn menu(s: &State, page: &Page) -> PopupMenu {
     let mut m = PopupMenu::new();
-    let mut first = true;
+    let mut separate = false;
     for r in (page.rows)(s) {
+        // Defer separators because fields and notes only appear in the dialog.
+        let next = |m: PopupMenu| if separate { m.separator() } else { m };
         m = match r {
-            Row::Group(_) if first => m,
-            Row::Group(_) => m.separator(),
-            Row::Toggle { id, title, on, enabled } => m.item(PopupItem::new(id, title).checked(on).enabled(enabled)),
-            Row::Button { id, title, enabled } => m.item(PopupItem::new(id, title).enabled(enabled)),
-            Row::Choice { title, menu, enabled } => m.submenu_enabled(title, menu, enabled),
-            Row::Note(_) | Row::Text(_) | Row::Field { .. } => m,
+            Row::Group(_) => {
+                separate = !m.entries().is_empty();
+                continue;
+            }
+            Row::Toggle { id, title, on, enabled } => next(m).item(PopupItem::new(id, title).checked(on).enabled(enabled)),
+            Row::Button { id, title, enabled } => next(m).item(PopupItem::new(id, title).enabled(enabled)),
+            Row::Choice { title, menu, enabled } => next(m).submenu_enabled(title, menu, enabled),
+            Row::Note(_) | Row::Text(_) | Row::Field { .. } => continue,
         };
-        first = false;
+        separate = false;
     }
     m
 }
