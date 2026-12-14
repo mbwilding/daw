@@ -54,6 +54,7 @@ pub const PLUG: Icon = line(&["M9 3v5", "M15 3v5", "M6 8h12v3a6 6 0 0 1-12 0z", 
 pub const ROUTE: Icon = line(&["M5 6a2 2 0 1 0 0.01 0", "M19 18a2 2 0 1 0 0.01 0", "M7 6h5a3 3 0 0 1 3 3v6a3 3 0 0 0 3 3"]);
 pub const PIANO: Icon = line(&["M4 5h16v14H4z", "M9 5v9", "M15 5v9", "M12 14v5", "M7 14h4", "M13 14h4"]);
 pub const SIDEBAR: Icon = line(&["M4 5h16v14H4z", "M9 5v14"]);
+pub const PARALLEL: Icon = line(&["M2 12h3q2 0 2-2V7q0-2 2-2h6q2 0 2 2v3q0 2 2 2h3", "M5 12q2 0 2 2v3q0 2 2 2h6q2 0 2-2v-3q0-2 2-2"]);
 pub const SIDEBAR_RIGHT: Icon = line(&["M4 5h16v14H4z", "M15 5v14"]);
 pub const FULL_SCREEN: Icon = line(&["M4 9V4h5", "M20 9V4h-5", "M4 15v5h5", "M20 15v5h-5"]);
 pub const EXIT_FULL_SCREEN: Icon = line(&["M9 4v5H4", "M15 4v5h5", "M9 20v-5H4", "M15 20v-5h5"]);

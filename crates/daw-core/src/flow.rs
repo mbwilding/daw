@@ -11,6 +11,19 @@ use serde::{Deserialize, Serialize};
 /// Where a link starts when it takes the chain's own input.
 pub const INPUT: u32 = 0;
 
+// An empty input list means "follow the previous slot". Keep this explicit
+// disconnected marker through later edits so a muted route stays silent.
+const DISCONNECTED: u32 = u32::MAX;
+
+fn keep_disconnected(links: &mut Vec<Link>) {
+    if links.is_empty() { links.push(Link::new(DISCONNECTED)); }
+}
+
+fn attach(links: &mut Vec<Link>, link: Link) {
+    links.retain(|l| l.from != DISCONNECTED);
+    links.push(link);
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct Link {
     /// The slot heard, by id, or 0 for the chain's input.
@@ -112,6 +125,7 @@ pub(crate) fn spell(chain: &mut [FxSlot]) {
     let links: Vec<Vec<Link>> = (0..chain.len()).map(|k| sources(chain, k).map(|(f, l)| Link { from: id_of(chain, f), ..l }).collect()).collect();
     for (s, l) in chain.iter_mut().zip(links) {
         s.inputs = l;
+        keep_disconnected(&mut s.inputs);
     }
 }
 
@@ -160,32 +174,77 @@ pub fn reaches(chain: &[FxSlot], from: usize, to: usize) -> bool {
     hit.get(to).copied().unwrap_or(false)
 }
 
-/// Let `to` hear `from` as well. Refused when it would feed `to` back into itself.
-pub fn connect(chain: &mut Vec<FxSlot>, from: From, to: usize) -> bool {
-    if let From::Slot(j) = from
-        && (j == to || reaches(chain, to, j))
-    {
-        return false;
+/// Look up an actual cable, including an implicit serial link or output.
+fn cable(chain: &[FxSlot], from: From, to: Option<usize>) -> Option<Link> {
+    match to {
+        Some(k) if k < chain.len() => sources(chain, k).find(|(source, _)| *source == from).map(|(_, l)| l),
+        None => {
+            let From::Slot(k) = from else { return None };
+            let slot = chain.get(k)?;
+            outputs(chain)[k].then(|| Link { from: slot.id, gain_db: 0., chans: slot.out_chans.clone() })
+        }
+        _ => None,
     }
+}
+
+fn can_connect(chain: &[FxSlot], from: From, to: usize) -> bool {
+    to < chain.len() && cable(chain, from, Some(to)).is_none() && match from {
+        From::Input => true,
+        From::Slot(k) => k < chain.len() && k != to && !reaches(chain, to, k),
+    }
+}
+
+/// Let a slot hear another source as well, without creating feedback.
+pub fn connect(chain: &mut Vec<FxSlot>, from: From, to: usize) -> bool {
+    if !can_connect(chain, from, to) { return false; }
     spell(chain);
     let id = id_of(chain, from);
-    if chain[to].inputs.iter().any(|l| l.from == id) {
-        return false;
-    }
-    chain[to].inputs.push(Link::new(id));
+    attach(&mut chain[to].inputs, Link::new(id));
     settle(chain);
     true
 }
 
-/// Stop `to` hearing `from`. A slot left hearing nothing hears silence.
+fn unplug(links: &mut Vec<Link>, id: u32) {
+    links.retain(|l| l.from != id);
+    keep_disconnected(links);
+}
+
+/// Stop a slot hearing a cable. A slot left hearing nothing hears silence.
 pub fn disconnect(chain: &mut Vec<FxSlot>, from: From, to: usize) {
+    if cable(chain, from, Some(to)).is_none() { return; }
     spell(chain);
     let id = id_of(chain, from);
-    chain[to].inputs.retain(|l| l.from != id);
-    if chain[to].inputs.is_empty() {
-        chain[to].inputs.push(Link::new(u32::MAX));
+    unplug(&mut chain[to].inputs, id);
+    settle(chain);
+}
+
+/// Drag only the receiving end of a cable. Output cables carry a channel
+/// map but have no independent gain. Validate before numbering or spelling
+/// the graph so a refused drop cannot create an edit.
+pub fn reroute(chain: &mut Vec<FxSlot>, from: From, old: Option<usize>, new: Option<usize>) -> bool {
+    if old == new { return false; }
+    let Some(mut link) = cable(chain, from, old) else { return false };
+    match new {
+        Some(k) if !can_connect(chain, from, k) => return false,
+        None if from == From::Input || link.gain_db != 0.0 || cable(chain, from, None).is_some() => return false,
+        _ => {}
+    }
+    spell(chain);
+    link.from = id_of(chain, from);
+    if let Some(k) = old {
+        unplug(&mut chain[k].inputs, link.from);
+    } else if let From::Slot(k) = from {
+        chain[k].out = false;
+        chain[k].out_chans = None;
+    }
+    if let Some(k) = new {
+        attach(&mut chain[k].inputs, link);
+    } else if let From::Slot(k) = from {
+        chain[k].out = true;
+        chain[k].out_chans = link.chans;
     }
     settle(chain);
+    true
 }
 
 /// Set the level of the link from `from` into `to`.
@@ -355,7 +414,7 @@ fn detach(chain: &mut Vec<FxSlot>, k: usize, moving: bool) -> Option<FxSlot> {
     if was_out {
         for l in &gone.inputs {
             if alternate.iter().any(|&(src, _)| src == l.from) { continue; }
-            if let Some(s) = chain.iter_mut().find(|s| s.id == l.from) {
+            if let Some(s) = chain.iter_mut().find(|s| s.id == l.from && !s.out) {
                 s.out = true;
                 s.out_chans = ChanMap::after(gone.out_chans.as_ref(), l.chans.as_ref());
             }
@@ -377,9 +436,29 @@ fn detach(chain: &mut Vec<FxSlot>, k: usize, moving: bool) -> Option<FxSlot> {
     Some(gone)
 }
 
+fn siblings(chain: &[FxSlot], a: usize, b: usize) -> bool {
+    let parents = |k| sources(chain, k).map(|(f, _)| f).collect::<std::collections::HashSet<_>>();
+    let out = outputs(chain);
+    let feeds = |k, child| sources(chain, child).any(|(f, _)| f == From::Slot(k));
+    out[a] == out[b] && parents(a) == parents(b) && (0..chain.len()).all(|child| feeds(a, child) == feeds(b, child))
+}
+
 /// Move a block beside a sibling (rejoining) or from a split directly to Out.
 pub fn shift_parallel(chain: &mut Vec<FxSlot>, k: usize, target: From, rejoin: bool) -> Option<usize> {
-    if target == From::Slot(k) || (rejoin && target == From::Input) { return None; }
+    if k >= chain.len() || target == From::Slot(k) || (rejoin && target == From::Input) { return None; }
+    if let From::Slot(j) = target {
+        if j >= chain.len() { return None; }
+        // Reordering siblings with identical endpoints should not replace
+        // one lane's gain and channel routing with its neighbor's.
+        if rejoin && siblings(chain, k, j) {
+            spell(chain);
+            let slot = chain.remove(k);
+            let at = j;
+            chain.insert(at, slot);
+            settle(chain);
+            return Some(at);
+        }
+    }
     FxSlot::number(chain);
     let target_id = match target {
         From::Input => None,
@@ -387,25 +466,30 @@ pub fn shift_parallel(chain: &mut Vec<FxSlot>, k: usize, target: From, rejoin: b
     };
     let slot = detach(chain, k, true)?;
     let id = slot.id;
-    let slot = FxSlot { inputs: Vec::new(), out: false, out_chans: None, ..slot };
+    let from = target_id.unwrap_or(INPUT);
+    let old_link = slot.inputs.iter().find(|l| l.from == from).cloned();
+    let slot = FxSlot { inputs: Vec::new(), out: false, ..slot };
     let target = target_id.and_then(|i| chain.iter().position(|s| s.id == i));
     let at = match target {
         Some(j) if rejoin => beside(chain, j, slot),
-        _ => branch(chain, target.map_or(From::Input, From::Slot), slot),
+        _ => {
+            let at = branch(chain, target.map_or(From::Input, From::Slot), slot);
+            if let Some(link) = old_link.filter(|l| l.gain_db != 0.0 || l.chans.is_some()) {
+                chain[at].inputs = vec![link];
+            }
+            at
+        }
     };
     restore_id(chain, at, id)
 }
 
 /// Move slot `k` onto the wire from `from` into `to`, closing the gap it leaves.
 pub fn shift(chain: &mut Vec<FxSlot>, k: usize, from: From, to: Option<usize>) -> Option<usize> {
+    if k >= chain.len() || from == From::Slot(k) || to == Some(k) { return None; }
+    cable(chain, from, to)?;
     FxSlot::number(chain);
-    let id = chain.get(k)?.id;
-    let (from_id, to_id) = {
-        (id_of(chain, from), to.map(|t| chain[t].id))
-    };
-    if from_id == id || to_id == Some(id) {
-        return None;
-    }
+    let id = chain[k].id;
+    let (from_id, to_id) = (id_of(chain, from), to.map(|t| chain[t].id));
     let slot = detach(chain, k, true)?;
     let find = |chain: &[FxSlot], id: u32| if id == INPUT { Some(From::Input) } else { chain.iter().position(|s| s.id == id).map(From::Slot) };
     let from = find(chain, from_id)?;
@@ -624,6 +708,113 @@ mod tests {
         let k = shift(&mut chain, moved, From::Slot(3), None).unwrap();
         assert_eq!(chain[k].out_chans, Some(swap));
         assert_eq!(heard(&chain, 2), ["Amp"]);
+    }
+
+    #[test]
+    fn rerouting_moves_only_one_link_and_leaves_an_unplugged_input_silent() {
+        let mut chain = vec![slot("Gate"), slot("Amp"), slot("Cab")];
+        let mut map = ChanMap::default();
+        map.set(0, 1, true);
+        set_gain(&mut chain, From::Slot(0), 1, -5.);
+        set_chans(&mut chain, From::Slot(0), 1, Some(map.clone()));
+        let original = chain.clone();
+        assert!(reroute(&mut chain, From::Slot(0), Some(1), Some(2)));
+        assert!(heard(&chain, 1).is_empty());
+        assert_eq!(heard(&chain, 2), ["Amp", "Gate"]);
+        let moved = cable(&chain, From::Slot(0), Some(2)).unwrap();
+        assert_eq!((moved.gain_db, moved.chans), (-5., Some(map)));
+        // Spelling a later edit must not revive the implicit serial path.
+        set_gain(&mut chain, From::Slot(1), 2, 0.);
+        assert!(heard(&chain, 1).is_empty());
+        assert!(reroute(&mut chain, From::Slot(0), Some(2), Some(1)));
+        assert_eq!(chain, original);
+    }
+
+    #[test]
+    fn rerouting_an_output_can_reorder_nodes_without_losing_the_channel_map() {
+        let mut chain = vec![slot("Gate"), slot("Cab")];
+        let k = branch(&mut chain, From::Input, slot("Delay"));
+        let id = chain[k].id;
+        let mut map = ChanMap::default();
+        map.set(2, 0, true);
+        chain[k].out_chans = Some(map.clone());
+        assert!(reroute(&mut chain, From::Slot(k), None, Some(1)));
+        assert_eq!(names(&chain), ["Gate", "Delay", "Cab"]);
+        assert_eq!(chain[1].id, id);
+        assert_eq!(chain[1].out_chans, None);
+        assert_eq!(cable(&chain, From::Slot(1), Some(2)).unwrap().chans, Some(map.clone()));
+        assert_eq!(outputs(&chain), [false, false, true]);
+        assert!(reroute(&mut chain, From::Slot(1), Some(2), None));
+        assert_eq!(chain[1].out_chans, Some(map));
+        assert_eq!(outputs(&chain), [false, true, true]);
+        assert_eq!(heard(&chain, 2), ["Gate"]);
+    }
+
+    #[test]
+    fn invalid_or_lossy_drops_are_refused_before_mutating_the_chain() {
+        let mut chain = vec![slot("Gate"), slot("Amp"), slot("Cab")];
+        let plain = chain.clone();
+        assert!(!reroute(&mut chain, From::Slot(1), Some(2), Some(0)));
+        assert!(!reroute(&mut chain, From::Slot(0), Some(1), Some(0)));
+        assert!(!reroute(&mut chain, From::Input, Some(0), None));
+        assert!(!reroute(&mut chain, From::Input, Some(0), Some(99)));
+        assert!(!reroute(&mut chain, From::Slot(99), None, Some(0)));
+        assert!(!reroute(&mut chain, From::Slot(0), Some(2), Some(1)));
+        assert!(!connect(&mut chain, From::Slot(0), 1));
+        assert_eq!(shift(&mut chain, 2, From::Slot(99), Some(1)), None);
+        assert_eq!(shift(&mut chain, 2, From::Input, Some(1)), None);
+        assert_eq!(shift(&mut chain, 2, From::Slot(0), None), None);
+        assert_eq!(shift_parallel(&mut chain, 0, From::Slot(99), true), None);
+        assert_eq!(shift_parallel(&mut chain, 99, From::Slot(0), false), None);
+        assert_eq!(chain, plain);
+        assert!(connect(&mut chain, From::Slot(0), 2));
+        set_gain(&mut chain, From::Slot(0), 1, -6.);
+        let split = chain.clone();
+        assert!(!reroute(&mut chain, From::Slot(0), Some(1), Some(2)));
+        assert!(!reroute(&mut chain, From::Slot(0), Some(1), None));
+        assert_eq!(chain, split);
+    }
+
+    #[test]
+    fn reordering_parallel_lanes_keeps_each_lanes_gain_and_routing() {
+        let mut chain = vec![slot("Gate"), slot("Amp"), slot("Cab")];
+        beside(&mut chain, 1, slot("Delay"));
+        let id = chain[1].id;
+        set_gain(&mut chain, From::Slot(0), 1, -3.);
+        set_gain(&mut chain, From::Slot(1), 3, -6.);
+        let mut map = ChanMap::default();
+        map.set(1, 0, true);
+        set_chans(&mut chain, From::Slot(1), 3, Some(map.clone()));
+        let at = shift_parallel(&mut chain, 1, From::Slot(2), true).unwrap();
+        assert_eq!(names(&chain), ["Gate", "Delay", "Amp", "Cab"]);
+        assert_eq!((at, chain[at].id), (2, id));
+        assert_eq!(cable(&chain, From::Slot(0), Some(at)).unwrap().gain_db, -3.);
+        let old = cable(&chain, From::Slot(at), Some(3)).unwrap();
+        assert_eq!((old.gain_db, old.chans), (-6., Some(map)));
+        assert_eq!(cable(&chain, From::Slot(1), Some(3)).unwrap().gain_db, 0.);
+        assert_eq!(outputs(&chain), [false, false, false, true]);
+        let at = shift_parallel(&mut chain, at, From::Slot(1), true).unwrap();
+        assert_eq!(names(&chain), ["Gate", "Amp", "Delay", "Cab"]);
+        assert_eq!(at, 1);
+        let at = shift_parallel(&mut chain, at, From::Slot(0), false).unwrap();
+        assert_eq!(cable(&chain, From::Slot(0), Some(at)).unwrap().gain_db, -3.);
+        assert_eq!(outputs(&chain), [false, false, true, true]);
+        assert_eq!(heard(&chain, 2), ["Delay"]);
+    }
+
+    #[test]
+    fn moving_a_branch_onto_the_dry_output_keeps_the_dry_mapping() {
+        let mut chain = vec![slot("Gate")];
+        let k = branch(&mut chain, From::Slot(0), slot("Delay"));
+        let id = chain[k].id;
+        let mut map = ChanMap::default();
+        map.set(3, 0, true);
+        chain[0].out_chans = Some(map.clone());
+        chain[k].out_chans = Some(ChanMap::straight(2));
+        let moved = shift(&mut chain, k, From::Slot(0), None).unwrap();
+        assert_eq!(chain[moved].id, id);
+        assert_eq!(chain[moved].out_chans, Some(map));
+        assert_eq!(outputs(&chain), [false, true]);
     }
 
     #[test]

@@ -35,7 +35,7 @@ Captured December 14, 2026. Check items off after verifying the behavior. Start 
 
 ## FX chains and plugin management
 
-- [ ] Simplify parallel FX routing and make drag targets, previews and moves between lanes reliable.
+- [x] Simplify parallel FX routing and make drag targets, previews and moves between lanes reliable.
 
 - [x] Tighten FX nodes and cables and keep Input and Output fixed above and below scrolling effects.
 

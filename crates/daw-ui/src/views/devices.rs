@@ -265,7 +265,12 @@ pub fn row_el(s: &State, d: &Device) -> El {
         r = r
             .drag_payload(DeviceDrag(d.kind.clone()))
             .drag_preview_label(d.name.clone())
-            .on_payload_drag_end(|s: &mut State, _, _| s.device_hover = None)
+            .on_payload_drag_start(|s: &mut State, _, _| s.fx_dragging = true)
+            .on_payload_drag_end(|s: &mut State, _, _| {
+                s.device_hover = None;
+                s.fx_dragging = false;
+                s.fx_drop = None;
+            })
             .on_double_press(move |s: &mut State| {
                 let target = match (s.selected, &kind) {
                     (Some(id), _) => Target::Track(id),
