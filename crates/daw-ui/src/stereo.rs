@@ -201,7 +201,7 @@ mod tests {
             let peak = pixels.as_chunks::<4>().0.iter().max_by_key(|p| p[3]).unwrap();
             assert_eq!(*peak, [255, 155, 66, 255]);
             scope.draw(&pairs, 0., true);
-            assert!(scope.trace.rgba().as_chunks::<4>().0.iter().any(|p| *p == [35, 219, 248, 255]));
+            assert!(scope.trace.rgba().as_chunks::<4>().0.contains(&[35, 219, 248, 255]));
         }
     }
 

@@ -25,6 +25,8 @@ Captured December 14, 2026. Check items off after verifying the behavior. Start 
 
 ## FX chains and plugin management
 
+- [x] Keep scrollbars below FX controls and labels clear of cable ports. Check the 980 × 620 FX window and keyboard entry in compact editors.
+
 - [x] Fix dragging plugins into parallel paths. Test creating a branch, moving between branches, reconnecting and undoing without losing routing.
 - [x] Arrange FX chain nodes vertically with signal flowing from top to bottom. Keep parallel branches and insertion targets clear.
 - [x] Let the FX chain editor expand to fill all available width and height. Use the full canvas for the top-to-bottom layout and scroll when the chain exceeds the viewport.

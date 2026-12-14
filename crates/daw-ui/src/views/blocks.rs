@@ -643,7 +643,7 @@ fn plug(owner: Option<TrackId>, n: usize, wire: &Wire) -> El {
 }
 
 fn io_node(key: &str, label: &str, x: f32, y: f32, w: f32) -> El {
-    col().key(key).absolute(x, y).size(w, IO).hover_fill(fg(0.06)).center().radius(10.0).fill(fg(0.03)).border(1.0, fg(0.08)).child(text(label).font(TINY).color(DIM()))
+    row().key(key).absolute(x, y).size(w, IO).hover_fill(fg(0.06)).pl(10.0).center_y().radius(10.0).fill(fg(0.03)).border(1.0, fg(0.08)).child(text(label).font(TINY).color(DIM()))
 }
 
 /// Draw the same board that the panel measured for its scroll viewport.
@@ -687,8 +687,8 @@ pub fn view(s: &State, owner: Option<TrackId>, focus: Option<usize>, g: Grid) ->
             offset += curve_length([a, b, c, d]);
         }
     }
-    board = board.child(io_node("blocks-in", "In", PAD, PAD, g.bw)).child(port("blocks-in-port", CYAN(), From::Input, owner).absolute(PAD + g.bw / 2.0 - 7.0, PAD + IO - 7.0)).child(
-        io_node("blocks-out", "Out", PAD, h - PAD - IO, w - 2.0 * PAD)
+    board = board.child(io_node("blocks-in", "Input", PAD, PAD, g.bw)).child(port("blocks-in-port", CYAN(), From::Input, owner).absolute(PAD + g.bw / 2.0 - 7.0, PAD + IO - 7.0)).child(
+        io_node("blocks-out", "Output", PAD, h - PAD - IO, w - 2.0 * PAD)
             .help("Drop a block's output here to play it at the output too")
             .accepts_payload(|_: &State, p: &DragPayload| matches!(p.downcast_ref::<WireDrag>(), Some(WireDrag(From::Slot(_)))))
             .on_payload_drop(move |s: &mut State, p: &DragPayload, _, _| {

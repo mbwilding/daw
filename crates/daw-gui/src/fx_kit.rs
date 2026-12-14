@@ -17,9 +17,11 @@ pub const H: f32 = 196.0;
 /// The least a display shrinks to before the editor scrolls instead.
 pub const MIN_H: f32 = 110.0;
 /// The title row, with the editor's modes beside its name.
-pub const HEAD_H: f32 = 34.0;
+pub const HEAD_H: f32 = 40.0;
 /// The row of cards under the display.
 pub const CARDS_H: f32 = 140.0;
+/// Leave room for the visible thumb and its hover expansion below control rows.
+const SCROLL_GUTTER: f32 = 10.0;
 pub const GAP: f32 = 8.0;
 
 /// Widths every editor shares, so controls line up from card to card and editor to editor.
@@ -229,7 +231,7 @@ pub fn action(key: &str, label: &str, help: &str, w: f32) -> El {
 /// The bar under a display: how the effect works on the left, its sidechain key on the right.
 pub fn bar(left: impl IntoIterator<Item = El>, right: impl IntoIterator<Item = El>) -> El {
     let inner = row().w_full().gap(6.0).center_y().children(left).child(el().grow(1.0)).children(right);
-    crate::kit::scroll_bar_x(row().key("fx-bar").grow(1.0).min_w(0.0).h(HEAD_H).center_y().scroll_x().scroll_edge_fade(24.0).child(inner))
+    crate::kit::scroll_bar_x(row().key("fx-bar").grow(1.0).min_w(0.0).h(HEAD_H).pb(SCROLL_GUTTER).center_y().scroll_x().scroll_edge_fade(24.0).child(inner))
 }
 
 /// A card of controls, titled.
@@ -254,7 +256,7 @@ pub fn card(title: El, children: impl IntoIterator<Item = El>) -> El {
 
 /// The cards under an editor's display, on one row that scrolls sideways when too narrow.
 pub fn controls(groups: impl IntoIterator<Item = El>) -> El {
-    crate::kit::scroll_bar_x(row().key("fx-cards").w_full().h(CARDS_H).scroll_x().scroll_edge_fade(28.0).child(row().w_full().h(CARDS_H).gap(GAP).children(groups)))
+    crate::kit::scroll_bar_x(row().key("fx-cards").w_full().h(CARDS_H + SCROLL_GUTTER).scroll_x().scroll_edge_fade(28.0).child(row().w_full().h(CARDS_H).gap(GAP).children(groups)))
 }
 
 /// Keep the selected band's main dials next to the node in graph focus.
@@ -1029,10 +1031,10 @@ pub const TABS_H: f32 = 28.0;
 pub fn display_h<S: FxHost>(s: &S) -> f32 {
     let [width, height] = s.ui().fx_lives.room.get();
     if height <= 0.0 { return H }
-    if !S::DOCKED { return (height - HEAD_H - CARDS_H - 2.0 * GAP).max(MIN_H).floor() }
+    if !S::DOCKED { return (height - HEAD_H - CARDS_H - SCROLL_GUTTER - 2.0 * GAP).max(MIN_H).floor() }
     let head = if width > 0.0 && width < 820.0 { 2.0 * HEAD_H } else { HEAD_H };
     let gap = editor_gap(height);
-    let bottom = if s.ui().graph_focus { 0.0 } else { CARDS_H + gap };
+    let bottom = if s.ui().graph_focus { 0.0 } else { CARDS_H + SCROLL_GUTTER + gap };
     (height - head - TABS_H - bottom - 2.0 * gap).max(if height < 336.0 { 76.0 } else { MIN_H }).floor()
 }
 
