@@ -382,6 +382,7 @@ pub(crate) fn open_input(probe: &Probe, want: &daw_core::AudioSettings, settings
     let channels = config.channels() as usize;
     let name = device.description().map(|d| d.name().to_string()).unwrap_or_else(|_| "Default input".into());
     let inputs = settings.and_then(|s| s.input_ports.get(&format!("{}/{}", probe.info.host, name))).map_or(0..channels, |p| p.range(channels));
+    if inputs.is_empty() { return Err("No input channels enabled for this device".into()); }
     let stream = by_format!(config.sample_format(), "input sample format", build_input(&device, stream_config, channels, inputs, capture, shared, rate))?;
     stream.play().map_err(|e| e.to_string())?;
     Ok((stream, InputInfo { name, channels: config.channels(), note }))
@@ -414,11 +415,11 @@ where
                     for chunk in data.chunks(scratch.len()) {
                         let buf = &mut scratch[..chunk.len()];
                         convert(buf, chunk);
-                        map_channels(buf, channels, &inputs, true, 0.0);
+                        let buf = pack_inputs(buf, channels, &inputs);
                         let at = captured + (done as f64 * 1e9 / rate as f64) as i64;
                         let moving = f32::from_bits(shared.moving.load(std::sync::atomic::Ordering::Relaxed)) as f64;
                         let place = |(pos, played): (i64, u64)| pos + ((at - played as i64) as f64 * 1e-9 * rate as f64 * moving).round() as i64;
-                        capture.input_at(buf, channels, || shared.anchor.get().map(place), || shared.out_anchor.get().map(place));
+                        capture.input_at(buf, inputs.len(), || shared.anchor.get().map(place), || shared.out_anchor.get().map(place));
                         done += chunk.len() / channels;
                     }
                 });
@@ -527,20 +528,25 @@ impl Feeder {
     }
 }
 
-// Preserve the hardware stride for monitoring, recording, and render-ahead.
 // Project channels always start at zero. Unmapped ports must never leak audio.
-fn map_channels<T: Copy>(buf: &mut [T], channels: usize, range: &std::ops::Range<usize>, input: bool, silence: T) {
+// Compact selected channels in place. The destination never starts past its source.
+fn pack_inputs<'a, T: Copy>(buf: &'a mut [T], channels: usize, range: &std::ops::Range<usize>) -> &'a [T] {
+    if range.len() == channels { return buf; }
+    let mut written = 0;
+    for start in (0..buf.len() / channels).map(|frame| frame * channels) {
+        buf.copy_within(start + range.start..start + range.end, written);
+        written += range.len();
+    }
+    &buf[..written]
+}
+
+fn map_outputs<T: Copy>(buf: &mut [T], channels: usize, range: &std::ops::Range<usize>, silence: T) {
     let width = range.len();
     if width == channels { return }
     for frame in buf.chunks_exact_mut(channels) {
-        if input {
-            frame.copy_within(range.clone(), 0);
-            frame[width..].fill(silence);
-        } else {
-            frame.copy_within(..width, range.start);
-            frame[..range.start].fill(silence);
-            frame[range.end..].fill(silence);
-        }
+        frame.copy_within(..width, range.start);
+        frame[..range.start].fill(silence);
+        frame[range.end..].fill(silence);
     }
 }
 
@@ -556,7 +562,7 @@ where
             move |out: &mut [T], info: &cpal::OutputCallbackInfo| {
                 let ts = info.timestamp();
                 feeder.fill(out, ts.playback.duration_since(ts.callback).as_nanos() as u64, ts.playback.as_nanos() as u64);
-                map_channels(out, channels, &outputs, false, T::EQUILIBRIUM);
+                map_outputs(out, channels, &outputs, T::EQUILIBRIUM);
             },
             move |err: cpal::Error| {
                 if err.kind() == cpal::ErrorKind::Xrun {
@@ -638,11 +644,11 @@ mod tests {
     fn port_ranges_shift_both_directions_without_crosstalk() {
         let mut data = [1,2,3,4,5,6,7,8,9,10];
         assert_no_alloc::assert_no_alloc(|| {
-            map_channels(&mut data, 5, &(1..4), true, 0);
-            assert_eq!(data, [2,3,4,0,0,7,8,9,0,0]);
-            map_channels(&mut data, 5, &(2..5), false, 0);
+            assert_eq!(pack_inputs(&mut data, 5, &(1..4)), &[2,3,4,7,8,9]);
+            data = [2,3,4,0,0,7,8,9,0,0];
+            map_outputs(&mut data, 5, &(2..5), 0);
             assert_eq!(data, [0,0,2,3,4,0,0,7,8,9]);
-            map_channels(&mut data, 5, &(5..5), false, 0);
+            map_outputs(&mut data, 5, &(5..5), 0);
             assert_eq!(data, [0;10]);
         });
     }

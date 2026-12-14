@@ -44,7 +44,7 @@ impl State {
     /// The input channels offered: the device's, or fewer when chosen.
     pub fn in_channels(&self) -> usize {
         let total = self.engine.as_ref().and_then(|e| e.info().input.as_ref()).map_or(2, |i| i.channels as usize).max(1);
-        self.in_ports().range(total).len()
+        self.in_ports().range(total).len().min(daw_engine::MAX_INPUTS)
     }
 
     /// An output pair's name, such as "Out 3/4 · Monitors L / Monitors R".

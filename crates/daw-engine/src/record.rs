@@ -19,7 +19,7 @@ use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering, fence};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-pub const MAX_INPUTS: usize = 8;
+pub const MAX_INPUTS: usize = daw_core::chans::MAX_CHANNELS as usize;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct RecordTarget {

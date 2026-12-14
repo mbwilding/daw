@@ -4,6 +4,8 @@ Captured December 14, 2026. Check items off after verifying the behavior. Start 
 
 ## Stability and audio
 
+- [x] Capture inputs beyond channel eight and report only the enabled range to meters and tuner. Check the last stereo pair of a 12-channel device.
+
 - [x] Retry brief Windows file locks when replacing an autosave in the background.
 
 - [x] Fix the crash that can occur when stopping a render. Reproduce with Hiron by starting a render and pressing Stop before progress appears. Test early, mid-render and near completion with hosted plugins, then start another render.
@@ -54,4 +56,5 @@ Captured December 14, 2026. Check items off after verifying the behavior. Start 
 ## Recording performance follow-up
 
 - [x] Investigate recording with playback buffered. Allow unmonitored dry audio inputs and align recorded frames to the hardware callback. Check sends, sidechains and live fallback with simulated callbacks.
-- [ ] Verify timing, monitoring latency and dropouts on the physical ASIO interface. Software-monitored sessions currently use the direct graph. A mixed live and buffered graph would need separate scheduling and timestamped routing across both paths.
+- [x] Test buffered dry capture on an RME Babyface Pro with silent ASIO callbacks. At 44.1 kHz and 1,024 frames, 95 input and 95 output callbacks completed without dropouts or device errors. This exposed the former eight-channel capture limit.
+- [ ] Verify round-trip monitoring latency and dropouts under full session load on the physical ASIO interface. Software-monitored sessions currently use the direct graph. A mixed live and buffered graph would need separate scheduling and timestamped routing across both paths.

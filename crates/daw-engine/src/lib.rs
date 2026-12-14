@@ -287,9 +287,12 @@ fn parts(project: &Project, info: DeviceInfo) -> Parts {
     let (watch_tx, watch_taps) = rtrb::RingBuffer::new(info.sample_rate as usize);
     let (other_tx, other_taps) = rtrb::RingBuffer::new(info.sample_rate as usize);
     let (analysis_in, analysis) = triple_buffer::triple_buffer(&Analysis::default());
-    let ring = info.sample_rate as usize * record::MAX_INPUTS;
-    let (disk_tx, disk_rx) = rtrb::RingBuffer::new(ring * 2);
-    let (mix_tx, mix_rx) = rtrb::RingBuffer::new(ring / 4);
+    // The output starts before input discovery. Size for typical duplex ports,
+    // with room for large asymmetric devices without reserving 128 channels for every engine.
+    let ring = info.sample_rate as usize * (info.channels as usize).clamp(8, MAX_INPUTS);
+    let block = if info.host == "Offline" { 0 } else { 8192 * MAX_INPUTS };
+    let (disk_tx, disk_rx) = rtrb::RingBuffer::new(2 * ring.max(block));
+    let (mix_tx, mix_rx) = rtrb::RingBuffer::new((ring / 4).max(block));
     let places = graph::Places::of(&graph);
     let (midi_tx, midi_in) = rtrb::RingBuffer::new(1024);
     let (rec_tx, midi_rec) = rtrb::RingBuffer::new(8192);
@@ -1254,7 +1257,11 @@ impl Engine {
 
     /// Input peaks per channel since the last call.
     pub fn input_peaks(&self) -> [f32; MAX_INPUTS] {
-        std::array::from_fn(|c| f32::from_bits(self.shared.input_peaks[c].swap(0, Ordering::Relaxed)))
+        let mut peaks = [0.0; MAX_INPUTS];
+        for (peak, source) in peaks.iter_mut().take(self.input_channels()).zip(&self.shared.input_peaks) {
+            *peak = f32::from_bits(source.swap(0, Ordering::Relaxed));
+        }
+        peaks
     }
 
     /// Listen to every MIDI input port not already heard or held by a control surface.
@@ -3423,6 +3430,33 @@ mod stream_tests {
         assert_eq!(hound::WavReader::open(&r[0].files[0]).unwrap().duration() as usize, frame);
         assert_eq!(daw_core::file::load(&dir.join("snapshot.daw")).unwrap().tracks.len(), 1);
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn the_last_stereo_pair_of_a_twelve_input_interface_reaches_disk_and_meters() {
+        let dir = daw_core::scratch::path("daw-rec-wide");
+        let mut project = Project::default();
+        let track = project.new_track();
+        let mut pair = target(&dir, track.id, true);
+        pair.left = 10;
+        pair.right = Some(11);
+        project.tracks.push(track);
+        let (mut engine, _proc) = Engine::offline(&project, 44100);
+        let mut capture = engine.capture.take().unwrap();
+        let mut frame = [0.0; 12];
+        frame[10..].copy_from_slice(&[0.25, -0.5]);
+        capture.input(&frame, 12, || None);
+        assert_eq!(engine.input_channels(), 12);
+        assert_eq!(&engine.input_peaks()[10..12], &[0.25, 0.5]);
+        engine.record(RecordPlan { targets: vec![pair], from: 0, looping: None, speed: None }).unwrap();
+        armed(&engine);
+        let block = frame.repeat(1024);
+        assert_no_alloc::assert_no_alloc(|| capture.input(&block, 12, || Some(0)));
+        engine.stop_recording();
+        capture.input(&[], 12, || None);
+        let takes = recording(&mut engine);
+        assert_eq!(read_wav(&takes[0].files[0]), [0.25, -0.5].repeat(1024));
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]
