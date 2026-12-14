@@ -93,10 +93,11 @@ impl State {
         match e.key {
             Key::Escape => self.close_fx_picker(),
             Key::Down | Key::Up => {
-                let last = matching(self, p).len().saturating_sub(1);
+                let Some(last) = matching(self, p).len().checked_sub(1) else { return true };
                 let at = if e.key == Key::Down { p.at + 1 } else { p.at.saturating_sub(1) };
                 if let Some(p) = self.fx_picker.as_mut() {
                     p.at = at.min(last);
+                    tx.scroll_into_view_in("fx-picker-list", format!("fx-pick-{}", p.at));
                 }
             }
             Key::Enter => {
@@ -143,11 +144,12 @@ pub fn view(s: &State, p: &FxPicker) -> El {
         .children(replacing.map(|label| text(label).font(BODY).color(AMBER_TEXT()).max_w(510.0).truncate()))
         .max_h(580.0)
         .gap(10.0)
-        .child(kit::field::search("fx-picker-search", &p.query, "Search effects and plugins", |s: &mut State| {
-            let p = s.fx_picker.get_or_insert_with(Default::default);
-            p.at = 0;
-            &mut p.query
-        }))
+        .child(kit::field::search_with("fx-picker-search", &p.query, "Search effects and plugins",
+            |s: &mut State| &mut s.fx_picker.get_or_insert_with(Default::default).query,
+            |input| input.on_input_change(|s: &mut State, tx: &mut Tx| {
+                if let Some(p) = &mut s.fx_picker { p.at = 0; }
+                tx.scroll_to("fx-picker-list", 0.0, 0.0);
+            })))
         .child(crate::kit::scroll_bar(col().key("fx-picker-list").w_full().max_h(420.0).gap(2.0).scroll(rune_ui::ScrollSpec::default()).children(rows).children(empty)))
         .child(row().gap(6.0).child(super::prefs::paths_button("picker-paths")).child(kit::text_button("fx-picker-rescan", s.rescan_label(), None).on_press(|s: &mut State| s.rescan_plugins())).children(super::prefs::retry_button(s, "fx-picker-retry")));
     kit::scrim("fx-picker-scrim", card, |s: &mut State| s.close_fx_picker())
@@ -265,6 +267,37 @@ mod tests {
         s.add_fx(None, "Delay");
         assert_eq!(s.chain(None)[0].name, "EQ");
         assert_eq!(s.chain(None)[1].name, "Delay");
+    }
+
+    #[test]
+    fn arrows_keep_the_highlight_visible_until_the_query_changes() {
+        let mut s = State::new();
+        s.add_track();
+        let id = s.project.tracks[0].id;
+        let mut rt = crate::cursor::window(s);
+        rt.update(|s, tx| s.open_fx_picker(Some(id), tx));
+        rt.frame(0.1);
+        rt.frame(0.2);
+        let key = |key| KeyEvent { key, mods: Default::default() };
+        for i in 1..=16 {
+            rt.update(|s, tx| assert!(crate::app::on_key_capture(s, &key(Key::Down), tx)));
+            rt.frame(0.2 + i as f64 * 0.1);
+            assert_eq!(rt.state.fx_picker.as_ref().unwrap().at, i);
+        }
+        rt.frame(2.0);
+        assert!(rt.scroll_offset_f64("fx-picker-list").unwrap().1 > 0.0);
+        rt.update(|s, tx| assert!(crate::app::on_key_capture(s, &key(Key::Up), tx)));
+        rt.frame(2.1);
+        rt.key(key(Key::Left));
+        rt.frame(2.2);
+        assert_eq!(rt.state.fx_picker.as_ref().unwrap().at, 15);
+        rt.paste("delay");
+        rt.frame(2.3);
+        rt.frame(2.5);
+        let picker = rt.state.fx_picker.as_ref().unwrap();
+        assert_eq!(picker.query.text, "delay");
+        assert_eq!(picker.at, 0);
+        assert_eq!(rt.scroll_offset_f64("fx-picker-list").unwrap().1, 0.0);
     }
 
     #[test]
