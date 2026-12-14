@@ -406,6 +406,8 @@ Ctrl-click (⌘ on macOS) items to pick several, Shift-click for every item betw
 
 Right-click **Tuner** in the top bar to pick a hardware input. Play one string or sing one sustained note. There is no need to arm a track or turn on monitoring. The tuner reads the signal before effects. Negative cents and a needle to the left mean flat. Positive cents and a needle to the right mean sharp. Hover for the frequency in Hz.
 
+For very low tunings, mute the other strings and let the picked note ring for at least half a second. The tuner checks for a series of harmonics when the fundamental is weak. Once the note settles, the needle takes about 160 ms to move halfway toward a small pitch change. Picking the same string again briefly holds the reading through the attack.
+
 Green means in tune. Red means outside the target range. Right-click and choose **In tune** to set the tolerance from 0 through 25 cents in whole-cent steps. At zero the display must read 0.0 ct to turn green. The default is ±1 cent. The indicator stays green for an extra 0.2 cents at this setting and one extra cent at wider settings. Try ±5 or ±10 for vocals with vibrato. The same menu sets A4 from 430 to 450 Hz, defaulting to 440 Hz.
 
 Click the tuner to enable it and open a resizable window. Drag the title bar to another screen. The lit arrow points toward the target pitch. Both arrows light in tune. Click away to dismiss, or pin the window to keep it on top. Escape closes the window. Right-click > **Off** stops analysis and keeps the control visible. **Hide tuner** stops analysis and removes it. Restore the control from **Options > Show tuner in top bar**. These choices and the selected channel are saved with the app across projects.

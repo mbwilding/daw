@@ -25,20 +25,23 @@ pub(crate) struct Tuner {
 // Keep detection off both the input callback and the UI thread. A slow
 // detector drops stale snapshots rather than building a backlog.
 struct Worker {
-    send: std::sync::mpsc::SyncSender<(Vec<f32>, u32)>,
+    send: std::sync::mpsc::SyncSender<(Vec<f32>, u32, usize)>,
     recv: std::sync::mpsc::Receiver<Option<f32>>,
 }
 
 impl Worker {
     fn start() -> Option<Self> {
-        let (send, rx) = std::sync::mpsc::sync_channel::<(Vec<f32>, u32)>(1);
+        let (send, rx) = std::sync::mpsc::sync_channel::<(Vec<f32>, u32, usize)>(1);
         let (tx, recv) = std::sync::mpsc::channel();
         std::thread::Builder::new()
             .name("input-tuner".into())
             .spawn(move || {
                 let mut tracker = daw_dsp::pitch::Tracker::default();
-                while let Ok((samples, rate)) = rx.recv() {
-                    if tx.send(tracker.update(&samples, rate)).is_err() {
+                let mut last = None;
+                while let Ok((samples, rate, end)) = rx.recv() {
+                    let dt = end.saturating_sub(last.replace(end).unwrap_or(end)) as f32 / rate.max(1) as f32;
+                    if dt > 1.0 { tracker = Default::default(); }
+                    if tx.send(tracker.update_elapsed(&samples, rate, dt)).is_err() {
                         break;
                     }
                 }
@@ -133,10 +136,6 @@ impl Tuner {
     }
 
     pub fn poll(&mut self, engine: Option<&daw_engine::Engine>, channel: usize, reference: u16, t: f64) -> bool {
-        if t < self.due {
-            return false;
-        }
-        self.due = t + 0.04;
         let Some(e) = engine else {
             let dirty = self.from.is_some();
             self.reset();
@@ -159,10 +158,13 @@ impl Tuner {
         }
         let Some(worker) = &self.worker else { return new };
         let prev = self.pitch;
-        if end != self.last {
-            self.last = end;
+        // Rate-limit new analyses, but show a result as soon as it arrives.
+        if t >= self.due && end != self.last {
+            let (at, samples) = e.tuner_samples(from);
+            self.last = at;
+            self.due = t + 0.04;
             self.stale = t + 0.25;
-            let _ = worker.send.try_send((e.tuner_samples(from).1, e.sample_rate() as u32));
+            let _ = worker.send.try_send((samples, e.sample_rate() as u32, at));
         }
         if let Some(pitch) = worker.recv.try_iter().last() {
             self.pitch = pitch;
@@ -172,7 +174,7 @@ impl Tuner {
         }
         self.note = self.pitch.map(|hz| {
             let n = 69.0 + 12.0 * (hz / reference as f32).log2();
-            self.note.filter(|&last| (n - last as f32).abs() <= 0.535).unwrap_or(n.round() as i32)
+            self.note.filter(|&last| (n - last as f32).abs() <= 0.535).unwrap_or_else(|| (n.round() as i32).clamp(0, 127))
         });
         new || self.pitch != prev
     }
