@@ -333,13 +333,19 @@ pub(crate) fn open_input(probe: &Probe, want: &daw_core::AudioSettings, settings
     if want.input.as_deref() == Some("") {
         return Err("input is off".into());
     }
-    let host = cpal::host_from_id(probe.host).map_err(|e| e.to_string())?;
+    // ASIO is duplex. Reopening a different default driver can return the
+    // wrong channels or fail while the selected output owns the interface.
     let mut note = None;
-    let chosen = want.input.as_deref().and_then(|id| id.parse::<cpal::DeviceId>().ok()).and_then(|id| host.device_by_id(&id));
-    if want.input.is_some() && chosen.is_none() {
-        note = Some("the chosen input isn't connected, using the default".to_string());
-    }
-    let device = chosen.or_else(|| host.default_input_device()).ok_or("no audio input device")?;
+    let device = if probe.info.host.eq_ignore_ascii_case("ASIO") {
+        probe.device.clone()
+    } else {
+        let host = cpal::host_from_id(probe.host).map_err(|e| e.to_string())?;
+        let chosen = want.input.as_deref().and_then(|id| id.parse::<cpal::DeviceId>().ok()).and_then(|id| host.device_by_id(&id));
+        if want.input.is_some() && chosen.is_none() {
+            note = Some("The chosen input isn't connected, using the default".to_string());
+        }
+        chosen.or_else(|| host.default_input_device()).ok_or("no audio input device")?
+    };
     let rate = probe.config.sample_rate();
     let default = device.default_input_config().map_err(|e| e.to_string())?;
     let config = if default.sample_rate() == rate {

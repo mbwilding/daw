@@ -106,6 +106,40 @@ impl AudioDialog {
         }
     }
 
+    fn asio(&self) -> bool {
+        self.host().is_some_and(|h| h.id.eq_ignore_ascii_case("ASIO"))
+    }
+
+    fn choose_host(&mut self, id: &str) {
+        self.draft.host = (id != DEFAULT).then(|| id.to_string());
+        self.draft.device = None;
+        if self.draft.input.as_deref() != Some("") { self.draft.input = None; }
+    }
+
+    fn choose_device(&mut self, id: &str) {
+        self.draft.device = (id != DEFAULT).then(|| id.to_string());
+        if self.asio() && self.draft.input.as_deref() != Some("") {
+            self.draft.input.clone_from(&self.draft.device);
+        }
+    }
+
+    fn choose_input(&mut self, id: &str) {
+        self.draft.input = match id {
+            OFF => Some(String::new()),
+            DEFAULT if self.asio() => self.draft.device.clone(),
+            DEFAULT => None,
+            _ => Some(id.to_string()),
+        };
+    }
+
+    fn input_key(&self) -> &str {
+        match self.draft.input.as_deref() {
+            Some("") => OFF,
+            Some(id) if !self.asio() => id,
+            _ => DEFAULT,
+        }
+    }
+
     fn device(&self) -> Option<&OutputDevice> {
         let host = self.host()?;
         match &self.draft.device {
@@ -141,6 +175,17 @@ fn hosts(_: &State, d: &AudioDialog) -> Vec<(String, String)> {
 
 fn devices(_: &State, d: &AudioDialog) -> Vec<(String, String)> {
     std::iter::once((DEFAULT.to_string(), "System default".to_string())).chain(d.host().into_iter().flat_map(|h| &h.devices).map(|x| (x.id.clone(), x.name.clone()))).collect()
+}
+
+const OFF: &str = "off";
+
+fn input_devices(_: &State, d: &AudioDialog) -> Vec<(String, String)> {
+    let default = if d.asio() { "Same ASIO device as output" } else { "System default" };
+    let mut choices = vec![(DEFAULT.to_string(), default.to_string()), (OFF.to_string(), "Off".into())];
+    if let Some(host) = d.host().filter(|_| !d.asio()) {
+        choices.extend(host.inputs.iter().map(|x| (x.id.clone(), x.name.clone())));
+    }
+    choices
 }
 
 fn rates(_: &State, d: &AudioDialog) -> Vec<(String, String)> {
@@ -294,7 +339,16 @@ pub fn view(s: &State, d: &AudioDialog) -> El {
     };
     let rate_name = d.draft.sample_rate.map_or("Device default".to_string(), super::render::khz);
     let buffer = d.draft.buffer.unwrap_or(256).clamp(lo, hi);
-    let asio = host.is_some_and(|h| h.id == "ASIO");
+    let asio = d.asio();
+    let inputs = input_devices(s, d);
+    let input = inputs.iter().find(|(id, _)| id == d.input_key()).map_or("Not connected", |(_, name)| name.as_str());
+    let input_status = s.engine.as_ref().and_then(|e| {
+        if let Some(i) = &e.info().input {
+            Some(format!("Active input · {} ({} channels){}", i.name, i.channels, i.note.as_ref().map_or(String::new(), |n| format!(" · {n}"))))
+        } else {
+            e.info().input_error.as_ref().map(|error| format!("Input · {error}"))
+        }
+    });
     let panel = asio && s.engine.as_ref().is_some_and(|e| e.has_driver_panel());
     let fixed = (lo == hi).then(|| match (asio, panel) {
         (true, true) => format!("The driver sets the buffer size, {buffer} samples now. Change it in its settings."),
@@ -316,12 +370,11 @@ pub fn view(s: &State, d: &AudioDialog) -> El {
         .child(text("Audio device").font(TITLE).color(TEXT()))
         .child(crate::kit::scroll_bar(col().key("audio-options").w_full().gap(14.0)
         .max_h((s.lives.work_h.get() - 104.0).clamp(170.0, 1000.0)).scroll(rune_ui::ScrollSpec::default())
-        .child(label("Output"))
-        .child(field("Audio system", picker("audio-host", &host_name, d.hosts.len() + 1, d.draft.host.clone().unwrap_or(DEFAULT.into()), hosts, |d, id| {
-            d.draft.host = (id != DEFAULT).then(|| id.to_string());
-            d.draft.device = None;
-        })))
-        .child(field("Device", picker("audio-device", &device_name, host.map_or(0, |h| h.devices.len()) + 1, d.draft.device.clone().unwrap_or(DEFAULT.into()), devices, |d, id| d.draft.device = (id != DEFAULT).then(|| id.to_string()))))
+        .child(label("Devices"))
+        .child(field("Audio system", picker("audio-host", &host_name, d.hosts.len() + 1, d.draft.host.clone().unwrap_or(DEFAULT.into()), hosts, AudioDialog::choose_host)))
+        .child(field("Device", picker("audio-device", &device_name, host.map_or(0, |h| h.devices.len()) + 1, d.draft.device.clone().unwrap_or(DEFAULT.into()), devices, AudioDialog::choose_device)))
+        .child(field("Input device", picker("audio-input", input, inputs.len(), d.input_key().to_string(), input_devices, AudioDialog::choose_input)))
+        .children(input_status.map(|value| text(value).font(SMALL).color(DIM()).wrap().max_w(440.0)))
         .child(field("Sample rate", picker("audio-rate", &rate_name, device.map_or(0, |x| x.rates.len()) + 1, d.draft.sample_rate.map_or(DEFAULT.into(), |r| r.to_string()), rates, |d, id| d.draft.sample_rate = id.parse().ok())))
         .child(field("Buffer size", picker("audio-buffer", &buffer_name, buffer_sizes(lo, hi).len(), buffer.to_string(), buffers, |d, id| d.draft.buffer = id.parse().ok())))
         .child(field("Work ahead", picker("audio-ahead", &ahead_label(ahead), AHEADS.len(), ahead_key(ahead), |_, _| AHEADS.into_iter().map(|ms| (ahead_key(ms), ahead_label(ms))).collect(), |d, id| d.draft.ahead_ms = id.parse().ok())))
@@ -366,6 +419,30 @@ fn test_output(s: &mut State) {
 #[cfg(test)]
 mod tests {
     use super::buffer_sizes;
+
+    #[test]
+    fn asio_tracks_the_duplex_device_and_other_hosts_keep_separate_inputs() {
+        use super::*;
+        let host = |id: &str| HostDevices { id: id.into(), default: false, devices: vec![], inputs: vec![] };
+        let mut dialog = AudioDialog { hosts: vec![host("ASIO"), host("WASAPI")], draft: AudioSettings::default(), channels: None };
+        dialog.choose_host("WASAPI");
+        dialog.choose_input("usb-mic");
+        dialog.choose_device("speakers");
+        assert_eq!(dialog.input_key(), "usb-mic");
+        dialog.choose_host("ASIO");
+        for id in ["asio:Yamaha Steinberg USB ASIO", "asio:UR22C"] {
+            dialog.choose_device(id);
+            assert_eq!(dialog.draft.input.as_deref(), Some(id));
+            assert_eq!(dialog.input_key(), DEFAULT);
+        }
+        dialog.choose_input(OFF);
+        dialog.choose_device("asio:UR22");
+        assert_eq!(dialog.input_key(), OFF);
+        dialog.choose_input(DEFAULT);
+        assert_eq!(dialog.draft.input.as_deref(), Some("asio:UR22"));
+        dialog.choose_host("WASAPI");
+        assert_eq!(dialog.draft.input, None);
+    }
 
     #[test]
     fn test_tone_is_quiet_and_separated() {

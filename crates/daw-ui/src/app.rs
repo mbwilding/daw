@@ -1486,7 +1486,9 @@ impl State {
         }
         let Some(d) = self.audio_dialog.take() else { return };
         let ranges_changed = d.channels.as_ref().is_some_and(|c| c.apply(&mut self.settings));
-        let reopen = ranges_changed || d.draft != self.settings.audio || self.engine.as_ref().is_none_or(|e| e.info().error.is_some());
+        let reopen = ranges_changed || d.draft != self.settings.audio || self.engine.as_ref().is_none_or(|e| {
+            e.info().error.is_some() || (d.draft.input.as_deref() != Some("") && e.info().input_error.is_some())
+        });
         self.settings.audio = d.draft;
         self.save_settings();
         if reopen {
