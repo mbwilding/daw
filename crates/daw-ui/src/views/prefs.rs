@@ -1004,7 +1004,7 @@ mod tests {
             ($($field:ident => $query:literal),+ $(,)?) => {{
                 let daw_core::Settings {
                     floating: _, dock_tabs: _, frames: _, recent: _, layouts: _, folded: _,
-                    custom_colors: _, recent_colors: _, $($field: _,)+
+                    custom_colors: _, recent_colors: _, recent_plugins: _, $($field: _,)+
                 } = daw_core::Settings::default();
                 [$( (stringify!($field), $query) ),+]
             }};

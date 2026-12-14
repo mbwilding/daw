@@ -184,6 +184,9 @@ pub struct Settings {
     /// Projects opened or saved lately, newest first.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub recent: Vec<std::path::PathBuf>,
+    /// External FX added from the browser and picker, newest first.
+    #[serde(skip)]
+    pub recent_plugins: Vec<(crate::PluginFormat, String)>,
     /// Folders of NAM models the Amp's library lists, beside this person's own captures.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub model_folders: Vec<std::path::PathBuf>,
@@ -882,16 +885,57 @@ impl Settings {
         self.recent.truncate(max);
     }
 
+    fn history_path(path: &Path, name: &str) -> std::path::PathBuf {
+        if path.file_name().is_some_and(|n| n == "settings.yaml") {
+            path.with_file_name(name)
+        } else {
+            path.with_extension(name)
+        }
+    }
+
     /// Read settings, or the defaults if the file is missing or unreadable.
     pub fn load(path: &Path) -> Settings {
-        std::fs::read_to_string(path).ok().and_then(|t| serde_yaml_ng::from_str(&t).ok()).unwrap_or_default()
+        let mut settings: Settings = std::fs::read_to_string(path).ok().and_then(|t| serde_yaml_ng::from_str(&t).ok()).unwrap_or_default();
+        // Existing inline history migrates on the next successful save.
+        if let Ok(text) = std::fs::read_to_string(Self::history_path(path, "recents.yaml"))
+            && let Ok(mut recent) = serde_yaml_ng::from_str::<Vec<std::path::PathBuf>>(&text)
+        {
+            recent.truncate(settings.recent_max());
+            settings.recent = recent;
+        }
+        if let Ok(text) = std::fs::read_to_string(Self::history_path(path, "recent-plugins.yaml"))
+            && let Ok(mut plugins) = serde_yaml_ng::from_str::<Vec<(crate::PluginFormat, String)>>(&text)
+        {
+            plugins.truncate(16);
+            settings.recent_plugins = plugins;
+        }
+        settings
+    }
+
+    pub fn remember_plugin(&mut self, format: crate::PluginFormat, id: &str) {
+        self.recent_plugins.retain(|(f, key)| *f != format || key != id);
+        self.recent_plugins.insert(0, (format, id.to_owned()));
+        self.recent_plugins.truncate(16);
     }
 
     pub fn save(&self, path: &Path) -> Result<(), crate::file::FileError> {
         if let Some(dir) = path.parent() {
             std::fs::create_dir_all(dir)?;
         }
-        let text = crate::yaml::to_string(self).map_err(crate::file::FileError::Encode)?;
+        let mut prefs = self.clone();
+        let history = std::mem::take(&mut prefs.recent);
+        let text = crate::yaml::to_string(&prefs).map_err(crate::file::FileError::Encode)?;
+        fn save_list<T: serde::Serialize>(path: &Path, history: &[T]) -> Result<(), crate::file::FileError> {
+            if !history.is_empty() || path.exists() {
+                let list = crate::yaml::to_string(&history).map_err(crate::file::FileError::Encode)?;
+                if std::fs::read_to_string(path).as_deref().ok() != Some(list.as_str()) {
+                    crate::file::write(&list, path)?;
+                }
+            }
+            Ok(())
+        }
+        save_list(&Self::history_path(path, "recents.yaml"), &history)?;
+        save_list(&Self::history_path(path, "recent-plugins.yaml"), &self.recent_plugins)?;
         crate::file::write(&text, path)
     }
 }
@@ -916,6 +960,30 @@ mod tests {
         s.save(&path).unwrap();
         assert_eq!(Settings::load(&path), s);
         let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn recent_history_migrates_separately_and_clears_without_resurrecting_paths() {
+        let dir = crate::scratch::path("history");
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("settings.yaml");
+        std::fs::write(&path, "recent: [first.daw, second.rpp]\nrecent_max: 9\n").unwrap();
+        let mut s = Settings::load(&path);
+        assert_eq!(s.recent.len(), 2);
+        for format in [crate::PluginFormat::Clap, crate::PluginFormat::Vst3, crate::PluginFormat::Clap] {
+            s.remember_plugin(format, "sample-id");
+        }
+        assert_eq!(s.recent_plugins.len(), 2);
+        s.save(&path).unwrap();
+        assert!(dir.join("recent-plugins.yaml").is_file());
+        assert!(!std::fs::read_to_string(&path).unwrap().contains("sample-id"));
+        assert!(dir.join("recents.yaml").is_file());
+        assert!(!std::fs::read_to_string(&path).unwrap().contains("first.daw"));
+        assert_eq!(Settings::load(&path), s);
+        s.recent.clear();
+        s.save(&path).unwrap();
+        assert!(Settings::load(&path).recent.is_empty());
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

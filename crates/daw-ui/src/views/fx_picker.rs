@@ -30,7 +30,15 @@ fn matching(s: &State, p: &FxPicker) -> Vec<Device> {
         .filter(|d| (p.owner.is_some() || !d.instrument) && daw_host::supports(d.format) && d.matches(&words))
         .cloned()
         .collect();
-    if !words.is_empty() {
+    if words.is_empty() {
+        let recent = &s.settings.recent_plugins;
+        if !recent.is_empty() {
+            list.sort_by_cached_key(|d| match &d.kind {
+                Kind::Plugin { format, id } => recent.iter().position(|(f, key)| f == format && key == id).unwrap_or(usize::MAX),
+                _ => usize::MAX,
+            });
+        }
+    } else {
         // Device catalog entries are already sorted by name. Keep that order within formats.
         list.sort_by_key(|d| match d.format {
             PluginFormat::Vst3 => 0,
@@ -223,6 +231,10 @@ mod tests {
                 name: name.into(), format, vendor: "TestLab".into(), id: name.into(),
                 path: Default::default(), instrument: false, version: String::new(),
             });
+        }
+        s.settings.remember_plugin(Vst2, "Alpha");
+        if daw_host::supports(Vst2) {
+            assert_eq!(matching(&s, &FxPicker::default())[0].name, "Alpha");
         }
         let p = FxPicker { query: TextEdit::new("testlab"), ..Default::default() };
         let names: Vec<_> = matching(&s, &p).into_iter().map(|d| d.name).collect();

@@ -31,7 +31,7 @@ Captured December 14, 2026. Check items off after verifying the behavior. Start 
 - [ ] Fix incomplete plugin usage reporting. Compare the reported tracks and instance counts against the actual chains, including repeated instances, containers and bypassed slots.
 - [ ] Restore Spacebar play/stop while a plugin editor has focus. Check both embedded and floating editors and preserve normal text entry.
 - [x] Remove manual plugin isolation from the FX panel, menus, commands and global preferences. Keep automatic crash protection and show protected status as a read-only label.
-- [ ] Store plugin metadata and recent plugins in separate YAML files. Migrate existing data without losing scan results, paths or recent ordering.
+- [x] Store plugin metadata and recent plugins in separate YAML files. Migrate existing data without losing scan results, paths or recent ordering.
 
 ## Windows, panels and analysis
 

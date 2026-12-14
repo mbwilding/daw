@@ -137,6 +137,8 @@ impl State {
         let Some(info) = self.catalog.plugins.iter().find(|p| p.format == format && p.id == id).cloned() else { return };
         let slot = FxSlot::plugin(info.name.clone(), info.format, info.reference());
         self.add_slot(owner, &format!("Add {}", info.name), slot);
+        self.settings.remember_plugin(format, id);
+        self.save_settings();
     }
 
     /// The instance key of the plugin in a chain's slot.
