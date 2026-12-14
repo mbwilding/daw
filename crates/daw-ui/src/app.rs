@@ -1408,7 +1408,7 @@ impl State {
 
     pub(crate) fn after_view(&mut self) {
         self.lives.view.set(self.view);
-        let secs = if self.playing { self.engine.as_mut().map_or(self.cursor, |e| e.secs()) } else { self.cursor };
+        let secs = self.display_position();
         self.lives.place_playhead(&self.project, self.clock_shown(), secs, self.bars);
     }
 
@@ -2287,8 +2287,10 @@ pub(crate) fn view(s: &State, cx: &mut Cx<State>) -> El {
     theme_for(s, cx);
     s.embedded.built.set(false);
     crate::views::typing::mirror(s.fx_ui.typing.as_ref());
-    if let Some([w, _]) = cx.layout_size("ruler") {
-        s.lives.lane_width.set(w);
+    if let Some([w, _]) = cx.layout_size("ruler") && s.lives.lane_width.replace(w) != w {
+        // A layout pass can resize the ruler between transport ticks.
+        let at = s.lives.displayed_secs().unwrap_or(s.cursor);
+        s.lives.place_playhead(&s.project, s.clock_shown(), at, s.bars);
     }
     if let Some(size) = cx.layout_size("piano-grid") {
         s.lives.piano_size.set(size);

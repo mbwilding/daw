@@ -2296,7 +2296,7 @@ pub fn run(s: &mut State, cmd: Cmd) -> Ran {
         Cmd::ProjectRate(rate) => s.edit("Project sample rate", Edit::ProjectRate { rate }),
         Cmd::FrameRate(rate) => {
             s.edit("Project frame rate", Edit::FrameRate { rate });
-            s.lives.place_playhead(&s.project, s.clock_shown(), s.cursor, s.bars);
+            s.refresh_clock();
         }
         Cmd::ClockUnit(unit) => s.set_clock_unit(unit),
         Cmd::VideoSize(size) => s.edit("Preferred video size", Edit::ProjectVideo { video: daw_core::video::ProjectVideo { size, ..s.project.video } }),

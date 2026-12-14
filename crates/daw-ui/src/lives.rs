@@ -166,6 +166,11 @@ impl Lives {
         }
     }
 
+    /// The latency-compensated position actually displayed, including centered follow.
+    pub fn displayed_secs(&self) -> Option<f64> {
+        self.shown.placed.borrow().as_ref().map(|(bits, _, _)| f64::from_bits(*bits))
+    }
+
     pub fn place_playhead(&self, project: &Project, shown: Clock, secs: f64, bars: f32) {
         let x = ((project.tempo.to_bars(secs) - self.view.get()) as f32 / bars) * self.lane_width.get();
         let x = if x < -1.0 { -10_000.0 } else { x };

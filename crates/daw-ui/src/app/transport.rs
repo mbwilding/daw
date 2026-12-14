@@ -14,6 +14,7 @@ impl State {
         if !on && self.is_recording() {
             return self.stop_record();
         }
+        let pause_at = (!on && self.playing).then(|| self.display_position());
         if on && self.project_io.staging() { self.sync(); }
         if let Some(e) = self.engine.as_mut() {
             if on { e.play() } else { e.pause() }
@@ -21,6 +22,9 @@ impl State {
         self.playing = on;
         if !on {
             self.finish_automation();
+            // The engine can already be several plugin buffers ahead of what was heard.
+            // Establish the same return point for the gray cursor and the next Space.
+            if let Some(at) = pause_at { self.seek(at); }
         }
     }
 
@@ -201,6 +205,15 @@ impl State {
         self.lives.place_playhead(&self.project, self.clock_shown(), at, self.bars);
     }
 
+    pub(crate) fn display_position(&self) -> f64 {
+        if self.playing { self.lives.displayed_secs().unwrap_or(self.cursor) } else { self.cursor }
+    }
+
+    pub(crate) fn refresh_clock(&self) {
+        let (unit, rate, sample_rate) = self.clock_shown();
+        self.lives.clock.set(unit.format(self.display_position(), rate, sample_rate));
+    }
+
     /// How the transport's second clock reads now.
     pub fn clock_shown(&self) -> crate::lives::Clock {
         (self.settings.clock, self.project.frame_rate, self.project.sample_rate.unwrap_or(self.media.rate()))
@@ -210,7 +223,7 @@ impl State {
     pub fn set_clock_unit(&mut self, unit: daw_core::timecode::TimeUnit) {
         self.settings.clock = unit;
         self.save_settings();
-        self.lives.place_playhead(&self.project, self.clock_shown(), self.cursor, self.bars);
+        self.refresh_clock();
     }
 }
 
@@ -218,6 +231,27 @@ impl State {
 mod tests {
     use super::*;
     use std::time::{Instant, Duration};
+
+    #[test]
+    fn changing_units_keeps_playback_and_pausing_sets_the_next_return_point() {
+        let mut s = State::new();
+        s.lives.lane_width.set(900.0);
+        s.seek(1.0);
+        s.play_stop();
+        s.lives.place_playhead(&s.project, s.clock_shown(), 3.25, s.bars);
+        let x = s.lives.playhead.get();
+        s.set_clock_unit(daw_core::timecode::TimeUnit::Seconds);
+        assert_eq!(s.lives.playhead.get(), x);
+        assert_eq!(&*s.lives.clock.get(), "3.250");
+        assert_eq!(s.cursor, 1.0);
+        s.play_pause();
+        assert_eq!(s.cursor, 3.25);
+        s.play_stop();
+        s.lives.place_playhead(&s.project, s.clock_shown(), 6.0, s.bars);
+        assert_eq!(s.cursor, 3.25);
+        s.play_stop();
+        assert_eq!(s.lives.displayed_secs(), Some(3.25));
+    }
 
     #[test]
     fn taps_round_the_average_to_whole_bpm() {

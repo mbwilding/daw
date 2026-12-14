@@ -19,7 +19,7 @@ use std::rc::Rc;
 use rune_ui::{Color, Cursor, Drag, Spring, Transition, WheelEvent, MagnifyEvent, El, LineCap, Path, PayloadHover, PayloadHoverPhase, Phase, PointerEvent, PopupItem, PopupMenu, Shape, Tx, canvas, col, el, row, text};
 
 pub const PANEL_W: f32 = 272.0;
-const HEADER_H: f32 = 72.0;
+const HEADER_H: f32 = 87.0;
 /// The ruler's lanes, as REAPER 7's: regions, markers, then tempo and time signature markers
 /// above the timeline, each this tall.
 pub(super) const RULER_LANE: f32 = 16.0;
@@ -487,10 +487,23 @@ fn ruler(s: &State, lane: f32) -> El {
     }
     let per = lane / bars;
     let step = [1usize, 2, 4, 8, 16, 32, 64].into_iter().find(|k| per * *k as f32 >= 28.0).unwrap_or(128);
-    let first = (s.view.floor() as usize / step) * step;
+    let (unit, rate, sample_rate) = s.clock_shown();
+    // Anchor labels to bar zero so they don't change phase as the view follows playback.
+    let label_width = if unit == daw_core::timecode::TimeUnit::Hmsf { 110.0 } else { 88.0 };
+    let mut secondary = step;
+    while per > 0.0 && per * (secondary as f32) < label_width && secondary < 65536 {
+        secondary *= 2;
+    }
+    let first = (s.view.floor() as usize / secondary) * secondary;
     let last = padded_end(s).ceil() as usize;
     for bar in (first..=last).step_by(step) {
         let major = bar % (step * 4) == 0;
+        if bar % secondary == 0 {
+            let time = unit.format(p.tempo.bar_start(bar as f64), rate, sample_rate);
+            r = r.child(text(time).key(format!("ruler-time-{bar}")).motion(Spring::NONE)
+                .absolute(bar_x(s, bar as f64) + 5.0, timeline_y(s) + 23.0)
+                .font(MONO).color(DIM()));
+        }
         r = r.child(
             row()
                 .key(format!("ruler-bar-{bar}")).motion(Spring::NONE)
