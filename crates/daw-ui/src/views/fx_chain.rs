@@ -385,6 +385,21 @@ fn toggle_chain(s: &mut State, owner: Option<TrackId>) {
     }
 }
 
+pub(super) fn strip_power(owner: Option<TrackId>, bypass: bool, empty: bool) -> El {
+    let help = if owner.is_some() { "Toggle track FX. Ctrl-click for all track chains" } else { "Toggle master FX" };
+    row().key(format!("strip-fx-power-{}", owner.map_or(0, |id| id.0)))
+        .size(20.0, 22.0).center().radius(5.0).hover_fill(fg(0.08))
+        .role("switch").label(if bypass { "Enable FX chain" } else { "Bypass FX chain" }).help(help)
+        .child(super::fx_kit::power_light(!empty && !bypass, TEAL()))
+        .on_press(move |s: &mut State, tx: &mut rune_ui::Tx| {
+            if let Some(id) = owner {
+                if !empty || tx.mods().cmd { s.toggle_track_chains(id, tx.mods().cmd); }
+            } else if !empty {
+                toggle_chain(s, None);
+            }
+        })
+}
+
 pub fn chain_switch(s: &State, owner: Option<TrackId>, key: &str) -> Option<El> {
     let bypass = chain_bypass(s, owner)?;
     if !bypass && s.project.chain_of(owner)?.is_empty() { return None }

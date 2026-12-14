@@ -225,20 +225,20 @@ impl State {
         }
     }
 
-    /// Bypass every effect on `id`, or bring them all back when they all are, and the same on
-    /// every selected track with it.
+    /// Preserve individual insert states while comparing the dry and processed mix.
     pub fn toggle_chain_bypass(&mut self, id: TrackId) {
+        self.toggle_track_chains(id, false);
+    }
+
+    pub fn toggle_track_chains(&mut self, id: TrackId, all: bool) {
         let Some(t) = self.project.track(id) else { return };
-        let bypass = t.fx.iter().any(|f| !f.bypass);
-        let edits: Vec<Edit> = self
-            .group_of(id)
-            .into_iter()
-            .filter_map(|t| self.project.track(t))
-            .filter(|t| t.fx.iter().any(|f| f.bypass != bypass))
-            .map(|t| Edit::SetFx { owner: Some(t.id), fx: t.fx.iter().map(|f| daw_core::FxSlot { bypass, ..f.clone() }).collect() })
-            .collect();
+        let bypass = !t.fx_bypass;
+        let ids = if all { self.project.tracks.iter().map(|t| t.id).collect() } else { self.group_of(id) };
+        let edits: Vec<Edit> = ids.into_iter().filter_map(|id| self.project.track(id))
+            .filter(|t| !t.fx.is_empty() && t.fx_bypass != bypass)
+            .map(|t| Edit::ChainBypass { owner: Some(t.id), bypass }).collect();
         if !edits.is_empty() {
-            self.edit(if bypass { "Bypass all FX" } else { "Bring back all FX" }, one_or_batch(edits));
+            self.edit(if bypass { "Bypass FX chains" } else { "Enable FX chains" }, one_or_batch(edits));
         }
     }
 
@@ -572,10 +572,15 @@ mod tests {
         assert!(s.project.tracks[0].fx.is_empty() && s.project.tracks[2].fx.len() == 2, "Shift moves it");
         s.undo();
         assert_eq!(s.project.tracks[0].fx.len(), 2, "one step");
+        s.project.tracks[1].fx[0].bypass = true;
         s.toggle_chain_bypass(ids[1]);
-        assert!(s.project.tracks[1].fx.iter().all(|f| f.bypass));
+        assert!(s.project.tracks[1].fx_bypass);
         s.toggle_chain_bypass(ids[1]);
-        assert!(s.project.tracks[1].fx.iter().all(|f| !f.bypass));
+        assert!(!s.project.tracks[1].fx_bypass);
+        assert!(s.project.tracks[1].fx[0].bypass);
+        s.toggle_track_chains(ids[1], true);
+        assert!(s.project.tracks.iter().filter(|t| !t.fx.is_empty()).all(|t| t.fx_bypass));
+        s.undo();
         s.clear_chain(ids[1]);
         assert!(s.project.tracks[1].fx.is_empty());
     }

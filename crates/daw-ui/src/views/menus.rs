@@ -476,7 +476,7 @@ pub fn track_menu(s: &State) -> PopupMenu {
         .item(item("track-input-fx", "Input FX…").enabled(has).checked(track.is_some_and(|t| !t.input_fx.is_empty())))
         .submenu_enabled("Add instrument", PopupMenu::new().item(item("inst-synth", "Synthesizer")).item(item("inst-sampler", "Sampler")), has)
         .separator()
-        .item(item("fx-bypass-all", "Bypass all FX").enabled(track.is_some_and(|t| !t.fx.is_empty())).checked(track.is_some_and(|t| !t.fx.is_empty() && t.fx.iter().all(|f| f.bypass))))
+        .item(item("fx-bypass-all", "Bypass all FX").enabled(track.is_some_and(|t| !t.fx.is_empty())).checked(track.is_some_and(|t| t.fx_bypass)))
         .item(item("fx-clear", "Remove all FX").enabled(track.is_some_and(|t| !t.fx.is_empty())))
         .submenu_enabled("Chain oversampling", super::blocks::chain_oversample_menu(track.map_or(Default::default(), |t| t.fx_oversample)), has)
         .separator()

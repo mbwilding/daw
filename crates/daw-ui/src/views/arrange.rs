@@ -969,8 +969,9 @@ fn header(s: &State, t: &Track, info: RowInfo) -> El {
         .child(super::solo_chip(&format!("solo-{}", id.0), t, 24.0))
         .child(super::strip::polarity_chip(&format!("polarity-{}", id.0), t, 24.0))
         .child(auto_chip_for(s, Some(t.id), &t.name, t.auto_mode, t.show_automation))
+        .child(super::fx_chain::strip_power(Some(id), t.fx_bypass, t.fx.is_empty()))
         .child(
-            chip(&format!("fx-{}", id.0), "FX", !t.fx.is_empty(), CYAN(), format!("{} FX: open the chain or add the first effect, right click for the chain, Ctrl click to bypass it, Alt click to clear it, drag onto another track to copy it (Shift to move)", t.name), 30.0)
+            chip(&format!("fx-{}", id.0), "FX", !t.fx.is_empty() && !t.fx_bypass, CYAN(), format!("{} FX: open the chain or add the first effect, right click for the chain, Ctrl click to bypass it, Alt click to clear it, drag onto another track to copy it (Shift to move)", t.name), 30.0)
                 .opacity(if !t.fx.is_empty() && t.fx.iter().all(|f| f.bypass) { 0.5 } else { 1.0 })
                 .on_press(move |s: &mut State, tx: &mut Tx| {
                     let m = tx.mods();
@@ -1065,7 +1066,7 @@ fn header(s: &State, t: &Track, info: RowInfo) -> El {
         col()
             .gap(5.0)
             .child(title.children(super::strip::pan_knobs(s, t, &format!("hpan-{}", id.0), 18.0, "fader-wheel-tcp")))
-            .child(row().pl(14.0).gap(8.0).center_y().child(toggles))
+            .child(row().center_y().child(toggles))
             .child(row().pl(24.0).gap(6.0).center_y().child(level).child(readout))
             .children(embedded(t, base_h(t) - ROW_H - 5.0, PANEL_W - 4.0 - 6.0 - 10.0 - 24.0))
     } else {
