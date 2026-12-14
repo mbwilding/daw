@@ -1,6 +1,7 @@
 //! Isolated scanner, preview and playback processes.
 use crate::Format;
-use std::io;
+use std::io::{self, Write};
+use std::process::ExitCode;
 use std::path::Path;
 use std::process::{Child, Command, ExitStatus};
 
@@ -19,6 +20,57 @@ pub fn requires_legacy_layout(format: Format, path: &Path) -> bool {
         })
 }
 
+pub fn watch_parent(watch: bool) {
+    if watch {
+        std::thread::spawn(|| {
+            let _ = std::io::copy(&mut std::io::stdin().lock(), &mut std::io::sink());
+            // Plug-in initialization can hold the loader lock. Avoid running
+            // third-party teardown while another thread is still inside it.
+            #[cfg(windows)]
+            unsafe {
+                use windows_sys::Win32::System::Threading::{GetCurrentProcess, TerminateProcess};
+                TerminateProcess(GetCurrentProcess(), 1);
+            }
+            std::process::exit(1);
+        });
+    }
+}
+
+pub fn write_scan(result: Result<String, String>, watch: bool) -> ExitCode {
+    let (text, status) = match result {
+        Ok(text) => (text, ExitCode::SUCCESS),
+        Err(message) => (message, ExitCode::from(2)),
+    };
+    // Some DLLs write resource warnings directly to stdout during initialization.
+    let text = if watch { format!("{BEGIN}{text}{END}") } else { text };
+    let mut out = std::io::stdout().lock();
+    if out.write_all(text.as_bytes()).and_then(|_| out.flush()).is_err() {
+        return ExitCode::FAILURE;
+    }
+    status
+}
+
+pub const BEGIN: &str = "\x1eDAW-SCAN\n";
+pub const END: &str = "\x1f";
+
+pub fn payload(output: &[u8]) -> String {
+    let output = String::from_utf8_lossy(output);
+    output.rsplit_once(BEGIN).and_then(|(_, body)| body.split_once(END))
+        .map(|(text, _)| text.to_owned()).unwrap_or_default()
+}
+
+#[cfg(all(windows, target_arch = "x86_64", target_env = "msvc"))]
+pub(crate) mod bridge;
+
+pub(crate) fn needs_bridge(format: Format, path: &Path) -> bool {
+    #[cfg(all(windows, target_arch = "x86_64", target_env = "msvc"))]
+    if matches!(format, Format::Vst2 | Format::Vst3 | Format::Clap) && crate::supports(format) {
+        return bridge::needed(path);
+    }
+    let _ = (format, path);
+    false
+}
+
 pub enum Worker {
     Standard(Child),
     #[cfg(windows)]
@@ -28,6 +80,19 @@ pub enum Worker {
 impl Worker {
     /// Commands run the current executable with piped stdin and stdout.
     pub fn spawn(cmd: &mut Command, format: Format, path: &Path) -> io::Result<Self> {
+        // Keep the worker as a direct child so the scanner can cancel a stalled DLL.
+        // Preview capture stays in the native helper, which embeds the bridged editor.
+        #[cfg(all(windows, target_arch = "x86_64", target_env = "msvc"))]
+        if needs_bridge(format, path) {
+            use std::process::Stdio;
+            let mut child = bridge::command()?;
+            match cmd.get_args().next().and_then(|a| a.to_str()) {
+                Some("snap-plugin") => return cmd.spawn().map(Self::Standard),
+                Some("scan-plugin") => { child.args(cmd.get_args()).stderr(Stdio::null()); }
+                _ => { child.arg("plugin-host"); }
+            }
+            return child.stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().map(Self::Standard);
+        }
         if requires_legacy_layout(format, path) {
             #[cfg(windows)]
             return windows::spawn(cmd).map(Self::Legacy);

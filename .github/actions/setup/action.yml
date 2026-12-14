@@ -16,6 +16,7 @@ runs:
       shell: bash
       run: |
         rustup toolchain install --profile minimal
+        if [[ "$RUNNER_OS" == "Windows" ]]; then rustup target add i686-pc-windows-msvc; fi
         rustc --version
 
     - name: Linux libraries

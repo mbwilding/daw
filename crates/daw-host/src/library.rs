@@ -13,8 +13,13 @@ pub(crate) fn binary(path: &Path) -> PathBuf {
     if cfg!(target_os = "macos") {
         path.join("Contents").join("MacOS").join(stem)
     } else if cfg!(windows) {
-        let arch = if cfg!(target_arch = "aarch64") { "arm64-win" } else { "x86_64-win" };
-        path.join("Contents").join(arch).join(name)
+        let contents = path.join("Contents");
+        if cfg!(target_arch = "aarch64") {
+            return contents.join("arm64-win").join(name);
+        }
+        let native = contents.join("x86_64-win").join(name);
+        let x86 = contents.join("x86-win").join(name);
+        if cfg!(target_arch = "x86") || (!native.is_file() && x86.is_file()) { x86 } else { native }
     } else {
         let arch = if cfg!(target_arch = "aarch64") { "aarch64-linux" } else { "x86_64-linux" };
         path.join("Contents").join(arch).join(stem).with_extension("so")

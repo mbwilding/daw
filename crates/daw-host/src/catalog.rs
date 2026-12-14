@@ -22,6 +22,9 @@ pub struct Seen {
     /// The library's size and when it was last changed, in nanoseconds since 1970.
     pub size: u64,
     pub modified: u128,
+    /// True when the x86 worker has already checked this version of the file.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub bridged: bool,
 }
 
 /// How a plugin's library looks on disk now, the binary inside a bundle rather than the folder.
@@ -68,8 +71,9 @@ impl Catalog {
                 if let Some(seen) = self.seen.iter_mut().find(|p| matches(p.format, &p.path)) {
                     seen.size = size;
                     seen.modified = modified;
+                    seen.bridged = crate::worker::needs_bridge(format, &path);
                 } else {
-                    self.seen.push(Seen { format, path: path.clone(), size, modified });
+                    self.seen.push(Seen { format, path: path.clone(), size, modified, bridged: crate::worker::needs_bridge(format, &path) });
                 }
             } else {
                 self.seen.retain(|p| !matches(p.format, &p.path));
@@ -84,7 +88,11 @@ impl Catalog {
         match result {
             Ok(found) => {
                 for p in found {
-                    if !self.plugins.iter().any(|q| q.format == p.format && q.id == p.id) {
+                    if let Some(existing) = self.plugins.iter_mut().find(|q| q.format == p.format && q.id == p.id) {
+                        if crate::worker::needs_bridge(format, &existing.path) && !crate::worker::needs_bridge(format, &p.path) {
+                            *existing = p;
+                        }
+                    } else {
                         self.plugins.push(p);
                     }
                 }
@@ -206,15 +214,18 @@ pub fn search_paths(format: Format) -> Vec<PathBuf> {
     let env = |name: &str| std::env::var_os(name).filter(|v| !v.is_empty()).map(PathBuf::from);
     let common = env("COMMONPROGRAMFILES");
     let program = env("PROGRAMFILES");
+    let x86 = cfg!(all(windows, target_arch = "x86_64", target_env = "msvc"));
+    let common32 = env("CommonProgramFiles(x86)").filter(|_| x86);
+    let program32 = env("ProgramFiles(x86)").filter(|_| x86);
     let local = env("LOCALAPPDATA").map(|p| p.join("Programs").join("Common"));
     let home = home();
     let mac = |name: &str| vec![Some(PathBuf::from("/Library/Audio/Plug-Ins").join(name)), home.as_ref().map(|h| h.join("Library/Audio/Plug-Ins").join(name))];
     let user = |dir: &str| home.as_ref().map(|h| h.join(dir));
     let (vars, found): (&[&str], Vec<Option<PathBuf>>) = match format {
-        Format::Clap if cfg!(windows) => (&["CLAP_PATH"], vec![common.map(|c| c.join("CLAP")), local.map(|l| l.join("CLAP"))]),
+        Format::Clap if cfg!(windows) => (&["CLAP_PATH"], vec![common.map(|c| c.join("CLAP")), local.map(|l| l.join("CLAP")), common32.map(|c| c.join("CLAP"))]),
         Format::Clap if cfg!(target_os = "macos") => (&["CLAP_PATH"], mac("CLAP")),
         Format::Clap => (&["CLAP_PATH"], std::iter::once(user(".clap")).chain(linux_system(&["clap"]).into_iter().map(Some)).collect()),
-        Format::Vst3 if cfg!(windows) => (&["VST3_PATH"], vec![common.map(|c| c.join("VST3")), local.map(|l| l.join("VST3"))]),
+        Format::Vst3 if cfg!(windows) => (&["VST3_PATH"], vec![common.map(|c| c.join("VST3")), local.map(|l| l.join("VST3")), common32.map(|c| c.join("VST3"))]),
         Format::Vst3 if cfg!(target_os = "macos") => (&["VST3_PATH"], mac("VST3")),
         Format::Vst3 => (&["VST3_PATH"], std::iter::once(user(".vst3")).chain(linux_system(&["vst3"]).into_iter().map(Some)).collect()),
         Format::Vst2 if cfg!(windows) => (
@@ -228,6 +239,11 @@ pub fn search_paths(format: Format) -> Vec<PathBuf> {
                     common.as_ref().map(|c| c.join("VST2")),
                     common.as_ref().map(|c| c.join("VST")),
                     common.as_ref().map(|c| c.join("Steinberg").join("VST2")),
+                    program32.as_ref().map(|p| p.join("VSTPlugins")),
+                    program32.as_ref().map(|p| p.join("Steinberg").join("VSTPlugins")),
+                    common32.as_ref().map(|p| p.join("VST2")),
+                    common32.as_ref().map(|p| p.join("VST")),
+                    common32.as_ref().map(|p| p.join("Steinberg").join("VST2")),
                 ])
                 .collect(),
         ),
@@ -287,6 +303,10 @@ pub fn candidates(format: Format, dirs: &[PathBuf]) -> Vec<PathBuf> {
 /// The plugins in one file or bundle.
 pub fn describe(format: Format, path: &Path) -> Result<Vec<PluginInfo>> {
     crate::threads::mark_main();
+    #[cfg(all(windows, target_arch = "x86_64", target_env = "msvc"))]
+    if crate::worker::needs_bridge(format, path) {
+        return crate::worker::bridge::describe(format, path);
+    }
     match format {
         #[cfg(feature = "clap")]
         Format::Clap => crate::clap::describe(path),
@@ -340,9 +360,18 @@ pub fn update_with_progress<'a>(
         }
         for path in candidates(format, &dirs) {
             let now = (format != Format::Au).then(|| stamp(&path)).flatten();
-            let unchanged = now.is_some_and(|(size, modified)| known.seen.iter().any(|s| s.format == format && s.path == path && s.size == size && s.modified == modified));
+            let mut unchanged = false;
             if let Some((size, modified)) = now {
-                catalog.seen.push(Seen { format, path: path.clone(), size, modified });
+                let seen = known.seen.iter().find(|s| s.format == format && s.path == path && s.size == size && s.modified == modified);
+                // Only recheck a cached failure if the new worker can now handle it.
+                // Never read every working DLL's header on startup.
+                let bridged = match seen {
+                    Some(s) if s.bridged => true,
+                    Some(_) if !known.failed.iter().any(|f| f.format == format && f.path == path) => false,
+                    _ => crate::worker::needs_bridge(format, &path),
+                };
+                unchanged = seen.is_some_and(|s| s.bridged == bridged);
+                catalog.seen.push(Seen { format, path: path.clone(), size, modified, bridged });
             }
             files.push((format, path, unchanged));
         }

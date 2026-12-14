@@ -228,8 +228,74 @@ fn plugin_process() {
 }
 
 fn exercise(format: Format, apart: bool) {
-    let (db, mode, range) = scale(format);
     let path = installed(format, if apart { "-apart" } else { "" });
+    exercise_at(format, apart, path);
+}
+
+#[cfg(all(windows, target_arch = "x86_64", target_env = "msvc"))]
+#[test]
+fn x86_plugins_round_trip_in_the_embedded_worker() {
+    let dir = scratch("x86");
+    let status = std::process::Command::new(env!("CARGO"))
+        .args(["build", "--locked", "-p", "daw-testplug", "--target", "i686-pc-windows-msvc", "--target-dir"])
+        .arg(&dir).current_dir(env!("CARGO_MANIFEST_DIR")).status().unwrap();
+    assert!(status.success());
+    let lib = dir.join("i686-pc-windows-msvc/debug/daw_testplug.dll");
+    for format in [Format::Vst2, Format::Clap, Format::Vst3] {
+        let folder = dir.join(format!("{format:?}"));
+        std::fs::create_dir_all(&folder).unwrap();
+        let path = match format {
+            Format::Vst2 => folder.join("Test Gain.dll"),
+            Format::Clap => folder.join("Test Gain.clap"),
+            _ => folder.join("Test Gain.vst3"),
+        };
+        if format == Format::Vst3 {
+            let inner = path.join("Contents/x86-win");
+            std::fs::create_dir_all(&inner).unwrap();
+            std::fs::copy(&lib, inner.join("Test Gain.vst3")).unwrap();
+        } else {
+            std::fs::copy(&lib, &path).unwrap();
+        }
+        // Scans must keep the 32-bit process as a direct child, with cancellable pipes.
+        use std::io::Read;
+        let mut cmd = std::process::Command::new(std::env::current_exe().unwrap());
+        cmd.args(["scan-plugin", "--watch-parent"]).arg(format!("{format:?}")).arg(&path);
+        let mut child = daw_host::worker::Worker::spawn(&mut cmd, format, &path).unwrap();
+        let mut bytes = Vec::new();
+        child.take_stdout().unwrap().read_to_end(&mut bytes).unwrap();
+        assert!(child.wait().unwrap().success());
+        assert!(daw_host::worker::payload(&bytes).contains("Test Gain"));
+        exercise_at(format, false, path);
+    }
+}
+
+#[cfg(all(windows, target_arch = "x86_64", target_env = "msvc"))]
+#[test]
+#[ignore = "set DAW_TEST_X86_PLUGIN to an installed 32-bit VST2 with a GUI"]
+fn x86_installed_editor_and_render() {
+    let path = PathBuf::from(std::env::var_os("DAW_TEST_X86_PLUGIN").unwrap());
+    let info = &daw_host::describe(Format::Vst2, &path).unwrap()[0];
+    assert!(daw_host::protection::begin(info, false).isolated);
+    let mut plugin = load(info).unwrap();
+    let mut state = info.reference();
+    plugin.capture(&mut state).unwrap();
+    drop(plugin);
+    let mut plugin = load(info).unwrap();
+    plugin.restore(&state).unwrap();
+    plugin.set_offline(true);
+    let mut audio = start(&mut plugin, 48000.0, 256);
+    for _ in 0..96 {
+        assert!(run(&mut audio, 0.05).is_finite());
+    }
+    audio.stop();
+    drop(audio);
+    assert!(plugin.has_editor());
+    let picture = plugin.picture_hidden(daw_host::PICTURE_AFTER).unwrap();
+    assert!(picture.width > 0 && picture.height > 0);
+}
+
+fn exercise_at(format: Format, apart: bool, path: PathBuf) {
+    let (db, mode, range) = scale(format);
     let found = daw_host::describe(format, &path).unwrap();
     assert_eq!(found.len(), match format { Format::Vst2 => 1, Format::Clap => 4, _ => 3 }, "{found:?}");
     let info = &found[0];

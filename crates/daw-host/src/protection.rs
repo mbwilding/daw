@@ -63,7 +63,7 @@ pub fn begin(info: &PluginInfo, requested: bool) -> Startup {
         isolated: true,
         marker: None,
     };
-    if requested {
+    if requested || crate::worker::needs_bridge(info.format, &info.path) {
         return remote;
     }
     let Some(dir) = FOLDER.get() else { return local };

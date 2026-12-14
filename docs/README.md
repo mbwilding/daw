@@ -16,6 +16,8 @@ The first `cargo ffmpeg` takes about ten minutes; after that, vcpkg's binary cac
 
 ### Windows
 
+For Windows x64 builds, install the Visual Studio x86 and x64 C++ tools and run `rustup target add i686-pc-windows-msvc` once. Cargo embeds the 32-bit plugin host in `daw.exe`. When a 32-bit plugin needs it, DAW extracts the matching worker under `%LOCALAPPDATA%\daw\workers`. No separate installer is needed.
+
 You need the Visual Studio C++ build tools, Git, and LLVM (for libclang). Here `cargo ffmpeg` also installs the Steinberg ASIO SDK headers, which cpal's `asio` feature finds through `CPAL_ASIO_DIR` in `.cargo/config.toml`.
 
 If `cargo ffmpeg` stops with `'bootstrap-vcpkg.bat' is not recognized` and `failed to run vcpkg bootstrap`, the environment variable `NoDefaultCurrentDirectoryInExePath` is set, which stops Windows running programs from the current folder. Some shells and tools set it. Clear it for that one command:

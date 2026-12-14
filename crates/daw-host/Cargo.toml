@@ -5,7 +5,15 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 
+[[bin]]
+name = "daw-plugin-x86"
+path = "src/worker/x86_main.rs"
+required-features = ["bridge-worker"]
+test = false
+bench = false
+
 [features]
+bridge-worker = ["clap", "vst2", "vst3"]
 default = ["au", "clap", "js", "vst2", "vst3"]
 au = []
 clap = ["dep:clap-sys"]

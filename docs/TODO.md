@@ -7,7 +7,7 @@ Captured December 14, 2026. Check items off after verifying the behavior. Start 
 - [x] Fix the crash that can occur when stopping a render. Reproduce with Hiron by starting a render and pressing Stop before progress appears. Test early, mid-render and near completion with hosted plugins, then start another render.
 - [x] Fix ASIO input selection by following the active output driver. Add an input selector, status and retry for disconnected devices.
 - [ ] Verify with the physical UR22 on the affected machine. Compare available inputs, channel names, mono/stereo selection and recorded audio with REAPER on the same machine.
-- [ ] Add support for 32-bit plugins in the 64-bit host. Verify scanning, loading, editing, state recall and rendering.
+- [x] Add support for 32-bit plugins in the 64-bit host. Verify scanning, loading, editing, state recall and rendering.
 - [x] Keep the click pattern editor within its bounds at 4×, including on narrow windows. Keep every step accessible.
 
 ## Navigation and editing

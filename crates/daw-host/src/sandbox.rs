@@ -245,6 +245,13 @@ struct Header {
     param_out: [ParamReport; MAX_PARAMS],
 }
 
+// Both Windows workers exchange this exact layout through a shared mapping.
+#[cfg(windows)]
+const _: () = {
+    assert!(std::mem::size_of::<Header>() == 20632);
+    assert!(std::mem::offset_of!(Header, param_in) == 4248);
+};
+
 const WIDE: usize = crate::audio::MAX_WIDTH;
 /// Where each part's channels start after the header, for a track of `wide` channels: the
 /// main input as wide as the track, the key's two, the main output and two for each extra pair.

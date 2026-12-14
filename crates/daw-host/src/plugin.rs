@@ -58,6 +58,9 @@ pub fn load(info: &PluginInfo) -> Result<Plugin> {
 
 /// Only for a picture worker already launched with the required memory layout.
 pub fn load_local(info: &PluginInfo) -> Result<Plugin> {
+    if crate::worker::needs_bridge(info.format, &info.path) {
+        return load_sandboxed(info);
+    }
     threads::mark_main();
     Ok(Plugin::new(info, driver(info)?))
 }

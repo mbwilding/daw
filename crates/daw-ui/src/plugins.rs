@@ -4,7 +4,7 @@
 use crate::app::State;
 use daw_core::PluginFormat;
 use daw_engine::daw_host::{self, Catalog, PluginInfo};
-use std::io::{Read, Write};
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, Stdio};
 use std::sync::{Arc, atomic::{AtomicBool, AtomicUsize, Ordering}};
@@ -43,21 +43,10 @@ pub(crate) fn isolated(exe: PathBuf) -> Command {
     cmd
 }
 
-pub(crate) fn watch_parent(watch: bool) {
-    if watch {
-        std::thread::spawn(|| {
-            let _ = std::io::copy(&mut std::io::stdin().lock(), &mut std::io::sink());
-            // Plug-in initialization can hold the loader lock. Avoid running
-            // third-party teardown while another thread is still inside it.
-            #[cfg(windows)]
-            unsafe {
-                use windows_sys::Win32::System::Threading::{GetCurrentProcess, TerminateProcess};
-                TerminateProcess(GetCurrentProcess(), 1);
-            }
-            std::process::exit(1);
-        });
-    }
-}
+pub(crate) use daw_host::worker::watch_parent;
+use daw_host::worker::{BEGIN, payload};
+#[cfg(test)]
+use daw_host::worker::END;
 
 /// The child side of an isolated check: describe one file and print what it holds.
 pub fn scan_one(format: &str, path: &Path, watch: bool) -> ExitCode {
@@ -73,26 +62,7 @@ pub fn scan_one(format: &str, path: &Path, watch: bool) -> ExitCode {
             .and_then(|found| daw_core::yaml::to_string(&found).map_err(|e| e.to_string())),
         None => Err(format!("unknown format {format}")),
     };
-    let (text, status) = match result {
-        Ok(text) => (text, ExitCode::SUCCESS),
-        Err(message) => (message, ExitCode::from(2)),
-    };
-    // Some DLLs write resource warnings directly to stdout during initialization.
-    let text = if watch { format!("{BEGIN}{text}{END}") } else { text };
-    let mut out = std::io::stdout().lock();
-    if out.write_all(text.as_bytes()).and_then(|_| out.flush()).is_err() {
-        return ExitCode::FAILURE;
-    }
-    status
-}
-
-const BEGIN: &str = "\x1eDAW-SCAN\n";
-const END: &str = "\x1f";
-
-fn payload(output: &[u8]) -> String {
-    let output = String::from_utf8_lossy(output);
-    output.rsplit_once(BEGIN).and_then(|(_, body)| body.split_once(END))
-        .map(|(text, _)| text.to_owned()).unwrap_or_default()
+    daw_host::worker::write_scan(result, watch)
 }
 
 fn describe_apart(format: PluginFormat, path: &Path, interrupted: impl Fn() -> bool) -> daw_host::Result<Vec<PluginInfo>> {

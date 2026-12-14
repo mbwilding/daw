@@ -658,7 +658,7 @@ mod win32 {
                     return crate::err("couldn't create a window for the plugin");
                 }
                 let flags = Arc::new(WindowFlags::default());
-                SetWindowLongPtrW(hwnd, GWLP_USERDATA, Arc::as_ptr(&flags) as isize);
+                SetWindowLongPtrW(hwnd, GWLP_USERDATA, Arc::as_ptr(&flags) as _);
                 AppendMenuW(GetSystemMenu(hwnd, 0), MF_STRING, PIN_EDITOR, wide("Pin on top").as_ptr());
                 paint_title(hwnd, DARK.load(Ordering::Relaxed));
                 OPEN.lock().unwrap_or_else(|e| e.into_inner()).push(hwnd as isize);
@@ -715,7 +715,7 @@ mod win32 {
             use windows_sys::Win32::UI::WindowsAndMessaging::{LWA_ALPHA, SetLayeredWindowAttributes, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT};
             unsafe {
                 let ex = GetWindowLongPtrW(self.hwnd, GWL_EXSTYLE) as u32 | WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TRANSPARENT;
-                SetWindowLongPtrW(self.hwnd, GWL_EXSTYLE, ex as isize);
+                SetWindowLongPtrW(self.hwnd, GWL_EXSTYLE, ex as _);
                 SetLayeredWindowAttributes(self.hwnd, 0, 1, LWA_ALPHA);
                 ShowWindow(self.hwnd, SW_SHOWNOACTIVATE);
             }
