@@ -14,10 +14,15 @@ fn logo() -> El {
     )
 }
 
+const MENU_PAD: f32 = 5.0;
+
 fn menu_bar(full: bool) -> El {
     if !full {
         return row()
             .key("menu-all")
+            // Measure the same labels even when folded, without duplicating any actions.
+            .child(row().key("menu-width").absolute(0.0, 0.0).h(0.0).clip_rounded(0.0)
+                .children(menus::MENUS.map(|title| text(title).font(BODY).px(MENU_PAD))))
             .size(CONTROL, CONTROL)
             .center()
             .radius(8.0)
@@ -35,12 +40,12 @@ fn menu_bar(full: bool) -> El {
             })
             .child(icon::MENU.el(16.0, MENU()));
     }
-    row().children(menus::MENUS.iter().map(|&name| {
+    row().key("menu-width").children(menus::MENUS.iter().map(|&name| {
         let key = format!("menu-{name}");
         let anchor = key.clone();
         row()
             .key(key)
-            .px(7.0)
+            .px(MENU_PAD)
             .h(CONTROL).center_y()
             .radius(8.0)
             .hover_fill(fg(0.06))
@@ -241,21 +246,19 @@ fn rate(s: &State) -> El {
     }))
 }
 
-/// Roughly how wide text in the toolbar's faces is.
-fn text_w(t: &str, per: f32) -> f32 {
-    t.chars().count() as f32 * per
-}
-
-/// What fits beside the transport: the menus in full, and the device's name in the status.
-fn fits(s: &State, width: f32) -> (bool, bool) {
-    let name = text_w(&format!("{} •", s.project.name), 8.0).min(200.0) + 110.0;
-    let fixed = 32.0 + 12.0 * 7.0 + name + 786.0 + if s.collab.is_some() { 80.0 } else { 0.0 };
-    let menus: f32 = menus::MENUS.iter().map(|m| text_w(m, 7.4) + 14.0).sum();
-    let (text, ok) = s.device_summary();
-    let summary = text_w(&text, 8.4) + 12.0;
-    let full = width >= fixed + menus + if ok { 0.0 } else { summary };
-    let room = if full { fixed + menus } else { fixed + 34.0 };
-    (full, width >= room + summary)
+/// Space left for the title and optional device summary. The two flexible
+/// spacers and any absent controls still have to be counted in the row gaps.
+fn spare(width: f32, compact: bool, stacked: bool, tuner: bool, collab: bool) -> f32 {
+    let gap = if compact { 8.0 } else { 12.0 };
+    let pads = if compact { 16.0 } else { 24.0 };
+    let transport = 7.0 * CONTROL + 6.0 * 5.0;
+    let time = if compact { 320.0 } else { 372.0 };
+    let status = if compact { 100.0 } else { 150.0 };
+    let mut room = width - pads - 4.0 * gap - status;
+    if !stacked { room -= transport + time + 2.0 * gap; }
+    if tuner { room -= crate::tuner::WIDTH + gap; }
+    if collab { room -= 120.0 + gap; }
+    room
 }
 
 fn status(s: &State, summarize: bool, compact: bool) -> El {
@@ -342,25 +345,30 @@ fn editing_tools(s: &State, pad: f32) -> El {
             }))))
 }
 
-pub fn view(s: &State, width: f32, chrome: rune_ui::ChromeInsets) -> El {
-    let total = width;
-    let width = width - chrome.leading - chrome.trailing;
-    let width = width - if s.settings.hide_tuner { 0.0 } else { crate::tuner::WIDTH + 12.0 };
-    let (full, summarize) = fits(s, width);
-    let dirty = if s.history.dirty() { " •" } else { "" };
-    let available = width - if s.collab.is_some() { 120.0 } else { 0.0 };
-    let compact = available < 1300.0;
-    let stacked = available < 790.0;
-    // Keep both readouts together whenever the transport row can fit them.
-    let tuner_below = stacked && total >= 760.0 && !s.settings.hide_tuner;
-    let title = format!("{}{dirty}", s.project.name);
-    let brand = if compact {
-        row().gap(6.0).center_y().help(title.clone()).child(logo())
-            .children((available >= 920.0 || stacked).then(|| text(title).font(BODY).color(TEXT_2()).max_w(if stacked { (available - 280.0).clamp(70.0, 240.0) } else { (available - 870.0).clamp(70.0, 160.0) }).truncate()))
-            .children((available < 920.0 && !stacked && !dirty.is_empty()).then(|| crate::kit::dot(AMBER(), 6.0)))
-    } else {
-        row().gap(10.0).center_y().child(logo()).child(text("daw").font(TITLE).color(TEXT())).child(text("/").font(BODY).color(SUBTLE())).child(text(title).font(BODY).color(TEXT_2()).max_w(200.0).truncate())
-    };
+pub fn view(s: &State, total: f32, chrome: rune_ui::ChromeInsets, menu_width: Option<f32>) -> El {
+    let width = total - chrome.leading - chrome.trailing;
+    let tuner = !s.settings.hide_tuner;
+    let collab = s.collab.is_some();
+    let dirty = s.history.dirty();
+    let mark = if dirty { " •" } else { "" };
+    let title = format!("{}{mark}", s.project.name);
+    let minimum = CONTROL + if dirty { 12.0 } else { 0.0 };
+    let stacked = spare(width, true, false, tuner, collab) < minimum + CONTROL;
+    let tuner_below = stacked && total >= 760.0 && tuner;
+    let room = |compact| spare(width, compact, stacked, tuner && !tuner_below, collab);
+    let labels = menu_width.unwrap_or(540.0).ceil();
+    let full = room(true) >= minimum + labels;
+    let menu = if full { labels } else { CONTROL };
+    // Prefer all menus over a long project title, branding and device details.
+    let compact = stacked || !full || room(false) < menu + 180.0;
+    let remaining = room(compact) - menu;
+    let name = (remaining - if compact { CONTROL + 6.0 } else { 106.0 }).clamp(0.0, 200.0);
+    let summarize = !compact && remaining >= 306.0 + s.device_summary().0.chars().count() as f32 * 6.5;
+    let brand = row().gap(if compact { 6.0 } else { 10.0 }).center_y().help(title.clone()).child(logo())
+        .children((!compact).then(|| text("daw").font(TITLE).color(TEXT())))
+        .children((!compact).then(|| text("/").font(BODY).color(SUBTLE())))
+        .children((name >= 48.0).then(|| text(title).font(BODY).color(TEXT_2()).max_w(name).truncate()))
+        .children((name < 48.0 && dirty).then(|| crate::kit::dot(AMBER(), 6.0)));
     // Only the first row shares the system caption. Interactive children keep their presses.
     let pad = if compact { 8.0 } else { 12.0 };
     let head = row().key("toolbar-head").w_full().window_drag()
@@ -450,6 +458,28 @@ mod tests {
             click_with(&mut rt, key, Default::default(), &mut time);
             assert_eq!(rt.state.project.preserve_pitch, keep);
             assert_eq!(rt.state.play_rate, 0.1);
+        }
+    }
+
+    #[test]
+    fn menu_fits_before_device_details_and_folds_only_when_needed() {
+        for (width, full) in [(980., true), (1280., false), (1600., true), (1920., true)] {
+            let mut s = State::new();
+            s.project.name = "Session with a deliberately long name".into();
+            let mut rt = rune_ui::Runtime::new(s, crate::app::view, (width, 760.), rune_ui::Env::new(true, 1.0));
+            let mut chrome = rune_ui::ChromeInsets::default();
+            chrome.trailing = 138.;
+            chrome.height = 56.;
+            rt.set_chrome_insets(chrome);
+            for frame in 0..5 {
+                rt.frame(frame as f64 / 60.);
+                if frame == 0 { continue; }
+                let labels = crate::cursor::rect(&rt, "menu-width")[2];
+                assert!((440.0..600.0).contains(&labels), "{width}: measured {labels}");
+                let [x, _, w, _] = crate::cursor::rect(&rt, if full { "menu-Help" } else { "menu-all" });
+                let status = crate::cursor::rect(&rt, "status");
+                assert!(x + w < status[0] && status[0] + status[2] <= width - 138., "{width}: {status:?}");
+            }
         }
     }
 

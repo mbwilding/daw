@@ -81,8 +81,8 @@ mod tests {
 
     #[test]
     fn every_menu_lines_titles_up_on_the_left_and_keys_on_the_right() {
-        let spec = rune_ui::AppSpec::new("daw", (1600.0, 960.0), State::new, crate::app::view);
-        let mut rt = rune_ui::App::new(spec).in_window_popup_menus(true).on_popup_menu(super::open).headless_runtime((1600.0, 960.0), rune_ui::Env::new(true, 1.0));
+        let spec = rune_ui::AppSpec::new("daw", (1280.0, 960.0), State::new, crate::app::view);
+        let mut rt = rune_ui::App::new(spec).in_window_popup_menus(true).on_popup_menu(super::open).headless_runtime((1280.0, 960.0), rune_ui::Env::new(true, 1.0));
         let mut t = 0.0;
         rt.frame(t);
         let mut keyed = 0;

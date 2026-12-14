@@ -17,6 +17,8 @@ Captured December 14, 2026. Check items off after verifying the behavior. Start 
 
 ## Navigation and editing
 
+- [x] Keep the full menu visible when it fits beside the actual toolbar controls.
+
 - [x] Compact the desktop toolbar, title buttons, secondary controls and project tabs.
 
 - [x] Move Auto Edit beside Snap and S/T/D and show the track count in the arranger header.
@@ -32,6 +34,8 @@ Captured December 14, 2026. Check items off after verifying the behavior. Start 
 - [x] Align toolbar and window controls, restore the S/T/D selector with divisions through 1/128 and keep the color palette on the editing bar.
 
 ## FX chains and plugin management
+
+- [ ] Simplify parallel FX routing and make drag targets, previews and moves between lanes reliable.
 
 - [x] Tighten FX nodes and cables and keep Input and Output fixed above and below scrolling effects.
 

@@ -2387,6 +2387,7 @@ pub(crate) fn view(s: &State, cx: &mut Cx<State>) -> El {
     }
     let sizes = views::Sizes {
         toolbar: cx.window_size().0,
+        menu_width: cx.layout_size("menu-width").map(|[w, _]| w),
         height: cx.window_size().1,
         chrome,
         arrange_h: cx.layout_size("arrange").map(|[_, h]| h).unwrap_or(560.0),
@@ -2712,6 +2713,19 @@ pub fn run(options: Options) {
             ("groups", |s| {
                 groups_scene(s);
                 s.dock = Dock::Groups;
+            }),
+            ("nested-folders", |s| {
+                crate::demo::items(s);
+                let mut rhythm = s.project.new_track();
+                rhythm.name = "Rhythm".into();
+                let mut guitars = s.project.new_track();
+                guitars.name = "Guitars".into();
+                guitars.parent = Some(rhythm.id);
+                s.project.tracks[1].parent = Some(rhythm.id);
+                s.project.tracks[2].parent = Some(guitars.id);
+                s.project.tracks.insert(2, guitars);
+                s.project.tracks.insert(1, rhythm);
+                s.settings.panels_in_windows = Some(true);
             }),
             ("collapsed-folder", |s| {
                 crate::demo::items(s);
