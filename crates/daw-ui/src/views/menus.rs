@@ -1093,6 +1093,7 @@ pub enum Cmd {
     RecentClear,
     /// Keep this many recent projects.
     RecentMax(usize),
+    ClipShine(u8),
     /// Give a panel a window of its own, or dock it again.
     Float(Dock),
     Layout(usize),
@@ -1587,6 +1588,7 @@ impl Cmd {
             "inst-synth" => Cmd::Instrument("Synthesizer"),
             "inst-sampler" => Cmd::Instrument("Sampler"),
             "recent-clear" => Cmd::RecentClear,
+            r if r.starts_with("clip-shine-") => Cmd::ClipShine(r[11..].parse().ok()?),
             r if r.starts_with("recent-max-") => Cmd::RecentMax(r[11..].parse().ok()?),
             r if r.starts_with("recent-") => Cmd::Recent(r[7..].parse().ok()?),
             "collab-host" => Cmd::Collaborate(false),
@@ -1756,6 +1758,11 @@ pub fn run(s: &mut State, cmd: Cmd) -> Ran {
         }
         Cmd::ColorRecordingPass => {
             s.settings.color_recording_pass = !s.settings.color_recording_pass;
+            s.save_settings();
+        }
+        Cmd::ClipShine(n) => {
+            s.settings.clip_shine = (n > 0).then_some(n.min(100));
+            s.lives.timeline.invalidate();
             s.save_settings();
         }
         Cmd::RecentMax(n) => s.set_recent_max(n),

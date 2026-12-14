@@ -112,6 +112,9 @@ pub struct Settings {
     /// Color a folder's descendants unless a child has its own override.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parent_colors: Option<bool>,
+    /// Highlight on the upper half of clip bodies, in percent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub clip_shine: Option<u8>,
     /// The panel under the arrange view shows only its tabs.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub hide_dock: bool,

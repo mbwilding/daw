@@ -1684,6 +1684,10 @@ fn item_el(s: &State, t: &Track, index: usize, info: &RowInfo, rows: &Rc<[TrackI
                 })
                 .children(item.muted.then(|| text("M").font(TINY).color(INK()))),
         )
+        .children(s.settings.clip_shine.filter(|&n| n > 0).map(|n| {
+            let alpha = n.min(100) as f32 * if live { 0.0024 } else { 0.0009 };
+            el().absolute(0.0, BAR_H).size(w, fade_h * 0.48).gradient(Color::WHITE.alpha(alpha), Color::WHITE.alpha(alpha * 0.12))
+        }))
         .child(if pin_title && w <= 2048. { body.cache() } else { body })
         .children(loop_notches(s, item, w, h))
         .children(crate::correction::labels(s, r, item, x, body_h, BAR_H, |at| span_w(s, item.position, at)))
