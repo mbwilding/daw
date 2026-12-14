@@ -311,6 +311,17 @@ pub struct Echo {
 }
 
 impl Echo {
+    /// Longest gap before another repeat can emerge. Read both heads while
+    /// a time change is gliding or crossfading, in the effect's own rate.
+    pub(super) fn gap_seconds(&self) -> f32 {
+        let [left, right] = self.heads.each_ref().map(|h| {
+            let frames = h.target.max(h.now);
+            if h.fade < 1.0 { frames.max(h.from) } else { frames }
+        });
+        let frames = if self.d.tap_delay { left + right } else { left.max(right) };
+        frames / self.rate + if self.d.pitched() { PITCH_SECS } else { 0.0 }
+    }
+
     pub fn new(rate: f32) -> Echo {
         let len = (DELAY_LONGEST * rate) as usize + 8;
         let window = (PITCH_SECS * rate) as usize + 8;

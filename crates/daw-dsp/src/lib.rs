@@ -270,6 +270,14 @@ impl Fx {
         &self.running
     }
 
+    /// A silent interval within an echo tail, independent of PDC latency.
+    pub fn echo_gap_seconds(&self) -> f32 {
+        match &self.kind {
+            Kind::Delay(echo) => echo.gap_seconds(),
+            _ => 0.0,
+        }
+    }
+
     /// Apply new settings of the same kind, keeping the running state.
     pub fn configure(&mut self, settings: &Builtin) {
         self.base = *settings;

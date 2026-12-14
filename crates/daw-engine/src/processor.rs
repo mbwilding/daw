@@ -656,7 +656,8 @@ fn run_chain((chain, wet, overs, quiet): (&mut [(usize, crate::graph::Stage)], &
             spans[j].up(buf, own);
         }
         let still = quiet.get(i).filter(|q| q.hold > 0).map(|_| silent(buf, own, frames));
-        let resting = still == Some(true) && quiet.get(i).is_some_and(|q| q.heard >= q.hold);
+        let resting = still == Some(true) && quiet.get(i).is_some_and(|q| q.heard >= q.hold
+            && q.heard as usize >= echo_gap(stage, clock.rate));
         if !runs || resting {
             if let Some(d) = dry.as_deref_mut().filter(|d| d.live) {
                 d.bypass(buf, own);
@@ -1529,7 +1530,7 @@ impl Processor {
         if !idle {
             self.idle = Idle::default();
         }
-        let resting = idle && self.idle.resting(hold);
+        let resting = idle && self.idle.asleep;
         let mut done = 0;
         if resting {
             out.fill(0.0);
@@ -1601,7 +1602,7 @@ impl Processor {
         if self.playing { self.history.remember(out, channels); }
         if idle && !resting {
             self.idle.observe(out, frames);
-            if self.idle.resting(hold) {
+            if self.idle.settled(hold, self.graph.latency, || graph_echo_gap(&self.graph)) {
                 self.transition.pending = true;
                 self.was_active = true;
             }
@@ -2036,8 +2037,7 @@ impl Processor {
                             .and_then(|t| t.get(key.pair)).is_none_or(|b| silent(&b[..n * 2], &[], n)));
                     if !settling {
                         node.idle = Idle::default();
-                    } else if node.idle.resting(hold + node.latency) {
-                        node.idle.asleep = true;
+                    } else if node.idle.settled(hold, node.latency, || chain_echo_gap(&node.fx, clock.rate)) {
                         buf.fill(0.0);
                         for b in &mut *own { b[..n * 2].fill(0.0); }
                         node.took.1 = 0;
@@ -2715,11 +2715,35 @@ fn add_into(dst: &mut [f32], src: &[f32]) {
     }
 }
 
+fn echo_gap(stage: &crate::graph::Stage, rate: f64) -> usize {
+    let crate::graph::Stage::Builtin(fx) = stage else { return 0 };
+    let seconds = fx.echo_gap_seconds();
+    // Include the frame at the far end, even when it lands on a block edge.
+    if seconds > 0. { (f64::from(seconds) * rate).ceil() as usize + 1 } else { 0 }
+}
+
+fn chain_echo_gap(fx: &[(usize, crate::graph::Stage)], rate: f64) -> usize {
+    fx.iter().map(|(_, stage)| echo_gap(stage, rate)).sum()
+}
+
+fn graph_echo_gap(graph: &crate::graph::Graph) -> usize {
+    // Parallel tracks cannot feed one another within a scheduling level.
+    // Across levels, allow an upstream echo to enter another wet delay.
+    let mut gap = chain_echo_gap(&graph.master_fx, graph.sample_rate);
+    let mut start = 0;
+    for &end in &graph.levels {
+        gap += graph.nodes[start..end].iter().map(|n| chain_echo_gap(&n.fx, graph.sample_rate)).max().unwrap_or(0);
+        start = end;
+    }
+    gap
+}
+
 /// Analog emulations can generate a permanent noise floor. Allow a second
 /// of silence, or two below -60 dBFS, before resting the stopped graph.
 #[derive(Default)]
 pub(crate) struct Idle {
     asleep: bool,
+    hold: Option<usize>,
     quiet: usize,
     silent: usize,
 }
@@ -2734,12 +2758,23 @@ impl Idle {
     }
 
     fn observe_peak(&mut self, peak: f32, frames: usize) {
+        if peak >= 1e-3 { self.hold = None; }
         self.silent = if peak < 1e-5 { self.silent.saturating_add(frames) } else { 0 };
         self.quiet = if peak < 1e-3 { self.quiet.saturating_add(frames) } else { 0 };
     }
 
     fn resting(&self, rate: usize) -> bool {
         self.silent >= rate || self.quiet >= 2 * rate
+    }
+
+    fn settled(&mut self, rate: usize, latency: usize, gap: impl FnOnce() -> usize) -> bool {
+        if self.asleep { return true; }
+        if !self.resting(rate + latency) { return false; }
+        // Scan only once when about to sleep. A finite interval, not a
+        // permanent veto, lets even a muted or frozen delay eventually rest.
+        let hold = *self.hold.get_or_insert_with(|| rate.max(gap()) + latency);
+        self.asleep = self.resting(hold);
+        self.asleep
     }
 }
 
@@ -2791,6 +2826,54 @@ fn playhead_keeps_loop_wraps_and_rate_changes_in_device_time() {
     head.note(2, Span { pos: 100, at: &[0.0, 0.5, 1.0], unit: false, keep: false });
     assert_eq!(head.at(1, Instant::now(), 2).unwrap().position(0.0), 801.0);
     assert_eq!(head.at(2, Instant::now(), 2).unwrap().position(1.0), 100.5);
+}
+
+#[test]
+fn paused_long_echo_survives_silence_then_sleeps() {
+    const RATE: usize = 16_000;
+    for (monitor, master, auto_bypass) in [(true, false, false), (false, false, true), (false, true, false)] {
+        let mut project = daw_core::Project { metronome: false, ..Default::default() };
+        let mut track = project.new_track();
+        track.items.push(daw_core::Item::audio("pulse.wav", 0., 1.));
+        let mut echo = daw_core::FxSlot::builtin(daw_core::Builtin::Delay(daw_core::fx::Delay {
+            sync: false, time_ms: 2000., mix: 1., feedback: 0., ..Default::default()
+        }));
+        echo.auto_bypass = auto_bypass;
+        if master { project.master.fx.push(echo); } else { track.fx.push(echo); }
+        let id = track.id;
+        project.tracks.push(track);
+        if monitor {
+            let mut live = project.new_track();
+            live.armed = true;
+            live.monitor = true;
+            live.input = daw_core::Input::Audio { channel: 0, stereo: false };
+            project.tracks.push(live);
+        }
+        let mut samples = vec![0.; RATE];
+        samples[256..272].fill(0.5);
+        let clip = Arc::new(Clip::from_planes("pulse.wav", RATE as u32, [samples.clone(), samples]));
+        let (mut engine, mut proc) = crate::Engine::offline(&project, RATE as u32);
+        proc.set_workers(0);
+        engine.sync(&project, |_| Some(clip.clone()));
+        engine.play();
+        let mut out = [0.; 1024];
+        proc.process(&mut out, 2);
+        engine.pause();
+        let mut first = None;
+        for block in 1..160 {
+            assert_no_alloc::assert_no_alloc(|| proc.process(&mut out, 2));
+            if first.is_none() && let Some(i) = out.iter().position(|s| s.abs() > 0.01) {
+                first = Some(block * 512 + i / 2);
+            }
+        }
+        assert!(first.is_some_and(|frame| frame.abs_diff(2 * RATE + 256) <= 8),
+            "expected the delayed pulse, got {first:?} (monitor {monitor}, master {master}, auto {auto_bypass})");
+        assert_eq!(proc.idle.asleep, !monitor);
+        if monitor {
+            // Otherwise global sleep may win a block before the track checks its timer.
+            assert!(proc.graph.nodes.iter().find(|n| n.track == id).unwrap().idle.asleep);
+        }
+    }
 }
 
 #[test]
