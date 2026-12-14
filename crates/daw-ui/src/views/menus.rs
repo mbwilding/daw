@@ -316,10 +316,10 @@ fn view_menu(s: &State) -> PopupMenu {
         .submenu("MIDI editor", midi_view_menu(s))
         .separator()
         .item(item("toggle-track-colors", "Track colors").checked(!s.settings.hide_track_colors))
-        .item(item("toggle-browser", "Browser").checked(!s.browser_folded()))
+        .item(item("toggle-browser", "Media browser").checked(!s.browser_folded()))
         .submenu("Panels", panels)
         .item(item("separate-panels", "Open tools in separate windows").checked(s.separate_panels()))
-        .item(item("toggle-dock", "Bottom panel").checked(!s.separate_panels() && !s.settings.hide_dock))
+        .item(item("toggle-dock", if s.separate_panels() { "Docked mixer" } else { "Bottom panel" }).checked(s.bottom_visible()))
         .submenu("Panels in windows", crate::windows::float_menu(s))
         .submenu("Layouts", crate::windows::menu(s))
         .separator()
@@ -754,6 +754,7 @@ pub enum Cmd {
     SaveMedia(daw_core::gather::MediaMode),
     ModelFolder,
     CenterPlayhead,
+    AutoAudition,
     ToggleDock,
     SeparatePanels,
     ToggleTempo,
@@ -1301,6 +1302,7 @@ impl Cmd {
             "group-new" => Cmd::NewGroup,
             "toggle-track-colors" => Cmd::ToggleTrackColors,
             "center-playhead" => Cmd::CenterPlayhead,
+            "auto-audition" => Cmd::AutoAudition,
             "toggle-browser" => Cmd::ToggleBrowser,
             "toggle-dock" => Cmd::ToggleDock,
             "separate-panels" => Cmd::SeparatePanels,
@@ -1938,7 +1940,13 @@ pub fn run(s: &mut State, cmd: Cmd) -> Ran {
         Cmd::AddRegion => s.add_region(),
         Cmd::NewMidi => s.new_midi_item(),
         Cmd::InsertClick => s.insert_click_source(),
+        Cmd::Dock(Dock::Mixer) if s.separate_panels() && s.bottom_visible() => s.toggle_dock(),
         Cmd::Dock(d) => s.show_dock(d),
+        Cmd::AutoAudition => {
+            s.settings.auto_audition = !s.settings.auto_audition;
+            if !s.settings.auto_audition { s.preview(None); }
+            s.save_settings();
+        }
         Cmd::CenterPlayhead => {
             s.settings.center_playhead = !s.settings.center_playhead;
             s.save_settings();
@@ -1948,7 +1956,6 @@ pub fn run(s: &mut State, cmd: Cmd) -> Ran {
             s.save_settings();
         }
         Cmd::ToggleBrowser => s.toggle_browser(),
-        Cmd::ToggleDock if s.separate_panels() => s.toggle_panel_mode(),
         Cmd::ToggleDock => s.toggle_dock(),
         Cmd::SeparatePanels => s.toggle_panel_mode(),
         Cmd::ToggleTempo => s.toggle_tempo(),

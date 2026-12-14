@@ -95,7 +95,7 @@ fn make() -> Vec<Tool> {
         tool("fx_chain", "REAPER's FX chain menu for a track's chain, or the master's with no track. Show (each slot with its bypass, offline, auto-bypass, embedding and container, the containers opened, the chain's PDC mode, how many effects are copied and in the default track chain), replace (put a built-in `kind` or a `plugin`, as add_effect takes them, in `slot`'s place, keeping its place, bypass, pins and wet), copy / cut (`slot`), copy_all, paste (after `slot`, or at the end), add_container, move_to_container (`slots`, or `slot`), unwrap (take a container's effects out where it was), open (show inside the container at `slot`, so slots count inside it until up), up, load / save (a chain file at `path`: load reads ours, .dawchain, or REAPER's .RfxChain; save always writes .dawchain, only `slot` when given), load_default / save_default / clear_default (the chain new tracks start with, kept on this machine), offline (unload the plugin keeping its state), auto_bypass (stop it after a second of silence in and out), embed_tcp / embed_mcp (show its UI in the track panel or mixer strip), each set by `on` or flipped, and pdc (`mode`: per_chain, per_fx, ignore, or hardware_outputs on the master). Each change is one undo step.", fx_chain),
         tool("fx_graph", "See or change how a chain's effects connect, as the blocks in the effects panel do. A chain is a graph: each slot hears the slot before it unless it lists inputs, every slot no later slot hears is summed at the output, and parallel paths are lined up for latency. Slots count from 0; `from` left out is the chain's input, `to` left out its output. Show (each slot's inputs with their gains, and which reach the output), connect (send `from` into `to` too, refusing loops; with no `to`, send it to the output as well, as a split's dry path), disconnect (with no `to`, take it off the output when something else hears it), gain (a cable's level in dB), move (take `slot` out and put it on the cable from `from` to `to`), remove (its listeners hear what it heard), amp_model (play a NAM capture, `path` to a .nam or one of `built_in_models`, through the Amp in `slot`; answers what the file says about itself), cab_ir (play the impulse response at `path` through the Cab in `slot`, or make the cab itself with no path), pins (the pin connector of `slot`, as REAPER's: `ins` lists each input pin's channels and `outs` the channels each output pin plays to, counted from 1; a channel no output pin plays to passes by; neither given puts each pin back on its own channel) or channels (which channels of `from` feed which of `to`'s on their cable, `chans` listing for each channel fed the channels feeding it; with no `to`, the channels `from` plays into the output; left out, each feeds its own). Show also gives the chain's channel count. Each change is one undo step.", fx_graph),
         tool("plugins", "List installed plugins, optionally filtered, or rescan the plugin folders. Each has the path of a PNG picture of its window once one has been taken (the plugin-pictures command takes them all).", plugins),
-        tool("search", "Search as the browser does: audio files and projects under the Music, Documents and Desktop folders, and every effect and instrument, built in or plugin. Each effect or instrument says how to add it.", search),
+        tool("search", "Search for media and projects under Music, Documents and Desktop, and all effects and instruments. Device matches are immediate. Repeat the same query while searching is true to collect file matches.", search),
         tool("plugin_params", "Read an effect's parameters and set some, by index or name: a loaded plugin's, or a built-in's (EQ, compressor and the rest), whose changes are undoable. Plugins can also open their own window. Built-in choices that aren't numbers, such as an EQ band's shape, change with edit SetFx. A built-in's presets, whole or of one band, modulation source or the delay's taps, are loaded and saved with fx_preset; A/B compare is fx_compare.", plugin_params),
         tool("import_audio", "Add audio, video, image or MIDI files to the project, on a track or on new tracks. A video's sound plays and its picture shows; an image shows for 5 seconds. A MIDI file's notes keep their beats; as REAPER asks, `midi` says whether to take its tempo map and markers and whether each of its tracks goes on a track of its own (all yes when left out).", import_audio),
         tool("view", "Change what the window shows: docked panel, selected track, focused effect, edit cursor and time selection.", view),
@@ -2902,9 +2902,6 @@ pub struct View {
     /// Show these bars in the arrange view, as [first, last], counted from 1.
     #[serde(default)]
     bars: Option<(f64, f64)>,
-    /// Show this tab in the browser.
-    #[serde(default)]
-    browser_tab: Option<crate::views::browser::Tab>,
     /// Type this into the browser's search box; empty clears it.
     #[serde(default)]
     browser_search: Option<String>,
@@ -2959,13 +2956,10 @@ fn view(s: &mut State, a: View, _: &mut Ctx) -> Result<Value, String> {
         }
         s.show_bars(first - 1.0, last - first);
     }
-    if let Some(tab) = a.browser_tab {
-        s.browser.tab = tab;
-    }
     if let Some(q) = a.browser_search {
         s.browser.search = rune_ui::TextEdit::new(&q);
     }
-    Ok(json!({ "browser": { "tab": s.browser.tab, "search": s.browser.search.text, "hidden": s.settings.hide_browser }, "dock": format!("{:?}", s.dock), "selected_track": s.selected.map(|t| t.0), "selected_tracks": s.selected_tracks().iter().map(|t| t.0).collect::<Vec<_>>(), "cursor": s.cursor, "time_selection": s.selection, "visible_bars": { "from": s.view + 1.0, "count": s.bars } }))
+    Ok(json!({ "browser": { "search": s.browser.search.text, "hidden": s.settings.hide_browser }, "dock": format!("{:?}", s.dock), "selected_track": s.selected.map(|t| t.0), "selected_tracks": s.selected_tracks().iter().map(|t| t.0).collect::<Vec<_>>(), "cursor": s.cursor, "time_selection": s.selection, "visible_bars": { "from": s.view + 1.0, "count": s.bars } }))
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -2979,12 +2973,12 @@ fn search(s: &mut State, a: SearchArgs, _: &mut Ctx) -> Result<Value, String> {
     if a.query.trim().is_empty() {
         return Err("give some words to search for".into());
     }
-    s.browser.index_now();
-    let found = s.browser.find(s, &a.query);
+    const MAX: usize = 60;
+    let words = crate::views::browser::words(&a.query);
+    let (files, searching, limited) = s.browser.tool_search(&a.query);
     let file = |e: &crate::views::browser::Entry| json!({ "path": e.path, "name": e.name, "bytes": e.size });
-    let devices: Vec<Value> = found
-        .devices
-        .iter()
+    let devices: Vec<Value> = crate::views::devices::all(s).iter()
+        .filter(|d| d.matches(&words)).take(MAX)
         .map(|d| {
             let how = match (&d.kind, d.blocked) {
                 (_, Some(why)) => json!({ "unavailable": why }),
@@ -2995,7 +2989,9 @@ fn search(s: &mut State, a: SearchArgs, _: &mut Ctx) -> Result<Value, String> {
             json!({ "name": d.name, "vendor": d.vendor, "format": d.format, "instrument": d.instrument, "add": how })
         })
         .collect();
-    Ok(json!({ "sounds": found.media.iter().map(file).collect::<Vec<_>>(), "effects_and_instruments": devices, "projects": found.projects.iter().map(file).collect::<Vec<_>>(), "limit_per_kind": crate::views::browser::FOUND_MAX }))
+    let (projects, sounds): (Vec<_>, Vec<_>) = files.iter().partition(|e| daw_core::file::is_project(&e.path));
+    let truncated = limited || projects.len() > MAX || sounds.len() > MAX;
+    Ok(json!({ "sounds": sounds.into_iter().take(MAX).map(file).collect::<Vec<_>>(), "effects_and_instruments": devices, "projects": projects.into_iter().take(MAX).map(file).collect::<Vec<_>>(), "limit_per_kind": MAX, "searching": searching, "truncated": truncated }))
 }
 
 #[derive(Deserialize, JsonSchema)]

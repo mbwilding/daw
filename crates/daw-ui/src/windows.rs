@@ -68,7 +68,6 @@ impl State {
     pub fn toggle_panel_mode(&mut self) {
         let separate = !self.separate_panels();
         self.settings.panels_in_windows = Some(separate);
-        self.settings.hide_dock = false;
         self.pending_panel = None;
         self.perf.sidebar = false;
         if !separate && self.is_floating(self.dock) {
@@ -103,12 +102,22 @@ impl State {
         }
     }
 
+    /// Opening a detached tool changes keyboard focus but leaves the mixer in place.
+    pub(crate) fn bottom_panel(&self) -> Panel {
+        if self.separate_panels() { Panel::Mixer } else { self.dock }
+    }
+
+    pub(crate) fn bottom_visible(&self) -> bool {
+        !self.settings.hide_dock && !self.is_floating(self.bottom_panel())
+    }
+
     /// Whether panel `p` is showing, docked or in its window.
     pub fn panel_shown(&self, p: Panel) -> bool {
+        if p == Panel::Fx && !self.chains.windows.is_empty() { return true; }
         if self.is_floating(p) {
             self.windows.iter().any(|(q, _)| *q == p)
         } else if self.separate_panels() {
-            p == Panel::Performance && self.perf.sidebar
+            (p == Panel::Performance && self.perf.sidebar) || (p == Panel::Mixer && !self.settings.hide_dock)
         } else {
             self.dock == p && !self.settings.hide_dock
         }
@@ -143,7 +152,7 @@ impl State {
 
     /// The panels docked under the arrange view, in tab order.
     pub fn docked_panels(&self) -> Vec<Panel> {
-        self.docked().collect()
+        self.docked().filter(|p| !self.separate_panels() || *p == Panel::Mixer).collect()
     }
 
     fn docked(&self) -> impl Iterator<Item = Panel> + '_ {
@@ -183,6 +192,15 @@ impl State {
             options.position = Some((f.x, f.y));
             options.physical_size = Some((f.w, f.h));
         }
+        if p == Panel::Fx {
+            if !self.chains.windows.is_empty() {
+                // Let the system cascade additional chains instead of stacking
+                // them directly on top of the last focused window.
+                options.position = None;
+            }
+            self.float_chain(self.fx_owner().unwrap_or(None), options, tx);
+            return;
+        }
         let spec = SharedWindowSpec::new(key(p), format!("{} · daw", p.name()), p.window_size(), view_for(p))
             .titlebar(rune_ui::Titlebar::new(38.0).own_frame(true))
         .options(options)
@@ -200,12 +218,22 @@ impl State {
     /// Put `p` back under the arrange view and close its window.
     pub fn dock_panel(&mut self, p: Panel) {
         self.remember_frames();
+        if p == Panel::Fx {
+            let owner = self.chains.active;
+            let focus = self.fx_focus;
+            let inside = self.fx_inside.clone();
+            self.prune_chains(true);
+            self.fx_focus = focus;
+            self.fx_inside = inside;
+            if let Some(Some(id)) = owner { self.selected = self.project.chain_track(id); }
+            self.fx_master = owner == Some(None);
+        }
         if let Some(i) = self.windows.iter().position(|(q, _)| *q == p) {
             let (_, h) = self.windows.remove(i);
             h.close();
         }
         self.settings.floating.retain(|q| *q != p);
-        self.settings.panels_in_windows = Some(false);
+        if p != Panel::Mixer { self.settings.panels_in_windows = Some(false); }
         self.show_dock(p);
         self.save_settings();
     }
@@ -213,7 +241,7 @@ impl State {
     /// Open the windows the settings say are floating that aren't open yet.
     pub fn open_floating(&mut self, tx: &mut Tx) {
         for p in self.settings.floating.clone() {
-            if !self.windows.iter().any(|(q, _)| *q == p) {
+            if !self.panel_shown(p) {
                 self.float_panel(p, Some(tx));
             }
         }
@@ -222,6 +250,13 @@ impl State {
     /// Note where each window is, so it opens there next time. True when one moved.
     pub fn remember_frames(&mut self) -> bool {
         let mut moved = false;
+        if let Some(w) = self.chains.active.and_then(|o| self.chains.get(o))
+            && let Some(f) = frame_of(&w.handle)
+            && self.settings.frames.get(&Panel::Fx) != Some(&f)
+        {
+            self.settings.frames.insert(Panel::Fx,f);
+            moved = true;
+        }
         for (p, h) in &self.windows {
             if let Some(f) = frame_of(h)
                 && self.settings.frames.get(p) != Some(&f)
@@ -256,7 +291,7 @@ impl State {
         self.remember_frames();
         Layout {
             name: name.to_string(),
-            dock: self.dock,
+            dock: self.bottom_panel(),
             hide_dock: self.settings.hide_dock,
             hide_browser: self.settings.hide_browser,
             show_tempo: self.settings.show_tempo,
@@ -436,13 +471,16 @@ pub fn window_view(s: &State, cx: &mut Cx<State>, p: Panel) -> El {
     if let Some(size) = cx.layout_size("fx-panel") {
         s.lives.fx_panel.set(size);
     }
+    let chain = s.chains.windows.iter().find(|w| Some(w.key.as_str()) == cx.window_key());
+    let owner = chain.map(|w| w.owner);
     let body = match p {
+        Panel::Fx if chain.is_some() => crate::views::fx::panel_for(s, owner.flatten()),
         Panel::Mixer => mixer::view(s, mixer::Geo::fit(cx.layout_size("mixer"), cx.layout_size("fader-well").map(|[_, h]| h - 16.0), s.project.tracks.len())),
         other => dock::body(s, other, mixer::Geo::fit(None, None, s.project.tracks.len())),
     };
     cx.titlebar_height(38.0 * s.settings.ui_zoom());
     let chrome = cx.chrome_insets();
-    let pinned = s.pinned_panels.contains(&p);
+    let pinned = chain.map_or_else(|| s.pinned_panels.contains(&p), |w| w.pinned);
     let bar = row().window_drag().w_full()
         .key("window-bar")
         .children(caption_strip(chrome, cx.window_size().0, [0.0; 2]))
@@ -450,14 +488,22 @@ pub fn window_view(s: &State, cx: &mut Cx<State>, p: Panel) -> El {
         .pl(14.0 + chrome.leading).pr(8.0 + chrome.trailing)
         .gap(8.0)
         .center_y()
-        .child(text(p.name()).font(SMALL).color(TEXT_2()))
+        .child(text(owner.map_or_else(|| p.name().to_string(), |o| s.chain_title(o))).font(SMALL).color(TEXT_2()))
         .child(el().grow(1.0))
         .child(row().radius(7.0).fill(if pinned { CYAN().alpha(0.2) } else { fg(0.05) })
             .child(kit::ghost_button("window-pin", crate::tuner::PIN, CONTROL, if pinned { "Unpin" } else { "Pin on top" })
-                .on_press(move |s: &mut State| s.toggle_panel_pin(p))))
+                .on_press(move |s: &mut State| {
+                    if let Some(owner) = owner {
+                        if let Some(w) = s.chains.windows.iter_mut().find(|w| w.owner == owner) {
+                            w.pinned = !w.pinned;
+                            w.handle.set_always_on_top(w.pinned);
+                        }
+                    } else { s.toggle_panel_pin(p); }
+                })))
         .child(kit::ghost_button("window-dock", icon::DOCK, CONTROL, "Dock it back under the arrange view").on_press(move |s: &mut State| s.dock_panel(p)));
-    let picker = s.fx_picker.as_ref().filter(|f| f.window.as_deref() == Some(key(p).as_str())).map(|f| crate::views::fx_picker::view(s, f));
+    let picker = s.fx_picker.as_ref().filter(|f| f.window.as_deref() == cx.window_key()).map(|f| crate::views::fx_picker::view(s, f));
     el().key("root").w_full().h_full().fill(BG()).child(col().w_full().h_full().child(bar).child(kit::hairline()).child(col().grow(1.0).min_h(0.0).child(body))).children(picker)
+        .on_window_focus(move |s: &mut State, focused, _| { if focused && let Some(o) = owner { s.activate_chain(o); } })
 }
 
 /// One item per panel, checked while it has a window of its own; picking one floats or docks it.
@@ -514,21 +560,55 @@ mod tests {
     use super::*;
 
     #[test]
-    fn panels_can_open_without_a_bottom_dock_and_return_to_it() {
+    fn detached_tools_leave_the_mixer_and_performance_sidebar_visible() {
         let mut s = State::new();
         s.settings.panels_in_windows = Some(true);
+        assert_eq!(s.docked_panels(), [Panel::Mixer]);
+        assert!(s.panel_shown(Panel::Mixer));
         s.show_dock(Panel::Mixer);
-        assert_eq!(s.pending_panel.take(), Some(Panel::Mixer));
-        assert!(!s.panel_shown(Panel::Mixer));
+        assert_eq!(s.pending_panel, None);
         s.show_dock(Panel::Performance);
         assert_eq!(s.pending_panel, None);
         assert!(s.perf_shown());
         s.show_dock(Panel::Analyzer);
-        assert!(s.perf_shown());
-        s.pending_panel = None;
+        assert!(s.perf_shown() && s.panel_shown(Panel::Mixer));
+        assert_eq!(s.pending_panel.take(), Some(Panel::Analyzer));
+        s.float_panel(Panel::Mixer, None);
+        assert!(!s.bottom_visible());
+        s.dock_panel(Panel::Mixer);
+        assert!(s.separate_panels() && s.bottom_visible());
         s.dock_panel(Panel::Fx);
         assert!(!s.separate_panels());
         assert!(s.panel_shown(Panel::Fx));
+    }
+
+    #[test]
+    fn mixer_hides_and_resizes_independently_of_the_active_detached_tool() {
+        use crate::cursor::{click_with, drag_with, rect};
+        let mut s = State::new();
+        crate::demo::items(&mut s);
+        s.settings.panels_in_windows = Some(true);
+        s.settings.sizes.per_tab = true;
+        s.settings.sizes.resize_dock(Panel::Mixer, 320.);
+        s.settings.sizes.resize_dock(Panel::Analyzer, 550.);
+        s.show_dock(Panel::Analyzer);
+        let mut rt = crate::cursor::window(s);
+        let mut t = 1.;
+        for i in 1..6 { rt.frame(i as f64 / 60.); }
+        assert_eq!(rect(&rt, "docker")[3], 320.);
+        assert!(rect(&rt, "dock-mixer")[3] > 0.);
+        drag_with(&mut rt, "dock-edge", (0., -40.), Default::default(), &mut t);
+        assert_eq!(rt.state.settings.sizes.dock_for(Panel::Mixer), 360.);
+        assert_eq!(rt.state.settings.sizes.dock_for(Panel::Analyzer), 550.);
+        click_with(&mut rt, "dock-toggle", Default::default(), &mut t);
+        assert!(rt.state.separate_panels() && !rt.state.panel_shown(Panel::Mixer));
+        assert_eq!(rt.state.dock, Panel::Analyzer);
+        crate::views::menus::pick(&mut rt.state, "toggle-dock", &mut Tx::default());
+        assert!(rt.state.panel_shown(Panel::Mixer) && rt.state.separate_panels());
+        crate::views::menus::pick(&mut rt.state, "dock-mixer", &mut Tx::default());
+        assert!(!rt.state.bottom_visible());
+        crate::views::menus::pick(&mut rt.state, "dock-mixer", &mut Tx::default());
+        assert!(rt.state.bottom_visible());
     }
 
     #[test]

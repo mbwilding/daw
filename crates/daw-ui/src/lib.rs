@@ -28,6 +28,7 @@ mod shaders;
 pub mod crash;
 mod cursor;
 pub mod console;
+mod chain_windows;
 mod windows;
 mod dirs;
 pub mod file_type;

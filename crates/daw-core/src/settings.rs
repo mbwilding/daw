@@ -106,6 +106,9 @@ pub struct Settings {
     /// The file browser beside the arrange view is folded away.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub hide_browser: bool,
+    /// Start an audio preview when selecting a file in the media browser.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub auto_audition: bool,
     /// Hide the quick color palette alongside the track view.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub hide_track_colors: bool,

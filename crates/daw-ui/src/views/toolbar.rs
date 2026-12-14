@@ -340,7 +340,7 @@ fn editing_tools(s: &State, pad: f32) -> El {
                 let menu = Dock::ALL.into_iter().filter(|p| s.panel_offered(*p))
                     .fold(rune_ui::PopupMenu::new(), |m, p| m.item(rune_ui::PopupItem::new(p.id(), p.name()).checked(s.panel_shown(p))));
                 tx.popup_menu(menu, "panels-menu", |s: &mut State, id: Option<&str>, _| {
-                    if let Some(panel) = id.and_then(Dock::parse) { s.show_dock(panel); }
+                    if let Some(panel) = id.and_then(Dock::parse) { menus::run(s, menus::Cmd::Dock(panel)); }
                 });
             }))))
 }

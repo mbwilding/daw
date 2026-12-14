@@ -3,7 +3,7 @@
 
 use crate::app::State;
 use super::fx_kit::sidechain;
-use crate::kit::{Gesture, NumberRange, chip, text_button};
+use crate::kit::{Gesture, NumberRange, text_button};
 use crate::theme::*;
 use daw_core::fx::Builtin;
 use daw_core::{Edit, FxSlot, PluginFormat, TrackId};
@@ -40,12 +40,18 @@ pub struct PanelParam {
 }
 
 impl PluginPanel {
-    fn read(key: u64, p: &mut daw_host::Plugin, old: Option<&PluginPanel>) -> PluginPanel {
+    fn refresh(panel: &mut Option<Self>, plugin: Option<(u64, &mut daw_host::Plugin)>) -> bool {
+        let Some((key, p)) = plugin else { return panel.take().is_some() };
         let (has_editor, editor_open, keyed, extra_pairs, gfx) = (p.has_editor(), p.editor_open(), p.keyed(), p.extra_pairs(), super::js_gfx::size_of(p));
-        let values = p.values().to_vec();
-        if let Some(o) = old.filter(|o| o.key == key && o.values == values) {
-            return PluginPanel { has_editor, editor_open, keyed, extra_pairs, gfx, ..o.clone() };
+        // Most frames have no parameter edits. Keep the existing names and
+        // formatted values in each window rather than cloning every control.
+        if let Some(old) = panel.as_mut().filter(|old| old.key == key && old.values == p.values()) {
+            let changed = (old.has_editor, old.editor_open, old.keyed, old.extra_pairs, old.gfx)
+                != (has_editor, editor_open, keyed, extra_pairs, gfx);
+            (old.has_editor, old.editor_open, old.keyed, old.extra_pairs, old.gfx) = (has_editor, editor_open, keyed, extra_pairs, gfx);
+            return changed;
         }
+        let values = p.values().to_vec();
         let infos = p.params().to_vec();
         let params = infos
             .iter()
@@ -54,7 +60,8 @@ impl PluginPanel {
             .take(MAX_PARAMS)
             .map(|(index, i)| PanelParam { index, name: i.name.clone(), text: p.text(index), value: i.normalize(values[index]), default: i.normalize(i.default) })
             .collect();
-        PluginPanel { key, has_editor, editor_open, keyed, extra_pairs, gfx, values, params }
+        *panel = Some(PluginPanel { key, has_editor, editor_open, keyed, extra_pairs, gfx, values, params });
+        true
     }
 }
 
@@ -62,6 +69,7 @@ impl State {
     /// The chain being edited: the master's, the selected track's, or a take's or input chain
     /// of the selected track.
     pub fn fx_owner(&self) -> Option<Option<TrackId>> {
+        if let Some(owner) = self.chains.active { return Some(owner); }
         if self.fx_master {
             return Some(None);
         }
@@ -152,12 +160,18 @@ impl State {
 
     /// Read the focused plugin's parameters again. Returns whether anything shown changed.
     pub fn plugin_panel_poll(&mut self) -> bool {
+        if !self.chains.windows.is_empty() {
+            let mut changed = self.plugin_panel.take().is_some();
+            for i in 0..self.chains.windows.len() {
+                let owner = self.chains.windows[i].owner;
+                let key = self.focused_fx(owner).and_then(|k| self.plugin_key(owner,k));
+                let panel = &mut self.chains.windows[i].panel;
+                changed |= PluginPanel::refresh(panel, key.and_then(|key| Some((key, self.engine.as_mut()?.plugin(key)?))));
+            }
+            return changed;
+        }
         let key = self.fx_visible().then(|| self.fx_owner()).flatten().and_then(|o| self.plugin_key(o, self.focused_fx(o)?));
-        let old = self.plugin_panel.take();
-        let next = key.and_then(|key| Some(PluginPanel::read(key, self.engine.as_mut()?.plugin(key)?, old.as_ref())));
-        let changed = next != old;
-        self.plugin_panel = next;
-        changed
+        PluginPanel::refresh(&mut self.plugin_panel, key.and_then(|key| Some((key, self.engine.as_mut()?.plugin(key)?))))
     }
 
     pub fn set_plugin_param(&mut self, key: u64, index: usize, value: f64) {
@@ -343,6 +357,7 @@ impl State {
 
     /// Show a chain's effect in the FX tab under the arrange view.
     pub fn show_fx(&mut self, owner: Option<TrackId>, slot: usize) {
+        if !self.chains.windows.is_empty() { self.activate_chain(owner); }
         match owner {
             Some(id) => {
                 self.selected = self.project.chain_track(id).or(Some(id));
@@ -384,7 +399,8 @@ impl State {
     /// The slot the editor shows, `None` for an empty chain.
     pub fn focused_fx(&self, owner: Option<TrackId>) -> Option<usize> {
         let n = self.chain(owner).len();
-        match self.fx_focus {
+        let focus = self.inactive_chain(owner).map_or(self.fx_focus, |w| w.focus);
+        match focus {
             Some(k) if k < n => Some(k),
             _ => n.checked_sub(1),
         }
@@ -564,18 +580,19 @@ fn plugin_body(s: &State, owner: Option<TrackId>, slot: usize, f: &FxSlot) -> El
     let r = f.plugin.as_ref();
     let vendor = r.map(|r| r.vendor.clone()).filter(|v| !v.is_empty());
     let about = text(vendor.map_or(f.format.label().to_string(), |v| format!("{v} · {}", f.format.label()))).font(SMALL).color(FAINT()).grow(1.0);
-    let Some(panel) = s.plugin_panel.as_ref().filter(|p| Some(p.key) == r.map(|r| r.instance)) else { return row().gap(16.0).items_end().child(about).children(code).children(protected) };
+    let Some(panel) = s.panel_data(owner).filter(|p| Some(p.key) == r.map(|r| r.instance)) else { return row().gap(16.0).items_end().child(about).children(code).children(protected) };
     let key = panel.key;
     #[cfg(windows)]
     if crate::popout::floating(s, key) {
         return crate::popout::window_notice(key);
     }
-    let embedded = (s.embedded.key == Some(key)).then(|| s.embedded.points()).flatten().map(|(w, h)| {
-        s.embedded.built.set(true);
-        el().key("plugin-embed").w(w).min_w(w).h(h).min_h(h).fill(fg(0.03)).on_layout_tx(|s: &mut State, r, tx| {
+    let embedded = (s.chain_surface(owner).key == Some(key)).then(|| s.chain_surface(owner).points()).flatten().map(|(w, h)| {
+        s.chain_surface(owner).built.set(true);
+        el().key("plugin-embed").w(w).min_w(w).h(h).min_h(h).fill(fg(0.03)).on_layout_tx(move |s: &mut State, r, tx| {
             let scale = tx.scale();
-            let resized = scale != s.embedded.scale;
-            (s.embedded.scale, s.embedded.rect) = (scale, Some(r));
+            let surface = s.surface_mut(owner);
+            let resized = scale != surface.scale;
+            (surface.scale, surface.rect) = (scale, Some(r));
             s.place_embedded();
             if !resized {
                 tx.live_only();
@@ -633,26 +650,27 @@ pub(crate) fn editor(s: &State, owner: Option<TrackId>, focus: Option<usize>) ->
                 .children(super::blocks::oversample_badge(f))
                 .child(el().grow(1.0))
                 .child(super::fx_kit::full_screen_button(s.fx_full));
-            let draws = s.plugin_panel.as_ref().is_some_and(|p| p.gfx.is_some() && f.plugin.as_ref().is_some_and(|r| r.instance == p.key));
+            let draws = s.panel_data(owner).is_some_and(|p| p.gfx.is_some() && f.plugin.as_ref().is_some_and(|r| r.instance == p.key));
             let page = col().gap(8.0).child(title).child(plugin_body(s, owner, k, f));
-            if draws { page.min_h(s.js_gfx.page()) } else { page }
+            if let Some(r) = f.plugin.as_ref().filter(|_| draws) { page.min_h(s.js_gfx.page(r.instance)) } else { page }
         }
         Some(b) => daw_gui::editors::view(s, owner, k, b),
     });
-    let native = f.plugin.as_ref().is_some_and(|p| s.embedded.key == Some(p.instance));
+    let native = f.plugin.as_ref().is_some_and(|p| s.chain_surface(owner).key == Some(p.instance));
     let viewport = col().key("fx-editor").grow(1.0).min_w(0.0).min_h(0.0).pr(12.0);
     if f.plugin.is_none() {
         return crate::kit::scroll_bar(viewport.scroll(rune_ui::ScrollSpec::default()).child(body));
     }
     let viewport = if native { viewport.pb(12.).scroll_xy() } else { viewport.scroll(rune_ui::ScrollSpec::default()) };
+    let instance = f.plugin.as_ref().map(|p| p.instance);
     let viewport = viewport.child(body).on_layout_tx(move |s: &mut State, mut r, tx| {
         if native {
             r[2] = (r[2] - 12.).max(0.);
             r[3] = (r[3] - 12.).max(0.);
         }
-        s.embedded.viewport = Some(r);
+        s.surface_mut(owner).viewport = Some(r);
         s.place_embedded();
-        if !s.js_gfx.set_page(r[3]) {
+        if !instance.is_some_and(|key| s.js_gfx.set_page(key, r[3])) {
             tx.live_only();
         }
     });
@@ -688,18 +706,16 @@ fn chain_divider(pane: f32, width: f32) -> El {
 }
 
 pub fn panel(s: &State) -> El {
-    // Only the window building this panel can invalidate its native editor.
-    s.embedded.built.set(false);
     let Some(owner) = s.fx_owner() else {
         return crate::kit::empty_state(crate::kit::icon::PLUG, "No track selected", "Select a track to see its FX chain, or open the master's.");
     };
+    panel_for(s,owner)
+}
+
+pub(crate) fn panel_for(s: &State, owner: Option<TrackId>) -> El {
+    s.chain_surface(owner).built.set(false);
     let focus = s.focused_fx(owner);
-    let serial_master = owner.is_none() && s.fx_path(None).is_empty() && daw_core::flow::is_plain(&s.project.master.fx);
-    if s.mastering && serial_master && !s.project.master.fx.is_empty() {
-        return col().key("fx-panel").grow(1.0).min_h(0.0).min_w(0.0).gap(8.0).padding(12.0)
-            .child(super::mastering::header(s, focus)).child(editor(s, owner, focus));
-    }
-    if s.fx_full {
+    if s.fx_full && s.fx_owner() == Some(owner) {
         return col().key("fx-full").grow(1.0).w_full().h_full().min_h(0.0).padding(14.0).child(editor(s, owner, focus));
     }
     let target = owner.map_or(super::devices::Target::Master, super::devices::Target::Track);
@@ -713,15 +729,11 @@ pub fn panel(s: &State) -> El {
     let title = col()
         .gap(4.0)
         .max_w(220.0)
-        .child(row().gap(8.0).center_y().child(el().size(10.0, 10.0).radius(5.0).fill(color)).child(text(name).font(NAME).color(TEXT()).truncate().min_w(0.0)))
-        .child(
-            row()
-                .gap(5.0)
-                .center_y()
-                .child(chip("fx-track", "Track", !s.fx_master, CYAN(), "Edit the selected track's FX", 52.0).on_press(|s: &mut State| s.fx_master = false))
-                .child(chip("fx-master", "Master", s.fx_master, AMBER(), "Edit the master's FX", 58.0).on_press(|s: &mut State| s.fx_master = true))
-                .children(super::fx_chain::chain_switch(s, owner, "fx-chain-power")),
-        )
+        .min_w(0.)
+        .child(row().gap(6.).center_y().min_w(0.)
+            .children(super::fx_chain::chain_switch(s, owner, "fx-chain-power"))
+            .child(el().size(10., 10.).radius(5.).fill(color))
+            .child(text(name).font(NAME).color(TEXT()).truncate().min_w(0.)))
         .children((what != "FX chain").then(|| crate::kit::caption(what)))
         .children(super::fx_chain::breadcrumb(s, owner))
         .children(super::rigs::naming(s));
@@ -731,20 +743,19 @@ pub fn panel(s: &State) -> El {
     // Reserve a scrollbar gutter on both axes when deep or parallel chains overflow.
     let (pane, grid) = super::blocks::panel_grid(s.chain(owner), width, room, s.settings.sizes.fx_chain);
     let blocks = super::blocks::view(s, owner, focus, pane, grid);
-    let expand = (!s.fx_expanded && !s.windows.iter().any(|(p, _)| *p == crate::app::Dock::Fx)).then(|| {
+    let expand = (!s.fx_expanded && s.chains.windows.is_empty()).then(|| {
         crate::kit::ghost_button("fx-expand-chain", crate::kit::icon::FULL_SCREEN, 28.0, "Expand FX chain")
             .on_press(|s: &mut State| s.fx_expanded = true)
     });
     let add = row().gap(4.0).center_y().child(add).children(expand);
     let buttons = row().gap(6.0).center_y().child(add)
-        .children(serial_master.then(|| text_button("master-workspace", "Mastering", Some(CYAN())).on_press(|s: &mut State| {
-            if s.project.master.fx.is_empty() { s.mastering_chain(); } else { s.mastering = true; }
-        }))).child(rigs);
-    let header = row().key("fx-header").w_full().min_h(50.).gap(8.0).center_y()
+        .child(rigs);
+    let header = row().key("fx-header").w_full().min_h(28.).gap(8.0).center_y()
         .child(title).child(el().grow(1.0)).child(buttons);
     let blocks = if s.device_hover == Some(target) { blocks.radius(10.0).fill(CYAN().alpha(0.05)).border(1.5, CYAN().alpha(0.6)) } else { blocks };
     let tools = col().grow(1.).min_h(0.).min_w(0.).gap(8.)
         .child(super::devices::target(header, target))
+        .children((owner.is_none() && s.fx_path(None).is_empty()).then(|| super::mastering::header(s)))
         .children(super::capture_bar::bar(s)).children(super::pins::view(s, owner))
         .child(editor(s, owner, focus));
     row().key("fx-panel").grow(1.0).min_h(0.0).min_w(0.).padding(12.0)
@@ -1079,7 +1090,8 @@ mod tests {
             let mut rt = rune_ui::Runtime::new(s, crate::app::view, (1280.0, 720.0), rune_ui::Env::new(true, 1.0));
             rt.frame(0.0);
             rt.frame(1.0 / 60.0);
-            for key in ["fx-chain-power", "fx-add", "fx-blocks", "fx-graph-focus"] {
+            let control = if matches!(rt.state.project.master.fx[0].builtin, Some(Builtin::Tuner)) { "insert-calibration" } else { "fx-graph-focus" };
+            for key in ["fx-chain-power", "fx-add", "fx-blocks", "master-tools", control] {
                 let [x,y,w,h] = crate::cursor::rect(&rt, key);
                 assert!(x >= 0.0 && y >= 0.0 && w > 0.0 && h > 0.0 && x+w <= 1281.0 && y+h <= 721.0, "{kind} {key} {x} {y} {w} {h}");
             }

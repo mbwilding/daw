@@ -113,8 +113,14 @@ impl State {
             changed |= insert.meter.analyze(reference, t, source.end(), source.rate(), |from| source.samples(from));
             changed |= insert.meter.calibrate(reference, tolerance);
         };
-        if self.fx_visible() && let Some(owner) = self.fx_owner() && let Some(slot) = self.focused_fx(owner) {
-            visit(owner, slot);
+        if self.chains.windows.is_empty() {
+            if self.fx_visible() && let Some(owner) = self.fx_owner() && let Some(slot) = self.focused_fx(owner) {
+                visit(owner, slot);
+            }
+        } else {
+            for w in &self.chains.windows {
+                if let Some(slot) = self.focused_fx(w.owner) { visit(w.owner, slot); }
+            }
         }
         crate::popout::visible_effects(self, visit);
         let count = inserts.len();

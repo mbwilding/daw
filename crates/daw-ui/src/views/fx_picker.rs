@@ -59,6 +59,18 @@ impl State {
     /// always use open_fx_picker, preserving the selected wire or container.
     pub(super) fn open_chain_button(&mut self, owner: Option<TrackId>, add_if_empty: bool, tx: &mut Tx) {
         if let Some(id) = owner { self.selected = Some(id); }
+        if self.chains.get(owner).is_some() {
+            self.activate_chain(owner);
+            self.show_dock(crate::app::Dock::Fx);
+            return;
+        }
+        if !self.chains.windows.is_empty() {
+            if add_if_empty && self.project.chain_of(owner).is_some_and(|fx| fx.is_empty()) {
+                self.open_fx_picker(owner, tx);
+                return;
+            }
+            self.activate_chain(owner);
+        }
         self.fx_master = owner.is_none();
         self.fx_extra = None;
         self.fx_inside = None;
@@ -92,6 +104,7 @@ impl State {
             self.notice = Some("FX chain changed. Choose the destination again.".into());
             return;
         }
+        if !self.chains.windows.is_empty() { self.activate_chain(owner); }
         self.fx_replace = picker.replace;
         self.fx_place = picker.place;
         let before = self.chain(owner).len();
@@ -114,6 +127,7 @@ impl State {
     /// Up, Down, Enter and Escape in the list. Returns whether the key was the list's.
     pub fn fx_picker_key(&mut self, e: &KeyEvent, tx: &mut Tx) -> bool {
         let Some(p) = &self.fx_picker else { return false };
+        if p.window.as_deref() != tx.window_key() { return false; }
         match e.key {
             Key::Escape => self.close_fx_picker(),
             Key::Down | Key::Up => {
@@ -153,12 +167,12 @@ fn preview(s: &State, d: &Device, width: f32) -> El {
         .child(text(d.name.clone()).font(NAME).color(TEXT()).wrap())
         .child(text(format!("{category} · {}", d.format.label())).font(SMALL).color(TEXT_2()))
         .children((!d.vendor.is_empty() && d.format != PluginFormat::Builtin).then(|| text(d.vendor.clone()).font(SUB).color(FAINT()).wrap()));
-    if missing && let Kind::Plugin { format, id } = &d.kind && crate::pictures::supported(*format) {
+    if let Kind::Plugin { format, id } = &d.kind && crate::pictures::supported(*format) {
         if s.picture_run.is_some() {
             panel = panel.child(text("Capturing previews…").font(SMALL).color(DIM()));
         } else {
             let (format, id) = (*format, id.clone());
-            panel = panel.child(row().child(kit::text_button("fx-preview-capture", "Capture preview", None)
+            panel = panel.child(row().child(kit::text_button("fx-preview-capture", if missing { "Capture preview" } else { "Regenerate preview" }, None)
                 .on_press(move |s: &mut State| s.capture_preview(format, &id))));
         }
     }
@@ -177,7 +191,7 @@ pub fn view(s: &State, p: &FxPicker) -> El {
             f if compact || d.vendor.is_empty() => f.label().to_string(),
             f => format!("{} · {}", d.vendor, f.label()),
         };
-        row()
+        let mut r = row()
             .key(format!("fx-pick-{k}"))
             .w_full()
             .h(30.0)
@@ -195,7 +209,32 @@ pub fn view(s: &State, p: &FxPicker) -> El {
             .on_pointer_move_local(move |s: &mut State, _: rune_ui::PointerEvent, _: &mut Tx| {
                 if let Some(p) = &mut s.fx_picker { p.at = k; }
             })
-            .on_press(move |s: &mut State, tx: &mut Tx| s.pick_fx(&kind, tx))
+            .on_press(move |s: &mut State, tx: &mut Tx| s.pick_fx(&kind, tx));
+        if let Kind::Plugin { format, id } = &d.kind && crate::pictures::supported(*format) {
+            let (format, id) = (*format, id.clone());
+            r = r.on_secondary_press(move |s: &mut State, at, tx: &mut Tx| {
+                let title = if s.pictures.get(format, &id).is_some() { "Regenerate preview" } else { "Capture preview" };
+                let menu = rune_ui::PopupMenu::new().item(rune_ui::PopupItem::new("capture-preview", title).enabled(s.picture_run.is_none()));
+                let id = id.clone();
+                tx.popup_menu(menu, at, move |s: &mut State, picked, _| {
+                    if picked == Some("capture-preview") { s.capture_preview(format, &id); }
+                });
+            });
+        }
+        if p.replace.is_none() && p.place.is_none() {
+            r = r.drag_payload(devices::DeviceDrag(d.kind.clone()))
+                .drag_preview_label(d.name.clone())
+                .on_payload_drag_start(|s: &mut State, _, _| {
+                    s.fx_dragging = true;
+                    s.close_fx_picker();
+                })
+                .on_payload_drag_end(|s: &mut State, _, _| {
+                    s.device_hover = None;
+                    s.fx_dragging = false;
+                    s.fx_drop = None;
+                });
+        }
+        r
     });
     let empty = list.is_empty().then(|| text("Nothing matches").font(SMALL).color(DIM()).py(10.0));
     let replacing = p.replace.and_then(|k| s.chain(p.owner).get(k)).map(|f| format!("Replace {}", f.name));
@@ -222,6 +261,30 @@ pub fn view(s: &State, p: &FxPicker) -> El {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn right_click_on_a_picker_plugin_offers_preview_without_inserting() {
+        let format = PluginFormat::Vst3;
+        if !crate::pictures::supported(format) { return; }
+        let spec = rune_ui::AppSpec::new("daw", (1280., 800.), State::new, crate::app::view);
+        let mut rt = rune_ui::App::new(spec).in_window_popup_menus(true).on_popup_menu(crate::popup::open)
+            .headless_runtime((1280., 800.), rune_ui::Env::new(true, 1.));
+        rt.state.catalog.plugins.push(daw_host::PluginInfo {
+            format, id: "preview-test".into(), name: "PreviewTest".into(), vendor: "Example".into(),
+            version: String::new(), path: Default::default(), instrument: false,
+        });
+        rt.state.fx_picker = Some(FxPicker { query:rune_ui::TextEdit::new("PreviewTest"), ..Default::default() });
+        rt.frame(0.);
+        rt.frame(0.1);
+        assert!(crate::cursor::rect(&rt,"fx-preview-capture")[2] > 0.);
+        let (x,y) = crate::cursor::middle(&rt, "fx-pick-0");
+        rt.secondary_down(x, y);
+        rt.secondary_up(x, y);
+        rt.frame(0.2);
+        rt.frame(0.3);
+        assert!(crate::cursor::rect(&rt, "popup-item-capture-preview")[2] > 0.);
+        assert!(rt.state.project.master.fx.is_empty() && rt.state.picture_run.is_none());
+    }
 
     #[test]
     fn search_groups_vst3_then_clap_then_vst2_even_across_different_names() {

@@ -398,8 +398,9 @@ impl State {
     pub fn dock_h(&self) -> f32 {
         let sizes = &self.settings.sizes;
         // Explicit panel heights always win.
-        let mut h = sizes.dock_for(self.dock);
-        if sizes.saved_height(self.dock).is_none() {
+        let panel = self.bottom_panel();
+        let mut h = sizes.dock_for(panel);
+        if sizes.saved_height(panel).is_none() {
             // Leave room for the arranger under the editing toolbar on small displays.
             h = h.min((self.lives.work_h.get() * 0.46).max(340.0));
             if self.timing_height() > 0.0 {
@@ -490,7 +491,7 @@ fn scan_card(s: &State, scan: &crate::plugins::ScanProgress, bottom: f32) -> El 
 }
 
 pub fn root(s: &State, z: Sizes) -> El {
-    if s.fx_full && !s.windows.iter().any(|(p, _)| *p == crate::app::Dock::Fx) {
+    if s.fx_full && s.chains.windows.is_empty() {
         let editor = dock::body(s, crate::app::Dock::Fx, mixer::Geo::fit(None, None, s.project.tracks.len()));
         return col().key("root").w_full().h_full().fill(BG()).on_any_press(any_press)
             .children((z.chrome.height > 0.0).then(|| row().w_full().h(z.chrome.height).window_drag().fill(PANEL())
@@ -505,7 +506,9 @@ pub fn root(s: &State, z: Sizes) -> El {
         .key("arrange-screen")
         .grow(1.0)
         .min_h(0.0)
-        .child(browser::view(s).cache())
+        // Keep the browser live when search results replace the folder
+        // tree while the retained timeline is moving.
+        .child(browser::view(s, z.height))
         .child(browser_edge(s.browser_folded()))
         .child(col().key("work").grow(1.0).min_w(0.0).min_h(0.0)
                 .children(crate::correction::panel(s))
@@ -514,7 +517,7 @@ pub fn root(s: &State, z: Sizes) -> El {
                 .child(row().w_full().grow(1.0).min_h(arrange::LEAST_H).clip_rounded(0.0)
                     .child(row().key("timeline-host").grow(1.).min_w(0.).h_full()
                         .retained(&s.lives.timeline, move |s: &State, _| arrange::view(s, z.arrange_h))))
-                .children((!s.separate_panels()).then(|| dock::view(s, mixer::Geo::docked(z.dock, z.dock_fader_h, s.project.tracks.len())))))
+                .children((!s.separate_panels() || s.bottom_visible()).then(|| dock::view(s, mixer::Geo::docked(z.dock, z.dock_fader_h, s.project.tracks.len())))))
         .children(performance::sidebar(s, z.toolbar));
     let mut root = el()
         .key("root")

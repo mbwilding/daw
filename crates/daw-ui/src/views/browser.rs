@@ -1,32 +1,16 @@
-//! The browser: folders of media and projects on disk, the effects and instruments, and a
-//! search across all of them.
+//! Browse and search for media in the current folder.
+
+mod search;
 
 use crate::app::State;
 use crate::kit::{self, card, caption, icon, stat};
 use crate::theme::*;
-use super::devices;
 use rune_ui::{DragPayload, El, Mods, TextEdit, Tx, col, row, text};
-use std::cell::RefCell;
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
-use std::sync::Arc;
-use std::sync::mpsc::Receiver;
-use std::time::SystemTime;
 
 const LIMIT: usize = 400;
-const INDEX_MAX: usize = 50_000;
-const INDEX_DEPTH: usize = 10;
-const SKIP: [&str; 6] = ["node_modules", "target", "appdata", "library", "$recycle.bin", "my games"];
-
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize, schemars::JsonSchema)]
-#[serde(rename_all = "lowercase")]
-pub enum Tab {
-    #[default]
-    Media,
-    Plugins,
-    Projects,
-}
 
 #[derive(Clone, Debug)]
 pub struct Entry {
@@ -34,13 +18,6 @@ pub struct Entry {
     pub name: String,
     pub dir: bool,
     pub size: u64,
-    pub modified: Option<SystemTime>,
-}
-
-impl Entry {
-    fn project(&self) -> bool {
-        !self.dir && daw_core::file::is_project(&self.path)
-    }
 }
 
 pub struct Browser {
@@ -56,100 +33,17 @@ pub struct Browser {
     picks: u64,
     pub search: TextEdit,
     pub error: Option<String>,
-    pub tab: Tab,
-    /// The effect or instrument last clicked.
-    pub device: Option<devices::Kind>,
-    /// Every media file and project under the places, found in the background.
-    pub index: Option<Arc<Vec<Entry>>>,
-    indexing: Option<Receiver<Vec<Entry>>>,
+    matches: search::Search,
+    /// MCP searches are separate, so they never change the visible query or results.
+    tools: search::Search,
     /// Bumped whenever `entries` changes, so what's drawn from them can be kept.
     generation: u64,
-    cache: RefCell<Cache>,
-}
-
-/// The index the browser has found.
-type Index = Arc<Vec<Entry>>;
-
-/// What the browser worked out last, kept until what it came from changes.
-#[derive(Default)]
-struct Cache {
-    projects: Option<(Index, Rc<[Entry]>)>,
-    found: Option<(FoundKey, Rc<Found>)>,
-    recent: Option<(Vec<PathBuf>, Rc<[Entry]>)>,
-}
-
-/// What a search's results depend on.
-struct FoundKey {
-    query: String,
-    generation: u64,
-    index: Option<Arc<Vec<Entry>>>,
-    devices: Rc<[devices::Device]>,
-}
-
-impl FoundKey {
-    fn same(&self, query: &str, generation: u64, index: Option<&Arc<Vec<Entry>>>, devices: &Rc<[devices::Device]>) -> bool {
-        self.query == query && self.generation == generation && Rc::ptr_eq(&self.devices, devices) && match (&self.index, index) {
-            (Some(a), Some(b)) => Arc::ptr_eq(a, b),
-            (None, None) => true,
-            _ => false,
-        }
-    }
-}
-
-/// Media files and projects under `roots`, skipping hidden folders and ones full of other
-/// things.
-pub fn index(roots: &[PathBuf]) -> Vec<Entry> {
-    let mut out = Vec::new();
-    let mut stack: Vec<(PathBuf, usize)> = roots.iter().map(|r| (r.clone(), 0)).collect();
-    while let Some((dir, depth)) = stack.pop() {
-        let Ok(rd) = std::fs::read_dir(&dir) else { continue };
-        for e in rd.flatten() {
-            let Ok(kind) = e.file_type() else { continue };
-            let path = e.path();
-            let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-            if kind.is_symlink() || name.starts_with('.') {
-                continue;
-            }
-            if kind.is_dir() {
-                if depth < INDEX_DEPTH && !SKIP.contains(&name.to_lowercase().as_str()) {
-                    stack.push((path, depth + 1));
-                }
-            } else if listable(&path, false) {
-                let meta = e.metadata().ok();
-                out.push(Entry { path, name, dir: false, size: meta.as_ref().map_or(0, |m| m.len()), modified: meta.and_then(|m| m.modified().ok()) });
-                if out.len() >= INDEX_MAX {
-                    return out;
-                }
-            }
-        }
-    }
-    out
-}
-
-fn roots() -> Vec<PathBuf> {
-    let all: Vec<PathBuf> = places().into_iter().filter(|(n, _)| *n != "Home").map(|(_, p)| p).collect();
-    all.iter().filter(|p| !all.iter().any(|q| q != *p && p.starts_with(q))).cloned().collect()
 }
 
 /// Lower-case words of a search, all of which must match.
 pub fn words(q: &str) -> Vec<String> {
     q.split_whitespace().map(str::to_lowercase).collect()
 }
-
-fn hit(name: &str, words: &[String]) -> bool {
-    let name = name.to_lowercase();
-    words.iter().all(|w| name.contains(w))
-}
-
-/// What a search finds, each kind best first.
-#[derive(Default)]
-pub struct Found {
-    pub media: Vec<Entry>,
-    pub devices: Vec<devices::Device>,
-    pub projects: Vec<Entry>,
-}
-
-pub const FOUND_MAX: usize = 60;
 
 fn home() -> Option<PathBuf> {
     std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" }).map(PathBuf::from)
@@ -242,12 +136,12 @@ fn listable(path: &Path, dir: bool) -> bool {
     if dir {
         return true;
     }
-    crate::media::placeable(path) || daw_core::file::is_project(path)
+    crate::media::placeable(path)
 }
 
 impl Browser {
     pub fn new() -> Self {
-        let mut b = Self { dir: None, entries: Vec::new(), selected: None, picked: HashSet::new(), anchor: None, picks: 0, search: TextEdit::new(""), error: None, tab: Tab::Media, device: None, index: None, indexing: None, generation: 0, cache: RefCell::default() };
+        let mut b = Self { dir: None, entries: Vec::new(), selected: None, picked: HashSet::new(), anchor: None, picks: 0, search: TextEdit::new(""), error: None, matches: Default::default(), tools: Default::default(), generation: 0 };
         if let Some((_, p)) = places().into_iter().next() {
             b.go(p);
         }
@@ -255,6 +149,7 @@ impl Browser {
     }
 
     pub fn go(&mut self, dir: PathBuf) {
+        self.matches = Default::default();
         self.generation += 1;
         self.picked.clear();
         self.anchor = None;
@@ -268,7 +163,7 @@ impl Browser {
                     let Ok(meta) = e.metadata() else { continue };
                     if listable(&path, meta.is_dir()) {
                         let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-                        self.entries.push(Entry { path, name, dir: meta.is_dir(), size: meta.len(), modified: meta.modified().ok() });
+                        self.entries.push(Entry { path, name, dir: meta.is_dir(), size: meta.len() });
                     }
                 }
                 self.entries.sort_by_cached_key(|e| (!e.dir, e.name.to_lowercase()));
@@ -281,25 +176,25 @@ impl Browser {
 
     /// What the list shows now: the search's media, or this folder.
     fn with_shown<R>(&self, f: impl FnOnce(&[Entry]) -> R) -> R {
-        if !self.search.text.trim().is_empty()
-            && let Some((_, found)) = &self.cache.borrow().found
-        {
-            return f(&found.media);
-        }
-        f(&self.entries)
+        let q = self.search.text.trim();
+        if q.is_empty() { f(&self.entries) } else { f(&self.found(q)) }
     }
 
-    /// A search result picked with a plain click: the browser goes to where it lives (into it,
-    /// for a folder), picks it there and clears the search.
-    pub fn show_found(&mut self, path: &Path, dir: bool) {
-        let at = if dir { Some(path) } else { path.parent() };
-        let Some(at) = at else { return };
+    /// Explicitly reveal a search result without changing selection on ordinary clicks.
+    fn show_found(&mut self, path: &Path) {
+        let Some(at) = path.parent() else { return };
+        let picked = self.found(self.search.text.trim()).iter().find(|e| e.path == path).cloned();
         self.search = TextEdit::new("");
-        self.tab = Tab::Media;
         self.go(at.to_path_buf());
-        if !dir {
-            self.click(path, Mods::default());
+        // A recursive match may lie beyond the folder listing's display cap.
+        if let Some(picked) = picked && self.error.is_none() && self.entries.len() == LIMIT
+            && !self.entries.iter().any(|e| e.path == path)
+        {
+            self.entries.pop();
+            self.entries.push(picked);
+            self.entries.sort_by_cached_key(|e| (!e.dir, e.name.to_lowercase()));
         }
+        self.click(path, Mods::default());
     }
 
     /// A click on the file at `path`: alone it chooses just that file, Ctrl or Cmd adds or
@@ -347,109 +242,25 @@ impl Browser {
         if self.picked.contains(path) && self.picked.len() > 1 { self.chosen_media() } else { vec![path.to_path_buf()] }
     }
 
-    fn wants_index(&self) -> bool {
-        !self.search.text.trim().is_empty() || self.tab == Tab::Projects
+    /// Start only for a visible, non-empty search. Changing folders, hiding the
+    /// browser or clearing the field discards the old receiver immediately.
+    pub fn poll(&mut self, wake: Option<&rune_ui::Waker>, visible: bool) -> bool {
+        let q = self.search.text.trim();
+        let Some(dir) = self.dir.as_ref().filter(|_| visible && !q.is_empty()) else {
+            return self.matches.clear();
+        };
+        self.matches.poll(q, || search::Scope::Folder(dir.clone()), wake)
     }
 
-    /// Start indexing when something needs it, and take a finished index. Returns whether
-    /// one finished.
-    pub fn poll(&mut self) -> bool {
-        if self.index.is_none() && self.indexing.is_none() && self.wants_index() {
-            let (tx, rx) = std::sync::mpsc::channel();
-            let roots = roots();
-            std::thread::Builder::new().name("daw-index".into()).spawn(move || tx.send(index(&roots))).ok();
-            self.indexing = Some(rx);
-        }
-        let Some(Ok(found)) = self.indexing.as_ref().map(|rx| rx.try_recv()) else { return false };
-        self.indexing = None;
-        self.index = Some(Arc::new(found));
-        true
-    }
+    pub fn indexing(&self) -> bool { self.matches.busy() }
+    fn found(&self, q: &str) -> Rc<[Entry]> { self.matches.results(q) }
+    fn truncated(&self) -> bool { self.matches.truncated }
+    fn search_error(&self) -> Option<&str> { self.matches.error.as_deref() }
 
-    /// The index, waiting for it if it's being built.
-    pub fn index_now(&mut self) -> Arc<Vec<Entry>> {
-        if let Some(rx) = self.indexing.take() {
-            self.index = rx.recv().ok().map(Arc::new);
-        }
-        self.index.get_or_insert_with(|| Arc::new(index(&roots()))).clone()
-    }
-
-    pub fn indexing(&self) -> bool {
-        self.indexing.is_some()
-    }
-
-    /// Project files under the places, newest first.
-    pub fn projects(&self) -> Rc<[Entry]> {
-        let Some(index) = &self.index else { return Rc::from([]) };
-        let mut cache = self.cache.borrow_mut();
-        if let Some((from, p)) = &cache.projects
-            && Arc::ptr_eq(from, index)
-        {
-            return p.clone();
-        }
-        let mut p: Vec<Entry> = index.iter().filter(|e| e.project()).cloned().collect();
-        p.sort_by_key(|e| std::cmp::Reverse(e.modified));
-        let p: Rc<[Entry]> = p.into();
-        cache.projects = Some((index.clone(), p.clone()));
-        p
-    }
-
-    /// Everything matching `q`: this folder's entries before the rest of the index.
-    pub fn find(&self, s: &State, q: &str) -> Found {
-        self.search_with(&devices::all(s), q)
-    }
-
-    fn search_with(&self, all: &[devices::Device], q: &str) -> Found {
-        let w = words(q);
-        let mut media: Vec<Entry> = self.entries.iter().filter(|e| !e.project() && hit(&e.name, &w)).cloned().collect();
-        let here: HashSet<PathBuf> = media.iter().map(|m| m.path.clone()).collect();
-        for e in self.index.iter().flat_map(|i| i.iter()) {
-            if media.len() >= FOUND_MAX {
-                break;
-            }
-            if !e.project() && hit(&e.name, &w) && !here.contains(&e.path) {
-                media.push(e.clone());
-            }
-        }
-        media.truncate(FOUND_MAX);
-        let devices = all.iter().filter(|d| d.matches(&w)).take(FOUND_MAX).cloned().collect();
-        let projects = self.projects().iter().filter(|e| hit(&e.name, &w)).take(FOUND_MAX).cloned().collect();
-        Found { media, devices, projects }
-    }
-
-    /// [`Browser::find`], worked out again only when the search, the folder, the index or the
-    /// plugins change.
-    fn found(&self, s: &State, q: &str) -> Rc<Found> {
-        let all = devices::all(s);
-        if let Some((key, found)) = &self.cache.borrow().found
-            && key.same(q, self.generation, self.index.as_ref(), &all)
-        {
-            return found.clone();
-        }
-        let found = Rc::new(self.search_with(&all, q));
-        self.cache.borrow_mut().found = Some((FoundKey { query: q.to_string(), generation: self.generation, index: self.index.clone(), devices: all }, found.clone()));
-        found
-    }
-
-    /// The recent projects that are still there, newest first, looked for again only when
-    /// the list changes.
-    fn recent(&self, list: &[PathBuf]) -> Rc<[Entry]> {
-        let mut cache = self.cache.borrow_mut();
-        if let Some((from, r)) = &cache.recent
-            && from.as_slice() == list
-        {
-            return r.clone();
-        }
-        let r: Rc<[Entry]> = list
-            .iter()
-            .filter_map(|p| {
-                let meta = std::fs::metadata(p).ok().filter(|m| m.is_file())?;
-                let name = p.file_name()?.to_string_lossy().into_owned();
-                Some(Entry { path: p.clone(), name, dir: false, size: meta.len(), modified: meta.modified().ok() })
-            })
-            .collect();
-        cache.recent = Some((list.to_vec(), r.clone()));
-        r
+    pub(crate) fn tool_search(&mut self, query: &str) -> (Rc<[Entry]>, bool, bool) {
+        let query = query.trim();
+        self.tools.poll(query, || search::Scope::Places(home()), None);
+        (self.tools.results(query), self.tools.busy(), self.tools.truncated)
     }
 }
 
@@ -478,16 +289,17 @@ fn place_row(name: &str, path: PathBuf, current: bool, glyph: kit::icon::Icon, c
         .child(text(name.to_string()).font(BODY).color(if current { TEXT() } else { TEXT_2() }).truncate())
 }
 
+fn toggle_preview(s: &mut State, path: &Path) {
+    s.preview((!s.previewing(path)).then(|| path.to_path_buf()));
+}
+
 fn entry_row(e: &Entry, selected: bool, playing: bool, show_dir: bool) -> El {
     let path = e.path.clone();
     let dir = e.dir;
-    let is_project = !dir && daw_core::file::is_project(&path);
     let image = daw_media::is_image(&path);
     let midi = daw_midi::smf::is_midi(&path);
     let (glyph, color) = if dir {
         (icon::FOLDER, hex(0x5B8CFF))
-    } else if is_project {
-        (icon::FILE, CYAN())
     } else if image {
         (icon::IMAGE, TEAL())
     } else if midi {
@@ -496,7 +308,8 @@ fn entry_row(e: &Entry, selected: bool, playing: bool, show_dir: bool) -> El {
         (icon::WAVE, ORANGE())
     };
     let open = path.clone();
-    let media = !dir && !is_project;
+    let media = !dir;
+    let audible = media && !image && !midi;
     let mut r = row()
         .key(format!("entry-{}", e.path.display()))
         .h(if dir { 32.0 } else { 44.0 })
@@ -512,27 +325,17 @@ fn entry_row(e: &Entry, selected: bool, playing: bool, show_dir: bool) -> El {
         .on_press(move |s: &mut State, tx: &mut Tx| {
             let mods = tx.mods();
             let plain = !(mods.shift || mods.cmd || mods.ctrl);
-            if show_dir && plain {
-                s.browser.show_found(&path, dir);
-                tx.scroll_into_view(format!("entry-{}", path.display()));
-            } else if dir {
+            if dir {
                 s.browser.go(path.clone());
                 return;
-            } else {
-                s.browser.click(&path, mods);
             }
-            if dir {
-                return;
-            }
-            if media && !image && !midi && !(mods.shift || mods.cmd || mods.ctrl) {
-                let stop = s.previewing(&path);
-                s.preview((!stop).then(|| path.clone()));
+            s.browser.click(&path, mods);
+            if audible && plain && s.settings.auto_audition {
+                toggle_preview(s, &path);
             }
         })
         .on_double_press(move |s: &mut State| {
-            if is_project {
-                s.open_path(&open);
-            } else if media {
+            if media {
                 s.preview(None);
                 let (track, at) = (s.selected, s.cursor);
                 s.add_media(std::slice::from_ref(&open), track, at);
@@ -548,7 +351,20 @@ fn entry_row(e: &Entry, selected: bool, playing: bool, show_dir: bool) -> El {
                 .children((!dir && !show_dir).then(|| text(size_text(e.size)).font(MONO).color(FAINT())))
                 .children((!dir && show_dir).then(|| text(e.path.parent().map(|p| p.display().to_string()).unwrap_or_default()).font(SUB).color(FAINT()).truncate())),
         )
-        .children(playing.then(|| text("▶").font(SMALL).color(CYAN())));
+        .children(show_dir.then(|| {
+            let path = e.path.clone();
+            kit::icon_button(&format!("reveal-{}", path.display()), icon::FOLDER, [24.; 2], None, "Show in folder")
+                .on_press(move |s: &mut State, tx: &mut Tx| {
+                    s.browser.show_found(&path);
+                    tx.scroll_into_view(format!("entry-{}", path.display()));
+                })
+        }))
+        .children(audible.then(|| {
+            let path = e.path.clone();
+            let (glyph, help) = if playing { (icon::STOP, "Stop preview") } else { (icon::PLAY, "Preview audio") };
+            kit::icon_button(&format!("preview-{}", path.display()), glyph, [24.; 2], playing.then(CYAN), help)
+                .on_press(move |s: &mut State| toggle_preview(s, &path))
+        }));
     if media {
         let from = e.path.clone();
         let shown = e.path.clone();
@@ -579,10 +395,6 @@ fn rail() -> El {
             s.toggle_browser();
             tx.focus("browser-search", true);
         }))
-}
-
-fn tabs(current: Tab) -> El {
-    kit::segmented_fill(&[(Tab::Media, "Media"), (Tab::Plugins, "Plugins"), (Tab::Projects, "Projects")], current, |s: &mut State, t| s.browser.tab = t)
 }
 
 /// A section whose heading folds it away.
@@ -620,72 +432,42 @@ fn searching(b: &Browser) -> Option<El> {
 
 fn results(s: &State, q: &str) -> El {
     let b = &s.browser;
-    let found = b.found(s, q);
-    let rows = |es: &[Entry]| es.iter().map(|e| entry_row(e, b.picked.contains(&e.path), s.previewing(&e.path), true)).collect::<Vec<_>>();
-    let sounds = section("Sounds", rows(&found.media));
-    let plugins = section("Effects and instruments", found.devices.iter().map(|d| devices::row_el(s, d)).collect());
-    let projects = section("Projects", rows(&found.projects));
-    let mut order = vec![sounds, plugins, projects];
-    match b.tab {
-        Tab::Media => {}
-        Tab::Plugins => order.swap(0, 1),
-        Tab::Projects => order.rotate_right(1),
-    }
-    let empty = order.iter().all(Option::is_none);
-    let body = col().gap(14.0).children(searching(b)).children(order.into_iter().flatten());
-    list("browser-results", if empty && !b.indexing() { kit::empty_state(icon::SEARCH, "Nothing found", &format!("Nothing matches \"{}\".", q.trim())) } else { body })
-}
-
-fn plugins(s: &State) -> El {
-    let all = devices::all(s);
-    let builtin: Vec<El> = all.iter().filter(|d| d.format == daw_core::PluginFormat::Builtin).map(|d| devices::row_el(s, d)).collect();
-    let effects: Vec<El> = all.iter().filter(|d| d.format != daw_core::PluginFormat::Builtin && !d.instrument).map(|d| devices::row_el(s, d)).collect();
-    let instruments: Vec<El> = all.iter().filter(|d| d.format != daw_core::PluginFormat::Builtin && d.instrument).map(|d| devices::row_el(s, d)).collect();
-    list(
-        "browser-plugins",
-        col().gap(14.0).child(row().gap(6.).child(super::prefs::paths_button("browser-paths")).child(super::prefs::scan_button(s, "browser-rescan"))).children(section("Built in", builtin)).children(section("Effect plugins", effects)).children(section("Instrument plugins", instruments)),
-    )
-}
-
-fn projects(s: &State) -> El {
-    let b = &s.browser;
-    let row_for = |e: &Entry| entry_row(e, b.picked.contains(&e.path), false, true);
-    let recent = b.recent(&s.settings.recent);
-    let found: Vec<El> = b.projects().iter().filter(|e| !recent.iter().any(|r| r.path == e.path)).map(row_for).collect();
-    let recent: Vec<El> = recent.iter().map(row_for).collect();
-    let body = if recent.is_empty() && found.is_empty() && !b.indexing() {
-        kit::empty_state(icon::FILE, "No projects yet", "Projects you open or save, and those in your Music, Documents or Desktop folders, show up here.")
+    let found = b.found(q);
+    let body = if let Some(err) = b.search_error() {
+        kit::empty_state(icon::FOLDER, "Can't search this folder", err)
+    } else if found.is_empty() && !b.indexing() {
+        kit::empty_state(icon::SEARCH, "No media found", &format!("Nothing matches \"{}\".", q.trim()))
     } else {
-        col().gap(14.0).children(section("Recent", recent)).children(searching(b)).children(section("In your folders", found))
+        col().gap(2.0).children(searching(b))
+            .children(b.truncated().then(|| text(format!("Showing the first {LIMIT} matches. Refine your search to see more.")).font(SUB).color(FAINT()).wrap()))
+            .children(found.iter().map(|e| entry_row(e, b.picked.contains(&e.path), s.previewing(&e.path), true)))
     };
-    list("browser-projects", body)
+    list("browser-results", body)
 }
 
-pub fn view(s: &State) -> El {
+pub fn view(s: &State, window_h: f32) -> El {
     if s.browser_folded() {
         return rail();
     }
     let b = &s.browser;
-    let q = b.search.text.trim().to_string();
+    let q = b.search.text.trim();
     let top = col()
         .gap(10.0)
         .child(
             row()
                 .gap(8.0)
                 .center_y()
-                .child(kit::field::search("browser-search", &b.search, "Search everything", |s: &mut State| &mut s.browser.search).grow(1.0).min_w(0.0))
+                .child(kit::field::search("browser-search", &b.search, "Search media", |s: &mut State| &mut s.browser.search).grow(1.0).min_w(0.0))
                 .child(kit::ghost_button("browser-hide", icon::SIDEBAR, 30.0, "Hide the browser (Ctrl+Alt+X)").on_press(|s: &mut State| s.toggle_browser())),
         )
-        .child(tabs(b.tab));
+        .child(row().center_y().gap(6.)
+            .child(caption("Media").grow(1.0))
+            .child(kit::text_button("auto-audition", "Auto-audition", s.settings.auto_audition.then(CYAN))
+                .help("Automatically preview audio when selecting a file")
+                .on_press(|s: &mut State, tx: &mut Tx| super::menus::pick(s, "auto-audition", tx))));
     let panel = col().key("browser").w(s.browser_w()).h_full().gap(14.0).padding(14.0).fill(SIDE().alpha(0.72)).child(top);
-    let device_card = || b.device.as_ref().and_then(|k| devices::all(s).iter().find(|d| &d.kind == k).map(|d| devices::card(s, d)));
     if !q.is_empty() {
-        return panel.child(results(s, &q)).children(device_card());
-    }
-    match b.tab {
-        Tab::Media => {}
-        Tab::Plugins => return panel.child(plugins(s)).children(device_card()),
-        Tab::Projects => return panel.child(projects(s)),
+        return panel.child(results(s, q));
     }
     let current = b.dir.clone();
     let colors = [ORANGE(), TEAL(), VIOLET(), hex(0x5B8CFF)];
@@ -723,19 +505,21 @@ pub fn view(s: &State) -> El {
     let body = if let Some(err) = &b.error {
         kit::empty_state(icon::FOLDER, "Can't read this folder", err)
     } else if b.entries.is_empty() {
-        kit::empty_state(icon::WAVE, "No media here", "Audio, video, image and MIDI files and projects in this folder show up here.")
+        kit::empty_state(icon::WAVE, "No media here", "Audio, video, image and MIDI files in this folder show up here.")
     } else {
         let playing = b.entries.iter().position(|e| s.previewing(&e.path));
         crate::theme::memo("browser-entries", (b.generation, b.picks, playing), || {
             col().gap(2.0).children(b.entries.iter().enumerate().map(|(k, e)| entry_row(e, b.picked.contains(&e.path), playing == Some(k), false)))
         })
     };
+    // A long list of mapped drives must leave room for the media rows.
+    let locations = col().key("browser-locations").gap(14.0).max_h((window_h * 0.32).max(84.))
+        .scroll(rune_ui::ScrollSpec::default()).child(places).child(drives);
     let mut panel = panel
-        .child(places)
-        .child(drives)
+        .child(crate::kit::scroll_bar(locations))
         .child(heading)
         .child(crate::kit::scroll_bar(col().key("browser-list").grow(1.0).min_h(0.0).gap(2.0).scroll(rune_ui::ScrollSpec::default()).children(parent).child(body)));
-    if let Some(sel) = b.selected.as_ref().and_then(|p| b.entries.iter().find(|e| &e.path == p)) {
+    if window_h >= 720. && let Some(sel) = b.selected.as_ref().and_then(|p| b.entries.iter().find(|e| &e.path == p)) {
         let ext = sel.path.extension().map(|e| e.to_string_lossy().to_uppercase()).unwrap_or_default();
         panel = panel.child(
             card()
@@ -743,7 +527,7 @@ pub fn view(s: &State) -> El {
                 .padding(12.0)
                 .child(text(sel.name.clone()).font(NAME).color(TEXT()).truncate())
                 .child(row().gap(18.0).child(stat("Format", text(ext).font(MONO).color(TEXT_2()))).child(stat("Size", text(size_text(sel.size)).font(MONO).color(TEXT_2()))))
-                .child(text("Click to preview, Ctrl or Shift click to choose several. Drag onto a track, or double click to add at the edit cursor.").font(SUB).color(FAINT()).wrap()),
+                .child(text("Use ▶ to preview audio. Ctrl or Shift click to choose several. Drag onto a track, or double click to add at the edit cursor.").font(SUB).color(FAINT()).wrap()),
         );
     }
     panel
@@ -752,25 +536,43 @@ pub fn view(s: &State) -> El {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::Arc;
+
+    fn finish_search(b: &mut Browser, q: &str) -> Rc<[Entry]> {
+        b.search = TextEdit::new(q);
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        loop {
+            b.poll(None, true);
+            if !b.indexing() { return b.found(q); }
+            assert!(std::time::Instant::now() < until);
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+    }
 
     #[test]
-    fn clicking_a_search_result_goes_to_its_folder_picks_it_and_clears_the_search() {
+    fn search_results_keep_the_filter_for_audition_and_multiselect_until_revealed() {
         let root = daw_core::scratch::path("daw-found");
         std::fs::create_dir_all(root.join("Kicks/Deep")).unwrap();
         let boom = root.join("Kicks").join("Deep").join("boom.wav");
+        let other = root.join("boom.wav");
         std::fs::write(&boom, b"").unwrap();
+        std::fs::write(&other, b"").unwrap();
         let mut s = State::new();
         s.browser.go(root.clone());
-        s.browser.index = Some(Arc::new(index(std::slice::from_ref(&root))));
-        s.browser.search = TextEdit::new("boom");
+        s.settings.auto_audition = true;
+        s.media.insert(Arc::new(daw_media::Clip::from_planes(boom.clone(), 48000, [vec![0.; 48000], vec![0.; 48000]])));
+        assert_eq!(finish_search(&mut s.browser, "boom").len(), 2);
         let mut rt = crate::cursor::window(s);
-        rt.frame(0.0);
-        let key = format!("entry-{}", boom.display());
-        let r = crate::cursor::rect(&rt, &key);
-        let at = (r[0] + 20.0, r[1] + r[3] / 2.0);
-        rt.pointer_down(at.0, at.1);
-        rt.pointer_up(at.0, at.1);
-        rt.frame(0.1);
+        let mut t = 0.2;
+        rt.frame(t);
+        crate::cursor::click_with(&mut rt, format!("entry-{}", boom.display()).as_str(), Mods::default(), &mut t);
+        assert_eq!(rt.state.browser.search.text, "boom");
+        assert_eq!(rt.state.browser.dir.as_ref(), Some(&root));
+        assert!(rt.state.previewing(&boom));
+        crate::cursor::click_with(&mut rt, format!("entry-{}", other.display()).as_str(), Mods { ctrl: true, ..Default::default() }, &mut t);
+        assert_eq!(rt.state.browser.dragged(&boom), [other, boom.clone()]);
+        assert_eq!(rt.state.browser.search.text, "boom");
+        crate::cursor::click_with(&mut rt, format!("reveal-{}", boom.display()).as_str(), Mods::default(), &mut t);
         let b = &rt.state.browser;
         let _ = std::fs::remove_dir_all(&root);
         assert_eq!(b.search.text, "", "the search clears");
@@ -779,43 +581,102 @@ mod tests {
     }
 
     #[test]
-    fn the_index_finds_audio_and_projects_but_not_hidden_or_skipped_folders() {
-        let root = daw_core::scratch::path("daw-index");
-        for d in ["Kicks/Deep", ".hidden", "node_modules"] {
-            std::fs::create_dir_all(root.join(d)).unwrap();
+    fn media_selection_is_silent_by_default_but_explicit_preview_and_auto_audition_work() {
+        let mut s = State::new();
+        let path = PathBuf::from("kick.wav");
+        s.media.insert(Arc::new(daw_media::Clip::from_planes("kick.wav", 48000, [vec![0.; 48000], vec![0.; 48000]])));
+        s.browser.error = None;
+        s.browser.dir = None;
+        s.browser.entries = vec![Entry { path: path.clone(), name: "kick.wav".into(), dir: false, size: 100 }];
+        let mut rt = crate::cursor::window(s);
+        let mut t = 0.2;
+        rt.frame(t);
+        for (key, expected) in [
+            ("entry-kick.wav", false), ("preview-kick.wav", true), ("preview-kick.wav", false),
+            ("auto-audition", false), ("entry-kick.wav", true), ("auto-audition", false),
+        ] {
+            crate::cursor::click_with(&mut rt, key, Default::default(), &mut t);
+            assert_eq!(rt.state.browser.selected.as_deref(), Some(path.as_path()));
+            assert_eq!(rt.state.previewing(&path), expected, "{key}");
         }
-        for f in ["Kicks/Deep/boom.wav", "song.daw", "notes.txt", ".hidden/secret.wav", "node_modules/x.wav"] {
-            std::fs::write(root.join(f), b"").unwrap();
-        }
-        let mut names: Vec<String> = index(std::slice::from_ref(&root)).into_iter().map(|e| e.name).collect();
-        names.sort();
-        let _ = std::fs::remove_dir_all(&root);
-        assert_eq!(names, ["boom.wav", "song.daw"]);
-        assert!(hit("Deep Kick 01.wav", &words("kick DEEP")));
-        assert!(!hit("Deep Kick 01.wav", &words("kick snare")));
     }
 
     #[test]
-    fn at_its_narrowest_the_browser_still_fits_its_three_tabs() {
-        for tab in [super::Tab::Media, super::Tab::Plugins, super::Tab::Projects] {
-            let mut s = crate::app::State::new();
-            s.settings.sizes.browser = Some(0.0);
-            s.browser.tab = tab;
-            let rt = crate::cursor::window(s);
-            let els = rt.elements();
-            let panel = crate::cursor::rect(&rt, "browser");
-            let inside = |r: [f32; 4], o: [f32; 4], m: f32| r[0] >= o[0] + m - 0.5 && r[0] + r[2] <= o[0] + o[2] - m + 0.5;
-            let list = els.iter().find(|e| e.role == "tablist" && inside(e.rect, panel, 0.0)).expect("the tabs").rect;
-            assert!(inside(list, panel, 14.0), "{tab:?}: the tabs sit inside the panel's padding: {list:?} in {panel:?}");
-            let row = |r: [f32; 4]| r[1] >= list[1] && r[1] + r[3] <= list[1] + list[3];
-            let tabs: Vec<_> = els.iter().filter(|e| e.role == "tab" && row(e.rect)).collect();
-            assert_eq!(tabs.len(), 3, "{tab:?}: all three tabs");
-            for t in tabs {
-                let name = t.label.as_deref().unwrap_or_default();
-                let words = els.iter().find(|e| e.text.as_deref() == Some(name) && row(e.rect)).expect("the tab's name").rect;
-                assert!(inside(t.rect, list, 3.0), "{tab:?}: {name} stays inside the tabs' outline: {:?} in {list:?}", t.rect);
-                assert!(inside(words, t.rect, 8.0), "{tab:?}: {name} fits its tab with room either side: {words:?} in {:?}", t.rect);
+    fn recursive_search_is_scoped_to_media_in_the_current_folder() {
+        let root = daw_core::scratch::path("daw-media-search");
+        for d in ["Kicks/Deep", "Kicks/.hidden", "Other"] {
+            std::fs::create_dir_all(root.join(d)).unwrap();
+        }
+        for f in ["Kicks/Deep/boom.wav", "Kicks/Deep/boom.daw", "Kicks/Deep/boom.txt", "Kicks/.hidden/boom.wav", "Other/boom.wav"] {
+            std::fs::write(root.join(f), b"").unwrap();
+        }
+        let mut b = Browser::new();
+        b.go(root.join("Kicks"));
+        assert!(!b.poll(None, true));
+        assert!(!b.indexing());
+        let found = finish_search(&mut b, "BOOm");
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].path, root.join("Kicks/Deep/boom.wav"));
+        assert_eq!(finish_search(&mut b, "deep BOOM").len(), 1);
+        assert!(finish_search(&mut b, "kick boom").is_empty());
+
+        b.search = TextEdit::new("boom");
+        b.poll(None, true);
+        b.go(root.join("Other"));
+        assert!(b.found("boom").is_empty());
+        assert_eq!(finish_search(&mut b, "boom")[0].path, root.join("Other/boom.wav"));
+        b.search = TextEdit::new("voice");
+        b.poll(None, true);
+        b.poll(None, false);
+        assert!(!b.indexing());
+        b.poll(None, true);
+        b.search = TextEdit::new("   ");
+        b.poll(None, true);
+        assert!(!b.indexing());
+        assert!(b.found("voice").is_empty());
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    #[ignore = "requires a GPU for sidebar pixel readback"]
+    fn media_browser_stays_visible_while_following_playback() {
+        let mut s = State::new();
+        crate::demo::midi(&mut s);
+        s.playing = true;
+        s.settings.center_playhead = true;
+        let spec = rune_ui::AppSpec::new("Browser", (1440., 900.), State::new, crate::app::view);
+        let mut ui = spec.with_state(s).headless_stepper(rune_ui::tooling::HeadlessStepperConfig::default().fps(144.)).unwrap();
+        ui.step_frames(15).unwrap();
+        for query in ["sample", "", "voice", ""] {
+            ui.runtime_mut().update(|s, _| s.browser.search = TextEdit::new(query));
+            for i in 0..32 {
+                let s = ui.state_mut();
+                s.view += 8. * s.bars as f64 / s.lives.lane_width.get() as f64;
+                s.lives.view.set(s.view);
+                if !crate::views::arrange::move_viewport(s) { ui.runtime_mut().invalidate(); }
+                let image = ui.step_and_read_rgba().unwrap().0;
+                let [left, top, width, height] = crate::cursor::rect(ui.runtime(), "browser");
+                let mut ink = 0;
+                for row in (top + 110.) as usize..(top + height) as usize {
+                    for col in left as usize..(left + width - 8.) as usize {
+                        let px = (row * image.width as usize + col) * 4;
+                        if image.bytes[px + 1] > 85 { ink += 1; }
+                    }
+                }
+                assert!(ink > 120, "{query} frame {i}, only {ink} foreground pixels in the media browser");
             }
+        }
+    }
+
+    #[test]
+    fn narrow_media_browser_fits_search_and_auto_audition() {
+        let mut s = State::new();
+        s.settings.sizes.browser = Some(0.);
+        let rt = crate::cursor::window(s);
+        let [left, _, width, _] = crate::cursor::rect(&rt, "browser");
+        for key in ["browser-search", "auto-audition", "browser-hide"] {
+            let [x, _, w, _] = crate::cursor::rect(&rt, key);
+            assert!(w > 0. && x >= left && x + w <= left + width + 0.5, "{key} outside media browser");
         }
     }
 }

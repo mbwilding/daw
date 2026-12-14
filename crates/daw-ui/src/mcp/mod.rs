@@ -358,11 +358,10 @@ mod tests {
         assert!(!call(&mut s, "edit", json!({ "edit": { "Rename": { "id": id, "name": "Keys" } } })).0);
         assert!(!call(&mut s, "edit", json!({ "label": "Quieter", "edit": { "Volume": { "id": id, "db": -12.0 } } })).0);
         assert!(!call(&mut s, "add_effect", json!({ "track": id, "kind": "EQ" })).0);
-        s.browser.index = Some(std::sync::Arc::new(Vec::new()));
         let (err, text) = call(&mut s, "search", json!({ "query": "comp" }));
         assert!(!err && text.contains("\"kind\": \"Compressor\""), "{text}");
-        assert!(!call(&mut s, "view", json!({ "browser_tab": "plugins", "browser_search": "eq" })).0);
-        assert_eq!((s.browser.tab, s.browser.search.text.as_str()), (crate::views::browser::Tab::Plugins, "eq"));
+        assert!(!call(&mut s, "view", json!({ "browser_search": "snare" })).0);
+        assert_eq!(s.browser.search.text, "snare");
         assert_eq!(s.project.tracks[0].name, "Keys");
         assert_eq!(s.project.tracks[0].fx.len(), 1);
 

@@ -199,6 +199,7 @@ pub fn full_menu(s: &State) -> PopupMenu {
 impl State {
     /// The containers the FX tab is inside, by id from the top of `owner`'s chain.
     pub fn fx_path(&self, owner: Option<TrackId>) -> &[u32] {
+        if let Some(w) = self.inactive_chain(owner) { return &w.path; }
         match &self.fx_inside {
             Some((o, p)) if *o == owner => p,
             _ => &[],
@@ -306,7 +307,7 @@ impl State {
             FxCmd::AutoBypass => self.change_slot(owner, k?, "Force auto-bypass on silence", |f| f.auto_bypass = !f.auto_bypass),
             FxCmd::Multichannel => {
                 let k = k?;
-                let extra = self.plugin_panel.as_ref().filter(|p| Some(p.key) == picked.as_ref().and_then(|f| f.plugin.as_ref()).map(|r| r.instance)).map_or(0, |p| p.extra_pairs);
+                let extra = self.panel_data(owner).filter(|p| Some(p.key) == picked.as_ref().and_then(|f| f.plugin.as_ref()).map(|r| r.instance)).map_or(0, |p| p.extra_pairs);
                 match owner {
                     Some(id) if extra > 0 && self.fx_path(owner).is_empty() && self.project.track(id).is_some() => self.plugin_out_tracks(id, k, extra),
                     _ => self.routing = Some(super::pins::Routing::Pins(k)),

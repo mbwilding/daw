@@ -10,14 +10,13 @@ const KEY: &str = "js-gfx";
 /// The drawing on show and which effects show their sliders beside it.
 #[derive(Default)]
 pub struct JsGfx {
-    shown: Option<Surface>,
+    shown: Vec<Surface>,
     sliders: HashSet<u64>,
-    /// The FX page's height on screen, in points, which the drawing fills.
-    page: f32,
 }
 
 struct Surface {
     key: u64,
+    page: f32,
     pixels: Pixels,
     /// The size it asks for, and the size of the frame it last drew.
     size: (u32, u32),
@@ -34,7 +33,7 @@ struct Surface {
 
 impl Surface {
     fn new(key: u64, size: (u32, u32), pixels: Pixels, due: f64) -> Surface {
-        Surface { key, pixels, size, drawn: size, area: None, scale: 1.0, input: GfxInput::default(), due, menu: false, cursor: 0, buf: Vec::new() }
+        Surface { key, pixels, page: 0., size, drawn: size, area: None, scale: 1.0, input: GfxInput::default(), due, menu: false, cursor: 0, buf: Vec::new() }
     }
 
     /// The pixels to draw at: the page's room for it, at the screen's own pixels when the
@@ -73,37 +72,34 @@ impl JsGfx {
 
     /// When the next frame is due, while a drawing shows.
     pub fn due(&self) -> Option<f64> {
-        self.shown.as_ref().map(|s| s.due)
+        self.shown.iter().map(|s| s.due).min_by(f64::total_cmp)
     }
 
     /// Show a fixed picture as the effect `key`'s drawing, for the screenshot scenes.
     pub fn show_still(&mut self, key: u64, size: (u32, u32), rgba: Vec<u8>) {
-        self.shown = Some(Surface::new(key, size, Pixels::from_rgba(size.0, size.1, rgba), f64::INFINITY));
+        self.shown.push(Surface::new(key, size, Pixels::from_rgba(size.0, size.1, rgba), f64::INFINITY));
     }
 
-    /// Where the page laid the drawing out, in points.
-    pub fn area(&self) -> Option<(f32, f32)> {
-        self.shown.as_ref()?.area
+    pub fn page(&self, key: u64) -> f32 {
+        self.shown.iter().find(|s| s.key == key).map_or(0., |s| s.page)
     }
 
-    /// The FX page's height on screen, for the page holding a drawing to fill.
-    pub fn page(&self) -> f32 {
-        self.page
-    }
-
-    /// The FX page was laid out `h` points tall. Returns whether a drawing shows and must
-    /// follow it.
-    pub fn set_page(&mut self, h: f32) -> bool {
-        let changed = (self.page - h).abs() >= 0.5;
-        if changed {
-            self.page = h;
+    pub fn set_page(&mut self, key: u64, h: f32) -> bool {
+        let Some(s) = self.shown.iter_mut().find(|s| s.key == key) else { return false };
+        if (s.page - h).abs() < 0.5 {
+            return false;
         }
-        changed && self.shown.is_some()
+        s.page = h;
+        true
     }
 }
 
 fn mods_cap(m: Mods) -> u32 {
-    [(m.ctrl, mouse_cap::CTRL), (m.shift, mouse_cap::SHIFT), (m.alt, mouse_cap::ALT), (m.logo, mouse_cap::WIN)].iter().filter(|(on, _)| *on).map(|(_, b)| b).sum()
+    [(m.ctrl, mouse_cap::CTRL), (m.shift, mouse_cap::SHIFT), (m.alt, mouse_cap::ALT), (m.logo, mouse_cap::WIN)]
+        .iter()
+        .filter(|(on, _)| *on)
+        .map(|(_, b)| b)
+        .sum()
 }
 
 /// The code `gfx_getchar` gives for a key, as REAPER does.
@@ -154,23 +150,37 @@ fn menu_of(items: &[MenuItem]) -> PopupMenu {
 }
 
 impl State {
-    fn surface(&mut self) -> Option<&mut Surface> {
-        self.js_gfx.shown.as_mut()
+    fn surface(&mut self, key: u64) -> Option<&mut Surface> {
+        self.js_gfx.shown.iter_mut().find(|s| s.key == key)
     }
 
-    /// Run the shown JS effect's drawing when a frame is due, and ask for its menu when it
-    /// wants one. Returns whether the view needs building again.
-    pub fn js_gfx_poll(&mut self, t: f64, tx: Option<&mut Tx>) -> bool {
-        let want = self.plugin_panel.as_ref().and_then(|p| Some((p.key, p.gfx?)));
-        let Some((key, size)) = want else { return self.js_gfx.shown.take().is_some() };
-        let mut rebuild = false;
-        if self.js_gfx.shown.as_ref().is_none_or(|s| s.key != key || s.size != size) {
-            self.js_gfx.shown = Some(Surface::new(key, size, Pixels::new(), t));
-            rebuild = true;
+    pub fn js_gfx_poll(&mut self, t: f64, mut tx: Option<&mut Tx>) -> bool {
+        let visible = |panel: &super::fx::PluginPanel| Some((panel.key, panel.gfx?));
+        let before = self.js_gfx.shown.len();
+        self.js_gfx.shown.retain(|g| {
+            self.plugin_panel.iter().chain(self.chains.windows.iter().filter_map(|w| w.panel.as_ref())).filter_map(visible).any(|item| item == (g.key, g.size))
+        });
+        let mut changed = self.js_gfx.shown.len() != before;
+        for i in 0..=self.chains.windows.len() {
+            let panel = match self.chains.windows.get(i) {
+                Some(w) => &w.panel,
+                None => &self.plugin_panel,
+            };
+            if let Some((key, size)) = panel.as_ref().and_then(visible) {
+                changed |= self.draw_js(key, size, t, tx.as_deref_mut());
+            }
+        }
+        changed
+    }
+
+    fn draw_js(&mut self, key: u64, size: (u32, u32), t: f64, tx: Option<&mut Tx>) -> bool {
+        let rebuild = self.surface(key).is_none();
+        if rebuild {
+            self.js_gfx.shown.push(Surface::new(key, size, Pixels::new(), t));
         }
         let Some(engine) = self.engine.as_mut() else { return rebuild };
         let Some(g) = engine.plugin(key).and_then(|p| p.gfx()) else { return rebuild };
-        let s = self.js_gfx.shown.as_mut().expect("made above");
+        let s = self.js_gfx.shown.iter_mut().find(|s| s.key == key).expect("made above");
         if s.menu {
             return rebuild;
         }
@@ -182,7 +192,7 @@ impl State {
                     if let Some(g) = st.engine.as_mut().and_then(|e| e.plugin(key)).and_then(|p| p.gfx()) {
                         g.choose(id);
                     }
-                    if let Some(s) = st.surface() {
+                    if let Some(s) = st.surface(key) {
                         s.menu = false;
                         s.due = 0.0;
                     }
@@ -211,8 +221,8 @@ impl State {
         rebuild
     }
 
-    fn js_gfx_input(&mut self, f: impl FnOnce(&mut GfxInput, (u32, u32))) {
-        if let Some(s) = self.surface() {
+    fn js_gfx_input(&mut self, key: u64, f: impl FnOnce(&mut GfxInput, (u32, u32))) {
+        if let Some(s) = self.surface(key) {
             f(&mut s.input, s.drawn);
             s.due = 0.0;
         }
@@ -220,8 +230,8 @@ impl State {
 
     /// The page laid the drawing out at `w` by `h` points on a screen of `scale` pixels a
     /// point: the next frame draws to fill it.
-    fn js_gfx_area(&mut self, w: f32, h: f32, scale: f32) -> bool {
-        let Some(s) = self.surface() else { return false };
+    fn js_gfx_area(&mut self, key: u64, w: f32, h: f32, scale: f32) -> bool {
+        let Some(s) = self.surface(key) else { return false };
         let area = Some((w.max(1.0), h.max(1.0)));
         if s.area == area && s.scale == scale {
             return false;
@@ -231,8 +241,8 @@ impl State {
     }
 
     /// The pointer over the drawing, as the effect last asked.
-    fn js_gfx_cursor(&self) -> Cursor {
-        self.js_gfx.shown.as_ref().map_or(Cursor::Default, |s| pointer(s.cursor))
+    fn js_gfx_cursor(&self, key: u64) -> Cursor {
+        self.js_gfx.shown.iter().find(|s| s.key == key).map_or(Cursor::Default, |s| pointer(s.cursor))
     }
 
     pub fn toggle_js_sliders(&mut self, key: u64) {
@@ -250,7 +260,7 @@ fn at(s: &mut GfxInput, size: (u32, u32), x: f32, y: f32, w: f32, h: f32) {
 /// The drawing of the JS effect `key`, filling the rest of the page and at least the `size` it
 /// asks for, with the mouse and keys going to it and its pointer shown over it.
 pub fn surface(s: &State, key: u64, size: (u32, u32)) -> El {
-    let Some(shown) = s.js_gfx.shown.as_ref().filter(|g| g.key == key) else { return el().w_full().grow(1.0).min_h(size.1 as f32) };
+    let Some(shown) = s.js_gfx.shown.iter().find(|g| g.key == key) else { return el().w_full().grow(1.0).min_h(size.1 as f32) };
     el().key(KEY)
         .w_full()
         .grow(1.0)
@@ -259,21 +269,21 @@ pub fn surface(s: &State, key: u64, size: (u32, u32)) -> El {
         .radius(4.0)
         .pixels(&shown.pixels)
         .focusable(true)
-        .on_layout_tx(|st: &mut State, r, tx| {
-            if !st.js_gfx_area(r[2], r[3], tx.scale()) {
+        .on_layout_tx(move |st: &mut State, r, tx| {
+            if !st.js_gfx_area(key, r[2], r[3], tx.scale()) {
                 tx.live_only();
             }
         })
         .pointer_buttons([PointerButton::Primary, PointerButton::Secondary, PointerButton::Middle])
         .on_pointer_move_local(move |st: &mut State, e: PointerEvent, _: &mut Tx| {
-            st.js_gfx_input(|i, drawn| at(i, drawn, e.x, e.y, e.w, e.h));
-            let c = Some((KEY, st.js_gfx_cursor()));
+            st.js_gfx_input(key, |i, drawn| at(i, drawn, e.x, e.y, e.w, e.h));
+            let c = Some((KEY, st.js_gfx_cursor(key)));
             if st.fx_ui.hover_cursor != c {
                 st.fx_ui.hover_cursor = c;
             }
         })
-        .on_hover_change(|st: &mut State, on: bool, _: &mut Tx| {
-            st.js_gfx_input(|i, _| i.hovered = on);
+        .on_hover_change(move |st: &mut State, on: bool, _: &mut Tx| {
+            st.js_gfx_input(key, |i, _| i.hovered = on);
             if !on && st.fx_ui.hover_cursor.is_some_and(|(k, _)| k == KEY) {
                 st.fx_ui.hover_cursor = None;
             }
@@ -285,7 +295,7 @@ pub fn surface(s: &State, key: u64, size: (u32, u32)) -> El {
                 _ => mouse_cap::LEFT,
             };
             let mods = mods_cap(tx.mods());
-            st.js_gfx_input(|i, drawn| {
+            st.js_gfx_input(key, |i, drawn| {
                 at(i, drawn, d.x, d.y, d.w, d.h);
                 let buttons = i.cap & (mouse_cap::LEFT | mouse_cap::RIGHT | mouse_cap::MIDDLE);
                 let buttons = if matches!(d.phase, Phase::Up) { buttons & !bit } else { buttons | bit };
@@ -293,16 +303,16 @@ pub fn surface(s: &State, key: u64, size: (u32, u32)) -> El {
                 i.focused = true;
             });
         })
-        .on_wheel(|st: &mut State, e: WheelEvent, _: &mut Tx| {
-            st.js_gfx_input(|i, _| {
+        .on_wheel(move |st: &mut State, e: WheelEvent, _: &mut Tx| {
+            st.js_gfx_input(key, |i, _| {
                 i.wheel += e.dy as f64 * 3.0;
                 i.hwheel += e.dx as f64 * 3.0;
             });
             true
         })
-        .on_key(|st: &mut State, k: &KeyEvent, _: &mut Tx| {
+        .on_key(move |st: &mut State, k: &KeyEvent, _: &mut Tx| {
             let Some(c) = code(k) else { return false };
-            st.js_gfx_input(|i, _| {
+            st.js_gfx_input(key, |i, _| {
                 i.typed.push(c);
                 if !i.held.contains(&c) {
                     i.held.push(c);
@@ -310,9 +320,9 @@ pub fn surface(s: &State, key: u64, size: (u32, u32)) -> El {
             });
             true
         })
-        .on_key_up(|st: &mut State, k: &KeyEvent, _: &mut Tx| {
+        .on_key_up(move |st: &mut State, k: &KeyEvent, _: &mut Tx| {
             let Some(c) = code(k) else { return false };
-            st.js_gfx_input(|i, _| i.held.retain(|&h| h != c));
+            st.js_gfx_input(key, |i, _| i.held.retain(|&h| h != c));
             true
         })
 }
@@ -343,28 +353,44 @@ mod tests {
     fn the_drawing_follows_the_page_and_shows_the_pointer_it_asks_for() {
         let mut s = State::new();
         s.js_gfx.show_still(7, (480, 300), vec![0; 480 * 300 * 4]);
-        assert_eq!(s.js_gfx.shown.as_ref().unwrap().pixels_for(true), (480, 300), "what it asks for until the page lays it out");
-        assert!(s.js_gfx_area(700.0, 300.0, 2.0));
-        assert!(!s.js_gfx_area(700.0, 300.0, 2.0), "the same room draws nothing new");
-        let shown = s.js_gfx.shown.as_ref().unwrap();
+        assert_eq!(s.js_gfx.shown.first().unwrap().pixels_for(true), (480, 300), "what it asks for until the page lays it out");
+        assert!(s.js_gfx_area(7, 700.0, 300.0, 2.0));
+        assert!(!s.js_gfx_area(7, 700.0, 300.0, 2.0), "the same room draws nothing new");
+        let shown = s.js_gfx.shown.first().unwrap();
         assert_eq!((shown.pixels_for(false), shown.pixels_for(true)), ((700, 300), (1400, 600)));
-        assert_eq!(s.js_gfx.area(), Some((700.0, 300.0)));
-        assert_eq!((pointer(32649), pointer(32644), pointer(32513), pointer(32512), pointer(0)), (Cursor::Pointer, Cursor::ResizeEw, Cursor::Text, Cursor::Default, Cursor::Default));
-        s.js_gfx.shown.as_mut().unwrap().cursor = 32515;
-        assert_eq!(s.js_gfx_cursor(), Cursor::Crosshair);
+        assert_eq!(s.js_gfx.shown[0].area, Some((700.0, 300.0)));
+        assert_eq!(
+            (pointer(32649), pointer(32644), pointer(32513), pointer(32512), pointer(0)),
+            (Cursor::Pointer, Cursor::ResizeEw, Cursor::Text, Cursor::Default, Cursor::Default)
+        );
+        s.js_gfx.shown.first_mut().unwrap().cursor = 32515;
+        assert_eq!(s.js_gfx_cursor(7), Cursor::Crosshair);
     }
 
     /// The drawing fills the FX page's height as it does its width: a new page height builds
     /// the page again while a drawing shows, and the drawing's own area follows.
     #[test]
+    fn two_drawings_keep_distinct_inputs_and_viewports() {
+        let mut s = State::new();
+        for key in [7, 9] {
+            s.js_gfx.show_still(key, (8, 8), vec![0; 8 * 8 * 4]);
+            s.js_gfx.set_page(key, key as f32 * 100.);
+        }
+        s.js_gfx_input(7, |i, _| i.hovered = true);
+        assert!(s.surface(7).unwrap().input.hovered);
+        assert!(!s.surface(9).unwrap().input.hovered);
+        assert_eq!((s.js_gfx.page(7),s.js_gfx.page(9)),(700.,900.));
+    }
+
+    #[test]
     fn the_drawing_follows_the_page_height() {
         let mut s = State::new();
-        assert!(!s.js_gfx.set_page(500.0), "nothing to follow without a drawing");
+        assert!(!s.js_gfx.set_page(7, 500.0), "nothing to follow without a drawing");
         s.js_gfx.show_still(7, (480, 300), vec![0; 480 * 300 * 4]);
-        assert!(s.js_gfx.set_page(640.0));
-        assert!(!s.js_gfx.set_page(640.2), "the same height builds nothing");
-        assert_eq!(s.js_gfx.page(), 640.0);
-        assert!(s.js_gfx_area(700.0, 560.0, 1.0));
-        assert_eq!(s.js_gfx.shown.as_ref().unwrap().pixels_for(false), (700, 560));
+        assert!(s.js_gfx.set_page(7, 640.0));
+        assert!(!s.js_gfx.set_page(7, 640.2), "the same height builds nothing");
+        assert_eq!(s.js_gfx.page(7), 640.0);
+        assert!(s.js_gfx_area(7, 700.0, 560.0, 1.0));
+        assert_eq!(s.js_gfx.shown.first().unwrap().pixels_for(false), (700, 560));
     }
 }

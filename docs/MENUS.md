@@ -125,7 +125,8 @@ The menu bar, left to right. In a narrow window they fold into one menu, so ever
 | Master track (Ctrl+Alt+M) | `toggle-master-track` |
 | Tempo track | `toggle-tempo` |
 | Track colors | `toggle-track-colors` |
-| Browser | `toggle-browser` |
+| Media browser | `toggle-browser` |
+| Media browser > Auto-audition | `auto-audition` |
 | Bottom panel | `toggle-dock` |
 | Bottom panel shows > Mixer | `dock-mixer` |
 | Bottom panel shows > Analyzer | `dock-analyzer` |
@@ -701,11 +702,11 @@ Control surfaces, kept in this machine's settings. Each surface added gets its o
 
 ### Plug-ins
 
-Generate missing previews skips saved images. Right-click a plugin in the browser for Capture preview or Regenerate preview.
+Generate missing previews skips saved images. Right-click a plugin in the FX picker for Capture preview or Regenerate preview.
 
 | Option | Cmd |
 | --- | --- |
-| VST2 / VST3 and CLAP paths | Preferences > Plug-ins, also available from the browser and FX search |
+| VST2 / VST3 and CLAP paths | Preferences > Plug-ins, also available from FX search |
 | Rescan plugins | `rescan-plugins` |
 | Retry failed | `retry-failed-plugins` |
 | Import settings from another DAW… | `import-settings` |

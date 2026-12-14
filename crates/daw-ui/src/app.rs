@@ -47,7 +47,7 @@ pub struct State {
     pub dock: Dock,
     /// The FX tab shows the master's chain rather than the selected track's.
     pub fx_master: bool,
-    pub mastering: bool,
+    pub(crate) chains: crate::chain_windows::Chains,
     pub audition: Option<views::master_audition::Audition>,
     /// A take's or the track's input chain the FX tab shows in place of the track's own, while
     /// the track holding it stays selected.
@@ -611,7 +611,7 @@ impl State {
             fx_ui: Default::default(),
             dock: Dock::Mixer,
             fx_master: false,
-            mastering: false,
+            chains: Default::default(),
             audition: None,
             fx_extra: None,
             fx_focus: Some(0),
@@ -1281,8 +1281,8 @@ impl State {
     }
 
     pub fn toggle_dock(&mut self) {
-        if self.separate_panels() {
-            self.toggle_panel_mode();
+        if self.separate_panels() && self.is_floating(Dock::Mixer) {
+            self.dock_panel(Dock::Mixer);
             return;
         }
         self.settings.hide_dock = !self.settings.hide_dock;
@@ -1296,7 +1296,7 @@ impl State {
             return;
         }
         self.midi_focus = dock == Dock::Midi;
-        if self.is_floating(dock) || (self.separate_panels() && dock != Dock::Performance) {
+        if self.is_floating(dock) || (self.separate_panels() && !matches!(dock, Dock::Mixer | Dock::Performance)) {
             if self.separate_panels() { self.dock = dock; }
             self.pending_panel = Some(dock);
             return;
@@ -1581,6 +1581,7 @@ impl State {
         self.matching = None;
         self.audition = None;
         self.fx_picker = None;
+        self.prune_chains(true);
         crate::popout::prune(&mut self.popouts, None);
         self.fx_expanded = false;
         #[cfg(windows)]
@@ -2014,6 +2015,7 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
 
 /// Everything a frame does apart from drawing, so it also runs headless.
 pub(crate) fn tick(s: &mut State, t: f64) -> bool {
+    s.prune_chains(false);
     crate::popout::prune(&mut s.popouts, Some(&s.project));
     s.menu_sources.poll();
     let dt = if s.last_t > 0.0 { (t - s.last_t).clamp(0.0, 0.25) as f32 } else { 0.0 };
@@ -2025,7 +2027,7 @@ pub(crate) fn tick(s: &mut State, t: f64) -> bool {
     rebuild |= s.correction_poll();
     rebuild |= s.poll_tuner(t);
     rebuild |= s.surfaces_tick(t, dt) | s.color_poll();
-    rebuild |= s.media_poll() | s.render_poll() | s.freeze_poll() | s.glue_poll() | s.transients_poll() | s.split_preview_tick() | s.subproject_poll() | s.resolve_param_lanes() | s.eq_match_poll() | views::master_audition::poll(s) | s.palette_poll() | s.panels_poll() | s.record_poll() | s.timing_poll() | s.plugin_scan_poll() | s.code_poll() | s.capture_poll() | s.models_poll() | s.browser.poll() | s.pictures_poll() | s.thumbs.poll();
+    rebuild |= s.media_poll() | s.render_poll() | s.freeze_poll() | s.glue_poll() | s.transients_poll() | s.split_preview_tick() | s.subproject_poll() | s.resolve_param_lanes() | s.eq_match_poll() | views::master_audition::poll(s) | s.palette_poll() | s.panels_poll() | s.record_poll() | s.timing_poll() | s.plugin_scan_poll() | s.code_poll() | s.capture_poll() | s.models_poll() | s.browser.poll(s.waker.as_ref(), !s.browser_folded()) | s.pictures_poll() | s.thumbs.poll();
     let routing = s.ease_slots(dt);
     rebuild |= routing;
     if s.engine.is_some() {
@@ -2091,6 +2093,7 @@ pub(crate) fn tick(s: &mut State, t: f64) -> bool {
     let show_analyzer = s.panel_shown(Dock::Analyzer);
     let show_wave = (show_analyzer || crate::popout::open(s, &crate::popout::Panel::Wave)) && !s.wave_hold;
     let show_image = show_analyzer || crate::popout::open(s, &crate::popout::Panel::Image);
+    let console = s.panel_shown(Dock::Console);
     let perf = s.perf_shown() && s.perf.due(t);
     let Some(engine) = s.engine.as_mut() else { return rebuild };
     let generation = engine.generation();
@@ -2098,7 +2101,7 @@ pub(crate) fn tick(s: &mut State, t: f64) -> bool {
         s.perf.take(engine.performance(), t);
         rebuild = true;
     }
-    if s.dock == Dock::Console && !s.settings.hide_dock {
+    if console {
         let feed = engine.feed();
         let stats = crate::console::Stats {
             load: (feed.load * 100.0).round() / 100.0,
@@ -2950,21 +2953,19 @@ pub fn run(options: Options) {
             }),
             ("plugins", |s| {
                 crate::demo::items(s);
-                s.browser.tab = crate::views::browser::Tab::Plugins;
+                s.open_fx_picker(Some(s.project.tracks[0].id), &mut Tx::default());
             }),
             ("search", |s| {
                 crate::demo::items(s);
-                s.browser.index = Some(std::sync::Arc::new(Vec::new()));
-                s.browser.search = rune_ui::TextEdit::new("comp");
-                s.device_hover = Some(crate::views::devices::Target::Track(s.project.tracks[1].id));
+                s.browser.search = rune_ui::TextEdit::new("guitar");
             }),
             ("pictures", |s| {
                 crate::demo::items(s);
-                s.browser.tab = crate::views::browser::Tab::Plugins;
                 for (id, name) in [("gyAe", "GComp"), ("gyAi", "GBand")] {
                     s.catalog.plugins.push(daw_engine::daw_host::PluginInfo { format: daw_core::PluginFormat::Vst2, id: id.into(), name: name.into(), vendor: "GVST".into(), version: String::new(), path: format!("C:/Program Files/VSTPlugins/gvst/{name}.dll").into(), instrument: false });
                 }
-                s.browser.device = Some(crate::views::devices::Kind::Plugin { format: daw_core::PluginFormat::Vst2, id: "gyAe".into() });
+                s.open_fx_picker(Some(s.project.tracks[0].id), &mut Tx::default());
+                s.fx_picker.as_mut().unwrap().query = rune_ui::TextEdit::new("GComp");
             }),
             ("metronome", |s| {
                 crate::demo::items(s);
@@ -2986,7 +2987,6 @@ pub fn run(options: Options) {
                     s.settings.add_recent(&path);
                 }
                 s.settings.recent.push(dir.join("Gone.daw"));
-                s.browser.tab = crate::views::browser::Tab::Projects;
             }),
             ("floating", |s| {
                 crate::demo::items(s);
@@ -3195,7 +3195,7 @@ pub fn run(options: Options) {
             ("mastering", |s| {
                 crate::demo::items(s);
                 s.mastering_chain();
-                s.fx_full = true;
+                s.snap_window = Some(Dock::Fx);
             }),
             ("fx-limiter", |s| builtin_scene(s, "Limiter")),
             ("fx-limiter-compact", |s| {

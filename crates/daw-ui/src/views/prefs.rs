@@ -190,6 +190,7 @@ fn audio(s: &State) -> Vec<Row> {
         button("metronome-settings", "Metronome and pre-roll settings…"),
         Row::Group("Playback"),
         toggle("center-playhead", "Center and follow the playhead during playback", s.settings.center_playhead),
+        toggle("auto-audition", "Auto-audition selected media browser files", s.settings.auto_audition),
         Row::Group("Seek playback when clicked"),
         toggle("seek-click-ruler", "Ruler", s.settings.seek_on_click.ruler),
         toggle("seek-click-items", "Media items", s.settings.seek_on_click.items),
@@ -267,7 +268,7 @@ fn workspace(s: &State) -> Vec<Row> {
     let midi = settings.midi_view;
     vec![
         Row::Group("Arrange view"),
-        toggle("toggle-browser", "Show the browser sidebar", !s.browser_folded()),
+        toggle("toggle-browser", "Show the media browser sidebar", !s.browser_folded()),
         toggle("toggle-tempo", "Show tempo track", settings.show_tempo),
         choice("Ruler and transport secondary time unit", menus::clock_menu(s)),
         Row::Group("FX chain"),
@@ -276,7 +277,7 @@ fn workspace(s: &State) -> Vec<Row> {
         choice("Performance sidebar width", pane_width("perf-width", settings.sizes.performance, vec![320, 360, 420, 480, 560, 640])),
         Row::Group("Bottom panel"),
         toggle("separate-panels", "Open tools in separate windows", s.separate_panels()),
-        toggle("toggle-dock", "Show the bottom panel", !s.separate_panels() && !settings.hide_dock),
+        toggle("toggle-dock", if s.separate_panels() { "Show the docked mixer" } else { "Show the bottom panel" }, s.bottom_visible()),
         toggle("height-per-tab", "Remember height per tab", settings.sizes.per_tab),
         Row::Group("Mixer"),
         toggle("mixer-top-level", "Show only top level tracks", settings.mixer_top_level),
@@ -448,7 +449,7 @@ fn plugins(s: &State) -> Vec<Row> {
         button("import-settings", "Import settings from another DAW…"),
         choice("Plugin scanning", scan_menu(s)),
         button("plugin-pictures", if s.picture_run.is_some() { "Generating plugin previews…" } else { "Generate missing previews" }).enabled(s.picture_run.is_none()),
-        Row::Note("Capture missing effect and instrument previews. Right-click a plugin in the browser to regenerate just its preview."),
+        Row::Note("Capture missing effect and instrument previews. Right-click a plugin in the FX picker to regenerate just its preview."),
         Row::Group("Crash protection"),
         Row::Note("Applies on the next load. Automatic protection isolates known risks and interrupted startups. Separate processes can increase CPU use and limit communication between instances."),
         Row::Group("Plugin paths"),
@@ -716,7 +717,9 @@ fn matches(page: &Page, group: &str, row: &Row, query: &str) -> bool {
     let aliases = match row {
         Row::Button { id, .. } if id == "plugin-pictures" => "plugin pictures images screenshots thumbnails regenerate missing previews",
         Row::Button { id, .. } if id == "audio-settings" => "asio driver buffer size sample rate input device output channel names work ahead automatic heavy mixes anticipative playback",
+        Row::Toggle { id, .. } if id == "auto-audition" => "preview automatic autoplay auto play audio samples click selection",
         Row::Toggle { id, .. } if id == "parent-colors" => "inherit inheritance nested folder children child tracks",
+        Row::Toggle { id, .. } if id == "toggle-dock" => "show docked mixer bottom panel",
         Row::Toggle { id, .. } if id == "height-per-tab" => "dock size separate",
         Row::Choice { title, .. } if title == "Performance sidebar width" => "right panel resize splitter divider horizontal automatic cpu dsp",
         Row::Choice { title, .. } if title == "FX chain width" => "horizontal resize splitter divider plugin routing nodes automatic",
@@ -1072,7 +1075,7 @@ mod tests {
             audio => "audio device", input_ports => "input names", output_ports => "output names",
             collab => "host session", default_track_fx => "default fx chain", record => "guitar timing",
             theme => "theme", ui_scale => "interface size", effects => "blur", palette => "colors file",
-            ambient => "ambient", hide_browser => "browser", hide_track_colors => "track color palette",
+            ambient => "ambient", hide_browser => "browser", auto_audition => "auto audition media", hide_track_colors => "track color palette",
             parent_colors => "parent colors", clip_shine => "clip shine", hide_dock => "bottom panel", panels_in_windows => "separate windows", master_wave_seconds => "waveform duration",
             master_wave_mono => "waveform mono", plain_waveform => "waveform frequency",
             plain_stereo_image => "stereo image frequency", tuner_input => "tuner input", tuner_enabled => "tuner off",
@@ -1099,7 +1102,7 @@ mod tests {
         for query in ["snap to grid", "grid division", "grid triplet", "grid dotted"] {
             assert!(Window::Project.pages().iter().any(|p| !search_rows(&s, p, query).is_empty()), "missing {query}");
         }
-        for query in ["fx chain width", "performance sidebar width", "resize right panel"] {
+        for query in ["fx chain width", "performance sidebar width", "resize right panel", "show docked mixer"] {
             assert!(Window::Preferences.pages().iter().any(|p| !search_rows(&s, p, query).is_empty()), "missing {query}");
         }
         for (field, query) in queries {
@@ -1131,6 +1134,21 @@ mod tests {
     }
 
     #[test]
+    fn search_toggles_the_docked_mixer_without_reassigning_other_tools() {
+        let mut s = State::new();
+        s.settings.panels_in_windows = Some(true);
+        menus::pick(&mut s, "settings-search", &mut Tx::default());
+        s.actions.as_mut().unwrap().query = TextEdit::new("show docked mixer");
+        let mut rt = crate::cursor::window(s);
+        let mut t = 0.2;
+        for visible in [false, true] {
+            crate::cursor::click_with(&mut rt, "pref-toggle-dock", Default::default(), &mut t);
+            assert_eq!(rt.state.bottom_visible(), visible);
+            assert!(rt.state.separate_panels());
+        }
+    }
+
+    #[test]
     fn search_changes_and_resets_performance_sidebar_width() {
         let spec = rune_ui::AppSpec::new("daw", (1600., 960.), State::new, crate::app::view);
         let mut rt = rune_ui::App::new(spec).in_window_popup_menus(true).on_popup_menu(crate::popup::open)
@@ -1145,6 +1163,18 @@ mod tests {
             crate::cursor::click_with(&mut rt, format!("popup-item-perf-width-{id}").as_str(), Default::default(), &mut t);
             assert_eq!(rt.state.settings.sizes.performance, width);
         }
+    }
+
+    #[test]
+    fn search_toggles_media_auto_audition() {
+        let mut s = State::new();
+        assert!(!s.settings.auto_audition);
+        menus::pick(&mut s, "settings-search", &mut Tx::default());
+        s.actions.as_mut().unwrap().query = TextEdit::new("browser autoplay preview");
+        let mut rt = crate::cursor::window(s);
+        let mut t = 0.2;
+        crate::cursor::click_with(&mut rt, "pref-auto-audition", Default::default(), &mut t);
+        assert!(rt.state.settings.auto_audition);
     }
 
     #[test]

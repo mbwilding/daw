@@ -1,4 +1,4 @@
-//! Pictures of plugins' own windows, kept between runs to show in the browser.
+//! Pictures of plugins' own windows, kept between runs to show in the FX picker.
 
 use daw_core::PluginFormat;
 use daw_engine::daw_host::{self, Picture, PluginInfo};

@@ -99,14 +99,8 @@ fn assist(s: &mut State, tx: &mut Tx) {
     });
 }
 
-pub fn header(s: &State, focus: Option<usize>) -> El {
-    let modules_row = s.project.master.fx.iter().enumerate().map(|(i, f)| {
-        row().gap(2.0).center_y()
-            .child(super::blocks::power_switch(format!("master-power-{i}"), f, 22.0)
-                .help("Toggle module bypass").on_press(move |s: &mut State| super::blocks::toggle_bypass(s, None, i)))
-            .child(text_button(&format!("master-module-{i}"), &f.name, (focus == Some(i)).then_some(CYAN()))
-                .on_press(move |s: &mut State| s.show_fx(None, i)))
-    });
+pub fn header(s: &State) -> El {
+    let serial = daw_core::flow::is_plain(&s.project.master.fx);
     let add = text_button("master-add", "+ Module", Some(TEAL())).on_press(|_: &mut State, tx: &mut Tx| {
         let menu = modules().iter().enumerate().fold(PopupMenu::new(), |m, (i, (name, _))| m.item(PopupItem::new(i.to_string(), *name)));
         tx.popup_menu(menu, "master-add", |s: &mut State, pick, _| {
@@ -118,24 +112,20 @@ pub fn header(s: &State, focus: Option<usize>) -> El {
         .child(text(title.to_string()).font(TINY).color(FAINT()))
         .child(text("−∞").font(MONO).color(TEXT()).w(w).live_text(value));
     let tools = crate::kit::scroll_bar_x(row().key("master-tools").min_w(0.0).w_full().gap(10.0).center_y().scroll_x().scroll_edge_fade(16.0)
-        .child(text("MASTERING").font(NAME).color(TEAL()))
         .child(stat("Integrated", &live.integrated, 86.0))
         .child(stat("Short LUFS", &live.short_term, 48.0))
         .child(stat("Peak", &live.peak, 88.0))
         .child(stat("Phase", &live.correlation, 48.0))
-        .child(text_button("master-assist", "Gain assist", Some(VIOLET())).help("Suggest up to 6 dB using the limiter target and measured loudness").on_press(assist))
+        .children(serial.then(|| text_button("master-assist", "Gain assist", Some(VIOLET())).help("Suggest up to 6 dB using the limiter target and measured loudness").on_press(assist)))
         .children(s.project.master.fx.iter().position(|f| matches!(f.builtin, Some(Builtin::Eq(_)))).map(|i|
             super::eq::match_action(None, i, s.matching.is_some(), "master-reference", "Reference EQ")))
-        .child(super::master_audition::controls(s))
-        .child(text_button("master-routing", "Routing", None).on_press(|s: &mut State, tx: &mut Tx| {
-            if s.fx_full { super::menus::pick(s, "fx-full", tx); }
-            s.mastering = false;
-        })));
-    col().w_full().gap(5.0).child(tools).child(row().w_full().center_y().gap(6.0)
-        .child(crate::kit::scroll_bar_x(row().key("master-modules").grow(1.0).min_w(0.0).scroll_x().scroll_edge_fade(16.0).gap(10.0).children(modules_row)))
-        .child(text_button("master-left-slot", "←", None).help("Move module earlier").on_press(|s: &mut State| shift(s, false)))
-        .child(text_button("master-right-slot", "→", None).help("Move module later").on_press(|s: &mut State| shift(s, true)))
-        .child(add))
+        .child(super::master_audition::controls(s)));
+    row().min_w(0.).w_full().gap(6.).center_y()
+        .children(serial.then_some(add))
+        .children((serial && s.project.master.fx.len() > 1).then(|| row().gap(4.)
+            .child(text_button("master-left-slot", "↑", None).help("Move module earlier").on_press(|s: &mut State| shift(s, false)))
+            .child(text_button("master-right-slot", "↓", None).help("Move module later").on_press(|s: &mut State| shift(s, true)))))
+        .child(col().grow(1.).min_w(0.).child(tools))
 }
 
 #[cfg(test)]

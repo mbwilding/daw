@@ -208,10 +208,11 @@ fn height_option(s: &State) -> PopupItem {
 
 pub(super) fn toggle_heights(s: &mut State) {
     let height = s.dock_h();
+    let panel = s.bottom_panel();
     let sizes = &mut s.settings.sizes;
     sizes.per_tab = !sizes.per_tab;
     if sizes.per_tab {
-        sizes.docks.entry(s.dock).or_insert(height);
+        sizes.docks.entry(panel).or_insert(height);
     } else {
         sizes.dock = Some(height);
     }
@@ -221,11 +222,11 @@ pub(super) fn toggle_heights(s: &mut State) {
 /// The dock's tabs: one per docked panel. Dragging a tab up out of the bar gives its panel a
 /// window of its own.
 fn tabs(s: &State) -> El {
-    let current = (!s.settings.hide_dock).then_some(s.dock);
+    let current = (!s.settings.hide_dock).then_some(s.bottom_panel());
     row().gap(4.0).role("tablist").children(s.docked_panels().into_iter().map(|p| {
         kit::tab(p.name(), Some(p) == current)
             .key(format!("dock-tab-{}", p.id()))
-            .on_press(move |s: &mut State| if s.dock == p && !s.settings.hide_dock { s.toggle_dock() } else { s.show_dock(p) })
+            .on_press(move |s: &mut State| if s.bottom_panel() == p && !s.settings.hide_dock { s.toggle_dock() } else { s.show_dock(p) })
             .on_drag(move |s: &mut State, d: &mut rune_ui::Drag, tx: &mut Tx| {
                 if d.phase == rune_ui::Phase::Up && d.dy < -TEAR {
                     s.float_panel(p, Some(tx));
@@ -270,7 +271,8 @@ fn edge() -> El {
                                 }
                                 s.settings.hide_dock = false;
                                 let h = (from - d.dy).clamp(daw_core::layout::DOCK_MIN, s.dock_most());
-                                s.settings.sizes.resize_dock(s.dock, h);
+                                let panel = s.bottom_panel();
+                                s.settings.sizes.resize_dock(panel, h);
                             }
                         }
                         _ => {
@@ -326,7 +328,8 @@ pub const VIDEO_PAD: f32 = 8.0;
 
 pub fn view(s: &State, mixer_geo: mixer::Geo) -> El {
     let docked = s.docked_panels();
-    let shown = !s.settings.hide_dock && docked.contains(&s.dock);
+    let panel = s.bottom_panel();
+    let shown = !s.settings.hide_dock && docked.contains(&panel);
     let floating = s.settings.floating.len();
     let tabs = row()
         .key("dock-tabs")
@@ -335,7 +338,7 @@ pub fn view(s: &State, mixer_geo: mixer::Geo) -> El {
         .gap(6.0)
         .center_y()
         .child(kit::scroll_bar_x(tabs(s).key("dock-tab-list").min_w(0.0).shrink().scroll_x()))
-        .child({
+        .children((!s.separate_panels()).then(|| {
             kit::text_button("dock-more", "More ▾", None).help("Open another panel or change how tab heights are remembered").on_press(|s: &mut State, tx: &mut Tx| {
                 let menu = s.more_panels().fold(PopupMenu::new(), |m, p| m.item(PopupItem::new(p.id(), p.name())));
                 let menu = menu.separator().item(height_option(s));
@@ -346,19 +349,19 @@ pub fn view(s: &State, mixer_geo: mixer::Geo) -> El {
                     }
                 });
             })
-        })
-        .children((floating > 0).then(|| text(format!("{floating} in {}", if floating == 1 { "a window" } else { "windows" })).font(SMALL).color(FAINT()).px(8.0)))
+        }))
+        .children((!s.separate_panels() && floating > 0).then(|| text(format!("{floating} in {}", if floating == 1 { "a window" } else { "windows" })).font(SMALL).color(FAINT()).px(8.0)))
         .child(el().grow(1.0))
         .children(shown.then(|| {
-            let p = s.dock;
+            let p = panel;
             kit::ghost_button("dock-float", icon::POP_OUT, 28.0, "Open this panel in a window of its own").on_press(move |s: &mut State, tx: &mut Tx| s.float_panel(p, Some(tx)))
         }))
         .child(
             kit::ghost_button("dock-toggle", icon::PANEL_BOTTOM, 28.0, if s.settings.hide_dock { "Show the bottom panel (Alt+D)" } else { "Hide the bottom panel (Alt+D)" })
                 .on_press(|s: &mut State| s.toggle_dock()),
         );
-    if !shown || s.dock == Dock::Performance {
-        return col().key("docker").w_full().fill(SIDE().alpha(0.84)).backdrop_blur(crate::theme::blur(20.0)).child(if s.dock == Dock::Performance || !docked.contains(&s.dock) { kit::hairline() } else { edge() }).child(tabs);
+    if !shown || panel == Dock::Performance {
+        return col().key("docker").w_full().fill(SIDE().alpha(0.84)).backdrop_blur(crate::theme::blur(20.0)).child(if panel == Dock::Performance || !docked.contains(&panel) { kit::hairline() } else { edge() }).child(tabs);
     }
     col()
         .key("docker")
@@ -372,7 +375,7 @@ pub fn view(s: &State, mixer_geo: mixer::Geo) -> El {
         .child(edge())
         .child(tabs)
         .child(kit::hairline())
-        .children((!s.fx_expanded || s.dock != Dock::Fx).then(|| body(s, s.dock, mixer_geo)))
+        .children((!s.fx_expanded || panel != Dock::Fx).then(|| body(s, panel, mixer_geo)))
 }
 
 const LEVELS: [(&str, Option<&str>); 3] = [("All", None), ("Warnings", Some("warn")), ("Errors", Some("error"))];

@@ -1,13 +1,11 @@
-//! Effects and instruments, built in and plugins, as the browser lists them and as they're
-//! dragged onto tracks, strips and chains.
+//! Effects and instruments for the FX picker and drop targets.
 
 use crate::app::State;
-use crate::kit::icon;
 use crate::theme::*;
 use daw_core::fx::Builtin;
 use daw_core::{FxSlot, PluginFormat, TrackId};
 use daw_engine::daw_host;
-use rune_ui::{El, PayloadHover, col, el, row, text};
+use rune_ui::{El, PayloadHover};
 use std::cell::RefCell;
 use std::rc::Rc;
 
@@ -31,7 +29,7 @@ pub struct Device {
     pub blocked: Option<&'static str>,
 }
 
-/// What's being dragged out of the browser.
+/// What's being dragged out of the FX picker.
 pub struct DeviceDrag(pub Kind);
 
 /// Where a device lands.
@@ -46,13 +44,6 @@ impl Device {
     pub fn matches(&self, words: &[String]) -> bool {
         let hay = format!("{} {} {} {}", self.name, self.vendor, self.format.label(), if self.instrument { "instrument" } else { "effect" }).to_lowercase();
         words.iter().all(|w| hay.contains(w))
-    }
-
-    fn key(&self) -> String {
-        match &self.kind {
-            Kind::Effect(k) | Kind::Instrument(k) => format!("builtin-{k}"),
-            Kind::Plugin { format, id } => format!("{format:?}-{id}"),
-        }
     }
 }
 
@@ -183,106 +174,6 @@ pub(super) fn usage_button(s: &State, d: &Device, key: &'static str) -> Option<E
         }))
 }
 
-/// The selected device's picture and how to use it, for the foot of the browser.
-pub fn card(s: &State, d: &Device) -> El {
-    let picture = d.picture(s);
-    let hint = match (&d.kind, &picture, d.blocked) {
-        (_, _, Some(why)) => why.to_string(),
-        (Kind::Plugin { .. }, None, _) => "No picture yet. Open its window once, or use right-click the plugin to capture a preview.".into(),
-        _ => "Drag onto a track, a mixer strip or below the tracks, or double click to add it to the selected track.".into(),
-    };
-    crate::kit::card()
-        .key("device-card")
-        .gap(10.0)
-        .padding(12.0)
-        .children(picture.map(|p| el().w_full().radius(8.0).border(1.0, fg(0.08)).pixels(&p)))
-        .child(text(d.name.clone()).font(NAME).color(TEXT()).truncate())
-        .children((!d.vendor.is_empty()).then(|| text(format!("{} · {}", d.vendor, d.format.label())).font(SUB).color(FAINT()).truncate()))
-        .children(usage_button(s, d, "device-usages"))
-        .child(text(hint).font(SUB).color(FAINT()).wrap())
-}
-
-pub fn row_el(s: &State, d: &Device) -> El {
-    let (glyph, color) = match (&d.kind, d.instrument) {
-        (Kind::Effect(_) | Kind::Instrument(_), false) => (icon::ENVELOPE, TEAL()),
-        (_, true) => (icon::PIANO, VIOLET()),
-        _ => (icon::PLUG, super::mixer::format_color(d.format)),
-    };
-    let sub = match &d.kind {
-        Kind::Plugin { .. } if d.vendor.is_empty() => d.format.label().to_string(),
-        Kind::Plugin { .. } => format!("{} · {}", d.vendor, d.format.label()),
-        _ if d.instrument => "Built-in instrument".into(),
-        _ => "Built-in effect".into(),
-    };
-    let usable = d.blocked.is_none();
-    let selected = s.browser.device.as_ref() == Some(&d.kind);
-    let mut r = row()
-        .key(format!("device-{}", d.key()))
-        .h(40.0)
-        .px(10.0)
-        .gap(10.0)
-        .center_y()
-        .radius(9.0)
-        .hover_fill(fg(0.04))
-        .role("button")
-        .label(match d.blocked {
-            Some(why) => format!("{}: {why}", d.name),
-            None => format!("{}: drag onto a track, or double click to add it to the selected track", d.name),
-        })
-        .opacity(if usable { 1.0 } else { 0.45 })
-        .fill(if selected { CYAN().alpha(0.08) } else { fg(0.0) })
-        .border(1.0, if selected { CYAN().alpha(0.35) } else { fg(0.0) })
-        .on_press({
-            let kind = d.kind.clone();
-            let key = format!("device-{}", d.key());
-            move |s: &mut State, tx: &mut rune_ui::Tx| {
-                s.browser.device = Some(kind.clone());
-                if !s.browser.search.text.trim().is_empty() {
-                    s.browser.search = rune_ui::TextEdit::new("");
-                    s.browser.tab = super::browser::Tab::Plugins;
-                    tx.scroll_into_view(key.clone());
-                }
-            }
-        })
-        .child(match d.picture(s) {
-            Some(p) => el().size(36.0, 26.0).radius(5.0).border(1.0, fg(0.1)).pixels_fit(&p, rune_ui::SurfaceFit::Fill),
-            None => el().size(36.0, 26.0).center().child(glyph.el(16.0, color)),
-        })
-        .child(col().gap(2.0).grow(1.0).min_w(0.0).child(text(d.name.clone()).font(BODY).color(TEXT()).truncate()).child(text(d.blocked.unwrap_or(&sub).to_string()).font(SUB).color(FAINT()).truncate()));
-    if let Kind::Plugin { format, id } = &d.kind && crate::pictures::supported(*format) {
-        let (format, id) = (*format, id.clone());
-        r = r.on_secondary_press(move |s: &mut State, at, tx: &mut rune_ui::Tx| {
-            let title = if s.pictures.get(format, &id).is_some() { "Regenerate preview" } else { "Capture preview" };
-            let menu = rune_ui::PopupMenu::new().item(rune_ui::PopupItem::new("capture-preview", title).enabled(s.picture_run.is_none()));
-            let id = id.clone();
-            tx.popup_menu(menu, at, move |s: &mut State, picked, _| {
-                if picked == Some("capture-preview") { s.capture_preview(format, &id); }
-            });
-        });
-    }
-    if usable {
-        let kind = d.kind.clone();
-        r = r
-            .drag_payload(DeviceDrag(d.kind.clone()))
-            .drag_preview_label(d.name.clone())
-            .on_payload_drag_start(|s: &mut State, _, _| s.fx_dragging = true)
-            .on_payload_drag_end(|s: &mut State, _, _| {
-                s.device_hover = None;
-                s.fx_dragging = false;
-                s.fx_drop = None;
-            })
-            .on_double_press(move |s: &mut State| {
-                let target = match (s.selected, &kind) {
-                    (Some(id), _) => Target::Track(id),
-                    (None, Kind::Instrument(_)) => Target::NewTrack,
-                    (None, _) => Target::Master,
-                };
-                s.drop_device(target, &kind);
-            });
-    }
-    r
-}
-
 /// Makes `e` take devices dropped on it, adding them to `target`.
 pub fn target(e: El, target: Target) -> El {
     e.on_payload_drop_as(move |s: &mut State, d: &DeviceDrag, _, _| {
@@ -363,28 +254,5 @@ mod tests {
         assert!(list[3].label.contains("Input") && list[3].label.contains("offline"));
         assert!(list[4].active && !list[5].active);
         assert!(usages(&s, &Kind::Plugin { format: PluginFormat::Clap, id: id.into() }).is_empty());
-    }
-
-    #[test]
-    fn right_click_on_a_browser_plugin_offers_preview_without_inserting() {
-        let format = PluginFormat::Vst3;
-        if !crate::pictures::supported(format) { return; }
-        let spec = rune_ui::AppSpec::new("daw", (1280., 800.), State::new, crate::app::view);
-        let mut rt = rune_ui::App::new(spec).in_window_popup_menus(true).on_popup_menu(crate::popup::open)
-            .headless_runtime((1280., 800.), rune_ui::Env::new(true, 1.));
-        rt.state.catalog.plugins.push(daw_host::PluginInfo {
-            format, id: "preview-test".into(), name: "PreviewTest".into(), vendor: "Example".into(),
-            version: String::new(), path: Default::default(), instrument: false,
-        });
-        rt.state.browser.search = rune_ui::TextEdit::new("PreviewTest");
-        rt.frame(0.);
-        rt.frame(0.1);
-        let (x,y) = crate::cursor::middle(&rt, "device-Vst3-preview-test");
-        rt.secondary_down(x, y);
-        rt.secondary_up(x, y);
-        rt.frame(0.2);
-        rt.frame(0.3);
-        assert!(crate::cursor::rect(&rt, "popup-item-capture-preview")[2] > 0.);
-        assert!(rt.state.project.master.fx.is_empty() && rt.state.picture_run.is_none());
     }
 }
