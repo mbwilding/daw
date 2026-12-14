@@ -4,9 +4,13 @@ Captured December 14, 2026. Check items off after verifying the behavior. Start 
 
 ## Stability and audio
 
+- [ ] Keep clip labels anchored to the clip during centered playback follow. Check clip flicker with Hiron.
+
+- [ ] Save performance diagnostics directly as YAML with optional adjacent screenshot. Audit app-owned JSON files.
+
 - [ ] Indent nested track panels and automation headers using the default REAPER theme’s 20-point step. Keep timeline lanes aligned.
 - [ ] Let multiple floating FX chain windows stay open independently by track. Bind each to its owner and show mastering tools alongside the standard master FX chain automatically.
-- [ ] Let each track sleep after its tail falls silent on pause and clear stale processing meters.
+- [x] Let each track sleep after its tail falls silent on pause and clear stale processing meters.
 - [ ] Show the mixer docked below the arranger by default with a persistent hide option.
 - [ ] Stabilize clip and master/folder preview positions and visibility while zooming, including MIDI at viewport edges.
 - [x] Distinguish process CPU from audio deadlines, verify the toolbar and Performance panel across threads and buffering modes.

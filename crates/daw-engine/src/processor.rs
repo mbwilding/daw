@@ -1477,6 +1477,11 @@ impl Processor {
         self.pool.workers() + 1
     }
 
+    fn may_rest(&self) -> bool {
+        !self.playing && self.count_in.is_none() && !self.exporting && !self.scrub.on && self.preview.is_none()
+            && self.reamp.is_none() && !self.shared.recording.load(Ordering::Relaxed)
+    }
+
     /// Fill an interleaved output buffer with `channels` channels.
     pub fn process(&mut self, out: &mut [f32], channels: usize) {
         let started = Instant::now();
@@ -1516,8 +1521,7 @@ impl Processor {
         self.shared.moving.store((moving as f32).to_bits(), Ordering::Relaxed);
         // Commands, MIDI, input clocks and meter publication keep running while the
         // graph rests. Never gate a render, a monitored input or an active transport.
-        let idle = !self.playing && self.count_in.is_none() && !self.exporting && !scrubbing && self.preview.is_none()
-            && !self.graph.monitoring && self.reamp.is_none() && !self.shared.recording.load(Ordering::Relaxed);
+        let idle = self.may_rest() && !self.graph.monitoring;
         let hold = self.sample_rate as usize;
         if !idle {
             self.idle = Idle::default();
@@ -1717,9 +1721,17 @@ impl Processor {
         {
             self.spare = Some(old);
         }
+        let mut wake_tracks = !self.playing;
         while let Ok(command) = self.commands.peek() {
             if self.spare.is_some() && !matches!(command, Command::Play(_) | Command::Pause | Command::Stop | Command::Seek(_) | Command::Strip { .. } | Command::ItemGain { .. }) {
                 break;
+            }
+            // A stopped mix or graph edit can make a previously silent effect audible.
+            if wake_tracks {
+                for node in &mut self.graph.nodes {
+                    node.idle = Idle::default();
+                }
+                wake_tracks = false;
             }
             self.idle = Idle::default();
             match self.commands.pop() {
@@ -1913,6 +1925,8 @@ impl Processor {
             buf[..n * 2].fill(0.0);
         }
         let came = if g.monitoring && self.in_ch > 0 { self.read_input(n) } else { None };
+        let may_rest = self.may_rest();
+        let hold = self.sample_rate as usize;
         let printing = came.filter(|_| self.shared.printing.load(Ordering::Relaxed));
         let g = &mut *self.graph;
         let mix = &mut self.mix[offset * 2..(offset + n) * 2];
@@ -1932,6 +1946,12 @@ impl Processor {
                 // SAFETY: each index is one node, and each node has a buffer of its own.
                 let node = unsafe { nodes.get(i) };
                 let buf = unsafe { &mut buffers.get(node.slot)[..n * 2] };
+                // A stopped source has no clip or MIDI work. Drain its delay before
+                // sleeping and continue to read live inputs on every callback.
+                if !heard && node.input.is_none() && (node.source_delay.is_none() || node.idle.asleep) {
+                    node.took.0 = 0;
+                    return;
+                }
                 if !node.audible && node.can_rest_source && span.unit && taps[node.slot].is_none()
                     && node.input.is_none() && node.live.is_none() && node.out.is_none() && node.outs.is_empty()
                     && node.source_delay.is_none() && node.latency == 0 && node.keys.is_empty() && node.events.is_empty()
@@ -2005,6 +2025,21 @@ impl Processor {
                     let buf = unsafe { &mut buffers.get(slot)[..n * 2] };
                     // SAFETY: as the buffers; each node has its own slot.
                     let own = unsafe { &mut extra.get(slot)[..] };
+                    // Check after upstream sends, before automation and the FX chain.
+                    // Keep routing zeros below so output delays drain and meters clear.
+                    let settling = may_rest && node.input.is_none() && node.live.is_none() && node.out.is_none()
+                        && node.events.is_empty() && silent(buf, own, n)
+                        && node.keys.iter().all(|key| key.from == slot || taps.get(key.from).and_then(Option::as_deref)
+                            .and_then(|t| t.get(key.pair)).is_none_or(|b| silent(&b[..n * 2], &[], n)));
+                    if !settling {
+                        node.idle = Idle::default();
+                    } else if node.idle.resting(hold + node.latency) {
+                        node.idle.asleep = true;
+                        buf.fill(0.0);
+                        for b in &mut *own { b[..n * 2].fill(0.0); }
+                        node.took.1 = 0;
+                        return;
+                    }
                     if !node.auto.is_empty() {
                         crate::graph::automate_chain(&node.auto, &mut node.fx, |i| clock.delayed(node.stage_inputs.get(i).copied().unwrap_or(node.input_latency)).secs(0));
                     }
@@ -2025,6 +2060,10 @@ impl Processor {
                     let sent = node.out.is_some().then_some((&mut node.sent, &mut node.sent_sysex));
                     node.passes_midi = run_chain((&mut node.fx, &node.wet, &mut node.over, &mut node.quiet), node.flow.as_deref_mut(), buf, (&mut node.keys, taps, (slot, own)), (&node.events, tempo, transport, clock, &node.stage_inputs), watch, code, (out, other), shared, clock.meter.then_some(&cells[1..]), sent);
                     node.events.clear();
+                    if settling {
+                        let peak = own.iter().fold(Idle::peak(buf), |p, b| p.max(Idle::peak(&b[..n * 2])));
+                        node.idle.observe_peak(peak, n);
+                    }
                     let alone = taps[slot].is_none() && !node.sends.iter().any(|s| s.audio && s.mode == SendMode::PreFader) && !(printing.is_some() && node.track.input_track().is_some());
                     if alone {
                         node.faded = Some(fader(node, buf, own, clock));
@@ -2051,6 +2090,8 @@ impl Processor {
                     crate::record::print(&mut self.printed, track, came - node.latency as i64, &g.buffers[slot][..n * 2]);
                 }
                 for o in &node.outs {
+                    // A sleeping plugin's auxiliary buffers still hold its last block.
+                    if node.idle.asleep { break; }
                     let Some(at) = node.fx.iter().position(|(k, _)| *k == o.stage) else { continue };
                     let (_, crate::graph::Stage::Plugin { bypass: false, run: Some(p), .. }) = &node.fx[at] else { continue };
                     let lowered = node.over.each.get(at).and_then(|v| v.as_deref());
@@ -2060,6 +2101,9 @@ impl Processor {
                     }) else {
                         continue;
                     };
+                    if may_rest && !silent(&src[..src.len().min(n * 2)], &[], n) {
+                        node.idle = Idle::default();
+                    }
                     add_into(&mut g.buffers[o.to][..n * 2], src);
                 }
                 let m = match node.faded.take() {
@@ -2299,6 +2343,7 @@ impl Processor {
 const POWER_SPAN: u32 = 1 << 20;
 
 /// What a block measured on its way through a gain stage.
+#[derive(Default)]
 pub(crate) struct Measured {
     pre: [f32; 2],
     post: [f32; 2],
@@ -2502,6 +2547,7 @@ fn automated_gain<'a>(buf: &mut [f32], extra: &mut [crate::graph::Buffer], clock
 }
 
 fn fader(node: &crate::graph::Node, buf: &mut [f32], extra: &mut [crate::graph::Buffer], clock: GainClock) -> Measured {
+    if node.idle.asleep { return Measured::default(); }
     if node.automated() {
         let clock = clock.delayed(node.latency);
         let lanes = node.auto.iter().chain(node.vca.iter().filter(|v| !v.pre_fx).flat_map(|v| &v.auto))
@@ -2669,14 +2715,22 @@ fn add_into(dst: &mut [f32], src: &[f32]) {
 /// Analog emulations can generate a permanent noise floor. Allow a second
 /// of silence, or two below -60 dBFS, before resting the stopped graph.
 #[derive(Default)]
-struct Idle {
+pub(crate) struct Idle {
+    asleep: bool,
     quiet: usize,
     silent: usize,
 }
 
 impl Idle {
+    fn peak(out: &[f32]) -> f32 {
+        out.iter().fold(0.0f32, |a, v| a.max(v.abs()))
+    }
+
     fn observe(&mut self, out: &[f32], frames: usize) {
-        let peak = out.iter().fold(0.0f32, |a, v| a.max(v.abs()));
+        self.observe_peak(Self::peak(out), frames);
+    }
+
+    fn observe_peak(&mut self, peak: f32, frames: usize) {
         self.silent = if peak < 1e-5 { self.silent.saturating_add(frames) } else { 0 };
         self.quiet = if peak < 1e-3 { self.quiet.saturating_add(frames) } else { 0 };
     }
@@ -2734,6 +2788,83 @@ fn playhead_keeps_loop_wraps_and_rate_changes_in_device_time() {
     head.note(2, Span { pos: 100, at: &[0.0, 0.5, 1.0], unit: false, keep: false });
     assert_eq!(head.at(1, Instant::now(), 2).unwrap().position(0.0), 801.0);
     assert_eq!(head.at(2, Instant::now(), 2).unwrap().position(1.0), 100.5);
+}
+
+#[test]
+fn paused_tracks_rest_independently_and_clear_their_performance_and_peak_meters() {
+    let mut p = daw_core::Project { metronome: false, ..Default::default() };
+    let mut dry = p.new_track();
+    dry.items.push(daw_core::Item::audio("dc.wav", 0.0, 2.0));
+    dry.fx.push(daw_core::FxSlot::builtin(daw_core::Builtin::new("Compressor").unwrap()));
+    p.tracks.push(dry);
+    let mut sounding = p.new_track();
+    sounding.fx.push(daw_core::FxSlot::builtin(daw_core::Builtin::new("Tone generator").unwrap()));
+    p.tracks.push(sounding);
+    let clip = Arc::new(Clip::from_planes("dc.wav", 48_000, [vec![0.25; 96_000], vec![0.25; 96_000]]));
+    let (mut engine, mut proc) = crate::Engine::offline(&p, 48_000);
+    proc.set_workers(0);
+    engine.sync(&p, |_| Some(clip.clone()));
+    let mut out = [0.0; 1024];
+    engine.play();
+    proc.process(&mut out, 2);
+    assert!(engine.feed().tracks[0][0] > 0.0);
+    engine.pause();
+    for _ in 0..110 {
+        assert_no_alloc::assert_no_alloc(|| proc.process(&mut out, 2));
+    }
+    engine.feed();
+    engine.performance();
+    for _ in 0..10 {
+        assert_no_alloc::assert_no_alloc(|| proc.process(&mut out, 2));
+    }
+    let perf = engine.performance();
+    assert_eq!(perf.tracks[0].cpu, 0.0);
+    assert_eq!(perf.tracks[0].fx[0].cpu, 0.0);
+    assert!(perf.tracks[1].fx[0].cpu > 0.0);
+    let meters = engine.feed();
+    assert_eq!(meters.tracks[0], [0.0; 2]);
+    assert_eq!(meters.pre[0], [0.0; 2]);
+    assert_eq!(meters.power[0], [0.0; 4]);
+    assert!(meters.tracks[1][0] > 0.0);
+    engine.play();
+    assert_no_alloc::assert_no_alloc(|| proc.process(&mut out, 2));
+    assert!(engine.feed().tracks[0][0] > 0.0);
+    assert!(engine.performance().tracks[0].fx[0].cpu > 0.0);
+}
+
+#[test]
+fn paused_tracks_wake_on_midi_and_upstream_signal_without_disturbing_live_inputs() {
+    let mut p = daw_core::Project { metronome: false, ..Default::default() };
+    let mut parent = p.new_track();
+    let folder = parent.id;
+    parent.fx.push(daw_core::FxSlot::builtin(daw_core::Builtin::new("Compressor").unwrap()));
+    p.tracks.push(parent);
+    let mut synth = p.new_track();
+    let instrument = synth.id;
+    synth.parent = Some(folder);
+    synth.fx.push(daw_core::FxSlot::instrument(daw_core::Instrument::Synthesizer(Default::default())));
+    p.tracks.push(synth);
+    let mut live = p.new_track();
+    live.armed = true;
+    live.monitor = true;
+    live.input = daw_core::Input::Audio { channel: 0, stereo: false };
+    live.fx.push(daw_core::FxSlot::builtin(daw_core::Builtin::new("Compressor").unwrap()));
+    p.tracks.push(live);
+    let (mut engine, mut proc) = crate::Engine::offline(&p, 48_000);
+    proc.set_workers(0);
+    engine.sync(&p, |_| None);
+    let mut out = [0.0; 1024];
+    for _ in 0..120 {
+        assert_no_alloc::assert_no_alloc(|| proc.process(&mut out, 2));
+    }
+    assert!(proc.graph.monitoring);
+    for node in &proc.graph.nodes {
+        assert_eq!(node.idle.asleep, node.input.is_none());
+    }
+    engine.send_midi(instrument, [0x90, 60, 100]);
+    assert_no_alloc::assert_no_alloc(|| proc.process(&mut out, 2));
+    assert!(engine.feed().tracks[0][0] > 0.0);
+    assert!(proc.graph.nodes.iter().all(|n| !n.idle.asleep));
 }
 
 #[test]
