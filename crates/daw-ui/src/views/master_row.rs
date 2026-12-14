@@ -279,6 +279,41 @@ mod tests {
     }
 
     #[test]
+    fn master_preview_seeks_and_selects_time_without_inserting_items() {
+        use daw_core::settings::Clicked;
+        use super::super::arrange::secs_at;
+        let mut s = State::new();
+        crate::demo::midi(&mut s);
+        let mut rt = crate::cursor::window(s);
+        let [x, y, w, h] = crate::cursor::rect(&rt, "master-lane");
+        let (a, b, y) = (w * 0.043, w * 0.18, y + h / 2.);
+        let (start, end) = (secs_at(&rt.state, a), secs_at(&rt.state, b));
+        let counts = |s: &State| s.project.tracks.iter().map(|t| t.items.len()).collect::<Vec<_>>();
+        let before = counts(&rt.state);
+        click(&mut rt, [x + a, y], 0.1);
+        assert_eq!(rt.state.cursor, start);
+        assert!(rt.state.master_selected());
+        click(&mut rt, [x + a, y], 0.32);
+        assert_eq!(counts(&rt.state), before);
+        rt.pointer_down(x + b, y);
+        rt.frame(0.8);
+        rt.pointer_move(x + a, y);
+        rt.frame(0.9);
+        rt.pointer_up(x + a, y);
+        rt.frame(1.);
+        assert_eq!(rt.state.selection, Some((start, end)));
+        assert_eq!(rt.state.cursor, start);
+        assert_eq!(counts(&rt.state), before);
+        rt.state.playing = true;
+        for (time, seek) in [(1.5, false), (2., true)] {
+            *rt.state.settings.seek_on_click.on(Clicked::Tracks) = seek;
+            click(&mut rt, [x + b, y], time);
+            assert_eq!(rt.state.cursor, end);
+            assert_eq!(rt.state.cursor_apart, !seek);
+        }
+    }
+
+    #[test]
     fn clicking_the_master_selects_it_and_the_next_track_key_goes_down_to_track_one() {
         let mut s = State::new();
         crate::demo::items(&mut s);

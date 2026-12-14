@@ -181,12 +181,20 @@ pub(super) fn pinned_navigation(panel: El) -> El {
 
 pub(super) fn master_navigation(lane: El) -> El {
     lane.pointer_buttons([rune_ui::PointerButton::Primary, rune_ui::PointerButton::Middle])
-        .on_press(|s: &mut State| s.select_master())
         .on_secondary_press(|s: &mut State, at, tx| {
             s.select_master();
             super::menus::master_context(s, at, tx)
         })
         .on_drag(|s: &mut State, d: &mut Drag, tx: &mut Tx| {
+            if tx.button() == rune_ui::PointerButton::Primary {
+                if d.phase == Phase::Down {
+                    s.select_master();
+                    s.razor.clear();
+                }
+                // The overview is empty track space for navigation, even over
+                // a waveform or note. Never enter item draw or insertion modes.
+                return select_time(s, d, d.x, tx.mods(), Clicked::Tracks);
+            }
             if tx.button() != rune_ui::PointerButton::Middle { return; }
             let rows = super::shown(&s.project);
             if let Some(&id) = rows.first() {
@@ -268,7 +276,7 @@ fn marker_flag(s: &State, index: usize) -> El {
     let tone = s.project.markers[index].color.map_or_else(REC, rgb);
     row()
         .key(format!("marker-{index}"))
-        .motion(if held { Spring::snappy(0.14, 0.0) } else { Spring::snappy(0.32, 0.0) })
+        .motion(Spring::NONE)
         .absolute(pos_x(s, s.project.markers[index].position), MARKER_Y + s.project.markers[index].lane as f32 * RULER_LANE + 1.0)
         .h(RULER_LANE - 2.0)
         .px(5.0)
@@ -327,6 +335,7 @@ fn tempo_flag(s: &State, mark: super::marks::Mark, qn: f64, label: String) -> El
     };
     row()
         .key(key)
+        .motion(Spring::NONE)
         .absolute(x - w, tempo_y(s) + 1.0)
         .size(w + 2.0, RULER_LANE - 2.0)
         .pl(4.0)
@@ -387,14 +396,15 @@ pub fn ruler_menu(s: &State) -> PopupMenu {
 fn selection_x(s: &State) -> Option<(f32, f32)> {
     let (a, b) = s.selection?;
     let lane = s.lives.lane_width.get();
-    let (x0, x1) = (pos_x(s, a).max(0.0), pos_x(s, b).min(lane));
+    let (x0, x1) = (pos_x(s, a).max(0.0), pos_x(s, b).min(lane + s.lives.follow_pad.get()));
     (x1 > x0).then_some((x0, x1))
 }
 
 fn ruler(s: &State, lane: f32) -> El {
     let p = &s.project;
     let bars = s.bars;
-    let mut r = el().key("ruler").grow(1.0).h(header_h(s)).clip_rounded(0.0).fill(SIDE().alpha(0.6)).role("slider").label("Timeline: right click to set tempo or time signature (Shift ignores snap), click to move the cursor, drag to set loop points, drag the loop's edges or bar to change it, wheel or pinch to zoom, Ctrl-wheel to resize tracks, Alt-wheel to scroll across, Ctrl-Alt-wheel to scroll vertically. Above it, the region and marker lanes: drag to scroll, Shift adds a marker, Alt draws a region");
+    let ruler = el().key("ruler").grow(1.0).h(header_h(s)).clip_rounded(0.0).fill(SIDE().alpha(0.6)).role("slider").label("Timeline: right click to set tempo or time signature (Shift ignores snap), click to move the cursor, drag to set loop points, drag the loop's edges or bar to change it, wheel or pinch to zoom, Ctrl-wheel to resize tracks, Alt-wheel to scroll across, Ctrl-Alt-wheel to scroll vertically. Above it, the region and marker lanes: drag to scroll, Shift adds a marker, Alt draws a region");
+    let mut r = exact(el().absolute(0., 0.).size(lane + s.lives.follow_pad.get(), header_h(s)).live_offset(&s.lives.follow_offset));
     for k in 1..(3 + marker_lanes(s)) {
         r = r.child(el().absolute(0.0, k as f32 * RULER_LANE - 0.5).w_full().h(1.0).fill(fg(0.05)));
     }
@@ -412,7 +422,7 @@ fn ruler(s: &State, lane: f32) -> El {
         let picked = s.mark_picked(Mark::Region(k));
         let w = w.max(8.0);
         let edge = |end: bool| {
-            el().key(format!("region-{k}-{}", if end { "end" } else { "start" }))
+            el().key(format!("region-{k}-{}", if end { "end" } else { "start" })).motion(Spring::NONE)
                 .absolute(if end { w - EDGE / 2.0 } else { -EDGE / 2.0 }, 0.0)
                 .size(EDGE, RULER_LANE - 2.0)
                 .cursor(Cursor::ResizeEw)
@@ -422,7 +432,7 @@ fn ruler(s: &State, lane: f32) -> El {
         };
         r = r.child(
             row()
-                .key(format!("region-{k}"))
+                .key(format!("region-{k}")).motion(Spring::NONE)
                 .role("button")
                 .label(format!("Region {}: click to select, double click to loop it, drag to move it and its contents (Alt the region alone, Ctrl copies), Alt click removes, right click for more", g.name))
                 .on_drag(move |s: &mut State, d: &mut Drag, tx: &mut Tx| super::marks::drag(s, Mark::Region(k), None, d, tx))
@@ -446,14 +456,14 @@ fn ruler(s: &State, lane: f32) -> El {
         let loop_bar = el().absolute(0.0, 6.0).size((b - a).max(2.0), LOOP_H).radius(2.0);
         let loop_bar = if p.looping { loop_bar.fill(AMBER()).box_shadow(glow(AMBER(), 12.0, 0.7)) } else { loop_bar.fill(AMBER().alpha(0.45)) };
         let held = |x0: f32, y0: f32| move |s: &mut State, d: &mut Drag, tx: &mut Tx| {
-            d.x += x0;
+            d.x += x0 + s.lives.follow_offset.get()[0];
             d.y += y0;
             d.w = s.lives.lane_width.get();
             ruler_drag(s, d, tx);
         };
         let grabbing = matches!(s.loop_drag, Some(LoopDrag::Move { .. }));
         r = r.child(
-            el().key("loop-bar")
+            el().key("loop-bar").motion(Spring::NONE)
                 .absolute(a, loop_y(s) - 6.0)
                 .size((b - a).max(2.0), LOOP_H + 12.0)
                 .cursor(if grabbing { Cursor::Grabbing } else { Cursor::Grab })
@@ -464,7 +474,7 @@ fn ruler(s: &State, lane: f32) -> El {
         );
         for (k, x) in [a, b].into_iter().enumerate() {
             r = r.child(
-                el().key(format!("loop-edge-{k}"))
+                el().key(format!("loop-edge-{k}")).motion(Spring::NONE)
                     .absolute(x - EDGE, timeline_y(s))
                     .size(2.0 * EDGE, header_h(s) - timeline_y(s))
                     .cursor(Cursor::ResizeEw)
@@ -478,11 +488,12 @@ fn ruler(s: &State, lane: f32) -> El {
     let per = lane / bars;
     let step = [1usize, 2, 4, 8, 16, 32, 64].into_iter().find(|k| per * *k as f32 >= 28.0).unwrap_or(128);
     let first = (s.view.floor() as usize / step) * step;
-    let last = (s.view + bars as f64).ceil() as usize;
+    let last = padded_end(s).ceil() as usize;
     for bar in (first..=last).step_by(step) {
         let major = bar % (step * 4) == 0;
         r = r.child(
             row()
+                .key(format!("ruler-bar-{bar}")).motion(Spring::NONE)
                 .absolute(bar_x(s, bar as f64), timeline_y(s) + 8.0)
                 .h(14.0)
                 .gap(4.0)
@@ -500,11 +511,11 @@ fn ruler(s: &State, lane: f32) -> El {
                 if qn >= end - 1e-9 {
                     break;
                 }
-                r = r.child(el().absolute(bar_x(s, t.bar_at_qn(qn)), timeline_y(s) + 16.0).size(1.0, 6.0).fill(fg(0.08)));
+                r = r.child(el().motion(Spring::NONE).absolute(bar_x(s, t.bar_at_qn(qn)), timeline_y(s) + 16.0).size(1.0, 6.0).fill(fg(0.08)));
             }
         }
     }
-    let (first, last) = (p.tempo.bar_start(s.view), p.tempo.bar_start(s.view + bars as f64));
+    let (first, last) = (p.tempo.bar_start(s.view), p.tempo.bar_start(padded_end(s)));
     for (mark, qn, label) in tempo_marks(&p.tempo) {
         let at = p.tempo.secs_at(qn);
         if (first..=last + 1.0).contains(&at) {
@@ -516,7 +527,7 @@ fn ruler(s: &State, lane: f32) -> El {
             r = r.child(marker_flag(s, index));
         }
     }
-    r.on_drag(|s: &mut State, d: &mut Drag, tx: &mut Tx| ruler_drag(s, d, tx))
+    ruler.child(r).on_drag(|s: &mut State, d: &mut Drag, tx: &mut Tx| ruler_drag(s, d, tx))
         .on_secondary_press_local(|s: &mut State, at: PointerEvent, tx: &mut Tx| {
             use super::midi_extras::AskFor;
             let secs = if tx.mods().shift { secs_free(s, at.x) } else { secs_at(s, at.x) };
@@ -1504,7 +1515,9 @@ fn item_el(s: &State, t: &Track, index: usize, info: &RowInfo, rows: &Rc<[TrackI
     };
     let audible = info.audible;
     let layout = info.layout;
-    let x = pos_x(s, item.position);
+    // A virtual row can first appear midway through a live scroll.
+    // Its clips must use the same origin as the rows already on screen.
+    let x = pos_x(s, item.position) - s.lives.follow_offset.get()[0];
     let w = span_w(s, item.position, item.end()).max(6.0);
     let (y, h) = if layout.fixed > 0 { (5.0 + item.lane.min(layout.fixed as u16 - 1) as f32 * layout.fixed_h, layout.fixed_h - 4.0) } else { (5.0, layout.row_h - 10.0) };
     let name = item.take().map(|t| t.name.clone()).unwrap_or_default();
@@ -1516,7 +1529,7 @@ fn item_el(s: &State, t: &Track, index: usize, info: &RowInfo, rows: &Rc<[TrackI
     let wave_h = layout.wave_h;
     let inline = s.piano.inline == Some(item.id);
     let lane = s.lives.lane_width.get();
-    let visible = ((-x).clamp(0.0, w), (lane - x).clamp(0.0, w));
+    let visible = ((-x).clamp(0.0, w), (lane + s.lives.follow_pad.get() - x).clamp(0.0, w));
     let body: El = if inline && item.notes().is_some() {
         super::piano::inline_view(s, r, item, w, super::piano::INLINE_BODY_H, color)
     } else if let Some(path) = item.image_path() {
@@ -1532,7 +1545,7 @@ fn item_el(s: &State, t: &Track, index: usize, info: &RowInfo, rows: &Rc<[TrackI
         el().w_full().h(wave_h).child(memo(format!("clicks-{id}"), key, || canvas(crate::clicks::ticks(item, c, &s.project.tempo, (w, wave_h), (a, b), tone)).absolute(0.0, 0.0).size(w, wave_h)))
     } else if let Some(notes) = item.notes() {
         let tone = if live { peak_tone.mix(fg(1.0), 0.35) } else { peak_tone.alpha(0.5) };
-        let key = (w as i32, wave_h as i32, item.offset.to_bits(), item.length.to_bits(), tint, live, (item.looped, item.midi_length().map(f64::to_bits)), notes.len(), notes.iter().map(|n| n.start.to_bits() ^ (n.pitch as u64) << 3 ^ n.length.to_bits()).fold(0u64, |a, b| a.rotate_left(5) ^ b));
+        let key = (w.to_bits(), wave_h.to_bits(), item.offset.to_bits(), item.length.to_bits(), tint, live, (item.looped, item.midi_length().map(f64::to_bits)), notes.len(), notes.iter().map(|n| n.start.to_bits() ^ (n.pitch as u64) << 3 ^ n.length.to_bits()).fold(0u64, |a, b| a.rotate_left(5) ^ b));
         let tempo = &s.project.tempo;
         let key = (key, tempo_key(tempo));
         el().w_full().h(wave_h).child(memo(format!("notes-{id}"), key, || canvas(mini_roll(item, tempo, w, wave_h, tone)).absolute(0.0, 0.0).size(w, wave_h))).children(lyrics(item, tempo, w, wave_h, visible))
@@ -1550,10 +1563,10 @@ fn item_el(s: &State, t: &Track, index: usize, info: &RowInfo, rows: &Rc<[TrackI
             let warp = item.warp();
             let period = item.loop_period(clip.secs());
             let zoom = s.peaks_zoom;
-            let key = ((vw as i32, wave_h as i32, item.offset.to_bits(), item.length.to_bits(), span.0.to_bits(), span.1.to_bits(), tint, live, clip.frames(), warp.as_ref().map_or(0, |w| w.key())), item.channels.label(), clip.source_channels, period.map(f64::to_bits), zoom.to_bits());
+            let key = ((vw.to_bits(), wave_h.to_bits(), item.offset.to_bits(), item.length.to_bits(), span.0.to_bits(), span.1.to_bits(), tint, live, clip.frames(), warp.as_ref().map_or(0, |w| w.key())), item.channels.label(), clip.source_channels, period.map(f64::to_bits), zoom.to_bits());
             let tone = if live { peak_tone.mix(fg(1.0), 0.2) } else { peak_tone.alpha(0.5) };
             let thumbs = item.audio_path().filter(|p| daw_media::is_video(p)).and_then(|p| s.thumbs.get(p)).map(|strip| thumbnails(&strip, item, w, (a, b), wave_h, if live { 0.55 } else { 0.25 }));
-            el().w_full().h(wave_h).children(thumbs).child(memo(format!("wave-{id}"), (key, item.position.to_bits(), tempo_key(&s.project.tempo)), || canvas(waveform(&s.project.tempo, item.position, &clip.peaks, clip.rate, clip.source_channels, (item.offset, item.length, item.channels), warp.as_ref(), span, (vw, wave_h), tone, period, zoom)).absolute(a, 0.0).size(vw, wave_h)))
+            el().w_full().h(wave_h).children(thumbs).child(memo(format!("wave-{id}"), (key, item.position.to_bits(), tempo_key(&s.project.tempo)), || canvas(waveform(&s.project.tempo, item.position, &clip.peaks, clip.rate, clip.source_channels, (item.offset, item.length, item.channels), warp.as_ref(), span, (vw, wave_h), tone, period, zoom)).motion(Spring::NONE).absolute(a, 0.0).size(vw, wave_h)))
         }
         Some(Status::Failed(e)) => row().grow(1.0).px(8.0).center_y().child(text(format!("Missing: {e}")).font(TINY).color(REC()).truncate()),
         _ => match live_wave(s, t.id, Some((item.position, item.end())), x, wave_h, if live { peak_tone.mix(fg(1.0), 0.2) } else { peak_tone.alpha(0.5) }) {
@@ -1580,10 +1593,14 @@ fn item_el(s: &State, t: &Track, index: usize, info: &RowInfo, rows: &Rc<[TrackI
     let (fi, fo) = if dragging.is_some() { (item.fade_in, item.fade_out) } else { fades_now };
     let fi = span_w(s, item.position, item.position + fi).min(w);
     let fo = span_w(s, item.end() - fo, item.end()).min(w);
-    col()
-        .key(format!("item-{id}"))
+    let pad = s.lives.follow_pad.get();
+    let limit = (w - 54.).max(0.);
+    let pin_title = pad > 0. && x < pad && x + limit > 0. && limit > 0.;
+    let card = if s.playing && !pin_title && (32. ..=2048.).contains(&w) { col().cache() } else { col() };
+    card.key(format!("item-{id}"))
+        .live_offset(&s.lives.follow_offset)
         .motion(Spring::NONE)
-        .transition(Transition::opacity().combined(Transition::scale(0.96)))
+        .transition(if s.playing && s.settings.center_playhead { Transition::opacity() } else { Transition::opacity().combined(Transition::scale(0.96)) })
         .absolute(x, y)
         .size(w, h)
         .radius(7.0)
@@ -1607,11 +1624,18 @@ fn item_el(s: &State, t: &Track, index: usize, info: &RowInfo, rows: &Rc<[TrackI
                 .child(if s.renaming_item == Some(r) {
                     kit::field::rename(kit::field::inline_small("rename-item", &s.rename, |s: &mut State| &mut s.rename), |s: &mut State| s.finish_item_rename(), |s: &mut State| s.renaming_item = None)
                 } else {
-                    text(name).font(TINY).color(INK()).truncate()
+                    let label = text(name).font(TINY).color(INK()).truncate();
+                    if pin_title {
+                        let title = FollowTitle { x, limit, shift: rune_ui::Live::new([0., 0.]) };
+                        title.place(s.lives.follow_offset.get()[0]);
+                        let label = label.live_offset(&title.shift);
+                        s.lives.follow_titles.borrow_mut().push(title);
+                        label
+                    } else { label }
                 })
                 .children(item.muted.then(|| text("M").font(TINY).color(INK()))),
         )
-        .child(body)
+        .child(if pin_title && w <= 2048. { body.cache() } else { body })
         .children(loop_notches(s, item, w, h))
         .children(crate::correction::labels(s, r, item, x, body_h, BAR_H, |at| span_w(s, item.position, at)))
         .children(stretch_rates(s, item, w))
@@ -1670,8 +1694,8 @@ fn take_lanes(s: &State, r: ItemRef, item: &Item, x: f32, w: f32, lane_h: f32, c
             let (offset, mode, warp) = item.take_view(k);
             let period = item.looped.then(|| warp.as_ref().map_or(clip.secs(), |w| w.pos_at(clip.secs()))).filter(|p| *p > 1e-6);
             let zoom = s.peaks_zoom;
-            let key = ((vw as i32, lane_h as i32, offset.to_bits(), item.length.to_bits(), span.0.to_bits(), span.1.to_bits(), active, live, clip.frames(), warp.as_ref().map_or(0, |w| w.key())), mode.label(), clip.source_channels, period.map(f64::to_bits), zoom.to_bits());
-            strip = strip.child(memo(format!("lane-{}-{k}", item.id.0), (key, item.position.to_bits(), tempo_key(&s.project.tempo)), || canvas(waveform(&s.project.tempo, item.position, &clip.peaks, clip.rate, clip.source_channels, (offset, item.length, mode), warp.as_ref(), span, (vw, lane_h), tone, period, zoom)).absolute(a, 0.0).size(vw, lane_h)));
+            let key = ((vw.to_bits(), lane_h.to_bits(), offset.to_bits(), item.length.to_bits(), span.0.to_bits(), span.1.to_bits(), active, live, clip.frames(), warp.as_ref().map_or(0, |w| w.key())), mode.label(), clip.source_channels, period.map(f64::to_bits), zoom.to_bits());
+            strip = strip.child(memo(format!("lane-{}-{k}", item.id.0), (key, item.position.to_bits(), tempo_key(&s.project.tempo)), || canvas(waveform(&s.project.tempo, item.position, &clip.peaks, clip.rate, clip.source_channels, (offset, item.length, mode), warp.as_ref(), span, (vw, lane_h), tone, period, zoom)).motion(Spring::NONE).absolute(a, 0.0).size(vw, lane_h)));
         }
         if let Some(moves) = s.timing_moves(item, k) {
             let mut marks = Shape::new();
@@ -1682,7 +1706,7 @@ fn take_lanes(s: &State, r: ItemRef, item: &Item, x: f32, w: f32, lane_h: f32, c
                 marks = marks.rect([start, 0.0, 1.0, lane_h], AMBER())
                     .rect([goal, 0.0, 1.5, lane_h], if held { AMBER() } else { TEAL() });
             }
-            strip = strip.child(canvas(marks.view_box(vw, lane_h)).absolute(a, 0.0).size(vw, lane_h));
+            strip = strip.child(canvas(marks.view_box(vw, lane_h)).motion(Spring::NONE).absolute(a, 0.0).size(vw, lane_h));
         }
         strip = strip.child(text(format!("{}", k + 1)).font(TINY).color(if active { TEXT() } else { FAINT() }).absolute(a + 4.0, 0.0));
         strip
@@ -3108,42 +3132,25 @@ fn drop_ghost(s: &State, key: &str, path: &std::path::Path, at: f64, x_offset: f
     )
 }
 
-/// Draw only the visible parts of hidden audio. No item controls or drag handlers.
-fn folder_audio(s: &State, folder: &Track, children: &[usize], mut lane: El) -> El {
-    let width = s.lives.lane_width.get();
-    let height = base_h(folder) - 8.0;
-    let bands = children.len().min((height / 8.0) as usize).max(1);
-    let h = height / bands as f32;
-    for (index, &child) in children.iter().enumerate() {
-        let Some(t) = s.project.tracks.get(child) else { continue };
-        let y = 4.0 + (index % bands) as f32 * h;
-        for item in &t.items {
-            let x = x_of(s, item.position);
-            let end = x_of(s, item.end());
-            if end <= 0.0 || x >= width || end <= x { continue }
-            let Some(path) = item.source_key() else { continue };
-            let left = x.max(0.0);
-            let right = end.min(width);
-            let w = (right - left).max(1.0);
-            let color = track_rgb(t.color.or(folder.color));
-            let live = t.plays(item) && !t.mute;
-            let mut ghost = el().key(format!("folder-ghost-{}-{}", t.id.0, item.id.0)).absolute(left, y).size(w, h - 1.0).radius(2.0).fill(color.alpha(if live { 0.10 } else { 0.04 }));
-            if let Some(Status::Ready(clip)) = s.media.status(&path) {
-                let span = (((left - x) / (end - x)) as f64, ((right - x) / (end - x)) as f64);
-                let warp = item.warp();
-                let period = item.loop_period(clip.secs());
-                let zoom = s.peaks_zoom;
-                let key = ((w.to_bits(), h.to_bits(), item.offset.to_bits(), item.length.to_bits(), span.0.to_bits(), span.1.to_bits()),
-                    t.color, folder.color, live, clip.frames(), warp.as_ref().map_or(0, |w| w.key()), item.channels.label(), period.map(f64::to_bits), zoom.to_bits(), std::sync::Arc::as_ptr(&clip) as usize);
-                let tone = color.alpha(if live { 0.42 } else { 0.17 });
-                ghost = ghost.child(memo(format!("folder-wave-{}-{}", t.id.0, item.id.0), (key, item.position.to_bits(), tempo_key(&s.project.tempo)), || {
-                    canvas(waveform(&s.project.tempo, item.position, &clip.peaks, clip.rate, clip.source_channels, (item.offset, item.length, item.channels), warp.as_ref(), span, (w, h - 1.0), tone, period, zoom)).size(w, h - 1.0)
-                }));
-            }
-            lane = lane.child(ghost);
+/// Geometry that depends on edits, not the viewport. Keep this on the
+/// UI thread and compute fades only for tracks the virtual list mounts.
+#[derive(Default)]
+pub(crate) struct ArrangeCache {
+    revision: Option<(u64, bool)>,
+    fades: HashMap<TrackId, Rc<[(f64, f64)]>>,
+    folders: Option<Rc<HashMap<TrackId, Vec<usize>>>>,
+    end: Option<f64>,
+}
+
+impl State {
+    fn timeline_cache(&self) -> std::cell::RefMut<'_, ArrangeCache> {
+        let mut cache = self.lives.arrange_cache.borrow_mut();
+        let revision = Some((self.changes, self.project.auto_crossfade));
+        if cache.revision != revision {
+            *cache = ArrangeCache { revision, ..Default::default() };
         }
+        cache
     }
-    lane
 }
 
 fn lane(s: &State, t: &Track, info: &RowInfo, rows: &Rc<[TrackId]>, dragged: Option<&Dragged>, children: &[usize]) -> El {
@@ -3153,15 +3160,10 @@ fn lane(s: &State, t: &Track, info: &RowInfo, rows: &Rc<[TrackId]>, dragged: Opt
     let target = landing().next().is_some();
     let tint = if target { color.alpha(0.08) } else if s.track_selected(id) { color.alpha(0.05) } else { fg(0.0) };
     let mut l = el().key(format!("lane-{}", id.0)).grow(1.0).h_full().clip_rounded(0.0).fill(tint);
-    if info.folder && t.collapsed {
-        l = folder_audio(s, t, children, l);
-        if children.iter().any(|&i| s.project.tracks[i].items.iter().any(|item| item.notes().is_some())) {
-            l = l.child(overview::tiles(s, base_h(t), overview::Source::Folder(t.id, children)));
-        }
-    } else if info.folder {
-        l = l.child(el().absolute(0.0, base_h(t) / 2.0 - 2.0).w_full().h(4.0).radius(2.0).fill(color.alpha(0.12)));
+    if info.folder && !children.is_empty() {
+        l = l.child(overview::tiles(s, base_h(t), overview::Source::Folder(t.id, children)));
     }
-    let (first, last) = (s.project.tempo.bar_start(s.view), s.project.tempo.bar_start(s.view + s.bars as f64));
+    let (first, last) = (s.project.tempo.bar_start(s.view), s.project.tempo.bar_start(padded_end(s)));
     if let Some((_, a, b)) = s.midi_draw.filter(|d| d.0 == id) {
         let (x0, x1) = (x_of(s, a.min(b)), x_of(s, a.max(b)));
         l = l.child(
@@ -3173,7 +3175,14 @@ fn lane(s: &State, t: &Track, info: &RowInfo, rows: &Rc<[TrackId]>, dragged: Opt
                 .border(1.5, VIOLET().alpha(0.8)),
         );
     }
-    let fades = t.fades_with(s.project.auto_crossfade);
+    let fades = if s.playing {
+        let mut cache = s.timeline_cache();
+        let entry = cache.fades.entry(id).or_default();
+        if entry.len() != t.items.len() { *entry = t.fades_with(s.project.auto_crossfade).into(); }
+        entry.clone()
+    } else {
+        t.fades_with(s.project.auto_crossfade).into()
+    };
     if let Some(f) = &t.fixed_lanes {
         for k in 1..f.lanes.len() {
             l = l.child(el().absolute(0.0, 5.0 + k as f32 * info.layout.fixed_h - 2.0).w_full().h(1.0).fill(fg(0.06)));
@@ -3676,6 +3685,8 @@ fn track_row(s: &State, t: &Track, rows: &Rc<[TrackId]>, info: &RowInfo, dragged
     let id = t.id;
     let index = info.shown;
     let row_h = info.layout.row_h;
+    // Curves and comp overlays are clipped to the current viewport.
+    if t.show_automation || t.fixed_lanes.is_some() { s.lives.follow_pad.set(0.); }
     let row = row()
         .key(format!("track-{}", id.0))
         .w_full()
@@ -3865,7 +3876,51 @@ fn snap_button(s: &State) -> El {
         .child(crate::grid::feel_selector(grid.feel, true, |s, feel| s.grid.feel = feel))
 }
 
+/// Keep a long clip's label at the left edge as its start moves off screen.
+pub(crate) struct FollowTitle {
+    x: f32,
+    limit: f32,
+    shift: rune_ui::Live<[f32; 2]>,
+}
+
+impl FollowTitle {
+    fn place(&self, dx: f32) {
+        let shift = (-self.x - dx).clamp(0., self.limit) - (-self.x).clamp(0., self.limit);
+        self.shift.set([shift, 0.]);
+    }
+}
+
+// Scroll the existing scene as one unit while the newly exposed part is
+// still covered. At a boundary rebuild just the arranger at the new origin.
+pub(crate) fn move_viewport(s: &State) -> bool {
+    let dx = bar_x(s, s.lives.follow_origin.get());
+    if dx <= 0. && -dx < s.lives.follow_pad.get() && s.lives.timeline.is_mounted() {
+        s.lives.follow_offset.set([dx, 0.]);
+        for title in s.lives.follow_titles.borrow().iter() { title.place(dx); }
+        let width = s.lives.lane_width.get();
+        let span = span_bars(s);
+        let w = ((s.bars as f64 / span) as f32 * width).clamp(24., width.max(24.));
+        let thumb = |bar: f64| ((bar / span) as f32 * width).min(width - w);
+        s.lives.follow_thumb.set([thumb(s.view) - thumb(s.lives.follow_origin.get()), 0.]);
+        true
+    } else {
+        s.lives.timeline.invalidate()
+    }
+}
+
+fn padded_end(s: &State) -> f64 {
+    s.view + f64::from(s.bars) * (1. + f64::from(s.lives.follow_pad.get() / s.lives.lane_width.get().max(1.)))
+}
+
 pub fn view(s: &State, height: f32) -> El {
+    s.lives.follow_origin.set(s.view);
+    s.lives.follow_titles.borrow_mut().clear();
+    s.lives.follow_thumb.set([0., 0.]);
+    s.lives.follow_offset.set([0., 0.]);
+    let glide = s.playing && s.settings.center_playhead && !s.is_recording() && s.collab.is_none()
+        && !s.settings.show_tempo && s.razor.is_empty() && !s.project.master.show_automation
+        && s.piano.inline.is_none() && s.pending.is_empty() && s.drop_hover.is_none() && s.midi_draw.is_none();
+    s.lives.follow_pad.set(if glide { (s.lives.lane_width.get() * 0.2).min(128.) } else { 0. });
     let p = &s.project;
     let width = s.lives.lane_width.get();
     let header_row = row()
@@ -3886,7 +3941,8 @@ pub fn view(s: &State, height: f32) -> El {
     let routing = p.routing();
     let rows: Vec<TrackId> = super::order_in(s, &routing);
     let audible = mix::audible_all(&routing);
-    let shown: HashMap<TrackId, usize> = super::listed(s, &routing, super::DragFrom::Arrange).into_iter().enumerate().map(|(k, id)| (id, k)).collect();
+    let listed = s.track_drag.map(|_| super::listed(s, &routing, super::DragFrom::Arrange));
+    let shown: HashMap<TrackId, usize> = listed.as_ref().unwrap_or(&rows).iter().copied().enumerate().map(|(k, id)| (id, k)).collect();
     let info = |id: TrackId| {
         let index = routing.index(id);
         RowInfo {
@@ -3898,16 +3954,20 @@ pub fn view(s: &State, height: f32) -> El {
             layout: routing.track(id).map_or(RowLayout { wave_h: ROW_H - 28.0, takes: 0, lane_h: 0.0, row_h: ROW_H, track_h: ROW_H, fixed: 0, fixed_h: 0.0 }, |t| RowLayout::of(s, t)),
         }
     };
-    let mut hidden_media: HashMap<TrackId, Vec<usize>> = HashMap::new();
-    if p.tracks.iter().any(|t| t.collapsed) {
-        for (index, t) in p.tracks.iter().enumerate() {
-            if t.items.iter().any(|item| item.audio_path().is_some() || item.notes().is_some())
-                && let Some(folder) = routing.ancestors(t.id).filter(|&id| routing.track(id).is_some_and(|p| p.collapsed)).last()
-            {
-                hidden_media.entry(folder).or_default().push(index);
+    let folder_media = if s.settings.hide_parent_audio_preview && s.settings.hide_parent_midi_preview {
+        Rc::default()
+    } else {
+        s.timeline_cache().folders.get_or_insert_with(|| {
+            let mut folders: HashMap<TrackId, Vec<usize>> = HashMap::new();
+            for (index, t) in p.tracks.iter().enumerate() {
+                if t.parent.is_none() || t.items.is_empty() { continue; }
+                for folder in routing.ancestors(t.id) {
+                    folders.entry(folder).or_default().push(index);
+                }
             }
-        }
-    }
+            Rc::new(folders)
+        }).clone()
+    };
     let infos: Rc<[RowInfo]> = rows.iter().map(|&id| info(id)).collect();
     let heights: Vec<f32> = infos.iter().map(|i| i.layout.track_h).collect();
     let rows_h: f32 = heights.iter().sum();
@@ -3982,7 +4042,7 @@ pub fn view(s: &State, height: f32) -> El {
         ids.len(),
         ROW_H,
         move |_: &State, i| format!("row-{}", keys[i].0).into(),
-        move |s: &State, i| s.project.tracks.get(infos[i].index).filter(|t| t.id == ids[i]).map_or_else(el, |t| track_row(s, t, &ids, &infos[i], (*dragged).as_ref(), hidden_media.get(&t.id).map_or(&[], Vec::as_slice))),
+        move |s: &State, i| s.project.tracks.get(infos[i].index).filter(|t| t.id == ids[i]).map_or_else(el, |t| track_row(s, t, &ids, &infos[i], (*dragged).as_ref(), folder_media.get(&t.id).map_or(&[], Vec::as_slice))),
     ).virtual_rows_version(&version[..]);
     let rows_y = s.lives.rows_y.clone();
     let rows = col()
@@ -4005,7 +4065,13 @@ pub fn view(s: &State, height: f32) -> El {
     let grid_h = (height - header_h(s) - 1.0).max(rows_h + tempo_h + master_h);
     let bars = s.bars;
     let step = step_of(p, s.grid, width, bars, s.view);
-    let grid_key = (width as i32, grid_h as i32, s.view.to_bits(), bars.to_bits(), step_key(step), tempo_key(&p.tempo));
+    // One extra quarter-screen covers grid quantization, another lets
+    // the live offset advance without exposing the edge of the canvas.
+    let quarter = f64::from(bars) / 4.;
+    let origin = (s.view / quarter).floor() * quarter;
+    let grid_x = bar_x(s, origin);
+    let visible_h = (height - header_h(s)).max(1.);
+    let grid_key = (width.to_bits(), visible_h.to_bits(), origin.to_bits(), bars.to_bits(), step_key(step), tempo_key(&p.tempo));
     let play_color = CYAN();
     let head = Shape::new().fill(vec![[0.0, 0.0], [14.0, 0.0], [7.0, 12.0]], play_color).view_box(14.0, 12.0);
     let playhead = el()
@@ -4024,7 +4090,7 @@ pub fn view(s: &State, height: f32) -> El {
                 .child(canvas(head).absolute(7.0, 4.0).size(14.0, 12.0))
                 .on_drag(cursor_handle_drag),
         );
-    let cursor_x = PANEL_W + pos_x(s, s.cursor);
+    let cursor_x = pos_x(s, s.cursor);
 
     el().key("arrange")
         .grow(1.0)
@@ -4034,29 +4100,33 @@ pub fn view(s: &State, height: f32) -> El {
         .children((s.settings.ambient && !crate::theme::low_effects()).then(|| {
             el().key("ambient").absolute(PANEL_W, header_h(s)).size(width, grid_h).fill(fg(0.0)).shader(crate::shaders::background(&s.lives.pulse, [CYAN(), VIOLET()], s.playing))
         }))
-        .child(memo("grid", grid_key, || canvas(grid(p, width, grid_h, s.view, bars, step)).absolute(PANEL_W, header_h(s)).size(width, grid_h)))
+        .child(exact(el().absolute(PANEL_W, header_h(s)).size(width, visible_h).clip_rounded(0.))
+            .child(exact(el().absolute(grid_x, 0.).live_offset(&s.lives.follow_offset).size(width * 1.5, visible_h))
+                .child(memo("grid", grid_key, || exact(canvas(grid(p, width * 1.5, visible_h, origin, bars * 1.5, step)).cache().size(width * 1.5, visible_h))))))
+        .child(exact(el().absolute(PANEL_W, header_h(s)).size(width, visible_h).clip_rounded(0.))
         .children(selection_x(s).map(|(x0, x1)| {
             el().key("selection")
                 .motion(Spring::NONE)
-                .absolute(PANEL_W + x0, header_h(s))
+                .absolute(x0, 0.).live_offset(&s.lives.follow_offset)
                 .size(x1 - x0, grid_h)
                 .fill(CYAN().alpha(0.06))
                 .child(el().absolute(0.0, 0.0).size(1.0, grid_h).fill(CYAN().alpha(0.5)))
                 .child(el().absolute(x1 - x0 - 1.0, 0.0).size(1.0, grid_h).fill(CYAN().alpha(0.5)))
-        }))
+        })))
         .child(col().w_full().h_full().child(header_row).child(el().w_full().h(1.0).fill(fg(0.07))).children(tempo_lane).children(master_row).child(rows).child(across_bar(s, width)))
+        .child(exact(el().absolute(PANEL_W, header_h(s)).size(width, visible_h).clip_rounded(0.))
         .children((0..p.markers.len()).filter_map(|i| {
             let x = pos_x(s, p.markers[i].position);
-            (0.0..=width).contains(&x).then(|| exact(el().key(format!("marker-line-{i}")).absolute(PANEL_W + x, header_h(s)).size(1.0, grid_h).fill(REC().alpha(0.4))))
+            (0.0..=width + s.lives.follow_pad.get()).contains(&x).then(|| exact(el().key(format!("marker-line-{i}")).absolute(x, 0.).live_offset(&s.lives.follow_offset).size(1.0, grid_h).fill(REC().alpha(0.4))))
         }))
-        .children((cursor_x >= PANEL_W).then(|| exact(el().key("edit-cursor").absolute(cursor_x, header_h(s)).size(1.0, grid_h).fill(fg(0.22)))))
+        .children((cursor_x >= 0.).then(|| exact(el().key("edit-cursor").absolute(cursor_x, 0.).live_offset(&s.lives.follow_offset).size(1.0, grid_h).fill(fg(0.22))))))
         .children(others(s, width, grid_h))
         .child(playhead)
 }
 
 /// How long the timeline's scroll range is in bars: the project with room after it, or what's shown.
 fn span_bars(s: &State) -> f64 {
-    let end = s.project.tempo.to_bars(s.project.end()) * 1.1 + 4.0;
+    let end = *s.timeline_cache().end.get_or_insert_with(|| s.project.tempo.to_bars(s.project.end()) * 1.1 + 4.0);
     end.max(s.view + s.bars as f64)
 }
 
@@ -4095,7 +4165,7 @@ fn across_bar(s: &State, width: f32) -> El {
                 }
                 tx.instant();
             })
-            .child(exact(el().key("across-thumb").absolute(x, 2.0).size(w, ACROSS_H - 4.0).radius(5.0).fill(fg(if held { 0.7 } else { 0.42 })).hover_fill(fg(0.7)))),
+            .child(exact(el().key("across-thumb").live_offset(&s.lives.follow_thumb).absolute(x, 2.0).size(w, ACROSS_H - 4.0).radius(5.0).fill(fg(if held { 0.7 } else { 0.42 })).hover_fill(fg(0.7)))),
     )
 }
 
@@ -4264,7 +4334,9 @@ mod tests {
             let mut rt = crate::cursor::window(s);
             rt.frame(0.5);
             rt.frame(0.6);
-            assert_eq!(rt.elements().iter().filter(|e| e.key.as_deref().is_some_and(|k| k.starts_with("folder-ghost-"))).count(), usize::from(folded));
+            let preview = |id: TrackId| rt.elements().iter().any(|e| e.key.as_deref() == Some(&format!("folder-mix-{}-position-0", id.0)));
+            assert!(preview(parent));
+            assert_eq!(preview(child), !folded);
             for id in if folded { vec![parent] } else { vec![parent, child, leaf] } {
                 let rect = |name| crate::cursor::rect(&rt, &format!("{name}-{}", id.0));
                 let (timing, arm) = (rect("track-timing"), rect("arm"));

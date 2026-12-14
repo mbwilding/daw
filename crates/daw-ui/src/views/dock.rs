@@ -13,13 +13,13 @@ const SPECTRUM_HZ: [(f32, &str); 10] = [(20.0, "20"), (50.0, "50"), (100.0, "100
 const AXIS_W: f32 = 30.0;
 
 pub(crate) const WAVE_COLUMNS: usize = 1024;
-const WAVE_DEFAULT: u8 = 3;
+pub(super) const WAVE_DEFAULT: u8 = 3;
 
 pub(crate) fn wave_mono(s: &State) -> bool {
     s.settings.master_wave_mono || s.project.master.mono != daw_core::strip::MonoMode::Stereo
 }
 
-const WAVE_WINDOWS: [u8; 5] = [1, 3, 5, 10, 20];
+pub(super) const WAVE_WINDOWS: [u8; 5] = [1, 3, 5, 10, 20];
 
 pub(crate) fn wave_seconds(choice: Option<u8>) -> u8 {
     choice.filter(|v| WAVE_WINDOWS.contains(v)).unwrap_or(WAVE_DEFAULT)

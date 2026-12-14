@@ -112,6 +112,9 @@ pub const PREFERENCES: &[Page] = &[
     Page { name: "Editing behavior", child: false, rows: editing },
     Page { name: "Mouse modifiers", child: true, rows: mouse },
     Page { name: "Appearance", child: false, rows: appearance },
+    Page { name: "Track previews", child: true, rows: previews },
+    Page { name: "Tuner", child: false, rows: tuner },
+    Page { name: "Analyzer", child: false, rows: analyzer },
     Page { name: "Control/OSC/web", child: false, rows: crate::surfaces::rows },
     Page { name: "Plug-ins", child: false, rows: plugins },
     Page { name: "Video", child: false, rows: video_window },
@@ -173,6 +176,8 @@ fn audio(s: &State) -> Vec<Row> {
         Row::Note("The device, sample rate, buffer size and channel names apply when you press Apply in the device window, which reopens the device."),
         Row::Group("Metronome"),
         button("metronome-settings", "Metronome and pre-roll settings…"),
+        Row::Group("Playback"),
+        toggle("center-playhead", "Center and follow the playhead during playback", s.settings.center_playhead),
         Row::Group("Seek playback when clicked"),
         toggle("seek-click-ruler", "Ruler", s.settings.seek_on_click.ruler),
         toggle("seek-click-items", "Media items", s.settings.seek_on_click.items),
@@ -227,6 +232,41 @@ fn mouse(s: &State) -> Vec<Row> {
             std::iter::once(Row::Group(p.name)).chain(combos)
         }));
     rows
+}
+
+fn previews(s: &State) -> Vec<Row> {
+    vec![
+        toggle("toggle-master-audio-preview", "Master audio waveform", !s.settings.hide_master_audio_preview),
+        toggle("toggle-master-midi-preview", "Master MIDI notes", !s.settings.hide_master_midi_preview),
+        toggle("toggle-parent-audio-preview", "Parent track audio waveform", !s.settings.hide_parent_audio_preview),
+        toggle("toggle-parent-midi-preview", "Parent track MIDI notes", !s.settings.hide_parent_midi_preview),
+    ]
+}
+
+fn tuner(s: &State) -> Vec<Row> {
+    let count = s.engine.as_ref().map_or(0, |e| e.input_channels());
+    let selected = s.settings.tuner_input.unwrap_or(0);
+    let inputs = (0..count).fold(PopupMenu::new().item(PopupItem::new("tuner-setting-off", "Off").checked(!s.tuning())), |m, i| {
+        m.item(PopupItem::new(format!("tuner-setting-{i}"), crate::tuner::label(s, i)).checked(s.tuning() && i == selected))
+    });
+    let tolerance = s.settings.tuner_tolerance.unwrap_or(crate::tuner::DEFAULT_TOLERANCE);
+    let reference = s.settings.tuner_reference.unwrap_or(440);
+    vec![
+        toggle("show-tuner", "Show tuner in the top bar", !s.settings.hide_tuner),
+        choice("Tuner input", inputs),
+        choice("Tuner tolerance", (0..=25).fold(PopupMenu::new(), |m, i| m.item(PopupItem::new(format!("tuner-setting-tol-{i}"), format!("{i} cents")).checked(i == tolerance)))),
+        choice("Tuner A4 reference", (430..=450).fold(PopupMenu::new(), |m, i| m.item(PopupItem::new(format!("tuner-setting-a-{i}"), format!("{i} Hz")).checked(i == reference)))),
+    ]
+}
+
+fn analyzer(s: &State) -> Vec<Row> {
+    let seconds = super::dock::wave_seconds(s.settings.master_wave_seconds);
+    vec![
+        choice("Master waveform duration", super::dock::WAVE_WINDOWS.into_iter().fold(PopupMenu::new(), |m, n| m.item(PopupItem::new(format!("wave-seconds-{n}"), format!("{n} seconds")).checked(n == seconds)))),
+        toggle("wave-mono", "Sum master waveform to mono", s.settings.master_wave_mono),
+        toggle("wave-colors", "Color waveform by frequency", !s.settings.plain_waveform),
+        toggle("image-colors", "Color stereo image by frequency", !s.settings.plain_stereo_image),
+    ]
 }
 
 fn appearance(s: &State) -> Vec<Row> {
@@ -521,22 +561,30 @@ fn new_field(value: &str, secret: bool) -> TextEdit {
 
 /// What's typed in field `id`, starting from `value`.
 fn field_edit<'a>(s: &'a mut State, id: &str, value: &str, secret: bool) -> &'a mut TextEdit {
-    let p = s.prefs.get_or_insert_with(|| Prefs { window: Window::Preferences, page: 0, search: TextEdit::default(), fields: Vec::new(), undo: Undo::History(0) });
-    let k = match p.fields.iter().position(|(f, _)| f == id) {
+    let fields = if let Some(a) = s.actions.as_mut().filter(|a| a.settings) {
+        &mut a.fields
+    } else {
+        &mut s.prefs.get_or_insert_with(|| Prefs { window: Window::Preferences, page: 0, search: TextEdit::default(), fields: Vec::new(), undo: Undo::History(0) }).fields
+    };
+    let k = match fields.iter().position(|(f, _)| f == id) {
         Some(k) => k,
         None => {
-            p.fields.push((id.to_string(), new_field(value, secret)));
-            p.fields.len() - 1
+            fields.push((id.to_string(), new_field(value, secret)));
+            fields.len() - 1
         }
     };
-    &mut p.fields[k].1
+    &mut fields[k].1
 }
 
 /// Run field `id`'s command with what was typed in it, if it changed.
 fn field_done(s: &mut State, id: &str, value: &str, tx: &mut Tx) {
-    let Some(p) = s.prefs.as_mut() else { return };
-    let Some(k) = p.fields.iter().position(|(f, _)| f == id) else { return };
-    let typed = p.fields.remove(k).1.text.clone();
+    let fields = if let Some(a) = s.actions.as_mut().filter(|a| a.settings) {
+        &mut a.fields
+    } else if let Some(p) = s.prefs.as_mut() {
+        &mut p.fields
+    } else { return };
+    let Some(k) = fields.iter().position(|(f, _)| f == id) else { return };
+    let typed = fields.remove(k).1.text.clone();
     if let Some(group) = folder_id(id) {
         let paths: Vec<_> = typed.split(';').map(|part| part.trim().trim_matches('"')).filter(|part| !part.is_empty()).map(PathBuf::from).collect();
         if paths.iter().any(|path| !path.is_absolute()) {
@@ -551,9 +599,62 @@ fn field_done(s: &mut State, id: &str, value: &str, tx: &mut Tx) {
     }
 }
 
-/// Whether `row` answers `query`, lower case: its title or its page's name holds it.
-fn matches(page: &Page, row: &Row, query: &str) -> bool {
-    !matches!(row, Row::Group(_) | Row::Note(_) | Row::Text(_)) && (row.title().to_lowercase().contains(query) || page.name.to_lowercase().contains(query))
+// Match words in any order, including options in a right-click menu.
+// Never index the contents of fields (which may contain secrets).
+fn search_rows(s: &State, page: &Page, query: &str) -> Vec<Row> {
+    let mut group = "";
+    let mut heading = None;
+    let mut hits = Vec::new();
+    for row in (page.rows)(s) {
+        if let Row::Group(name) = row {
+            group = name;
+            heading = Some(name);
+        } else if matches(page, group, &row, query) {
+            if let Some(name) = heading.take() && name != page.name { hits.push(Row::Group(name)); }
+            hits.push(row);
+        }
+    }
+    hits
+}
+
+fn matches(page: &Page, group: &str, row: &Row, query: &str) -> bool {
+    if matches!(row, Row::Group(_) | Row::Note(_) | Row::Text(_)) { return false; }
+    let aliases = match row {
+        Row::Button { id, .. } if id == "audio-settings" => "asio driver buffer size sample rate input output channel names",
+        Row::Toggle { id, .. } if id == "wheel-adjusts" => "scroll dial knob",
+        Row::Toggle { id, .. } if id.starts_with("toggle-parent-") => "folder children",
+        _ => "",
+    };
+    let title = format!("{} {group} {} {aliases}", page.name, row.title()).to_lowercase();
+    query.split_whitespace().all(|word| title.contains(word) || match row {
+        Row::Choice { menu, .. } => menu.entries().iter().any(|e| matches!(e, PopupEntry::Item(i) if i.title().to_lowercase().contains(word))),
+        Row::Toggle { id, .. } | Row::Button { id, .. } | Row::Field { id, .. } => id.contains(word),
+        _ => false,
+    })
+}
+
+pub(super) fn inline_results(s: &State, a: &super::actions::Actions) -> El {
+    let query = a.query.text.trim().to_lowercase();
+    let mut body = col().w_full().gap(8.).padding(10.);
+    if query.is_empty() {
+        return body.child(text("Search for a setting to change it here. Try track previews, tuner or mouse wheel.").font(BODY).color(DIM()).wrap());
+    }
+    let mut count = 0;
+    for window in [Window::Preferences, Window::Project] {
+        for page in window.pages() {
+            let mut heading = true;
+            for r in search_rows(s, page, &query) {
+                if heading {
+                    body = body.child(kit::label(&format!("{} / {}", window.title(), page.name)).pt(8.));
+                    heading = false;
+                }
+                count += 1;
+                body = body.children(row_el(s, &a.fields, r, count));
+            }
+        }
+    }
+    if count == 0 { body = body.child(text("No setting matches").font(SMALL).color(DIM())); }
+    body
 }
 
 fn pick(s: &mut State, id: &str, tx: &mut Tx) {
@@ -561,11 +662,11 @@ fn pick(s: &mut State, id: &str, tx: &mut Tx) {
 }
 
 /// A row's controls: a tick, a dropdown, a button or a field, each running its command.
-fn row_el(s: &State, p: &Prefs, r: Row, n: usize) -> Option<El> {
+fn row_el(s: &State, fields: &[(String, TextEdit)], r: Row, n: usize) -> Option<El> {
     Some(match r {
         Row::Field { id, title, value, secret } => {
             let shown;
-            let edit = match p.fields.iter().find(|(f, _)| *f == id) {
+            let edit = match fields.iter().find(|(f, _)| *f == id) {
                 Some((_, e)) => e,
                 None => {
                     shown = new_field(&value, secret);
@@ -625,7 +726,10 @@ fn row_el(s: &State, p: &Prefs, r: Row, n: usize) -> Option<El> {
         }
         Row::Button { id, title, enabled } => {
             let b = kit::text_button(&format!("pref-{id}"), &title, None);
-            let b = if enabled { b.on_press(move |s: &mut State, tx: &mut Tx| pick(s, &id, tx)) } else { b.opacity(0.45) };
+            let b = if enabled { b.on_press(move |s: &mut State, tx: &mut Tx| {
+                if s.actions.as_ref().is_some_and(|a| a.settings) { s.actions = None; }
+                pick(s, &id, tx)
+            }) } else { b.opacity(0.45) };
             row().child(b)
         }
         Row::Choice { title, menu, enabled } => {
@@ -664,7 +768,7 @@ pub fn view(s: &State, p: &Prefs) -> El {
     let searching = !query.is_empty();
     let list = pages.iter().enumerate().fold(col().gap(2.0), |l, (i, page)| {
         let on = !searching && i == p.page;
-        let hits = !searching || (page.rows)(s).iter().any(|r| matches(page, r, &query));
+        let hits = !searching || !search_rows(s, page, &query).is_empty();
         l.child(
             row()
                 .key(format!("{}-page-{i}", p.window.key()))
@@ -692,7 +796,7 @@ pub fn view(s: &State, p: &Prefs) -> El {
     if searching {
         let mut any = false;
         for page in pages {
-            let rows: Vec<Row> = (page.rows)(s).into_iter().filter(|r| matches(page, r, &query)).collect();
+            let rows: Vec<Row> = search_rows(s, page, &query);
             if rows.is_empty() {
                 continue;
             }
@@ -700,7 +804,7 @@ pub fn view(s: &State, p: &Prefs) -> El {
             body = body.child(kit::label(page.name).pt(if n == 0 { 0.0 } else { 10.0 }));
             for r in rows {
                 n += 1;
-                body = body.children(row_el(s, p, r, n));
+                body = body.children(row_el(s, &p.fields, r, n));
             }
         }
         if !any {
@@ -710,7 +814,7 @@ pub fn view(s: &State, p: &Prefs) -> El {
         let page = &pages[p.page.min(pages.len() - 1)];
         body = body.child(text(page.name).font(TITLE).color(TEXT()));
         for r in (page.rows)(s) {
-            body = body.children(row_el(s, p, r, n));
+            body = body.children(row_el(s, &p.fields, r, n));
             n += 1;
         }
     }
@@ -829,7 +933,7 @@ mod tests {
     #[test]
     fn search_finds_options_on_every_page() {
         let s = State::new();
-        let found: Vec<_> = Window::Preferences.pages().iter().flat_map(|p| (p.rows)(&s).into_iter().filter(move |r| matches(p, r, "color"))).collect();
+        let found: Vec<_> = Window::Preferences.pages().iter().flat_map(|p| search_rows(&s, p, "color").into_iter().filter(|r| !matches!(r, Row::Group(_)))).collect();
         assert!(!found.is_empty(), "searching finds the colors options");
     }
 }

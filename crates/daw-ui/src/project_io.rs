@@ -283,6 +283,105 @@ mod tests {
 
     #[test]
     #[ignore = "requires DAW_QA_RPP and DAW_QA_CATALOG"]
+    fn hiron_follow_frames() {
+        let mut s = State::new();
+        let (mut engine, mut processor) = daw_engine::Engine::offline(&s.project, 48000);
+        s.catalog = daw_engine::daw_host::Catalog::load(&PathBuf::from(std::env::var_os("DAW_QA_CATALOG").unwrap()));
+        engine.set_catalog(s.catalog.clone());
+        s.engine = Some(engine);
+        s.media = daw_media::Pool::new(48000, 4, None, std::sync::Arc::new(|| {}));
+        let start = Instant::now();
+        s.begin_open(PathBuf::from(std::env::var_os("DAW_QA_RPP").unwrap())).unwrap();
+        let mut audio = [0.; 1600];
+        while s.project_io.loading() {
+            assert!(start.elapsed() < Duration::from_secs(180));
+            s.advance_open(start.elapsed().as_secs_f64());
+            s.poll_project_io();
+            s.media_poll();
+            processor.process(&mut audio[..1024], 2);
+            std::thread::sleep(Duration::from_millis(8));
+        }
+        s.project.master.hide_in_arrange = false;
+        s.project.looping = false;
+        s.settings.center_playhead = true;
+        s.bars = 8.;
+        if std::env::var_os("DAW_QA_GPU").is_some() {
+            s.seek(45.);
+            s.set_playing(true);
+            let mut spec = rune_ui::AppSpec::new("Hiron follow", (1600., 960.), State::new, crate::app::view);
+            spec.poll = Some(|s, t, tx| {
+                let view = s.view;
+                let changed = crate::app::tick(s, t);
+                if s.view != view { tx.instant(); }
+                changed
+            });
+            let config = rune_ui::tooling::HeadlessStepperConfig::default().fps(144.);
+            let mut stepper = spec.with_state(s).headless_stepper(config).unwrap();
+            let mut samples = Vec::new();
+            for frame in 0..504 {
+                let frames = (frame + 1) * 48000 / 144 - frame * 48000 / 144;
+                processor.process(&mut audio[..frames * 2], 2);
+                let pass = stepper.step_by(1. / 144.).unwrap();
+                if frame >= 72 {
+                    samples.push([pass.update_ms, pass.encode_ms, pass.update_ms + pass.encode_ms, pass.gpu_ms.unwrap_or(f64::NAN)]);
+                }
+            }
+            for (i, label) in ["update", "encode", "CPU total", "GPU"].iter().enumerate() {
+                samples.sort_unstable_by(|a, b| a[i].total_cmp(&b[i]));
+                eprintln!("Hiron {label} ms p50 {:.3}, p95 {:.3}, worst {:.3}, over budget {}/432", samples[216][i], samples[410][i], samples[431][i], samples.iter().filter(|t| t[i] > 1000. / 144.).count());
+            }
+            eprintln!("End bar {}, {:?}", stepper.state().view, stepper.runtime().retained_stats());
+            assert!(stepper.state().view > 0.);
+            return;
+        }
+        thread_local! { static VIEW_COST: std::cell::Cell<u128> = const { std::cell::Cell::new(0) }; }
+        let mut rt = rune_ui::Runtime::new(s, |s, cx| {
+            let start = Instant::now();
+            let tree = crate::app::view(s, cx);
+            VIEW_COST.set(start.elapsed().as_micros());
+            tree
+        }, (1600., 960.), rune_ui::Env::new(true, 1.));
+        rt.frame(0.);
+        let mut time = 0.;
+        for (previews, local) in [(true, false), (true, true), (false, true)] {
+            let s = &mut rt.state;
+            s.settings.hide_master_audio_preview = !previews;
+            s.settings.hide_master_midi_preview = !previews;
+            s.settings.hide_parent_audio_preview = !previews;
+            s.settings.hide_parent_midi_preview = !previews;
+            s.seek(45.);
+            s.set_playing(true);
+            let mut elapsed = Vec::new();
+            let mut stages = [0u128; 3];
+            for frame in 0..360 {
+                let samples = (frame + 1) * 48000 / 144 - frame * 48000 / 144;
+                processor.process(&mut audio[..samples * 2], 2);
+                time += 1. / 144.;
+                VIEW_COST.set(0);
+                let now = Instant::now();
+                let full = crate::app::tick(&mut rt.state, time);
+                if full || !local { rt.update(|_, tx| tx.instant()); }
+                let tick = now.elapsed().as_micros();
+                rt.frame(1. / 144.);
+                if frame >= 72 {
+                    let us = now.elapsed().as_micros();
+                    elapsed.push(us);
+                    stages[0] += tick;
+                    stages[1] += VIEW_COST.get();
+                    stages[2] += us.saturating_sub(tick + VIEW_COST.get());
+                }
+            }
+            elapsed.sort_unstable();
+            eprintln!("Hiron follow {previews}, {} tracks, end bar {}, p50 {} us, p95 {} us, worst {} us", rt.state.project.tracks.len(), rt.state.view, elapsed[144], elapsed[273], elapsed[287]);
+            eprintln!("local {local}, {:?}", rt.retained_stats());
+            eprintln!("Mean tick/view/runtime {:?} us, {}/288 over 144 Hz budget", stages.map(|us| us / 288), elapsed.iter().filter(|&&us| us > 6944).count());
+            assert!(rt.state.view > 0.);
+            rt.state.set_playing(false);
+        }
+    }
+
+    #[test]
+    #[ignore = "requires DAW_QA_RPP and DAW_QA_CATALOG"]
     fn hiron_staged_open() {
         let input = PathBuf::from(std::env::var_os("DAW_QA_RPP").unwrap());
         let catalog = PathBuf::from(std::env::var_os("DAW_QA_CATALOG").unwrap());

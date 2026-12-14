@@ -1934,7 +1934,10 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
     }
     if s.tuning() || s.correction.busy() { tx.wake_at(t + 0.04); }
     let asked = crate::mcp::answer(s, tx);
+    let view = s.view;
     let rebuild = tick(s, t) | asked | midi | s.js_gfx_poll(t, Some(tx));
+    // Move every timeline layer on the same frame, as for manual scrolling.
+    if s.view != view { tx.instant(); }
     if let Some(due) = s.js_gfx.due() {
         tx.wake_at(due);
     }
@@ -2121,8 +2124,10 @@ pub(crate) fn tick(s: &mut State, t: f64) -> bool {
         s.screen_clock = None;
         heard
     };
-    if feed.playing {
-        rebuild |= s.follow_playhead(secs);
+    if feed.playing && s.follow_playhead(secs) && !rebuild {
+        // The viewport is local to the arranger. A concurrent edit or
+        // layout change still requests a full window update.
+        rebuild = !views::arrange::move_viewport(s);
     }
     let shown = if !feed.playing && (s.jog.is_some() || seeking) { s.cursor } else { secs };
     s.lives.place_playhead(&s.project, s.clock_shown(), shown, s.bars);
@@ -3525,11 +3530,21 @@ pub fn run(options: Options) {
             ("render-progress", crate::demo::render_progress),
             ("render-done", crate::demo::render_done),
             ("big", crate::demo::big),
+            ("settings-search", |s| {
+                crate::demo::items(s);
+                s.actions = Some(crate::views::actions::Actions { query: TextEdit::new("track preview"), settings: true, ..Default::default() });
+            }),
+            ("parent-preview", |s| {
+                crate::demo::midi(s);
+                let parent = s.project.tracks[0].id;
+                for t in &mut s.project.tracks[1..] { t.parent = Some(parent); }
+                s.project.tracks[0].items.clear();
+            }),
             ("actions", |s| {
                 crate::demo::items(s);
                 s.settings.keys.insert("zoom-fit".into(), vec!["mod+shift+f".into()]);
                 s.settings.triggers.insert("mouse:middle".into(), "zoom-fit".into());
-                s.actions = Some(crate::views::actions::Actions { query: TextEdit::new("zoom"), at: 1, capturing: Some("zoom-out".into()), learning: Some("zoom-in".into()) });
+                s.actions = Some(crate::views::actions::Actions { query: TextEdit::new("zoom"), at: 1, capturing: Some("zoom-out".into()), learning: Some("zoom-in".into()), ..Default::default() });
             }),
             ("custom-action", |s| {
                 crate::demo::items(s);

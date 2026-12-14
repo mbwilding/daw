@@ -11,6 +11,8 @@ use rune_ui::{El, Key, KeyEvent, TextEdit, Tx, col, row, text};
 #[derive(Default)]
 pub struct Actions {
     pub query: TextEdit,
+    pub settings: bool,
+    pub fields: Vec<(String, TextEdit)>,
     pub at: usize,
     /// The action waiting for a key press to bind.
     pub capturing: Option<String>,
@@ -318,6 +320,7 @@ impl State {
     /// Up, Down and Enter in the list. Returns whether the key was the list's.
     pub fn actions_key(&mut self, e: &KeyEvent, tx: &mut Tx) -> bool {
         let Some(a) = &self.actions else { return false };
+        if a.settings && e.key != Key::Escape { return false; }
         let shown = entries(self, &a.query.text).len();
         match e.key {
             Key::Escape => self.actions = None,
@@ -346,7 +349,7 @@ impl State {
 }
 
 pub fn view(s: &State, a: &Actions) -> El {
-    let list = entries(s, &a.query.text);
+    let list = if a.settings { Vec::new() } else { entries(s, &a.query.text) };
     let at = a.at.min(list.len().saturating_sub(1));
     let len = list.len();
     let list = std::rc::Rc::new(list);
@@ -424,17 +427,33 @@ pub fn view(s: &State, a: &Actions) -> El {
                 })
         },
     );
-    let empty = (len == 0).then(|| text("No action matches").font(SMALL).color(DIM()).py(10.0));
+    let rows = if a.settings { super::prefs::inline_results(s, a) } else { rows };
+    let empty = (!a.settings && len == 0).then(|| text("No action matches").font(SMALL).color(DIM()).py(10.0));
     let card = kit::dialog::<State>("actions", "Actions and keys", 760.0, 16.0)
         .max_h(580.0)
         .gap(10.0)
-        .child(kit::field::search_with("actions-search", &a.query, "Search actions", |s: &mut State| &mut s.actions.get_or_insert_with(Default::default).query, |input| input
+        .child(row().gap(8.).center_y().children([(false, "Actions"), (true, "Settings")].map(|(settings, title)| {
+            kit::text_button(if settings { "actions-settings" } else { "actions-commands" }, title, (settings == a.settings).then(CYAN))
+                .on_press(move |s: &mut State, tx: &mut Tx| {
+                    if let Some(a) = &mut s.actions {
+                        a.settings = settings;
+                        a.at = 0;
+                        a.capturing = None;
+                        a.learning = None;
+                    }
+                    tx.scroll_to("actions-list", 0., 0.);
+                    tx.focus("actions-search", false);
+                })
+        })))
+        .child(kit::field::search_with("actions-search", &a.query, if a.settings { "Search settings" } else { "Search actions" }, |s: &mut State| &mut s.actions.get_or_insert_with(Default::default).query, |input| input
             .on_input_change(|s: &mut State, tx: &mut Tx| {
                 if let Some(a) = &mut s.actions { a.at = 0; }
                 tx.scroll_to("actions-list", 0.0, 0.0);
             })))
         .child(crate::kit::scroll_bar(col().key("actions-list").w_full().h(420.0).shrink().min_h(0.0).scroll(rune_ui::ScrollSpec::default()).child(rows).children(empty)))
-        .child(
+        .child(if a.settings {
+            text("Changes apply immediately. Preferences apply across projects.").font(SMALL).color(DIM())
+        } else {
             row()
                 .w_full()
                 .gap(10.0)
@@ -445,8 +464,8 @@ pub fn view(s: &State, a: &Actions) -> El {
                     crate::keys::reset(&mut s.settings);
                     s.save_settings();
                     s.notice = Some("Every action has its default keys again".into());
-                })),
-        );
+                }))
+        });
     kit::scrim("actions-scrim", card, |s: &mut State| s.actions = None)
 }
 
@@ -575,6 +594,24 @@ mod tests {
         assert!(s.save_custom(None, "Bad", vec!["no-such-thing".into()], true).is_err());
         run(&mut s, Cmd::MacroRemove("Again".into()));
         assert!(s.settings.triggers.is_empty() && !s.settings.keys.contains_key("macro:Again"));
+    }
+
+    #[test]
+    fn settings_search_changes_preview_without_closing_or_editing_the_project() {
+        let mut s = State::new();
+        s.actions = Some(Actions { query: TextEdit::new("midi parent"), ..Default::default() });
+        let mut rt = crate::cursor::window(s);
+        let mut t = 0.1;
+        for key in ["actions-settings", "pref-toggle-parent-midi-preview"] {
+            crate::cursor::click_with(&mut rt, key, Default::default(), &mut t);
+        }
+        assert!(rt.state.settings.hide_parent_midi_preview);
+        assert!(!rt.state.settings.hide_master_midi_preview);
+        assert!(!rt.state.history.dirty());
+        assert_eq!(rt.state.actions.as_ref().unwrap().query.text, "midi parent");
+        assert!(rt.state.prefs.is_none());
+        rt.state.new_project();
+        assert!(rt.state.settings.hide_parent_midi_preview);
     }
 
     #[test]

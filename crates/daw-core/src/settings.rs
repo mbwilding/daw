@@ -136,6 +136,15 @@ pub struct Settings {
     pub tuner_tolerance: Option<u8>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tuner_reference: Option<u16>,
+    /// Arrange preview layers are per user. Missing flags leave previews enabled.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub hide_master_audio_preview: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub hide_master_midi_preview: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub hide_parent_audio_preview: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub hide_parent_midi_preview: bool,
     /// The tempo track shows under the ruler.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub show_tempo: bool,

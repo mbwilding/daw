@@ -2,7 +2,7 @@ use crate::{app::State, kit, theme::*};
 use daw_core::{Input, instrument::note_name};
 use rune_ui::{Cx, El, PopupItem, PopupMenu, SharedWindowSpec, Tx, WindowHandle, WindowOptions, col, el, row, text};
 
-const DEFAULT_TOLERANCE: u8 = 1;
+pub(crate) const DEFAULT_TOLERANCE: u8 = 1;
 pub(crate) const PIN: kit::icon::Icon = kit::icon::Icon { paths: &["M8 3h8M9 3v7l-4 5h14l-4-5V3M12 15v6"], filled: false };
 const LEFT: kit::icon::Icon = kit::icon::Icon { paths: &["M16 5L5 12l11 7z"], filled: true };
 
@@ -180,7 +180,7 @@ impl Tuner {
     }
 }
 
-fn label(s: &State, i: usize) -> String {
+pub(crate) fn label(s: &State, i: usize) -> String {
     s.input_label(&Input::Audio { channel: i as u16, stereo: false })
 }
 
@@ -208,7 +208,7 @@ fn choices(s: &State) -> PopupMenu {
         .item(PopupItem::new("hide", "Hide tuner"))
 }
 
-fn choose(s: &mut State, id: &str) {
+pub(crate) fn choose(s: &mut State, id: &str) {
     match id {
         "off" => s.enable_tuner(false),
         "hide" => s.show_tuner(false),

@@ -294,6 +294,13 @@ fn view_menu(s: &State) -> PopupMenu {
     let panels = if cfg!(debug_assertions) { panels.item(item("dock-console", "Console").checked(s.dock == Dock::Console)) } else { panels };
     PopupMenu::new()
         .item(item("toggle-master-track", "Master track").checked(!s.project.master.hide_in_arrange))
+        .submenu("Track previews", PopupMenu::new()
+            .item(item("toggle-master-audio-preview", "Master audio").checked(!s.settings.hide_master_audio_preview))
+            .item(item("toggle-master-midi-preview", "Master MIDI").checked(!s.settings.hide_master_midi_preview))
+            .separator()
+            .item(item("toggle-parent-audio-preview", "Parent audio").checked(!s.settings.hide_parent_audio_preview))
+            .item(item("toggle-parent-midi-preview", "Parent MIDI").checked(!s.settings.hide_parent_midi_preview))
+        )
         .item(item("toggle-tempo", "Tempo track").checked(s.settings.show_tempo))
         .item(item("center-playhead", "Center playhead during playback").checked(s.settings.center_playhead))
         .submenu("MIDI editor", midi_view_menu(s))
@@ -721,6 +728,7 @@ pub enum Cmd {
     CenterPlayhead,
     ToggleDock,
     ToggleTempo,
+    TogglePreview { parent: bool, midi: bool },
     Automation,
     Dock(Dock),
     Zoom(f32),
@@ -838,6 +846,11 @@ pub enum Cmd {
     TapTempo,
     Tuner,
     ShowTuner,
+    TunerSetting(String),
+    WaveSeconds(u8),
+    WaveMono,
+    WaveColors,
+    ImageColors,
     Correction,
     SetTempoHere,
     SetSignatureHere,
@@ -1232,6 +1245,10 @@ impl Cmd {
             "center-playhead" => Cmd::CenterPlayhead,
             "toggle-browser" => Cmd::ToggleBrowser,
             "toggle-dock" => Cmd::ToggleDock,
+            "toggle-master-audio-preview" => Cmd::TogglePreview { parent: false, midi: false },
+            "toggle-master-midi-preview" => Cmd::TogglePreview { parent: false, midi: true },
+            "toggle-parent-audio-preview" => Cmd::TogglePreview { parent: true, midi: false },
+            "toggle-parent-midi-preview" => Cmd::TogglePreview { parent: true, midi: true },
             "toggle-tempo" => Cmd::ToggleTempo,
             "toggle-master-track" => Cmd::MasterTrack,
             "toggle-master-mixer" => Cmd::MasterStrip,
@@ -1336,6 +1353,18 @@ impl Cmd {
             "tap-tempo" => Cmd::TapTempo,
             "tuner" => Cmd::Tuner,
             "show-tuner" => Cmd::ShowTuner,
+            "wave-mono" => Cmd::WaveMono,
+            "wave-colors" => Cmd::WaveColors,
+            "image-colors" => Cmd::ImageColors,
+            id if id.starts_with("wave-seconds-") => Cmd::WaveSeconds(id[13..].parse().ok().filter(|n| super::dock::WAVE_WINDOWS.contains(n))?),
+            id if id.starts_with("tuner-setting-") => {
+                let id = &id[14..];
+                let valid = id == "off" || id.parse::<u16>().is_ok()
+                    || id.strip_prefix("tol-").and_then(|n| n.parse::<u8>().ok()).is_some_and(|n| n <= 25)
+                    || id.strip_prefix("a-").and_then(|n| n.parse::<u16>().ok()).is_some_and(|n| (430..=450).contains(&n));
+                if !valid { return None; }
+                Cmd::TunerSetting(id.into())
+            }
             "correction" => Cmd::Correction,
             "ruler-tempo" => Cmd::SetTempoHere,
             "ruler-signature" => Cmd::SetSignatureHere,
@@ -1802,6 +1831,16 @@ pub fn run(s: &mut State, cmd: Cmd) -> Ran {
         Cmd::ToggleBrowser => s.toggle_browser(),
         Cmd::ToggleDock => s.toggle_dock(),
         Cmd::ToggleTempo => s.toggle_tempo(),
+        Cmd::TogglePreview { parent, midi } => {
+            let hide = match (parent, midi) {
+                (false, false) => &mut s.settings.hide_master_audio_preview,
+                (false, true) => &mut s.settings.hide_master_midi_preview,
+                (true, false) => &mut s.settings.hide_parent_audio_preview,
+                (true, true) => &mut s.settings.hide_parent_midi_preview,
+            };
+            *hide = !*hide;
+            s.save_settings();
+        }
         Cmd::MasterTrack => s.toggle_master_row(),
         Cmd::Preview(write) => s.apply_preview(write),
         Cmd::MasterAutomation => s.toggle_automation(None),
@@ -1903,6 +1942,24 @@ pub fn run(s: &mut State, cmd: Cmd) -> Ran {
         Cmd::TapTempo => s.tap_tempo(),
         Cmd::Tuner => s.toggle_tuner(),
         Cmd::ShowTuner => s.show_tuner(s.settings.hide_tuner),
+        Cmd::TunerSetting(id) => crate::tuner::choose(s, &id),
+        Cmd::WaveSeconds(n) => {
+            s.settings.master_wave_seconds = (n != super::dock::WAVE_DEFAULT).then_some(n);
+            s.wave_hold = false;
+            s.save_settings();
+        }
+        Cmd::WaveMono => {
+            s.settings.master_wave_mono = !s.settings.master_wave_mono;
+            s.save_settings();
+        }
+        Cmd::WaveColors => {
+            s.settings.plain_waveform = !s.settings.plain_waveform;
+            s.save_settings();
+        }
+        Cmd::ImageColors => {
+            s.settings.plain_stereo_image = !s.settings.plain_stereo_image;
+            s.save_settings();
+        }
         Cmd::Correction => s.toggle_correction(),
         Cmd::SetTempoHere | Cmd::SetSignatureHere => {
             use super::midi_extras::AskFor;

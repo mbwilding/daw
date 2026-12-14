@@ -889,7 +889,7 @@ fn strip(s: &State, spec: StripSpec, width: f32, g: Geo) -> El {
         .padding(if docked { 8.0 } else { 10.0 })
         .radius(14.0)
         .fill(if master { STRIP_MASTER().alpha(0.82) } else { STRIP().alpha(0.74) })
-        .backdrop_blur(crate::theme::blur(14.0))
+        .backdrop_blur(if docked { 0. } else { crate::theme::blur(14.0) })
         .border(1.0, if s.device_hover == Some(target) || (s.route_drag.is_some_and(|d| Some(d.from) != id) && s.route_hover == Some(id)) { CYAN().alpha(0.8) } else if selected { color.alpha(0.66) } else { fg(0.07) })
         .child(match id {
             Some(tid) => {
