@@ -215,12 +215,11 @@ fn file_menu(s: &State) -> PopupMenu {
         .item(item("open-version", "Open previous save as copy…").enabled(s.path.is_some()))
         .item(item("example", "Open the example song"))
         .submenu("Recent projects", recent_menu(s))
+        .submenu("Recover projects", recovery_menu(s))
         .item(item("find-missing", "Find missing media…"))
         .item(item("plugin-status", "Plugin status\u{2026}"))
         .item(item("import-report", "Import report…").enabled(s.import_report.is_some()))
         .item(item("import-settings", "Import settings…"))
-        .item(item("recover", "Recover unsaved changes").enabled(s.recovery.is_some()))
-        .item(item("discard-recovery", "Discard unsaved changes from last time").enabled(s.recovery.is_some()))
         .separator()
         .item(item("save", "Save project").enabled(s.project_io.ready().is_ok()))
         .item(item("save-as", "Save project as…").enabled(s.project_io.ready().is_ok()))
@@ -700,6 +699,7 @@ pub enum Cmd {
     OpenTab,
     OpenVersion,
     Recover,
+    RecoverChoice(usize),
     FindMissing,
     DiscardRecovery,
     Save,
@@ -1213,6 +1213,7 @@ impl Cmd {
             "open-version" => Cmd::OpenVersion,
             "find-missing" => Cmd::FindMissing,
             "recover" => Cmd::Recover,
+            r if r.starts_with("recover-copy-") => Cmd::RecoverChoice(r.strip_prefix("recover-copy-")?.parse().ok()?),
             "discard-recovery" => Cmd::DiscardRecovery,
             "save" => Cmd::Save,
             "save-as" => Cmd::SaveAs,
@@ -1668,6 +1669,25 @@ impl Cmd {
 /// How deep custom actions can run inside one another, so one that runs itself stops.
 const MACRO_DEPTH: usize = 8;
 
+fn recovery_menu(s: &State) -> PopupMenu {
+    let label = |r: &crate::autosave::Recovery| format!("{}    {}", r.title(), crate::autosave::ago(r.saved));
+    let mut menu = PopupMenu::new();
+    if let Some(r) = &s.recovery {
+        menu = menu.item(item("recover", &label(r)));
+    } else if s.autosave.choices().next().is_none() {
+        menu = menu.item(item("recover", "No recoverable projects").enabled(false));
+    }
+    for (id, r) in s.autosave.choices() {
+        menu = menu.item(PopupItem::new(format!("recover-copy-{id}"), label(r)));
+    }
+    if let Some(r) = &s.recovery {
+        menu = menu.separator().item(item("discard-recovery", &format!("Discard latest copy of {}", r.title())));
+    } else if s.autosave.choices().next().is_none() {
+        menu = menu.item(item("discard-recovery", "Discard latest recovery copy").enabled(false));
+    }
+    menu
+}
+
 /// Each recent project by name and folder, newest first, then clearing the list.
 fn recent_menu(s: &State) -> PopupMenu {
     let m = s.settings.recent.iter().enumerate().fold(PopupMenu::new(), |m, (i, p)| {
@@ -2024,6 +2044,7 @@ pub fn run(s: &mut State, cmd: Cmd) -> Ran {
         Cmd::FileType => s.toggle_file_type(),
         Cmd::FindMissing => s.find_missing(),
         Cmd::Recover => s.recover(),
+        Cmd::RecoverChoice(id) => s.recover_choice(id),
         Cmd::DiscardRecovery => s.discard_recovery(),
         Cmd::CountIn => s.metronome_with(|m| m.count_in.record = !m.count_in.record),
         Cmd::PreRoll => s.metronome_with(|m| m.pre_roll.record = !m.pre_roll.record),

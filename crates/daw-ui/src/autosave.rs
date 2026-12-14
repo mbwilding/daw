@@ -16,6 +16,34 @@ pub struct Recovery {
     pub saved: SystemTime,
 }
 
+impl Recovery {
+    pub(crate) fn title(&self) -> String {
+        self.original.as_deref().and_then(Path::file_name)
+            .map_or_else(|| self.name.clone(), |n| n.to_string_lossy().into_owned())
+    }
+}
+
+#[derive(Debug)]
+struct Choice {
+    id: usize,
+    path: PathBuf,
+    recovery: Recovery,
+}
+
+// Autosaves start with a provenance comment and the YAML project name.
+// Avoid loading plugins, parsing tracks or searching media for every older copy.
+fn header_name(path: &Path) -> Option<String> {
+    use std::io::{BufRead, BufReader, Read};
+    let file = std::fs::File::open(path).ok()?;
+    for line in BufReader::new(file.take(8192)).lines().take(8) {
+        let line = line.ok()?;
+        if let Some(name) = line.strip_prefix("name: ") {
+            return serde_yaml_ng::from_str(name).ok();
+        }
+    }
+    None
+}
+
 /// Hold a lock beside the project, since atomic saves replace the project file.
 /// An in-flight writer retains the lock even after the tab is closed.
 #[derive(Debug)]
@@ -168,34 +196,61 @@ impl State {
             let meta = entry.metadata().ok()?;
             meta.is_file().then_some((meta.modified().unwrap_or(SystemTime::UNIX_EPOCH), path))
         }).collect();
-        projects.sort_by_key(|p| std::cmp::Reverse(p.0));
-        for (saved, path) in projects {
+        projects.sort_unstable_by(|a, b| b.cmp(a));
+        self.autosave.others.clear();
+        for (id, (saved, path)) in projects.into_iter().enumerate() {
             let Ok(snapshot) = Snapshot::claim(path) else { continue };
             let project = &snapshot.path;
             if !project.is_file() { continue; }
             let original = file::recovery_original(project, &project.with_extension("path"));
-            let name = file::load(project).map(|p| p.name).unwrap_or_else(|_| "Untitled".into());
-            self.autosave.offered = Some(snapshot);
-            self.offer_recovery(Recovery { name, original, saved });
-            break;
+            if self.autosave.offered.is_none() {
+                // Skip a damaged newest copy without deleting it or hiding a valid one.
+                let Some(name) = std::fs::read_to_string(project).ok()
+                    .and_then(|text| file::from_str(&text).ok()).map(|p| p.name) else { continue };
+                self.autosave.offered = Some(snapshot);
+                self.offer_recovery(Recovery { name, original, saved });
+            } else {
+                let name = header_name(project).unwrap_or_else(|| "Untitled".into());
+                self.autosave.others.push(Choice {
+                    id, path: project.clone(), recovery: Recovery { name, original, saved },
+                });
+                // Leave this copy available to other instances until actually picked.
+            }
         }
     }
 
-    /// Say unsaved work was found, with buttons to recover or discard it. File has the same
-    /// two for when the notice has gone.
     pub fn offer_recovery(&mut self, r: Recovery) {
-        let what = match &r.original {
-            Some(p) => p.file_name().map_or(r.name.clone(), |n| n.to_string_lossy().into_owned()),
-            None => r.name.clone(),
-        };
+        let what = r.title();
         self.notify(format!("Unsaved changes to {what} were kept from {}.", ago(r.saved)), vec![("recover", "Recover"), ("discard-recovery", "Discard")]);
         self.recovery = Some(r);
     }
 
     pub fn recover(&mut self) {
         if !self.autosave.enabled || !self.tab_ready() { return; }
-        let Some(snapshot) = self.autosave.offered.as_ref() else { return };
-        let Some(r) = self.recovery.take() else { return };
+        let (Some(snapshot), Some(r)) = (self.autosave.offered.clone(), self.recovery.clone()) else { return };
+        if self.restore_snapshot(snapshot, r) {
+            self.autosave.offered = None;
+            self.recovery = None;
+        }
+    }
+
+    pub(crate) fn recover_choice(&mut self, id: usize) {
+        if !self.autosave.enabled || !self.tab_ready() { return; }
+        let Some(index) = self.autosave.others.iter().position(|c| c.id == id) else { return };
+        let choice = &self.autosave.others[index];
+        let snapshot = Snapshot::claim(choice.path.clone()).ok().filter(|s| {
+            std::fs::metadata(&s.path).and_then(|m| m.modified()).ok() == Some(choice.recovery.saved)
+        });
+        let Some(snapshot) = snapshot else {
+            self.notice = Some("This recovery copy changed or is in use by another window.".into());
+            return;
+        };
+        if self.restore_snapshot(snapshot, choice.recovery.clone()) {
+            self.autosave.others.remove(index);
+        }
+    }
+
+    fn restore_snapshot(&mut self, snapshot: Arc<Snapshot>, r: Recovery) -> bool {
         let project = &snapshot.path;
         let dir = r.original.as_deref().and_then(|o| file::folder(o).ok()).or_else(|| file::folder(project).ok()).unwrap_or_default();
         match file::read_in(project, &dir) {
@@ -204,17 +259,19 @@ impl State {
                 if self.history.dirty() || self.path.is_some() || !self.project.tracks.is_empty() {
                     self.new_tab();
                 }
-                self.replace_project(p, r.original);
+                // A recovered version must not create a second writer to an open document.
+                let original = r.original.filter(|path| !self.has_open_path(path));
+                self.replace_project(p, original);
                 self.missing = crate::views::missing::Missing::new(missing);
                 self.history.touch();
                 // Reuse this claimed file so even another immediate crash is recoverable.
-                self.autosave.tab.snapshot = self.autosave.offered.take();
+                self.autosave.tab.snapshot = Some(snapshot);
                 self.notice = Some("Recovered unsaved changes. Save to keep them.".into());
-                self.check_recovery();
+                true
             }
             Err(e) => {
                 self.notice = Some(format!("Could not recover: {e}"));
-                self.recovery = Some(r);
+                false
             }
         }
     }
@@ -222,7 +279,7 @@ impl State {
     pub fn discard_recovery(&mut self) {
         if self.recovery.take().is_some() && self.autosave.enabled {
             if let Some(snapshot) = self.autosave.offered.take() { snapshot.discard(); }
-            self.check_recovery();
+            if self.notice_actions().iter().any(|(id, _)| *id == "recover") { self.notice = None; }
         }
     }
 }
@@ -232,11 +289,16 @@ pub struct Autosave {
     pub enabled: bool,
     pub(crate) tab: TabSave,
     offered: Option<Arc<Snapshot>>,
+    others: Vec<Choice>,
     #[cfg(test)]
     root: Option<PathBuf>,
 }
 
 impl Autosave {
+    pub(crate) fn choices(&self) -> impl Iterator<Item = (usize, &Recovery)> {
+        self.others.iter().map(|c| (c.id, &c.recovery))
+    }
+
     fn directory(&self) -> Option<PathBuf> {
         #[cfg(test)]
         if let Some(dir) = &self.root { return Some(dir.clone()); }
@@ -343,6 +405,40 @@ mod tests {
     }
 
     #[test]
+    fn only_the_latest_valid_project_prompts_and_the_menu_can_restore_an_older_one() {
+        let dir = daw_core::scratch::path("recover-choice");
+        std::fs::create_dir_all(&dir).unwrap();
+        let now = SystemTime::now();
+        let older = dir.join("recovery-1.daw");
+        for (name, age, path) in [("Old: song", 120, older.clone()), ("Latest", 60, dir.join("autosave.daw"))] {
+            file::save_recovery(&daw_core::Project { name: name.into(), ..Default::default() }, &path, None).unwrap();
+            std::fs::OpenOptions::new().write(true).open(path).unwrap().set_modified(now - Duration::from_secs(age)).unwrap();
+        }
+        let broken = dir.join("recovery-3.daw");
+        std::fs::write(&broken, "invalid: [").unwrap();
+        let mut s = instance(&dir);
+        s.check_recovery();
+        assert_eq!(s.recovery.as_ref().unwrap().name, "Latest");
+        let (id, r) = s.autosave.choices().next().unwrap();
+        assert_eq!(r.name, "Old: song");
+        let lock = Snapshot::claim(older).unwrap();
+        s.recover_choice(id);
+        assert!(!s.history.dirty());
+        drop(lock);
+        let cmd = crate::views::menus::Cmd::parse(&format!("recover-copy-{id}")).unwrap();
+        let _ = crate::views::menus::run(&mut s, cmd);
+        assert_eq!(s.project.name, "Old: song");
+        assert!(s.autosave.choices().next().is_none());
+        assert_eq!(s.recovery.as_ref().unwrap().name, "Latest");
+        assert!(s.notice_actions().is_empty());
+        s.discard_recovery();
+        assert!(s.recovery.is_none());
+        assert!(broken.exists());
+        drop(s);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
     fn another_crash_keeps_the_previous_unanswered_project() {
         let dir = daw_core::scratch::path("recover");
         std::fs::create_dir_all(&dir).unwrap();
@@ -358,8 +454,11 @@ mod tests {
         s.recover();
         assert!(s.history.dirty());
         assert_eq!(s.project.name, first);
-        assert_ne!(s.recovery.as_ref().unwrap().name, first);
-        s.recover();
+        assert!(s.recovery.is_none());
+        assert!(s.notice_actions().is_empty());
+        let (id, next) = s.autosave.choices().next().unwrap();
+        assert_ne!(next.name, first);
+        s.recover_choice(id);
         assert!(s.recovery.is_none());
         assert_eq!(s.tabs.count(), 2);
         assert!(s.history.dirty());
@@ -371,11 +470,11 @@ mod tests {
         let mut s = instance(&dir);
         let mut recovered = Vec::new();
         s.check_recovery();
-        for _ in 0..2 {
-            let r = s.recovery.as_ref().unwrap();
-            recovered.push((r.name.clone(), r.original.clone()));
-            s.discard_recovery();
-        }
+        let r = s.recovery.as_ref().unwrap();
+        recovered.push((r.name.clone(), r.original.clone()));
+        s.discard_recovery();
+        assert!(s.notice_actions().is_empty());
+        recovered.extend(s.autosave.choices().map(|(_, r)| (r.name.clone(), r.original.clone())));
         assert!(recovered.contains(&("First".into(), Some("prior.daw".into()))));
         assert!(recovered.contains(&("Second".into(), None)));
         assert!(s.recovery.is_none());

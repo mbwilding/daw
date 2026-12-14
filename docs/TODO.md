@@ -4,6 +4,11 @@ Captured December 14, 2026. Check items off after verifying the behavior. Start 
 
 ## Stability and audio
 
+- [ ] Add a new-files-only plugin scan. Group scan commands in one menu across the browser, FX picker, settings and plugin status.
+- [ ] Reveal scrollbars on hover and during drags without changing layout or wheel behavior.
+- [ ] Resize the Performance sidebar by dragging its edge. Remember its width and support reset and collapsed layouts.
+- [x] Ask whether to open a project in a new tab or replace existing work. Protect unsaved edits and skip the question for empty tabs and explicit new-tab commands.
+- [x] Offer only the newest recoverable project once at startup. List all available snapshots under File, newest first, without prompting again after a choice.
 - [ ] Deferred by request. Investigate why the original Hiron Zilla state loads on Bodine’s PC but fails on this machine. Keep the existing crash protection.
 - [x] Use the same progress labels and skip controls for all plugin shells, regardless of vendor.
 - [x] Report shell member names and progress on startup and manual scans. Keep successful entries, resume after a failed member, warn without timing out, and allow Skip or Cancel.

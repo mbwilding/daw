@@ -1559,6 +1559,7 @@ impl State {
     }
 
     pub(crate) fn install_project(&mut self, project: Project, path: Option<PathBuf>, interactive: bool) {
+        self.tabs.cancel();
         self.wave_hold = false;
         for live in &self.lives.master_wave { live.set([0.0; 4]); }
         if self.collab.as_ref().is_some_and(|c| c.is_guest()) {
@@ -1687,15 +1688,19 @@ impl State {
         }
     }
 
-    pub fn open_path(&mut self, path: &Path) {
-        if self.activate_path(path) { return; }
-        if self.history.dirty() {
-            self.new_tab();
-            if self.history.dirty() { return; }
-        }
-        let result = if self.waker.is_some() { self.begin_open(path.to_owned()) } else { self.try_open(path) };
-        if let Err(e) = result {
-            self.notice = Some(e);
+    pub(crate) fn open_destination(&mut self, path: PathBuf, new_tab: bool) {
+        if self.activate_path(&path) || !self.tab_ready() { return; }
+        // Read the file before parking or replacing anything. A failed open leaves the tab intact.
+        if self.waker.is_some() {
+            if let Err(e) = self.begin_open(path, new_tab) { self.notice = Some(e); }
+        } else {
+            match daw_session::open(&path) {
+                Ok(opened) => {
+                    if new_tab { self.new_tab(); }
+                    self.accept_open(&path, opened, false);
+                }
+                Err(e) => self.notice = Some(e),
+            }
         }
     }
 
@@ -1801,10 +1806,7 @@ impl State {
     pub fn open_in_tab(&mut self, tx: &mut Tx) {
         tx.open_file(dialog("Open project in new tab", self.path.as_deref()), |s: &mut State, r, _| {
             if let Some(path) = s.chosen(r) {
-                if s.activate_path(&path) { return; }
-                let old = s.tabs.count();
-                s.new_tab();
-                if s.tabs.count() > old { s.open_path(&path); }
+                s.open_destination(path, true);
             }
         });
     }
@@ -2251,8 +2253,8 @@ pub(crate) fn on_key_capture(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
     if s.popup.is_some() {
         return false;
     }
-    if s.tabs.confirm {
-        if e.key == Key::Escape { s.tabs.confirm = false; }
+    if s.tabs.confirming() {
+        if e.key == Key::Escape { s.tabs.cancel(); }
         return true;
     }
     if e.key == Key::Tab && e.mods.cmd && !e.mods.alt && !s.dialog_open() && !tx.text_focused() {
@@ -2996,6 +2998,11 @@ pub fn run(options: Options) {
             ("layout-save", |s| {
                 crate::demo::items(s);
                 s.layout_name = Some(rune_ui::TextEdit::new("Two screens"));
+            }),
+            ("open-project-tab", |s| {
+                crate::demo::items(s);
+                s.project.name = "Drum edit".into();
+                s.open_path(Path::new("Guitar edit.rpp"));
             }),
             ("project-tabs", |s| {
                 crate::demo::items(s);
@@ -3985,7 +3992,11 @@ mod notice_tests {
         assert_eq!(s.notice_actions(), [("recover", "Recover"), ("discard-recovery", "Discard")]);
         assert!(s.notice_secs() > NOTICE_SECS, "an answer takes longer to give than a notice to read");
         let file = crate::views::menus::build(&s, "File");
-        let item = |id: &str| file.entries().iter().find_map(|e| match e { rune_ui::PopupEntry::Item(i) if i.id() == id => Some(i.is_enabled()), _ => None });
+        let submenu = file.entries().iter().find_map(|e| match e {
+            rune_ui::PopupEntry::Submenu { title, menu, .. } if title == "Recover projects" => Some(menu),
+            _ => None,
+        }).unwrap();
+        let item = |id: &str| submenu.entries().iter().find_map(|e| match e { rune_ui::PopupEntry::Item(i) if i.id() == id => Some(i.is_enabled()), _ => None });
         assert_eq!((item("recover"), item("discard-recovery")), (Some(true), Some(true)));
         s.notice = Some("Saved".into());
         assert!(s.notice_actions().is_empty(), "another notice doesn't take its buttons");
@@ -4003,7 +4014,9 @@ mod notice_tests {
             assert!(s.recovery.is_none(), "Discard runs the menu command");
             assert_eq!(s.notice, None);
             let file = crate::views::menus::build(s, "File");
-            assert!(file.entries().iter().any(|e| matches!(e, rune_ui::PopupEntry::Item(i) if i.id() == "recover" && !i.is_enabled())));
+            assert!(file.entries().iter().any(|e| matches!(e, rune_ui::PopupEntry::Submenu { title, menu, .. }
+                if title == "Recover projects" && menu.entries().iter().any(|entry|
+                    matches!(entry, rune_ui::PopupEntry::Item(i) if i.id() == "recover" && !i.is_enabled())))));
         });
     }
 }

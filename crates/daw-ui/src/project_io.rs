@@ -4,7 +4,7 @@ use daw_core::gather::{Gathered, MediaMode};
 use std::{path::PathBuf, sync::mpsc::{Receiver, TryRecvError}};
 
 enum ResultOfJob {
-    Open(Box<daw_session::Opened>),
+    Open { opened: Box<daw_session::Opened>, new_tab: bool },
     Save(daw_session::Saved),
     Removed(Gathered),
 }
@@ -84,10 +84,10 @@ impl Drop for ProjectIo {
 }
 
 impl State {
-    pub(crate) fn begin_open(&mut self, path: PathBuf) -> Result<(), String> {
+    pub(crate) fn begin_open(&mut self, path: PathBuf, new_tab: bool) -> Result<(), String> {
         self.project_io.ready()?;
         let input = path.clone();
-        let done = self.on_thread("open-project", move || daw_session::open(&input).map(|p| ResultOfJob::Open(Box::new(p))))?;
+        let done = self.on_thread("open-project", move || daw_session::open(&input).map(|p| ResultOfJob::Open { opened: Box::new(p), new_tab }))?;
         self.notice = None;
         self.project_io.job = Some(Job { path, revision: self.history.revision(), dialog: None, writing: false, stale: false, done });
         Ok(())
@@ -182,8 +182,10 @@ impl State {
                 if let Some(d) = job.dialog { self.save_dialog = Some(d); }
                 self.notice = Some(e);
             }
-            Ok(ResultOfJob::Open(opened)) => {
-                if unchanged && !self.is_recording() {
+            Ok(ResultOfJob::Open { opened, new_tab }) => {
+                if !self.tab_ready() { return true; }
+                if new_tab || unchanged {
+                    if new_tab { self.new_tab(); }
                     let report = (opened.path.is_none() && opened.report.is_none()) || !opened.found.is_empty();
                     self.accept_open(&job.path, *opened, true);
                     if !report { self.notice = None; }
@@ -251,7 +253,7 @@ mod tests {
         daw_core::file::save(&project, &path).unwrap();
         let (engine, _processor) = daw_engine::Engine::offline(&s.project, 48000);
         s.engine = Some(engine);
-        s.begin_open(path).unwrap();
+        s.begin_open(path, false).unwrap();
         assert!(s.project_io.progress().unwrap().1.is_none());
         assert!(s.try_save(&output).is_err());
         finish(&mut s);
@@ -267,16 +269,37 @@ mod tests {
     }
 
     #[test]
+    fn new_tab_only_parks_the_live_document_after_success_and_keeps_intervening_edits() {
+        let path = daw_core::scratch::path("deferred-tab.daw");
+        let mut s = State::new();
+        s.add_track();
+        s.begin_open(path.clone(), true).unwrap();
+        finish(&mut s);
+        assert_eq!(s.tabs.count(), 1);
+        assert!(s.history.dirty());
+        daw_core::file::save(&daw_core::Project::default(), &path).unwrap();
+        s.begin_open(path.clone(), true).unwrap();
+        s.add_track();
+        finish(&mut s);
+        assert_eq!(s.tabs.count(), 2);
+        assert_eq!(s.path.as_ref(), Some(&path));
+        s.switch_tab(0);
+        assert_eq!(s.project.tracks.len(), 2);
+        assert!(s.history.dirty());
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
     fn staged_open_keeps_edits_and_releases_the_save_guard_on_failure() {
         let root = daw_core::scratch::path("staged-conflict");
         std::fs::create_dir_all(&root).unwrap();
         let mut s = State::new();
         let path = root.join("mix.daw");
-        s.begin_open(path.clone()).unwrap();
+        s.begin_open(path.clone(), false).unwrap();
         finish(&mut s);
         assert!(s.project_io.ready().is_ok());
         daw_core::file::save(&s.project, &path).unwrap();
-        s.begin_open(path).unwrap();
+        s.begin_open(path, false).unwrap();
         s.add_track();
         let n = s.project.tracks.len();
         finish(&mut s);
@@ -295,7 +318,7 @@ mod tests {
         s.engine = Some(engine);
         s.media = daw_media::Pool::new(48000, 4, None, std::sync::Arc::new(|| {}));
         let start = Instant::now();
-        s.begin_open(PathBuf::from(std::env::var_os("DAW_QA_RPP").unwrap())).unwrap();
+        s.begin_open(PathBuf::from(std::env::var_os("DAW_QA_RPP").unwrap()), false).unwrap();
         let mut audio = [0.; 1600];
         while s.project_io.loading() {
             assert!(start.elapsed() < Duration::from_secs(180));
@@ -400,7 +423,7 @@ mod tests {
             s.engine = Some(engine);
             s.media = daw_media::Pool::new(48000, 4, None, std::sync::Arc::new(|| {}));
             let start = Instant::now();
-            s.begin_open(path.clone()).unwrap();
+            s.begin_open(path.clone(), false).unwrap();
             let mut longest = Duration::ZERO;
             let mut frames = 0;
             while s.project_io.loading() {
@@ -463,11 +486,11 @@ mod tests {
         assert_eq!(daw_core::file::load(&path).unwrap().tracks.len(), 1);
         assert!(s.history.dirty());
         assert_eq!(s.project.tracks.len(), 2);
-        s.begin_open(path.clone()).unwrap();
+        s.begin_open(path.clone(), false).unwrap();
         s.add_track();
         finish(&mut s);
         assert_eq!(s.project.tracks.len(), 3);
-        s.begin_open(path.clone()).unwrap();
+        s.begin_open(path.clone(), false).unwrap();
         finish(&mut s);
         assert_eq!(s.project.tracks.len(), 1);
         s.begin_save(path.clone(), None).unwrap();

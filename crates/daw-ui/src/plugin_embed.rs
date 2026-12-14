@@ -104,7 +104,7 @@ impl State {
     /// built or a menu is open over it.
     pub fn place_embedded(&mut self) {
         let e = &self.embedded;
-        let at = if e.built.get() && self.popup.is_none() && self.fx_picker.is_none() && self.prefs.is_none() && !self.tabs.confirm { e.rect.zip(e.viewport).and_then(|(r, v)| place(r, v, e.scale)) } else { None };
+        let at = if e.built.get() && self.popup.is_none() && self.fx_picker.is_none() && self.prefs.is_none() && !self.tabs.confirming() { e.rect.zip(e.viewport).and_then(|(r, v)| place(r, v, e.scale)) } else { None };
         if at == e.placed {
             return;
         }

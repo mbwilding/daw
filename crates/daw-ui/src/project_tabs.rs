@@ -10,13 +10,28 @@ pub(crate) struct Tabs {
     // The active document occupies the gap at 'current'.
     parked: Vec<Document>,
     current: usize,
-    pub confirm: bool,
-    quit: bool,
-    after_save: bool,
+    prompt: Option<Prompt>,
+    after_save: Option<Next>,
     pub scroll: Option<f32>,
 }
 
+enum Prompt {
+    Open(PathBuf),
+    Unsaved(Next),
+}
+
+enum Next {
+    Close,
+    Quit,
+    Replace(PathBuf),
+}
+
 impl Tabs {
+    pub fn confirming(&self) -> bool { self.prompt.is_some() }
+    pub fn cancel(&mut self) {
+        self.prompt = None;
+        self.after_save = None;
+    }
     pub fn count(&self) -> usize { self.parked.len() + 1 }
 }
 
@@ -146,12 +161,21 @@ impl State {
         (&d.project, &d.history)
     }
 
+    fn tab_for_path(&self, path: &std::path::Path) -> Option<usize> {
+        let matches = |p: &PathBuf| daw_core::settings::same_file(p, path);
+        if self.path.as_ref().is_some_and(matches) { return Some(self.tabs.current); }
+        let i = self.tabs.parked.iter().position(|d| d.path.as_ref().is_some_and(matches))?;
+        Some(i + usize::from(i >= self.tabs.current))
+    }
+
+    pub(crate) fn has_open_path(&self, path: &std::path::Path) -> bool {
+        self.tab_for_path(path).is_some()
+    }
+
     /// Revisit an open native document instead of creating two writers for one file.
     pub(crate) fn activate_path(&mut self, path: &std::path::Path) -> bool {
-        let matches = |p: &PathBuf| daw_core::settings::same_file(p, path);
-        if self.path.as_ref().is_some_and(matches) { return true; }
-        let Some(i) = self.tabs.parked.iter().position(|d| d.path.as_ref().is_some_and(matches)) else { return false; };
-        self.switch_tab(i + usize::from(i >= self.tabs.current));
+        let Some(i) = self.tab_for_path(path) else { return false };
+        self.switch_tab(i);
         true
     }
 
@@ -168,18 +192,36 @@ impl State {
         self.switch_tab((self.tabs.current + if back { n - 1 } else { 1 }) % n);
     }
 
+    /// All interactive paths (chooser, recents, browser and drops) share this decision.
+    pub fn open_path(&mut self, path: &std::path::Path) {
+        if self.tabs.confirming() || self.activate_path(path) || !self.tab_ready() { return; }
+        if self.path.is_some() || self.history.dirty() || self.import_report.is_some() || self.project != Project::default() {
+            self.tabs.prompt = Some(Prompt::Open(path.to_owned()));
+        } else {
+            self.open_destination(path.to_owned(), false);
+        }
+    }
+
+    fn choose_destination(&mut self, new_tab: bool) {
+        let Some(Prompt::Open(path)) = self.tabs.prompt.take() else { return };
+        if !new_tab && self.history.dirty() {
+            self.tabs.prompt = Some(Prompt::Unsaved(Next::Replace(path)));
+        } else {
+            self.open_destination(path, new_tab);
+        }
+    }
+
     pub(crate) fn request_tab_close(&mut self) {
-        self.tabs.quit = false;
-        if !self.tab_ready() { return; }
+        if self.tabs.confirming() || !self.tab_ready() { return; }
         if self.history.dirty() {
-            self.tabs.confirm = true;
+            self.tabs.prompt = Some(Prompt::Unsaved(Next::Close));
         } else {
             self.close_current();
         }
     }
 
     fn close_current(&mut self) {
-        self.tabs.confirm = false;
+        self.tabs.cancel();
         if !self.tab_ready() { return; }
         if self.tabs.parked.is_empty() {
             self.new_project();
@@ -189,31 +231,34 @@ impl State {
         }
     }
 
-    fn finish_close(&mut self, tx: &mut Tx) {
-        let quit = mem::take(&mut self.tabs.quit);
-        self.close_current();
-        if quit && self.request_exit() == CloseResponse::Close {
-            tx.quit();
-        }
-    }
-
-    pub(crate) fn finish_tab_save(&mut self, tx: &mut Tx) {
-        if self.tabs.after_save && self.save_dialog.is_none() && self.project_io.ready().is_ok() {
-            self.tabs.after_save = false;
-            if !self.history.dirty() {
-                self.finish_close(tx);
+    fn proceed(&mut self, next: Next, tx: &mut Tx) {
+        match next {
+            Next::Replace(path) => self.open_destination(path, false),
+            Next::Close => self.close_current(),
+            Next::Quit => {
+                self.close_current();
+                if self.request_exit() == CloseResponse::Close { tx.quit(); }
             }
         }
     }
 
+    pub(crate) fn finish_tab_save(&mut self, tx: &mut Tx) {
+        if self.tabs.after_save.is_some() && self.save_dialog.is_none() && self.project_io.ready().is_ok()
+            && let Some(next) = self.tabs.after_save.take()
+            && !self.history.dirty()
+        {
+            self.proceed(next, tx);
+        }
+    }
+
     pub(crate) fn request_exit(&mut self) -> CloseResponse {
+        if self.tabs.confirming() { return CloseResponse::Defer; }
         if self.is_recording() {
             self.notice = Some("Stop recording before closing DAW.".into());
             return CloseResponse::Defer;
         }
         if self.history.dirty() {
-            self.request_tab_close();
-            self.tabs.quit = true;
+            if self.tab_ready() { self.tabs.prompt = Some(Prompt::Unsaved(Next::Quit)); }
             return CloseResponse::Defer;
         }
         if let Some(i) = self.tabs.parked.iter().position(|d| d.history.dirty()) {
@@ -247,18 +292,41 @@ pub fn strip(s: &State) -> Option<El> {
         .child(kit::text_button("new-project-tab", "+", None).size(24., 24.).px(0.).radius(6.).help("New project tab").on_press(|s: &mut State| s.new_tab())))
 }
 
-pub fn confirmation(s: &State) -> El {
-    let card = kit::dialog::<State>("tab-confirm", "Unsaved changes", 440., 18.).gap(16.)
-        .child(text(format!("Save changes to {} before closing?", s.project.name)).font(NAME).color(TEXT()).wrap())
-        .child(row().gap(8.)
-            .child(kit::text_button("tab-cancel", "Cancel", None).on_press(|s: &mut State| s.tabs.confirm = false))
-            .child(kit::text_button("tab-discard", "Discard and close", Some(REC())).on_press(|s: &mut State, tx: &mut Tx| s.finish_close(tx)))
-            .child(kit::text_button("tab-save", "Save", Some(CYAN())).on_press(|s: &mut State, tx: &mut Tx| {
-                s.tabs.confirm = false;
-                s.tabs.after_save = true;
-                s.save(tx);
-            })));
-    kit::scrim("tab-confirm-layer", card, |s: &mut State| s.tabs.confirm = false)
+pub fn confirmation(s: &State) -> Option<El> {
+    let cancel = kit::text_button("tab-cancel", "Cancel", None).on_press(|s: &mut State| s.tabs.cancel());
+    let current = if s.project.name.is_empty() { "Untitled" } else { &s.project.name };
+    let card = match s.tabs.prompt.as_ref()? {
+        Prompt::Open(path) => {
+            let file = path.file_name().unwrap_or_default().to_string_lossy();
+            kit::dialog::<State>("tab-open", "Open project", 440., 18.).gap(12.)
+                .child(text(format!("Open {file}")).font(TITLE).color(TEXT()).truncate().help(kit::shown(path)))
+                .child(text(format!("Keep {current} open in its own tab or replace it?")).font(BODY).color(TEXT_2()).wrap())
+                .child(kit::dialog_footer([cancel], [
+                    kit::text_button("tab-replace", "Replace current", None).on_press(|s: &mut State| s.choose_destination(false)),
+                    kit::text_button("tab-open-new", "Open in new tab", Some(CYAN())).on_press(|s: &mut State| s.choose_destination(true)),
+                ]))
+        }
+        Prompt::Unsaved(next) => {
+            let (verb, discard) = match next {
+                Next::Replace(_) => ("replacing it", "Discard and replace"),
+                _ => ("closing", "Discard and close"),
+            };
+            kit::dialog::<State>("tab-confirm", "Unsaved changes", 440., 18.).gap(16.)
+                .child(text(format!("Save changes to {current} before {verb}?")).font(NAME).color(TEXT()).wrap())
+                .child(kit::dialog_footer([cancel], [
+                    kit::text_button("tab-discard", discard, Some(REC())).on_press(|s: &mut State, tx: &mut Tx| {
+                        if let Some(Prompt::Unsaved(next)) = s.tabs.prompt.take() { s.proceed(next, tx); }
+                    }),
+                    kit::text_button("tab-save", "Save", Some(CYAN())).on_press(|s: &mut State, tx: &mut Tx| {
+                        if let Some(Prompt::Unsaved(next)) = s.tabs.prompt.take() {
+                            s.tabs.after_save = Some(next);
+                            s.save(tx);
+                        }
+                    }),
+                ]))
+        }
+    };
+    Some(kit::scrim("tab-confirm-layer", card, |s: &mut State| s.tabs.cancel()))
 }
 
 #[cfg(test)]
@@ -302,7 +370,7 @@ mod tests {
         assert_eq!(s.request_exit(), CloseResponse::Defer);
         assert!(s.history.dirty());
         s.request_tab_close();
-        assert!(s.tabs.confirm);
+        assert!(s.tabs.confirming());
         assert_eq!(s.tabs.count(), 2);
         s.close_current();
         assert_eq!(s.tabs.count(), 1);
@@ -319,6 +387,86 @@ mod tests {
         assert!(s.history.dirty());
         assert_eq!(s.tabs.count(), 2);
         assert_eq!(s.tabs.current, 0);
+    }
+
+    #[test]
+    fn opening_from_a_blank_tab_and_explicit_new_tab_skips_the_choice() {
+        let path = daw_core::scratch::path("blank-open.daw");
+        daw_core::file::save(&Project::default(), &path).unwrap();
+        let mut s = State::new();
+        s.open_path(&path);
+        assert_eq!(s.path.as_ref(), Some(&path));
+        assert_eq!(s.tabs.count(), 1);
+        s.new_project();
+        s.add_track();
+        s.open_destination(path.clone(), true);
+        assert!(!s.tabs.confirming());
+        assert_eq!(s.tabs.count(), 2);
+        assert!(s.has_open_path(&path));
+        s.switch_tab(0);
+        assert!(s.has_open_path(&path));
+        assert!(s.history.dirty());
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn dropped_project_can_open_alongside_or_replace_only_after_confirming_discard() {
+        let path = daw_core::scratch::path("dropped-project.daw");
+        daw_core::file::save(&Project::default(), &path).unwrap();
+        for replace in [false, true] {
+            let mut s = State::new();
+            s.add_track();
+            s.drop_files(std::slice::from_ref(&path), None, 0.);
+            let mut rt = crate::cursor::window(s);
+            let mut now = 0.1;
+            let mut click = |rt: &mut rune_ui::Runtime<State>, id: &str| crate::cursor::click_with(rt, id, Default::default(), &mut now);
+            if replace {
+                click(&mut rt, "tab-replace");
+                assert!(rt.state.history.dirty());
+                click(&mut rt, "tab-cancel");
+                assert_eq!(rt.state.project.tracks.len(), 1);
+                rt.update(|s, _| s.open_path(&path));
+                rt.frame(2.);
+                click(&mut rt, "tab-replace");
+                click(&mut rt, "tab-discard");
+                assert_eq!(rt.state.tabs.count(), 1);
+            } else {
+                click(&mut rt, "tab-open-new");
+                assert_eq!(rt.state.tabs.count(), 2);
+                assert!(rt.state.tab_at(0).1.dirty());
+            }
+            assert!(!rt.state.tabs.confirming());
+            assert_eq!(rt.state.path.as_ref(), Some(&path));
+        }
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn replace_after_save_only_continues_if_no_edits_arrive_during_save() {
+        for edit in [false, true] {
+            let old = daw_core::scratch::path("before.daw");
+            let new = daw_core::scratch::path("after.daw");
+            daw_core::file::save(&Project::default(), &new).unwrap();
+            let mut s = State::new();
+            s.path = Some(old.clone());
+            s.add_track();
+            s.open_path(&new);
+            s.choose_destination(false);
+            let mut rt = crate::cursor::window(s);
+            crate::cursor::click_with(&mut rt, "tab-save", Default::default(), &mut 0.1);
+            if edit { rt.state.add_track(); }
+            let start = std::time::Instant::now();
+            while !rt.state.poll_project_io() {
+                assert!(start.elapsed() < std::time::Duration::from_secs(10));
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
+            rt.update(|s, tx| s.finish_tab_save(tx));
+            assert_eq!(daw_core::file::load(&old).unwrap().tracks.len(), 1);
+            assert_eq!(rt.state.path.as_ref(), Some(if edit { &old } else { &new }));
+            assert_eq!(rt.state.history.dirty(), edit);
+            std::fs::remove_file(old).unwrap();
+            std::fs::remove_file(new).unwrap();
+        }
     }
 
     #[test]
