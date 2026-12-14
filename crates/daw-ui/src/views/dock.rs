@@ -119,6 +119,8 @@ pub(crate) fn inspector(s: &State, panel: &crate::popout::Panel, width: f32, hei
         Panel::Spectrum => spectrum(s, width, measured.unwrap_or([width - 66., height - 74.])),
         Panel::Image => s.lives.stereo.view(width, height + 24., &s.lives.correlation, true, color_toggle(s, false)),
         Panel::Levels => loudness(s, width, height + 24.),
+        #[cfg(windows)]
+        Panel::Plugin { .. } => unreachable!(),
         Panel::Effect { .. } => unreachable!(),
     }
 }

@@ -537,8 +537,13 @@ mod win32 {
 
     impl Embed {
         pub fn new() -> Result<Embed> {
-            let app = owner();
-            if app.is_null() {
+            Self::in_window(owner() as isize)
+        }
+
+        pub fn in_window(handle: isize) -> Result<Embed> {
+            let app = handle as HWND;
+            // Only attach to a live UI window on this thread.
+            if app.is_null() || unsafe { GetWindowThreadProcessId(app, std::ptr::null_mut()) != windows_sys::Win32::System::Threading::GetCurrentThreadId() } {
                 return crate::err("there's no app window to show the plugin in");
             }
             let class = register(EMBED_CLASS, Some(DefWindowProcW));
@@ -841,6 +846,12 @@ mod tests {
             let class: Vec<u16> = "STATIC\0".encode_utf16().collect();
             let app = CreateWindowExW(WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW, class.as_ptr(), class.as_ptr(), WS_POPUP, -32000, -32000, 800, 600, std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null());
             ShowWindow(app, SW_SHOWNOACTIVATE);
+            let inspector = CreateWindowExW(WS_EX_TOOLWINDOW, class.as_ptr(), class.as_ptr(), WS_POPUP, -32000, -32000, 400, 300, std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null());
+            let floating = super::Embed::in_window(inspector as isize).unwrap();
+            assert_eq!(GetParent(floating.handles().0), inspector);
+            assert!(GetMenu(inspector).is_null());
+            drop(floating);
+            DestroyWindow(inspector);
             let embed = super::Embed::new().unwrap();
             let (clip, inner) = embed.handles();
             assert_eq!(GetParent(clip), app);

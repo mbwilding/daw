@@ -18,7 +18,7 @@ pub fn set_main(handle: &WindowHandle) {
     MAIN.with(|m| *m.borrow_mut() = Some(handle.clone()));
 }
 
-fn main_handle() -> Option<WindowHandle> {
+pub(crate) fn main_handle() -> Option<WindowHandle> {
     MAIN.with(|m| m.borrow().clone())
 }
 

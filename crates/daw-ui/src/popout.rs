@@ -10,15 +10,23 @@ pub(crate) enum Panel {
     Spectrum,
     Image,
     Levels,
+    #[cfg(windows)]
+    Plugin { owner: Option<TrackId>, key: u64 },
     Effect { owner: Option<TrackId>, path: Vec<u32>, id: u32 },
 }
 
 impl Panel {
+    fn persistent(&self) -> bool {
+        !matches!(self, Self::Wave | Self::Spectrum | Self::Image | Self::Levels)
+    }
+
     fn size(&self) -> (f32, f32) {
         match self {
             Self::Wave | Self::Spectrum => (840., 420.),
             Self::Image => (520., 630.),
             Self::Levels => (360., 460.),
+            #[cfg(windows)]
+            Self::Plugin { .. } => (860., 520.),
             Self::Effect { .. } => (1020., 560.),
         }
     }
@@ -39,10 +47,19 @@ pub(crate) struct Window {
     title: String,
     handle: WindowHandle,
     pinned: bool,
+    #[cfg(windows)]
+    native: crate::plugin_embed::Embedded,
 }
 
 pub(crate) fn prune(windows: &mut Vec<Window>, project: Option<&daw_core::Project>) {
     windows.retain(|w| {
+        #[cfg(windows)]
+        if let Panel::Plugin { owner, key } = w.panel
+            && !project.and_then(|p| p.chain_of(owner)).is_some_and(|chain| plugin_slot(chain, key).is_some())
+        {
+            w.handle.close();
+            return false;
+        }
         if let Panel::Effect { owner, path, id } = &w.panel
             && !project
                 .and_then(|p| p.chain_of(*owner))
@@ -69,8 +86,14 @@ pub(crate) fn launch(s: &mut State, panel: Panel, title: String, tx: &mut Tx) {
     static NEXT: AtomicU64 = AtomicU64::new(1);
     let key = format!("inspector-{}", NEXT.fetch_add(1, Ordering::Relaxed));
     let mut options = WindowOptions::default();
-    options.min_size = Some(if matches!(panel, Panel::Effect { .. }) { (540., 320.) } else { (340., 300.) });
-    let spec = SharedWindowSpec::new(key.clone(), title.clone(), panel.size(), view)
+    options.min_size = Some(if panel.persistent() { (540., 320.) } else { (340., 300.) });
+    let size = panel.size();
+    #[cfg(windows)]
+    let size = match panel {
+        Panel::Plugin { key, .. } if s.embedded.key == Some(key) => s.embedded.points().map(frame_size).unwrap_or(size),
+        _ => size,
+    };
+    let spec = SharedWindowSpec::new(key.clone(), title.clone(), size, view)
         .options(options)
         .centered()
         .on_key_capture(|s, e, tx| {
@@ -82,7 +105,17 @@ pub(crate) fn launch(s: &mut State, panel: Panel, title: String, tx: &mut Tx) {
             }
             true
         })
-        .on_close(|s, tx| s.popouts.retain(|w| Some(w.key.as_str()) != tx.window_key()));
+        .on_close(|s, tx| {
+            if let Some(i) = s.popouts.iter().position(|w| Some(w.key.as_str()) == tx.window_key()) {
+                let _closed = s.popouts.remove(i);
+                #[cfg(windows)]
+                if let Panel::Plugin { key, .. } = _closed.panel
+                    && let Some(plugin) = s.engine.as_mut().and_then(|e| e.plugin(key))
+                {
+                    plugin.unembed_editor();
+                }
+            }
+        });
     let handle = tx.open_shared_window(spec);
     s.popouts.push(Window {
         key,
@@ -90,7 +123,115 @@ pub(crate) fn launch(s: &mut State, panel: Panel, title: String, tx: &mut Tx) {
         title,
         handle,
         pinned: false,
+        #[cfg(windows)]
+        native: {
+            let mut surface = crate::plugin_embed::Embedded::default();
+            surface.scale = tx.scale();
+            surface
+        },
     });
+}
+
+#[cfg(windows)]
+pub(crate) fn plugin_slot(chain: &[daw_core::FxSlot], key: u64) -> Option<&daw_core::FxSlot> {
+    daw_core::container::walk(chain).find(|fx| fx.plugin.as_ref().is_some_and(|r| r.instance == key))
+}
+
+#[cfg(windows)]
+fn editor_window(s: &State, instance: u64) -> Option<&Window> {
+    s.popouts.iter().find(|w| matches!(w.panel, Panel::Plugin { key, .. } if key == instance))
+}
+
+#[cfg(windows)]
+pub(crate) fn floating(s: &State, key: u64) -> bool {
+    editor_window(s, key).is_some()
+}
+
+#[cfg(windows)]
+pub(crate) fn window_notice(key: u64) -> El {
+    col().w_full().gap(8.)
+        .child(text("Editor is open in a separate window").font(BODY).color(TEXT_2()).wrap())
+        .child(row().gap(8.)
+            .child(kit::text_button("fx-bring-forward", "Bring to front", Some(CYAN())).on_press(move |s: &mut State| {
+                if let Some(w) = editor_window(s, key) { w.handle.focus(); }
+            }))
+            .child(kit::text_button("fx-redock", "Return to tab", None).on_press(move |s: &mut State| {
+                if let Some(w) = editor_window(s, key) { w.handle.close(); }
+            })))
+}
+
+#[cfg(windows)]
+fn frame_size((w, h): (f32, f32)) -> (f32, f32) {
+    ((w + 36.).clamp(540., 1440.), (h + 76.).clamp(320., 900.))
+}
+
+#[cfg(windows)]
+pub(crate) fn poll_native(s: &mut State) -> bool {
+    let mut changed = false;
+    for w in &mut s.popouts {
+        let Panel::Plugin { key, .. } = w.panel else { continue };
+        let Some(p) = s.engine.as_mut().and_then(|e| e.plugin(key)) else { continue };
+        // A restarted instance can have the same dimensions and therefore
+        // receive no new layout callback. Restore its last placement too.
+        let size = if let Some(size) = p.embedded_size() {
+            size
+        } else {
+            let Some(hwnd) = crate::plugin_embed::hwnd(&w.handle) else { continue };
+            match p.embed_editor_in(hwnd) {
+                Ok(size) => {
+                    let e = &w.native;
+                    if let Some((r, v)) = e.rect.zip(e.viewport) {
+                        p.place_editor(crate::plugin_embed::place(r, v, e.scale));
+                    }
+                    size
+                }
+                Err(e) => {
+                    s.notice = Some(format!("Couldn't open the plugin editor: {}", e.0));
+                    w.handle.close();
+                    continue;
+                }
+            }
+        };
+        if w.native.size != Some(size) {
+            w.native.size = Some(size);
+            if let Some(points) = w.native.points() {
+                w.handle.resize(frame_size(points));
+            }
+            changed = true;
+        }
+    }
+    changed
+}
+
+#[cfg(windows)]
+fn native_editor(window: &Window, key: u64) -> El {
+    let (width, height) = window.native.points().unwrap_or((1., 1.));
+    let surface = rune_ui::el().w(width).min_w(width).h(height).min_h(height)
+        .on_layout_tx(move |s: &mut State, rect, tx| native_layout(s, key, rect, false, tx));
+    kit::scroll_bars_xy(col().key("native-viewport").grow(1.).min_w(0.).min_h(0.)
+        .pr(12.).pb(12.).scroll_xy().child(surface)
+        .on_layout_tx(move |s: &mut State, rect, tx| native_layout(s, key, rect, true, tx)))
+}
+
+#[cfg(windows)]
+fn native_layout(s: &mut State, instance: u64, mut rect: [f32; 4], viewport: bool, tx: &mut Tx) {
+    let Some(w) = s.popouts.iter_mut().find(|w| Some(w.key.as_str()) == tx.window_key()) else { return };
+    let e = &mut w.native;
+    if viewport {
+        rect[2] -= 12.;
+        rect[3] -= 12.;
+        e.viewport = Some(rect);
+    } else {
+        e.rect = Some(rect);
+    }
+    let resized = e.scale != tx.scale();
+    e.scale = tx.scale();
+    if let Some((r, v)) = e.rect.zip(e.viewport)
+        && let Some(p) = s.engine.as_mut().and_then(|engine| engine.plugin(instance))
+    {
+        p.place_editor(crate::plugin_embed::place(r, v, e.scale));
+    }
+    if !resized { tx.live_only(); }
 }
 
 fn view(s: &State, cx: &mut Cx<State>) -> El {
@@ -101,16 +242,25 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
     let (width, height) = cx.window_size();
     let pinned = window.pinned;
     let key = window.key.clone();
-    let bypass = window.panel.slot(s).and_then(|slot| {
-        let Panel::Effect { owner, .. } = window.panel else { return None };
-        let fx = s.chain(owner).get(slot)?;
-        let panel = window.panel.clone();
-        Some(row().center_y().gap(4.)
-            .child(views::blocks::power_switch("inspector-power".into(), fx, 28.)
-                .on_press(move |s: &mut State| {
-                    if let Some(k) = panel.slot(s) { views::blocks::toggle_bypass(s, owner, k); }
-                }))
-            .child(text(if fx.bypass { "Bypassed" } else { "Enabled" }).font(SMALL).color(if fx.bypass { AMBER_TEXT() } else { TEAL() })))
+    let panel = window.panel.clone();
+    let effect = match panel {
+        Panel::Effect { owner, .. } => panel.slot(s).and_then(|i| s.chain(owner).get(i)),
+        #[cfg(windows)]
+        Panel::Plugin { owner, key } => s.project.chain_of(owner).and_then(|chain| plugin_slot(chain, key)),
+        _ => None,
+    };
+    let bypass = effect.map(|fx| {
+        let toggle = move |s: &mut State| match panel {
+            Panel::Effect { owner, .. } => {
+                if let Some(k) = panel.slot(s) { views::blocks::toggle_bypass(s, owner, k); }
+            }
+            #[cfg(windows)]
+            Panel::Plugin { owner, key } => s.toggle_plugin_bypass(owner, key),
+            _ => {}
+        };
+        row().center_y().gap(4.)
+            .child(views::blocks::power_switch("inspector-power".into(), fx, 28.).on_press(toggle.clone()))
+            .child(text(if fx.bypass { "Bypassed" } else { "Enabled" }).font(SMALL).color(if fx.bypass { AMBER_TEXT() } else { TEAL() }).on_press(toggle))
     });
     let bar = row()
         .w_full()
@@ -128,6 +278,8 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
             }),
         ));
     let content = match &window.panel {
+        #[cfg(windows)]
+        Panel::Plugin { key, .. } => native_editor(window, *key),
         Panel::Effect { owner, .. } => match window.panel.slot(s) {
             Some(slot) => {
                 let live = &s.fx_ui.fx_lives;
@@ -153,7 +305,7 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
         .child(bar)
         .child(row().grow(1.).min_h(0.).items_stretch().child(content))
         .on_window_focus(move |s: &mut State, focused, _| {
-            if !focused && let Some(w) = s.popouts.iter().find(|w| w.key == key && !w.pinned && !matches!(w.panel, Panel::Effect { .. })) {
+            if !focused && let Some(w) = s.popouts.iter().find(|w| w.key == key && !w.pinned && !w.panel.persistent()) {
                 w.handle.close();
             }
         })
@@ -190,6 +342,36 @@ mod tests {
         s.project.master.fx.pop();
         prune(&mut s.popouts, Some(&s.project));
         assert!(s.popouts.is_empty());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn floating_plugin_uses_the_shared_controls_and_explains_the_empty_tab() {
+        let mut s = State::new();
+        let r = daw_core::PluginRef::new("test", "Vendor", None);
+        let key = r.instance;
+        s.edit("Add", daw_core::Edit::SetFx { owner: None, fx: vec![daw_core::FxSlot::plugin("Tuner", daw_core::PluginFormat::Vst3, r)] });
+        let panel = Panel::Plugin { owner: None, key };
+        let mut rt = rune_ui::Runtime::new(s, view, frame_size((826., 252.)), rune_ui::Env::new(true, 1.0));
+        rt.update(|s, tx| launch(s, panel, "Tuner".into(), tx));
+        assert!(floating(&rt.state, key));
+        let name = rt.state.popouts[0].key.clone();
+        rt.set_window_key(Some(&name));
+        rt.frame(0.);
+        rt.frame(0.1);
+        let [_, y, _, h] = crate::cursor::rect(&rt, "inspector-power");
+        assert!(y + h <= crate::cursor::rect(&rt, "native-viewport")[1]);
+        let mut t = 0.2;
+        crate::cursor::click_with(&mut rt, "inspector-power", Default::default(), &mut t);
+        assert!(rt.state.project.master.fx[0].bypass);
+        rt.state.undo();
+        assert!(!rt.state.project.master.fx[0].bypass);
+        crate::cursor::click_with(&mut rt, "inspector-pin", Default::default(), &mut t);
+        assert!(rt.state.popouts[0].pinned);
+        let mut tab = rune_ui::Runtime::new(State::new(), |_, _| window_notice(42), (320., 140.), rune_ui::Env::new(true, 1.0));
+        tab.frame(0.);
+        let [x, _, width, _] = crate::cursor::rect(&tab, "fx-redock");
+        assert!(x + width <= 320.);
     }
 
     #[test]

@@ -193,18 +193,24 @@ impl State {
         if container {
             self.fx_command(super::fx_chain::FxCmd::Open);
         } else if external {
-            self.open_plugin_editor(owner, slot);
+            self.open_plugin_editor(owner, slot, Some(tx));
         } else {
             let panel = crate::popout::Panel::Effect { owner, path: self.fx_path(owner).to_vec(), id };
             crate::popout::launch(self, panel, name, tx);
         }
     }
 
-    pub fn open_plugin_editor(&mut self, owner: Option<TrackId>, slot: usize) {
+    pub fn open_plugin_editor(&mut self, owner: Option<TrackId>, slot: usize, _tx: Option<&mut Tx>) {
         let Some(key) = self.plugin_key(owner, slot) else { return };
         let place = owner.and_then(|id| self.project.track(id)).map_or("Master".to_string(), |t| t.name.clone());
         let title = format!("{} · {place}", self.chain(owner)[slot].name);
         let Some(p) = self.engine.as_mut().and_then(|e| e.plugin(key)) else { return };
+        #[cfg(windows)]
+        if let Some(tx) = _tx && p.can_embed() && !p.editor_open() {
+            crate::popout::launch(self, crate::popout::Panel::Plugin { owner, key }, title, tx);
+            self.plugin_embed_poll();
+            return;
+        }
         if let Err(e) = p.open_editor(&title) {
             self.notice = Some(format!("Couldn't open the plugin's window: {}", e.0));
         }
@@ -227,17 +233,24 @@ impl State {
                 continue;
             };
             let Some(chain) = self.project.chain_of(owner) else { continue };
-            let Some(slot) = daw_core::container::walk(chain).find(|fx| fx.plugin.as_ref().is_some_and(|r| r.instance == key)) else { continue };
+            let Some(slot) = crate::popout::plugin_slot(chain, key) else { continue };
             if p.sync_editor_bypass(slot.bypass) {
-                let mut fx = chain.to_vec();
-                if let Some(target) = daw_core::container::find_mut(&mut fx, slot.id) {
-                    target.bypass = !target.bypass;
-                    self.gesture("Bypass", Edit::SetFx { owner, fx }, Gesture::Step);
-                    changed = true;
-                }
+                self.toggle_plugin_bypass(owner, key);
+                changed = true;
             }
         }
         changed
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn toggle_plugin_bypass(&mut self, owner: Option<TrackId>, key: u64) {
+        let Some(chain) = self.project.chain_of(owner) else { return };
+        let Some(slot) = crate::popout::plugin_slot(chain, key) else { return };
+        let mut fx = chain.to_vec();
+        if let Some(target) = daw_core::container::find_mut(&mut fx, slot.id) {
+            target.bypass = !target.bypass;
+            self.gesture("Bypass", Edit::SetFx { owner, fx }, Gesture::Step);
+        }
     }
 
     /// Why a plugin slot isn't running, if it isn't.
@@ -295,7 +308,7 @@ impl State {
         self.show_fx(owner, slot);
         let embeds = self.plugin_key(owner, slot).and_then(|k| self.engine.as_mut()?.plugin(k)).is_some_and(|p| p.can_embed());
         if self.chain(owner)[slot].plugin.is_some() && !embeds {
-            self.open_plugin_editor(owner, slot);
+            self.open_plugin_editor(owner, slot, None);
         }
     }
 
@@ -488,6 +501,10 @@ fn plugin_body(s: &State, owner: Option<TrackId>, slot: usize, f: &FxSlot) -> El
     let about = text(vendor.map_or(f.format.label().to_string(), |v| format!("{v} · {}", f.format.label()))).font(SMALL).color(FAINT()).grow(1.0);
     let Some(panel) = s.plugin_panel.as_ref().filter(|p| Some(p.key) == r.map(|r| r.instance)) else { return row().gap(16.0).items_end().child(about).children(code).child(apart) };
     let key = panel.key;
+    #[cfg(windows)]
+    if crate::popout::floating(s, key) {
+        return crate::popout::window_notice(key);
+    }
     let embedded = (s.embedded.key == Some(key)).then(|| s.embedded.points()).flatten().map(|(w, h)| {
         s.embedded.built.set(true);
         el().key("plugin-embed").w(w).min_w(w).h(h).min_h(h).fill(fg(0.03)).on_layout_tx(|s: &mut State, r, tx| {

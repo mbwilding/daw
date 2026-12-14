@@ -2333,7 +2333,7 @@ pub struct PluginParams {
     query: Option<String>,
 }
 
-fn plugin_params(s: &mut State, a: PluginParams, _: &mut Ctx) -> Result<Value, String> {
+fn plugin_params(s: &mut State, a: PluginParams, cx: &mut Ctx) -> Result<Value, String> {
     let owner = track(s, a.track)?;
     let f = s.chain(owner).get(a.slot).ok_or(format!("no effect in slot {}", a.slot))?.clone();
     if let Some(b) = f.builtin {
@@ -2344,7 +2344,7 @@ fn plugin_params(s: &mut State, a: PluginParams, _: &mut Ctx) -> Result<Value, S
         return Err(why.to_string());
     }
     if a.open_editor {
-        s.open_plugin_editor(owner, a.slot);
+        s.open_plugin_editor(owner, a.slot, cx.tx.as_deref_mut());
     }
     let p = s.engine.as_mut().and_then(|e| e.plugin(r.instance)).ok_or("the plugin isn't loaded")?;
     for set in &a.set {
@@ -2381,6 +2381,8 @@ fn plugin_params(s: &mut State, a: PluginParams, _: &mut Ctx) -> Result<Value, S
         })
         .collect();
     let editor = p.editor_open();
+    #[cfg(windows)]
+    let editor = editor || crate::popout::floating(s, r.instance);
     if !a.set.is_empty() {
         s.plugin_panel_poll();
     }

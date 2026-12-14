@@ -489,6 +489,16 @@ impl Plugin {
     /// Put its editor in the app's own window, hidden until placed, unless it shows in a window
     /// of its own. Answers the size it draws at, in pixels.
     pub fn embed_editor(&mut self) -> Result<(u32, u32)> {
+        self.attach_embedded(Embed::new)
+    }
+
+    /// The caller owns the Rune host and must detach before closing it.
+    #[cfg(windows)]
+    pub fn embed_editor_in(&mut self, hwnd: isize) -> Result<(u32, u32)> {
+        self.attach_embedded(|| Embed::in_window(hwnd))
+    }
+
+    fn attach_embedded(&mut self, create: impl FnOnce() -> Result<Embed>) -> Result<(u32, u32)> {
         if let Some((_, size)) = &self.embed {
             return Ok(*size);
         }
@@ -496,7 +506,7 @@ impl Plugin {
             return err("it shows in a window of its own");
         }
         let Some(editor) = self.driver.editor() else { return err("this plugin has no window of its own") };
-        let embed = Embed::new()?;
+        let embed = create()?;
         let parent = embed.parent();
         let size = editor.attach(parent, parent.scale())?;
         embed.resize(size.0, size.1);

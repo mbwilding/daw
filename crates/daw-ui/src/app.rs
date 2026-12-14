@@ -2009,6 +2009,8 @@ pub(crate) fn tick(s: &mut State, t: f64) -> bool {
     { rebuild |= s.poll_editor_controls(); }
     rebuild |= s.plugin_panel_poll();
     rebuild |= s.plugin_embed_poll();
+    #[cfg(windows)]
+    { rebuild |= crate::popout::poll_native(s); }
     if editors {
         rebuild |= s.keep_editor_pictures();
     }
