@@ -5,7 +5,7 @@ Captured December 14, 2026. Check items off after verifying the behavior. Start 
 ## Stability and audio
 
 - [x] Make the sidebar media-only, search subfolders in the background and move per-plugin preview regeneration to the FX picker.
-- [x] Offer automatic audition on Media selection as a searchable app preference, off by default.
+- [x] Label the automatic preview toggle **Audition** on the Media sidebar and in settings. Offer it as a searchable app preference, off by default.
 - [x] Check blank content after switching Media and Plugins during continuous playback.
 - [x] Keep clip labels anchored to the clip during centered playback follow. Check clip flicker with Hiron.
 - [x] Save performance diagnostics directly as YAML with optional adjacent screenshot. Audit app-owned JSON files.

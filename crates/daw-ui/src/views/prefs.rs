@@ -190,7 +190,7 @@ fn audio(s: &State) -> Vec<Row> {
         button("metronome-settings", "Metronome and pre-roll settings…"),
         Row::Group("Playback"),
         toggle("center-playhead", "Center and follow the playhead during playback", s.settings.center_playhead),
-        toggle("auto-audition", "Auto-audition selected media browser files", s.settings.auto_audition),
+        toggle("auto-audition", "Audition", s.settings.auto_audition),
         Row::Group("Seek playback when clicked"),
         toggle("seek-click-ruler", "Ruler", s.settings.seek_on_click.ruler),
         toggle("seek-click-items", "Media items", s.settings.seek_on_click.items),
@@ -717,7 +717,7 @@ fn matches(page: &Page, group: &str, row: &Row, query: &str) -> bool {
     let aliases = match row {
         Row::Button { id, .. } if id == "plugin-pictures" => "plugin pictures images screenshots thumbnails regenerate missing previews",
         Row::Button { id, .. } if id == "audio-settings" => "asio driver buffer size sample rate input device output channel names work ahead automatic heavy mixes anticipative playback",
-        Row::Toggle { id, .. } if id == "auto-audition" => "preview automatic autoplay auto play audio samples click selection",
+        Row::Toggle { id, .. } if id == "auto-audition" => "media browser auto-audition preview automatic autoplay auto play selected files audio samples click selection",
         Row::Toggle { id, .. } if id == "parent-colors" => "inherit inheritance nested folder children child tracks",
         Row::Toggle { id, .. } if id == "toggle-dock" => "show docked mixer bottom panel",
         Row::Toggle { id, .. } if id == "height-per-tab" => "dock size separate",

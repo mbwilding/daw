@@ -462,7 +462,7 @@ pub fn view(s: &State, window_h: f32) -> El {
         )
         .child(row().center_y().gap(6.)
             .child(caption("Media").grow(1.0))
-            .child(kit::text_button("auto-audition", "Auto-audition", s.settings.auto_audition.then(CYAN))
+            .child(kit::text_button("auto-audition", "Audition", s.settings.auto_audition.then(CYAN))
                 .help("Automatically preview audio when selecting a file")
                 .on_press(|s: &mut State, tx: &mut Tx| super::menus::pick(s, "auto-audition", tx))));
     let panel = col().key("browser").w(s.browser_w()).h_full().gap(14.0).padding(14.0).fill(SIDE().alpha(0.72)).child(top);
