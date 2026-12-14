@@ -248,12 +248,13 @@ fn tabs(s: &State) -> El {
 fn edge() -> El {
     el().key("dock-edge")
         .w_full()
-        .h(1.0)
+        .h(5.0)
         .fill(fg(0.06))
         .child(
             el().absolute(0.0, -3.0)
                 .w_full()
-                .h(7.0)
+                .h(11.0)
+                .hover_fill(fg(0.12))
                 .cursor(rune_ui::Cursor::ResizeNs)
                 .role("separator")
                 .label("Drag to resize the bottom panel")
@@ -261,9 +262,13 @@ fn edge() -> El {
                 .on_drag(move |s: &mut State, d: &mut rune_ui::Drag, tx: &mut Tx| {
                     tx.instant();
                     match d.phase {
-                        rune_ui::Phase::Down => s.resize_from = Some(s.dock_h()),
+                        rune_ui::Phase::Down => s.resize_from = Some(if s.settings.hide_dock { 44.0 } else { s.dock_h() }),
                         rune_ui::Phase::Move => {
                             if let Some(from) = s.resize_from {
+                                if s.settings.hide_dock && d.dy >= -3.0 {
+                                    return;
+                                }
+                                s.settings.hide_dock = false;
                                 let h = (from - d.dy).clamp(daw_core::layout::DOCK_MIN, s.dock_most());
                                 s.settings.sizes.resize_dock(s.dock, h);
                             }
@@ -352,8 +357,8 @@ pub fn view(s: &State, mixer_geo: mixer::Geo) -> El {
             kit::ghost_button("dock-toggle", icon::PANEL_BOTTOM, 28.0, if s.settings.hide_dock { "Show the bottom panel (Alt+D)" } else { "Hide the bottom panel (Alt+D)" })
                 .on_press(|s: &mut State| s.toggle_dock()),
         );
-    if !shown {
-        return col().key("docker").w_full().fill(SIDE().alpha(0.84)).backdrop_blur(crate::theme::blur(20.0)).child(kit::hairline()).child(tabs);
+    if !shown || s.dock == Dock::Performance {
+        return col().key("docker").w_full().fill(SIDE().alpha(0.84)).backdrop_blur(crate::theme::blur(20.0)).child(if s.dock == Dock::Performance || !docked.contains(&s.dock) { kit::hairline() } else { edge() }).child(tabs);
     }
     col()
         .key("docker")
@@ -557,6 +562,23 @@ mod tests {
         assert_eq!(s.dock_h(), 350.0);
         toggle_heights(&mut s);
         assert_eq!(s.dock_h(), 515.0);
+    }
+
+    #[test]
+    fn fx_splitter_can_be_dragged_back_up_from_minimum_and_folded() {
+        let mut s = State::new();
+        crate::demo::items(&mut s);
+        s.show_dock(crate::app::Dock::Fx);
+        let mut rt = crate::cursor::window(s);
+        for hidden in [false, true] {
+            rt.state.settings.hide_dock = hidden;
+            rt.state.settings.sizes.resize_dock(crate::app::Dock::Fx, daw_core::layout::DOCK_MIN);
+            rt.frame(1.0 + u8::from(hidden) as f64);
+            let [x, y, w, _] = crate::cursor::rect(&rt, "dock-edge");
+            drag(&mut rt, (x + w * 0.5, y + 2.0), (x + w * 0.5, y - 280.0));
+            assert!(!rt.state.settings.hide_dock);
+            assert!(rt.state.dock_h() > 250.0);
+        }
     }
 
     #[test]

@@ -93,7 +93,7 @@ fn spark(history: &VecDeque<[f32; 2]>, color: Color) -> El {
 }
 
 fn tile(name: &str, value: String, color: Color, foot: El) -> El {
-    well().w(0.0).grow(1.0).min_w(150.0).gap(4.0).px(14.0).py(10.0).child(row().w_full().center_y().justify_between().child(label(name)).child(text(value).font(MONO_MID).color(color))).child(foot)
+    well().w(0.0).grow(1.0).min_w(0.0).gap(4.0).px(9.0).py(7.0).child(row().w_full().center_y().justify_between().child(label(name)).child(text(value).font(MONO_MID).color(color))).child(foot)
 }
 
 fn note(s: String) -> El {
@@ -118,7 +118,9 @@ fn tiles(s: &State, p: &Performance) -> El {
         col().w_full().gap(1.0).child(note(format!("Buffer {block}"))).child(note(format!("Plugins {}", ms(p.latency, p.sample_rate)))),
     );
     let dropouts = tile("Dropouts", p.dropouts.to_string(), if p.dropouts > 0 { AMBER() } else { TEXT() }, note(format!("Late reads {} · {} threads", p.late, p.threads)));
-    row().w_full().gap(10.0).child(load).child(worst).child(latency).child(dropouts)
+    col().w_full().gap(6.0)
+        .child(row().w_full().gap(6.0).child(load).child(worst))
+        .child(row().w_full().gap(6.0).child(latency).child(dropouts))
 }
 
 /// A share drawn against the busiest track's.
@@ -127,17 +129,17 @@ fn against(share: f32, top: f32) -> El {
 }
 
 fn cells(name: El, meter: El, cpu: String, latency: String, held: String) -> El {
-    row()
-        .w_full()
-        .pl(10.0)
-        .pr(18.0)
-        .gap(12.0)
-        .center_y()
-        .child(name.w(0.0).grow(1.0).min_w(150.0).max_w(420.0))
-        .child(meter.w(0.0).grow(2.0).min_w(64.0))
-        .child(text(cpu).font(READOUT).color(TEXT_2()).w(64.0).align(rune_ui::Align::End))
-        .child(text(latency).font(MONO).color(DIM()).w(72.0).align(rune_ui::Align::End))
-        .child(text(held).font(MONO).color(DIM()).w(72.0).align(rune_ui::Align::End))
+    let delay = if held == "–" || held.is_empty() {
+        format!("Latency {latency}")
+    } else {
+        format!("Latency {latency}   ·   Held back {held}")
+    };
+    col().w_full().pl(8.0).pr(14.0).gap(4.0)
+        .child(row().w_full().center_y().gap(6.0)
+            .child(name.w(0.0).grow(1.0).min_w(0.0))
+            .child(text(cpu).font(READOUT).color(TEXT_2())))
+        .child(meter.w_full())
+        .children((latency != "–" || (!held.is_empty() && held != "–")).then(|| note(delay)))
 }
 
 fn track_row(s: &State, t: &TrackCost, top: f32, rate: f64) -> El {
@@ -197,7 +199,6 @@ fn table(s: &State, p: &Performance) -> El {
     }
     let master = p.tracks.iter().find(|t| t.track.is_none());
     let top = p.tracks.iter().map(|t| t.cpu).fold(0.0f32, f32::max);
-    let head = cells(caption("Track").key("perf-heading"), el().key("perf-scale"), "CPU".into(), "Latency".into(), "Held back".into()).opacity(0.7);
     let order = kit::segmented(&[(false, "Busiest first"), (true, "Track order")], s.perf.in_order, |s: &mut State, v| s.perf.in_order = v);
     let rows = crate::kit::scroll_bar(col().key("perf-rows").w_full().grow(1.0).min_h(0.0).gap(2.0).scroll(rune_ui::ScrollSpec::default()).children(tracks.into_iter().chain(master).map(|t| track_row(s, t, top, p.sample_rate))));
     well()
@@ -208,7 +209,6 @@ fn table(s: &State, p: &Performance) -> El {
         .px(10.0)
         .py(10.0)
         .child(row().w_full().center_y().justify_between().px(4.0).child(label("Tracks")).child(order))
-        .child(head)
         .child(rows)
 }
 
@@ -257,9 +257,9 @@ fn diagnostics(tx: &mut rune_ui::Tx, screenshot: bool) {
 
 pub fn view(s: &State) -> El {
     let actions = row().gap(8.0)
-        .child(kit::text_button("save-report", "Save diagnostics…", None).on_press(|_: &mut State, tx: &mut rune_ui::Tx| diagnostics(tx, false)))
-        .child(kit::text_button("save-shot", "Save with screenshot…", None).on_press(|_: &mut State, tx: &mut rune_ui::Tx| diagnostics(tx, true)));
-    let panel = col().key("performance").grow(1.0).min_h(0.0).gap(10.0).px(16.0).pb(12.0).child(actions);
+        .child(kit::text_button("save-report", "Save report…", None).on_press(|_: &mut State, tx: &mut rune_ui::Tx| diagnostics(tx, false)))
+        .child(kit::text_button("save-shot", "With screenshot…", None).on_press(|_: &mut State, tx: &mut rune_ui::Tx| diagnostics(tx, true)));
+    let panel = col().key("performance").grow(1.0).min_h(0.0).w_full().gap(8.0).px(8.0).py(8.0).child(actions);
     let Some(p) = &s.perf.reading else {
         return panel.child(kit::empty_state(icon::WAVE, "Nothing measured yet", "Start the audio device to see where its time goes, track by track."));
     };
@@ -327,13 +327,14 @@ mod tests {
             let worst = rect(&rt, "perf-worst");
             assert!((graph[2] - worst[2]).abs() < 1.0 && graph[2] > last);
             last = graph[2];
-            let scale = rect(&rt, "perf-scale");
+            let scale = rect(&rt, "performance");
+            assert!(scale[3] > 600.0 && scale[0] >= width - 500.0);
             let meter = rect(&rt, &format!("perf-track-{id}-meter"));
             let effect = rect(&rt, &format!("perf-fx-{id}-0"));
             for r in [meter, effect] {
-                assert!((scale[0] - r[0]).abs() < 1.0 && (scale[2] - r[2]).abs() < 1.0, "{width}: {scale:?} vs {r:?}");
+                assert!(r[0] >= scale[0] && r[2] >= scale[2] - 66.0 && r[0] + r[2] <= width, "{width}: {scale:?} vs {r:?}");
             }
-            assert!(width - scale[0] - scale[2] < 320.0);
+            assert!((meter[2] - effect[2]).abs() < 1.0);
         }
     }
 

@@ -485,7 +485,14 @@ pub fn root(s: &State, z: Sizes) -> El {
                     .children((!s.settings.hide_track_colors).then(|| track_colors::view(s, z.arrange_h).cache()))
                     .child(row().key("timeline-host").grow(1.).min_w(0.).h_full()
                         .retained(&s.lives.timeline, move |s: &State, _| arrange::view(s, z.arrange_h))))
-                .child(dock::view(s, mixer::Geo::docked(z.dock, z.dock_fader_h, s.project.tracks.len()))));
+                .child(dock::view(s, mixer::Geo::docked(z.dock, z.dock_fader_h, s.project.tracks.len()))))
+        .children((s.perf_shown() && !s.is_floating(crate::app::Dock::Performance)).then(|| {
+            col().w((z.toolbar * 0.25).clamp(342.0, 480.0)).h_full().min_h(0.0).fill(SIDE())
+                .child(row().w_full().px(12.0).center_y().justify_between().child(crate::kit::label("Performance"))
+                    .child(crate::kit::ghost_button("perf-close", crate::kit::icon::CLOSE, 26.0, "Close Performance")
+                        .on_press(|s: &mut State| s.toggle_dock())))
+                .child(performance::view(s))
+        }));
     let mut root = el()
         .key("root")
         .w_full()
