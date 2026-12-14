@@ -109,6 +109,9 @@ pub struct Settings {
     /// Start an audio preview when selecting a file in the media browser.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub auto_audition: bool,
+    /// Folder shortcuts in the media browser, shared by all projects.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub favorite_folders: Vec<std::path::PathBuf>,
     /// Hide the quick color palette alongside the track view.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub hide_track_colors: bool,

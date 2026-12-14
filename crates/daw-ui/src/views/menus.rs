@@ -755,6 +755,7 @@ pub enum Cmd {
     ModelFolder,
     CenterPlayhead,
     AutoAudition,
+    FavoriteFolder,
     ToggleDock,
     SeparatePanels,
     ToggleTempo,
@@ -1303,6 +1304,7 @@ impl Cmd {
             "toggle-track-colors" => Cmd::ToggleTrackColors,
             "center-playhead" => Cmd::CenterPlayhead,
             "auto-audition" => Cmd::AutoAudition,
+            "favorite-folder" => Cmd::FavoriteFolder,
             "toggle-browser" => Cmd::ToggleBrowser,
             "toggle-dock" => Cmd::ToggleDock,
             "separate-panels" => Cmd::SeparatePanels,
@@ -1942,6 +1944,9 @@ pub fn run(s: &mut State, cmd: Cmd) -> Ran {
         Cmd::InsertClick => s.insert_click_source(),
         Cmd::Dock(Dock::Mixer) if s.separate_panels() && s.bottom_visible() => s.toggle_dock(),
         Cmd::Dock(d) => s.show_dock(d),
+        Cmd::FavoriteFolder => {
+            if let Some(dir) = s.browser.dir.clone() { s.toggle_favorite_media(dir); }
+        }
         Cmd::AutoAudition => {
             s.settings.auto_audition = !s.settings.auto_audition;
             if !s.settings.auto_audition { s.preview(None); }

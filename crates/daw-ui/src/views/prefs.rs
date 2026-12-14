@@ -269,6 +269,7 @@ fn workspace(s: &State) -> Vec<Row> {
     vec![
         Row::Group("Arrange view"),
         toggle("toggle-browser", "Show the media browser sidebar", !s.browser_folded()),
+        toggle("favorite-folder", "Favorite current media folder", s.browser.dir.as_ref().is_some_and(|dir| s.favorite_media(dir))),
         toggle("toggle-tempo", "Show tempo track", settings.show_tempo),
         choice("Ruler and transport secondary time unit", menus::clock_menu(s)),
         Row::Group("FX chain"),
@@ -717,6 +718,7 @@ fn matches(page: &Page, group: &str, row: &Row, query: &str) -> bool {
     let aliases = match row {
         Row::Button { id, .. } if id == "plugin-pictures" => "plugin pictures images screenshots thumbnails regenerate missing previews",
         Row::Button { id, .. } if id == "audio-settings" => "asio driver buffer size sample rate input device output channel names work ahead automatic heavy mixes anticipative playback",
+        Row::Toggle { id, .. } if id == "favorite-folder" => "favorites star pin shortcut samples library browser",
         Row::Toggle { id, .. } if id == "auto-audition" => "media browser auto-audition preview automatic autoplay auto play selected files audio samples click selection",
         Row::Toggle { id, .. } if id == "parent-colors" => "inherit inheritance nested folder children child tracks",
         Row::Toggle { id, .. } if id == "toggle-dock" => "show docked mixer bottom panel",
@@ -1075,7 +1077,7 @@ mod tests {
             audio => "audio device", input_ports => "input names", output_ports => "output names",
             collab => "host session", default_track_fx => "default fx chain", record => "guitar timing",
             theme => "theme", ui_scale => "interface size", effects => "blur", palette => "colors file",
-            ambient => "ambient", hide_browser => "browser", auto_audition => "auto audition media", hide_track_colors => "track color palette",
+            ambient => "ambient", hide_browser => "browser", auto_audition => "auto audition media", favorite_folders => "favorite media folder", hide_track_colors => "track color palette",
             parent_colors => "parent colors", clip_shine => "clip shine", hide_dock => "bottom panel", panels_in_windows => "separate windows", master_wave_seconds => "waveform duration",
             master_wave_mono => "waveform mono", plain_waveform => "waveform frequency",
             plain_stereo_image => "stereo image frequency", tuner_input => "tuner input", tuner_enabled => "tuner off",

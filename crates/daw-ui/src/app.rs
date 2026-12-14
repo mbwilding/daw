@@ -1488,6 +1488,7 @@ impl State {
 
     pub fn replace_project(&mut self, project: Project, path: Option<PathBuf>) {
         self.replace(project, path);
+        if let Some(path) = self.path.clone() { self.project_media(&path); }
     }
 
     pub fn open_audio_settings(&mut self) {
@@ -1596,6 +1597,7 @@ impl State {
                 p.instrument = self.catalog.installed(format, p).is_some_and(|c| c.instrument);
             }
         }
+        self.browser.project_dir = None;
         self.path = path;
         self.import_report = None;
         self.report_open = false;
@@ -1723,6 +1725,7 @@ impl State {
         let restored = opened.path.is_none() && file::import_format(path).is_none();
         let found = opened.found;
         self.install_project(opened.project, opened.path, interactive);
+        if !restored { self.project_media(path); }
         self.import_report = opened.report;
         self.plugin_status.pending = interactive;
         self.missing = views::missing::Missing::new(opened.missing);
@@ -1857,7 +1860,9 @@ impl State {
     pub(crate) fn save_with_media(&mut self, path: &Path, mode: daw_core::gather::MediaMode) -> Result<daw_core::gather::Gathered, String> {
         self.project_io.ready()?;
         self.capture_plugins();
+        let moved = self.path.as_deref().and_then(Path::parent) != path.parent();
         let report = daw_session::save(&mut self.project, &mut self.history, &mut self.path, path, mode)?;
+        if moved { self.project_media(path); }
         log::info!("saved {}", path.display());
         self.remember_recent(path);
         self.notice = Some(format!("Saved {}", crate::kit::shown(path)));

@@ -126,6 +126,7 @@ The menu bar, left to right. In a narrow window they fold into one menu, so ever
 | Tempo track | `toggle-tempo` |
 | Track colors | `toggle-track-colors` |
 | Media browser | `toggle-browser` |
+| Media browser > Favorite current folder | `favorite-folder` |
 | Media browser > Audition | `auto-audition` |
 | Bottom panel | `toggle-dock` |
 | Bottom panel shows > Mixer | `dock-mixer` |

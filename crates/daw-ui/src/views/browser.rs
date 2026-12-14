@@ -22,6 +22,8 @@ pub struct Entry {
 
 pub struct Browser {
     pub dir: Option<PathBuf>,
+    pub(crate) project_dir: Option<PathBuf>,
+    listing: Option<std::sync::mpsc::Receiver<std::io::Result<Vec<Entry>>>>,
     pub entries: Vec<Entry>,
     /// The file last clicked.
     pub selected: Option<PathBuf>,
@@ -141,37 +143,65 @@ fn listable(path: &Path, dir: bool) -> bool {
 
 impl Browser {
     pub fn new() -> Self {
-        let mut b = Self { dir: None, entries: Vec::new(), selected: None, picked: HashSet::new(), anchor: None, picks: 0, search: TextEdit::new(""), error: None, matches: Default::default(), tools: Default::default(), generation: 0 };
+        let mut b = Self { dir: None, project_dir: None, listing: None, entries: Vec::new(), selected: None, picked: HashSet::new(), anchor: None, picks: 0, search: TextEdit::new(""), error: None, matches: Default::default(), tools: Default::default(), generation: 0 };
         if let Some((_, p)) = places().into_iter().next() {
             b.go(p);
         }
         b
     }
 
-    pub fn go(&mut self, dir: PathBuf) {
+    fn start_folder(&mut self, dir: PathBuf) {
+        self.listing = None;
         self.matches = Default::default();
+        self.search = TextEdit::new("");
+        self.selected = None;
         self.generation += 1;
         self.picked.clear();
         self.anchor = None;
         self.picks += 1;
         self.entries.clear();
         self.error = None;
-        match std::fs::read_dir(&dir) {
-            Ok(rd) => {
-                for e in rd.flatten().take(LIMIT * 4) {
-                    let path = e.path();
-                    let Ok(meta) = e.metadata() else { continue };
-                    if listable(&path, meta.is_dir()) {
-                        let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-                        self.entries.push(Entry { path, name, dir: meta.is_dir(), size: meta.len() });
-                    }
-                }
-                self.entries.sort_by_cached_key(|e| (!e.dir, e.name.to_lowercase()));
-                self.entries.truncate(LIMIT);
+        self.dir = Some(dir);
+    }
+
+    fn read_folder(dir: &Path) -> std::io::Result<Vec<Entry>> {
+        let mut entries = Vec::new();
+        for e in std::fs::read_dir(dir)?.flatten().take(LIMIT * 4) {
+            let path = e.path();
+            let Ok(meta) = e.metadata() else { continue };
+            if listable(&path, meta.is_dir()) {
+                let name = e.file_name().to_string_lossy().into_owned();
+                entries.push(Entry { path, name, dir: meta.is_dir(), size: meta.len() });
             }
+        }
+        entries.sort_by_cached_key(|e| (!e.dir, e.name.to_lowercase()));
+        entries.truncate(LIMIT);
+        Ok(entries)
+    }
+
+    fn finish_folder(&mut self, result: std::io::Result<Vec<Entry>>) {
+        self.listing = None;
+        self.generation += 1;
+        match result {
+            Ok(entries) => self.entries = entries,
             Err(e) => self.error = Some(e.to_string()),
         }
-        self.dir = Some(dir);
+    }
+
+    fn go(&mut self, dir: PathBuf) {
+        let result = Self::read_folder(&dir);
+        self.start_folder(dir);
+        self.finish_folder(result);
+    }
+
+    fn poll_folder(&mut self) -> bool {
+        let Some(job) = &self.listing else { return false };
+        match job.try_recv() {
+            Ok(result) => self.finish_folder(result),
+            Err(std::sync::mpsc::TryRecvError::Empty) => return false,
+            Err(_) => self.finish_folder(Err(std::io::Error::other("Folder loading stopped"))),
+        }
+        true
     }
 
     /// What the list shows now: the search's media, or this folder.
@@ -245,11 +275,12 @@ impl Browser {
     /// Start only for a visible, non-empty search. Changing folders, hiding the
     /// browser or clearing the field discards the old receiver immediately.
     pub fn poll(&mut self, wake: Option<&rune_ui::Waker>, visible: bool) -> bool {
+        let folder = self.poll_folder();
         let q = self.search.text.trim();
         let Some(dir) = self.dir.as_ref().filter(|_| visible && !q.is_empty()) else {
-            return self.matches.clear();
+            return self.matches.clear() || folder;
         };
-        self.matches.poll(q, || search::Scope::Folder(dir.clone()), wake)
+        self.matches.poll(q, || search::Scope::Folder(dir.clone()), wake) || folder
     }
 
     pub fn indexing(&self) -> bool { self.matches.busy() }
@@ -264,6 +295,44 @@ impl Browser {
     }
 }
 
+impl State {
+    /// Dropping the previous receiver on navigation prevents a slow share
+    /// from replacing the new location when its read completes.
+    pub(crate) fn browse_media(&mut self, dir: PathBuf) {
+        if self.waker.is_none() {
+            self.browser.go(dir);
+            return;
+        }
+        self.browser.start_folder(dir.clone());
+        match self.on_thread("media-folder", move || Browser::read_folder(&dir)) {
+            Ok(job) => self.browser.listing = Some(job),
+            Err(e) => self.browser.error = Some(e),
+        }
+    }
+
+    pub(crate) fn project_media(&mut self, path: &Path) {
+        let Ok(path) = std::path::absolute(path) else { return };
+        if let Some(dir) = path.parent() {
+            self.browser.project_dir = Some(dir.to_path_buf());
+            self.browse_media(dir.to_path_buf());
+        }
+    }
+
+    pub(crate) fn favorite_media(&self, dir: &Path) -> bool {
+        self.settings.favorite_folders.iter().any(|p| daw_core::settings::same_file(p,dir))
+    }
+
+    pub(crate) fn toggle_favorite_media(&mut self, dir: PathBuf) {
+        if self.favorite_media(&dir) {
+            self.settings.favorite_folders.retain(|p| !daw_core::settings::same_file(p,&dir));
+        } else {
+            self.settings.favorite_folders.insert(0,dir);
+            self.settings.folded.remove("Favorites");
+        }
+        self.save_settings();
+    }
+}
+
 fn size_text(bytes: u64) -> String {
     match bytes {
         b if b >= 1 << 30 => format!("{:.1} GB", b as f64 / (1u64 << 30) as f64),
@@ -271,6 +340,18 @@ fn size_text(bytes: u64) -> String {
         b if b >= 1 << 10 => format!("{:.0} KB", b as f64 / 1024.0),
         b => format!("{b} B"),
     }
+}
+
+fn folder_name(dir: &Path) -> String {
+    dir.file_name().map_or_else(|| dir.display().to_string(), |n| n.to_string_lossy().into_owned())
+}
+
+fn favorite_button(s: &State, key: &str, dir: PathBuf) -> El {
+    let favorite = s.favorite_media(&dir);
+    let star = icon::Icon { paths: &["M12 2L15 8.5L22 9.3L16.8 14.2L18.2 21.5L12 18L5.8 21.5L7.2 14.2L2 9.3L9 8.5Z"], filled: favorite };
+    let help = if favorite { "Remove from Favorites" } else { "Add folder to Favorites" };
+    kit::icon_button(key, star, [26.; 2], favorite.then(AMBER), help)
+        .on_press(move |s: &mut State| s.toggle_favorite_media(dir.clone()))
 }
 
 fn place_row(name: &str, path: PathBuf, current: bool, glyph: kit::icon::Icon, color: rune_ui::Color) -> El {
@@ -283,10 +364,11 @@ fn place_row(name: &str, path: PathBuf, current: bool, glyph: kit::icon::Icon, c
         .fill(if current { fg(0.05) } else { fg(0.0) })
         .hover_fill(fg(0.05))
         .role("button")
+        .help(path.display().to_string())
         .label(format!("Open {name}"))
-        .on_press(move |s: &mut State| s.browser.go(path.clone()))
+        .on_press(move |s: &mut State| s.browse_media(path.clone()))
         .child(glyph.el(16.0, color))
-        .child(text(name.to_string()).font(BODY).color(if current { TEXT() } else { TEXT_2() }).truncate())
+        .child(text(name.to_string()).font(BODY).color(if current { TEXT() } else { TEXT_2() }).min_w(0.).grow(1.).truncate())
 }
 
 fn toggle_preview(s: &mut State, path: &Path) {
@@ -326,7 +408,7 @@ fn entry_row(e: &Entry, selected: bool, playing: bool, show_dir: bool) -> El {
             let mods = tx.mods();
             let plain = !(mods.shift || mods.cmd || mods.ctrl);
             if dir {
-                s.browser.go(path.clone());
+                s.browse_media(path.clone());
                 return;
             }
             s.browser.click(&path, mods);
@@ -462,8 +544,13 @@ pub fn view(s: &State, window_h: f32) -> El {
         )
         .child(row().center_y().gap(6.)
             .child(caption("Media").grow(1.0))
-            .child(kit::text_button("auto-audition", "Audition", s.settings.auto_audition.then(CYAN))
-                .help("Automatically preview audio when selecting a file")
+            .children(b.project_dir.as_ref().filter(|dir| Some(*dir) != b.dir.as_ref()).map(|dir| {
+                let dir = dir.clone();
+                kit::icon_button("media-project", icon::FOLDER, [26.; 2], None, format!("Project folder · {}", dir.display()))
+                    .on_press(move |s: &mut State| s.browse_media(dir.clone()))
+            }))
+            .child(kit::icon_button("auto-audition", icon::PLAY, [26.; 2], s.settings.auto_audition.then(|| hex(0x39D980)),
+                if s.settings.auto_audition { "Audition on · Stop automatically previewing selections" } else { "Audition off · Automatically preview selected audio" })
                 .on_press(|s: &mut State, tx: &mut Tx| super::menus::pick(s, "auto-audition", tx))));
     let panel = col().key("browser").w(s.browser_w()).h_full().gap(14.0).padding(14.0).fill(SIDE().alpha(0.72)).child(top);
     if !q.is_empty() {
@@ -484,8 +571,18 @@ pub fn view(s: &State, window_h: f32) -> El {
         }).collect()
     });
     let up = current.as_ref().and_then(|d| d.parent()).map(Path::to_path_buf);
-    let name = current.as_ref().map(|d| d.file_name().map_or_else(|| d.display().to_string(), |n| n.to_string_lossy().into_owned())).unwrap_or_else(|| "Files".into());
-    let heading = caption(&name).truncate();
+    let favorites = (!s.settings.favorite_folders.is_empty()).then(|| foldable(s, "Favorites", || {
+        s.settings.favorite_folders.iter().enumerate().map(|(i, dir)| {
+            let on = current.as_ref().is_some_and(|d| daw_core::settings::same_file(d, dir));
+            row().w_full().center_y().gap(4.)
+                .child(place_row(&folder_name(dir),dir.clone(),on,icon::FOLDER,AMBER()).key(format!("favorite-{i}")).grow(1.).min_w(0.))
+                .child(favorite_button(s, &format!("unfavorite-{i}"), dir.clone()))
+        }).collect()
+    }));
+    let name = current.as_deref().map(folder_name).unwrap_or_else(|| "Files".into());
+    let heading = row().center_y().gap(6.)
+        .child(caption(&name).grow(1.).min_w(0.).truncate().help(current.as_ref().map(|p| p.display().to_string()).unwrap_or_default()))
+        .children(current.map(|dir| favorite_button(s, "media-favorite", dir)));
     let parent = up.map(|p| {
         row()
             .key("browser-up")
@@ -500,10 +597,12 @@ pub fn view(s: &State, window_h: f32) -> El {
             .help("Up one folder")
             .child(icon::FOLDER.el(16.0, hex(0x5B8CFF)))
             .child(text("..").font(BODY).color(TEXT()))
-            .on_press(move |s: &mut State| s.browser.go(p.clone()))
+            .on_press(move |s: &mut State| s.browse_media(p.clone()))
     });
     let body = if let Some(err) = &b.error {
         kit::empty_state(icon::FOLDER, "Can't read this folder", err)
+    } else if b.listing.is_some() {
+        text("Reading folder…").font(SMALL).color(DIM())
     } else if b.entries.is_empty() {
         kit::empty_state(icon::WAVE, "No media here", "Audio, video, image and MIDI files in this folder show up here.")
     } else {
@@ -514,7 +613,7 @@ pub fn view(s: &State, window_h: f32) -> El {
     };
     // A long list of mapped drives must leave room for the media rows.
     let locations = col().key("browser-locations").gap(14.0).max_h((window_h * 0.32).max(84.))
-        .scroll(rune_ui::ScrollSpec::default()).child(places).child(drives);
+        .scroll(rune_ui::ScrollSpec::default()).children(favorites).child(places).child(drives);
     let mut panel = panel
         .child(crate::kit::scroll_bar(locations))
         .child(heading)
@@ -669,12 +768,62 @@ mod tests {
     }
 
     #[test]
+    fn favorites_follow_the_app_and_the_project_shortcut_follows_the_tab() {
+        let root = daw_core::scratch::path("media-tabs");
+        let samples = root.join("Samples");
+        let native = root.join("Session").join("test.daw");
+        let rpp = root.join("Mix").join("test.rpp");
+        for dir in [&samples, native.parent().unwrap(), rpp.parent().unwrap()] { std::fs::create_dir_all(dir).unwrap(); }
+        daw_core::file::save(&daw_core::Project::default(), &native).unwrap();
+        std::fs::write(&rpp,"<REAPER_PROJECT 0.1\n<TRACK\nNAME Guitar\n>\n>\n").unwrap();
+        let mut s = State::new();
+        s.try_open(&rpp).unwrap();
+        assert!(s.path.is_none());
+        assert_eq!(s.browser.dir.as_deref(),rpp.parent());
+        s.browse_media(samples.clone());
+        let mut rt = crate::cursor::window(s);
+        let mut t = 0.1;
+        crate::cursor::click_with(&mut rt,"media-favorite",Default::default(),&mut t);
+        assert_eq!(rt.state.settings.favorite_folders, std::slice::from_ref(&samples));
+        let yaml = daw_core::yaml::to_string(&rt.state.settings).unwrap();
+        let restored: daw_core::Settings = serde_yaml_ng::from_str(&yaml).unwrap();
+        assert_eq!(restored.favorite_folders, std::slice::from_ref(&samples));
+        rt.state.new_tab();
+        rt.state.try_open(&native).unwrap();
+        assert_eq!(rt.state.browser.dir.as_deref(),native.parent());
+        rt.state.switch_tab(0);
+        assert_eq!(rt.state.browser.dir.as_ref(),Some(&samples));
+        assert_eq!(rt.state.browser.project_dir.as_deref(),rpp.parent());
+        rt.invalidate();
+        t += 0.3;
+        rt.frame(t);
+        crate::cursor::click_with(&mut rt,"media-project",Default::default(),&mut t);
+        assert_eq!(rt.state.browser.dir.as_deref(),rpp.parent());
+        std::fs::remove_dir(&samples).unwrap();
+        crate::cursor::click_with(&mut rt,"unfavorite-0",Default::default(),&mut t);
+        assert!(rt.state.settings.favorite_folders.is_empty());
+        assert_eq!(rt.state.browser.dir.as_deref(),rpp.parent());
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn late_folder_results_cannot_replace_a_new_location() {
+        let mut b = Browser::new();
+        let (tx,rx) = std::sync::mpsc::channel();
+        b.listing = Some(rx);
+        b.start_folder("Samples".into());
+        assert!(tx.send(Ok(vec![])).is_err());
+        assert!(!b.poll_folder());
+        assert_eq!(b.dir.as_deref(), Some(Path::new("Samples")));
+    }
+
+    #[test]
     fn narrow_media_browser_fits_search_and_auto_audition() {
         let mut s = State::new();
         s.settings.sizes.browser = Some(0.);
         let rt = crate::cursor::window(s);
         let [left, _, width, _] = crate::cursor::rect(&rt, "browser");
-        for key in ["browser-search", "auto-audition", "browser-hide"] {
+        for key in ["browser-search", "auto-audition", "browser-hide", "media-favorite"] {
             let [x, _, w, _] = crate::cursor::rect(&rt, key);
             assert!(w > 0. && x >= left && x + w <= left + width + 0.5, "{key} outside media browser");
         }

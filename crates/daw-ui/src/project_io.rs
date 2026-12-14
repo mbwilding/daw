@@ -199,7 +199,11 @@ impl State {
                 }
             }
             Ok(ResultOfJob::Save(saved)) => {
+                let previous = self.path.clone();
                 let staged = saved.apply(&mut self.project, &mut self.history, &mut self.path, job.revision);
+                if let Some(path) = self.path.clone() && previous.as_ref().and_then(|p| p.parent()) != path.parent() {
+                    self.project_media(&path);
+                }
                 let mut moving = false;
                 if let Some(d) = job.dialog {
                     moving = d.media == MediaMode::Move;

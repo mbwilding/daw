@@ -41,6 +41,8 @@ macro_rules! document {
             project: Project,
             path: Option<PathBuf>,
             rows_y: f32,
+            media_dir: Option<PathBuf>,
+            project_dir: Option<PathBuf>,
             autosave: crate::autosave::TabSave,
             rate: f32,
             $($field: $ty,)*
@@ -54,6 +56,8 @@ macro_rules! document {
                     project: mem::take(&mut s.project),
                     path: s.path.take(),
                     rows_y: s.lives.rows_y.get(),
+                    media_dir: s.browser.dir.clone(),
+                    project_dir: s.browser.project_dir.clone(),
                     rate: s.play_rate,
                     $($field: mem::take(&mut s.$field),)*
                 }
@@ -62,6 +66,8 @@ macro_rules! document {
             fn resume(self, s: &mut State) {
                 let interactive = s.waker.is_some();
                 s.install_project(self.project, self.path, interactive);
+                s.browser.project_dir = self.project_dir;
+                if let Some(dir) = self.media_dir { s.browse_media(dir); }
                 s.autosave.tab = self.autosave;
                 $(s.$field = self.$field;)*
                 s.tabs.scroll = Some(self.rows_y);

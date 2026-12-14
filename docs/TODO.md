@@ -4,6 +4,9 @@ Captured December 14, 2026. Check items off after verifying the behavior. Start 
 
 ## Stability and audio
 
+- [x] Star Media folders as Favorites across projects and show Audition as a green play icon when enabled.
+- [x] Start Media in the opened project folder, including imported RPP files. Restore the folder when returning to another tab.
+
 - [x] Make the sidebar media-only, search subfolders in the background and move per-plugin preview regeneration to the FX picker.
 - [x] Label the automatic preview toggle **Audition** on the Media sidebar and in settings. Offer it as a searchable app preference, off by default.
 - [x] Check blank content after switching Media and Plugins during continuous playback.
