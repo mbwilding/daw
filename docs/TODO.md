@@ -4,6 +4,7 @@ Captured December 14, 2026. Check items off after verifying the behavior. Start 
 
 ## Stability and audio
 
+- [x] Flag unavailable plugins beside track names and show hover help after one second across DAW windows.
 - [x] Verify every failed plugin instance appears under Plugin status and include missing FX on inactive takes.
 - [x] Review loading, pause processing, callback allocation safety, FX windows and media navigation. Run regression suites.
 - [x] Profile optimized Hiron project loading, playback, pause and restart with installed plugins.

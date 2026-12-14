@@ -53,7 +53,7 @@ fn header(s: &State) -> El {
     let title = row()
         .gap(6.0)
         .center_y()
-        .child(el().w(18.0))
+        .child(super::plugin_status::warning(s, None).unwrap_or_else(|| el().w(18.0)))
         .child(text("MASTER").font(NAME).color(if m.mute { DIM() } else { TEXT() }).truncate().grow(1.0).min_w(0.0))
         .child(text(format!("→ {}", s.master_summary())).font(SMALL).color(FAINT()).truncate().max_w(90.0))
         .child(kit::knob("hpan-master", Bipolar { value: pan, reset: 0.0, size: 18.0 }, color, "Master pan", &kit::pan_text(pan), |s: &mut State, pan, g| s.gesture("Pan", Edit::MasterPan { pan }, g))

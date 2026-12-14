@@ -25,6 +25,7 @@ const fn solid(paths: &'static [&'static str]) -> Icon {
     Icon { paths, filled: true }
 }
 
+pub const WARNING: Icon = line(&["M10.3 4a2 2 0 0 1 3.4 0l8.1 14a2 2 0 0 1-1.7 3H3.9a2 2 0 0 1-1.7-3z", "M12 9v5", "M12 17h.01"]);
 pub const TO_START: Icon = line(&["M6 5v14", "M18 6l-8 6 8 6z"]);
 pub const STOP: Icon = solid(&["M7.5 5h9a2.5 2.5 0 0 1 2.5 2.5v9a2.5 2.5 0 0 1-2.5 2.5h-9A2.5 2.5 0 0 1 5 16.5v-9A2.5 2.5 0 0 1 7.5 5z"]);
 pub const PLAY: Icon = solid(&["M8 5l11 7-11 7z"]);

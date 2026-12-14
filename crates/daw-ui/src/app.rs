@@ -2359,6 +2359,7 @@ pub(crate) fn theme_for(s: &State, cx: &mut Cx<State>) {
         crate::theme::set_light(!dark);
         daw_engine::daw_host::set_dark(dark);
     }
+    cx.help_look(rune_ui::HelpLook::system(dark).delay(1.0));
     cx.foreground(crate::theme::TEXT());
     cx.caption_color(crate::theme::TEXT_2());
     cx.zoom(s.settings.ui_zoom());

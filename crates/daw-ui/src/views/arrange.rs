@@ -1081,6 +1081,7 @@ fn header(s: &State, t: &Track, info: RowInfo) -> El {
             .radius(5.0)
             .hover_fill(fg(0.08))
             .role("button")
+            .help(if collapsed { "Expand folder" } else { "Collapse folder" })
             .label(if collapsed { "Expand folder" } else { "Collapse folder" })
             .on_press(move |s: &mut State| s.edit("Fold", Edit::Collapse { id, on: !collapsed }))
             .child(if collapsed { icon::CHEVRON_RIGHT } else { icon::CHEVRON_DOWN }.el(13.0, color))
@@ -1117,7 +1118,7 @@ fn header(s: &State, t: &Track, info: RowInfo) -> El {
     });
     let tall = base_h(t) >= 72.0;
     let title = row().gap(6.0).center_y()
-        .child(lead).child(name).children(super::groups::marks(s, t)).children(frozen).children(freezing).children(rendered).child(crate::tighten::track_button(s, t).h(if tall { 24.0 } else { 18.0 }));
+        .child(lead).child(name).children(super::plugin_status::warning(s, Some(id))).children(super::groups::marks(s, t)).children(frozen).children(freezing).children(rendered).child(crate::tighten::track_button(s, t).h(if tall { 24.0 } else { 18.0 }));
     let body = if tall {
         let readout = text("−∞")
             .key(format!("db-{}", id.0))

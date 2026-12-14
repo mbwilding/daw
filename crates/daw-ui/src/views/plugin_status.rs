@@ -11,6 +11,8 @@ pub(crate) struct Status {
     expanded: HashSet<String>,
     attempted: HashSet<u64>,
     waiting: Vec<u64>,
+    checked: Option<(u64, usize)>,
+    warnings: std::collections::HashMap<Option<TrackId>, String>,
 }
 
 struct Location {
@@ -93,6 +95,42 @@ fn visit(s: &State, owner: Option<TrackId>, label: &str, chain: &[FxSlot], inact
     }
 }
 
+/// Resolve the same locations as File > Plugin status once per graph change.
+/// Scrolling and meter updates read only the cached message for each row.
+fn refresh_warnings(s: &mut State) -> bool {
+    if s.project_io.loading() { return false; }
+    let stamp = s.engine.as_ref().map_or((0, 0), |e| (e.builds(), e.failed_plugin_count()));
+    if s.plugin_status.checked == Some(stamp) { return false; }
+    s.plugin_status.checked = Some(stamp);
+    let mut warnings = std::collections::HashMap::new();
+    for group in collect(s).into_values() {
+        let mut seen = HashSet::new();
+        for loc in group.slots {
+            let track = loc.owner.map(|id| s.project.chain_track(id).unwrap_or(id));
+            if !seen.insert((track, loc.inactive)) { continue; }
+            let msg = warnings.entry(track).or_insert_with(|| String::from("Unavailable plugins"));
+            msg.push_str(&format!("\n{} ({})", group.name, group.format));
+            if loc.inactive { msg.push_str(" · inactive take"); }
+        }
+    }
+    if warnings == s.plugin_status.warnings { return false; }
+    s.plugin_status.warnings = warnings;
+    true
+}
+
+pub(super) fn warning(s: &State, track: Option<TrackId>) -> Option<El> {
+    let message = s.plugin_status.warnings.get(&track)?;
+    let key = track.map_or_else(|| "plugin-warning-master".to_owned(), |t| format!("plugin-warning-{}", t.0));
+    let tip = format!("{message}\nClick for details and recovery options.");
+    Some(row().key(key).size(18., 18.).center().radius(4.).hover_fill(AMBER().alpha(0.14))
+        .role("button").label(tip.clone()).help(tip)
+        .child(kit::icon::WARNING.el(16., AMBER_TEXT()))
+        .on_press(|s: &mut State| {
+            s.plugin_status.pending = false;
+            s.plugin_status.open = true;
+        }))
+}
+
 fn retry(s: &mut State, keys: &[u64]) {
     let Some(engine) = &mut s.engine else { return };
     engine.reload_plugins(&mut s.project, keys);
@@ -116,6 +154,8 @@ pub(crate) fn poll(s: &mut State) -> bool {
             s.plugin_status.pending = true;
         }
     }
+    if changed { s.plugin_status.checked = None; }
+    changed |= refresh_warnings(s);
     if s.project_io.loading() || s.playing || s.is_recording() {
         return changed;
     }
@@ -141,7 +181,7 @@ pub(crate) fn poll(s: &mut State) -> bool {
     }
     if s.plugin_status.pending && !s.dialog_open() && s.plugin_scan.is_none() {
         s.plugin_status.pending = false;
-        s.plugin_status.open = !collect(s).is_empty();
+        s.plugin_status.open = !s.plugin_status.warnings.is_empty();
         changed |= s.plugin_status.open;
     }
     changed
@@ -351,6 +391,44 @@ mod tests {
     }
 
     #[test]
+    fn warnings_open_status_and_disappear_when_the_chain_is_repaired() {
+        let mut s = State::new();
+        let mut t = s.project.new_track();
+        let id = t.id;
+        let missing = || FxSlot::plugin("Absent EQ", daw_core::PluginFormat::Vst3, daw_core::PluginRef::new("absent", "", None));
+        t.input_fx.push(missing());
+        t.fx.push(FxSlot::container(vec![missing()]));
+        s.project.master.fx.push(missing());
+        s.project.tracks.push(t);
+        s.engine = Some(daw_engine::Engine::offline(&s.project, 48000).0);
+        s.sync();
+        assert!(refresh_warnings(&mut s));
+        assert!(!refresh_warnings(&mut s));
+        assert_eq!(s.plugin_status.warnings[&Some(id)].matches("Absent EQ").count(), 1);
+        assert!(s.plugin_status.warnings.contains_key(&None));
+        let mut rt = crate::cursor::window(s);
+        let mut time = 0.1;
+        rt.frame(time);
+        let key = format!("plugin-warning-{}", id.0);
+        let (x, y) = crate::cursor::middle(&rt, &key);
+        rt.pointer_move(x, y);
+        rt.frame(0.);
+        rt.frame(0.95);
+        assert!(rt.help_tooltip().is_none());
+        rt.frame(0.06);
+        assert!(rt.help_tooltip().is_some_and(|(text, _)| text.contains("Absent EQ")));
+        crate::cursor::click_with(&mut rt, key.as_str(), Default::default(), &mut time);
+        assert!(rt.state.plugin_status.open);
+        let s = &mut rt.state;
+        s.project.tracks[0].input_fx.clear();
+        s.project.tracks[0].fx.clear();
+        s.sync();
+        refresh_warnings(s);
+        assert!(warning(s, Some(id)).is_none());
+        assert!(warning(s, None).is_some());
+    }
+
+    #[test]
     fn issues_group_by_plugin_and_wait_for_other_dialogs() {
         let mut s = State::new();
         crate::demo::items(&mut s);
@@ -365,7 +443,8 @@ mod tests {
         s.engine = Some(daw_engine::Engine::offline(&s.project, 48000).0);
         s.plugin_status.pending = true;
         s.report_open = true;
-        assert!(!poll(&mut s));
+        assert!(poll(&mut s));
+        assert!(!s.plugin_status.open);
         s.report_open = false;
         assert!(poll(&mut s) && s.plugin_status.open);
         close(&mut s);
