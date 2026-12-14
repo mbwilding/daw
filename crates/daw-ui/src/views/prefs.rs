@@ -238,6 +238,7 @@ fn mouse(s: &State) -> Vec<Row> {
     let mut rows = vec![
         Row::Group("Faders and knobs"),
         toggle("wheel-adjusts", "Adjust volume, pan and effect controls with the mouse wheel or trackpad", s.settings.wheel_adjusts),
+        toggle("wheel-scrolls-tracks", "Mouse wheel scrolls tracks", !s.settings.wheel_zooms_time),
         toggle("hide-adjust-cursor", "Hide and hold the pointer while dragging faders and knobs", !s.settings.show_adjust_cursor),
     ];
     rows.extend(PLACES
@@ -253,13 +254,12 @@ fn mouse(s: &State) -> Vec<Row> {
     rows
 }
 
-fn fx_width(current: Option<f32>) -> PopupMenu {
-    let mut options = vec![("fx-width-auto".to_owned(), "Automatic".to_owned())];
+fn pane_width(prefix: &str, current: Option<f32>, mut widths: Vec<u16>) -> PopupMenu {
+    let mut options = vec![(format!("{prefix}-auto"), "Automatic".to_owned())];
     let current = current.map(|w| w.round() as u16);
-    let mut widths = vec![144, 180, 240, 320, 420, 560];
     if let Some(w) = current && !widths.contains(&w) { widths.push(w); widths.sort_unstable(); }
-    options.extend(widths.into_iter().map(|w| (format!("fx-width-{w}"), format!("{w} px"))));
-    PopupMenu::picker(options, &current.map_or_else(|| "fx-width-auto".into(), |w| format!("fx-width-{w}")))
+    options.extend(widths.into_iter().map(|w| (format!("{prefix}-{w}"), format!("{w} px"))));
+    PopupMenu::picker(options, &current.map_or_else(|| format!("{prefix}-auto"), |w| format!("{prefix}-{w}")))
 }
 
 fn workspace(s: &State) -> Vec<Row> {
@@ -267,11 +267,13 @@ fn workspace(s: &State) -> Vec<Row> {
     let midi = settings.midi_view;
     vec![
         Row::Group("Arrange view"),
-        toggle("toggle-browser", "Show the browser sidebar", !settings.hide_browser),
+        toggle("toggle-browser", "Show the browser sidebar", !s.browser_folded()),
         toggle("toggle-tempo", "Show tempo track", settings.show_tempo),
         choice("Ruler and transport secondary time unit", menus::clock_menu(s)),
         Row::Group("FX chain"),
-        choice("FX chain width", fx_width(settings.sizes.fx_chain)),
+        choice("FX chain width", pane_width("fx-width", settings.sizes.fx_chain, vec![144, 180, 240, 320, 420, 560])),
+        Row::Group("Performance"),
+        choice("Performance sidebar width", pane_width("perf-width", settings.sizes.performance, vec![320, 360, 420, 480, 560, 640])),
         Row::Group("Bottom panel"),
         toggle("separate-panels", "Open tools in separate windows", s.separate_panels()),
         toggle("toggle-dock", "Show the bottom panel", !s.separate_panels() && !settings.hide_dock),
@@ -392,10 +394,21 @@ pub(super) fn paths_button(key: &'static str) -> El {
     })
 }
 
-pub(super) fn retry_button(s: &State, key: &'static str) -> Option<El> {
-    (s.plugin_scan.is_none() && !s.catalog.failed.is_empty()).then(|| {
-        kit::text_button(key, &format!("Retry failed ({})", s.catalog.failed.len()), None).on_press(|s: &mut State| s.retry_failed_plugins())
-    })
+fn scan_menu(s: &State) -> PopupMenu {
+    let idle = s.plugin_scan.is_none();
+    let retry = format!("Retry failed ({})", s.catalog.failed.len());
+    let full = if idle { "Rescan all plugins" } else { s.rescan_label() };
+    PopupMenu::new()
+        .item(PopupItem::new("scan-new-plugins", "Scan for new plugins").enabled(idle))
+        .item(PopupItem::new("retry-failed-plugins", retry).enabled(idle && !s.catalog.failed.is_empty()))
+        .separator()
+        .item(PopupItem::new("rescan-plugins", full).enabled(idle || (s.plugin_scan_quiet && s.plugin_scan_again != Some(crate::plugins::PendingScan::Full))))
+}
+
+pub(super) fn scan_button(s: &State, key: &'static str) -> El {
+    let title = if s.plugin_scan.is_some() { "Scanning…" } else { "Scan" };
+    kit::picker::face(key, title, 108.).label("Plugin scan options")
+        .on_press(move |s: &mut State, tx: &mut Tx| super::menus::drop_down(s, scan_menu(s), key, tx))
 }
 
 const VST: &str = "paths-vst";
@@ -433,8 +446,7 @@ fn plugins(s: &State) -> Vec<Row> {
     let mut rows = vec![
         Row::Group("Plug-ins"),
         button("import-settings", "Import settings from another DAW…"),
-        button("rescan-plugins", s.rescan_label()).enabled(s.plugin_scan.is_none() || (s.plugin_scan_quiet && s.plugin_scan_again != Some(crate::plugins::PendingScan::Full))),
-        button("retry-failed-plugins", &format!("Retry failed ({})", s.catalog.failed.len())).enabled(s.plugin_scan.is_none() && !s.catalog.failed.is_empty()),
+        choice("Plugin scanning", scan_menu(s)),
         button("plugin-pictures", if s.picture_run.is_some() { "Generating plugin previews…" } else { "Generate missing previews" }).enabled(s.picture_run.is_none()),
         Row::Note("Capture missing effect and instrument previews. Right-click a plugin in the browser to regenerate just its preview."),
         Row::Group("Crash protection"),
@@ -706,12 +718,14 @@ fn matches(page: &Page, group: &str, row: &Row, query: &str) -> bool {
         Row::Button { id, .. } if id == "audio-settings" => "asio driver buffer size sample rate input device output channel names work ahead automatic heavy mixes anticipative playback",
         Row::Toggle { id, .. } if id == "parent-colors" => "inherit inheritance nested folder children child tracks",
         Row::Toggle { id, .. } if id == "height-per-tab" => "dock size separate",
+        Row::Choice { title, .. } if title == "Performance sidebar width" => "right panel resize splitter divider horizontal automatic cpu dsp",
         Row::Choice { title, .. } if title == "FX chain width" => "horizontal resize splitter divider plugin routing nodes automatic",
         Row::Button { id, .. } if id == "actions" => "keyboard shortcuts hotkeys mouse midi bindings macros triggers",
         Row::Button { id, .. } if id == "metronome-settings" => "click count in sound volume bars playback",
         Row::Button { id, .. } if id == "model-folder" => "nam guitar capture library path",
         Row::Choice { title, .. } if title == "Guitar timing after recording" => "auto edit takes lanes",
         Row::Toggle { id, .. } if id == "wheel-adjusts" => "scroll dial knob",
+        Row::Toggle { id, .. } if id == "wheel-scrolls-tracks" => "arrange arranger vertical scrolling horizontal time zoom reaper",
         Row::Toggle { id, .. } if id.starts_with("toggle-parent-") => "folder children",
         _ => "",
     };
@@ -823,8 +837,12 @@ fn row_el(s: &State, fields: &[(String, TextEdit)], r: Row, n: usize) -> Option<
             row().child(b)
         }
         Row::Choice { title, menu, enabled } => {
-            let value = current(&menu).unwrap_or_default();
-            let key = if title == "FX chain width" { "pref-fx-width".to_owned() } else { format!("pref-choice-{n}") };
+            let value = if title == "Plugin scanning" { "Scan options".to_owned() } else { current(&menu).unwrap_or_default() };
+            let key = match title.as_str() {
+                "FX chain width" => "pref-fx-width".to_owned(),
+                "Performance sidebar width" => "pref-perf-width".to_owned(),
+                _ => format!("pref-choice-{n}"),
+            };
             let anchor = key.clone();
             let face = kit::picker::face(&key, &value, 260.0).label(format!("{title}: {value}"));
             let face = if enabled {
@@ -959,6 +977,22 @@ mod tests {
     }
 
     #[test]
+    fn scan_options_are_searchable_and_retry_requires_failures() {
+        let s = State::new();
+        let menu = scan_menu(&s);
+        let actions: Vec<_> = menu.entries().iter().filter_map(|e| match e {
+            PopupEntry::Item(i) => Some((i.id(), i.is_enabled())),
+            _ => None,
+        }).collect();
+        assert_eq!(actions, [("scan-new-plugins", true), ("retry-failed-plugins", false), ("rescan-plugins", true)]);
+        for (id, _) in actions { assert!(Cmd::parse(id).is_some()); }
+        for query in ["scan for new", "retry failed", "rescan all"] {
+            assert!(Window::Preferences.pages().iter().flat_map(|p| search_rows(&s, p, query))
+                .any(|r| matches!(r, Row::Choice { title, .. } if title == "Plugin scanning")), "{query}");
+        }
+    }
+
+    #[test]
     fn plugin_paths_merge_and_cancel_preserves_only_confirmed_imports() {
         use daw_session::import_settings::{Choice, Kind, Value};
         let mut s = State::new();
@@ -1051,6 +1085,7 @@ mod tests {
             metronome => "metronome", model_folders => "amp model folder", recent_max => "recent projects",
             macros => "macros", keys => "keys", triggers => "bindings", mouse => "mouse modifiers",
             wheel_adjusts => "mouse wheel", show_adjust_cursor => "hide pointer", fx_locks => "preset output",
+            wheel_zooms_time => "mouse wheel scrolls tracks",
             mixer_top_level => "mixer top level", master_left => "mixer master left", mixer_routing => "mixer routing",
             midi_view => "midi velocity handles", no_item_grouping => "enable grouping", media_match => "razor grouping",
             transients => "transient detection", dynamic_split => "dynamic split", clock => "secondary time unit",
@@ -1064,7 +1099,9 @@ mod tests {
         for query in ["snap to grid", "grid division", "grid triplet", "grid dotted"] {
             assert!(Window::Project.pages().iter().any(|p| !search_rows(&s, p, query).is_empty()), "missing {query}");
         }
-        assert!(Window::Preferences.pages().iter().any(|p| !search_rows(&s, p, "fx chain width").is_empty()));
+        for query in ["fx chain width", "performance sidebar width", "resize right panel"] {
+            assert!(Window::Preferences.pages().iter().any(|p| !search_rows(&s, p, query).is_empty()), "missing {query}");
+        }
         for (field, query) in queries {
             assert!(pages.iter().any(|(page, rows)| {
                 let mut group = "";
@@ -1091,6 +1128,36 @@ mod tests {
             crate::cursor::click_with(&mut rt, format!("popup-item-fx-width-{id}").as_str(), Default::default(), &mut t);
             assert_eq!(rt.state.settings.sizes.fx_chain, width);
         }
+    }
+
+    #[test]
+    fn search_changes_and_resets_performance_sidebar_width() {
+        let spec = rune_ui::AppSpec::new("daw", (1600., 960.), State::new, crate::app::view);
+        let mut rt = rune_ui::App::new(spec).in_window_popup_menus(true).on_popup_menu(crate::popup::open)
+            .headless_runtime((1600., 960.), rune_ui::Env::new(true, 1.));
+        menus::pick(&mut rt.state, "settings-search", &mut Tx::default());
+        rt.state.actions.as_mut().unwrap().query = TextEdit::new("performance sidebar width");
+        let mut t = 0.2;
+        rt.frame(t);
+        for (id, width) in [("480", Some(480.)), ("auto", None)] {
+            crate::cursor::click_with(&mut rt, "pref-perf-width", Default::default(), &mut t);
+            rt.frame(t + 0.05);
+            crate::cursor::click_with(&mut rt, format!("popup-item-perf-width-{id}").as_str(), Default::default(), &mut t);
+            assert_eq!(rt.state.settings.sizes.performance, width);
+        }
+    }
+
+    #[test]
+    fn search_toggles_arranger_wheel_without_enabling_dials() {
+        let mut s = State::new();
+        assert!(!s.settings.wheel_zooms_time);
+        menus::pick(&mut s, "settings-search", &mut Tx::default());
+        s.actions.as_mut().unwrap().query = TextEdit::new("arranger wheel zoom");
+        let mut rt = crate::cursor::window(s);
+        let mut t = 0.2;
+        crate::cursor::click_with(&mut rt, "pref-wheel-scrolls-tracks", Default::default(), &mut t);
+        assert!(rt.state.settings.wheel_zooms_time);
+        assert!(!rt.state.settings.wheel_adjusts);
     }
 
     #[test]

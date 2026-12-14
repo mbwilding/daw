@@ -158,13 +158,46 @@ fn exact(e: El) -> El {
 }
 
 fn wheel(s: &mut State, e: WheelEvent, tx: &mut Tx, ruler: bool) -> bool {
+    use crate::app::Wheel;
     // Windows reports a precision touchpad as fractional wheel steps rather than points.
     let trackpad = e.precise || (cfg!(windows) && !e.notch && !e.touch);
-    let handled = s.wheel(e.x, crate::app::Wheel::of(e.dx, e.dy, e.mods, trackpad, ruler), tx);
+    let ctrl = e.mods.ctrl || e.mods.cmd;
+    // Shift can cause the platform to put vertical wheel notches on X.
+    let dy = e.unrouted_dy.unwrap_or(e.dy);
+    let horizontal = e.unrouted_dy.is_none() && e.dx.abs() > dy.abs();
+    let gesture = if !ctrl && e.mods.alt && e.mods.shift && !trackpad && dy != 0.0 {
+        Wheel::Down(-dy.signum() * s.lives.rows_h.get())
+    } else if !ctrl && e.mods.alt && !e.mods.shift && horizontal && !trackpad {
+        Wheel::ZoomAcross((-e.dx * 0.004).exp())
+    } else if !ruler && !trackpad && !horizontal && !ctrl && !e.mods.alt && !e.mods.shift && !s.settings.wheel_zooms_time {
+        Wheel::Down(-e.dy)
+    } else {
+        Wheel::of(e.dx, dy, e.mods, trackpad, ruler)
+    };
+    let handled = apply_wheel(s, e.x, gesture, e.mods, tx);
     if handled {
         tx.instant();
     }
     handled
+}
+
+// Windows can deliver Ctrl+wheel as magnification. Both paths must respect
+// the selected-track modifier without changing the piano roll's bindings.
+fn apply_wheel(s: &mut State, x: f32, gesture: crate::app::Wheel, mods: rune_ui::Mods, tx: &mut Tx) -> bool {
+    if let crate::app::Wheel::Taller(by) = gesture && mods.shift && !mods.alt {
+        use daw_core::project::{MAX_TRACK_H, MIN_TRACK_H};
+        if s.selected.is_none() { return true; }
+        s.note_zoom();
+        for i in 0..s.project.tracks.len() {
+            if !s.track_selected(s.project.tracks[i].id) { continue; }
+            let height = &mut s.project.tracks[i].height;
+            let h = (height.unwrap_or(ROW_H) * by).clamp(MIN_TRACK_H, MAX_TRACK_H);
+            *height = ((h - ROW_H).abs() > 0.5).then_some(h);
+        }
+        s.changes += 1;
+        return true;
+    }
+    s.wheel(x, gesture, tx)
 }
 
 /// A pinch zooms across. Ctrl with a wheel or a trackpad swipe arrives here too, and does what
@@ -175,7 +208,7 @@ fn magnify(s: &mut State, e: MagnifyEvent, tx: &mut Tx) -> bool {
     let held = mods.ctrl || mods.cmd;
     match crate::app::Wheel::of_ctrl_magnify(e.delta, mods).filter(|_| e.wheel && held) {
         Some(w) => {
-            s.wheel(e.x, w, tx);
+            apply_wheel(s, e.x, w, mods, tx);
         }
         None => s.zoom(1.0 / (1.0 + e.delta).max(0.1), e.x),
     }
@@ -4338,6 +4371,68 @@ mod tests {
             }
         }
         assert_eq!(count, 541);
+    }
+
+    #[test]
+    fn wheel_over_clips_and_lanes_scrolls_tracks_and_the_ruler_still_zooms() {
+        let mut s = State::new();
+        for _ in 0..20 { s.add_track(); }
+        let track = s.project.tracks[0].id;
+        s.edit("Item", Edit::SetItems { track, items: vec![Item::audio("guitar.wav", 0., 2.)] });
+        let clip = format!("item-{}", s.project.tracks[0].items[0].id.0);
+        let mut rt = crate::cursor::window(s);
+        let bars = rt.state.bars;
+        let mut time = 0.1;
+        for key in [clip, format!("lane-{}", track.0)] {
+            let (x, y) = crate::cursor::middle(&rt, &key);
+            for dy in [-120., 120.] {
+                rt.wheel_event(WheelEvent::new(0., dy).at(x, y).notch(true));
+                rt.frame(time);
+                rt.frame(time + 0.25);
+                time += 0.4;
+                assert_eq!(rt.state.lives.rows_y.get() > 1., dy < 0., "{key}");
+                assert_eq!(rt.state.bars, bars);
+            }
+        }
+        let (x, y) = crate::cursor::middle(&rt, "ruler");
+        rt.wheel_event(WheelEvent::new(0., 120.).at(x, y).notch(true));
+        rt.frame(time);
+        assert!(rt.state.bars < bars);
+    }
+
+    #[test]
+    fn arranger_wheel_modifiers_page_zoom_and_resize_only_selected_tracks() {
+        use crate::cursor::mods;
+        let mut s = State::new();
+        for _ in 0..40 { s.add_track(); }
+        let first = s.project.tracks[0].id;
+        s.selected = Some(first);
+        s.picked = [first, s.project.tracks[2].id].into_iter().collect();
+        let mut rt = crate::cursor::window(s);
+        let (x, y) = crate::cursor::middle(&rt, &format!("lane-{}", first.0));
+        let at = |dx, dy, m| WheelEvent::new(dx, dy).at(x, y).mods(m).notch(true);
+        rt.wheel_event(at(0., 120., mods(true, false, true)));
+        rt.frame(0.1);
+        for (i, t) in rt.state.project.tracks.iter().enumerate() {
+            assert_eq!(t.height.is_some_and(|h| h > ROW_H), i == 0 || i == 2);
+        }
+        let bars = rt.state.bars;
+        rt.wheel_event(at(120., 0., mods(false, true, false)));
+        rt.frame(0.3);
+        assert!(rt.state.bars < bars);
+        let left = rt.state.view;
+        rt.wheel_event(at(0., -120., mods(false, true, false)));
+        rt.frame(0.5);
+        assert!(rt.state.view > left);
+        let height = rt.state.lives.rows_h.get();
+        rt.wheel_event(at(0., -120., mods(false, true, true)));
+        rt.frame(0.7);
+        rt.frame(1.0);
+        assert!((rt.state.lives.rows_y.get() - height).abs() < 1.);
+        rt.wheel_event(at(0., 120., mods(true, true, false)));
+        rt.frame(1.1);
+        rt.frame(1.4);
+        assert!(rt.state.lives.rows_y.get() < height);
     }
 
     #[test]

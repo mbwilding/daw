@@ -411,7 +411,7 @@ impl State {
 
     /// How wide the browser can be: until the arrange is down to its track panel and some lanes.
     pub fn browser_most(&self) -> f32 {
-        (self.lives.screen_w.get() - arrange::LEAST_W).max(daw_core::layout::BROWSER_MIN)
+        (self.lives.screen_w.get() - performance::reserved(self) - 1. - arrange::LEAST_W).max(daw_core::layout::BROWSER_MIN)
     }
 
     pub fn browser_w(&self) -> f32 {
@@ -506,7 +506,7 @@ pub fn root(s: &State, z: Sizes) -> El {
         .grow(1.0)
         .min_h(0.0)
         .child(browser::view(s).cache())
-        .child(browser_edge(s.settings.hide_browser))
+        .child(browser_edge(s.browser_folded()))
         .child(col().key("work").grow(1.0).min_w(0.0).min_h(0.0)
                 .children(crate::correction::panel(s))
                 .children(crate::tighten::panel(s))

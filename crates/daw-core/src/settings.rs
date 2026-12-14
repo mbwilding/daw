@@ -219,6 +219,9 @@ pub struct Settings {
     /// Allow wheel and trackpad scrolling to edit mixer and effect controls.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub wheel_adjusts: bool,
+    /// Use REAPER's horizontal time zoom instead of scrolling the track list.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub wheel_zooms_time: bool,
     /// Leave cursor tracking enabled for absolute pointing devices.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub show_adjust_cursor: bool,

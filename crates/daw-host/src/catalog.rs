@@ -363,6 +363,54 @@ pub fn update_in<'a>(known: &Catalog, extra: impl Fn(Format) -> &'a [PathBuf], d
     update_with_progress(known, extra, describe, |_, _, _, _| true)
 }
 
+fn search_files(format: Format, extra: &[PathBuf]) -> Vec<PathBuf> {
+    let mut dirs = search_paths(format);
+    for dir in extra {
+        if !dirs.iter().any(|p| daw_core::settings::same_file(p, dir)) {
+            dirs.push(dir.clone());
+        }
+    }
+    candidates(format, &dirs)
+}
+
+impl Catalog {
+    /// Add previously unknown files only. Preserve old stamps so startup can
+    /// still detect upgrades, and keep entries on temporarily offline drives.
+    pub fn add_new<'a>(&mut self, extra: impl Fn(Format) -> &'a [PathBuf],
+        describe: impl FnMut(Format, &Path) -> Result<Vec<PluginInfo>>,
+        progress: impl FnMut(usize, usize, Format, &Path) -> bool) {
+        let files = crate::formats().into_iter().flat_map(|f| {
+            search_files(f, extra(f)).into_iter().map(move |p| (f, p))
+        });
+        self.add_unknown(files, describe, progress);
+    }
+
+    fn add_unknown(&mut self, files: impl IntoIterator<Item = (Format, PathBuf)>,
+        mut probe: impl FnMut(Format, &Path) -> Result<Vec<PluginInfo>>,
+        mut progress: impl FnMut(usize, usize, Format, &Path) -> bool) {
+        let key = |f: Format, p: &Path| {
+            let path = if cfg!(windows) {
+                PathBuf::from(p.to_string_lossy().replace('/', "\\").to_ascii_lowercase())
+            } else { p.to_owned() };
+            (f as u8, path)
+        };
+        let mut known: std::collections::HashSet<_> = self.seen.iter().map(|p| key(p.format, &p.path))
+            .chain(self.plugins.iter().map(|p| key(p.format, &p.path)))
+            .chain(self.failed.iter().map(|p| key(p.format, &p.path))).collect();
+        let fresh: Vec<_> = files.into_iter().filter(|(f, p)| known.insert(key(*f, p))).collect();
+        let total = fresh.len();
+        for (i, (format, path)) in fresh.into_iter().enumerate() {
+            if !progress(i, total, format, &path) { return; }
+            if let Some((size, modified)) = stamp(&path) {
+                self.seen.push(Seen { format, path: path.clone(), size, modified, bridged: crate::worker::needs_bridge(format, &path) });
+            }
+            let result = if format == Format::Js { describe(format, &path) } else { probe(format, &path) };
+            self.record(format, path, result);
+        }
+        self.plugins.sort_by_cached_key(|a| (a.format as u8, a.name.to_lowercase()));
+    }
+}
+
 /// Report only actual checks, excluding cached successes and failures. Keep the original
 /// discovery order when merging results so duplicate plugin IDs keep the same priority.
 pub fn update_with_progress<'a>(
@@ -374,13 +422,7 @@ pub fn update_with_progress<'a>(
     let mut files = Vec::new();
     let mut catalog = Catalog::default();
     for format in crate::formats() {
-        let mut dirs = search_paths(format);
-        for dir in extra(format) {
-            if !dirs.iter().any(|p| daw_core::settings::same_file(p, dir)) {
-                dirs.push(dir.clone());
-            }
-        }
-        for path in candidates(format, &dirs) {
+        for path in search_files(format, extra(format)) {
             let now = (format != Format::Au).then(|| stamp(&path)).flatten();
             let mut unchanged = false;
             if let Some((size, modified)) = now {
@@ -444,6 +486,24 @@ mod tests {
         assert!(catalog.resolve(Format::Clap, &r).is_some());
         catalog.failed.push(Failed { format: Format::Clap, path, partial: false, reason: "scanner crashed".into() });
         assert!(catalog.resolve(Format::Clap, &r).is_none());
+    }
+
+    #[test]
+    fn new_only_skips_old_stamps_and_failed_files_and_keeps_offline_entries() {
+        let format = Format::Vst3;
+        let mut catalog = Catalog::default();
+        catalog.seen.push(Seen { format, path: "changed.vst3".into(), size: 1, modified: 1, bridged: false });
+        catalog.failed.push(Failed { format, path: "broken.vst3".into(), partial: false, reason: "unavailable".into() });
+        let plugin = |name: &str| PluginInfo { format, id: name.into(), path: name.into(), name: name.into(), vendor: String::new(), version: String::new(), instrument: false };
+        catalog.plugins.push(plugin("offline.vst3"));
+        let files = ["changed.vst3", "broken.vst3", "new.vst3", "new.vst3"].map(|p| (format, PathBuf::from(p)));
+        catalog.add_unknown(files, |_, p| {
+            assert_eq!(p, Path::new("new.vst3"));
+            Ok(vec![plugin("new.vst3")])
+        }, |i, total, _, _| { assert_eq!((i, total), (0, 1)); true });
+        assert_eq!(catalog.plugins, [plugin("new.vst3"), plugin("offline.vst3")]);
+        assert_eq!(catalog.seen[0].modified, 1);
+        assert_eq!(catalog.failed.len(), 1);
     }
 
     #[test]

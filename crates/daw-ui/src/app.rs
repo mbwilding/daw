@@ -1177,6 +1177,10 @@ impl State {
     }
 
     pub fn toggle_browser(&mut self) {
+        if self.performance_needs_browser_space() {
+            self.fold_performance();
+            if !self.settings.hide_browser { return; }
+        }
         self.settings.hide_browser = !self.settings.hide_browser;
         self.save_settings();
     }
@@ -2372,9 +2376,9 @@ pub(crate) fn view(s: &State, cx: &mut Cx<State>) -> El {
     if let Some([_, h]) = cx.layout_size("work") {
         s.lives.work_h.set(h);
     }
-    if let Some([w, _]) = cx.layout_size("arrange-screen") {
-        s.lives.screen_w.set(w);
-    }
+    // Both sidebars need the current window width before the first layout,
+    // including when a saved workspace reopens on a narrower display.
+    s.lives.screen_w.set(cx.window_size().0);
     if let Some([_, h]) = cx.layout_size("rows-scroll-area") {
         s.lives.rows_h.set(h);
     }

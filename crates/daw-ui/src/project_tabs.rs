@@ -188,7 +188,7 @@ impl State {
     }
 
     pub(crate) fn cycle_tab(&mut self, back: bool) {
-        let n = self.tabs.parked.len() + 1;
+        let n = self.tabs.count();
         self.switch_tab((self.tabs.current + if back { n - 1 } else { 1 }) % n);
     }
 

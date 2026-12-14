@@ -289,7 +289,7 @@ pub(crate) fn view(s: &State) -> El {
             .child(kit::scroll_bar(list));
     }
     body = body.child(kit::dialog_actions([
-        kit::text_button("plugin-status-scan", s.rescan_label(), None).on_press(|s: &mut State| s.rescan_plugins()),
+        super::prefs::scan_button(s, "plugin-status-scan"),
         kit::text_button("plugin-status-close", "Close", Some(CYAN())).on_press(close),
     ]));
     kit::scrim("plugin-status-scrim", body, close)

@@ -131,6 +131,9 @@ pub const DOCK_H: f32 = 440.0;
 pub struct Sizes {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub browser: Option<f32>,
+    /// Preferred Performance sidebar width in logical pixels. None fits the window.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub performance: Option<f32>,
     /// Width of the FX routing pane in logical pixels. None fits the current chain.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fx_chain: Option<f32>,
@@ -147,7 +150,7 @@ pub struct Sizes {
 
 impl Sizes {
     pub fn is_empty(&self) -> bool {
-        !self.per_tab && self.fx_chain.is_none() && self.browser.is_none() && self.dock.is_none() && self.docks.is_empty()
+        !self.per_tab && self.performance.is_none() && self.fx_chain.is_none() && self.browser.is_none() && self.dock.is_none() && self.docks.is_empty()
     }
 
     pub fn browser(&self) -> f32 {
@@ -225,6 +228,8 @@ mod tests {
     #[test]
     fn layouts_save_with_panels_as_names() {
         let mut l = Layout { name: "Mix".into(), floating: vec![Panel::Mixer], ..Layout::default() };
+        l.sizes.performance = Some(464.);
+        assert!(!l.sizes.is_empty());
         l.sizes.fx_chain = Some(215.);
         assert!(!l.sizes.is_empty());
         l.frames.insert(Panel::Mixer, Frame { x: 1920, y: 0, w: 1280, h: 760, maximized: true });

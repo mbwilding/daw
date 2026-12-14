@@ -215,7 +215,7 @@ pub fn view(s: &State, p: &FxPicker) -> El {
         .child(row().w_full().gap(16.0)
             .child(col().grow(1.0).min_w(0.0).child(results))
             .children(list.get(at).map(|d| preview(s, d, preview_width))))
-        .child(row().gap(6.0).child(super::prefs::paths_button("picker-paths")).child(kit::text_button("fx-picker-rescan", s.rescan_label(), None).on_press(|s: &mut State| s.rescan_plugins())).children(super::prefs::retry_button(s, "fx-picker-retry")));
+        .child(row().gap(6.0).child(super::prefs::paths_button("picker-paths")).child(super::prefs::scan_button(s, "fx-picker-rescan")));
     kit::scrim("fx-picker-scrim", card, |s: &mut State| s.close_fx_picker())
 }
 

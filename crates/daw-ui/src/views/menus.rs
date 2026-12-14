@@ -316,7 +316,7 @@ fn view_menu(s: &State) -> PopupMenu {
         .submenu("MIDI editor", midi_view_menu(s))
         .separator()
         .item(item("toggle-track-colors", "Track colors").checked(!s.settings.hide_track_colors))
-        .item(item("toggle-browser", "Browser").checked(!s.settings.hide_browser))
+        .item(item("toggle-browser", "Browser").checked(!s.browser_folded()))
         .submenu("Panels", panels)
         .item(item("separate-panels", "Open tools in separate windows").checked(s.separate_panels()))
         .item(item("toggle-dock", "Bottom panel").checked(!s.separate_panels() && !s.settings.hide_dock))
@@ -723,6 +723,7 @@ pub enum Cmd {
     Actions,
     SearchSettings,
     InsertMedia,
+    ScanNewPlugins,
     RescanPlugins,
     RetryFailedPlugins,
     ImportSettings,
@@ -746,6 +747,7 @@ pub enum Cmd {
     ParentColors,
     HeightPerTab,
     FxChainWidth(Option<u16>),
+    PerformanceWidth(Option<u16>),
     CloseAfterRender,
     LockPreset(bool),
     SaveSubfolder,
@@ -1015,6 +1017,7 @@ pub enum Cmd {
     Script(String),
     Ambient,
     WheelAdjusts,
+    WheelScrollsTracks,
     HideAdjustCursor,
     /// Let the effect editor fill the screen, or bring it back.
     FxFull,
@@ -1234,6 +1237,10 @@ impl Cmd {
             "settings-search" => Cmd::SearchSettings,
             "parent-colors" => Cmd::ParentColors,
             "height-per-tab" => Cmd::HeightPerTab,
+            id if id.starts_with("perf-width-") => {
+                let width = id.strip_prefix("perf-width-")?;
+                Cmd::PerformanceWidth(if width == "auto" { None } else { Some(width.parse().ok()?) })
+            }
             id if id.starts_with("fx-width-") => {
                 let width = id.strip_prefix("fx-width-")?;
                 Cmd::FxChainWidth(if width == "auto" { None } else { Some(width.parse().ok()?) })
@@ -1246,6 +1253,7 @@ impl Cmd {
             "save-media-copy" => Cmd::SaveMedia(daw_core::gather::MediaMode::Copy),
             "save-media-move" => Cmd::SaveMedia(daw_core::gather::MediaMode::Move),
             "model-folder" => Cmd::ModelFolder,
+            "scan-new-plugins" => Cmd::ScanNewPlugins,
             "rescan-plugins" => Cmd::RescanPlugins,
             "retry-failed-plugins" => Cmd::RetryFailedPlugins,
             "import-report" => Cmd::ImportReport,
@@ -1350,6 +1358,7 @@ impl Cmd {
             "snap" => Cmd::Snap,
             "ambient" => Cmd::Ambient,
             "wheel-adjusts" => Cmd::WheelAdjusts,
+            "wheel-scrolls-tracks" => Cmd::WheelScrollsTracks,
             "hide-adjust-cursor" => Cmd::HideAdjustCursor,
             "fx-full" => Cmd::FxFull,
             "limiter-compact" => Cmd::LimiterCompact,
@@ -1845,6 +1854,7 @@ pub fn run(s: &mut State, cmd: Cmd) -> Ran {
         Cmd::ModelFolder => return Ran::Ui(Ui::ModelFolder),
         Cmd::ParentColors => super::track_colors::toggle_parent(s),
         Cmd::HeightPerTab => super::dock::toggle_heights(s),
+        Cmd::PerformanceWidth(width) => super::performance::set_width(s, width.map(f32::from)),
         Cmd::FxChainWidth(width) => {
             s.settings.sizes.fx_chain = width.map(f32::from);
             s.save_settings();
@@ -1895,6 +1905,7 @@ pub fn run(s: &mut State, cmd: Cmd) -> Ran {
             });
             return Ran::Ui(Ui::CrashReports);
         }
+        Cmd::ScanNewPlugins => s.scan_new_plugins(),
         Cmd::RescanPlugins => s.rescan_plugins(),
         Cmd::RetryFailedPlugins => s.retry_failed_plugins(),
         Cmd::ImportReport => s.report_open = s.import_report.is_some(),
@@ -2351,6 +2362,10 @@ pub fn run(s: &mut State, cmd: Cmd) -> Ran {
         }
         Cmd::WheelAdjusts => {
             s.settings.wheel_adjusts ^= true;
+            s.save_settings();
+        }
+        Cmd::WheelScrollsTracks => {
+            s.settings.wheel_zooms_time ^= true;
             s.save_settings();
         }
         Cmd::HideAdjustCursor => {

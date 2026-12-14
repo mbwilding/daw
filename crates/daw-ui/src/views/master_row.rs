@@ -152,6 +152,14 @@ mod tests {
         let mut rt = crate::cursor::window(s);
         let (x, y) = crate::cursor::middle(&rt, "master-lane");
         let before = rt.state.bars;
+        rt.wheel_event(WheelEvent::new(0., -120.).at(x, y).notch(true));
+        rt.frame(0.05);
+        assert!(rt.state.lives.rows_y.get() > 0.);
+        assert_eq!(rt.state.bars, before);
+        rt.wheel_event(WheelEvent::new(0., 120.).at(x, y).notch(true));
+        rt.frame(0.1);
+        assert!(rt.state.lives.rows_y.get() < 1.);
+        rt.state.settings.wheel_zooms_time = true;
         let anchor = rt.state.view + before as f64 * 0.5;
         rt.wheel_event(WheelEvent::new(0., 120.).at(x, y).notch(true));
         rt.frame(0.2);

@@ -124,9 +124,11 @@ impl ScanProgress {
 pub(crate) enum ScanEvent {
     Checking(ScanProgress),
     Finished(Catalog),
+    NewFiles(Catalog),
 }
 
 enum Scan {
+    New(Catalog),
     Refresh(Catalog),
     Full,
     Retry(Catalog),
@@ -159,6 +161,12 @@ impl State {
         }
     }
 
+    pub fn scan_new_plugins(&mut self) {
+        if self.plugin_scan.is_none() {
+            self.start_scan(Scan::New(self.catalog.clone()));
+        }
+    }
+
     pub fn retry_failed_plugins(&mut self) {
         if self.plugin_scan.is_some() || self.catalog.failed.is_empty() {
             return;
@@ -168,6 +176,7 @@ impl State {
 
     fn start_scan(&mut self, scan: Scan) {
         let quiet = matches!(scan, Scan::Refresh(_));
+        let new_only = matches!(scan, Scan::New(_));
         self.plugin_scan_quiet = quiet;
         self.scan_progress = (!quiet).then(|| ScanProgress {
             completed: 0, total: 0, skippable: false, member: None, file: "Finding plugin files…".into(),
@@ -202,6 +211,10 @@ impl State {
                 }, &mut partial)
             };
             let mut result = match scan {
+                Scan::New(mut catalog) => {
+                    catalog.add_new(|format| folders.for_format(format), probe, report);
+                    catalog
+                }
                 Scan::Retry(mut catalog) => {
                     catalog.retry_with_progress(probe, report);
                     catalog
@@ -217,7 +230,7 @@ impl State {
                 failure.partial |= result.plugins.iter().any(|p| p.path == failure.path && p.format == failure.format);
                 result.failed.push(failure);
             }
-            send(ScanEvent::Finished(result));
+            send(if new_only { ScanEvent::NewFiles(result) } else { ScanEvent::Finished(result) });
         }).expect("spawn plugin scan");
         self.plugin_scan = Some(rx);
     }
@@ -255,13 +268,14 @@ impl State {
     pub fn plugin_scan_poll(&mut self) -> bool {
         let Some(rx) = &self.plugin_scan else { return false };
         let mut changed_progress = false;
-        let catalog = loop {
+        let (catalog, new_only) = loop {
             match rx.try_recv() {
                 Ok(ScanEvent::Checking(progress)) => {
                     self.scan_progress = Some(progress);
                     changed_progress = true;
                 }
-                Ok(ScanEvent::Finished(c)) => break c,
+                Ok(ScanEvent::Finished(c)) => break (c, false),
+                Ok(ScanEvent::NewFiles(c)) => break (c, true),
                 Err(std::sync::mpsc::TryRecvError::Empty) => return changed_progress,
                 Err(std::sync::mpsc::TryRecvError::Disconnected) => {
                     self.plugin_scan = None;
@@ -293,7 +307,7 @@ impl State {
             let _ = catalog.save(&path);
         }
         let summary = |count: usize, broken: usize| {
-            let new = if self.plugin_scan_quiet { "new " } else { "" };
+            let new = if self.plugin_scan_quiet || new_only { "new " } else { "" };
             let suffix = if count == 1 { "" } else { "s" };
             let mut message = format!("Found {count} {new}plugin{suffix}");
             if broken > 0 {
@@ -302,7 +316,11 @@ impl State {
             }
             message
         };
-        let found = if self.plugin_scan_quiet {
+        let found = if new_only {
+            let added = catalog.plugins.len().saturating_sub(self.catalog.plugins.len());
+            let failed = catalog.failed.len().saturating_sub(self.catalog.failed.len());
+            Some(if added == 0 && failed == 0 { "No new plugins found.".into() } else { summary(added, failed) })
+        } else if self.plugin_scan_quiet {
             let added = catalog.plugins.iter().filter(|p| !self.catalog.plugins.iter().any(|q| q.format == p.format && q.id == p.id)).count();
             let broken = catalog.failed.iter().filter(|f| !self.catalog.failed.iter().any(|g| g.path == f.path)).count();
             (added + broken > 0).then(|| summary(added, broken))
@@ -409,6 +427,16 @@ mod scan_tests {
         s.plugin_folders_changed();
         assert_eq!(s.plugin_scan_again, Some(PendingScan::Full));
         assert_eq!(s.rescan_label(), "Rescan queued");
+    }
+
+    #[test]
+    fn new_file_scan_reports_only_additions_when_nothing_changed() {
+        let mut s = State::new();
+        let (send, rx) = std::sync::mpsc::channel();
+        s.plugin_scan = Some(rx);
+        assert!(send.send(ScanEvent::NewFiles(s.catalog.clone())).is_ok());
+        assert!(s.plugin_scan_poll());
+        assert_eq!(s.notice.as_deref(), Some("No new plugins found."));
     }
 
     #[test]

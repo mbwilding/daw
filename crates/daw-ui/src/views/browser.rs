@@ -641,10 +641,9 @@ fn plugins(s: &State) -> El {
     let builtin: Vec<El> = all.iter().filter(|d| d.format == daw_core::PluginFormat::Builtin).map(|d| devices::row_el(s, d)).collect();
     let effects: Vec<El> = all.iter().filter(|d| d.format != daw_core::PluginFormat::Builtin && !d.instrument).map(|d| devices::row_el(s, d)).collect();
     let instruments: Vec<El> = all.iter().filter(|d| d.format != daw_core::PluginFormat::Builtin && d.instrument).map(|d| devices::row_el(s, d)).collect();
-    let rescan = kit::text_button("browser-rescan", s.rescan_label(), None).on_press(|s: &mut State| s.rescan_plugins());
     list(
         "browser-plugins",
-        col().gap(14.0).child(super::prefs::paths_button("browser-paths")).child(rescan).children(super::prefs::retry_button(s, "browser-retry")).children(section("Built in", builtin)).children(section("Effect plugins", effects)).children(section("Instrument plugins", instruments)),
+        col().gap(14.0).child(row().gap(6.).child(super::prefs::paths_button("browser-paths")).child(super::prefs::scan_button(s, "browser-rescan"))).children(section("Built in", builtin)).children(section("Effect plugins", effects)).children(section("Instrument plugins", instruments)),
     )
 }
 
@@ -663,7 +662,7 @@ fn projects(s: &State) -> El {
 }
 
 pub fn view(s: &State) -> El {
-    if s.settings.hide_browser {
+    if s.browser_folded() {
         return rail();
     }
     let b = &s.browser;

@@ -4,10 +4,12 @@ Captured December 14, 2026. Check items off after verifying the behavior. Start 
 
 ## Stability and audio
 
+- [ ] Add the expanded tuner as an insertable built-in effect. Reuse the detector and display, pass audio through unchanged and keep the transport tuner independent.
+- [x] Scroll tracks with the wheel by default, support REAPER wheel modifiers, and offer plain-wheel timeline zoom as a searchable option.
 - [ ] Profile Hiron while loading and reduce UI stalls during project preparation.
-- [ ] Add a new-files-only plugin scan. Group scan commands in one menu across the browser, FX picker, settings and plugin status.
+- [x] Add a new-files-only plugin scan. Group scan commands in one menu across the browser, FX picker, settings and plugin status.
 - [x] Reveal scrollbars on hover and during drags without changing layout or wheel behavior.
-- [ ] Resize the Performance sidebar by dragging its edge. Remember its width and support reset and collapsed layouts.
+- [x] Resize the Performance sidebar by dragging its edge. Remember its width and support reset and collapsed layouts.
 - [x] Ask whether to open a project in a new tab or replace existing work. Protect unsaved edits and skip the question for empty tabs and explicit new-tab commands.
 - [x] Offer only the newest recoverable project once at startup. List all available snapshots under File, newest first, without prompting again after a choice.
 - [ ] Deferred by request. Investigate why the original Hiron Zilla state loads on Bodine’s PC but fails on this machine. Keep the existing crash protection.
