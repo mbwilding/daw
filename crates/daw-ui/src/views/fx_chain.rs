@@ -50,6 +50,7 @@ pub enum FxCmd {
 /// What a chain command leaves to the window: choosing a plugin or a file.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum FxChainUi {
+    Float(Option<TrackId>, usize),
     Replace(Option<TrackId>, usize),
     Load(Option<TrackId>),
     Save(Option<TrackId>, Option<usize>),
@@ -173,7 +174,7 @@ pub fn menu(s: &State, owner: Option<TrackId>, k: Option<usize>, block: bool, ex
         .item(item(FxCmd::Offline, "FX offline").enabled(has).checked(f.is_some_and(|f| f.offline)))
         .separator()
         .item(item(FxCmd::Rename, "Rename FX instance…").enabled(has))
-        .item(item(FxCmd::Float, "Window float selected FX").enabled(f.is_some_and(|f| f.plugin.is_some())))
+        .item(item(FxCmd::Float, "Open FX in window").enabled(f.is_some_and(|f| !f.is_container())))
         .item(item(FxCmd::EmbedTcp, "Show embedded UI in TCP").enabled(has).checked(f.is_some_and(|f| f.embed_tcp)))
         .item(item(FxCmd::EmbedMcp, "Show embedded UI in MCP").enabled(has).checked(f.is_some_and(|f| f.embed_mcp)))
         .separator()
@@ -285,7 +286,7 @@ impl State {
                 let name = picked?.name;
                 self.ask("Rename FX instance", &name, super::midi_extras::AskFor::FxName { owner, slot: k? }, None);
             }
-            FxCmd::Float => self.open_plugin_editor(owner, k?),
+            FxCmd::Float => return Some(FxChainUi::Float(owner, k?)),
             FxCmd::EmbedTcp => self.change_slot(owner, k?, "Show embedded UI in TCP", |f| f.embed_tcp = !f.embed_tcp),
             FxCmd::EmbedMcp => self.change_slot(owner, k?, "Show embedded UI in MCP", |f| f.embed_mcp = !f.embed_mcp),
             FxCmd::Pdc(mode) => {
@@ -430,6 +431,7 @@ fn chains_dir() -> Option<std::path::PathBuf> {
 /// Do in the window what a chain command left to it.
 pub fn finish(s: &mut State, ui: FxChainUi, tx: &mut Tx) {
     match ui {
+        FxChainUi::Float(owner, k) => s.open_fx_window(owner, k, tx),
         FxChainUi::Replace(owner, k) => {
             s.fx_replace = Some(k);
             s.open_fx_picker(owner, tx);

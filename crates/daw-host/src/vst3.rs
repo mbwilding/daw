@@ -93,6 +93,17 @@ impl Drop for Module {
 /// Libraries stay loaded once opened: many plugins crash when loaded again in the same process.
 static MODULES: Mutex<Vec<(PathBuf, Arc<Module>)>> = Mutex::new(Vec::new());
 
+/// Release unused factories before Windows starts tearing down DLLs. Some
+/// VST3s stop background threads in ExitDll and can deadlock at process exit
+/// if the host skips it. Never unload a module with live instances.
+#[cfg(windows)]
+pub fn shutdown_vst3() {
+    let unused: Vec<_> = MODULES.lock().unwrap_or_else(|e| e.into_inner())
+        .extract_if(.., |(_, module)| Arc::strong_count(module) == 1).collect();
+    // ExitDll calls foreign code. Run it outside the module cache lock.
+    drop(unused);
+}
+
 fn module(path: &Path) -> Result<Arc<Module>> {
     let mut cache = MODULES.lock().unwrap_or_else(|e| e.into_inner());
     if let Some((_, m)) = cache.iter().find(|(p, _)| p == path) {

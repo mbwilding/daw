@@ -228,7 +228,7 @@ fn main() -> ExitCode {
         Ok(cli) => cli,
         Err(e) => e.exit(),
     };
-    match cli.command {
+    let status = match cli.command {
         Some(Command::Render { project, out, rate, format }) => match render::run(&project, &out, rate, format) {
             Ok(()) => ExitCode::SUCCESS,
             Err(e) => {
@@ -256,7 +256,10 @@ fn main() -> ExitCode {
             daw_ui::run(daw_ui::Options { project: cli.project, rune });
             ExitCode::SUCCESS
         }
-    }
+    };
+    #[cfg(windows)]
+    daw_engine::daw_host::shutdown_vst3();
+    status
 }
 
 #[cfg(test)]

@@ -663,7 +663,6 @@ fn insert_list(s: &State, fx: &[FxSlot], owner: &str, id: Option<TrackId>, g: Ge
         let slot = f.id;
         let power = super::blocks::power_switch(g.key(&format!("insert-on-{}-{k}", id.map_or(0, |t| t.0))), f, 20.0)
             .on_press(move |s: &mut State| toggle_insert(s, id, k, slot));
-        let plugin = f.plugin.is_some();
         row()
             .key(g.key(&format!("insert-{}-{k}", id.map_or(0, |t| t.0))))
             .h(24.0)
@@ -671,11 +670,7 @@ fn insert_list(s: &State, fx: &[FxSlot], owner: &str, id: Option<TrackId>, g: Ge
             .label(format!("{} on {owner}", f.name))
             .hover_fill(fg(0.06))
             .on_press(move |s: &mut State| s.show_fx(id, k))
-            .on_double_press(move |s: &mut State| {
-                if plugin {
-                    s.open_plugin_editor(id, k);
-                }
-            })
+            .on_double_press(move |s: &mut State, tx: &mut Tx| s.open_fx_window(id, k, tx))
             .px(2.0)
             .gap(4.0)
             .center_y()

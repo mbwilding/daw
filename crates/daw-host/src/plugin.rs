@@ -483,7 +483,7 @@ impl Plugin {
 
     /// Whether its editor can sit in the app's own window: it draws one, in this process.
     pub fn can_embed(&mut self) -> bool {
-        self.driver.own_window().is_none() && self.driver.editor().is_some()
+        self.driver.editor().is_some()
     }
 
     /// Put its editor in the app's own window, hidden until placed, unless it shows in a window
@@ -492,7 +492,7 @@ impl Plugin {
         if let Some((_, size)) = &self.embed {
             return Ok(*size);
         }
-        if self.window.is_some() || self.driver.own_window().is_some() {
+        if self.editor_open() {
             return err("it shows in a window of its own");
         }
         let Some(editor) = self.driver.editor() else { return err("this plugin has no window of its own") };
@@ -529,6 +529,14 @@ impl Plugin {
     }
 
     #[cfg(windows)]
+    pub fn sync_editor_bypass(&mut self, bypass: bool) -> bool {
+        if let Some(w) = self.driver.own_window() {
+            return w.sync_bypass(bypass);
+        }
+        self.window.as_ref().is_some_and(|w| w.sync_bypass(bypass))
+    }
+
+    #[cfg(windows)]
     pub fn toggle_editor_pin(&mut self) -> Result<bool> {
         if let Some(w) = self.driver.own_window() {
             return w.toggle_pin();
@@ -540,6 +548,7 @@ impl Plugin {
     /// Show the plugin's own window, or bring it to the front. An editor in the app's window
     /// moves out into it.
     pub fn open_editor(&mut self, title: &str) -> Result<()> {
+        self.unembed_editor();
         if let Some(w) = self.driver.own_window() {
             return w.open(title);
         }
@@ -547,10 +556,11 @@ impl Plugin {
             w.focus();
             return Ok(());
         }
-        self.unembed_editor();
         let Some(editor) = self.driver.editor() else { return err("this plugin has no window of its own") };
         let window = Window::new(title)?;
         let (w, h) = editor.attach(window.parent(), window.parent().scale())?;
+        #[cfg(windows)]
+        window.controls();
         window.resize(w, h);
         window.show();
         self.window = Some(window);

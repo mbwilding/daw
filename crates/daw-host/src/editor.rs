@@ -491,7 +491,14 @@ mod win32 {
 
     pub struct Window {
         hwnd: HWND,
-        closed: Arc<AtomicBool>,
+        flags: Arc<WindowFlags>,
+    }
+
+    #[derive(Default)]
+    struct WindowFlags {
+        closed: AtomicBool,
+        bypass: AtomicBool,
+        requested: AtomicBool,
     }
 
     fn wide(s: &str) -> Vec<u16> {
@@ -588,6 +595,17 @@ mod win32 {
     }
 
     const PIN_EDITOR: usize = 0x1f00;
+    const BYPASS_EDITOR: usize = 0x1f10;
+
+    fn label(hwnd: HWND, id: usize, name: &str) {
+        unsafe {
+            let menu = GetMenu(hwnd);
+            if !menu.is_null() {
+                ModifyMenuW(menu, id as u32, MF_BYCOMMAND | MF_STRING, id, wide(name).as_ptr());
+                DrawMenuBar(hwnd);
+            }
+        }
+    }
 
     fn toggle_pin(hwnd: HWND) -> Result<bool> {
         unsafe {
@@ -597,22 +615,27 @@ mod win32 {
                 return crate::err("couldn't change the plugin window order");
             }
             CheckMenuItem(GetSystemMenu(hwnd, 0), PIN_EDITOR as u32, MF_BYCOMMAND | if pin { MF_CHECKED } else { MF_UNCHECKED });
+            label(hwnd, PIN_EDITOR, if pin { "\u{2713} Pinned" } else { "Pin on top" });
             Ok(pin)
         }
     }
 
     unsafe extern "system" fn proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
         unsafe {
-            if msg == WM_SYSCOMMAND && w & 0xfff0 == PIN_EDITOR {
+            if (msg == WM_SYSCOMMAND && w & 0xfff0 == PIN_EDITOR) || (msg == WM_COMMAND && l == 0 && w == PIN_EDITOR) {
                 let _ = toggle_pin(hwnd);
                 return 0;
             }
-            if msg == WM_CLOSE {
-                let flag = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *const AtomicBool;
-                if !flag.is_null() {
-                    (*flag).store(true, Ordering::Relaxed);
+            if msg == WM_CLOSE || (msg == WM_COMMAND && l == 0 && w == BYPASS_EDITOR) {
+                let flags = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *const WindowFlags;
+                if let Some(flags) = flags.as_ref() {
+                    if msg == WM_CLOSE {
+                        flags.closed.store(true, Ordering::Relaxed);
+                        ShowWindow(hwnd, SW_HIDE);
+                    } else {
+                        flags.requested.fetch_xor(true, Ordering::Relaxed);
+                    }
                 }
-                ShowWindow(hwnd, SW_HIDE);
                 return 0;
             }
             DefWindowProcW(hwnd, msg, w, l)
@@ -629,13 +652,32 @@ mod win32 {
                 if hwnd.is_null() {
                     return crate::err("couldn't create a window for the plugin");
                 }
-                let closed = Arc::new(AtomicBool::new(false));
-                SetWindowLongPtrW(hwnd, GWLP_USERDATA, Arc::as_ptr(&closed) as isize);
+                let flags = Arc::new(WindowFlags::default());
+                SetWindowLongPtrW(hwnd, GWLP_USERDATA, Arc::as_ptr(&flags) as isize);
                 AppendMenuW(GetSystemMenu(hwnd, 0), MF_STRING, PIN_EDITOR, wide("Pin on top").as_ptr());
                 paint_title(hwnd, DARK.load(Ordering::Relaxed));
                 OPEN.lock().unwrap_or_else(|e| e.into_inner()).push(hwnd as isize);
-                Ok(Window { hwnd, closed })
+                Ok(Window { hwnd, flags })
             }
+        }
+
+        /// Use non-client space so the plugin receives its exact requested
+        /// pixels. Hidden preview captures have no controls.
+        pub fn controls(&self) {
+            unsafe {
+                let menu = CreateMenu();
+                if menu.is_null() { return; }
+                AppendMenuW(menu, MF_STRING, BYPASS_EDITOR, wide("\u{25cf} Enabled").as_ptr());
+                AppendMenuW(menu, MF_STRING, PIN_EDITOR, wide("Pin on top").as_ptr());
+                if SetMenu(self.hwnd, menu) == 0 { DestroyMenu(menu); }
+            }
+        }
+
+        pub fn sync_bypass(&self, bypass: bool) -> bool {
+            if self.flags.bypass.swap(bypass, Ordering::Relaxed) != bypass {
+                label(self.hwnd, BYPASS_EDITOR, if bypass { "\u{25cb} Bypassed" } else { "\u{25cf} Enabled" });
+            }
+            self.flags.requested.swap(false, Ordering::Relaxed)
         }
 
         pub fn toggle_pin(&self) -> Result<bool> {
@@ -650,7 +692,7 @@ mod win32 {
         pub fn resize(&self, w: u32, h: u32) {
             unsafe {
                 let mut r = RECT { left: 0, top: 0, right: w as i32, bottom: h as i32 };
-                windows_sys::Win32::UI::HiDpi::AdjustWindowRectExForDpi(&mut r, STYLE, 0, 0, windows_sys::Win32::UI::HiDpi::GetDpiForWindow(self.hwnd));
+                windows_sys::Win32::UI::HiDpi::AdjustWindowRectExForDpi(&mut r, STYLE, (!GetMenu(self.hwnd).is_null()).into(), 0, windows_sys::Win32::UI::HiDpi::GetDpiForWindow(self.hwnd));
                 SetWindowPos(self.hwnd, std::ptr::null_mut(), 0, 0, r.right - r.left, r.bottom - r.top, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
             }
         }
@@ -719,7 +761,7 @@ mod win32 {
         }
 
         pub fn closed(&self) -> bool {
-            self.closed.load(Ordering::Relaxed)
+            self.flags.closed.load(Ordering::Relaxed)
         }
     }
 
@@ -771,6 +813,19 @@ mod tests {
             let plugin = super::Window::new("test").unwrap();
             let super::Parent::Win32(hwnd) = plugin.parent() else { unreachable!() };
             assert_eq!(GetWindow(hwnd.cast(), GW_OWNER), app);
+            plugin.controls();
+            plugin.resize(320, 200);
+            let mut rc = std::mem::zeroed();
+            GetClientRect(hwnd.cast(), &mut rc);
+            assert_eq!((rc.right, rc.bottom), (320, 200));
+            let menu = GetMenu(hwnd.cast());
+            assert_eq!(GetMenuItemCount(menu), 2);
+            SendMessageW(hwnd.cast(), WM_COMMAND, GetMenuItemID(menu, 0) as usize, 0);
+            assert!(plugin.sync_bypass(false));
+            assert!(!plugin.sync_bypass(true));
+            SendMessageW(hwnd.cast(), WM_COMMAND, GetMenuItemID(menu, 1) as usize, 0);
+            assert_ne!(GetWindowLongPtrW(hwnd.cast(), GWL_EXSTYLE) as u32 & WS_EX_TOPMOST, 0);
+            assert!(!plugin.toggle_pin().unwrap());
             assert!(plugin.toggle_pin().unwrap());
             assert_ne!(GetWindowLongPtrW(hwnd.cast(), GWL_EXSTYLE) as u32 & WS_EX_TOPMOST, 0);
             SendMessageW(hwnd.cast(), WM_SYSCOMMAND, 0x1f00, 0);

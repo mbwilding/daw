@@ -32,6 +32,8 @@ pub use plugin::{PICTURE_AFTER, Plugin, load, load_local, load_sandboxed};
 #[cfg(feature = "vst3")]
 #[doc(hidden)]
 pub use vst3::host_context as vst3_host_context;
+#[cfg(all(windows, feature = "vst3"))]
+pub use vst3::shutdown_vst3;
 #[cfg(feature = "js")]
 pub use js::{roots as js_roots, set_folder as set_js_folder};
 
@@ -239,6 +241,8 @@ pub trait Gfx {
 
 /// A plugin window that another process opens and closes.
 pub(crate) trait OwnWindow {
+    #[cfg(windows)]
+    fn sync_bypass(&mut self, bypass: bool) -> bool;
     #[cfg(windows)]
     fn toggle_pin(&mut self) -> Result<bool>;
     fn open(&mut self, title: &str) -> Result<()>;

@@ -13,7 +13,7 @@ use daw_core::{FxSlot, TrackId};
 use rune_ui::{Color, DragPayload, El, ElementShader, LineCap, Path, PopupItem, PopupMenu, ShaderSpec, Shape, Tx, canvas, col, el, row, text};
 
 /// The narrowest and widest a block gets: each is as wide as its name, up to the widest.
-const BW_MIN: f32 = 58.0;
+const BW_MIN: f32 = 78.0;
 const BW_MAX: f32 = 200.0;
 const GX: f32 = 44.0;
 const PAD: f32 = 6.0;
@@ -101,7 +101,7 @@ pub struct Grid {
 
 /// How wide a block needs to be for `f`'s name beside its power switch, roughly.
 fn block_w(f: &FxSlot) -> f32 {
-    (f.name.chars().count() as f32 * 7.6 + 48.0).clamp(BW_MIN, BW_MAX)
+    (f.name.chars().count() as f32 * 8.0 + 54.0 + if f.oversample.max(f.container_oversample) != Oversampling::Off { 32.0 } else { 0.0 }).clamp(BW_MIN, BW_MAX)
 }
 
 pub fn grid(chain: &[FxSlot], tall: bool) -> Grid {
@@ -298,14 +298,14 @@ fn level(s: &State, f: From) -> &rune_ui::Live<f32> {
     }
 }
 
-pub(super) fn toggle_bypass(s: &mut State, owner: Option<TrackId>, k: usize) {
+pub(crate) fn toggle_bypass(s: &mut State, owner: Option<TrackId>, k: usize) {
     s.change_chain(owner, "Bypass", Gesture::Step, |fx| {
         if let Some(x) = fx.get_mut(k) { x.bypass = !x.bypass; }
     })
 }
 
 /// The same on/bypass switch on the chain and each mixer insert.
-pub(super) fn power_switch(key: String, f: &FxSlot, size: f32) -> El {
+pub(crate) fn power_switch(key: String, f: &FxSlot, size: f32) -> El {
     let (state, action) = if f.bypass { ("bypassed", "Enable") } else { ("on", "Bypass") };
     el().key(key).size(size, size).center().radius(6.0).hover_fill(fg(0.08))
         .child(super::fx_kit::power_light(!f.bypass, TEAL()))
@@ -334,7 +334,7 @@ fn block(s: &State, g: &Grid, owner: Option<TrackId>, k: usize, f: &FxSlot, focu
         .hover_fill(color.alpha(0.1))
         .role("button")
         .label(f.name.clone())
-        .help("Click to edit, drag onto a cable to move it there, right click for more")
+        .help("Click to edit here, double-click to open, drag to move, or right-click for more")
         .child(row().gap(6.0).center_y().child(power).child(text(f.name.clone()).font(BODY).color(if on { TEXT() } else { FAINT() }).truncate().grow(1.0).min_w(0.0)).children(oversample_badge(f)))
         .children(detail.map(|t| text(t).font(TINY).color(if on { TEXT_2() } else { GHOST() }).truncate().min_w(0.0)))
         .children(g.tall.then_some(meter))
@@ -347,9 +347,8 @@ fn block(s: &State, g: &Grid, owner: Option<TrackId>, k: usize, f: &FxSlot, focu
                 remove(s, owner, k);
                 return true;
             }
-            if plain && e.key == rune_ui::Key::Enter && s.chain(owner).get(k).is_some_and(FxSlot::is_container) {
-                s.fx_focus = Some(k);
-                s.fx_command(FxCmd::Open);
+            if plain && e.key == rune_ui::Key::Enter {
+                s.open_fx_window(owner, k, tx);
                 return true;
             }
             let Some(c) = FxCmd::keyed(e, tx) else { return false };
@@ -359,12 +358,7 @@ fn block(s: &State, g: &Grid, owner: Option<TrackId>, k: usize, f: &FxSlot, focu
             }
             true
         })
-        .on_double_press(move |s: &mut State| {
-            if s.chain(owner).get(k).is_some_and(FxSlot::is_container) {
-                s.fx_focus = Some(k);
-                s.fx_command(FxCmd::Open);
-            }
-        })
+        .on_double_press(move |s: &mut State, tx: &mut Tx| s.open_fx_window(owner, k, tx))
         .on_secondary_press(move |s: &mut State, _, tx: &mut Tx| block_menu(s, owner, k, tx))
         .drag_payload(BlockDrag(k))
         .drag_preview_label(f.name.clone())
@@ -653,7 +647,7 @@ pub fn view(s: &State, owner: Option<TrackId>, focus: Option<usize>, g: Grid) ->
         };
         sh = sh.stroke_path(&path, 6.0, LineCap::Round, tone.alpha(0.07)).stroke_path(&path, 1.8, LineCap::Round, tone.alpha(if gain != 0.0 { 0.9 } else { 0.5 }));
     }
-    let mut board = el().key("blocks").size(w, h).child(canvas(sh).absolute(0.0, 0.0).size(w, h));
+    let mut board = el().key("blocks").size(w, h).min_w(w).min_h(h).child(canvas(sh).absolute(0.0, 0.0).size(w, h));
     for wire in &g.wires {
         let f = wire.from;
         let mut offset = 0.0;

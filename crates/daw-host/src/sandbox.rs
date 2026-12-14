@@ -190,6 +190,10 @@ mod op {
     pub const OFFLINE: u8 = 20;
     #[cfg(windows)]
     pub const PIN_EDITOR: u8 = 21;
+    #[cfg(windows)]
+    pub const EMBED: u8 = 22;
+    #[cfg(windows)]
+    pub const DETACH: u8 = 23;
 }
 
 // Shared memory and the wake signal.
@@ -495,6 +499,12 @@ pub(crate) struct Remote {
     dead: Arc<AtomicBool>,
     has_editor: Option<bool>,
     window_open: bool,
+    editor_bypass: bool,
+    toggle_bypass: bool,
+    #[cfg(windows)]
+    embedded: bool,
+    #[cfg(windows)]
+    size: Option<(u32, u32)>,
     /// Whether nudges went out since the last settle.
     nudged: bool,
 }
@@ -505,7 +515,10 @@ impl Remote {
         let mut child = Worker::spawn(cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::inherit()), info.format, &info.path).map_err(|e| Error(format!("couldn't start the plugin's process: {e}")))?;
         let to = child.take_stdin();
         let from = reader(child.take_stdout().expect("piped stdout"), true);
-        let mut r = Remote { child, to, from, dead: Arc::new(AtomicBool::new(false)), has_editor: None, window_open: false, nudged: false };
+        let mut r = Remote { child, to, from, dead: Arc::new(AtomicBool::new(false)), has_editor: None, window_open: false, editor_bypass: false, toggle_bypass: false,
+            #[cfg(windows)] embedded: false,
+            #[cfg(windows)] size: None,
+            nudged: false };
         let yaml = serde_yaml_ng::to_string(info).map_err(|e| Error(e.to_string()))?;
         r.call(W::new(op::OPEN).str(&yaml))?;
         Ok(r)
@@ -518,13 +531,36 @@ impl Remote {
         }
     }
 
+    fn wait_reply(&self) -> Option<Vec<u8>> {
+        // A foreign child HWND can synchronously notify its parent during
+        // creation, resize or detach. Service sent messages while waiting,
+        // without consuming posted keyboard, mouse or application events.
+        #[cfg(windows)]
+        if self.embedded {
+            use windows_sys::Win32::UI::WindowsAndMessaging::*;
+            let start = Instant::now();
+            loop {
+                match self.from.recv_timeout(Duration::from_millis(2)) {
+                    Ok(bytes) => return Some(bytes),
+                    Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => return None,
+                    Err(_) if start.elapsed() >= PATIENCE => return None,
+                    Err(_) => unsafe {
+                        let mut msg = std::mem::zeroed();
+                        PeekMessageW(&mut msg, std::ptr::null_mut(), 0, 0, PM_NOREMOVE | PM_QS_SENDMESSAGE);
+                    },
+                }
+            }
+        }
+        self.from.recv_timeout(PATIENCE).ok()
+    }
+
     /// Send a call and wait for its answer: the body after the success byte.
     fn call(&mut self, w: W) -> Result<Vec<u8>> {
         if self.dead.load(Ordering::Relaxed) {
             return err("the plugin's process has stopped");
         }
         let sent = self.to.as_mut().is_some_and(|to| write_frame(to, &w.0).is_ok());
-        let reply = if sent { self.from.recv_timeout(PATIENCE).ok() } else { None };
+        let reply = sent.then(|| self.wait_reply()).flatten();
         let Some(reply) = reply else {
             self.dead.store(true, Ordering::Relaxed);
             let _ = self.child.kill();
@@ -687,17 +723,22 @@ impl Driver for Remote {
         if !self.dead.load(Ordering::Relaxed) && matches!(self.child.try_wait(), Ok(Some(_)) | Err(_)) {
             self.dead.store(true, Ordering::Relaxed);
         }
-        let Ok(b) = self.call(W::new(op::IDLE)) else {
+        let Ok(b) = self.call(W::new(op::IDLE).bool(self.editor_bypass)) else {
             self.window_open = false;
             return Idle::default();
         };
-        let read = || -> Result<(Idle, bool)> {
+        let read = || -> Result<(Idle, bool, bool, u32, u32)> {
             let mut r = R(&b);
             let n = r.u32()?;
             let edits = (0..n).map(|_| Ok((r.u32()?, r.f64()?, r.f64()?))).collect::<Result<_>>()?;
-            Ok((Idle { edits, dirty: r.bool()?, rescan: r.bool()?, names: r.bool()?, latency_changed: r.bool()? }, r.bool()?))
+            Ok((Idle { edits, dirty: r.bool()?, rescan: r.bool()?, names: r.bool()?, latency_changed: r.bool()? }, r.bool()?, r.bool()?, r.u32()?, r.u32()?))
         };
-        let (idle, open) = read().unwrap_or_default();
+        let (idle, open, toggle, width, height) = read().unwrap_or_default();
+        #[cfg(windows)]
+        if self.embedded && width != 0 && height != 0 { self.size = Some((width, height)); }
+        #[cfg(not(windows))]
+        let _ = (width, height);
+        self.toggle_bypass = open && (self.toggle_bypass ^ toggle);
         self.window_open = open;
         idle
     }
@@ -708,6 +749,12 @@ impl Driver for Remote {
 
     fn process_id(&self) -> Option<u32> {
         Some(self.child.id())
+    }
+
+    #[cfg(windows)]
+    fn editor(&mut self) -> Option<&mut dyn crate::editor::Editable> {
+        self.own_window()?;
+        Some(self)
     }
 
     fn own_window(&mut self) -> Option<&mut dyn crate::OwnWindow> {
@@ -722,7 +769,40 @@ impl Driver for Remote {
     }
 }
 
+#[cfg(windows)]
+impl crate::editor::Editable for Remote {
+    fn attach(&mut self, parent: crate::editor::Parent, scale: f64) -> Result<(u32, u32)> {
+        let crate::editor::Parent::Win32(hwnd) = parent else { return err("expected a Windows editor host") };
+        // Windows user handles are shared across processes in their low 32 bits.
+        self.embedded = true;
+        let result = self.call(W::new(op::EMBED).u32(hwnd as usize as u32).f64(scale)).and_then(|b| {
+            let mut r = R(&b);
+            Ok((r.u32()?, r.u32()?))
+        });
+        self.embedded = result.is_ok();
+        result
+    }
+
+    fn detach(&mut self) {
+        if self.embedded {
+            let _ = self.call(W::new(op::DETACH));
+            self.embedded = false;
+            self.size = None;
+        }
+    }
+
+    fn requested_size(&mut self) -> Option<(u32, u32)> {
+        self.size.take()
+    }
+}
+
 impl crate::OwnWindow for Remote {
+    #[cfg(windows)]
+    fn sync_bypass(&mut self, bypass: bool) -> bool {
+        self.editor_bypass = bypass;
+        std::mem::take(&mut self.toggle_bypass)
+    }
+
     #[cfg(windows)]
     fn toggle_pin(&mut self) -> Result<bool> {
         R(&self.call(W::new(op::PIN_EDITOR))?).bool()
@@ -931,6 +1011,7 @@ fn protocol_out() -> Option<Box<dyn Write>> {
 struct Host {
     driver: Option<Box<dyn Driver>>,
     window: Option<crate::editor::Window>,
+    embedded: bool,
     worker: Option<(Arc<Shm>, Arc<Signal>, std::thread::JoinHandle<()>)>,
     /// Parameter changes for the running plugin's audio half.
     nudges: Option<rtrb::Producer<(u32, f64)>>,
@@ -1026,9 +1107,32 @@ impl Host {
                 for (id, show, audio) in idle.edits {
                     w = w.u32(id).f64(show).f64(audio);
                 }
-                w.bool(idle.dirty).bool(idle.rescan).bool(idle.names).bool(idle.latency_changed).bool(self.window.is_some())
+                let bypass = r.bool()?;
+                #[cfg(windows)]
+                let toggle = self.window.as_ref().is_some_and(|w| w.sync_bypass(bypass));
+                #[cfg(not(windows))]
+                let toggle = { let _ = bypass; false };
+                let (width, height) = if self.embedded {
+                    self.driver()?.editor().and_then(|e| e.requested_size()).unwrap_or_default()
+                } else { (0, 0) };
+                w.bool(idle.dirty).bool(idle.rescan).bool(idle.names).bool(idle.latency_changed).bool(self.window.is_some()).bool(toggle).u32(width).u32(height)
             }
             op::HAS_EDITOR => w.bool(self.driver()?.editor().is_some()),
+            #[cfg(windows)]
+            op::EMBED => {
+                if self.window.is_some() || self.embedded { return err("editor already open"); }
+                let parent = crate::editor::Parent::Win32(r.u32()? as usize as *mut _);
+                let scale = r.f64()?;
+                let editor = self.driver()?.editor().ok_or_else(|| Error("no plugin editor".into()))?;
+                let (width, height) = editor.attach(parent, scale)?;
+                self.embedded = true;
+                w.u32(width).u32(height)
+            }
+            #[cfg(windows)]
+            op::DETACH => {
+                self.close_editor();
+                w
+            }
             op::OPEN_EDITOR => {
                 let title = r.str()?;
                 if let Some(win) = &self.window {
@@ -1038,6 +1142,8 @@ impl Host {
                 let window = crate::editor::Window::new(&title)?;
                 let editor = self.driver()?.editor().ok_or_else(|| Error("this plugin has no window of its own".into()))?;
                 let (wd, ht) = editor.attach(window.parent(), window.parent().scale())?;
+                #[cfg(windows)]
+                window.controls();
                 window.resize(wd, ht);
                 window.show();
                 self.window = Some(window);
@@ -1144,7 +1250,8 @@ impl Host {
     }
 
     fn close_editor(&mut self) {
-        if let Some(_window) = self.window.take()
+        let window = self.window.take();
+        if (std::mem::take(&mut self.embedded) || window.is_some())
             && let Some(e) = self.driver.as_mut().and_then(|d| d.editor())
         {
             e.detach();

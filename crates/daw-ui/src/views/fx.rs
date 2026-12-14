@@ -183,6 +183,23 @@ impl State {
         self.plugin_panel_poll();
     }
 
+    pub(super) fn open_fx_window(&mut self, owner: Option<TrackId>, slot: usize, tx: &mut Tx) {
+        let Some(fx) = self.chain(owner).get(slot) else { return };
+        let container = fx.is_container();
+        let external = fx.plugin.is_some();
+        let name = fx.name.clone();
+        let id = fx.id;
+        self.fx_focus = Some(slot);
+        if container {
+            self.fx_command(super::fx_chain::FxCmd::Open);
+        } else if external {
+            self.open_plugin_editor(owner, slot);
+        } else {
+            let panel = crate::popout::Panel::Effect { owner, path: self.fx_path(owner).to_vec(), id };
+            crate::popout::launch(self, panel, name, tx);
+        }
+    }
+
     pub fn open_plugin_editor(&mut self, owner: Option<TrackId>, slot: usize) {
         let Some(key) = self.plugin_key(owner, slot) else { return };
         let place = owner.and_then(|id| self.project.track(id)).map_or("Master".to_string(), |t| t.name.clone());
@@ -191,7 +208,36 @@ impl State {
         if let Err(e) = p.open_editor(&title) {
             self.notice = Some(format!("Couldn't open the plugin's window: {}", e.0));
         }
+        #[cfg(windows)]
+        if p.editor_open() && !self.embedded.windows.contains(&(owner, key)) {
+            self.embedded.windows.push((owner, key));
+        }
         self.plugin_panel_poll();
+    }
+
+    // Resolve the live instance in its original chain, even when another
+    // track or container is selected. Route through the same undoable edit.
+    #[cfg(windows)]
+    pub(crate) fn poll_editor_controls(&mut self) -> bool {
+        let mut changed = false;
+        for i in (0..self.embedded.windows.len()).rev() {
+            let (owner, key) = self.embedded.windows[i];
+            let Some(p) = self.engine.as_mut().and_then(|e| e.plugin(key)).filter(|p| p.editor_open()) else {
+                self.embedded.windows.swap_remove(i);
+                continue;
+            };
+            let Some(chain) = self.project.chain_of(owner) else { continue };
+            let Some(slot) = daw_core::container::walk(chain).find(|fx| fx.plugin.as_ref().is_some_and(|r| r.instance == key)) else { continue };
+            if p.sync_editor_bypass(slot.bypass) {
+                let mut fx = chain.to_vec();
+                if let Some(target) = daw_core::container::find_mut(&mut fx, slot.id) {
+                    target.bypass = !target.bypass;
+                    self.gesture("Bypass", Edit::SetFx { owner, fx }, Gesture::Step);
+                    changed = true;
+                }
+            }
+        }
+        changed
     }
 
     /// Why a plugin slot isn't running, if it isn't.
@@ -442,25 +488,9 @@ fn plugin_body(s: &State, owner: Option<TrackId>, slot: usize, f: &FxSlot) -> El
     let about = text(vendor.map_or(f.format.label().to_string(), |v| format!("{v} · {}", f.format.label()))).font(SMALL).color(FAINT()).grow(1.0);
     let Some(panel) = s.plugin_panel.as_ref().filter(|p| Some(p.key) == r.map(|r| r.instance)) else { return row().gap(16.0).items_end().child(about).children(code).child(apart) };
     let key = panel.key;
-    let window = panel.has_editor.then(|| text_button("fx-plugin-window", if panel.editor_open { "Show window" } else { "Open window" }, Some(TEAL())).help("Show its editor in a window of its own; closing that brings it back here").on_press(move |s: &mut State| s.open_plugin_editor(owner, slot)));
-    #[cfg(windows)]
-    let window = window.map(|button| row().gap(4.).center_y().child(button)
-        .child(crate::kit::ghost_button("fx-pin-window", crate::tuner::PIN, 28., "Pin or unpin this window on top")
-            .on_press(move |s: &mut State| {
-                if s.plugin_key(owner, slot) != Some(key) { return; }
-                s.open_plugin_editor(owner, slot);
-                let Some(p) = s.engine.as_mut().and_then(|e| e.plugin(key)) else { return };
-                if p.editor_open() {
-                    s.notice = Some(match p.toggle_editor_pin() {
-                        Ok(true) => "Plugin window pinned on top".into(),
-                        Ok(false) => "Plugin window unpinned".into(),
-                        Err(e) => e.0,
-                    });
-                }
-            })));
     let embedded = (s.embedded.key == Some(key)).then(|| s.embedded.points()).flatten().map(|(w, h)| {
         s.embedded.built.set(true);
-        el().key("plugin-embed").w(w).h(h).fill(fg(0.03)).on_layout_tx(|s: &mut State, r, tx| {
+        el().key("plugin-embed").w(w).min_w(w).h(h).min_h(h).fill(fg(0.03)).on_layout_tx(|s: &mut State, r, tx| {
             let scale = tx.scale();
             let resized = scale != s.embedded.scale;
             (s.embedded.scale, s.embedded.rect) = (scale, Some(r));
@@ -487,7 +517,7 @@ fn plugin_body(s: &State, owner: Option<TrackId>, slot: usize, f: &FxSlot) -> El
     let toggle = panel.gfx.map(|_| text_button("fx-js-sliders", "Sliders", sliders.then(TEAL)).help("Show its sliders beside its drawing").on_press(move |s: &mut State| s.toggle_js_sliders(key)));
     let drawing = panel.gfx.map(|size| super::js_gfx::surface(s, key, size));
     let params = (sliders && embedded.is_none()).then_some(params);
-    col().grow(1.0).min_h(0.0).gap(10.0).child(row().gap(16.0).items_end().child(about).children(key_picker).children(outs).children(code).children(toggle).child(apart).children(window)).children(drawing).children(embedded).children(params)
+    col().grow(1.0).min_h(0.0).gap(10.0).child(row().gap(16.0).items_end().child(about).children(key_picker).children(outs).children(code).children(toggle).child(apart)).children(drawing).children(embedded).children(params)
 }
 
 pub(crate) fn editor(s: &State, owner: Option<TrackId>, focus: Option<usize>) -> El {
@@ -524,13 +554,24 @@ pub(crate) fn editor(s: &State, owner: Option<TrackId>, focus: Option<usize>) ->
         }
         Some(b) => daw_gui::editors::view(s, owner, k, b),
     });
-    crate::kit::scroll_bar(col().key("fx-editor").grow(1.0).min_w(0.0).min_h(0.0).pr(10.0).scroll(rune_ui::ScrollSpec::default()).child(body).on_layout_tx(|s: &mut State, r, tx| {
+    let native = f.plugin.as_ref().is_some_and(|p| s.embedded.key == Some(p.instance));
+    let viewport = col().key("fx-editor").grow(1.0).min_w(0.0).min_h(0.0).pr(12.0);
+    if f.plugin.is_none() {
+        return crate::kit::scroll_bar(viewport.scroll(rune_ui::ScrollSpec::default()).child(body));
+    }
+    let viewport = if native { viewport.pb(12.).scroll_xy() } else { viewport.scroll(rune_ui::ScrollSpec::default()) };
+    let viewport = viewport.child(body).on_layout_tx(move |s: &mut State, mut r, tx| {
+        if native {
+            r[2] = (r[2] - 12.).max(0.);
+            r[3] = (r[3] - 12.).max(0.);
+        }
         s.embedded.viewport = Some(r);
         s.place_embedded();
         if !s.js_gfx.set_page(r[3]) {
             tx.live_only();
         }
-    }))
+    });
+    if native { crate::kit::scroll_bars_xy(viewport) } else { crate::kit::scroll_bar(viewport) }
 }
 
 /// The height an editor wants, with the panel's padding and the gap above it.
@@ -580,23 +621,31 @@ pub fn panel(s: &State) -> El {
         grid = super::blocks::grid(s.chain(owner), false);
     }
     // A scroll viewport no longer contributes its content height to the header.
-    let height = super::blocks::size(&grid)[1].min(220.0);
+    let [board_width, board_height] = super::blocks::size(&grid);
+    let width = s.lives.fx_panel.get()[0];
+    let compact = width > 0.0 && width < 1080.0;
+    // Reserve room below the blocks for the horizontal scroll bar.
+    let scroll = board_width + if compact { 24.0 } else { 464.0 } > width;
+    let height = (board_height + if scroll { 14.0 } else { 0.0 }).min(220.0);
     let blocks = crate::kit::scroll_bars_xy(row().key("fx-blocks").grow(1.0).min_w(0.0).min_h(height).max_h(220.0).scroll_xy()
         .child(super::blocks::view(s, owner, focus, grid)));
     // Keep the header short when the dock has little vertical space.
-    let pop = focus.and_then(|k| s.chain(owner).get(k)).filter(|fx| fx.plugin.is_none()).map(|fx| {
-        let panel = crate::popout::Panel::Effect { owner, path: s.fx_path(owner).to_vec(), id: fx.id };
-        let name = fx.name.clone();
-        crate::kit::ghost_button("fx-pop", crate::kit::icon::FULL_SCREEN, 28.0, "Open this editor in a pinnable window")
-            .on_press(move |s: &mut State, tx: &mut Tx| crate::popout::launch(s, panel.clone(), name.clone(), tx))
+    let expand = (!s.fx_expanded && !s.windows.iter().any(|(p, _)| *p == crate::app::Dock::Fx)).then(|| {
+        crate::kit::ghost_button("fx-expand-chain", crate::kit::icon::FULL_SCREEN, 28.0, "Expand FX chain")
+            .on_press(|s: &mut State| s.fx_expanded = true)
     });
-    let add = row().gap(4.0).center_y().child(add).children(pop);
-    let width = s.lives.fx_panel.get()[0];
-    let buttons = if width > 0.0 && width < 1200.0 && (width < 600.0 || room >= 480.0) { col() } else { row() }.gap(6.0).child(add)
+    let add = row().gap(4.0).center_y().child(add).children(expand);
+    let buttons = if !compact && width > 0.0 && width < 1200.0 && (width < 600.0 || room >= 480.0) { col() } else { row() }.gap(6.0).child(add)
         .children(serial_master.then(|| text_button("master-workspace", "Mastering", Some(CYAN())).on_press(|s: &mut State| {
             if s.project.master.fx.is_empty() { s.mastering_chain(); } else { s.mastering = true; }
         }))).child(rigs);
-    let board = row().key("fx-header").w_full().gap(12.0).child(title).child(blocks).child(buttons);
+    let board = if compact {
+        col().key("fx-header").w_full().min_h(height + 56.0).gap(6.0)
+            .child(row().w_full().min_h(50.).gap(8.0).center_y().child(title).child(el().grow(1.0)).child(buttons))
+            .child(blocks.h(height).min_h(height).w_full())
+    } else {
+        row().key("fx-header").w_full().min_h(height).gap(12.0).center_y().child(title).child(blocks.h(height)).child(buttons.center_y())
+    };
     let board = if s.device_hover == Some(target) { board.radius(10.0).fill(CYAN().alpha(0.05)).border(1.5, CYAN().alpha(0.6)) } else { board };
     col().key("fx-panel").grow(1.0).min_h(0.0).gap(8.0).padding(12.0).child(super::devices::target(board, target)).children(super::capture_bar::bar(s)).children(super::pins::view(s, owner)).child(editor(s, owner, focus))
 }
@@ -800,6 +849,43 @@ impl daw_gui::fx_host::FxHost for State {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn narrow_chain_opens_editors_and_expands_without_covering_nodes() {
+        for size in [(960., 600.), (1280., 720.), (1600., 960.)] {
+            let mut s = State::new();
+            s.add_track();
+            let id = s.project.tracks[0].id;
+            for kind in ["Utility", "Utility", "EQ"] { s.add_fx(Some(id), kind); }
+            for slot in &mut s.project.track_mut(id).unwrap().fx[..2] { slot.name = "POD Farm Tuner".into(); }
+            s.show_fx(Some(id), 2);
+            let mut rt = rune_ui::Runtime::new(s, crate::app::view, size, rune_ui::Env::new(true, 1.0));
+            for i in 0..5 { rt.frame(i as f64 / 60.); }
+            let mut t = 1.0;
+            let check = |rt: &rune_ui::Runtime<State>| {
+                let [_, y, _, h] = crate::cursor::rect(rt, "fx-blocks");
+                let [_, top, _, height] = crate::cursor::rect(rt, "block-1");
+                assert!(top >= y && top + height <= y + h);
+                assert!(y + h <= crate::cursor::rect(rt, "fx-editor")[1]);
+            };
+            check(&rt);
+            crate::cursor::click_with(&mut rt, "block-0", Default::default(), &mut t);
+            assert_eq!(rt.state.fx_focus, Some(0));
+            assert!(rt.state.popouts.is_empty());
+            crate::cursor::click_with(&mut rt, "fx-expand-chain", Default::default(), &mut t);
+            rt.frame(t + 0.1);
+            assert!(rt.state.fx_expanded);
+            let [x,y,w,h] = crate::cursor::rect(&rt, "fx-chain-dialog");
+            assert!((x*2. + w - size.0).abs() <= 2. && (y*2. + h - size.1).abs() <= 2.);
+            check(&rt);
+            crate::cursor::double_with(&mut rt, "block-2", Default::default(), &mut t);
+            assert_eq!(rt.state.fx_focus, Some(2));
+            assert_eq!(rt.state.popouts.len(), 1);
+            crate::cursor::click_with(&mut rt, "fx-collapse-chain", Default::default(), &mut t);
+            assert!(!rt.state.fx_expanded);
+            assert_eq!(rt.state.fx_focus, Some(2));
+        }
+    }
 
     #[test]
     fn expanding_graph_keeps_band_controls_and_preserves_sound() {

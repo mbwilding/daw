@@ -238,7 +238,7 @@ pub fn solo_chip(key: &str, t: &daw_core::Track, w: f32) -> El {
 impl State {
     /// Whether one of the dialogs [`root`] lays over the window is open.
     pub fn dialog_open(&self) -> bool {
-        self.metronome_open
+        self.fx_expanded || self.metronome_open
             || self.transient_dialog
             || self.report_open
             || self.settings_import.is_some()
@@ -364,6 +364,7 @@ fn any_press(s: &mut State, button: rune_ui::PointerButton, _: rune_ui::PointerE
 
 pub struct Sizes {
     pub toolbar: f32,
+    pub height: f32,
     pub chrome: rune_ui::ChromeInsets,
     pub arrange_h: f32,
     pub dock: Option<[f32; 2]>,
@@ -460,6 +461,15 @@ pub fn root(s: &State, z: Sizes) -> El {
         .radial_gradient([0.78, -0.12], [1100.0, 520.0], [(0.0, hex(0x5B8CFF).alpha(0.10)), (1.0, hex(0x5B8CFF).alpha(0.0))])
         .child(el().absolute(0.0, 0.0).w_full().h_full().radial_gradient([0.06, 1.12], [900.0, 480.0], [(0.0, TEAL().alpha(0.07)), (1.0, TEAL().alpha(0.0))]))
         .child(col().w_full().h_full().child(toolbar::view(s, z.toolbar, z.chrome)).child(hairline()).child(body));
+    if s.fx_expanded {
+        let close = crate::kit::ghost_button("fx-collapse-chain", crate::kit::icon::CLOSE, 28., "Return to dock")
+            .on_press(|s: &mut State| s.fx_expanded = false);
+        let card = crate::kit::dialog::<State>("fx-chain-dialog", "FX Chain", (z.toolbar - 32.).clamp(1., 1480.), 4.)
+            .h((z.height - 2.0 * (z.chrome.height + 8.).max(48.)).clamp(1., 980.)).fill(PANEL()).clip_rounded(14.)
+            .child(row().w_full().h(32.).pl(12.).pr(4.).center_y().child(text("FX Chain").font(NAME).color(TEXT()).grow(1.)).child(close))
+            .child(hairline()).child(fx::panel(s));
+        root = root.child(crate::kit::scrim("fx-chain-scrim", card, |s: &mut State| s.fx_expanded = false));
+    }
     if let Some(p) = &s.prefs {
         root = root.child(prefs::view(s, p));
     }

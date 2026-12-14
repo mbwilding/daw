@@ -101,11 +101,23 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
     let (width, height) = cx.window_size();
     let pinned = window.pinned;
     let key = window.key.clone();
+    let bypass = window.panel.slot(s).and_then(|slot| {
+        let Panel::Effect { owner, .. } = window.panel else { return None };
+        let fx = s.chain(owner).get(slot)?;
+        let panel = window.panel.clone();
+        Some(row().center_y().gap(4.)
+            .child(views::blocks::power_switch("inspector-power".into(), fx, 28.)
+                .on_press(move |s: &mut State| {
+                    if let Some(k) = panel.slot(s) { views::blocks::toggle_bypass(s, owner, k); }
+                }))
+            .child(text(if fx.bypass { "Bypassed" } else { "Enabled" }).font(SMALL).color(if fx.bypass { AMBER_TEXT() } else { TEAL() })))
+    });
     let bar = row()
         .w_full()
         .h(36.)
         .gap(8.)
         .center_y()
+        .children(bypass)
         .child(text(window.title.clone()).font(NAME).color(TEXT_2()).grow(1.).min_w(0.).truncate())
         .child(row().radius(7.).fill(if pinned { CYAN().alpha(0.2) } else { fg(0.05) }).child(
             kit::ghost_button("inspector-pin", crate::tuner::PIN, 30., if pinned { "Unpin" } else { "Pin on top" }).on_press(move |s: &mut State| {
@@ -141,7 +153,7 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
         .child(bar)
         .child(row().grow(1.).min_h(0.).items_stretch().child(content))
         .on_window_focus(move |s: &mut State, focused, _| {
-            if !focused && let Some(w) = s.popouts.iter().find(|w| w.key == key && !w.pinned) {
+            if !focused && let Some(w) = s.popouts.iter().find(|w| w.key == key && !w.pinned && !matches!(w.panel, Panel::Effect { .. })) {
                 w.handle.close();
             }
         })
@@ -167,6 +179,11 @@ mod tests {
         rt.set_window_key(Some(&key));
         rt.frame(0.);
         rt.frame(0.1);
+        let mut t = 0.2;
+        crate::cursor::click_with(&mut rt, "inspector-power", Default::default(), &mut t);
+        assert!(rt.state.project.master.fx[0].bypass);
+        rt.state.undo();
+        assert!(!rt.state.project.master.fx[0].bypass);
         let s = &mut rt.state;
         s.project.master.fx.swap(0, 1);
         assert_eq!(panel.slot(s), Some(1));

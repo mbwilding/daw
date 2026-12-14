@@ -101,9 +101,11 @@ The stereo scope plots simultaneous samples on master channels 1 and 2. A vertic
 
 Waveform and stereo image colors blend orange for lows, teal for mids and violet for highs. Use the color button on either display to switch it to a single color.
 
-Click any analyzer plot or meter to enlarge it. Use the expand button beside **Add** for a built-in effect or instrument. These windows close when you click away unless you pin them. Pinning also keeps a window on top. Press Escape or close the window when done.
+Click any analyzer plot or meter to enlarge it. Analyzer windows close when you click away unless you pin them. Press Escape or close the window when done.
 
-For a third-party plugin, choose **Open window**. Its editor stays open across track changes. On Windows, use the pin beside **Open window** or right-click the window title bar and select **Pin on top**. Closing the editor leaves the plugin running.
+In **FX Chain**, click a block to edit it in the panel. Double-click or press Enter on a focused block to open its editor in a separate window. Double-clicking a container opens its contents. The expand button beside **Add** opens the whole chain in a centered dialog. Click outside or press Escape to return to the dock.
+
+Effect windows stay open across track changes. Click the dot beside **Enabled** to bypass an effect. Click it again to re-enable it. Pin keeps a window above other applications. Closing the window leaves the effect running. A native plugin editor can appear in one place at a time. Close its window to return it to the panel. Native editor window controls and embedding for plugins running in their own processes are available on Windows.
 
 **Side** is the share of total mid/side energy in the difference signal. Equal channels give 0%, uncorrelated stereo tends toward 50%, and equal opposite channels give 100%. Phase correlation ranges from +1 for aligned channels to -1 for opposite polarity. Check the mix in mono if it stays negative.
 

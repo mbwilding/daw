@@ -1,6 +1,6 @@
 //! A plugin's own editor inside the FX panel, as REAPER's FX chain shows it: a native window the
 //! plugin draws in, kept over the panel's place for it and hidden whenever that isn't showing.
-//! Open window moves it out into a window of its own; closing that brings it back.
+//! Double-clicking moves the editor to its own window. Closing it brings it back.
 
 use crate::app::{Dock, State};
 use daw_engine::daw_host::Place;
@@ -8,6 +8,8 @@ use std::cell::Cell;
 
 #[derive(Default)]
 pub struct Embedded {
+    #[cfg(windows)]
+    pub(crate) windows: Vec<(Option<daw_core::TrackId>, u64)>,
     /// The plugin whose editor sits in the app's window, and the size it draws at in pixels.
     pub key: Option<u64>,
     pub size: Option<(u32, u32)>,
@@ -74,7 +76,7 @@ impl State {
     /// built or a menu is open over it.
     pub fn place_embedded(&mut self) {
         let e = &self.embedded;
-        let at = if e.built.get() && self.popup.is_none() { e.rect.zip(e.viewport).and_then(|(r, v)| place(r, v, e.scale)) } else { None };
+        let at = if e.built.get() && self.popup.is_none() && self.fx_picker.is_none() && self.prefs.is_none() { e.rect.zip(e.viewport).and_then(|(r, v)| place(r, v, e.scale)) } else { None };
         if at == e.placed {
             return;
         }

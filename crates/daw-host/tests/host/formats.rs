@@ -538,10 +538,17 @@ fn a_rescan_only_checks_new_or_changed_files() {
 #[cfg(windows)]
 #[test]
 fn a_clap_editor_embeds_in_the_app_window_and_pops_out() {
+    for apart in [false, true] {
+        editor_round_trip(apart);
+    }
+}
+
+#[cfg(windows)]
+fn editor_round_trip(apart: bool) {
     use windows_sys::Win32::UI::WindowsAndMessaging::*;
     let path = installed(Format::Clap, "-embed");
     let info = daw_host::describe(Format::Clap, &path).unwrap().remove(0);
-    let mut plugin = open(&info, false);
+    let mut plugin = open(&info, apart);
     let app = unsafe {
         let class: Vec<u16> = "STATIC\0".encode_utf16().collect();
         let app = CreateWindowExW(WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW, class.as_ptr(), class.as_ptr(), WS_POPUP, -32000, -32000, 800, 600, std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null());
@@ -553,7 +560,11 @@ fn a_clap_editor_embeds_in_the_app_window_and_pops_out() {
     assert_eq!(plugin.embedded_size(), Some((320, 200)));
     assert!(!plugin.editor_open(), "embedded isn't its own window");
     plugin.place_editor(Some(daw_host::Place { x: 10, y: 10, clip: [10, 10, 320, 120] }));
+    plugin.idle();
     plugin.open_editor("Test Gain").unwrap();
+    assert!(!plugin.sync_editor_bypass(true));
+    plugin.idle();
+    assert!(!plugin.sync_editor_bypass(false));
     assert!(plugin.toggle_editor_pin().unwrap());
     assert!(!plugin.toggle_editor_pin().unwrap());
     assert_eq!(plugin.embedded_size(), None, "it left the app's window");

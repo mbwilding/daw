@@ -97,6 +97,7 @@ pub struct State {
     pub eq_match_bands: usize,
     /// The effect editor fills the screen.
     pub fx_full: bool,
+    pub fx_expanded: bool,
     /// A MIDI item being drawn in a track's empty space: its track, and where the drag began
     /// and is now, in seconds.
     pub midi_draw: Option<(daw_core::TrackId, f64, f64)>,
@@ -630,6 +631,7 @@ impl State {
             eq_match_bands: crate::eq_match::MOST,
             fx_chrome: Default::default(),
             fx_full: false,
+            fx_expanded: false,
             picked: Default::default(),
             picked_items: Vec::new(),
             item_fresh: false,
@@ -1542,6 +1544,9 @@ impl State {
         self.audition = None;
         self.fx_picker = None;
         crate::popout::prune(&mut self.popouts, None);
+        self.fx_expanded = false;
+        #[cfg(windows)]
+        self.embedded.windows.clear();
         self.project = project;
         for slot in self.project.tracks.iter_mut().flat_map(|t| t.fx.iter_mut()) {
             let format = slot.format;
@@ -2000,6 +2005,8 @@ pub(crate) fn tick(s: &mut State, t: f64) -> bool {
     }
     let editors = engine.editors_open();
     if sync_plugins { s.sync(); rebuild = true; }
+    #[cfg(windows)]
+    { rebuild |= s.poll_editor_controls(); }
     rebuild |= s.plugin_panel_poll();
     rebuild |= s.plugin_embed_poll();
     if editors {
@@ -2302,6 +2309,7 @@ pub(crate) fn view(s: &State, cx: &mut Cx<State>) -> El {
     }
     let sizes = views::Sizes {
         toolbar: cx.window_size().0,
+        height: cx.window_size().1,
         chrome,
         arrange_h: cx.layout_size("arrange").map(|[_, h]| h).unwrap_or(560.0),
         dock: cx.layout_size("dock-mixer"),

@@ -365,7 +365,7 @@ pub fn view(s: &State, mixer_geo: mixer::Geo) -> El {
         .child(edge())
         .child(tabs)
         .child(kit::hairline())
-        .child(body(s, s.dock, mixer_geo))
+        .children((!s.fx_expanded || s.dock != Dock::Fx).then(|| body(s, s.dock, mixer_geo)))
 }
 
 const LEVELS: [(&str, Option<&str>); 3] = [("All", None), ("Warnings", Some("warn")), ("Errors", Some("error"))];
