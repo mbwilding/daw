@@ -33,6 +33,8 @@ pub mod file_type;
 pub mod grid;
 mod demo;
 mod lives;
+mod stereo;
+mod popout;
 pub mod lsp;
 pub mod mcp;
 mod pinch;

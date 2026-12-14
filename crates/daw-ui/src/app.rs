@@ -371,6 +371,7 @@ pub struct State {
     /// Where dynamic split would cut while its dialog is open.
     pub timing: crate::tighten::Timing,
     pub(crate) tuner: crate::tuner::Tuner,
+    pub(crate) popouts: Vec<crate::popout::Window>,
     pub(crate) correction: crate::correction::Panel,
     pub split_preview: Option<crate::transients::SplitPreview>,
     /// Preferences or Project settings, while open.
@@ -794,6 +795,7 @@ impl State {
             split_dialog: false,
             timing: Default::default(),
             tuner: Default::default(),
+            popouts: Vec::new(),
             correction: Default::default(),
             split_preview: None,
             prefs: None,
@@ -1539,6 +1541,7 @@ impl State {
         self.matching = None;
         self.audition = None;
         self.fx_picker = None;
+        crate::popout::prune(&mut self.popouts, None);
         self.project = project;
         for slot in self.project.tracks.iter_mut().flat_map(|t| t.fx.iter_mut()) {
             let format = slot.format;
@@ -1938,6 +1941,7 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
 
 /// Everything a frame does apart from drawing, so it also runs headless.
 pub(crate) fn tick(s: &mut State, t: f64) -> bool {
+    crate::popout::prune(&mut s.popouts, Some(&s.project));
     s.menu_sources.poll();
     let dt = if s.last_t > 0.0 { (t - s.last_t).clamp(0.0, 0.25) as f32 } else { 0.0 };
     s.last_t = t;
@@ -2002,7 +2006,9 @@ pub(crate) fn tick(s: &mut State, t: f64) -> bool {
         rebuild |= s.keep_editor_pictures();
     }
     let wave_mono = views::dock::wave_mono(s);
-    let show_wave = s.panel_shown(Dock::Analyzer) && !s.wave_hold;
+    let show_analyzer = s.panel_shown(Dock::Analyzer);
+    let show_wave = (show_analyzer || crate::popout::open(s, &crate::popout::Panel::Wave)) && !s.wave_hold;
+    let show_image = show_analyzer || crate::popout::open(s, &crate::popout::Panel::Image);
     let perf = s.perf_shown() && s.perf.due(t);
     let Some(engine) = s.engine.as_mut() else { return rebuild };
     let generation = engine.generation();
@@ -2031,9 +2037,12 @@ pub(crate) fn tick(s: &mut State, t: f64) -> bool {
     copy_feed(&mut feed, engine.feed());
     let seeking = engine.seeking(&feed);
     let analysis = engine.analysis().clone();
+    if show_image { s.lives.stereo.update(engine, t, analysis.correlation, s.settings.plain_stereo_image); }
     if show_wave {
         let mut columns = [[0.0; 4]; views::dock::WAVE_COLUMNS];
-        if engine.master_waveform(views::dock::wave_seconds(s.settings.master_wave_seconds), wave_mono, &mut columns) {
+        let mut colors = [[0.0; 4]; views::dock::WAVE_COLUMNS];
+        if engine.master_waveform(views::dock::wave_seconds(s.settings.master_wave_seconds), wave_mono, &mut columns, Some(&mut colors)) {
+            for (live, tint) in s.lives.wave_colors.iter().zip(colors) { live.set(tint); }
             for (live, peak) in s.lives.master_wave.iter().zip(columns) { live.set(peak); }
         }
     }
@@ -2762,11 +2771,23 @@ pub fn run(options: Options) {
             }),
             ("analyzer", |s| {
                 s.dock = Dock::Analyzer;
+                let pairs = std::array::from_fn(|i| {
+                    let v = i as f32;
+                    let mid = (v * 0.067).sin() * (v * 0.003).cos();
+                    let side = (v * 0.129).sin() * (v * 0.011).cos() * 0.45;
+                    let low = (v * 0.008).sin().powi(2);
+                    [mid - side, mid + side, low, (1.0 - low) * (v * 0.018).cos().powi(2)]
+                });
+                s.lives.stereo.draw(&pairs, 0.66, false);
+                s.lives.correlation.set("+0.66");
                 for (i, live) in s.lives.master_wave.iter().enumerate() {
                     let v = i as f32;
                     let hit = (-(v % 26.0) * 0.15).exp();
                     let a = 0.1 + hit * 0.72 + (v * 1.7).sin().abs() * 0.13;
                     let b = a * (0.78 + 0.2 * (v * 0.13).cos());
+                    let low = (v * 0.022).sin().powi(2);
+                    let high = (1.0 - low) * hit;
+                    s.lives.wave_colors[i].set([low, high, low * 0.8, high]);
                     live.set([-a * 0.8, a, -b, b * 0.9]);
                 }
                 let demo: [f32; daw_engine::BANDS] = std::array::from_fn(|i| (0.85 - i as f32 * 0.009 - ((i as f32 * 0.7).sin() * 0.06)).clamp(0.0, 1.0));

@@ -1024,11 +1024,18 @@ impl Engine {
         self.shared.reset_analysis.store(true, Ordering::Relaxed);
     }
 
+    /// The analyzer worker's latest master L/R samples. Never block a frame.
+    pub fn stereo_trace(&self, out: &mut [[f32; 4]; 4096]) -> bool {
+        let Some(history) = self.waveform.as_ref().and_then(|wave| wave.try_lock().ok()) else { return false };
+        history.stereo(out);
+        true
+    }
+
     /// Read stereo extrema (left min/max, right min/max), newest on the right.
     /// Skip a UI frame if the analyzer is still consuming audio.
-    pub fn master_waveform(&self, seconds: u8, mono: bool, out: &mut [[f32; 4]]) -> bool {
+    pub fn master_waveform(&self, seconds: u8, mono: bool, out: &mut [[f32; 4]], colors: Option<&mut [[f32; 4]]>) -> bool {
         let Some(history) = self.waveform.as_ref().and_then(|wave| wave.try_lock().ok()) else { return false };
-        history.read(seconds, mono, out);
+        history.read(seconds, mono, out, colors);
         true
     }
 

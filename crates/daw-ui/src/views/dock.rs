@@ -25,6 +25,20 @@ pub(crate) fn wave_seconds(choice: Option<u8>) -> u8 {
     choice.filter(|v| WAVE_WINDOWS.contains(v)).unwrap_or(WAVE_DEFAULT)
 }
 
+fn color_toggle(s: &State, wave: bool) -> El {
+    let plain = if wave { s.settings.plain_waveform } else { s.settings.plain_stereo_image };
+    row().key(if wave { "wave-color" } else { "image-color" }).size(26.0, 24.0).radius(6.0).center().gap(2.0)
+        .fill(fg(if plain { 0.04 } else { 0.09 })).hover_fill(fg(0.14))
+        .role("button").label("Frequency colors").focusable(true)
+        .children([hex(0xFF9B42), hex(0x24E4D9), hex(0xB27EFF)].into_iter().map(|c| el().size(4.0, 12.0).radius(2.0).fill(if plain { DIM() } else { c })))
+        .help("Toggle frequency colors. Orange shows lows, teal mids and violet highs.")
+        .on_press(move |s: &mut State| {
+            let value = if wave { &mut s.settings.plain_waveform } else { &mut s.settings.plain_stereo_image };
+            *value = !*value;
+            s.save_settings();
+        })
+}
+
 fn waveform(s: &State, width: f32) -> El {
     use rune_ui::{ElementShader, ShaderSpec, ShaderUniforms};
     thread_local! {
@@ -34,8 +48,11 @@ fn waveform(s: &State, width: f32) -> El {
     let seconds = wave_seconds(s.settings.master_wave_seconds);
     let mono = wave_mono(s);
     let shader = if mono { SUM.with(Clone::clone) } else { WAVE.with(Clone::clone) };
-    let tiles = s.lives.master_wave.as_chunks::<16>().0.iter().map(|chunk| {
-        let uniforms = chunk.iter().fold(ShaderUniforms::new(), |u, live| u.live_vec4(live));
+    let tiles = s.lives.master_wave.as_chunks::<8>().0.iter().zip(s.lives.wave_colors.as_chunks::<8>().0).map(|(chunk, colors)| {
+        let mut uniforms = chunk.iter().fold(ShaderUniforms::new(), |u, live| u.live_vec4(live));
+        for color in colors {
+            uniforms = if s.settings.plain_waveform { uniforms.vec4([-1.0; 4]) } else { uniforms.live_vec4(color) };
+        }
         el().grow(1.0).h_full().fill(fg(0.001)).shader(ElementShader::new(shader.clone()).uniforms(uniforms))
     });
     let labels = if mono { col().w(16.0).center().child(text("M").font(MONO).color(CYAN())) } else { col().w(16.0).children([("L", CYAN()), ("R", VIOLET())].map(|(name, color)| {
@@ -65,7 +82,7 @@ fn waveform(s: &State, width: f32) -> El {
             })
     }));
     well().w(width).gap(8.0).py(10.0).px(12.0)
-        .child(row().center_y().gap(4.0).child(text("Master · Waveform").font(SMALL).color(TEXT_2()).grow(1.0).min_w(0.0).truncate()).child(mode).child(hold))
+        .child(row().center_y().gap(4.0).child(text(if width < 320.0 { "Waveform" } else { "Master · Waveform" }).font(SMALL).color(TEXT_2()).grow(1.0).min_w(0.0).truncate()).child(color_toggle(s, true)).child(mode).child(hold))
         .child(plot)
         .child(row().ml(16.0).justify_between().child(text(format!("−{seconds} s")).font(MONO).color(FAINT()))
             .child(text("0 dBFS").font(MONO).color(FAINT()))
@@ -78,8 +95,36 @@ fn analyzer(s: &State) -> El {
     let [width, height] = lives.analyzer_size.get();
     let width = width.max(920.0);
     let height = height.max(228.0);
-    let wave_width = 272.0 + ((width - 960.0) * 0.54).floor();
-    let [w, h] = lives.spectrum_size.get();
+    let extra = width - 920.0;
+    let wave_width = 250.0 + (extra * 0.36).floor();
+    let image_width = (180.0 + (extra * 0.24).floor()).min(height.max(244.0));
+    let meter_width = (216.0 + extra * 0.25).min(340.0);
+    let spectrum_width = width - wave_width - image_width - meter_width - 60.0;
+    let pop = |view: El, panel: crate::popout::Panel, title: &'static str| {
+        view.on_press(move |s: &mut State, tx: &mut Tx| crate::popout::launch(s, panel.clone(), title.into(), tx))
+    };
+    use crate::popout::Panel;
+    kit::scroll_bars_xy(row().key("analyzer-scroll").grow(1.0).min_h(0.0).min_w(0.0).scroll_xy()
+        .child(row().size(width, height).gap(12.0).padding(12.0).items_stretch()
+            .child(pop(waveform(s, wave_width), Panel::Wave, "Master waveform"))
+            .child(pop(spectrum(s, spectrum_width, lives.spectrum_size.get()), Panel::Spectrum, "Master spectrum"))
+            .child(pop(lives.stereo.view(image_width, height, &lives.correlation, false, color_toggle(s, false)), Panel::Image, "Stereo image"))
+            .child(pop(loudness(s, meter_width, height).key("master-loudness"), Panel::Levels, "Master loudness"))))
+}
+
+pub(crate) fn inspector(s: &State, panel: &crate::popout::Panel, width: f32, height: f32, measured: Option<[f32; 2]>) -> El {
+    use crate::popout::Panel;
+    match panel {
+        Panel::Wave => waveform(s, width),
+        Panel::Spectrum => spectrum(s, width, measured.unwrap_or([width - 66., height - 74.])),
+        Panel::Image => s.lives.stereo.view(width, height + 24., &s.lives.correlation, true, color_toggle(s, false)),
+        Panel::Levels => loudness(s, width, height + 24.),
+        Panel::Effect { .. } => unreachable!(),
+    }
+}
+
+fn spectrum(s: &State, spectrum_width: f32, [w, h]: [f32; 2]) -> El {
+    let lives = &s.lives;
     let h = h.max(40.0);
     let floor = daw_engine::SPECTRUM_FLOOR_DB;
     let y_of = |db: f32| (db / floor).clamp(0.0, 1.0) * h;
@@ -92,50 +137,48 @@ fn analyzer(s: &State) -> El {
         text(label).font(MONO).color(GHOST()).absolute(0.0, (y_of(db) - 7.0).clamp(-2.0, h - 12.0)).w(AXIS_W - 6.0).align(rune_ui::Align::End)
     }));
     let hz_axis = el().h(14.0).ml(AXIS_W + 8.0).children(SPECTRUM_HZ.iter().filter(|&&(hz, _)| {
-        w >= 410.0 || !matches!(hz as u32, 50 | 200 | 2000 | 10000)
+        w >= 410.0 || matches!(hz as u32, 20 | 100 | 1000 | 20000) || (w >= 245.0 && matches!(hz as u32, 500 | 5000))
     }).map(|&(hz, name)| {
         let x = (hz / 20.0).log10() / 3.0 * w;
         text(name).font(MONO).color(GHOST()).absolute((x - 14.0).clamp(0.0, (w - 28.0).max(0.0)), 0.0).w(28.0).align(rune_ui::Align::Center)
     }));
-    let spectrum = well()
-        .w(width - wave_width - 388.0)
+    well()
+        .w(spectrum_width)
         .min_h(0.0)
         .gap(8.0)
         .py(12.0)
         .px(14.0)
-        .child(row().justify_between().child(text("Master · Spectrum").font(SMALL).color(TEXT_2())).child(text("dB · 8192 pt · Hann").font(MONO).color(FAINT())))
+        .child(row().justify_between().child(text("Master · Spectrum").font(SMALL).color(TEXT_2())).child(text(if spectrum_width < 290.0 { "dB" } else { "dB · 8192 pt · Hann" }).font(MONO).color(FAINT())))
         .child(row().grow(1.0).min_h(0.0).gap(8.0).child(db_axis).child(area))
-        .child(hz_axis);
-    let loudness = row()
-        .w(340.0)
+        .child(hz_axis)
+}
+
+fn loudness(s: &State, meter_width: f32, height: f32) -> El {
+    let lives = &s.lives;
+    let readings = if meter_width < 320.0 {
+        col().grow(1.0).justify_between()
+            .child(stat("Short-term LUFS", text("--").key("lufs").font(MONO_HUGE).color(TEXT()).live_text(&lives.short_term)))
+            .child(stat("Integrated", text("--").key("lufs-i").font(MONO_MID).color(TEXT()).live_text(&lives.integrated)))
+            .child(stat("Momentary", text("--").key("lufs-m").font(MONO_MID).color(TEXT()).live_text(&lives.momentary)))
+            .child(stat("Peak", text("--").key("peak").font(MONO_MID).color(TEXT()).live_text(&lives.peak)))
+    } else {
+        col().grow(1.0).justify_between()
+            .child(stat("Short-term LUFS", text("--").key("lufs").font(MONO_HUGE).color(TEXT()).live_text(&lives.short_term)))
+            .child(stat("Integrated", text("--").key("lufs-i").font(MONO_MID).color(TEXT()).live_text(&lives.integrated)))
+            .child(row().gap(12.0)
+                .child(stat("Momentary", text("--").key("lufs-m").font(MONO_MID).color(TEXT()).live_text(&lives.momentary)).grow(1.0))
+                .child(stat("Peak", text("--").key("peak").font(MONO_MID).color(TEXT()).live_text(&lives.peak)).grow(1.0)))
+    };
+    row()
+        .w(meter_width)
         .gap(14.0)
         .py(12.0)
         .px(14.0)
         .radius(14.0)
         .fill(WELL())
         .border(1.0, fg(0.06))
-        .child(
-            col()
-                .grow(1.0)
-                .gap(12.0)
-                .child(stat("Short-term LUFS", text("−∞").key("lufs").font(MONO_HUGE).color(TEXT()).w(120.0).live_text(&lives.short_term)))
-                .child(
-                    row()
-                        .gap(12.0)
-                        .child(stat("Integrated", text("−∞").key("lufs-i").font(MONO_MID).color(TEXT()).w(130.0).live_text(&lives.integrated)).grow(1.0))
-                        .child(stat("Peak", text("−∞").key("peak").font(MONO_MID).color(TEXT()).w(90.0).live_text(&lives.peak)).grow(1.0)),
-                )
-                .child(
-                    row()
-                        .gap(12.0)
-                        .child(stat("Momentary", text("−∞").key("lufs-m").font(MONO_MID).color(TEXT()).w(90.0).live_text(&lives.momentary)).grow(1.0))
-                        .child(stat("Phase", text("+0.00").key("phase").font(MONO_MID).color(TEAL()).w(90.0).live_text(&lives.correlation)).grow(1.0)),
-                ),
-        )
-        .child(meter::stereo_labeled(&lives.master, (height - 74.0).max(MASTER_H - 16.0), 12.0, &kit::Palette::master()));
-    kit::scroll_bars_xy(row().key("analyzer-scroll").grow(1.0).min_h(0.0).min_w(0.0).scroll_xy()
-        .child(row().size(width, height).gap(12.0).padding(12.0).items_stretch()
-            .child(waveform(s, wave_width)).child(spectrum).child(loudness.key("master-loudness"))))
+        .child(readings)
+        .child(meter::stereo_labeled(&lives.master, (height - 74.0).max(MASTER_H - 16.0), 12.0, &kit::Palette::master()))
 }
 
 /// Pick a track for `id` to send to, leaving out ones that would feed back.
@@ -420,6 +463,10 @@ mod tests {
             for i in 0..8 { rt.frame(i as f64 / 60.0); }
             let [x, _, w, _] = crate::cursor::rect(&rt, "analyzer-scroll");
             let [mx, _, mw, _] = crate::cursor::rect(&rt, "master-loudness");
+            let [sx, _, sw, _] = crate::cursor::rect(&rt, "master-image");
+            let [px, _, pw, ph] = crate::cursor::rect(&rt, "stereo-scope");
+            assert!((pw - ph).abs() < 1.0 && px >= sx && px + pw <= sx + sw);
+            assert!(sx + sw + 10.0 <= mx);
             assert!((x + w - mx - mw - 12.0).abs() < 2.0, "{size:?}: {x} {w} {mx} {mw}");
         }
     }
@@ -449,6 +496,12 @@ mod tests {
         assert!(!super::wave_mono(&rt.state));
         rt.update(|s, _| s.project.master.mono = daw_core::strip::MonoMode::Mono);
         assert!(super::wave_mono(&rt.state));
+        press(&mut rt, "wave-color");
+        press(&mut rt, "image-color");
+        assert!(rt.state.settings.plain_waveform && rt.state.settings.plain_stereo_image);
+        assert!(rt.state.popouts.is_empty());
+        press(&mut rt, "master-wave");
+        assert!(crate::popout::open(&rt.state, &crate::popout::Panel::Wave));
         press(&mut rt, "wave-3");
         assert_eq!(rt.state.settings.master_wave_seconds, None);
     }

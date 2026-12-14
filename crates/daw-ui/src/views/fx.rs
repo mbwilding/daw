@@ -443,6 +443,21 @@ fn plugin_body(s: &State, owner: Option<TrackId>, slot: usize, f: &FxSlot) -> El
     let Some(panel) = s.plugin_panel.as_ref().filter(|p| Some(p.key) == r.map(|r| r.instance)) else { return row().gap(16.0).items_end().child(about).children(code).child(apart) };
     let key = panel.key;
     let window = panel.has_editor.then(|| text_button("fx-plugin-window", if panel.editor_open { "Show window" } else { "Open window" }, Some(TEAL())).help("Show its editor in a window of its own; closing that brings it back here").on_press(move |s: &mut State| s.open_plugin_editor(owner, slot)));
+    #[cfg(windows)]
+    let window = window.map(|button| row().gap(4.).center_y().child(button)
+        .child(crate::kit::ghost_button("fx-pin-window", crate::tuner::PIN, 28., "Pin or unpin this window on top")
+            .on_press(move |s: &mut State| {
+                if s.plugin_key(owner, slot) != Some(key) { return; }
+                s.open_plugin_editor(owner, slot);
+                let Some(p) = s.engine.as_mut().and_then(|e| e.plugin(key)) else { return };
+                if p.editor_open() {
+                    s.notice = Some(match p.toggle_editor_pin() {
+                        Ok(true) => "Plugin window pinned on top".into(),
+                        Ok(false) => "Plugin window unpinned".into(),
+                        Err(e) => e.0,
+                    });
+                }
+            })));
     let embedded = (s.embedded.key == Some(key)).then(|| s.embedded.points()).flatten().map(|(w, h)| {
         s.embedded.built.set(true);
         el().key("plugin-embed").w(w).h(h).fill(fg(0.03)).on_layout_tx(|s: &mut State, r, tx| {
@@ -475,7 +490,7 @@ fn plugin_body(s: &State, owner: Option<TrackId>, slot: usize, f: &FxSlot) -> El
     col().grow(1.0).min_h(0.0).gap(10.0).child(row().gap(16.0).items_end().child(about).children(key_picker).children(outs).children(code).children(toggle).child(apart).children(window)).children(drawing).children(embedded).children(params)
 }
 
-fn editor(s: &State, owner: Option<TrackId>, focus: Option<usize>) -> El {
+pub(crate) fn editor(s: &State, owner: Option<TrackId>, focus: Option<usize>) -> El {
     let Some(k) = focus else {
         return match owner {
             Some(id) => super::instrument::empty(id),
@@ -569,6 +584,13 @@ pub fn panel(s: &State) -> El {
     let blocks = crate::kit::scroll_bars_xy(row().key("fx-blocks").grow(1.0).min_w(0.0).min_h(height).max_h(220.0).scroll_xy()
         .child(super::blocks::view(s, owner, focus, grid)));
     // Keep the header short when the dock has little vertical space.
+    let pop = focus.and_then(|k| s.chain(owner).get(k)).filter(|fx| fx.plugin.is_none()).map(|fx| {
+        let panel = crate::popout::Panel::Effect { owner, path: s.fx_path(owner).to_vec(), id: fx.id };
+        let name = fx.name.clone();
+        crate::kit::ghost_button("fx-pop", crate::kit::icon::FULL_SCREEN, 28.0, "Open this editor in a pinnable window")
+            .on_press(move |s: &mut State, tx: &mut Tx| crate::popout::launch(s, panel.clone(), name.clone(), tx))
+    });
+    let add = row().gap(4.0).center_y().child(add).children(pop);
     let width = s.lives.fx_panel.get()[0];
     let buttons = if width > 0.0 && width < 1200.0 && (width < 600.0 || room >= 480.0) { col() } else { row() }.gap(6.0).child(add)
         .children(serial_master.then(|| text_button("master-workspace", "Mastering", Some(CYAN())).on_press(|s: &mut State| {

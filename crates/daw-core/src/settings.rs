@@ -121,6 +121,10 @@ pub struct Settings {
     /// Show the mono sum instead of following the master channel mode.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub master_wave_mono: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub plain_waveform: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub plain_stereo_image: bool,
     /// Tuner hardware input and calibration apply across projects.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tuner_input: Option<usize>,

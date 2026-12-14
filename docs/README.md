@@ -93,6 +93,20 @@ Enable **Adjust volume, pan and effect controls with the mouse wheel or trackpad
 
 **Hide and hold the pointer while dragging faders and knobs** is on by default. Move the mouse to adjust a value without running out of screen space. Release to finish or press Escape to cancel. Turn this off to use normal pointer tracking with a pen or tablet.
 
+## Master analyzer
+
+Open **Analyzer** to see the master waveform, spectrum, stereo image, phase correlation and loudness. **Hold** freezes only the waveform. Its Mono option changes the display without changing the mix.
+
+The stereo scope plots simultaneous samples on master channels 1 and 2. A vertical trace indicates mono. The diagonals indicate left and right, while a horizontal trace indicates opposite polarity. The scope automatically adjusts its display gain.
+
+Waveform and stereo image colors blend orange for lows, teal for mids and violet for highs. Use the color button on either display to switch it to a single color.
+
+Click any analyzer plot or meter to enlarge it. Use the expand button beside **Add** for a built-in effect or instrument. These windows close when you click away unless you pin them. Pinning also keeps a window on top. Press Escape or close the window when done.
+
+For a third-party plugin, choose **Open window**. Its editor stays open across track changes. On Windows, use the pin beside **Open window** or right-click the window title bar and select **Pin on top**. Closing the editor leaves the plugin running.
+
+**Side** is the share of total mid/side energy in the difference signal. Equal channels give 0%, uncorrelated stereo tends toward 50%, and equal opposite channels give 100%. Phase correlation ranges from +1 for aligned channels to -1 for opposite polarity. Check the mix in mono if it stays negative.
+
 ## Importing settings
 
 On first launch with a new profile, daw shows **REAPER detected** if it finds a REAPER configuration in the standard user folder. Choose **Not now** to skip the import. If the configuration cannot be read, choose **Browse** to locate another copy. Existing profiles skip automatic detection. Open **File → Import settings** or **Preferences → Plug-ins → Import settings from another DAW** to do this later. **Browse** also accepts a portable installation’s `reaper.ini`.

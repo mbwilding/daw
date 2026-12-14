@@ -27,6 +27,8 @@ pub struct Lives {
     /// The master's pairs past 1/2, when it carries more.
     pub master_pairs: [Meter; daw_engine::MASTER_CHANNELS / 2 - 1],
     /// The master's spectrum, drawn as the effect editors draw theirs.
+    pub(crate) stereo: crate::stereo::Scope,
+    pub wave_colors: Vec<Live<[f32; 4]>>,
     pub master_wave: Vec<Live<[f32; 4]>>,
     pub master_curve: [Live<[f32; 4]>; CURVE / 4],
     master_held: RefCell<[f32; CURVE]>,
@@ -95,6 +97,8 @@ impl Lives {
             cpu_bar: Level::default(),
             master: Meter::default(),
             master_pairs: std::array::from_fn(|_| Meter::default()),
+            stereo: crate::stereo::Scope::new(),
+            wave_colors: (0..crate::views::dock::WAVE_COLUMNS).map(|_| Live::new([0.0; 4])).collect(),
             master_wave: (0..crate::views::dock::WAVE_COLUMNS).map(|_| Live::new([0.0; 4])).collect(),
             master_curve: std::array::from_fn(|_| Live::new([0.0; 4])),
             master_held: RefCell::new([0.0; CURVE]),
