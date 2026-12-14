@@ -132,7 +132,7 @@ pub struct TrackDrag {
 }
 
 /// Points of sideways drag that take a dragged track one folder level deeper.
-const NEST_W: f32 = 24.0;
+pub(super) const NEST_W: f32 = 20.0;
 
 impl TrackDrag {
     /// Where it is now, in slots.

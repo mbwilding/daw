@@ -4,15 +4,17 @@ Captured December 14, 2026. Check items off after verifying the behavior. Start 
 
 ## Stability and audio
 
+- [ ] Make the sidebar media-only, search subfolders in the background and move per-plugin preview regeneration to the FX picker.
+
 - [ ] Offer automatic audition on Media selection as a searchable app preference, off by default.
 - [ ] Check blank content after switching Media and Plugins during continuous playback.
-- [ ] Keep clip labels anchored to the clip during centered playback follow. Check clip flicker with Hiron.
+- [x] Keep clip labels anchored to the clip during centered playback follow. Check clip flicker with Hiron.
 - [x] Save performance diagnostics directly as YAML with optional adjacent screenshot. Audit app-owned JSON files.
-- [ ] Indent nested track panels and automation headers using the default REAPER theme’s 20-point step. Keep timeline lanes aligned.
+- [x] Indent nested track panels and automation headers using the default REAPER theme’s 20-point step. Keep timeline lanes aligned.
 - [ ] Let multiple floating FX chain windows stay open independently by track. Bind each to its owner and show mastering tools alongside the standard master FX chain automatically.
 - [x] Let each track sleep after its tail falls silent on pause and clear stale processing meters.
 - [ ] Show the mixer docked below the arranger by default with a persistent hide option.
-- [ ] Stabilize clip and master/folder preview positions and visibility while zooming, including MIDI at viewport edges.
+- [x] Stabilize clip and master/folder preview positions and visibility while zooming, including MIDI at viewport edges.
 - [x] Distinguish process CPU from audio deadlines, verify the toolbar and Performance panel across threads and buffering modes.
 - [x] Add the expanded tuner as an insertable built-in effect. Reuse the detector and display, pass audio through unchanged and keep the transport tuner independent.
 - [x] Scroll tracks with the wheel by default, support REAPER wheel modifiers, and offer plain-wheel timeline zoom as a searchable option.

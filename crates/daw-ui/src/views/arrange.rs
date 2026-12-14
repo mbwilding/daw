@@ -16,7 +16,7 @@ use daw_core::project::CompArea;
 use daw_media::Status;
 use std::collections::HashMap;
 use std::rc::Rc;
-use rune_ui::{Color, Cursor, Drag, Spring, Transition, WheelEvent, MagnifyEvent, El, LineCap, Path, PayloadHover, PayloadHoverPhase, Phase, PointerEvent, PopupItem, PopupMenu, Shape, Tx, canvas, col, el, row, text};
+use rune_ui::{Color, Cursor, Drag, Spring, WheelEvent, MagnifyEvent, El, LineCap, Path, PayloadHover, PayloadHoverPhase, Phase, PointerEvent, PopupItem, PopupMenu, Shape, Tx, canvas, col, el, row, text};
 
 pub const PANEL_W: f32 = 272.0;
 const HEADER_H: f32 = 87.0;
@@ -994,6 +994,12 @@ fn color_bar(id: TrackId, name: &str, color: Color, audible: bool, selected: boo
         .on_press(move |s: &mut State, tx: &mut Tx| s.color_bar_press(id, anchor.clone(), tx.mods()))
 }
 
+// The default REAPER 7 panel steps inward by 20 logical pixels. Leave
+// enough space for the routing controls in our fixed-width track panel.
+fn folder_indent(depth: usize) -> f32 {
+    (depth.min(3) as f32 * super::NEST_W) + depth.saturating_sub(3).min(3) as f32 * 2.
+}
+
 fn header(s: &State, t: &Track, info: RowInfo) -> El {
     let id = t.id;
     let color = track_rgb(t.color);
@@ -1021,27 +1027,25 @@ fn header(s: &State, t: &Track, info: RowInfo) -> El {
             .on_hover_change(move |s: &mut State, inside, _| s.name_hover = if inside { Some(id) } else { s.name_hover.filter(|&h| h != id) })
     };
 
-    let indent = (depth as f32 * 14.0).min(56.0);
-    let guides = (0..depth.min(4)).map(|k| {
-        let x = k as f32 * 14.0 + 8.0;
-        el().absolute(x, 0.0).w(2.0).h_full().fill(if k + 1 == depth.min(4) { color.alpha(0.65) } else { fg(0.18) })
-    });
-    // Indent the title, keeping every switch aligned even in deep folders.
+    let indent = folder_indent(depth);
+    let panel = PANEL_W - indent;
+    let gap = if depth == 0 { 2.5 } else { 2. };
+    let button = ((panel - 22. - 8. * gap - 16. - 24. - 26.) / 6.).min(24.);
     let toggles = row()
-        .gap(4.0)
+        .gap(gap)
         .child(
-            chip(&format!("arm-{}", id.0), "R", t.armed, REC(), format!("Arm {} for recording ({}); right click for inputs", t.name, s.input_label(&t.input)), 24.0)
+            chip(&format!("arm-{}", id.0), "R", t.armed, REC(), format!("Arm {} for recording ({}); right click for inputs", t.name, s.input_label(&t.input)), button)
                 .on_press(move |s: &mut State| toggle(s, id, "Arm"))
                 .on_secondary_press(move |s: &mut State, at, tx: &mut Tx| input_menu(s, id, at, tx)),
         )
-        .child(chip(&format!("mon-{}", id.0), "I", t.monitor, AMBER(), format!("Hear the input through {} while armed", t.name), 24.0).on_press(move |s: &mut State| toggle(s, id, "Monitor")))
-        .child(super::mute_chip(s, &format!("mute-{}", id.0), t, 24.0))
-        .child(super::solo_chip(&format!("solo-{}", id.0), t, 24.0))
-        .child(super::strip::polarity_chip(&format!("polarity-{}", id.0), t, 24.0))
-        .child(auto_chip_for(s, Some(t.id), &t.name, t.auto_mode, t.show_automation))
-        .child(super::fx_chain::strip_power(Some(id), t.fx_bypass, t.fx.is_empty()))
+        .child(chip(&format!("mon-{}", id.0), "I", t.monitor, AMBER(), format!("Hear the input through {} while armed", t.name), button).on_press(move |s: &mut State| toggle(s, id, "Monitor")))
+        .child(super::mute_chip(s, &format!("mute-{}", id.0), t, button))
+        .child(super::solo_chip(&format!("solo-{}", id.0), t, button))
+        .child(super::strip::polarity_chip(&format!("polarity-{}", id.0), t, button))
+        .child(auto_chip_for(s, Some(t.id), &t.name, t.auto_mode, t.show_automation).w(button))
+        .child(super::fx_chain::strip_power(Some(id), t.fx_bypass, t.fx.is_empty()).w(if depth == 0 { 20. } else { 16. }))
         .child(
-            chip(&format!("fx-{}", id.0), "FX", !t.fx.is_empty() && !t.fx_bypass, CYAN(), format!("{} FX: open the chain or add the first effect, right click for the chain, Ctrl click to bypass it, Alt click to clear it, drag onto another track to copy it (Shift to move)", t.name), 30.0)
+            chip(&format!("fx-{}", id.0), "FX", !t.fx.is_empty() && !t.fx_bypass, CYAN(), format!("{} FX: open the chain or add the first effect, right click for the chain, Ctrl click to bypass it, Alt click to clear it, drag onto another track to copy it (Shift to move)", t.name), if depth == 0 { 30. } else { 24. })
                 .opacity(if !t.fx.is_empty() && t.fx.iter().all(|f| f.bypass) { 0.5 } else { 1.0 })
                 .on_press(move |s: &mut State, tx: &mut Tx| {
                     let m = tx.mods();
@@ -1064,7 +1068,7 @@ fn header(s: &State, t: &Track, info: RowInfo) -> El {
                 }),
         )
         .child(
-            chip(&format!("io-{}", id.0), "I/O", !t.sends.is_empty() || !t.output.pairs.is_empty(), TEAL(), format!("{} routing; right click to add a send, receive or output", t.name), 34.0)
+            chip(&format!("io-{}", id.0), "I/O", !t.sends.is_empty() || !t.output.pairs.is_empty(), TEAL(), format!("{} routing; right click to add a send, receive or output", t.name), if depth == 0 { 34. } else { 26. })
                 .on_press(move |s: &mut State| s.io_window = Some(Some(id)))
                 .on_secondary_press(move |s: &mut State, at, tx: &mut Tx| super::track_io::add_menu(s, Some(id), at, tx)),
         );
@@ -1112,8 +1116,7 @@ fn header(s: &State, t: &Track, info: RowInfo) -> El {
             .child(text("Render").font(SMALL).color(VIOLET()))
     });
     let tall = base_h(t) >= 72.0;
-    let title = row().pl(indent).gap(6.0).center_y().children(guides)
-        .children((depth > 0).then(|| el().absolute(indent - 6.0, if tall { 11.0 } else { 8.0 }).size(10.0, 2.0).fill(color.alpha(0.65))))
+    let title = row().gap(6.0).center_y()
         .child(lead).child(name).children(super::groups::marks(s, t)).children(frozen).children(freezing).children(rendered).child(crate::tighten::track_button(s, t).h(if tall { 24.0 } else { 18.0 }));
     let body = if tall {
         let readout = text("−∞")
@@ -1126,7 +1129,7 @@ fn header(s: &State, t: &Track, info: RowInfo) -> El {
             .label(format!("{} peak: click to reset, right click for the meter's modes", t.name))
             .on_press(move |s: &mut State| s.lives.track(id).reset())
             .on_secondary_press(move |s: &mut State, at, tx| super::strip::meter_menu(s, id, at, tx));
-        let width = PANEL_W - 4.0 - 6.0 - 10.0 - 24.0 - 6.0 - READOUT_W;
+        let width = panel - 6.0 - 6.0 - 10.0 - 24.0 - 6.0 - READOUT_W;
         let fader = kit::hfader(&format!("hfader-{}", id.0), s.autorec.audible(Some(id), daw_core::Target::Volume, t.volume_db), FADER_ROW_H, color, &format!("{} volume", t.name), move |s: &mut State, db, g| s.mix_gesture(id, false, db, g))
             .on_wheel(move |s: &mut State, e: WheelEvent, _| super::strip::fader_wheel(s, "fader-wheel-tcp", Some(id), &e));
         let level = row()
@@ -1140,7 +1143,7 @@ fn header(s: &State, t: &Track, info: RowInfo) -> El {
             .child(title.children(super::strip::pan_knobs(s, t, &format!("hpan-{}", id.0), 18.0, "fader-wheel-tcp")))
             .child(row().center_y().child(toggles))
             .child(row().pl(24.0).gap(6.0).center_y().child(level).child(readout))
-            .children(embedded(t, base_h(t) - ROW_H - 5.0, PANEL_W - 4.0 - 6.0 - 10.0 - 24.0))
+            .children(embedded(t, base_h(t) - ROW_H - 5.0, panel - 6.0 - 6.0 - 10.0 - 24.0))
     } else {
         col().gap(2.0).child(title.h(18.0)).child(toggles)
     };
@@ -1148,13 +1151,16 @@ fn header(s: &State, t: &Track, info: RowInfo) -> El {
     row()
         .w(PANEL_W)
         .h_full()
+        .pl(indent)
+        .fill(SIDE())
         .on_wheel(panel_wheel)
         .on_magnify(|s: &mut State, mut e: MagnifyEvent, tx: &mut Tx| {
             e.x = 0.0;
             magnify(s, e, tx)
         })
+        .child(row().key(format!("track-panel-{}", id.0)).w(panel).h_full()
         .fill(if selected { PANEL().mix(color, 0.14) } else if s.settings.tint.track_panel && t.color.is_some() { PANEL().mix(color, 0.035) } else { PANEL().alpha(0.55) })
-        .children(selected.then(|| el().key(format!("track-picked-{}", id.0)).absolute(0.0, 0.0).w(PANEL_W).h_full().border(1.0, color.alpha(0.55))))
+        .children(selected.then(|| el().key(format!("track-picked-{}", id.0)).absolute(0.0, 0.0).w(panel).h_full().border(1.0, color.alpha(0.55))))
         .child(col().w(6.0).h_full().py(3.0).child(color_bar(id, &t.name, color, audible, selected)))
         .child(
             col()
@@ -1165,7 +1171,7 @@ fn header(s: &State, t: &Track, info: RowInfo) -> El {
                 .py(if tall { 6.0 } else { 0.0 })
                 .justify_center()
                 .child(body),
-        )
+        ))
 }
 
 fn toggle(s: &mut State, id: daw_core::TrackId, what: &str) {
@@ -1578,6 +1584,17 @@ fn thumbnails(strip: &crate::video::Strip, item: &Item, w: f32, (a, b): (f32, f3
     }))
 }
 
+// A centered follow scrolls the existing scene, then rebuilds it at a new
+// origin. Keep labels in clip coordinates across both paths. Manual scrolling
+// and inline renaming still keep text in reach on long clips.
+fn clip_label_offset(s: &State, x: f32, w: f32, renaming: bool) -> f32 {
+    if s.playing && s.settings.center_playhead && !renaming {
+        0.0
+    } else {
+        (-x).clamp(0.0, (w - 54.0).max(0.0))
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn item_el(s: &State, t: &Track, index: usize, info: &RowInfo, rows: &Rc<[TrackId]>, fades_now: (f64, f64), dragged: Option<&Dragged>) -> El {
     let item = &t.items[index];
@@ -1627,10 +1644,16 @@ fn item_el(s: &State, t: &Track, index: usize, info: &RowInfo, rows: &Rc<[TrackI
         el().w_full().h(wave_h).child(memo(format!("clicks-{id}"), key, || canvas(crate::clicks::ticks(item, c, &s.project.tempo, (w, wave_h), (a, b), tone)).absolute(0.0, 0.0).size(w, wave_h)))
     } else if let Some(notes) = item.notes() {
         let tone = if live { peak_tone.mix(fg(1.0), 0.35) } else { peak_tone.alpha(0.5) };
-        let key = (w.to_bits(), wave_h.to_bits(), item.offset.to_bits(), item.length.to_bits(), tint, live, (item.looped, item.midi_length().map(f64::to_bits)), notes.len(), notes.iter().map(|n| n.start.to_bits() ^ (n.pitch as u64) << 3 ^ n.length.to_bits()).fold(0u64, |a, b| a.rotate_left(5) ^ b));
+        let key = (w.to_bits(), wave_h.to_bits(), item.offset.to_bits(), item.length.to_bits(), tint, live, (item.looped, item.midi_length().map(f64::to_bits)), notes.len(), notes.iter().map(|n| n.start.to_bits() ^ (n.pitch as u64) << 3 ^ n.length.to_bits() ^ u64::from(n.muted)).fold(0u64, |a, b| a.rotate_left(5) ^ b));
         let tempo = &s.project.tempo;
-        let key = (key, tempo_key(tempo));
-        el().w_full().h(wave_h).child(memo(format!("notes-{id}"), key, || canvas(mini_roll(item, tempo, w, wave_h, tone)).absolute(0.0, 0.0).size(w, wave_h))).children(lyrics(item, tempo, w, wave_h, visible))
+        // A MIDI take can span an entire song. Keep the canvas near the
+        // viewport and reuse its note geometry until we cross a tile edge.
+        let a = (visible.0 / 512.).floor() * 512.;
+        let b = ((visible.1 / 512.).ceil() * 512.).min(w);
+        let key = (key, tempo_key(tempo), item.position.to_bits(), item.source_tempo().map(|t| t.bpm.to_bits()), a.to_bits(), b.to_bits());
+        el().w_full().h(wave_h).child(memo(format!("notes-{id}"), key, || {
+            exact(canvas(mini_roll(item, tempo, w, wave_h, tone, (a, b))).absolute(a, 0.0).size((b - a).max(1.), wave_h))
+        })).children(lyrics(item, tempo, w, wave_h, visible))
     } else {
         match status {
         Some(Status::Ready(clip)) => {
@@ -1675,14 +1698,12 @@ fn item_el(s: &State, t: &Track, index: usize, info: &RowInfo, rows: &Rc<[TrackI
     let (fi, fo) = if dragging.is_some() { (item.fade_in, item.fade_out) } else { fades_now };
     let fi = span_w(s, item.position, item.position + fi).min(w);
     let fo = span_w(s, item.end() - fo, item.end()).min(w);
-    let pad = s.lives.follow_pad.get();
-    let limit = (w - 54.).max(0.);
-    let pin_title = pad > 0. && x < pad && x + limit > 0. && limit > 0.;
-    let card = if s.playing && !pin_title && (32. ..=2048.).contains(&w) { col().cache() } else { col() };
+    // Viewport culling mounts and unmounts clips during zoom. Entry and exit
+    // transitions here would briefly hide incoming clips and retain stale ones.
+    let card = if s.playing && (32. ..=2048.).contains(&w) { col().cache_key(w.to_bits().into()) } else { col() };
     card.key(format!("item-{id}"))
         .live_offset(&s.lives.follow_offset)
         .motion(Spring::NONE)
-        .transition(if s.playing && s.settings.center_playhead { Transition::opacity() } else { Transition::opacity().combined(Transition::scale(0.96)) })
         .absolute(x, y)
         .size(w, h)
         .radius(7.0)
@@ -1698,7 +1719,7 @@ fn item_el(s: &State, t: &Track, index: usize, info: &RowInfo, rows: &Rc<[TrackI
             row()
                 .w_full()
                 .h(BAR_H)
-                .pl(14.0 + (-x).clamp(0.0, (w - 54.0).max(0.0)))
+                .pl(14.0 + clip_label_offset(s, x, w, s.renaming_item == Some(r)))
                 .pr(8.0)
                 .gap(6.0)
                 .center_y()
@@ -1706,14 +1727,7 @@ fn item_el(s: &State, t: &Track, index: usize, info: &RowInfo, rows: &Rc<[TrackI
                 .child(if s.renaming_item == Some(r) {
                     kit::field::rename(kit::field::inline_small("rename-item", &s.rename, |s: &mut State| &mut s.rename), |s: &mut State| s.finish_item_rename(), |s: &mut State| s.renaming_item = None)
                 } else {
-                    let label = text(name).font(TINY).color(INK()).truncate();
-                    if pin_title {
-                        let title = FollowTitle { x, limit, shift: rune_ui::Live::new([0., 0.]) };
-                        title.place(s.lives.follow_offset.get()[0]);
-                        let label = label.live_offset(&title.shift);
-                        s.lives.follow_titles.borrow_mut().push(title);
-                        label
-                    } else { label }
+                    text(name).font(TINY).color(INK()).truncate()
                 })
                 .children(item.muted.then(|| text("M").font(TINY).color(INK()))),
         )
@@ -1721,7 +1735,7 @@ fn item_el(s: &State, t: &Track, index: usize, info: &RowInfo, rows: &Rc<[TrackI
             let alpha = n.min(100) as f32 * if live { 0.0024 } else { 0.0009 };
             el().absolute(0.0, BAR_H).size(w, fade_h * 0.48).gradient(Color::WHITE.alpha(alpha), Color::WHITE.alpha(alpha * 0.12))
         }))
-        .child(if pin_title && w <= 2048. { body.cache() } else { body })
+        .child(body)
         .children(loop_notches(s, item, w, h))
         .children(crate::correction::labels(s, r, item, x, body_h, BAR_H, |at| span_w(s, item.position, at)))
         .children(stretch_rates(s, item, w))
@@ -1794,7 +1808,7 @@ fn take_lanes(s: &State, r: ItemRef, item: &Item, x: f32, w: f32, lane_h: f32, c
             }
             strip = strip.child(canvas(marks.view_box(vw, lane_h)).motion(Spring::NONE).absolute(a, 0.0).size(vw, lane_h));
         }
-        strip = strip.child(text(format!("{}", k + 1)).font(TINY).color(if active { TEXT() } else { FAINT() }).absolute(a + 4.0, 0.0));
+        strip = strip.child(text(format!("{}", k + 1)).font(TINY).color(if active { TEXT() } else { FAINT() }).absolute(clip_label_offset(s, x, w, false) + 4.0, 0.0));
         strip
             .role("button")
             .label(format!("Take {}: {}, drag across to comp", k + 1, take.name))
@@ -1868,29 +1882,30 @@ fn lyrics(item: &Item, tempo: &daw_core::Tempo, w: f32, h: f32, (a, b): (f32, f3
         .collect()
 }
 
-fn mini_roll(item: &Item, tempo: &daw_core::Tempo, w: f32, h: f32, color: Color) -> Shape {
+fn mini_roll(item: &Item, tempo: &daw_core::Tempo, w: f32, h: f32, color: Color, (left, right): (f32, f32)) -> Shape {
+    let width = (right - left).max(1.);
     let played = item.played_notes(tempo);
     let notes = played.as_ref();
     let mut sh = Shape::new();
     let (lo, hi) = notes.iter().fold((127u8, 0u8), |(lo, hi), n| (lo.min(n.pitch), hi.max(n.pitch)));
     if notes.is_empty() {
-        return sh.view_box(w, h);
+        return sh.view_box(width, h);
     }
     let span = (hi.saturating_sub(lo) as f32 + 1.0).max(12.0);
-    let row = ((h - 6.0) / span).clamp(1.5, 6.0);
+    let row = ((h - 6.0).max(0.) / span).min(6.0);
     let mid = (lo as f32 + hi as f32) / 2.0;
     let (b0, b1) = (tempo.to_bars(item.position), tempo.to_bars(item.end()));
     let clock = item.note_clock(tempo);
-    let x = |qn: f64| ((tempo.to_bars(clock.secs(qn)) - b0) / (b1 - b0).max(1e-9) * w as f64) as f32;
+    let x = |qn: f64| ((tempo.to_bars(clock.secs(qn)) - b0) / (b1 - b0).max(1e-9) * w as f64 - left as f64) as f32;
     for n in notes {
         let (x0, x1) = (x(n.start), x(n.start + n.length));
-        if x1 <= 0.0 || x0 >= w {
+        if x1 <= 0.0 || x0 >= width {
             continue;
         }
         let y = h / 2.0 - (n.pitch as f32 - mid) * row - row / 2.0;
-        sh = sh.rect([x0.max(0.0), y, (x1.min(w) - x0.max(0.0)).max(1.5), (row - 0.5).max(1.0)], if n.muted { color.alpha(0.3) } else { color });
+        sh = sh.rect([x0.max(0.0), y, (x1.min(width) - x0.max(0.0)).max(1.5), (row - 0.5).max(1.0)], if n.muted { color.alpha(0.3) } else { color });
     }
-    sh.view_box(w, h)
+    sh.view_box(width, h)
 }
 
 /// Where in an item `w` wide its looped source starts over, in view: REAPER's loop notches.
@@ -3797,7 +3812,9 @@ fn track_row(s: &State, t: &Track, rows: &Rc<[TrackId]>, info: &RowInfo, dragged
         .children(s.spacer_move.is_some_and(|(from, to)| to == Some(id) && from != id).then(|| el().key(format!("spacer-drop-{}", id.0)).absolute(0.0, 0.0).w_full().h(3.0).fill(CYAN())))
         .children((s.device_hover == Some(Target::Track(id))).then(|| exact(el().key("device-hover").absolute(0.0, 0.0).w_full().h(row_h).fill(CYAN().alpha(0.06)).border(1.5, CYAN().alpha(0.6)))));
     let row = super::devices::target(row, Target::Track(id));
-    let autos = super::automation::rows(s, t, PANEL_W, s.lives.lane_width.get());
+    let indent = folder_indent(info.depth);
+    let autos = super::automation::rows(s, t, PANEL_W - indent, s.lives.lane_width.get());
+    let autos = if indent == 0. { autos } else { autos.into_iter().map(|lane| lane.pl(indent)).collect() };
     let row = if autos.is_empty() && t.spacer.is_none() { row } else { col().key(format!("track-box-{}", id.0)).w_full().children(t.spacer.map(|h| spacer(s, t, h, rows))).child(row).children(autos) };
     super::hide(s, row, id, super::DragFrom::Arrange)
 }
@@ -3928,27 +3945,12 @@ fn tempo_track(s: &State, width: f32) -> El {
         .child(el().w_full().h(1.0).fill(fg(0.07)))
 }
 
-/// Keep a long clip's label at the left edge as its start moves off screen.
-pub(crate) struct FollowTitle {
-    x: f32,
-    limit: f32,
-    shift: rune_ui::Live<[f32; 2]>,
-}
-
-impl FollowTitle {
-    fn place(&self, dx: f32) {
-        let shift = (-self.x - dx).clamp(0., self.limit) - (-self.x).clamp(0., self.limit);
-        self.shift.set([shift, 0.]);
-    }
-}
-
 // Scroll the existing scene as one unit while the newly exposed part is
 // still covered. At a boundary rebuild just the arranger at the new origin.
 pub(crate) fn move_viewport(s: &State) -> bool {
     let dx = bar_x(s, s.lives.follow_origin.get());
     if dx <= 0. && -dx < s.lives.follow_pad.get() && s.lives.timeline.is_mounted() {
         s.lives.follow_offset.set([dx, 0.]);
-        for title in s.lives.follow_titles.borrow().iter() { title.place(dx); }
         let width = s.lives.lane_width.get();
         let span = span_bars(s);
         let w = ((s.bars as f64 / span) as f32 * width).clamp(24., width.max(24.));
@@ -3966,7 +3968,6 @@ fn padded_end(s: &State) -> f64 {
 
 pub fn view(s: &State, height: f32) -> El {
     s.lives.follow_origin.set(s.view);
-    s.lives.follow_titles.borrow_mut().clear();
     s.lives.follow_thumb.set([0., 0.]);
     s.lives.follow_offset.set([0., 0.]);
     let glide = s.playing && s.settings.center_playhead && !s.is_recording() && s.collab.is_none()
@@ -4330,6 +4331,46 @@ mod tests {
         let rows: Vec<TrackId> = s.project.tracks.iter().map(|t| t.id).collect();
         let item = s.item(r).unwrap().clone();
         drag_result(s, ItemDrag { item: r, mode: DragMode::Move, act, dx, dy }, &item, &rows, &heights(s, &rows))
+    }
+
+    #[test]
+    fn centered_follow_keeps_clip_labels_anchored_across_rebuilds() {
+        let mut s = State::new();
+        s.playing = true;
+        s.settings.center_playhead = true;
+        for x in [30., 0., -2., -128., -256.] {
+            assert_eq!(clip_label_offset(&s, x, 300., false), 0.);
+        }
+        assert_eq!(clip_label_offset(&s, -128., 300., true), 128.);
+        s.settings.center_playhead = false;
+        assert_eq!(clip_label_offset(&s, -128., 300., false), 128.);
+        s.settings.center_playhead = true;
+        s.playing = false;
+        assert_eq!(clip_label_offset(&s, -128., 300., false), 128.);
+    }
+
+    #[test]
+    fn nested_panels_indent_controls_without_moving_the_timeline() {
+        let mut s = State::new();
+        s.settings.hide_dock = true;
+        let mut ids = Vec::new();
+        for _ in 0..5 {
+            let mut track = s.project.new_track();
+            track.parent = ids.last().copied();
+            track.height = Some(50.);
+            ids.push(track.id);
+            s.project.tracks.push(track);
+        }
+        let rt = crate::cursor::window(s);
+        let first = crate::cursor::rect(&rt, &format!("track-panel-{}", ids[0].0));
+        for (i, id) in ids.iter().enumerate() {
+            let panel = crate::cursor::rect(&rt, &format!("track-panel-{}", id.0));
+            let arm = crate::cursor::rect(&rt, &format!("arm-{}", id.0));
+            let io = crate::cursor::rect(&rt, &format!("io-{}", id.0));
+            assert!((panel[0] - first[0] - folder_indent(i)).abs() < 1.);
+            assert!((panel[0] + panel[2] - first[0] - PANEL_W).abs() < 1.);
+            assert!(arm[0] > panel[0] && io[0] + io[2] <= panel[0] + panel[2], "{panel:?} {arm:?} {io:?}");
+        }
     }
 
     #[test]

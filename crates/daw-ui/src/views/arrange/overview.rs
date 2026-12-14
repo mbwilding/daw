@@ -17,7 +17,7 @@ pub(super) fn tiles(s: &State, h: f32, source: Source<'_>) -> El {
     let width = s.lives.lane_width.get();
     let mut lane = exact(el().absolute(0., 0.).size(width, h).clip_rounded(0.));
     if width < 1. { return lane; }
-    let scale = width as f64 / s.bars.max(0.01) as f64;
+    let scale = width as f64 / s.bars as f64;
     let origin = s.view * scale + f64::from(s.lives.follow_offset.get()[0]);
     let first = (origin / TILE as f64).floor() as i64;
     let end = ((origin + width as f64 + f64::from(s.lives.follow_pad.get())) / TILE as f64).ceil() as i64;
@@ -29,7 +29,9 @@ pub(super) fn tiles(s: &State, h: f32, source: Source<'_>) -> El {
     for index in first..end {
         let start = index as f64 * TILE as f64;
         let tile = memo(format!("{name}-{index}"), (index, key), || {
-            canvas(draw(s, source, start, scale, h)).cache().motion(Spring::NONE).size(TILE as f32, h)
+            // The texture stays 512 points wide at every zoom level. Explicitly
+            // invalidate that raster as well as the memoized shape on zoom.
+            canvas(draw(s, source, start, scale, h)).cache_key(scale.to_bits()).motion(Spring::NONE).size(TILE as f32, h)
         });
         lane = lane.child(exact(el().key(format!("{name}-position-{index}")).live_offset(&s.lives.follow_offset).absolute((start - origin) as f32, 0.).size(TILE as f32, h).child(tile)));
     }
@@ -79,7 +81,9 @@ struct Summary {
 fn summarize(s: &State, source: Source<'_>, start: f64, scale: f64, h: f32) -> Summary {
     let tempo = &s.project.tempo;
     let width = TILE as f32;
-    let x = |secs| (tempo.to_bars(secs) * scale - start) as f32;
+    // Keep sample offsets precise even when a long item starts millions of
+    // points before the visible tile. Convert only tile-local geometry to f32.
+    let x = |secs| tempo.to_bars(secs) * scale - start;
     let from = tempo.bar_start(start / scale);
     let to = tempo.bar_start((start + TILE as f64) / scale);
     let mut energy = [0f32; TILE];
@@ -90,16 +94,16 @@ fn summarize(s: &State, source: Source<'_>, start: f64, scale: f64, h: f32) -> S
             if item.end() <= from || item.position >= to || !t.plays(item) { continue; }
             let left = x(item.position);
             let right = x(item.end());
-            if right <= left || right <= 0. || left >= width { continue; }
+            if right <= left || right <= 0. || left >= width as f64 { continue; }
             if item.notes().is_some() {
                 if !pitches || !midi { continue; }
                 let clock = item.note_clock(tempo);
                 for n in item.played_notes(tempo).iter().filter(|n| !n.muted) {
                     let a = x(clock.secs(n.start)).max(left).max(0.);
-                    let b = x(clock.secs(n.start + n.length)).min(right).min(width);
+                    let b = x(clock.secs(n.start + n.length)).min(right).min(width as f64);
                     if b > a {
                         let y = 2. + 127u8.saturating_sub(n.pitch) as f32 / 127. * (h - 6.);
-                        notes.push(([a, y, (b - a).max(1.), 1.8], track_rgb(t.color).mix(TEXT(), 0.35)));
+                        notes.push(([a as f32, y, (b - a).max(1.) as f32, 1.8], track_rgb(t.color).mix(TEXT(), 0.35)));
                     }
                 }
                 continue;
@@ -108,8 +112,8 @@ fn summarize(s: &State, source: Source<'_>, start: f64, scale: f64, h: f32) -> S
             let Some(path) = item.source_key() else { continue };
             let Some(Status::Ready(clip)) = s.media.status(&path) else { continue };
             let a = left.max(0.).floor() as usize;
-            let b = right.min(width).ceil() as usize;
-            let span = ((-left / (right - left)).max(0.) as f64, ((width - left) / (right - left)).min(1.) as f64);
+            let b = right.min(width as f64).ceil() as usize;
+            let span = ((-left / (right - left)).max(0.), ((width as f64 - left) / (right - left)).min(1.));
             let peaks = wave_columns(tempo, item.position, &clip.peaks, clip.rate, (item.offset, item.length), item.warp().as_ref(), span, b - a, item.loop_period(clip.secs()));
             let gain = item.play_gain() * mix::db_to_gain(t.volume_db);
             let lanes = wave_lanes(item.channels, clip.source_channels);
@@ -164,6 +168,137 @@ mod tests {
     fn master(s: &State) -> Summary {
         let routing = s.project.routing();
         summarize(s, Source::Master(&routing, &mix::audible_all(&routing)), 0., 256., 80.)
+    }
+
+    #[test]
+    fn song_length_notes_use_a_visible_canvas_even_at_maximum_zoom() {
+        let mut s = State::new();
+        s.add_track();
+        let n = daw_core::Note { start: 400., length: 1., pitch: 60, velocity: 100, muted: false, channel: 0, id: 0 };
+        s.project.tracks[0].items.push(Item::midi(0., 400., vec![n]));
+        s.project.assign_item_ids();
+        let key = format!("notes-{}", s.project.tracks[0].items[0].id.0);
+        let mut rt = crate::cursor::window(s);
+        rt.frame(0.5);
+        for bars in [8., 1., crate::grid::MIN_BARS as f64, 1., 8.] {
+            rt.update(|s, tx| { tx.instant(); s.show_bars(100. - bars * 0.5, bars); });
+            rt.frame(1. / 144.);
+            let [x, _, w, _] = crate::cursor::rect(&rt, &key);
+            let [left, _, width, _] = crate::cursor::rect(&rt, "ruler");
+            assert!(x <= left + 1. && x + w >= left + width - 1. && w <= width + 1025.,
+                "{bars} bars: note canvas {x} + {w} must cover ruler {left} + {width} with at most two extra tiles");
+        }
+    }
+
+    #[test]
+    #[ignore = "requires a GPU"]
+    fn rendered_overviews_and_clips_keep_their_scale_on_each_zoom_frame() {
+        let mut s = State::new();
+        for _ in 0..3 { s.add_track(); }
+        s.settings.hide_master_audio_preview = false;
+        s.settings.hide_master_midi_preview = true;
+        s.settings.hide_parent_audio_preview = true;
+        let parent = s.project.tracks[0].id;
+        s.project.tracks[1].parent = Some(parent);
+        s.project.tracks[2].parent = Some(parent);
+        let n = daw_core::Note { start: 12., length: 2., pitch: 60, velocity: 100, muted: false, channel: 0, id: 0 };
+        s.project.tracks[1].items.push(Item::audio("sum.wav", 0., 32.));
+        s.project.tracks[2].items.push(Item::midi(0., 32., vec![n]));
+        s.project.assign_item_ids();
+        let mut samples = vec![0.; 32 * 48000];
+        for (i, v) in samples[6 * 48000..7 * 48000].iter_mut().enumerate() { *v = if i % 2 == 0 { 1. } else { -1. }; }
+        s.media.insert(std::sync::Arc::new(daw_media::Clip::from_planes("sum.wav", 48000, [samples.clone(), samples])));
+        let spec = rune_ui::AppSpec::new("Zoom", (1600., 960.), State::new, crate::app::view);
+        let mut ui = spec.with_state(s).headless_stepper(rune_ui::tooling::HeadlessStepperConfig::default().fps(144.)).unwrap();
+        ui.step_frames(12).unwrap();
+        for bars in [8., 7., 6., 5., 4., 3., 2., 1., 0.5, 1., 2., 3., 4., 5., 6., 7., 8., 16., 32., 64., 8.] {
+            ui.update(|s,_| { s.show_bars(3.25 - bars * 0.4, bars); });
+            let (frame,_) = ui.step_and_read_rgba().unwrap();
+            let rt = ui.runtime();
+            let [left, _, width, _] = crate::cursor::rect(rt, "ruler");
+            let want = [pos_x(&rt.state, 6.), pos_x(&rt.state, 7.)];
+            let lanes = std::iter::once("master-lane".to_owned()).chain(rt.state.project.tracks.iter().map(|t| format!("lane-{}", t.id.0)));
+            for (lane, key) in lanes.enumerate() {
+                let [_, y, _, _] = crate::cursor::rect(rt, &key);
+                // Look for the burst between the stereo baselines and the
+                // notes near the center. Exclude borders and the edit cursor.
+                let section = if lane == 2 { 27..32 } else { 29..50 };
+                let threshold = if lane == 0 { 80 } else { 120 };
+                let active = |x: usize| section.clone().any(|dy| {
+                    let i = ((y as usize + dy) * frame.width as usize + x + left as usize) * 4;
+                    frame.bytes[i..i + 3].iter().any(|&v| v > threshold)
+                });
+                let lo = (want[0] as usize).max(3);
+                let hi = (want[1] as usize).min(width as usize);
+                let hits = (lo..hi).filter(|&x| active(x)).count();
+                let outside = (3..lo.saturating_sub(4)).chain(hi + 4..width as usize).filter(|&x| active(x)).count();
+                assert!(hits + 2 >= hi - lo && outside < 4, "{key}, {bars} bars: {hits} hits within {lo}..{hi}, {outside} outside");
+            }
+        }
+    }
+
+    #[test]
+    #[ignore = "requires DAW_QA_RPP, its media and a GPU"]
+    fn hiron_follow_keeps_rendered_media_between_viewport_rebuilds() {
+        let path = std::path::PathBuf::from(std::env::var_os("DAW_QA_RPP").unwrap());
+        let mut s = State::new();
+        s.project = daw_session::open(&path).unwrap().project;
+        s.project.master.hide_in_arrange = false;
+        s.settings.center_playhead = true;
+        s.media = daw_media::Pool::new(48000, 4, None, std::sync::Arc::new(|| {}));
+        let sources: std::collections::HashSet<_> = s.project.tracks.iter()
+            .flat_map(|track| &track.items).filter_map(Item::source_key).collect();
+        for file in &sources { s.media.request(file); }
+        let started = std::time::Instant::now();
+        while sources.iter().any(|p| matches!(s.media.status(p), Some(Status::Loading))) {
+            assert!(started.elapsed().as_secs() < 300, "media still loading after five minutes");
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        let loaded = sources.iter().filter(|p| s.media.get(p).is_some()).count();
+        assert!(loaded > 0);
+        let start = (s.project.tempo.to_bars(45.) - 4.).max(0.);
+        s.show_bars(start, 8.);
+        s.playing = true;
+        let spec = rune_ui::AppSpec::new("Follow", (1600., 960.), State::new, crate::app::view);
+        let mut ui = spec.with_state(s).headless_stepper(rune_ui::tooling::HeadlessStepperConfig::default().fps(144.)).unwrap();
+        ui.step_frames(12).unwrap();
+        let [x, y, w, h] = crate::cursor::rect(ui.runtime(), "master-lane");
+        let [_, rows, _, height] = crate::cursor::rect(ui.runtime(), "rows");
+        let mut previous = ui.read_rgba_buffer().unwrap();
+        let mut worst = [0f32; 2];
+        let mut motion = [0usize; 2];
+        let mut rebuilds = 0;
+        // Move by integer pixels so a stable image must match the preceding
+        // frame translated by exactly that distance, excluding exposed edges.
+        for i in 1..=180 {
+            let s = ui.state_mut();
+            s.view = start + (i * 3) as f64 * s.bars as f64 / s.lives.lane_width.get() as f64;
+            s.lives.view.set(s.view);
+            if !move_viewport(s) { ui.runtime_mut().invalidate(); }
+            let next = ui.step_and_read_rgba().unwrap().0;
+            if ui.state().lives.follow_origin.get() == ui.state().view { rebuilds += 1; }
+            for (k, (top, high)) in [(y, h), (rows, height)].into_iter().enumerate() {
+                let mut changed = 0;
+                let mut count = 0;
+                for row in (top as usize + 3..(top + high) as usize - 3).step_by(2) {
+                    for col in (x as usize + 12..(x + w) as usize - 18).step_by(2) {
+                        let px = (row * next.width as usize + col) * 4;
+                        let green = next.bytes[px + 1];
+                        changed += usize::from(green.abs_diff(previous.bytes[px + 13]) > 30);
+                        motion[k] += usize::from(green.abs_diff(previous.bytes[px + 1]) > 30);
+                        count += 1;
+                    }
+                }
+                let fraction = changed as f32 / count as f32;
+                if fraction > worst[k] { eprintln!("Frame {i}, lane {k}: {fraction:.4}"); }
+                worst[k] = worst[k].max(fraction);
+            }
+            previous = next;
+        }
+        eprintln!("{loaded} sources, {rebuilds} rebuilds, motion {motion:?}, peak changed fractions {worst:?}");
+        assert!(motion.iter().all(|&pixels| pixels > 100), "expected visible motion in both lanes");
+        assert!(rebuilds > 0);
+        assert!(worst[0] < 0.04 && worst[1] < 0.08);
     }
 
     #[test]
