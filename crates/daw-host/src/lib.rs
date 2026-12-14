@@ -239,6 +239,8 @@ pub trait Gfx {
 
 /// A plugin window that another process opens and closes.
 pub(crate) trait OwnWindow {
+    #[cfg(windows)]
+    fn toggle_pin(&mut self) -> Result<bool>;
     fn open(&mut self, title: &str) -> Result<()>;
     fn close(&mut self);
 }

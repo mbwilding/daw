@@ -554,6 +554,8 @@ fn a_clap_editor_embeds_in_the_app_window_and_pops_out() {
     assert!(!plugin.editor_open(), "embedded isn't its own window");
     plugin.place_editor(Some(daw_host::Place { x: 10, y: 10, clip: [10, 10, 320, 120] }));
     plugin.open_editor("Test Gain").unwrap();
+    assert!(plugin.toggle_editor_pin().unwrap());
+    assert!(!plugin.toggle_editor_pin().unwrap());
     assert_eq!(plugin.embedded_size(), None, "it left the app's window");
     assert!(plugin.editor_open());
     assert!(plugin.embed_editor().is_err(), "it stays in its own window while that's open");
@@ -561,6 +563,20 @@ fn a_clap_editor_embeds_in_the_app_window_and_pops_out() {
     assert_eq!(plugin.embed_editor().unwrap(), (320, 200), "and comes back once it's closed");
     drop(plugin);
     unsafe { DestroyWindow(app) };
+}
+
+#[cfg(windows)]
+#[test]
+fn a_separate_process_editor_pins_without_reopening() {
+    let path = installed(Format::Clap, "-pin-apart");
+    let info = daw_host::describe(Format::Clap, &path).unwrap().remove(0);
+    let mut plugin = open(&info, true);
+    plugin.open_editor("Pin test").unwrap();
+    assert!(plugin.toggle_editor_pin().unwrap());
+    assert!(!plugin.toggle_editor_pin().unwrap());
+    assert!(plugin.editor_open());
+    plugin.close_editor();
+    assert!(!plugin.editor_open());
 }
 
 /// A change the audio thread works out lands on its own frame: the gain drops from 0 to -60 dB

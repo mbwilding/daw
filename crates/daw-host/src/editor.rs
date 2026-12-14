@@ -587,8 +587,26 @@ mod win32 {
         }
     }
 
+    const PIN_EDITOR: usize = 0x1f00;
+
+    fn toggle_pin(hwnd: HWND) -> Result<bool> {
+        unsafe {
+            let pin = GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32 & WS_EX_TOPMOST == 0;
+            let order = if pin { HWND_TOPMOST } else { HWND_NOTOPMOST };
+            if SetWindowPos(hwnd, order, 0, 0, 0, 0, SWP_NOSIZE | SWP_NOMOVE | SWP_NOACTIVATE) == 0 {
+                return crate::err("couldn't change the plugin window order");
+            }
+            CheckMenuItem(GetSystemMenu(hwnd, 0), PIN_EDITOR as u32, MF_BYCOMMAND | if pin { MF_CHECKED } else { MF_UNCHECKED });
+            Ok(pin)
+        }
+    }
+
     unsafe extern "system" fn proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
         unsafe {
+            if msg == WM_SYSCOMMAND && w & 0xfff0 == PIN_EDITOR {
+                let _ = toggle_pin(hwnd);
+                return 0;
+            }
             if msg == WM_CLOSE {
                 let flag = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *const AtomicBool;
                 if !flag.is_null() {
@@ -613,10 +631,15 @@ mod win32 {
                 }
                 let closed = Arc::new(AtomicBool::new(false));
                 SetWindowLongPtrW(hwnd, GWLP_USERDATA, Arc::as_ptr(&closed) as isize);
+                AppendMenuW(GetSystemMenu(hwnd, 0), MF_STRING, PIN_EDITOR, wide("Pin on top").as_ptr());
                 paint_title(hwnd, DARK.load(Ordering::Relaxed));
                 OPEN.lock().unwrap_or_else(|e| e.into_inner()).push(hwnd as isize);
                 Ok(Window { hwnd, closed })
             }
+        }
+
+        pub fn toggle_pin(&self) -> Result<bool> {
+            toggle_pin(self.hwnd)
         }
 
         pub fn parent(&self) -> Parent {
@@ -748,6 +771,10 @@ mod tests {
             let plugin = super::Window::new("test").unwrap();
             let super::Parent::Win32(hwnd) = plugin.parent() else { unreachable!() };
             assert_eq!(GetWindow(hwnd.cast(), GW_OWNER), app);
+            assert!(plugin.toggle_pin().unwrap());
+            assert_ne!(GetWindowLongPtrW(hwnd.cast(), GWL_EXSTYLE) as u32 & WS_EX_TOPMOST, 0);
+            SendMessageW(hwnd.cast(), WM_SYSCOMMAND, 0x1f00, 0);
+            assert_eq!(GetWindowLongPtrW(hwnd.cast(), GWL_EXSTYLE) as u32 & WS_EX_TOPMOST, 0);
             drop(plugin);
             DestroyWindow(app);
         }

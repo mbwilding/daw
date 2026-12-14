@@ -188,6 +188,8 @@ mod op {
     pub const SHOW: u8 = 19;
     /// Rendering offline or playing live.
     pub const OFFLINE: u8 = 20;
+    #[cfg(windows)]
+    pub const PIN_EDITOR: u8 = 21;
 }
 
 // Shared memory and the wake signal.
@@ -721,6 +723,11 @@ impl Driver for Remote {
 }
 
 impl crate::OwnWindow for Remote {
+    #[cfg(windows)]
+    fn toggle_pin(&mut self) -> Result<bool> {
+        R(&self.call(W::new(op::PIN_EDITOR))?).bool()
+    }
+
     fn open(&mut self, title: &str) -> Result<()> {
         self.call(W::new(op::OPEN_EDITOR).str(title))?;
         self.window_open = true;
@@ -1035,6 +1042,11 @@ impl Host {
                 window.show();
                 self.window = Some(window);
                 w
+            }
+            #[cfg(windows)]
+            op::PIN_EDITOR => {
+                let Some(window) = &self.window else { return err("editor is closed") };
+                w.bool(window.toggle_pin()?)
             }
             op::CLOSE_EDITOR => {
                 self.close_editor();

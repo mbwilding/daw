@@ -528,6 +528,15 @@ impl Plugin {
         }
     }
 
+    #[cfg(windows)]
+    pub fn toggle_editor_pin(&mut self) -> Result<bool> {
+        if let Some(w) = self.driver.own_window() {
+            return w.toggle_pin();
+        }
+        let Some(window) = &self.window else { return err("editor is closed") };
+        window.toggle_pin()
+    }
+
     /// Show the plugin's own window, or bring it to the front. An editor in the app's window
     /// moves out into it.
     pub fn open_editor(&mut self, title: &str) -> Result<()> {
