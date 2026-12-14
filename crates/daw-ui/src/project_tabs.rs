@@ -26,6 +26,7 @@ macro_rules! document {
             project: Project,
             path: Option<PathBuf>,
             rows_y: f32,
+            autosave: crate::autosave::TabSave,
             rate: f32,
             $($field: $ty,)*
         }
@@ -34,6 +35,7 @@ macro_rules! document {
             fn park(s: &mut State) -> Self {
                 s.capture_plugins();
                 Self {
+                    autosave: s.park_autosave(),
                     project: mem::take(&mut s.project),
                     path: s.path.take(),
                     rows_y: s.lives.rows_y.get(),
@@ -45,6 +47,7 @@ macro_rules! document {
             fn resume(self, s: &mut State) {
                 let interactive = s.waker.is_some();
                 s.install_project(self.project, self.path, interactive);
+                s.autosave.tab = self.autosave;
                 $(s.$field = self.$field;)*
                 s.tabs.scroll = Some(self.rows_y);
                 s.set_play_rate(self.rate);
@@ -92,7 +95,21 @@ document! {
 }
 
 impl State {
-    fn tab_ready(&mut self) -> bool {
+    pub(crate) fn autosave_parked(&mut self) {
+        for i in 0..self.tabs.parked.len() {
+            let d = &mut self.tabs.parked[i];
+            if !d.autosave.due(&d.history, &mut self.notice) { continue; }
+            // An earlier write was still running on switch, or a retry is due.
+            let mut tab = mem::take(&mut d.autosave);
+            let d = &self.tabs.parked[i];
+            if let Err(e) = tab.start(self, &d.project, &d.history, &d.path) {
+                self.notice = Some(format!("Could not autosave an inactive project. {e}"));
+            }
+            self.tabs.parked[i].autosave = tab;
+        }
+    }
+
+    pub(crate) fn tab_ready(&mut self) -> bool {
         let reason = if self.is_recording() || self.rendering.is_some() || self.freezing.is_some()
             || self.gluing.is_some() || self.matching.is_some() || self.capture.is_some()
         {
@@ -127,6 +144,15 @@ impl State {
         if index == self.tabs.current { return (&self.project, &self.history); }
         let d = &self.tabs.parked[index - usize::from(index > self.tabs.current)];
         (&d.project, &d.history)
+    }
+
+    /// Revisit an open native document instead of creating two writers for one file.
+    pub(crate) fn activate_path(&mut self, path: &std::path::Path) -> bool {
+        let matches = |p: &PathBuf| daw_core::settings::same_file(p, path);
+        if self.path.as_ref().is_some_and(matches) { return true; }
+        let Some(i) = self.tabs.parked.iter().position(|d| d.path.as_ref().is_some_and(matches)) else { return false; };
+        self.switch_tab(i + usize::from(i >= self.tabs.current));
+        true
     }
 
     pub(crate) fn switch_tab(&mut self, index: usize) {
@@ -195,6 +221,8 @@ impl State {
             self.notice = Some("Save or close this project before quitting.".into());
             return CloseResponse::Defer;
         }
+        self.autosave.replaced();
+        for d in &mut self.tabs.parked { d.autosave.clear(); }
         CloseResponse::Close
     }
 }
@@ -279,6 +307,18 @@ mod tests {
         s.close_current();
         assert_eq!(s.tabs.count(), 1);
         assert_eq!(s.request_exit(), CloseResponse::Close);
+    }
+
+    #[test]
+    fn reopening_a_native_project_preserves_its_unsaved_tab() {
+        let mut s = State::new();
+        s.path = Some("edit.daw".into());
+        s.add_track();
+        s.new_tab();
+        s.open_path(std::path::Path::new("edit.daw"));
+        assert!(s.history.dirty());
+        assert_eq!(s.tabs.count(), 2);
+        assert_eq!(s.tabs.current, 0);
     }
 
     #[test]

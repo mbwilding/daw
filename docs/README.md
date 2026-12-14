@@ -81,6 +81,12 @@ The render dialog can also add a render to the queue, which keeps the project as
 
 Settings, autosaves and crash reports live in `%APPDATA%\daw` on Windows, `~/Library/Application Support/daw` on macOS and `~/.local/share/daw` on Linux. Put an empty file named `portable` next to the program to keep them in a `data` folder beside it instead. If daw ever panics it writes a report with a backtrace and the latest log to the `crashes` folder there, says so on the next start, and Help > Show crash reports opens the folder. Reports stay on your machine.
 
+## Project tabs
+
+Choose **File → New project tab** or **Open project in new tab**. Click a tab or use Ctrl+Tab and Ctrl+Shift+Tab to move between projects. Each tab keeps its edits, undo history, cursor, selection, grid and zoom. Switching stops transport and loads the selected project's plugins on the shared audio engine. Finish a recording or render before switching. The dot marks unsaved edits. Closing a changed tab asks whether to save or discard it.
+
+Each project has its own recovery file. If DAW closes unexpectedly, recover each available project from its notification or the File menu. DAW skips snapshots owned by other running instances.
+
 ## Tool windows and scrolling
 
 Use **Panels** on the editing toolbar or **View → Panels** to open a tool or bring its window forward. Pin a window to keep it above other applications. Performance opens on the right so you can see the track list and the timeline together. Click a track to expand its effects, then click an effect to open that instance.

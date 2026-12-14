@@ -2,7 +2,8 @@
 
 use crate::app::State;
 use daw_core::file;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, atomic::{AtomicBool, AtomicU64, Ordering}, mpsc::Receiver};
 use std::time::{Duration, Instant, SystemTime};
 
 const EVERY: Duration = Duration::from_secs(30);
@@ -15,102 +16,153 @@ pub struct Recovery {
     pub saved: SystemTime,
 }
 
-fn files() -> Option<(PathBuf, PathBuf)> {
-    pair("autosave")
+/// Hold a lock beside the project, since atomic saves replace the project file.
+/// An in-flight writer retains the lock even after the tab is closed.
+#[derive(Debug)]
+struct Snapshot {
+    path: PathBuf,
+    _lock: std::fs::File,
+    discard: AtomicBool,
 }
 
-/// Where unsaved work from a session that didn't end cleanly waits for an answer, apart from
-/// the autosave so this session's autosaves don't overwrite it.
-fn kept() -> Option<(PathBuf, PathBuf)> {
-    pair("recovery")
-}
-
-fn pair(name: &str) -> Option<(PathBuf, PathBuf)> {
-    let dir = crate::dirs::data()?.join("autosave");
-    Some((dir.join(format!("{name}.{}", file::EXTENSION)), dir.join(format!("{name}.path"))))
-}
-
-fn remove(files: Option<(PathBuf, PathBuf)>) {
-    if let Some((project, path)) = files {
-        let _ = std::fs::remove_file(project);
-        let _ = std::fs::remove_file(path);
+impl Snapshot {
+    fn claim(path: PathBuf) -> std::io::Result<Arc<Self>> {
+        let lock = std::fs::OpenOptions::new().read(true).write(true).create(true).truncate(false).open(path.with_extension("lock"))?;
+        lock.try_lock()?;
+        Ok(Arc::new(Self { path, _lock: lock, discard: AtomicBool::new(false) }))
     }
-}
 
-/// Never overwrite a previous unanswered recovery. Keep a standalone native
-/// project beside it before promoting the next snapshot.
-fn promote(auto: &std::path::Path, legacy: &std::path::Path, project: &std::path::Path, sidecar: &std::path::Path) -> std::io::Result<()> {
-    if project.exists() {
+    fn new(dir: &Path) -> std::io::Result<Arc<Self>> {
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        std::fs::create_dir_all(dir)?;
         let stamp = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).unwrap_or_default().as_nanos();
-        let archive = project.with_file_name(format!("recovery-{stamp}.{}", file::EXTENSION));
-        let mut out = std::fs::OpenOptions::new().create_new(true).write(true).open(&archive)?;
-        std::io::copy(&mut std::fs::File::open(project)?, &mut out)?;
-        out.sync_all()?;
-        log::info!("Kept earlier recovery in {}", archive.display());
+        loop {
+            let n = NEXT.fetch_add(1, Ordering::Relaxed);
+            let name = format!("autosave-{}-{stamp}-{n}.{}", std::process::id(), file::EXTENSION);
+            let path = dir.join(name);
+            if !path.try_exists()? { return Self::claim(path); }
+        }
     }
-    std::fs::rename(auto, project)?;
-    if legacy.exists() { std::fs::rename(legacy, sidecar)?; }
-    Ok(())
+
+    fn discard(&self) { self.discard.store(true, Ordering::Release); }
+}
+
+impl Drop for Snapshot {
+    fn drop(&mut self) {
+        // A normal drop (or crash) leaves the snapshot available. Only an explicit
+        // discard or a clean document removes it, after the last writer has finished.
+        if self.discard.load(Ordering::Acquire) {
+            let _ = std::fs::remove_file(&self.path);
+            let _ = std::fs::remove_file(self.path.with_extension("path"));
+            let _ = std::fs::remove_file(self.path.with_extension("lock"));
+        }
+    }
+}
+
+#[derive(Debug, Default)]
+pub(crate) struct TabSave {
+    snapshot: Option<Arc<Snapshot>>,
+    revision: Option<u64>,
+    at: Option<Instant>,
+    saving: Option<(u64, Receiver<bool>)>,
+}
+
+impl TabSave {
+    pub(crate) fn clear(&mut self) {
+        if let Some(snapshot) = self.snapshot.take() { snapshot.discard(); }
+        *self = Self::default();
+    }
+
+    pub(crate) fn due(&mut self, history: &daw_core::History, notice: &mut Option<String>) -> bool {
+        if let Some((revision, done)) = &self.saving {
+            match done.try_recv() {
+                Err(std::sync::mpsc::TryRecvError::Empty) if history.dirty() => return false,
+                Ok(true) => self.revision = Some(*revision),
+                _ if history.dirty() => *notice = Some("Autosave failed. Save manually while DAW retries.".into()),
+                _ => {}
+            }
+            self.saving = None;
+        }
+        if !history.dirty() {
+            if self.snapshot.is_some() { self.clear(); }
+            return false;
+        }
+        self.revision != Some(history.revision()) && self.at.is_none_or(|t| t.elapsed() >= EVERY)
+    }
+
+    pub(crate) fn start(&mut self, s: &State, project: &daw_core::Project, history: &daw_core::History, path: &Option<PathBuf>) -> Result<(), String> {
+        self.at = Some(Instant::now());
+        if self.snapshot.is_none() {
+            let dir = s.autosave.directory().ok_or("No autosave directory")?;
+            self.snapshot = Some(Snapshot::new(&dir).map_err(|e| e.to_string())?);
+        }
+        let snapshot = self.snapshot.as_ref().unwrap().clone();
+        let original = path.clone();
+        let project = project.clone();
+        let done = s.on_thread("autosave", move || {
+            file::save_recovery(&project, &snapshot.path, original.as_deref()).is_ok()
+        })?;
+        self.saving = Some((history.revision(), done));
+        Ok(())
+    }
 }
 
 impl State {
-    /// Write the project aside if it has changed and isn't saved. Clears the autosave once the
-    /// project is saved.
     pub fn autosave_tick(&mut self) {
-        if let Some((revision, done)) = &self.autosave.saving {
-            match done.try_recv() {
-                Err(std::sync::mpsc::TryRecvError::Empty) => return,
-                Ok(true) if self.autosave.stale => remove(files()),
-                Ok(true) => {
-                    self.autosave.revision = Some(*revision);
-                    self.autosave.release_recovered();
-                }
-                _ => self.notice = Some("Autosave failed. Save manually while daw retries.".into()),
-            }
-            self.autosave.stale = false;
-            self.autosave.saving = None;
-        }
-        if !self.autosave.enabled || self.autosave.paused || self.project_io.loading() {
-            return;
-        }
-        if !self.history.dirty() {
-            self.autosave.release_recovered();
-            if self.autosave.revision.take().is_some() {
-                remove(files());
-            }
-            return;
-        }
-        let revision = self.history.revision();
-        if self.autosave.saving.is_some() || self.autosave.revision == Some(revision) || self.autosave.at.is_some_and(|t| t.elapsed() < EVERY) {
-            return;
-        }
-        self.autosave.at = Some(Instant::now());
-        self.capture_plugins();
-        let Some((file, _)) = files() else { return };
-        let original = self.path.clone();
-        let project = self.project.clone();
-        let done = self.on_thread("autosave", move || {
-            let _ = file.parent().map(std::fs::create_dir_all);
-            file::save_recovery(&project, &file, original.as_deref()).is_ok()
-        });
-        match done {
-            Ok(done) => self.autosave.saving = Some((revision, done)),
-            Err(e) => self.notice = Some(format!("Could not start autosave. {e}")),
+        if !self.autosave.enabled { return; }
+        self.autosave_parked();
+        if !self.project_io.loading() && self.autosave.tab.due(&self.history, &mut self.notice) {
+            self.capture_plugins();
+            self.start_autosave();
         }
     }
 
-    /// Look for an autosave left behind by a session that ended with unsaved changes, or one
-    /// still unanswered from an earlier start, and offer it back.
-    pub fn check_recovery(&mut self) {
-        let (Some((auto, auto_path)), Some((project, path))) = (files(), kept()) else { return };
-        if auto.exists() && let Err(e) = promote(&auto, &auto_path, &project, &path) {
-            self.autosave.paused = true;
-            self.notice = Some(format!("Autosave paused to preserve previous work. {e}"));
+    fn start_autosave(&mut self) {
+        let mut tab = std::mem::take(&mut self.autosave.tab);
+        if let Err(e) = tab.start(self, &self.project, &self.history, &self.path) {
+            self.notice = Some(format!("Could not start autosave. {e}"));
         }
-        let Ok(meta) = std::fs::metadata(&project) else { return };
-        let original = file::recovery_original(&project, &path);
-        let name = file::load(&project).map(|p| p.name).unwrap_or_else(|_| "Untitled".into());
-        self.offer_recovery(Recovery { name, original, saved: meta.modified().unwrap_or(SystemTime::now()) });
+        self.autosave.tab = tab;
+    }
+
+    /// The tab already captured its plugins. Don't wait for the regular timer
+    /// to save edits made just before switching to another tab.
+    pub(crate) fn park_autosave(&mut self) -> TabSave {
+        if self.autosave.enabled {
+            self.autosave.tab.at = None;
+            if self.autosave.tab.due(&self.history, &mut self.notice) { self.start_autosave(); }
+        }
+        std::mem::take(&mut self.autosave.tab)
+    }
+
+    /// Offer the newest available project, skipping any owned by another
+    /// running instance or already recovered into one of this instance's tabs.
+    pub fn check_recovery(&mut self) {
+        if !self.autosave.enabled || self.autosave.offered.is_some() { return; }
+        let Some(dir) = self.autosave.directory() else { return };
+        let Ok(entries) = std::fs::read_dir(dir) else { return };
+        let mut projects: Vec<_> = entries.flatten().filter_map(|entry| {
+            let path = entry.path();
+            let stem = path.file_stem()?.to_str()?;
+            let numbered = |prefix: &str, count| stem.strip_prefix(prefix).is_some_and(|s| {
+                s.split('-').count() == count && s.split('-').all(|part| part.parse::<u128>().is_ok())
+            });
+            if path.extension()? != file::EXTENSION || !(matches!(stem, "autosave" | "recovery")
+                || numbered("autosave-", 3) || numbered("recovery-", 1)) { return None; }
+            let meta = entry.metadata().ok()?;
+            meta.is_file().then_some((meta.modified().unwrap_or(SystemTime::UNIX_EPOCH), path))
+        }).collect();
+        projects.sort_by_key(|p| std::cmp::Reverse(p.0));
+        for (saved, path) in projects {
+            let Ok(snapshot) = Snapshot::claim(path) else { continue };
+            let project = &snapshot.path;
+            if !project.is_file() { continue; }
+            let original = file::recovery_original(project, &project.with_extension("path"));
+            let name = file::load(project).map(|p| p.name).unwrap_or_else(|_| "Untitled".into());
+            self.autosave.offered = Some(snapshot);
+            self.offer_recovery(Recovery { name, original, saved });
+            break;
+        }
     }
 
     /// Say unsaved work was found, with buttons to recover or discard it. File has the same
@@ -125,21 +177,24 @@ impl State {
     }
 
     pub fn recover(&mut self) {
-        if !self.autosave.enabled {
-            return;
-        }
+        if !self.autosave.enabled || !self.tab_ready() { return; }
+        let Some(snapshot) = self.autosave.offered.as_ref() else { return };
         let Some(r) = self.recovery.take() else { return };
-        let Some((project, _)) = kept() else { return };
-        let dir = r.original.as_deref().and_then(|o| file::folder(o).ok()).or_else(|| file::folder(&project).ok()).unwrap_or_default();
-        match file::read_in(&project, &dir) {
+        let project = &snapshot.path;
+        let dir = r.original.as_deref().and_then(|o| file::folder(o).ok()).or_else(|| file::folder(project).ok()).unwrap_or_default();
+        match file::read_in(project, &dir) {
             Ok((p, _)) => {
                 let missing = daw_session::missing_files(&p);
+                if self.history.dirty() || self.path.is_some() || !self.project.tracks.is_empty() {
+                    self.new_tab();
+                }
                 self.replace_project(p, r.original);
                 self.missing = crate::views::missing::Missing::new(missing);
                 self.history.touch();
-                // Another crash before the next save must still be recoverable.
-                self.autosave.recovered = true;
+                // Reuse this claimed file so even another immediate crash is recoverable.
+                self.autosave.tab.snapshot = self.autosave.offered.take();
                 self.notice = Some("Recovered unsaved changes. Save to keep them.".into());
+                self.check_recovery();
             }
             Err(e) => {
                 self.notice = Some(format!("Could not recover: {e}"));
@@ -150,7 +205,8 @@ impl State {
 
     pub fn discard_recovery(&mut self) {
         if self.recovery.take().is_some() && self.autosave.enabled {
-            remove(kept());
+            if let Some(snapshot) = self.autosave.offered.take() { snapshot.discard(); }
+            self.check_recovery();
         }
     }
 }
@@ -158,27 +214,20 @@ impl State {
 #[derive(Debug, Default)]
 pub struct Autosave {
     pub enabled: bool,
-    paused: bool,
-    stale: bool,
-    recovered: bool,
-    revision: Option<u64>,
-    at: Option<Instant>,
-    /// The revision being written on a thread, which says whether it was.
-    saving: Option<(u64, std::sync::mpsc::Receiver<bool>)>,
+    pub(crate) tab: TabSave,
+    offered: Option<Arc<Snapshot>>,
+    #[cfg(test)]
+    root: Option<PathBuf>,
 }
 
 impl Autosave {
-    fn release_recovered(&mut self) {
-        if std::mem::take(&mut self.recovered) { remove(kept()); }
+    fn directory(&self) -> Option<PathBuf> {
+        #[cfg(test)]
+        if let Some(dir) = &self.root { return Some(dir.clone()); }
+        Some(crate::dirs::data()?.join("autosave"))
     }
 
-    pub(crate) fn replaced(&mut self) {
-        // Revisions restart at zero in every project.
-        self.stale = self.saving.is_some();
-        self.at = None;
-        if self.revision.take().is_some() { remove(files()); }
-        self.recovered = false;
-    }
+    pub(crate) fn replaced(&mut self) { self.tab.clear(); }
 }
 
 /// "3 minutes ago" and the like.
@@ -198,35 +247,124 @@ pub fn ago(t: SystemTime) -> String {
 mod tests {
     use super::*;
 
+    fn instance(dir: &Path) -> State {
+        let mut state = State::new();
+        state.autosave.enabled = true;
+        state.autosave.root = Some(dir.to_owned());
+        state
+    }
+
+    fn wait_for(s: &mut State, ready: impl Fn(&State) -> bool) {
+        let start = Instant::now();
+        loop {
+            s.autosave_tick();
+            if ready(s) { return; }
+            assert!(start.elapsed() < Duration::from_secs(10), "autosave timed out: {:?}", s.notice);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
     #[test]
     fn disconnected_workers_allow_another_autosave() {
         let mut state = State::new();
+        state.history.touch();
         let (tx, rx) = std::sync::mpsc::channel();
-        state.autosave.saving = Some((1, rx));
+        state.autosave.tab.saving = Some((1, rx));
         drop(tx);
-        state.autosave_tick();
-        assert!(state.autosave.saving.is_none());
-        assert!(state.autosave.revision.is_none());
+        assert!(state.autosave.tab.due(&state.history, &mut state.notice));
+        assert!(state.autosave.tab.saving.is_none());
+        assert!(state.autosave.tab.revision.is_none());
+        assert!(state.notice.is_some());
+    }
+
+    #[test]
+    fn a_switch_flushes_newer_edits_and_a_second_instance_cannot_claim_live_tabs() {
+        let dir = daw_core::scratch::path("parked-autosaves");
+        let mut s = instance(&dir);
+        s.project.name = "Before".into();
+        s.add_track();
+        s.autosave_tick();
+        let first = s.autosave.tab.snapshot.as_ref().unwrap().path.clone();
+        s.project.name = "First".into();
+        s.add_track();
+        s.new_tab();
+        s.project.name = "Second".into();
+        s.add_track();
+        wait_for(&mut s, |s| s.autosave.tab.revision.is_some() && file::load(&first).is_ok_and(|p| p.name == "First"));
+        let second = s.autosave.tab.snapshot.as_ref().unwrap().path.clone();
+        assert_ne!(first, second);
+        let mut other = instance(&dir);
+        other.check_recovery();
+        assert!(other.recovery.is_none());
+        s.switch_tab(0);
+        assert_eq!(s.autosave.tab.snapshot.as_ref().unwrap().path, first);
+        s.history.mark_saved();
+        wait_for(&mut s, |_| !first.exists());
+        assert!(second.exists());
+        drop(s);
+        other.check_recovery();
+        assert_eq!(other.recovery.as_ref().unwrap().name, "Second");
+        other.discard_recovery();
+        assert!(!second.exists());
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
     fn another_crash_keeps_the_previous_unanswered_project() {
         let dir = daw_core::scratch::path("recover");
         std::fs::create_dir_all(&dir).unwrap();
-        let (auto, keep) = (dir.join("auto.daw"), dir.join("recovery.daw"));
-        let (old, path) = (dir.join("auto.path"), dir.join("recovery.path"));
+        let (auto, keep) = (dir.join("autosave.daw"), dir.join("recovery.daw"));
         let mut p = daw_core::Project { name: "First".into(), ..Default::default() };
-        file::save_copy(&p, &auto).unwrap();
-        std::fs::write(&old, "prior.daw").unwrap();
-        promote(&auto, &old, &keep, &path).unwrap();
-        assert_eq!(file::recovery_original(&keep, &path), Some("prior.daw".into()));
+        file::save_copy(&p, &keep).unwrap();
+        std::fs::write(keep.with_extension("path"), "prior.daw").unwrap();
         p.name = "Second".into();
         file::save_recovery(&p, &auto, None).unwrap();
-        promote(&auto, &old, &keep, &path).unwrap();
-        assert_eq!(file::recovery_original(&keep, &path), None);
-        assert_eq!(file::load(&keep).unwrap().name, "Second");
-        let archive = std::fs::read_dir(&dir).unwrap().flatten().find(|f| f.file_name().to_string_lossy().starts_with("recovery-")).unwrap();
-        assert_eq!(file::load(&archive.path()).unwrap().name, "First");
+        let mut s = instance(&dir);
+        s.check_recovery();
+        let first = s.recovery.as_ref().unwrap().name.clone();
+        s.recover();
+        assert!(s.history.dirty());
+        assert_eq!(s.project.name, first);
+        assert_ne!(s.recovery.as_ref().unwrap().name, first);
+        s.recover();
+        assert!(s.recovery.is_none());
+        assert_eq!(s.tabs.count(), 2);
+        assert!(s.history.dirty());
+        wait_for(&mut s, |s| s.autosave.tab.revision.is_some());
+        s.switch_tab(0);
+        wait_for(&mut s, |s| s.autosave.tab.revision.is_some());
+        // Both documents must still be offered after another unclean exit.
+        drop(s);
+        let mut s = instance(&dir);
+        let mut recovered = Vec::new();
+        s.check_recovery();
+        for _ in 0..2 {
+            let r = s.recovery.as_ref().unwrap();
+            recovered.push((r.name.clone(), r.original.clone()));
+            s.discard_recovery();
+        }
+        assert!(recovered.contains(&("First".into(), Some("prior.daw".into()))));
+        assert!(recovered.contains(&("Second".into(), None)));
+        assert!(s.recovery.is_none());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn in_flight_worker_only_clears_its_own_snapshot_after_close() {
+        let dir = daw_core::scratch::path("closing-save");
+        let writer = Snapshot::new(&dir).unwrap();
+        let path = writer.path.clone();
+        let mut s = instance(&dir);
+        s.autosave.tab.snapshot = Some(writer.clone());
+        s.new_project();
+        let live = Snapshot::new(&dir).unwrap();
+        file::save_copy(&s.project, &live.path).unwrap();
+        file::save_copy(&s.project, &path).unwrap();
+        assert!(path.exists());
+        drop(writer);
+        assert!(!path.exists() && live.path.exists());
+        live.discard();
+        drop(live);
         std::fs::remove_dir_all(dir).unwrap();
     }
 }

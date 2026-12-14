@@ -1684,6 +1684,7 @@ impl State {
     }
 
     pub fn open_path(&mut self, path: &Path) {
+        if self.activate_path(path) { return; }
         if self.history.dirty() {
             self.new_tab();
             if self.history.dirty() { return; }
@@ -1796,6 +1797,7 @@ impl State {
     pub fn open_in_tab(&mut self, tx: &mut Tx) {
         tx.open_file(dialog("Open project in new tab", self.path.as_deref()), |s: &mut State, r, _| {
             if let Some(path) = s.chosen(r) {
+                if s.activate_path(&path) { return; }
                 let old = s.tabs.count();
                 s.new_tab();
                 if s.tabs.count() > old { s.open_path(&path); }
@@ -2976,6 +2978,17 @@ pub fn run(options: Options) {
             ("layout-save", |s| {
                 crate::demo::items(s);
                 s.layout_name = Some(rune_ui::TextEdit::new("Two screens"));
+            }),
+            ("project-tabs", |s| {
+                crate::demo::items(s);
+                s.project.name = "Drum edit".into();
+                s.new_tab();
+                crate::demo::items(s);
+                s.project.name = "Guitar edit".into();
+                s.settings.panels_in_windows = Some(true);
+                s.settings.clip_shine = Some(60);
+                crate::views::performance::demo(s);
+                s.perf.sidebar = true;
             }),
             ("performance", |s| {
                 crate::demo::items(s);
