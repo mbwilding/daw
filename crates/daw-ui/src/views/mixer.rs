@@ -10,6 +10,8 @@ pub const FADER_H: f32 = 196.0;
 const DOCK_FADER_H: f32 = 110.0;
 /// How tall the docked mixer must be to show the routing band, sends and every insert.
 const ROOMY_H: f32 = 560.0;
+/// Keep routing available below the editing toolbar, with fewer visible inserts.
+const ROUTING_H: f32 = 472.0;
 /// Below this a fader is too short for its dB scale to read.
 const SCALE_MIN_H: f32 = 150.0;
 
@@ -45,8 +47,8 @@ impl Geo {
     /// Docked under the arrange view: laid out as in a window of its own when the panel is
     /// tall enough, and trimmed to the faders when it isn't.
     pub fn docked(size: Option<[f32; 2]>, fader_h: Option<f32>, tracks: usize) -> Self {
-        if size.is_some_and(|[_, h]| h >= ROOMY_H) {
-            return Geo { from: DragFrom::Dock, ..Geo::fit(size, fader_h, tracks) };
+        if let Some([_, h]) = size && h >= ROUTING_H {
+            return Geo { from: DragFrom::Dock, inserts: if h < ROOMY_H { 2 } else { 4 }, ..Geo::fit(size, fader_h, tracks) };
         }
         let tight = size.is_some_and(|[_, h]| h < 300.0);
         Geo { fader_h: fader_h.unwrap_or(DOCK_FADER_H).max(40.0), from: DragFrom::Dock, inserts: if tight { 0 } else { 2 }, sends: false, ..Geo::fit(size, None, tracks) }

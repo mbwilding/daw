@@ -41,6 +41,23 @@ fn on_screen(f: &Frame) -> bool {
 }
 
 impl State {
+    pub fn separate_panels(&self) -> bool {
+        // Headless snapshots have no secondary windows.
+        self.settings.panels_in_windows.unwrap_or_else(crate::app::windowed)
+    }
+
+    pub fn toggle_panel_mode(&mut self) {
+        let separate = !self.separate_panels();
+        self.settings.panels_in_windows = Some(separate);
+        self.settings.hide_dock = false;
+        self.pending_panel = None;
+        self.perf.sidebar = false;
+        if !separate && self.is_floating(self.dock) {
+            self.dock_panel(self.dock);
+        }
+        self.save_settings();
+    }
+
     pub fn is_floating(&self, p: Panel) -> bool {
         self.settings.floating.contains(&p)
     }
@@ -71,6 +88,8 @@ impl State {
     pub fn panel_shown(&self, p: Panel) -> bool {
         if self.is_floating(p) {
             self.windows.iter().any(|(q, _)| *q == p)
+        } else if self.separate_panels() {
+            p == Panel::Performance && self.perf.sidebar
         } else {
             self.dock == p && !self.settings.hide_dock
         }
@@ -134,7 +153,7 @@ impl State {
             self.settings.floating.push(p);
             self.save_settings();
         }
-        if self.dock == p {
+        if self.dock == p && !self.separate_panels() {
             let next = self.docked().next().unwrap_or(p);
             self.dock = next;
         }
@@ -167,6 +186,7 @@ impl State {
             h.close();
         }
         self.settings.floating.retain(|q| *q != p);
+        self.settings.panels_in_windows = Some(false);
         self.show_dock(p);
         self.save_settings();
     }
@@ -196,6 +216,9 @@ impl State {
 
     /// Check the windows' frames now and then and save them when they've moved.
     pub fn windows_tick(&mut self, t: f64, tx: &mut Tx) {
+        if let Some(panel) = self.pending_panel.take() {
+            self.float_panel(panel, Some(tx));
+        }
         if !self.windows_opened {
             self.windows_opened = true;
             self.open_floating(tx);
@@ -343,7 +366,11 @@ fn close_request_at<const K: usize>(s: &mut State, _: &mut Tx) -> CloseResponse 
     s.remember_frames();
     s.windows.retain(|(q, _)| *q != p);
     s.settings.floating.retain(|q| *q != p);
-    s.dock = p;
+    if !s.separate_panels() {
+        s.dock = p;
+    } else if s.dock == p {
+        s.midi_focus = false;
+    }
     s.save_settings();
     CloseResponse::Close
 }
@@ -464,6 +491,24 @@ fn confirm_name(s: &mut State) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn panels_can_open_without_a_bottom_dock_and_return_to_it() {
+        let mut s = State::new();
+        s.settings.panels_in_windows = Some(true);
+        s.show_dock(Panel::Mixer);
+        assert_eq!(s.pending_panel.take(), Some(Panel::Mixer));
+        assert!(!s.panel_shown(Panel::Mixer));
+        s.show_dock(Panel::Performance);
+        assert_eq!(s.pending_panel, None);
+        assert!(s.perf_shown());
+        s.show_dock(Panel::Analyzer);
+        assert!(s.perf_shown());
+        s.pending_panel = None;
+        s.dock_panel(Panel::Fx);
+        assert!(!s.separate_panels());
+        assert!(s.panel_shown(Panel::Fx));
+    }
 
     #[test]
     fn floating_panels_pin_independently() {

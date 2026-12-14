@@ -81,7 +81,13 @@ The render dialog can also add a render to the queue, which keeps the project as
 
 Settings, autosaves and crash reports live in `%APPDATA%\daw` on Windows, `~/Library/Application Support/daw` on macOS and `~/.local/share/daw` on Linux. Put an empty file named `portable` next to the program to keep them in a `data` folder beside it instead. If daw ever panics it writes a report with a backtrace and the latest log to the `crashes` folder there, says so on the next start, and Help > Show crash reports opens the folder. Reports stay on your machine.
 
-## Scrollbars and panel height
+## Tool windows and scrolling
+
+Use **Panels** on the editing toolbar or **View → Panels** to open a tool or bring its window forward. Pin a window to keep it above other applications. Performance opens on the right so you can see the track list and the timeline together. Click a track to expand its effects, then click an effect to open that instance.
+
+Tools open in separate windows by default. To work in one window, turn off **View → Open tools in separate windows** or use the Dock button on a panel. Alt+D restores the bottom panel. Drag its edge up even when only the tabs are showing.
+
+The editing toolbar pairs each straight division with **T** for triplets. Open the grid value next to **Snap** for dotted timing. Reset, custom colors and the parent color switch stay visible when the palette scrolls. Search Preferences for **Clip shine** to adjust the highlight across all projects.
 
 Scrollbars stay visible on each axis where content extends beyond the viewport. Drag the thumb to move through a long list or across a wide editor. In the settings import window the actions stay in place while the choices scroll.
 

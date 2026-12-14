@@ -118,6 +118,9 @@ pub struct Settings {
     /// The panel under the arrange view shows only its tabs.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub hide_dock: bool,
+    /// Prefer individual tool windows. An explicit Dock command restores the bottom panel.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub panels_in_windows: Option<bool>,
     /// Duration of the master waveform. Unset uses three seconds.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub master_wave_seconds: Option<u8>,

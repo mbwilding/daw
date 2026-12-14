@@ -486,7 +486,8 @@ pub fn root(s: &State, z: Sizes) -> El {
                 .pl(z.chrome.leading + 16.0).pr(z.chrome.trailing + 16.0).center_y().child(text(s.project.name.clone()).font(NAME).color(TEXT_2()).truncate())))
             .child(el().grow(1.0).min_h(0.0).w_full().child(editor))
             .children(s.fx_picker.as_ref().filter(|p| p.window.is_none()).map(|p| fx_picker::view(s, p)))
-            .children(s.scan_progress.as_ref().map(|scan| scan_card(s, scan, 20.0)));
+            .children(s.scan_progress.as_ref().map(|scan| scan_card(s, scan, 20.0)))
+            .children(s.tabs.confirm.then(|| crate::project_tabs::confirmation(s)));
     }
     let body = row()
         .key("arrange-screen")
@@ -501,12 +502,14 @@ pub fn root(s: &State, z: Sizes) -> El {
                 .child(row().w_full().grow(1.0).min_h(arrange::LEAST_H).clip_rounded(0.0)
                     .child(row().key("timeline-host").grow(1.).min_w(0.).h_full()
                         .retained(&s.lives.timeline, move |s: &State, _| arrange::view(s, z.arrange_h))))
-                .child(dock::view(s, mixer::Geo::docked(z.dock, z.dock_fader_h, s.project.tracks.len()))))
+                .children((!s.separate_panels()).then(|| dock::view(s, mixer::Geo::docked(z.dock, z.dock_fader_h, s.project.tracks.len())))))
         .children((s.perf_shown() && !s.is_floating(crate::app::Dock::Performance)).then(|| {
             col().w((z.toolbar * 0.25).clamp(342.0, 480.0)).h_full().min_h(0.0).fill(SIDE())
                 .child(row().w_full().px(12.0).center_y().justify_between().child(crate::kit::label("Performance"))
                     .child(crate::kit::ghost_button("perf-close", crate::kit::icon::CLOSE, 26.0, "Close Performance")
-                        .on_press(|s: &mut State| s.toggle_dock())))
+                        .on_press(|s: &mut State| {
+                            if s.separate_panels() { s.perf.sidebar = false; } else { s.toggle_dock(); }
+                        })))
                 .child(performance::view(s))
         }));
     let mut root = el()

@@ -26,6 +26,7 @@ pub struct Perf {
     pub open: HashSet<Option<TrackId>>,
     /// List tracks in their order rather than busiest first.
     pub in_order: bool,
+    pub sidebar: bool,
 }
 
 impl Perf {
@@ -93,7 +94,7 @@ fn spark(history: &VecDeque<[f32; 2]>, color: Color) -> El {
 }
 
 fn tile(name: &str, value: String, color: Color, foot: El) -> El {
-    well().w(0.0).grow(1.0).min_w(0.0).gap(4.0).px(9.0).py(7.0).child(row().w_full().center_y().justify_between().child(label(name)).child(text(value).font(MONO_MID).color(color))).child(foot)
+    well().w(0.0).grow(1.0).min_w(0.0).gap(4.0).px(9.0).py(7.0).child(row().w_full().center_y().gap(6.0).justify_between().child(label(name).min_w(0.0).truncate()).child(text(value).font(MONO_MID).color(color))).child(foot)
 }
 
 fn note(s: String) -> El {
@@ -106,7 +107,7 @@ fn tiles(s: &State, p: &Performance) -> El {
     let block = ms(buffer, p.sample_rate);
     let load = tile("DSP load", percent(p.load), heat(p.load), spark(h, heat(p.load)));
     let worst = tile(
-        "Longest block",
+        "Peak DSP",
         percent(p.worst),
         heat(p.worst),
         col().w_full().gap(5.0).child(bar(p.worst, heat(p.worst)).key("perf-worst").w_full()).child(note(format!("Block budget {block}"))),

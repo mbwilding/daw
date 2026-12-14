@@ -64,10 +64,11 @@ impl State {
         self.fx_inside = None;
         self.fx_replace = None;
         self.fx_place = None;
-        self.show_dock(crate::app::Dock::Fx);
-        if add_if_empty && self.chain(owner).is_empty() {
-            self.open_fx_picker(owner, tx);
+        let empty = add_if_empty && self.chain(owner).is_empty();
+        if !empty || (!self.separate_panels() && !self.is_floating(crate::app::Dock::Fx)) {
+            self.show_dock(crate::app::Dock::Fx);
         }
+        if empty { self.open_fx_picker(owner, tx); }
     }
 
     pub fn open_fx_picker(&mut self, owner: Option<TrackId>, tx: &mut Tx) {

@@ -293,14 +293,16 @@ const TINTS: [&str; 9] = ["pooled", "track-label", "track-panel", "peaks-track",
 
 fn view_menu(s: &State) -> PopupMenu {
     let panels = PopupMenu::new()
-        .item(item("dock-mixer", "Mixer").checked(s.dock == Dock::Mixer))
-        .item(item("dock-analyzer", "Analyzer").checked(s.dock == Dock::Analyzer))
-        .item(item("dock-video", "Video").checked(s.dock == Dock::Video))
-        .item(item("dock-scripts", "Script panels").checked(s.dock == Dock::Scripts))
-        .item(item("dock-groups", "Track groups").checked(s.dock == Dock::Groups))
-        .item(item("dock-performance", "Performance").checked(s.dock == Dock::Performance))
-        .item(item("dock-matrix", "Routing matrix").checked(s.dock == Dock::Matrix));
-    let panels = if cfg!(debug_assertions) { panels.item(item("dock-console", "Console").checked(s.dock == Dock::Console)) } else { panels };
+        .item(item("dock-fx", "FX Chain").checked(s.panel_shown(Dock::Fx)))
+        .item(item("dock-midi", "MIDI editor").checked(s.panel_shown(Dock::Midi)))
+        .item(item("dock-mixer", "Mixer").checked(s.panel_shown(Dock::Mixer)))
+        .item(item("dock-analyzer", "Analyzer").checked(s.panel_shown(Dock::Analyzer)))
+        .item(item("dock-video", "Video").checked(s.panel_shown(Dock::Video)))
+        .item(item("dock-scripts", "Script panels").checked(s.panel_shown(Dock::Scripts)))
+        .item(item("dock-groups", "Track groups").checked(s.panel_shown(Dock::Groups)))
+        .item(item("dock-performance", "Performance").checked(s.panel_shown(Dock::Performance)))
+        .item(item("dock-matrix", "Routing matrix").checked(s.panel_shown(Dock::Matrix)));
+    let panels = if cfg!(debug_assertions) { panels.item(item("dock-console", "Console").checked(s.panel_shown(Dock::Console))) } else { panels };
     PopupMenu::new()
         .item(item("toggle-master-track", "Master track").checked(!s.project.master.hide_in_arrange))
         .submenu("Track previews", PopupMenu::new()
@@ -316,8 +318,9 @@ fn view_menu(s: &State) -> PopupMenu {
         .separator()
         .item(item("toggle-track-colors", "Track colors").checked(!s.settings.hide_track_colors))
         .item(item("toggle-browser", "Browser").checked(!s.settings.hide_browser))
-        .item(item("toggle-dock", "Bottom panel").checked(!s.settings.hide_dock))
-        .submenu("Bottom panel shows", panels)
+        .submenu("Panels", panels)
+        .item(item("separate-panels", "Open tools in separate windows").checked(s.separate_panels()))
+        .item(item("toggle-dock", "Bottom panel").checked(!s.separate_panels() && !s.settings.hide_dock))
         .submenu("Panels in windows", crate::windows::float_menu(s))
         .submenu("Layouts", crate::windows::menu(s))
         .separator()
@@ -749,6 +752,7 @@ pub enum Cmd {
     ModelFolder,
     CenterPlayhead,
     ToggleDock,
+    SeparatePanels,
     ToggleTempo,
     TogglePreview { parent: bool, midi: bool },
     Automation,
@@ -1285,6 +1289,9 @@ impl Cmd {
             "center-playhead" => Cmd::CenterPlayhead,
             "toggle-browser" => Cmd::ToggleBrowser,
             "toggle-dock" => Cmd::ToggleDock,
+            "separate-panels" => Cmd::SeparatePanels,
+            "dock-fx" => Cmd::Dock(Dock::Fx),
+            "dock-midi" => Cmd::Dock(Dock::Midi),
             "toggle-master-audio-preview" => Cmd::TogglePreview { parent: false, midi: false },
             "toggle-master-midi-preview" => Cmd::TogglePreview { parent: false, midi: true },
             "toggle-parent-audio-preview" => Cmd::TogglePreview { parent: true, midi: false },
@@ -1901,7 +1908,9 @@ pub fn run(s: &mut State, cmd: Cmd) -> Ran {
             s.save_settings();
         }
         Cmd::ToggleBrowser => s.toggle_browser(),
+        Cmd::ToggleDock if s.separate_panels() => s.toggle_panel_mode(),
         Cmd::ToggleDock => s.toggle_dock(),
+        Cmd::SeparatePanels => s.toggle_panel_mode(),
         Cmd::ToggleTempo => s.toggle_tempo(),
         Cmd::TogglePreview { parent, midi } => {
             let hide = match (parent, midi) {

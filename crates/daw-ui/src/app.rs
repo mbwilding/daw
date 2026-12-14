@@ -224,6 +224,7 @@ pub struct State {
     pub popup: Option<rune_ui::PopupMenuRequest>,
     pub menu_sources: views::menus::Sources,
     pub windows_opened: bool,
+    pub pending_panel: Option<Dock>,
     pub frames_checked: f64,
     /// The name a layout is being saved under, while asking for it.
     pub layout_name: Option<TextEdit>,
@@ -710,6 +711,7 @@ impl State {
             popup: None,
             menu_sources: Default::default(),
             windows_opened: false,
+            pending_panel: None,
             frames_checked: 0.0,
             layout_name: None,
             spare_edit: TextEdit::new(""),
@@ -1271,14 +1273,27 @@ impl State {
     }
 
     pub fn toggle_dock(&mut self) {
+        if self.separate_panels() {
+            self.toggle_panel_mode();
+            return;
+        }
         self.settings.hide_dock = !self.settings.hide_dock;
         self.save_settings();
     }
 
     /// Show a panel under the arrange view, unfolding it if it was folded away.
     pub fn show_dock(&mut self, dock: Dock) {
+        if dock == Dock::Performance && self.separate_panels() && !self.is_floating(dock) {
+            self.perf.sidebar = true;
+            return;
+        }
+        self.midi_focus = dock == Dock::Midi;
+        if self.is_floating(dock) || (self.separate_panels() && dock != Dock::Performance) {
+            if self.separate_panels() { self.dock = dock; }
+            self.pending_panel = Some(dock);
+            return;
+        }
         self.dock = dock;
-        self.midi_focus = true;
         if !dock.core() && !self.settings.dock_tabs.contains(&dock) {
             self.settings.dock_tabs.push(dock);
             self.save_settings();

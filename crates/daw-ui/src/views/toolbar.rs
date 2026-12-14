@@ -337,13 +337,24 @@ fn editing_tools(s: &State, width: f32, pad: f32) -> El {
         });
         row().padding(1.0).gap(1.0).radius(6.0).fill(fg(0.045)).children(pair)
     });
-    let room = width - 120.0 - 2.0 * pad;
+    let detached = s.separate_panels();
+    let room = width - 120.0 - 2.0 * pad - if detached { 96.0 } else { 0.0 };
     let grid_w = if colors { (room * 0.55).min(room - 150.0) } else { room };
     let buttons = kit::scroll_bar_x(row().key("grid-presets").w(grid_w.clamp(44.0, 603.0)).h_full()
         .scroll_x().scroll_edge_fade(8.0).center_y().gap(4.0).pb(6.0).children(divisions));
     row().key("editing-tools").w_full().px(pad).h(40.0).gap(8.0).center_y()
         .child(row().pb(6.0).child(snap_button(s))).child(buttons)
         .children(colors.then(|| super::track_colors::view(s).cache()))
+        .children(detached.then(|| row().pb(6.0).child(kit::text_button("panels-menu", "Panels ▾", None)
+            .help("Open a tool or bring its window forward")
+            .on_press(|s: &mut State, tx: &mut rune_ui::Tx| {
+                use crate::app::Dock;
+                let menu = Dock::ALL.into_iter().filter(|p| s.panel_offered(*p))
+                    .fold(rune_ui::PopupMenu::new(), |m, p| m.item(rune_ui::PopupItem::new(p.id(), p.name()).checked(s.panel_shown(p))));
+                tx.popup_menu(menu, "panels-menu", |s: &mut State, id: Option<&str>, _| {
+                    if let Some(panel) = id.and_then(Dock::parse) { s.show_dock(panel); }
+                });
+            }))))
 }
 
 pub fn view(s: &State, width: f32, chrome: rune_ui::ChromeInsets) -> El {
