@@ -1,11 +1,17 @@
 use crate::{app::State, kit, theme::*};
 use daw_core::{Input, instrument::note_name};
-use rune_ui::{El, PopupItem, PopupMenu, el, row, text};
+use rune_ui::{Cx, El, PopupItem, PopupMenu, SharedWindowSpec, Tx, WindowHandle, WindowOptions, col, el, row, text};
+
+const DEFAULT_TOLERANCE: u8 = 1;
+const PIN: kit::icon::Icon = kit::icon::Icon { paths: &["M8 3h8M9 3v7l-4 5h14l-4-5V3M12 15v6"], filled: false };
+const LEFT: kit::icon::Icon = kit::icon::Icon { paths: &["M16 5L5 12l11 7z"], filled: true };
 
 pub(crate) const WIDTH: f32 = 148.0;
 
 #[derive(Default)]
 pub(crate) struct Tuner {
+    window: Option<WindowHandle>,
+    pinned: bool,
     in_tune: bool,
     worker: Option<Worker>,
     note: Option<i32>,
@@ -47,6 +53,7 @@ impl State {
         self.settings.tuner_enabled && !self.settings.hide_tuner
     }
     fn enable_tuner(&mut self, on: bool) {
+        if !on { self.tuner.close(); }
         self.settings.tuner_enabled = on;
         if on {
             self.settings.hide_tuner = false;
@@ -73,7 +80,7 @@ impl State {
             let reference = self.settings.tuner_reference.unwrap_or(440).clamp(430, 450);
             let changed = self.tuner.poll(self.engine.as_ref(), self.settings.tuner_input.unwrap_or(0), reference, t);
             let cents = self.tuner.pitch.zip(self.tuner.note).map(|(hz, n)| 100.0 * (69.0 + 12.0 * (hz / reference as f32).log2() - n as f32));
-            return changed | self.tuner.update_lock(cents, self.settings.tuner_tolerance.unwrap_or(2));
+            return changed | self.tuner.update_lock(cents, self.settings.tuner_tolerance.unwrap_or(DEFAULT_TOLERANCE));
         }
         if self.tuner.from.is_some() {
             self.tuner.reset();
@@ -91,6 +98,16 @@ fn shown_cents(c: f32) -> f32 {
 }
 
 impl Tuner {
+    fn close(&mut self) {
+        if let Some(handle) = self.window.take() { handle.close(); }
+        self.pinned = false;
+    }
+
+    fn pin(&mut self) {
+        self.pinned = !self.pinned;
+        if let Some(handle) = &self.window { handle.set_always_on_top(self.pinned); }
+    }
+
     pub(crate) fn demo_note(&mut self) {
         self.pitch=Some(20.615);
         self.note=Some(16);
@@ -100,7 +117,8 @@ impl Tuner {
 
     fn update_lock(&mut self, cents: Option<f32>, tolerance: u8) -> bool {
         let was = self.in_tune;
-        let threshold = tolerance.min(25) as f32 + if was && tolerance > 0 { 1.0 } else { 0.0 };
+        let hold = match tolerance { 0 => 0.0, 1 => 0.2, _ => 1.0 };
+        let threshold = tolerance.min(25) as f32 + if was { hold } else { 0.0 };
         self.in_tune = cents.is_some_and(|c| shown_cents(c).abs() <= threshold);
         was != self.in_tune
     }
@@ -177,7 +195,7 @@ fn choices(s: &State) -> PopupMenu {
     } else if selected >= count {
         menu = menu.item(PopupItem::new("missing", format!("{} unavailable", label(s, selected))).enabled(false));
     }
-    let tolerance = s.settings.tuner_tolerance.unwrap_or(2).min(25);
+    let tolerance = s.settings.tuner_tolerance.unwrap_or(DEFAULT_TOLERANCE).min(25);
     let window =
         (0u8..=25).fold(PopupMenu::new(), |m, i| m.item(PopupItem::new(format!("tol-{i}"), format!("\u{b1}{i} cents")).checked(i == tolerance)));
     let calibration =
@@ -212,10 +230,7 @@ fn choose(s: &mut State, id: &str) {
     }
 }
 
-pub(crate) fn view(s: &State) -> Option<El> {
-    if s.settings.hide_tuner {
-        return None;
-    }
+fn reading(s: &State) -> (Option<u8>, Option<f32>, rune_ui::Color) {
     let t = &s.tuner;
     let enabled = s.tuning();
     let input = s.settings.tuner_input.unwrap_or(0);
@@ -231,6 +246,94 @@ pub(crate) fn view(s: &State) -> Option<El> {
         None if enabled => CYAN(),
         _ => DIM(),
     };
+    (note, cents, color)
+}
+
+fn expand(s: &mut State, tx: &mut Tx) {
+    if !s.tuning() { s.enable_tuner(true); }
+    if let Some(window) = &s.tuner.window {
+        window.focus();
+        return;
+    }
+    let mut options = WindowOptions::default();
+    options.min_size = Some((380.0, 236.0));
+    let spec = SharedWindowSpec::new("tuner-window", "Tuner", (564.0, 288.0), expanded)
+        .options(options)
+        .centered()
+        .on_key_capture(|s, key, _| {
+            if key.key != rune_ui::Key::Escape { return false; }
+            s.tuner.close();
+            true
+        })
+        .on_close(|s, _| {
+            s.tuner.window = None;
+            s.tuner.pinned = false;
+        });
+    s.tuner.window = Some(tx.open_shared_window(spec));
+}
+
+fn arrows(cents: Option<f32>, locked: bool) -> (bool, bool) {
+    (cents.is_some_and(|c| locked || c < 0.0), cents.is_some_and(|c| locked || c > 0.0))
+}
+
+fn gauge(width: f32, height: f32, cents: Option<f32>, color: rune_ui::Color) -> El {
+    let needle = if height > 20.0 { 5.0 } else { 4.0 };
+    row().size(width, height).justify_between().center_y()
+        .children((-10i32..=10).map(|i| el().w(if i == 0 { 2.0 } else { 1.0 })
+            .h(height * if i % 5 == 0 { 0.94 } else { 0.43 }).fill(if i == 0 { color } else { fg(0.25) })))
+        .children(cents.map(|c| el().absolute((width - needle) * (0.5 + c.clamp(-50.0, 50.0) / 100.0), 0.0)
+            .size(needle, height).radius(1.5).fill(color).box_shadow(glow(color, 4.0, 0.7))))
+}
+
+fn expanded(s: &State, cx: &mut Cx<State>) -> El {
+    crate::app::theme_for(s, cx);
+    let (w, h) = cx.window_size();
+    let width = (w - 48.0).max(100.0);
+    let size = (h * 0.26).clamp(44.0, 120.0).min(width * 0.17);
+    let (note, cents, color) = reading(s);
+    let (raise, lower) = arrows(cents, s.tuner.in_tune);
+    let light = |on| if on { hex(0x48E68A) } else { fg(0.12) };
+    let reference = s.settings.tuner_reference.unwrap_or(440).clamp(430, 450);
+    let tolerance = s.settings.tuner_tolerance.unwrap_or(DEFAULT_TOLERANCE).min(25);
+    let pin = s.tuner.pinned;
+    let input = s.settings.tuner_input.unwrap_or(0);
+    let channel = if s.engine.as_ref().is_some_and(|e| input < e.input_channels()) { label(s, input) } else { "No input".into() };
+    let value = match (s.tuner.pitch, cents) {
+        (Some(hz), Some(c)) => format!("{hz:.2} Hz    {c:+.1} ct"),
+        _ => "Waiting for signal".into(),
+    };
+    let header = row().w_full().center_y().gap(10.0)
+        .child(text(channel).font(NAME).color(TEXT_2()).grow(1.0).min_w(0.0).truncate())
+        .child(text(format!("A4 {reference} Hz   \u{b1}{tolerance} ct")).font(SMALL).color(DIM()))
+        .child(row().radius(7.0).fill(if pin { CYAN().alpha(0.18) } else { fg(0.04) })
+            .child(kit::ghost_button("tuner-pin", PIN, 30.0, if pin { "Unpin tuner" } else { "Pin tuner on top" })
+                .on_press(|s: &mut State| s.tuner.pin())));
+    let marks = row().w(width).justify_between().children(["-50", "-25", "0", "+25", "+50"].map(|n| text(n).font(MONO).color(DIM())));
+    let face = row().center_y().gap(size * 0.2)
+        .child(kit::icon::PLAY.el(size * 0.68, light(raise)).key("tuner-raise"))
+        .child(row().w(size * 2.5).center().child(text(note.map(note_name).unwrap_or_else(|| "--".into()))
+            .key("tuner-large-note").font(rune_ui::TextStyle::new(size, 650.0).mono()).color(color)))
+        .child(LEFT.el(size * 0.68, light(lower)).key("tuner-lower"));
+    col().key("root").w_full().h_full().fill(BG()).px(24.0).py(12.0)
+        .child(header)
+        .child(col().w_full().grow(1.0).center().gap(6.0)
+            .child(marks).child(gauge(width, (h * 0.14).clamp(24.0, 72.0), cents, color).key("tuner-large-gauge"))
+            .child(face).child(text(value).font(MONO_MID).color(TEXT_2())))
+        .on_window_focus(|s: &mut State, focused, _| {
+            if !focused && !s.tuner.pinned { s.tuner.close(); }
+        })
+}
+
+pub(crate) fn view(s: &State) -> Option<El> {
+    if s.settings.hide_tuner {
+        return None;
+    }
+    let (note, cents, color) = reading(s);
+    let t = &s.tuner;
+    let enabled = s.tuning();
+    let input = s.settings.tuner_input.unwrap_or(0);
+    let available = s.engine.as_ref().is_some_and(|e| input < e.input_channels());
+    let reference = s.settings.tuner_reference.unwrap_or(440).clamp(430, 450);
     let detail = if !enabled {
         "Off".into()
     } else if !available {
@@ -253,20 +356,13 @@ pub(crate) fn view(s: &State) -> Option<El> {
             .child(kit::dot(color, 5.0))
             .child(text(if enabled && !available { "No input" } else { "Tuner" }).font(NAME).color(color))
     };
-    let scale = row()
-        .size(WIDTH - 20.0, 14.0)
-        .justify_between()
-        .center_y()
-        .children((-10i32..=10).map(|i| el().w(1.0).h(if i % 5 == 0 { 13.0 } else { 6.0 }).fill(if i == 0 { color } else { fg(0.25) })))
-        .children(cents.map(|c| {
-            el().absolute(62.0 + c.clamp(-50.0, 50.0) * 1.24, 0.0).size(4.0, 14.0).radius(1.5).fill(color).box_shadow(glow(color, 4.0, 0.7))
-        }));
+    let scale = gauge(WIDTH - 20.0, 14.0, cents, color);
     Some(rune_ui::col().key("tuner").size(WIDTH, crate::views::toolbar::READOUT_H).center().gap(4.0).fill(WELL()).hover_fill(fg(0.07))
         .radius(11.0).border(1.0,if enabled {color.alpha(0.4)}else{fg(0.07)})
         .role("button").label(format!("Tuner · {detail}"))
-        .help(format!("Tuner · {detail} · A4 {reference} Hz\nLeft is flat, right is sharp. Click to switch on or off. Right-click for input and calibration."))
+        .help(format!("Tuner · {detail} · A4 {reference} Hz\nLeft is flat, right is sharp. Click to expand. Right-click for input and calibration."))
         .child(face).child(scale)
-        .on_press(|s:&mut State|s.toggle_tuner())
+        .on_press(expand)
         .on_secondary_press(|s:&mut State,at,tx:&mut rune_ui::Tx|{
             tx.popup_menu(choices(s),at,|s:&mut State,picked,_|if let Some(id)=picked {choose(s,id)});
         }))
@@ -276,12 +372,44 @@ pub(crate) fn view(s: &State) -> Option<El> {
 mod tests {
     use super::*;
     #[test]
-    fn green_range_is_adjustable_with_one_cent_of_hysteresis() {
+    fn expanded_tuner_points_toward_the_target_and_pins_until_closed() {
+        assert_eq!(arrows(None, false), (false, false));
+        assert_eq!(arrows(Some(-4.0), false), (true, false));
+        assert_eq!(arrows(Some(4.0), false), (false, true));
+        assert_eq!(arrows(Some(0.2), true), (true, true));
+        for size in [(380.0, 236.0), (564.0, 288.0), (1100.0, 640.0)] {
+            let mut s = State::new();
+            s.tuner.demo_note();
+            let mut rt = rune_ui::Runtime::new(s, expanded, size, rune_ui::Env::new(true, 1.0));
+            rt.frame(0.0);
+            rt.frame(0.1);
+            let rect = |id: &str| crate::cursor::rect(&rt, id);
+            let gauge = rect("tuner-large-gauge");
+            let note = rect("tuner-large-note");
+            let left = rect("tuner-raise");
+            let right = rect("tuner-lower");
+            assert!(gauge[1] + gauge[3] <= note[1]);
+            assert!(left[0] + left[2] <= note[0] && note[0] + note[2] <= right[0]);
+            assert!((note[0] + note[2] / 2.0 - size.0 / 2.0).abs() < 2.0);
+            let mut clock = 0.2;
+            crate::cursor::click_with(&mut rt, "tuner-pin", Default::default(), &mut clock);
+            rt.window_focus(false);
+            assert!(rt.state.tuner.pinned);
+            rt.state.tuner.close();
+            assert!(!rt.state.tuner.pinned);
+        }
+    }
+
+    #[test]
+    fn green_range_is_adjustable_with_hysteresis() {
         let mut t = Tuner::default();
         assert!(t.update_lock(Some(-0.049), 0));
         assert!(t.in_tune);
         assert!(t.update_lock(Some(0.051), 0));
         assert!(!t.in_tune);
+        assert!(t.update_lock(Some(1.0), DEFAULT_TOLERANCE));
+        assert!(!t.update_lock(Some(1.2), DEFAULT_TOLERANCE));
+        assert!(t.update_lock(Some(1.3), DEFAULT_TOLERANCE));
         assert!(!t.update_lock(Some(2.1), 2));
         assert!(t.update_lock(Some(-2.0), 2));
         assert!(!t.update_lock(Some(2.9), 2));

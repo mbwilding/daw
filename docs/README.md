@@ -149,6 +149,8 @@ Startup loads the cached catalog and checks for changes in the background. Faile
 
 ## Plugins in their own process
 
+On 64-bit Windows, the original POD Farm 2 and Elements VST2 files use a separate process with a legacy address layout during scanning, preview and playback. This avoids a crash in Line 6 TWXY 5.34. Only these workers opt out of high-entropy address allocation. The main application and other plugin processes keep their normal settings. Use **Retry failed** once if the plugins failed in a previous version.
+
 Own process, in a plugin's FX panel, runs it in a `daw plugin-host` process of its own, so if it crashes the rest of the app keeps going: its sound passes by untouched, the rack marks it crashed, and Start it again brings it back from its saved settings. Its window opens from that process. Audio crosses in shared memory, and a block it doesn't finish in time also passes by dry rather than holding up the others; renders wait for it. Over MCP, it's the `sandboxed` field of a plugin in an FX slot, and get_state reports `own_process` and `crashed`.
 
 ## JS effects
@@ -390,9 +392,9 @@ Ctrl-click (⌘ on macOS) items to pick several, Shift-click for every item betw
 
 Right-click **Tuner** in the top bar to pick a hardware input. Play one string or sing one sustained note. There is no need to arm a track or turn on monitoring. The tuner reads the signal before effects. Negative cents and a needle to the left mean flat. Positive cents and a needle to the right mean sharp. Hover for the frequency in Hz.
 
-Green means in tune. Red means outside the target range. Right-click and choose **In tune** to set the tolerance from 0 through 25 cents in whole-cent steps. At zero the display must read 0.0 ct to turn green. The default is ±2 cents. At nonzero settings the indicator stays green for one extra cent before turning red. Try ±5 or ±10 for vocals with vibrato. The same menu sets A4 from 430 to 450 Hz, defaulting to 440 Hz.
+Green means in tune. Red means outside the target range. Right-click and choose **In tune** to set the tolerance from 0 through 25 cents in whole-cent steps. At zero the display must read 0.0 ct to turn green. The default is ±1 cent. The indicator stays green for an extra 0.2 cents at this setting and one extra cent at wider settings. Try ±5 or ±10 for vocals with vibrato. The same menu sets A4 from 430 to 450 Hz, defaulting to 440 Hz.
 
-Click to switch the tuner on or off. Right-click > **Off** stops analysis and keeps the control visible. **Hide tuner** stops analysis and removes it. Restore the control from **Options > Show tuner in top bar**. These choices and the selected channel are saved with the app across projects.
+Click the tuner to enable it and open a resizable window. Drag the title bar to another screen. The lit arrow points toward the target pitch. Both arrows light in tune. Click away to dismiss, or pin the window to keep it on top. Escape closes the window. Right-click > **Off** stops analysis and keeps the control visible. **Hide tuner** stops analysis and removes it. Restore the control from **Options > Show tuner in top bar**. These choices and the selected channel are saved with the app across projects.
 
 Let very low strings ring for several cycles after the pick attack. The tuner waits for consistent readings and holds briefly through dropouts. Chords, strong background noise and overlapping voices can give misleading results.
 
