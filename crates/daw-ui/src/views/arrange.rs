@@ -98,6 +98,25 @@ fn heights(s: &State, rows: &[TrackId]) -> Vec<f32> {
     rows.iter().map(|&id| s.project.track(id).map_or(ROW_H, |t| RowLayout::of(s, t).track_h)).collect()
 }
 
+/// The floating panel follows the pointer in pixels. Count the midpoint of
+/// each remaining row it passes, skipping the folder subtree moving with it.
+pub(super) fn drag_place(s: &State, r: &daw_core::Routing, rows: &[TrackId], id: TrackId, dy: f32) -> (f32, f32) {
+    let height = |id| r.track(id).map_or(ROW_H, |t| RowLayout::of(s, t).track_h);
+    let start: f32 = rows.iter().copied().take_while(|&t| t != id).map(height).sum();
+    let mut y = (start + dy).max(0.0);
+    let mut place = 0.0;
+    for &other in rows.iter().filter(|t| !super::carried(r, id)(t)) {
+        let h = height(other).max(1.0);
+        if y < h {
+            place += y / h;
+            break;
+        }
+        place += 1.0;
+        y -= h;
+    }
+    (start + dy + r.track(id).map_or(0.0, spacer_h), place)
+}
+
 /// The row under a point `dy` below the middle of row `from`, among rows `heights` tall.
 fn row_at(heights: &[f32], from: usize, dy: f32) -> usize {
     let top: f32 = heights[..from.min(heights.len())].iter().sum();
@@ -164,11 +183,23 @@ fn magnify(s: &mut State, e: MagnifyEvent, tx: &mut Tx) -> bool {
     true
 }
 
+/// Over the controls the wheel navigates the track list. Keep modified and
+/// horizontal gestures consistent with the timeline.
+fn panel_wheel(s: &mut State, mut e: WheelEvent, tx: &mut Tx) -> bool {
+    if !e.mods.ctrl && !e.mods.cmd && !e.mods.shift && !e.mods.alt && e.dy.abs() >= e.dx.abs() {
+        tx.instant();
+        return s.wheel(0.0, crate::app::Wheel::Down(-e.dy), tx);
+    }
+    e.x = 0.0;
+    wheel(s, e, tx, false)
+}
+
 /// The pinned master is outside the rows scroller. Map the pointer into
 /// timeline coordinates and forward vertical swipes to the track list.
 pub(super) fn pinned_navigation(panel: El) -> El {
     panel.on_wheel(|s: &mut State, mut e: WheelEvent, tx: &mut Tx| {
-        e.x = (e.x - PANEL_W).max(0.);
+        if e.x < PANEL_W { return panel_wheel(s, e, tx); }
+        e.x -= PANEL_W;
         let dy = e.dy;
         wheel(s, e, tx, false) || s.wheel(0., crate::app::Wheel::Down(-dy), tx)
     })
@@ -951,11 +982,17 @@ fn header(s: &State, t: &Track, info: RowInfo) -> El {
             .truncate()
             .grow(1.0)
             .min_w(0.0)
+            .cursor(Cursor::Grab)
+            .help("Drag up or down to move. Drag right to nest under the track above or left to move out. Double click to rename.")
             .label(format!("{}: drag to move, double click to rename", t.name))
             .on_hover_change(move |s: &mut State, inside, _| s.name_hover = if inside { Some(id) } else { s.name_hover.filter(|&h| h != id) })
     };
 
-    let indent = (depth as f32 * 12.0).min(36.0);
+    let indent = (depth as f32 * 14.0).min(56.0);
+    let guides = (0..depth.min(4)).map(|k| {
+        let x = k as f32 * 14.0 + 8.0;
+        el().absolute(x, 0.0).w(2.0).h_full().fill(if k + 1 == depth.min(4) { color.alpha(0.65) } else { fg(0.18) })
+    });
     // Indent the title, keeping every switch aligned even in deep folders.
     let toggles = row()
         .gap(4.0)
@@ -1042,7 +1079,9 @@ fn header(s: &State, t: &Track, info: RowInfo) -> El {
             .child(text("Render").font(SMALL).color(VIOLET()))
     });
     let tall = base_h(t) >= 72.0;
-    let title = row().pl(indent).gap(6.0).center_y().child(lead).child(name).children(super::groups::marks(s, t)).children(frozen).children(freezing).children(rendered).child(crate::tighten::track_button(s, t).h(if tall { 24.0 } else { 18.0 }));
+    let title = row().pl(indent).gap(6.0).center_y().children(guides)
+        .children((depth > 0).then(|| el().absolute(indent - 6.0, if tall { 11.0 } else { 8.0 }).size(10.0, 2.0).fill(color.alpha(0.65))))
+        .child(lead).child(name).children(super::groups::marks(s, t)).children(frozen).children(freezing).children(rendered).child(crate::tighten::track_button(s, t).h(if tall { 24.0 } else { 18.0 }));
     let body = if tall {
         let readout = text("−∞")
             .key(format!("db-{}", id.0))
@@ -1076,10 +1115,7 @@ fn header(s: &State, t: &Track, info: RowInfo) -> El {
     row()
         .w(PANEL_W)
         .h_full()
-        .on_wheel(|s: &mut State, mut e: WheelEvent, tx: &mut Tx| {
-            e.x = 0.0;
-            wheel(s, e, tx, false)
-        })
+        .on_wheel(panel_wheel)
         .on_magnify(|s: &mut State, mut e: MagnifyEvent, tx: &mut Tx| {
             e.x = 0.0;
             magnify(s, e, tx)
@@ -4006,6 +4042,7 @@ pub fn view(s: &State, height: f32) -> El {
             }
         })
         .on_wheel(|s: &mut State, e: WheelEvent, tx: &mut Tx| {
+            if e.x < PANEL_W { return panel_wheel(s, e, tx); }
             let mut e = e;
             e.x -= PANEL_W;
             wheel(s, e, tx, false)
@@ -4034,9 +4071,18 @@ pub fn view(s: &State, height: f32) -> El {
     let tail = tail.children(s.pending.iter().filter(|p| p.track.is_none()).enumerate().map(|(k, p)| drop_ghost(s, &format!("pending-new-{k}"), &p.path, p.position, PANEL_W, below + k as f32 * ROW_H, ROW_H)));
     let ghost = s.float().filter(|f| f.from == super::DragFrom::Arrange).and_then(|f| {
         let t = routing.track(f.id)?;
-        let at = (f.place * ROW_H).clamp(0.0, (rows.len().max(1) - 1) as f32 * ROW_H);
-        let depth = s.track_drag.map_or(routing.depth(f.id), |d| super::drop_depth(s, &routing, &d));
         let info = info(f.id);
+        let parent = s.track_drag.map_or(t.parent, |d| super::drop_folder(s, &routing, &d));
+        let depth = parent.map_or(0, |id| routing.depth(id) + 1);
+        let at = s.track_drag.map_or_else(|| {
+            let k = (f.place.max(0.0) as usize).min(heights.len() - 1);
+            heights[..k].iter().sum::<f32>() + heights[k] * f.place.fract() + spacer_h(t)
+        }, |d| d.top).clamp(0.0, (rows_h - info.layout.row_h).max(0.0));
+        let destination = s.track_drag.map(|_| {
+            let label = parent.and_then(|id| routing.track(id)).map_or_else(|| "Top level".to_owned(), |p| format!("Inside {}", p.name));
+            row().key("track-drop-folder").absolute(PANEL_W + 6.0, 2.0).h(24.0).px(8.0).radius(5.0).center_y().fill(PANEL()).border(1.0, CYAN())
+                .child(text(label).font(SMALL).color(CYAN()).truncate().max_w(240.0))
+        });
         Some(exact(
             el().key("track-ghost")
                 .absolute(0.0, at)
@@ -4045,7 +4091,8 @@ pub fn view(s: &State, height: f32) -> El {
                 .border(1.0, CYAN().alpha(0.35))
                 .shadow(0.0, 18.0, SHADOW())
                 .opacity(0.96)
-                .child(header(s, t, RowInfo { depth, ..info })),
+                .child(header(s, t, RowInfo { depth, ..info }))
+                .children(destination),
         ))
     });
     let ids: Rc<[TrackId]> = rows.into();
@@ -4320,6 +4367,25 @@ mod tests {
     }
 
     #[test]
+    fn wheel_over_the_track_controls_scrolls_without_changing_time_zoom() {
+        let mut s = State::new();
+        for _ in 0..20 { s.add_track(); }
+        let id = s.project.tracks[0].id;
+        let mut rt = crate::cursor::window(s);
+        let (x, y) = crate::cursor::middle(&rt, &format!("track-name-{}", id.0));
+        let bars = rt.state.bars;
+        rt.wheel_event(WheelEvent::new(0.0, -120.0).at(x, y).notch(true));
+        rt.frame(0.1);
+        rt.frame(0.4);
+        assert!(rt.state.lives.rows_y.get() > 0.0);
+        assert_eq!(rt.state.bars, bars);
+        rt.wheel_event(WheelEvent::new(0.0, 120.0).at(x, y).notch(true));
+        rt.frame(0.5);
+        rt.frame(0.8);
+        assert!(rt.state.lives.rows_y.get() < 1.0);
+    }
+
+    #[test]
     fn wheel_over_the_track_controls_resizes_the_tracks() {
         let mut s = State::new();
         s.add_track();
@@ -4329,6 +4395,30 @@ mod tests {
         rt.wheel_event(WheelEvent::new(0.0, 120.0).at(x, y).mods(crate::cursor::mods(true, false, false)).notch(true));
         rt.frame(0.1);
         assert!(rt.state.zoom_height().is_some_and(|h| h > ROW_H));
+    }
+
+    #[test]
+    fn folder_drag_uses_real_heights_and_previews_the_new_parent() {
+        let mut s = State::new();
+        for _ in 0..3 { s.add_track(); }
+        let ids = s.project.tracks.iter().map(|t| t.id).collect::<Vec<_>>();
+        s.project.tracks[0].height = Some(180.0);
+        let r = s.project.routing();
+        assert!(drag_place(&s, &r, &ids, ids[1], -80.0).1 > 0.5);
+        assert!(drag_place(&s, &r, &ids, ids[1], -100.0).1 < 0.5);
+        drop(r);
+        let mut rt = crate::cursor::window(s);
+        let (x, y) = crate::cursor::middle(&rt, &format!("track-name-{}", ids[1].0));
+        rt.pointer_move(x, y);
+        rt.pointer_down(x, y);
+        rt.frame(0.1);
+        rt.pointer_move(x + 30.0, y);
+        rt.frame(0.2);
+        assert_eq!(super::super::drop_folder(&rt.state, &rt.state.project.routing(), &rt.state.track_drag.unwrap()), Some(ids[0]));
+        assert!(crate::cursor::rect(&rt, "track-drop-folder")[2] > 0.0);
+        rt.pointer_up(x + 30.0, y);
+        rt.frame(0.3);
+        assert_eq!(rt.state.project.track(ids[1]).unwrap().parent, Some(ids[0]));
     }
 
     #[test]
