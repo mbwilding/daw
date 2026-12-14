@@ -1,3 +1,5 @@
+mod overview;
+
 use super::menus;
 use crate::app::State;
 use super::devices::{DeviceDrag, Target};
@@ -160,6 +162,37 @@ fn magnify(s: &mut State, e: MagnifyEvent, tx: &mut Tx) -> bool {
     }
     tx.instant();
     true
+}
+
+/// The pinned master is outside the rows scroller. Map the pointer into
+/// timeline coordinates and forward vertical swipes to the track list.
+pub(super) fn pinned_navigation(panel: El) -> El {
+    panel.on_wheel(|s: &mut State, mut e: WheelEvent, tx: &mut Tx| {
+        e.x = (e.x - PANEL_W).max(0.);
+        let dy = e.dy;
+        wheel(s, e, tx, false) || s.wheel(0., crate::app::Wheel::Down(-dy), tx)
+    })
+    .on_magnify(|s: &mut State, mut e: MagnifyEvent, tx: &mut Tx| {
+        e.x = (e.x - PANEL_W).max(0.);
+        magnify(s, e, tx)
+    })
+    .on_smart_magnify(|s: &mut State, _, _, tx: &mut Tx| fit(s, tx))
+}
+
+pub(super) fn master_navigation(lane: El) -> El {
+    lane.pointer_buttons([rune_ui::PointerButton::Primary, rune_ui::PointerButton::Middle])
+        .on_press(|s: &mut State| s.select_master())
+        .on_secondary_press(|s: &mut State, at, tx| {
+            s.select_master();
+            super::menus::master_context(s, at, tx)
+        })
+        .on_drag(|s: &mut State, d: &mut Drag, tx: &mut Tx| {
+            if tx.button() != rune_ui::PointerButton::Middle { return; }
+            let rows = super::shown(&s.project);
+            if let Some(&id) = rows.first() {
+                button_drag(s, id, &rows, d, tx);
+            }
+        })
 }
 
 fn fit(s: &mut State, tx: &mut Tx) -> bool {
@@ -1321,10 +1354,9 @@ fn wave_clock(tempo: &daw_core::Tempo, start: f64, end: f64) -> Option<impl Fn(f
 
 /// `warp` is how the item's audio take plays, as `Item::warp` gives it.
 #[allow(clippy::too_many_arguments)]
-fn waveform(tempo: &daw_core::Tempo, start: f64, peaks: &daw_media::Peaks, rate: u32, channels: usize, (offset, length, mode): (f64, f64, daw_core::ChannelMode), warp: Option<&daw_core::Warp>, (from, to): (f64, f64), (w, h): (f32, f32), color: Color, period: Option<f64>, zoom: f32) -> Shape {
-    let cols = (w.round() as usize).clamp(2, 4096);
+fn wave_columns(tempo: &daw_core::Tempo, start: f64, peaks: &daw_media::Peaks, rate: u32, (offset, length): (f64, f64), warp: Option<&daw_core::Warp>, (from, to): (f64, f64), cols: usize, period: Option<f64>) -> Vec<daw_media::Column> {
     let rate = rate as f64;
-    let peaks = match (warp, period, wave_clock(tempo, start, start + length)) {
+    match (warp, period, wave_clock(tempo, start, start + length)) {
         (None, None, None) => peaks.detail((offset + length * from) * rate, length * (to - from) * rate, cols),
         (warp, _, clock) => {
             let wrap = |pos: f64| period.map_or(pos, |p| pos.rem_euclid(p));
@@ -1343,7 +1375,13 @@ fn waveform(tempo: &daw_core::Tempo, start: f64, peaks: &daw_media::Peaks, rate:
                 })
                 .collect()
         }
-    };
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn waveform(tempo: &daw_core::Tempo, start: f64, peaks: &daw_media::Peaks, rate: u32, channels: usize, (offset, length, mode): (f64, f64, daw_core::ChannelMode), warp: Option<&daw_core::Warp>, (from, to): (f64, f64), (w, h): (f32, f32), color: Color, period: Option<f64>, zoom: f32) -> Shape {
+    let cols = (w.round() as usize).clamp(2, 4096);
+    let peaks = wave_columns(tempo, start, peaks, rate, (offset, length), warp, (from, to), cols, period);
     let lanes = wave_lanes(mode, channels);
     let lane_h = h / lanes.len() as f32;
     let step = w / (cols - 1) as f32;
@@ -3117,6 +3155,9 @@ fn lane(s: &State, t: &Track, info: &RowInfo, rows: &Rc<[TrackId]>, dragged: Opt
     let mut l = el().key(format!("lane-{}", id.0)).grow(1.0).h_full().clip_rounded(0.0).fill(tint);
     if info.folder && t.collapsed {
         l = folder_audio(s, t, children, l);
+        if children.iter().any(|&i| s.project.tracks[i].items.iter().any(|item| item.notes().is_some())) {
+            l = l.child(overview::tiles(s, base_h(t), overview::Source::Folder(t.id, children)));
+        }
     } else if info.folder {
         l = l.child(el().absolute(0.0, base_h(t) / 2.0 - 2.0).w_full().h(4.0).radius(2.0).fill(color.alpha(0.12)));
     }
@@ -3857,13 +3898,13 @@ pub fn view(s: &State, height: f32) -> El {
             layout: routing.track(id).map_or(RowLayout { wave_h: ROW_H - 28.0, takes: 0, lane_h: 0.0, row_h: ROW_H, track_h: ROW_H, fixed: 0, fixed_h: 0.0 }, |t| RowLayout::of(s, t)),
         }
     };
-    let mut hidden_audio: HashMap<TrackId, Vec<usize>> = HashMap::new();
+    let mut hidden_media: HashMap<TrackId, Vec<usize>> = HashMap::new();
     if p.tracks.iter().any(|t| t.collapsed) {
         for (index, t) in p.tracks.iter().enumerate() {
-            if t.items.iter().any(|item| item.audio_path().is_some())
+            if t.items.iter().any(|item| item.audio_path().is_some() || item.notes().is_some())
                 && let Some(folder) = routing.ancestors(t.id).filter(|&id| routing.track(id).is_some_and(|p| p.collapsed)).last()
             {
-                hidden_audio.entry(folder).or_default().push(index);
+                hidden_media.entry(folder).or_default().push(index);
             }
         }
     }
@@ -3941,7 +3982,7 @@ pub fn view(s: &State, height: f32) -> El {
         ids.len(),
         ROW_H,
         move |_: &State, i| format!("row-{}", keys[i].0).into(),
-        move |s: &State, i| s.project.tracks.get(infos[i].index).filter(|t| t.id == ids[i]).map_or_else(el, |t| track_row(s, t, &ids, &infos[i], (*dragged).as_ref(), hidden_audio.get(&t.id).map_or(&[], Vec::as_slice))),
+        move |s: &State, i| s.project.tracks.get(infos[i].index).filter(|t| t.id == ids[i]).map_or_else(el, |t| track_row(s, t, &ids, &infos[i], (*dragged).as_ref(), hidden_media.get(&t.id).map_or(&[], Vec::as_slice))),
     ).virtual_rows_version(&version[..]);
     let rows_y = s.lives.rows_y.clone();
     let rows = col()
@@ -3959,7 +4000,7 @@ pub fn view(s: &State, height: f32) -> El {
 
     let tempo_lane = s.settings.show_tempo.then(|| tempo_track(s, width));
     let tempo_h = if tempo_lane.is_some() { TEMPO_H + 1.0 } else { 0.0 };
-    let master_row = (!p.master.hide_in_arrange).then(|| super::master_row::view(s, ROW_H, width));
+    let master_row = (!p.master.hide_in_arrange).then(|| super::master_row::view(s, ROW_H, width, overview::tiles(s, ROW_H, overview::Source::Master(&routing, &audible))));
     let master_h = if master_row.is_some() { super::master_row::height(s, ROW_H) } else { 0.0 };
     let grid_h = (height - header_h(s) - 1.0).max(rows_h + tempo_h + master_h);
     let bars = s.bars;

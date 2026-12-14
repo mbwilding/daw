@@ -21,7 +21,7 @@ pub fn height(s: &State, row_h: f32) -> f32 {
 }
 
 /// The master's row `row_h` tall with its lanes under it, `width` across the timeline.
-pub fn view(s: &State, row_h: f32, width: f32) -> El {
+pub fn view(s: &State, row_h: f32, width: f32, overview: El) -> El {
     let hovered = s.device_hover == Some(Target::Master);
     let head = row()
         .key("master-row")
@@ -33,15 +33,15 @@ pub fn view(s: &State, row_h: f32, width: f32) -> El {
             super::menus::master_context(s, at, tx)
         })
         .child(header(s))
-        .child(super::arrange::new_track_drops(el().key("master-lane").grow(1.0).h_full().fill(fg(0.015)), Target::Master))
+        .child(super::arrange::new_track_drops(super::arrange::master_navigation(el().key("master-lane").grow(1.0).h_full().clip_rounded(0.).fill(fg(0.015)).child(overview)), Target::Master))
         .child(el().absolute(0.0, row_h - 1.0).w_full().h(1.0).fill(fg(0.05)))
         .children(hovered.then(|| el().absolute(0.0, 0.0).w_full().h(row_h).fill(CYAN().alpha(0.06)).border(1.5, CYAN().alpha(0.6)).motion(rune_ui::Spring::NONE)));
-    col()
+    super::arrange::pinned_navigation(col()
         .key("master-box")
         .w_full()
         .child(super::devices::target(head, Target::Master))
         .children(master_rows(s, PANEL_W, width))
-        .child(el().w_full().h(SEP_H).fill(fg(0.08)))
+        .child(el().w_full().h(SEP_H).fill(fg(0.08))))
 }
 
 fn header(s: &State) -> El {
@@ -56,7 +56,8 @@ fn header(s: &State) -> El {
         .child(el().w(18.0))
         .child(text("MASTER").font(NAME).color(if m.mute { DIM() } else { TEXT() }).truncate().grow(1.0).min_w(0.0))
         .child(text(format!("→ {}", s.master_summary())).font(SMALL).color(FAINT()).truncate().max_w(90.0))
-        .child(kit::knob("hpan-master", Bipolar { value: pan, reset: 0.0, size: 18.0 }, color, "Master pan", &kit::pan_text(pan), |s: &mut State, pan, g| s.gesture("Pan", Edit::MasterPan { pan }, g)));
+        .child(kit::knob("hpan-master", Bipolar { value: pan, reset: 0.0, size: 18.0 }, color, "Master pan", &kit::pan_text(pan), |s: &mut State, pan, g| s.gesture("Pan", Edit::MasterPan { pan }, g))
+            .on_wheel(|s: &mut State, e: rune_ui::WheelEvent, _| super::strip::knob_wheel(s, "fader-wheel-tcp", None, crate::track_selection::Control::Pan, &e)));
     let toggles = row()
         .gap(4.0)
         .child(super::strip::master_buttons(s, &|k| format!("arrange-{k}"), 2.0 * 24.0 + 38.0 + 8.0))
@@ -80,7 +81,8 @@ fn header(s: &State) -> El {
         .label("Master peak: click to reset")
         .on_press(|s: &mut State| s.lives.master.reset());
     let width = PANEL_W - 4.0 - 6.0 - 10.0 - 24.0 - 6.0 - READOUT_W;
-    let fader = kit::hfader("hfader-master", m.volume_db, FADER_ROW_H, color, "Master volume", |s: &mut State, db, g| s.gesture("Volume", Edit::MasterVolume { db }, g));
+    let fader = kit::hfader("hfader-master", m.volume_db, FADER_ROW_H, color, "Master volume", |s: &mut State, db, g| s.gesture("Volume", Edit::MasterVolume { db }, g))
+        .on_wheel(|s: &mut State, e: rune_ui::WheelEvent, _| super::strip::fader_wheel(s, "fader-wheel-tcp", None, &e));
     let level = row()
         .w(width)
         .h(FADER_ROW_H)
@@ -120,6 +122,40 @@ mod tests {
         rt.frame(t + 0.02);
         rt.pointer_up(x, y);
         rt.frame(t + 0.2);
+    }
+
+    #[test]
+    fn master_navigation_keeps_the_anchor_and_forwards_vertical_swipes() {
+        use rune_ui::{WheelEvent, MagnifyEvent};
+        let mut s = State::new();
+        for _ in 0..20 { s.add_track(); }
+        let mut rt = crate::cursor::window(s);
+        let (x, y) = crate::cursor::middle(&rt, "master-lane");
+        let before = rt.state.bars;
+        let anchor = rt.state.view + before as f64 * 0.5;
+        rt.wheel_event(WheelEvent::new(0., 120.).at(x, y).notch(true));
+        rt.frame(0.2);
+        assert!(rt.state.bars < before);
+        assert!((rt.state.view + rt.state.bars as f64 * 0.5 - anchor).abs() < 0.05);
+        let zoom = rt.state.bars;
+        rt.magnify_event(MagnifyEvent::new(0.25).at(x, y));
+        rt.frame(0.3);
+        assert!(rt.state.bars < zoom);
+        let left = rt.state.view;
+        rt.wheel_xy(x, y, -80., 0.);
+        rt.frame(0.4);
+        assert!(rt.state.view > left);
+        let mut swipe = WheelEvent::new(0., -80.).at(x, y);
+        swipe.precise = true;
+        rt.wheel_event(swipe);
+        rt.frame(0.6);
+        rt.frame(0.9);
+        assert!(rt.state.lives.rows_y.get() > 0.);
+        let (x, y) = crate::cursor::middle(&rt, "hfader-master");
+        rt.wheel_event(WheelEvent::new(0., 120.).at(x, y).mods(crate::cursor::mods(true, false, false)).notch(true));
+        rt.frame(1.);
+        assert!(rt.state.zoom_height().is_some_and(|h| h > super::super::arrange::ROW_H));
+        assert_eq!(rt.state.project.master.volume_db, 0.);
     }
 
     #[test]
