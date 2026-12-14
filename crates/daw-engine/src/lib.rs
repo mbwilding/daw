@@ -1230,14 +1230,16 @@ impl Engine {
     /// track and effect adds.
     pub fn performance(&mut self) -> Performance {
         let worst = f32::from_bits(self.shared.worst.swap(0, Ordering::Relaxed));
-        let (load, late) = {
+        let (load, late, threads, dsp_frames) = {
             let f = self.feed.read();
-            (f.load, f.misses)
+            (f.load, f.misses.saturating_sub(f.underruns), f.threads, f.dsp_frames)
         };
         Performance {
             load,
             worst,
-            threads: crate::pool::workers() + 1,
+            threads,
+            dsp_frames,
+            underruns: self.shared.starved.load(Ordering::Relaxed),
             sample_rate: self.sample_rate(),
             buffer: self.buffer_frames(),
             latency: self.latency,
@@ -2947,6 +2949,37 @@ mod tests {
         p.master.fx_pdc = daw_core::container::PdcMode::HardwareOutputs;
         engine.sync(&p, |_| None);
         assert_eq!(engine.latency(), 0, "the master's is left to its hardware outputs");
+    }
+
+    #[test]
+    fn performance_reports_actual_dsp_capacity_and_parallel_chain_latency() {
+        let mut p = Project::default();
+        let track = p.new_track();
+        p.tracks.push(track);
+        let limiter = || daw_core::FxSlot::builtin(daw_core::Builtin::new("Limiter").unwrap());
+        for fx in [&mut p.tracks[0].fx, &mut p.master.fx] {
+            fx.push(limiter());
+            daw_core::FxSlot::number(fx);
+            daw_core::flow::beside(fx, 0, limiter());
+        }
+        let (mut engine, mut proc) = Engine::offline(&p, 48_000);
+        engine.sync(&p, |_| None);
+        proc.set_workers(0);
+        engine.shared.frames.store(128, Ordering::Relaxed);
+        engine.shared.starved.store(3, Ordering::Relaxed);
+        proc.process(&mut [0.; 512], 2);
+        let p = engine.performance();
+        assert_eq!(p.buffer, Some(128));
+        assert_eq!(p.dsp_frames, 256);
+        assert_eq!(p.threads, 1);
+        assert_eq!((p.late, p.underruns), (0, 3));
+        assert_eq!(p.tracks.len(), 2);
+        for row in &p.tracks {
+            assert_eq!(row.fx.len(), 2);
+            assert!(row.fx[0].latency > 0);
+            assert_eq!(row.latency, row.fx[0].latency.max(row.fx[1].latency));
+        }
+        assert_eq!(p.latency, p.tracks[0].latency + p.tracks[1].latency);
     }
 
     #[test]

@@ -9,7 +9,7 @@ Captured December 14, 2026. Check items off after verifying the behavior. Start 
 - [ ] Let each track sleep after its tail falls silent on pause and clear stale processing meters.
 - [ ] Show the mixer docked below the arranger by default with a persistent hide option.
 - [ ] Stabilize clip and master/folder preview positions and visibility while zooming, including MIDI at viewport edges.
-- [ ] Distinguish process CPU from audio deadlines, verify the toolbar and Performance panel across threads and buffering modes.
+- [x] Distinguish process CPU from audio deadlines, verify the toolbar and Performance panel across threads and buffering modes.
 - [x] Add the expanded tuner as an insertable built-in effect. Reuse the detector and display, pass audio through unchanged and keep the transport tuner independent.
 - [x] Scroll tracks with the wheel by default, support REAPER wheel modifiers, and offer plain-wheel timeline zoom as a searchable option.
 - [ ] Profile Hiron while loading and reduce UI stalls during project preparation.

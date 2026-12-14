@@ -14,7 +14,7 @@ pub struct FxCost {
     pub slot: usize,
     /// Stable identity in the original chain, including nested effects.
     pub id: u32,
-    /// Share of one core it took since the last reading.
+    /// Elapsed processing time divided by wall time, including any plugin waits.
     pub cpu: f32,
     /// Frames of latency it reports.
     pub latency: usize,
@@ -24,6 +24,7 @@ pub struct FxCost {
 #[derive(Clone, Debug, Default, PartialEq, serde::Serialize)]
 pub struct TrackCost {
     pub track: Option<TrackId>,
+    /// Elapsed processing time divided by wall time. Parallel tracks overlap.
     pub cpu: f32,
     /// Frames of latency its effects add.
     pub latency: usize,
@@ -35,11 +36,13 @@ pub struct TrackCost {
 /// What the engine costs, as of one reading.
 #[derive(Clone, Debug, Default, PartialEq, serde::Serialize)]
 pub struct Performance {
-    /// Share of each audio callback's time spent working it out, smoothed.
+    /// Elapsed DSP time divided by the duration of rendered audio, smoothed.
     pub load: f32,
-    /// The longest callback since the last reading, as a share of its time.
+    /// Highest DSP budget fraction since the last reading.
     pub worst: f32,
-    /// Threads that work out a block.
+    /// Frames in the latest DSP call. Buffered playback may differ from the device.
+    pub dsp_frames: usize,
+    /// Total audio pool capacity including the processor thread.
     pub threads: usize,
     pub sample_rate: f64,
     /// Frames the device asks for per callback, once known.
@@ -48,6 +51,8 @@ pub struct Performance {
     pub latency: usize,
     /// Callbacks the device had to fill without us, since the engine started.
     pub dropouts: u64,
+    /// Device callbacks missing buffered audio while playing.
+    pub underruns: u64,
     /// Blocks where streamed audio wasn't loaded in time, since the engine started.
     pub late: u64,
     /// Tracks in the order they're worked out, then the master.
@@ -83,11 +88,8 @@ impl Costs {
             let raw: Vec<usize> = chain.iter().map(|(_, s)| latency(s)).collect();
             chain.iter().zip(over.reported(&raw)).zip(over.ids.iter()).map(|(((slot, _), latency), &id)| (*slot, latency, id)).collect::<Vec<_>>()
         };
-        let mut rows: Vec<Row> = g.nodes.iter().map(|n| Row { track: Some(n.track), cell: n.cost, latency: 0, compensation: n.compensation, fx: fx(&n.fx, &n.over) }).collect();
-        rows.push(Row { track: None, cell: g.master_cost, latency: 0, compensation: 0, fx: fx(&g.master_fx, &g.master_over) });
-        for r in &mut rows {
-            r.latency = r.fx.iter().map(|f| f.1).sum();
-        }
+        let mut rows: Vec<Row> = g.nodes.iter().map(|n| Row { track: Some(n.track), cell: n.cost, latency: n.latency.saturating_sub(n.input_latency), compensation: n.compensation, fx: fx(&n.fx, &n.over) }).collect();
+        rows.push(Row { track: None, cell: g.master_cost, latency: g.master_latency, compensation: 0, fx: fx(&g.master_fx, &g.master_over) });
         Costs { cells: g.costs.clone(), seen: vec![0; g.costs.len()], rows, at: Instant::now() }
     }
 
@@ -103,7 +105,7 @@ impl Costs {
         true
     }
 
-    /// Each track's and effect's share of a core since the last reading.
+    /// Each track's and effect's elapsed time relative to the reporting interval.
     pub fn read(&mut self) -> Vec<TrackCost> {
         let now = Instant::now();
         let wall = now.duration_since(self.at).as_nanos().max(1) as f64;

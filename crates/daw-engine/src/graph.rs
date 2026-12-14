@@ -697,6 +697,7 @@ pub fn compensate(g: &mut Graph, latency: &mut dyn FnMut(&Stage) -> usize) {
         node.latency = out[k];
     }
     let (own, inputs) = chain_latency(&g.master_fx, &mut g.master_over, g.master_flow.as_deref_mut(), latency, master, g.master_compensates);
+    g.master_latency = own;
     g.master_inputs = inputs;
     g.latency = master + own;
     // Include disconnected outputs and branches tapped before the last effect.
@@ -1555,6 +1556,8 @@ pub struct Graph {
     pub master_wet: Box<[f32]>,
     pub master_quiet: Box<[Quiet]>,
     pub master_compensates: bool,
+    /// Longest compensated path within the master's own FX chain.
+    pub master_latency: usize,
     pub master_inputs: Vec<usize>,
     pub timeline: crate::processor::Timeline,
     pub master_flow: Option<Box<crate::flow::Flow>>,
@@ -1904,6 +1907,7 @@ pub fn compile(project: &Project, sample_rate: f64, generation: u64, clips: &dyn
         master_wet,
         master_quiet,
         master_compensates: project.master.fx_pdc.compensates(true),
+        master_latency: 0,
         master_inputs: Vec::new(),
         timeline: Default::default(),
         master_flow,

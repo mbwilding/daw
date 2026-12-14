@@ -9,11 +9,72 @@ use daw_core::layout::Panel;
 use daw_engine::{Performance, TrackCost};
 use rune_ui::{Color, El, Shape, canvas, col, el, row, text};
 use std::collections::{HashSet, VecDeque};
+use std::time::{Duration, Instant};
 
 /// Readings kept for the load's history.
 const HISTORY: usize = 120;
 /// Seconds between readings.
 const EVERY: f64 = 0.5;
+
+/// Read process accounting on the UI thread only. This includes all threads
+/// in DAW, including its renderer and idle worker spins. Separate hosts have
+/// their own OS counters and cannot be inferred from elapsed plugin time.
+#[derive(Default)]
+struct ProcessLoad {
+    previous: Option<(Instant, Duration)>,
+    fraction: Option<f32>,
+    logical: usize,
+}
+
+impl ProcessLoad {
+    fn sample(&mut self) {
+        let Some((cpu, logical)) = process_time() else {
+            *self = Self::default();
+            return;
+        };
+        self.update(Instant::now(), cpu, logical);
+    }
+
+    fn update(&mut self, now: Instant, cpu: Duration, logical: usize) {
+        self.fraction = self.previous.replace((now, cpu)).and_then(|(then, previous)| {
+            let elapsed = now.saturating_duration_since(then);
+            if elapsed.is_zero() || elapsed.as_secs_f64() > EVERY * 3. || logical == 0 || logical != self.logical { return None; }
+            let busy = cpu.checked_sub(previous)?.as_secs_f64();
+            Some((busy / elapsed.as_secs_f64() / logical as f64).min(1.) as f32)
+        });
+        self.logical = logical;
+    }
+}
+
+#[cfg(windows)]
+fn process_time() -> Option<(Duration, usize)> {
+    use windows_sys::Win32::{Foundation::FILETIME, System::Threading::{ALL_PROCESSOR_GROUPS, GetActiveProcessorCount, GetCurrentProcess, GetProcessTimes}};
+    let [mut created, mut exited, mut kernel, mut user] = [FILETIME::default(); 4];
+    // SAFETY: the current process pseudo-handle is valid and all four output
+    // pointers are distinct stack variables valid for the duration of the call.
+    let logical = unsafe {
+        if GetProcessTimes(GetCurrentProcess(), &mut created, &mut exited, &mut kernel, &mut user) == 0 { return None; }
+        GetActiveProcessorCount(ALL_PROCESSOR_GROUPS) as usize
+    };
+    let ticks = |t: FILETIME| (u64::from(t.dwHighDateTime) << 32) | u64::from(t.dwLowDateTime);
+    let total = ticks(kernel).checked_add(ticks(user))?;
+    Some((Duration::from_nanos(total.checked_mul(100)?), logical))
+}
+
+#[cfg(unix)]
+fn process_time() -> Option<(Duration, usize)> {
+    // SAFETY: getrusage initializes the output on success.
+    let (usage, logical) = unsafe {
+        let mut data = std::mem::MaybeUninit::uninit();
+        if libc::getrusage(libc::RUSAGE_SELF, data.as_mut_ptr()) != 0 { return None; }
+        (data.assume_init(), libc::sysconf(libc::_SC_NPROCESSORS_ONLN))
+    };
+    let time = |t: libc::timeval| Duration::new(t.tv_sec as u64, t.tv_usec as u32 * 1000);
+    Some((time(usage.ru_utime) + time(usage.ru_stime), usize::try_from(logical).ok()?))
+}
+
+#[cfg(not(any(windows, unix)))]
+fn process_time() -> Option<(Duration, usize)> { None }
 
 /// The Performance panel's readings and what it's set to show.
 #[derive(Default)]
@@ -22,6 +83,7 @@ pub struct Perf {
     /// Load and longest block of each reading, oldest first.
     history: VecDeque<[f32; 2]>,
     at: f64,
+    process: ProcessLoad,
     /// Tracks showing their effects, the master as `None`.
     pub open: HashSet<Option<TrackId>>,
     /// List tracks in their order rather than busiest first.
@@ -30,11 +92,14 @@ pub struct Perf {
 }
 
 impl Perf {
+    pub(crate) fn next_sample(&self) -> f64 { self.at + EVERY }
+
     pub fn due(&self, t: f64) -> bool {
-        self.reading.is_none() || t - self.at >= EVERY
+        self.reading.is_none() || t >= self.next_sample()
     }
 
     pub fn take(&mut self, p: Performance, t: f64) {
+        self.process.sample();
         if self.history.len() == HISTORY {
             self.history.pop_front();
         }
@@ -118,22 +183,37 @@ fn note(s: String) -> El {
 fn tiles(s: &State, p: &Performance) -> El {
     let h = &s.perf.history;
     let buffer = p.buffer.unwrap_or(0) as usize;
-    let block = ms(buffer, p.sample_rate);
-    let load = tile("DSP load", percent(p.load), heat(p.load), spark(h, heat(p.load)));
+    let block = ms(p.dsp_frames, p.sample_rate);
+    let cpu = &s.perf.process;
+    let process = well().key("perf-process").w_full().px(9.).py(7.).gap(5.)
+        .help("DAW process CPU time across all logical processors. Includes the UI and in-process plugins. Separate plugin processes are excluded.")
+        .child(row().w_full().center_y().gap(8.)
+            .child(label("DAW CPU"))
+            .child(text(cpu.fraction.map_or_else(|| "–".into(), percent)).font(MONO_MID).color(CYAN()))
+            .child(el().grow(1.))
+            .child(note(format!("{} DSP threads · {} logical", p.threads, cpu.logical))
+                .help("Audio thread pool capacity and logical processors. Each block uses as many helpers as its routing permits.")))
+        .child(bar(cpu.fraction.unwrap_or_default(), CYAN()).w_full());
+    let load = tile("DSP load", percent(p.load), heat(p.load), spark(h, heat(p.load)))
+        .help("Smoothed block processing time including parallel work. At 100% rendering takes as long as the audio itself.");
     let worst = tile(
         "Peak DSP",
         percent(p.worst),
         heat(p.worst),
-        col().w_full().gap(5.0).child(bar(p.worst, heat(p.worst)).key("perf-worst").w_full()).child(note(format!("Block budget {block}"))),
-    );
+        col().w_full().gap(5.0).child(bar(p.worst, heat(p.worst)).key("perf-worst").w_full()).child(note(format!("DSP block {block}"))),
+    ).help("Highest DSP load since the previous reading. The current processing block can differ from the device buffer during buffered playback.");
     let latency = tile(
         "Latency",
         ms(buffer + p.latency, p.sample_rate),
         TEXT(),
-        col().w_full().gap(1.0).child(note(format!("Buffer {block}"))).child(note(format!("Plugins {}", ms(p.latency, p.sample_rate)))),
-    );
-    let dropouts = tile("Dropouts", p.dropouts.to_string(), if p.dropouts > 0 { AMBER() } else { TEXT() }, note(format!("Late reads {} · {} threads", p.late, p.threads)));
+        col().w_full().gap(1.0).child(note(format!("Buffer {}", ms(buffer, p.sample_rate)))).child(note(format!("Plugins {}", ms(p.latency, p.sample_rate)))),
+    ).help("One device buffer plus the longest compensated plugin path. Actual monitoring latency also depends on the device and any additional buffering.");
+    let total = p.dropouts.saturating_add(p.underruns);
+    let dropouts = tile("Dropouts", total.to_string(), if total > 0 { AMBER() } else { TEXT() },
+        col().w_full().gap(1.).child(note(format!("Underruns {}", p.underruns))).child(note(format!("Late reads {}", p.late))))
+        .help("Device xruns plus buffered playback underruns. Late media reads are counted separately.");
     col().w_full().gap(6.0)
+        .child(process)
         .child(row().w_full().gap(6.0).child(load).child(worst))
         .child(row().w_full().gap(6.0).child(latency).child(dropouts))
 }
@@ -230,6 +310,8 @@ fn table(s: &State, p: &Performance, compact: bool) -> El {
         .px(10.0)
         .py(10.0)
         .child(order)
+        .child(note("Elapsed time · 100% = one worker".into())
+            .help("Track times include their effects and waits. Tracks can run in parallel, so these percentages can add up to more than 100%."))
         .child(rows)
 }
 
@@ -237,7 +319,8 @@ fn report(s: &State) -> serde_json::Value {
     serde_json::json!({
         "version": daw_core::VERSION, "build": crate::about::build().commit, "profile": crate::about::build().profile,
         "os": std::env::consts::OS, "arch": std::env::consts::ARCH,
-        "logical_processors": std::thread::available_parallelism().ok().map(|n| n.get()),
+        "logical_processors": s.perf.process.logical,
+        "process_cpu_fraction": s.perf.process.fraction,
         "tracks": s.project.tracks.len(), "missing_media_dialog": s.missing.is_some(),
         "plugin_count": s.catalog.plugins.len(), "scan_failures": s.catalog.failed.len(),
         "failed_project_instances": s.engine.as_ref().map(|engine| engine.failed_plugin_count()),
@@ -383,13 +466,38 @@ pub fn demo(s: &mut State) {
         let x = i as f32 / 9.0;
         s.perf.history.push_back([0.18 + 0.05 * x.sin() + 0.02 * (x * 2.7).cos(), 0.3 + 0.08 * (x * 1.3).sin()]);
     }
-    s.perf.reading = Some(Performance { load: 0.21, worst: 0.38, threads: 8, sample_rate: 48_000.0, buffer: Some(256), latency: 320, dropouts: 0, late: 2, tracks });
+    s.perf.process.logical = 16;
+    s.perf.process.fraction = Some(0.086);
+    s.perf.reading = Some(Performance { load: 0.21, worst: 0.38, dsp_frames: 256, underruns: 0, threads: 8, sample_rate: 48_000.0, buffer: Some(256), latency: 320, dropouts: 0, late: 2, tracks });
     s.dock = Panel::Performance;
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn process_cpu_normalizes_all_threads_and_rebaselines_after_a_gap() {
+        let t = Instant::now();
+        let mut load = ProcessLoad::default();
+        load.update(t, Duration::ZERO, 8);
+        assert_eq!(load.fraction, None);
+        // Four active threads for half a second use half of eight CPUs.
+        load.update(t + Duration::from_millis(500), Duration::from_secs(2), 8);
+        assert_eq!(load.fraction, Some(0.5));
+        load.update(t + Duration::from_secs(30), Duration::from_secs(25), 8);
+        assert_eq!(load.fraction, None);
+        load.update(t + Duration::from_millis(30_500), Duration::from_secs(25), 8);
+        assert_eq!(load.fraction, Some(0.));
+    }
+
+    #[test]
+    #[cfg(any(windows, unix))]
+    fn process_counters_are_available_on_the_ui_thread() {
+        let (cpu, logical) = process_time().unwrap();
+        assert!(logical > 0);
+        assert!(process_time().unwrap().0 >= cpu);
+    }
 
     #[test]
     fn local_report_omits_names_and_paths() {

@@ -1998,6 +1998,9 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
     let asked = crate::mcp::answer(s, tx);
     let view = s.view;
     let rebuild = tick(s, t) | asked | midi | s.js_gfx_poll(t, Some(tx)) | views::plugin_status::poll(s);
+    // Process CPU still changes after the audio graph sleeps. Sample only
+    // while visible and never force the engine to wake the UI every block.
+    if s.perf_shown() && s.engine.is_some() { tx.wake_at(s.perf.next_sample()); }
     // Move every timeline layer on the same frame, as for manual scrolling.
     if s.view != view { tx.instant(); }
     if let Some(due) = s.js_gfx.due() {
@@ -2240,7 +2243,8 @@ fn display_time(last: Option<(u64, f64)>, seeks: u64, heard: f64, speed: f64, dt
 }
 
 fn copy_feed(to: &mut daw_engine::Feed, from: &daw_engine::Feed) {
-    let daw_engine::Feed { generation, pos, presentation, seeks, playing, tracks, master, master_wide, master_channels, load, previewing, misses, pre, power, frames } = from;
+    let daw_engine::Feed { generation, pos, presentation, seeks, playing, tracks, master, master_wide, master_channels, load, dsp_frames, threads, underruns, previewing, misses, pre, power, frames } = from;
+    (to.dsp_frames, to.threads, to.underruns) = (*dsp_frames, *threads, *underruns);
     to.tracks.clone_from(tracks);
     to.pre.clone_from(pre);
     to.power.clone_from(power);

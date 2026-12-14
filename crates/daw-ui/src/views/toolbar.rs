@@ -269,10 +269,10 @@ fn status(s: &State, summarize: bool, compact: bool) -> El {
         .center_y()
         .role("button")
         .label("Performance")
-        .help("Click for Performance · Right-click for Audio Settings")
+        .help("DSP shows time used per audio block. Click for Performance and DAW CPU. Right-click for Audio Settings.")
         .on_secondary_press(|s: &mut State, _, _| s.open_audio_settings())
         .on_press(|s: &mut State| s.show_dock(crate::app::Dock::Performance))
-        .child(text("CPU").font(MONO).color(DIM()))
+        .child(text("DSP").font(MONO).color(DIM()))
         .children((!compact).then(|| kit::meter::horizontal(&s.lives.cpu_bar, 44.0, 5.0, TEAL())))
         .child(text("0%").key("cpu").font(MONO).color(DIM()).w(32.0).live_text(&s.lives.cpu));
     let mut p = pill().key("status").h(CONTROL).radius(6.0).role("button").label("Audio device settings").hover_fill(fg(0.06))

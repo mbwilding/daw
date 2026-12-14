@@ -97,8 +97,11 @@ pub struct Feed {
     pub master_wide: [f32; MASTER_CHANNELS],
     pub master_channels: usize,
     pub load: f32,
+    pub dsp_frames: usize,
+    pub threads: usize,
+    pub underruns: u64,
     pub previewing: bool,
-    /// Blocks where a streamed page wasn't loaded in time, since the engine started.
+    /// Missing stream reads and buffered playback underruns since the engine started.
     pub misses: u64,
     /// Each track's peaks before its fader, pan and polarity.
     pub pre: Vec<[f32; 2]>,
@@ -110,7 +113,7 @@ pub struct Feed {
 
 impl Default for Feed {
     fn default() -> Self {
-        Self { generation: 0, pos: 0, presentation: None, seeks: 0, playing: false, tracks: Vec::new(), master: [0.0; 2], master_wide: [0.0; MASTER_CHANNELS], master_channels: 2, load: 0.0, previewing: false, misses: 0, pre: Vec::new(), power: Vec::new(), frames: 0 }
+        Self { generation: 0, pos: 0, presentation: None, seeks: 0, playing: false, tracks: Vec::new(), master: [0.0; 2], master_wide: [0.0; MASTER_CHANNELS], master_channels: 2, load: 0.0, dsp_frames: 0, threads: 0, underruns: 0, previewing: false, misses: 0, pre: Vec::new(), power: Vec::new(), frames: 0 }
     }
 }
 
@@ -2278,7 +2281,10 @@ impl Processor {
         feed.master_channels = 2 + 2 * self.graph.master_extra.len();
         feed.load = self.load;
         feed.previewing = self.preview.is_some();
-        feed.misses = self.misses + self.shared.starved.load(Ordering::Relaxed);
+        feed.dsp_frames = frames;
+        feed.threads = self.pool.workers() + 1;
+        feed.underruns = self.shared.starved.load(Ordering::Relaxed);
+        feed.misses = self.misses + feed.underruns;
         self.feed.publish();
         self.shared.pos.store(self.pos, Ordering::Relaxed);
         self.shared.preview_at.store(self.preview_at, Ordering::Relaxed);

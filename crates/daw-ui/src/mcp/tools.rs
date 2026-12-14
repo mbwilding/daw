@@ -2687,7 +2687,10 @@ fn performance(s: &mut State, _: Nothing, _: &mut Ctx) -> Result<Value, String> 
         .map(|t| {
             let chain = s.chain(t.track);
             let name = t.track.and_then(|id| s.project.track(id)).map_or("Master", |t| t.name.as_str());
-            let fx: Vec<Value> = t.fx.iter().map(|f| json!({ "slot": f.slot, "name": chain.get(f.slot).map(|c| c.name.as_str()), "cpu_percent": pct(f.cpu), "latency_ms": ms(f.latency) })).collect();
+            let fx: Vec<Value> = t.fx.iter().map(|f| {
+                let effect = chain.get(f.slot).filter(|c| c.id == f.id).or_else(|| daw_core::container::find(chain, f.id));
+                json!({ "slot": f.slot, "id": f.id, "name": effect.map(|c| c.name.as_str()), "cpu_percent": pct(f.cpu), "latency_ms": ms(f.latency) })
+            }).collect();
             json!({ "track": t.track.map(|id| id.0), "name": name, "cpu_percent": pct(t.cpu), "latency_ms": ms(t.latency), "held_back_ms": ms(t.compensation), "fx": fx })
         })
         .collect();
@@ -2695,9 +2698,14 @@ fn performance(s: &mut State, _: Nothing, _: &mut Ctx) -> Result<Value, String> 
     Ok(json!({
         "load_percent": pct(p.load),
         "longest_block_percent": pct(p.worst),
+        "dsp_block_frames": p.dsp_frames,
+        "dsp_block_ms": ms(p.dsp_frames),
+        "track_percent_basis": "Elapsed processing time divided by wall time. Parallel workers overlap.",
         "buffer_ms": ms(buffer),
         "plugin_latency_ms": ms(p.latency),
-        "dropouts": p.dropouts,
+        "dropouts": p.dropouts.saturating_add(p.underruns),
+        "device_xruns": p.dropouts,
+        "buffered_underruns": p.underruns,
         "late_reads": p.late,
         "threads": p.threads,
         "sample_rate": p.sample_rate,
