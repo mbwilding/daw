@@ -1,0 +1,46 @@
+# DAW fixes and feature requests
+
+Captured December 14, 2026. Check items off after verifying the behavior. Start with the render crash and recording inputs.
+
+## Stability and audio
+
+- [ ] Fix the crash that can occur when stopping a render. Test early, mid-render and near completion with hosted plugins, then start another render.
+- [ ] Investigate incorrect input detection on the Steinberg UR22. Confirm the exact model and driver, then compare available inputs, channel names, mono/stereo selection and recorded audio with REAPER on the same machine.
+- [ ] Add support for 32-bit plugins in the 64-bit host. Verify scanning, loading, editing, state recall and rendering.
+- [ ] Keep the click pattern editor within its bounds at 4×, including on narrow windows. Keep every step accessible.
+
+## Navigation and editing
+
+- [ ] Add REAPER-style project tabs for multiple open projects. Preserve each project's edits, undo history and view when switching.
+- [ ] Match REAPER's default scrolling by area. Check wheel and trackpad direction, vertical scrolling, zoom and modifier behavior over tracks, the arranger, lists and panels.
+- [ ] Fix scrolling inside the MIDI editor. Verify both timeline and pitch navigation with the pointer over the editor.
+- [ ] Add visible MIDI editor scrollbars when content overflows. Keep the thumbs synchronized with scrolling and zoom.
+- [ ] Reproduce and fix the visual glitch when Ctrl-dragging a MIDI note. Check the original, drag preview and final copy with snap on and off.
+- [ ] Add automation copy and paste, including Ctrl+C and Ctrl+V. Preserve relative timing and curve shapes, respect editor focus and support undo.
+- [ ] Make track nesting and folder boundaries easier to see, including at minimum track height. Show where a dragged track will land when moving into, out of or between folders, as in REAPER.
+- [ ] Add a searchable app-wide clip gloss or shine setting. Keep it out of project files.
+- [ ] Create a second top toolbar for snap/grid division buttons and move the track color controls there. The reference in Pictures/image.png pairs straight and triplet buttons at each division (1/4, 1/8, 1/16, 1/32). Use clearer icons or labels, retain divisions through 1/128 and keep dotted available in the grid menu off the bar.
+
+## FX chains and plugin management
+
+- [ ] Fix dragging plugins into parallel paths. Test creating a branch, moving between branches, reconnecting and undoing without losing routing.
+- [ ] Arrange FX chain nodes vertically. Keep signal direction, branches and insertion targets clear.
+- [ ] Support expanding chains. Confirm whether this means expanding nested containers inline or enlarging the whole chain view.
+- [ ] Show live audio waveforms between plugins using the actual signal on each connection. Keep capture bounded and allocation-free on the audio thread.
+- [ ] Fix incomplete plugin usage reporting. Compare the reported tracks and instance counts against the actual chains, including repeated instances, containers and bypassed slots.
+- [ ] Restore Spacebar play/stop while a plugin editor has focus. Check both embedded and floating editors and preserve normal text entry.
+- [ ] Remove the standalone “Own process” button. Confirm where the isolation choice should live before changing how plugins run.
+- [ ] Store plugin metadata and recent plugins in separate YAML files. Migrate existing data without losing scan results, paths or recent ordering.
+
+## Windows, panels and analysis
+
+- [ ] Move Performance to the right. Confirm whether this means the full panel or the compact CPU readout.
+- [ ] Fix the stereo image display colors. Check the color mapping against known left, center, right and out-of-phase signals.
+- [ ] Add always-on-top controls to detached windows and popped-out tabs. Verify pinning and unpinning across monitors.
+- [ ] Match the main window's frameless styling on DAW-owned windows. Preserve dragging, resizing, closing and keyboard access.
+- [ ] Fix the bottom panel splitter so the FX Chain panel can be dragged back up after shrinking or collapsing it.
+- [ ] Evaluate replacing the bottom dock with pop-out windows for its tools. Verify that tools remain easy to open, recover and switch between. Keep the splitter fix applicable wherever docking remains available.
+
+## Recording performance follow-up
+
+- [ ] Investigate keeping independent playback tracks buffered while armed tracks and their live signal paths run directly. Verify timing, monitoring latency, sends, sidechains and dropouts during actual ASIO recording. The prior Hiron playback measurements used simulated callbacks.

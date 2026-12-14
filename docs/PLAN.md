@@ -1,5 +1,7 @@
 # DAW Plan
 
+See the [open fixes and feature requests](TODO.md) for the current testing backlog.
+
 Working title: `daw` (rename before Phase 1 ends).
 
 ## Vision
