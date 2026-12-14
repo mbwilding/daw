@@ -30,6 +30,8 @@ pub use audio::{AudioValue, Event, Key, MAX_POINTS, MAX_WIDTH, ParamPoint, Proce
 pub use catalog::{Catalog, Failed, Seen, candidates, describe, scan, search_paths, update, update_in, update_with_progress};
 pub use daw_core::PluginFormat as Format;
 pub use editor::{Picture, Place, set_dark};
+#[cfg(windows)]
+pub use editor::space::take_editor_space;
 pub use plugin::{PICTURE_AFTER, Plugin, load, load_local, load_sandboxed};
 #[cfg(feature = "vst3")]
 #[doc(hidden)]

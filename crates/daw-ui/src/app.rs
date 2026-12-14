@@ -1991,6 +1991,11 @@ pub(crate) fn tick(s: &mut State, t: f64) -> bool {
         }
         rebuild = true;
     }
+    #[cfg(windows)]
+    if daw_engine::daw_host::take_editor_space() {
+        s.play_stop();
+        rebuild = true;
+    }
     let watch = s.watch_target();
     let (wanted, other) = (views::fx_view::analyzer_wanted(s), views::fx_view::other_target(s));
     let Some(engine) = s.engine.as_mut() else {

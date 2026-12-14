@@ -738,7 +738,10 @@ impl Driver for Remote {
             let mut r = R(&b);
             let n = r.u32()?;
             let edits = (0..n).map(|_| Ok((r.u32()?, r.f64()?, r.f64()?))).collect::<Result<_>>()?;
-            Ok((Idle { edits, dirty: r.bool()?, rescan: r.bool()?, names: r.bool()?, latency_changed: r.bool()? }, r.bool()?, r.bool()?, r.u32()?, r.u32()?))
+            let result = (Idle { edits, dirty: r.bool()?, rescan: r.bool()?, names: r.bool()?, latency_changed: r.bool()? }, r.bool()?, r.bool()?, r.u32()?, r.u32()?);
+            #[cfg(windows)]
+            if r.bool()? { crate::editor::space::request(); }
+            Ok(result)
         };
         let (idle, open, toggle, width, height) = read().unwrap_or_default();
         #[cfg(windows)]
@@ -1122,11 +1125,15 @@ impl Host {
                 let (width, height) = if self.embedded {
                     self.driver()?.editor().and_then(|e| e.requested_size()).unwrap_or_default()
                 } else { (0, 0) };
-                w.bool(idle.dirty).bool(idle.rescan).bool(idle.names).bool(idle.latency_changed).bool(self.window.is_some()).bool(toggle).u32(width).u32(height)
+                let w = w.bool(idle.dirty).bool(idle.rescan).bool(idle.names).bool(idle.latency_changed).bool(self.window.is_some()).bool(toggle).u32(width).u32(height);
+                #[cfg(windows)]
+                let w = w.bool(crate::take_editor_space());
+                w
             }
             op::HAS_EDITOR => w.bool(self.driver()?.editor().is_some()),
             #[cfg(windows)]
             op::EMBED => {
+                crate::editor::space::install();
                 if self.window.is_some() || self.embedded { return err("editor already open"); }
                 let parent = crate::editor::Parent::Win32(r.u32()? as usize as *mut _);
                 let scale = r.f64()?;

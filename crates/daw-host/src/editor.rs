@@ -80,6 +80,8 @@ pub(crate) use x11::{Window, pump};
 pub(crate) fn pump() {}
 #[cfg(windows)]
 pub use win32::set_dark;
+#[cfg(windows)]
+pub(crate) mod space;
 
 /// Give plugin windows dark or light title bars to match the app.
 #[cfg(not(windows))]
@@ -425,7 +427,7 @@ mod win32 {
     use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
     use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
-    const CLASS: &str = "daw-plugin-editor";
+    pub(super) const CLASS: &str = "daw-plugin-editor";
 
     static DARK: AtomicBool = AtomicBool::new(true);
     static OPEN: Mutex<Vec<isize>> = Mutex::new(Vec::new());
@@ -506,9 +508,10 @@ mod win32 {
     }
 
     const STYLE: u32 = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX | WS_CLIPCHILDREN;
-    const EMBED_CLASS: &str = "daw-plugin-embed";
+    pub(super) const EMBED_CLASS: &str = "daw-plugin-embed";
 
     fn register(name: &str, proc: WNDPROC) -> Vec<u16> {
+        super::space::install();
         let class = wide(name);
         unsafe {
             let wc = WNDCLASSW {

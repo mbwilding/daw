@@ -627,6 +627,27 @@ fn editor_round_trip(apart: bool) {
     assert!(!plugin.editor_open(), "embedded isn't its own window");
     plugin.place_editor(Some(daw_host::Place { x: 10, y: 10, clip: [10, 10, 320, 120] }));
     plugin.idle();
+    // Space goes to the editor's native child. The app may own its message
+    // queue or the isolated plugin worker may own it.
+    unsafe {
+        let clip = GetWindow(app, GW_CHILD);
+        let inner = GetWindow(clip, GW_CHILD);
+        let child = GetWindow(inner, GW_CHILD);
+        assert!(!child.is_null());
+        assert_ne!(PostMessageW(child, WM_KEYDOWN, 0x20, 0), 0);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        loop {
+            let mut msg = MSG::default();
+            while PeekMessageW(&mut msg, std::ptr::null_mut(), 0, 0, PM_REMOVE) != 0 {
+                TranslateMessage(&msg);
+                DispatchMessageW(&msg);
+            }
+            plugin.idle();
+            if daw_host::take_editor_space() { break; }
+            assert!(std::time::Instant::now() < deadline, "editor Space did not reach the transport, apart={apart}");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+    }
     plugin.open_editor("Test Gain").unwrap();
     assert!(!plugin.sync_editor_bypass(true));
     plugin.idle();
