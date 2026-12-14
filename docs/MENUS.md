@@ -687,7 +687,7 @@ Control surfaces, kept in this machine's settings. Each surface added gets its o
 | Option | Cmd |
 | --- | --- |
 | VST2 / VST3 and CLAP paths | Preferences > Plug-ins, also available from the browser and FX search |
-| Rescan plug-ins | `rescan-plugins` |
+| Rescan plugins | `rescan-plugins` |
 | Import settings from another DAW… | `import-settings` |
 | Take plug-in pictures | `plugin-pictures` |
 | Show modulation flow | `mod-flow` |

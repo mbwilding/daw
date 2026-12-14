@@ -641,8 +641,7 @@ fn plugins(s: &State) -> El {
     let builtin: Vec<El> = all.iter().filter(|d| d.format == daw_core::PluginFormat::Builtin).map(|d| devices::row_el(s, d)).collect();
     let effects: Vec<El> = all.iter().filter(|d| d.format != daw_core::PluginFormat::Builtin && !d.instrument).map(|d| devices::row_el(s, d)).collect();
     let instruments: Vec<El> = all.iter().filter(|d| d.format != daw_core::PluginFormat::Builtin && d.instrument).map(|d| devices::row_el(s, d)).collect();
-    let scanning = s.plugin_scan.is_some();
-    let rescan = kit::text_button("browser-rescan", if scanning { "Looking for plugins…" } else { "Rescan plugins" }, None).on_press(|s: &mut State| s.rescan_plugins());
+    let rescan = kit::text_button("browser-rescan", s.rescan_label(), None).on_press(|s: &mut State| s.rescan_plugins());
     list(
         "browser-plugins",
         col().gap(14.0).child(super::prefs::paths_button("browser-paths")).child(rescan).children(section("Built in", builtin)).children(section("Effect plugins", effects)).children(section("Instrument plugins", instruments)),

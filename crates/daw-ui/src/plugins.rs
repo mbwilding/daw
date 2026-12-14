@@ -107,6 +107,8 @@ fn describe_apart(format: PluginFormat, path: &Path) -> daw_host::Result<Vec<Plu
         None => Err(fail("took too long to load")),
         Some(s) if s.success() => serde_yaml_ng::from_str(&text).map_err(|e| fail(&e.to_string())),
         Some(s) if s.code() == Some(2) => Err(fail(text.trim())),
+        #[cfg(windows)]
+        Some(s) if s.code() == Some(0xc0000005u32 as i32) => Err(fail("access violation while loading (0xC0000005)")),
         Some(_) => Err(fail("crashed while loading")),
     }
 }
@@ -125,10 +127,31 @@ fn scan(known: Option<Catalog>, folders: daw_core::settings::PluginFolders) -> R
     rx
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum PendingScan {
+    Refresh,
+    Full,
+}
+
 impl State {
+    pub(crate) fn rescan_label(&self) -> &'static str {
+        if self.plugin_scan_again == Some(PendingScan::Full) {
+            "Rescan queued"
+        } else if self.plugin_scan.is_some() && !self.plugin_scan_quiet {
+            "Rescanning plugins…"
+        } else {
+            "Rescan plugins"
+        }
+    }
+
     /// Check every plugin file again, and say what was found.
     pub fn rescan_plugins(&mut self) {
-        if self.plugin_scan.is_none() {
+        if self.plugin_scan.is_some() {
+            if self.plugin_scan_quiet {
+                self.plugin_scan_again = Some(PendingScan::Full);
+                self.notice = Some("Full rescan queued after the current plugin check.".into());
+            }
+        } else {
             self.plugin_scan = Some(scan(None, self.settings.plugin_folders.clone()));
             self.plugin_scan_quiet = false;
             self.notice = Some("Looking for plugins…".into());
@@ -147,7 +170,7 @@ impl State {
     /// Coalesce changes while the startup scan is still running.
     pub(crate) fn plugin_folders_changed(&mut self) {
         if self.plugin_scan.is_some() {
-            self.plugin_scan_again = true;
+            self.plugin_scan_again.get_or_insert(PendingScan::Refresh);
         } else {
             self.refresh_plugins();
         }
@@ -160,27 +183,33 @@ impl State {
             Some(Err(std::sync::mpsc::TryRecvError::Disconnected)) => {
                 self.plugin_scan = None;
                 self.notice = Some("The plug-in scan stopped unexpectedly.".into());
-                if std::mem::take(&mut self.plugin_scan_again) {
-                    self.refresh_plugins();
+                match self.plugin_scan_again.take() {
+                    Some(PendingScan::Full) => self.rescan_plugins(),
+                    Some(PendingScan::Refresh) => self.refresh_plugins(),
+                    None => {}
                 }
                 return true;
             }
             _ => return false,
         };
         self.plugin_scan = None;
-        if std::mem::take(&mut self.plugin_scan_again) {
-            self.plugin_scan = Some(scan(Some(catalog), self.settings.plugin_folders.clone()));
+        if let Some(next) = self.plugin_scan_again.take() {
+            match next {
+                PendingScan::Full => self.rescan_plugins(),
+                PendingScan::Refresh => self.plugin_scan = Some(scan(Some(catalog), self.settings.plugin_folders.clone())),
+            }
             return true;
         }
-        if catalog == self.catalog {
-            return false;
+        let unchanged = catalog == self.catalog;
+        if unchanged && self.plugin_scan_quiet {
+            return true;
         }
-        if let Some(path) = catalog_path() {
+        if !unchanged && let Some(path) = catalog_path() {
             let _ = catalog.save(&path);
         }
-        let added = catalog.plugins.iter().filter(|p| !self.catalog.plugins.iter().any(|q| q.format == p.format && q.id == p.id)).count();
-        let broken = catalog.failed.iter().filter(|f| !self.catalog.failed.iter().any(|g| g.path == f.path)).count();
         let found = if self.plugin_scan_quiet {
+            let added = catalog.plugins.iter().filter(|p| !self.catalog.plugins.iter().any(|q| q.format == p.format && q.id == p.id)).count();
+            let broken = catalog.failed.iter().filter(|f| !self.catalog.failed.iter().any(|g| g.path == f.path)).count();
             match (added, broken) {
                 (0, 0) => None,
                 (n, 0) => Some(format!("Found {n} new plugin(s)")),
@@ -194,6 +223,9 @@ impl State {
         };
         if found.is_some() {
             self.notice = found;
+        }
+        if unchanged {
+            return true;
         }
         let changed = catalog.plugins != self.catalog.plugins;
         self.catalog = catalog;
@@ -211,5 +243,33 @@ impl State {
         if self.engine.as_mut().is_some_and(|e| e.capture(&mut self.project)) {
             self.changes += 1;
         }
+    }
+}
+
+#[cfg(test)]
+mod scan_tests {
+    use super::*;
+
+    #[test]
+    fn manual_rescan_takes_priority_over_queued_folder_changes() {
+        let mut s = State::new();
+        s.plugin_scan = Some(std::sync::mpsc::channel().1);
+        s.plugin_scan_quiet = true;
+        s.plugin_folders_changed();
+        s.rescan_plugins();
+        s.plugin_folders_changed();
+        assert_eq!(s.plugin_scan_again, Some(PendingScan::Full));
+        assert_eq!(s.rescan_label(), "Rescan queued");
+    }
+
+    #[test]
+    fn unchanged_full_scan_still_reports_completion() {
+        let mut s = State::new();
+        let (send, rx) = std::sync::mpsc::channel();
+        s.plugin_scan = Some(rx);
+        send.send(s.catalog.clone()).unwrap();
+        assert!(s.plugin_scan_poll());
+        assert!(s.notice.as_deref().unwrap().starts_with("Found "));
+        assert_eq!(s.rescan_label(), "Rescan plugins");
     }
 }

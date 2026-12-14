@@ -418,7 +418,7 @@ WAK 0 0
             assert!(s.settings.plugin_folders.vst.is_empty());
             assert_eq!(s.settings.plugin_folders.clap, [root.join("CLAP")]);
             assert_eq!(s.settings.recent, [root.join("new.rpp")]);
-            assert!(s.plugin_scan_again, "refresh once the existing scan completes");
+            assert!(s.plugin_scan_again.is_some(), "refresh once the existing scan completes");
         });
         let _ = std::fs::remove_file(file);
     }

@@ -322,7 +322,7 @@ fn plugins(s: &State) -> Vec<Row> {
     let mut rows = vec![
         Row::Group("Plug-ins"),
         button("import-settings", "Import settings from another DAW…"),
-        button("rescan-plugins", if s.plugin_scan.is_some() { "Looking for plug-ins…" } else { "Rescan plug-ins" }).enabled(s.plugin_scan.is_none()),
+        button("rescan-plugins", s.rescan_label()).enabled(s.plugin_scan.is_none() || (s.plugin_scan_quiet && s.plugin_scan_again != Some(crate::plugins::PendingScan::Full))),
         button("plugin-pictures", if s.picture_run.is_some() { "Taking plug-in pictures…" } else { "Take plug-in pictures" }).enabled(s.picture_run.is_none()),
         Row::Group("Plugin paths"),
         Row::Note("Browse or paste full folder paths separated by semicolons. Startup checks new and changed plugins. Standard system folders are always scanned."),
@@ -333,7 +333,7 @@ fn plugins(s: &State) -> Vec<Row> {
     rows.extend(super::modulation_flow::Pref::ALL.into_iter().map(|p| toggle(p.id(), p.label(), p.on(s))));
     if !s.catalog.failed.is_empty() {
         rows.push(Row::Group("Failed plugins"));
-        rows.push(Row::Note("Use Rescan plug-ins to retry failed files after a repair."));
+        rows.push(Row::Note("Use Rescan plugins to retry failed files after a repair."));
         rows.extend(s.catalog.failed.iter().map(|f| Row::Text(format!("{} — {}", f.path.display(), f.reason))));
     }
     rows
@@ -769,13 +769,13 @@ mod tests {
         field_edit(&mut s, VST, "", false).text = paste;
         field_done(&mut s, VST, "", &mut Tx::default());
         assert_eq!(s.settings.plugin_folders.vst, [path]);
-        assert!(s.plugin_scan_again);
+        assert!(s.plugin_scan_again.is_some());
         let choice = Choice { kind: Kind::Clap, selected: true, value: Value::Path(root.clone()) };
         assert!(choice.apply(&mut s.settings));
         s.keep_imported_paths(&[choice]);
-        s.plugin_scan_again = false;
+        s.plugin_scan_again = None;
         s.prefs_cancel();
-        assert!(s.plugin_scan_again);
+        assert!(s.plugin_scan_again.is_some());
         assert!(s.settings.plugin_folders.vst.is_empty());
         assert_eq!(s.settings.plugin_folders.clap, [root]);
     }
