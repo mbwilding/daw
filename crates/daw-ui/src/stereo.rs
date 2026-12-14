@@ -10,6 +10,8 @@ const CENTER: f32 = (SIZE - 1) as f32 * 0.5;
 pub(crate) struct Scope {
     trace: Pixels,
     rgba: Vec<u8>,
+    density: Vec<[u32; 4]>,
+    touched: Vec<usize>,
     side: LiveText,
     positions: [(Live<[f32; 2]>, Cell<f32>); 2],
     correlation: Cell<Option<f32>>,
@@ -26,6 +28,8 @@ impl Scope {
         Self {
             trace: Pixels::new(),
             rgba: Vec::new(),
+            density: Vec::new(),
+            touched: Vec::new(),
             side: LiveText::new("Side --"),
             positions: std::array::from_fn(|_| (Live::new([-12.0, 0.0]), Cell::default())),
             correlation: Cell::default(),
@@ -74,6 +78,7 @@ impl Scope {
             // Instant attack, slower release keeps soft passages legible.
             self.gain = (self.gain * 0.93).max(peak.sqrt()).max(0.002);
             let scale = (CENTER - 2.0) / self.gain;
+            self.density.resize(SIZE * SIZE, [0; 4]);
             for (i, &sample) in pairs.iter().enumerate() {
                 let (x, y) = project([sample[0], sample[1]]);
                 let (x, y) = (x * scale, y * scale);
@@ -96,11 +101,23 @@ impl Scope {
                 let weight = 200.0 + i as f32 * (320.0 / pairs.len() as f32);
                 for (dy, wy) in [1.0 - y.fract(), y.fract()].into_iter().enumerate() {
                     for (dx, wx) in [1.0 - x.fract(), x.fract()].into_iter().enumerate() {
-                        let at = ((y as usize + dy) * SIZE + x as usize + dx) * 4;
-                        self.rgba[at..at + 3].copy_from_slice(&tint);
-                        self.rgba[at + 3] = self.rgba[at + 3].saturating_add((weight * wx * wy) as u8);
+                        // Mix all samples that land in a pixel. A nearly transparent
+                        // late sample used to recolor the entire earlier trace.
+                        let alpha = (weight * wx * wy).round() as u32;
+                        if alpha == 0 { continue }
+                        let at = (y as usize + dy) * SIZE + x as usize + dx;
+                        let sum = &mut self.density[at];
+                        if sum[3] == 0 { self.touched.push(at); }
+                        for k in 0..3 { sum[k] += tint[k] as u32 * alpha; }
+                        sum[3] += alpha;
                     }
                 }
+            }
+            for at in self.touched.drain(..) {
+                let sum = std::mem::take(&mut self.density[at]);
+                let pixel = &mut self.rgba[at * 4..at * 4 + 4];
+                for k in 0..3 { pixel[k] = ((sum[k] + sum[3] / 2) / sum[3]) as u8; }
+                pixel[3] = sum[3].min(255) as u8;
             }
         } else {
             self.side.set("Side --");
@@ -172,6 +189,21 @@ impl Scope {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_single_treble_sample_cannot_recolor_a_dense_bass_trace() {
+        let mut scope = Scope::new();
+        for [l, r] in [[1., 0.], [0., 1.], [1., 1.], [1., -1.]] {
+            let mut pairs = [[l, r, 1., 0.]; 4096];
+            pairs[4095] = [l, r, 0., 1.];
+            scope.draw(&pairs, 0., false);
+            let pixels = scope.trace.rgba();
+            let peak = pixels.as_chunks::<4>().0.iter().max_by_key(|p| p[3]).unwrap();
+            assert_eq!(*peak, [255, 155, 66, 255]);
+            scope.draw(&pairs, 0., true);
+            assert!(scope.trace.rgba().as_chunks::<4>().0.iter().any(|p| *p == [35, 219, 248, 255]));
+        }
+    }
 
     #[test]
     fn stereo_axes_and_cancellation_follow_simultaneous_samples() {
