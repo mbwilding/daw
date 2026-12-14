@@ -24,17 +24,17 @@ Captured December 14, 2026. Check items off after verifying the behavior. Start 
 ## FX chains and plugin management
 
 - [ ] Fix dragging plugins into parallel paths. Test creating a branch, moving between branches, reconnecting and undoing without losing routing.
-- [ ] Arrange FX chain nodes vertically. Keep signal direction, branches and insertion targets clear.
-- [ ] Support expanding chains. Confirm whether this means expanding nested containers inline or enlarging the whole chain view.
+- [ ] Arrange FX chain nodes vertically with signal flowing from top to bottom. Keep parallel branches and insertion targets clear.
+- [ ] Let the FX chain editor expand to fill all available width and height. Use the full canvas for the top-to-bottom layout and scroll when the chain exceeds the viewport.
 - [ ] Show live audio waveforms between plugins using the actual signal on each connection. Keep capture bounded and allocation-free on the audio thread.
 - [ ] Fix incomplete plugin usage reporting. Compare the reported tracks and instance counts against the actual chains, including repeated instances, containers and bypassed slots.
 - [ ] Restore Spacebar play/stop while a plugin editor has focus. Check both embedded and floating editors and preserve normal text entry.
-- [ ] Remove the standalone “Own process” button. Confirm where the isolation choice should live before changing how plugins run.
+- [ ] Move “Own process” from the standalone button to each external plugin's right-click menu. Show the current state and preserve automatic crash protection. Explain when DAW requires isolation.
 - [ ] Store plugin metadata and recent plugins in separate YAML files. Migrate existing data without losing scan results, paths or recent ordering.
 
 ## Windows, panels and analysis
 
-- [ ] Move Performance to the right. Confirm whether this means the full panel or the compact CPU readout.
+- [ ] Move the Performance track and plugin list to the right. Format it for a tall, narrow panel, use the full available height and keep expanded plugin rows and meters readable without horizontal scrolling.
 - [ ] Fix the stereo image display colors. Check the color mapping against known left, center, right and out-of-phase signals.
 - [ ] Add always-on-top controls to detached windows and popped-out tabs. Verify pinning and unpinning across monitors.
 - [ ] Match the main window's frameless styling on DAW-owned windows. Preserve dragging, resizing, closing and keyboard access.
