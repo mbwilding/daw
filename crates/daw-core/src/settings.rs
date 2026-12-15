@@ -243,9 +243,12 @@ pub struct Settings {
     pub fx_locks: crate::preset::Locks,    /// The mixer shows only tracks outside folders.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub mixer_top_level: bool,
-    /// The master strip sits left of the tracks in the mixer.
+    /// Center the mixer strips when they all fit in view.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub master_left: bool,
+    pub mixer_center: bool,
+    /// Keep an explicit right-side choice when the default is left.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub master_left: Option<bool>,
     /// The mixer draws its routing cables above the strips.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub mixer_routing: bool,
@@ -326,6 +329,10 @@ pub const RECENT_COLORS: usize = 10;
 pub const CUSTOM_COLORS: usize = 16;
 
 impl Settings {
+    pub fn master_left(&self) -> bool {
+        self.master_left.unwrap_or(true)
+    }
+
     pub fn parent_colors(&self) -> bool {
         self.parent_colors.unwrap_or(true)
     }
@@ -981,6 +988,16 @@ impl Settings {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn mixer_alignment_defaults_and_explicit_choices_round_trip() {
+        let mut s = Settings::default();
+        assert!(s.master_left() && !s.mixer_center);
+        s.master_left = Some(false);
+        s.mixer_center = true;
+        let restored: Settings = serde_yaml_ng::from_str(&serde_yaml_ng::to_string(&s).unwrap()).unwrap();
+        assert!(!restored.master_left() && restored.mixer_center);
+    }
 
     #[test]
     fn parent_colors_default_on_and_remember_an_explicit_opt_out() {

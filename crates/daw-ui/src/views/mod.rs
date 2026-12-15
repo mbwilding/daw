@@ -33,6 +33,7 @@ pub mod fx_chrome;
 pub mod fx_kit;
 mod fx_param;
 pub mod fx_picker;
+pub(crate) mod edges;
 pub(crate) mod fx_preset;
 mod fx_strip;
 pub mod note_tools;
@@ -414,6 +415,7 @@ impl State {
         if sizes.saved_height(panel).is_none() {
             // Leave room for the arranger under the editing toolbar on small displays.
             h = h.min((self.lives.work_h.get() * 0.46).max(340.0));
+            if self.separate_panels() { h -= dock::SINGLE_TAB_H; }
             if self.timing_height() > 0.0 {
                 h -= self.timing_height() + arrange::ROW_H;
             }
@@ -530,7 +532,9 @@ pub fn root(s: &State, z: Sizes) -> El {
                     .child(row().key("timeline-host").grow(1.).min_w(0.).h_full()
                         .retained(&s.lives.timeline, move |s: &State, _| arrange::view(s, z.arrange_h))))
                 .children((!s.separate_panels() || s.bottom_visible()).then(|| dock::view(s, mixer::Geo::docked(z.dock, z.dock_fader_h, s.project.tracks.len())))))
-        .children(performance::sidebar(s, z.toolbar));
+        .children(performance::sidebar(s, z.toolbar))
+        .children(edges::bottom(s))
+        .children(edges::overlay(s, &z));
     let mut root = el()
         .key("root")
         .w_full()

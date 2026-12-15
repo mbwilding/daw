@@ -20,6 +20,7 @@ const SCALE_MIN_H: f32 = 150.0;
 #[derive(Clone, Copy)]
 pub struct Geo {
     pub w: f32,
+    viewport: f32,
     pub band_h: f32,
     pub fader_h: f32,
     pub from: DragFrom,
@@ -40,7 +41,7 @@ impl Geo {
         let n = tracks as f32;
         let avail = width - 32.0 - GAP * n;
         let w = (avail / (n + 1.0)).clamp(116.0, 132.0);
-        Geo { w, band_h: (height * 0.16).clamp(124.0, 260.0), fader_h: fader_h.unwrap_or(FADER_H).max(40.0), from: DragFrom::Mixer, inserts: 4, sends: true, height, master_left: false, master: true }
+        Geo { w, viewport: width, band_h: (height * 0.16).clamp(124.0, 260.0), fader_h: fader_h.unwrap_or(FADER_H).max(40.0), from: DragFrom::Mixer, inserts: 4, sends: true, height, master_left: false, master: true }
     }
 
     /// Docked under the arrange view: laid out as in a window of its own when the panel is
@@ -90,9 +91,19 @@ impl Geo {
         self.lead() + slot * (self.w + GAP) + self.w / 2.0
     }
 
-    /// This layout as the settings arrange it.
+    // Set the leading inset explicitly. Centering an overflowing scroll container
+    // can otherwise put the first strip outside the reachable scroll range.
+    fn inset(self, s: &State, tracks: &[&Track], empty_hint: bool) -> f32 {
+        if !s.settings.mixer_center { return 16.; }
+        let spacers = tracks.iter().filter_map(|t| t.spacer).map(|w| w.min(MAX_MIXER_SPACER)).sum::<f32>();
+        let hint = if empty_hint && tracks.is_empty() { GAP + 360. } else { 0. };
+        let count = tracks.len() + usize::from(self.master);
+        let content = count as f32 * self.w + count.saturating_sub(1) as f32 * GAP + spacers + hint;
+        ((self.viewport - content) / 2.).max(16.)
+    }
+
     fn arranged(self, s: &State) -> Self {
-        Geo { master_left: s.settings.master_left, master: !s.project.master.hide_in_mixer, ..self }
+        Geo { master_left: s.settings.master_left(), master: !s.project.master.hide_in_mixer, ..self }
     }
 }
 
@@ -1001,13 +1012,13 @@ pub fn view(s: &State, g: Geo) -> El {
         .key(g.key("mixer"))
         .grow(1.0)
         .min_h(0.0)
-        .padding(16.0)
+        .padding(16.0).pl(g.inset(s, &tracks, true))
         .gap(10.0)
         .scroll_x()
         .label("Mixer: double click empty space to add a track, right click for the mixer's options")
         .on_double_press(|s: &mut State| s.add_track())
         .on_secondary_press(|s: &mut State, at, tx: &mut Tx| menus::show(s, menus::mixer_empty_menu(s), at, tx))
-        .child(col().gap(10.0).grow(1.0).min_h(0.0).items_center()
+        .child(col().gap(10.0).grow(1.0).min_h(0.0).items_start()
             .children((!tracks.is_empty()).then(|| if s.settings.mixer_routing { routing(s, &tracks, g) } else { el().h(30.0) }))
             .child(strip_row)));
     col().grow(1.0).min_h(0.0).w_full().child(mixer)
@@ -1094,23 +1105,49 @@ pub fn compact(s: &State, g: Geo) -> El {
         return view(s, g);
     }
     let g = g.arranged(s);
-    let Drawn { at, .. } = drawn(s);
+    let Drawn { at, tracks } = drawn(s);
+    let left = g.inset(s, &tracks, false);
     crate::kit::scroll_bars_xy(col().key("dock-mixer").w_full().grow(1.0).min_h(0.0).scroll_xy().scroll_edge_fade(24.0).label("Mixer: double click empty space to add a track").on_double_press(|s: &mut State| s.add_track()).child(
         row()
             .key("dock-mixer-strips")
             .min_h(g.height)
             .gap(GAP)
-            .padding(16.0)
+            .padding(16.0).pl(left)
             .pt(12.0)
             .items_stretch()
             .children(strips(s, g, at.clone()))
-            .children(ghost(s, &at, 16.0 + g.lead(), 12.0, 16.0, g)),
+            .children(ghost(s, &at, left + g.lead(), 12.0, 16.0, g)),
     ))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn mixer_aligns_left_unless_centered_and_all_strips_fit() {
+        for window in [false, true] {
+            for n in [2, 20] {
+                let mut s = State::new();
+                for _ in 0..n { s.add_track(); }
+                s.settings.panels_in_windows = Some(true);
+                if window { s.snap_window = Some(crate::app::Dock::Mixer); }
+                let mut rt = crate::cursor::window(s);
+                let bounds = |rt: &rune_ui::Runtime<State>| {
+                    let [x, _, w, _] = crate::cursor::rect(rt, if window { "mixer" } else { "dock-mixer" });
+                    let [master, _, strip, _] = crate::cursor::rect(rt, if window { "strip-master" } else { "dock-strip-master" });
+                    (master - x, (w - ((n + 1) as f32 * (strip + GAP) - GAP)) / 2.)
+                };
+                rt.frame(0.1);
+                assert!((bounds(&rt).0 - 16.).abs() <= 1., "{window} {n} {:?}", bounds(&rt));
+                rt.update(|s, _| s.settings.mixer_center = true);
+                rt.frame(0.3);
+                rt.frame(0.6);
+                let (left, ideal) = bounds(&rt);
+                assert!((left - ideal.max(16.)).abs() <= 1., "{window} {n} {left} {ideal}");
+            }
+        }
+    }
 
     #[test]
     fn compact_strips_keep_routing_centered_on_either_side() {

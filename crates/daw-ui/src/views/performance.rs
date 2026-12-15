@@ -370,9 +370,9 @@ fn diagnostics(tx: &mut rune_ui::Tx, screenshot: bool) {
 }
 
 const MIN_WIDTH: f32 = 320.;
-const RAIL: f32 = 48.;
+use super::edges::RAIL;
 
-fn has_sidebar(s: &State) -> bool {
+pub(super) fn has_sidebar(s: &State) -> bool {
     !s.is_floating(Panel::Performance) && (s.separate_panels() || s.dock == Panel::Performance)
 }
 
@@ -419,9 +419,7 @@ pub(super) fn sidebar(s: &State, width: f32) -> Option<El> {
     }
     let panel = col().key("perf-sidebar").h_full().min_h(0.0);
     if !s.perf_shown() {
-        return Some(panel.w(RAIL).py(14.0).items_center().fill(SIDE().alpha(0.72))
-            .child(kit::ghost_button("perf-show", icon::SIDEBAR_RIGHT, 30.0, "Show Performance")
-                .on_press(|s: &mut State| s.show_dock(Panel::Performance))));
+        return Some(panel.w(RAIL).child(super::edges::side(false)));
     }
     let browser = if s.browser_folded() { RAIL } else { s.browser_w() };
     let limit = (width - browser - 1. - super::arrange::LEAST_W).max(MIN_WIDTH);
@@ -440,7 +438,7 @@ pub fn view(s: &State) -> El {
     content(s, false)
 }
 
-fn content(s: &State, compact: bool) -> El {
+pub(super) fn content(s: &State, compact: bool) -> El {
     let actions = row().gap(8.0)
         .child(kit::text_button("save-report", "Save report…", None).on_press(|_: &mut State, tx: &mut rune_ui::Tx| diagnostics(tx, false)))
         .child(kit::text_button("save-shot", "With screenshot…", None).on_press(|_: &mut State, tx: &mut rune_ui::Tx| diagnostics(tx, true)));
@@ -544,12 +542,12 @@ mod tests {
             let mut rt = crate::cursor::window(s);
             let mut time = 0.5;
             let width = rect(&rt, "work")[2];
-            let button = rect(&rt, "perf-hide");
+            assert!(rect(&rt, "perf-hide")[2] > 0.);
             click_with(&mut rt, "perf-hide", Default::default(), &mut time);
             assert!(!rt.state.perf_shown());
-            assert_eq!(rect(&rt, "perf-sidebar")[2], 48.0);
+            assert_eq!(rect(&rt, "perf-sidebar")[2], RAIL);
             assert!(rect(&rt, "work")[2] > width + 200.0);
-            assert_eq!(rect(&rt, "perf-show"), button);
+            assert_eq!(rect(&rt, "perf-show")[2], RAIL);
             click_with(&mut rt, "perf-show", Default::default(), &mut time);
             assert!(rt.state.perf_shown() && rt.state.perf.in_order);
             assert_eq!(rt.state.perf.open, open);

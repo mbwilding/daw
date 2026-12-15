@@ -339,7 +339,13 @@ fn editing_tools(s: &State, pad: f32) -> El {
             .child(crate::tighten::panel_button(s)))
         .children((!colors).then(|| el().grow(1.0)))
         .children(colors.then(|| super::track_colors::view(s).cache()))
-        .children(detached.then(|| row().pb(6.0).child(kit::text_button("panels-menu", "Panels ▾", None).h(24.0)
+        .children(detached.then(|| row().pb(6.0).gap(6.).center_y()
+            .children(s.bottom_visible().then(|| row().gap(2.).center_y()
+                .child(kit::text_button("dock-toggle", "Mixer", Some(CYAN())).h(24.)
+                    .help("Hide the mixer (Ctrl+M)").on_press(|s: &mut State| s.toggle_dock()))
+                .child(kit::ghost_button("dock-float", icon::POP_OUT, 24., "Open mixer in its own window")
+                    .on_press(|s: &mut State, tx: &mut Tx| s.float_panel(crate::app::Dock::Mixer, Some(tx))))))
+            .child(kit::text_button("panels-menu", "Panels ▾", None).h(24.0)
             .help("Open a tool or bring its window forward")
             .on_press(|s: &mut State, tx: &mut rune_ui::Tx| {
                 use crate::app::Dock;

@@ -2,6 +2,9 @@
 
 Captured December 14, 2026. Check items off after verifying the behavior. Start with the render crash and recording inputs.
 
+- [ ] Add optional master pinning to both mixers and verify scrolling on both sides.
+- [x] Default the mixer to master first and left alignment. Offer centering when all strips fit. Reclaim the single mixer tab bar and preview collapsed panels on edge hover.
+
 ## Project backups and recovery
 
 - [x] Add File > Save new version and Ctrl+Alt+Shift+S. Increment _001, skip existing files and continue in the new project.

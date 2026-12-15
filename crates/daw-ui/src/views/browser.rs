@@ -471,23 +471,6 @@ fn entry_row(e: &Entry, selected: bool, playing: bool, show_dir: bool) -> El {
     r
 }
 
-/// The browser folded to a strip, with buttons to unfold it.
-fn rail() -> El {
-    col()
-        .key("browser")
-        .w(48.0)
-        .h_full()
-        .gap(8.0)
-        .py(14.0)
-        .items_center()
-        .fill(SIDE().alpha(0.72))
-        .child(kit::ghost_button("browser-show", icon::SIDEBAR, 30.0, "Show the browser (Ctrl+Alt+X)").on_press(|s: &mut State| s.toggle_browser()))
-        .child(kit::ghost_button("browser-show-search", icon::SEARCH, 30.0, "Search").on_press(|s: &mut State, tx: &mut Tx| {
-            s.toggle_browser();
-            tx.focus("browser-search", true);
-        }))
-}
-
 /// A section whose heading folds it away.
 fn foldable(s: &State, name: &'static str, rows: impl FnOnce() -> Vec<El>) -> El {
     let open = !s.settings.folded.contains(name);
@@ -543,8 +526,12 @@ fn results(s: &State, q: &str) -> El {
 
 pub fn view(s: &State, window_h: f32) -> El {
     if s.browser_folded() {
-        return rail();
+        return col().key("browser").w(super::edges::RAIL).h_full().child(super::edges::side(true));
     }
+    content(s, window_h, false)
+}
+
+pub(super) fn content(s: &State, window_h: f32, preview: bool) -> El {
     let b = &s.browser;
     let q = b.search.text.trim();
     let top = col()
@@ -554,7 +541,9 @@ pub fn view(s: &State, window_h: f32) -> El {
                 .gap(8.0)
                 .center_y()
                 .child(kit::field::search("browser-search", &b.search, "Search media", |s: &mut State| &mut s.browser.search).grow(1.0).min_w(0.0))
-                .child(kit::ghost_button("browser-hide", icon::SIDEBAR, 30.0, "Hide the browser (Ctrl+Alt+X)").on_press(|s: &mut State| s.toggle_browser())),
+                .child(if preview { super::edges::keep() } else {
+                    kit::ghost_button("browser-hide", icon::SIDEBAR, 30.0, "Hide the browser (Ctrl+Alt+X)").on_press(|s: &mut State| s.toggle_browser())
+                }),
         )
         .child(row().center_y().gap(6.)
             .child(caption("Media").grow(1.0))
@@ -567,7 +556,7 @@ pub fn view(s: &State, window_h: f32) -> El {
             .child(kit::icon_button("auto-audition", icon::PLAY, [26.; 2], s.settings.auto_audition.then(|| hex(0x39D980)),
                 if s.settings.auto_audition { "Audition on · Stop automatically previewing selections" } else { "Audition off · Automatically preview selected audio" })
                 .on_press(|s: &mut State, tx: &mut Tx| super::menus::pick(s, "auto-audition", tx))));
-    let panel = col().key("browser").w(s.browser_w()).h_full().gap(14.0).padding(14.0).fill(SIDE().alpha(0.72)).child(top);
+    let panel = col().key(if preview { "browser-preview" } else { "browser" }).w(s.browser_w()).h_full().gap(14.0).padding(14.0).fill(SIDE().alpha(0.72)).child(top);
     if !q.is_empty() {
         return panel.child(results(s, q));
     }

@@ -101,7 +101,9 @@ The **DSP** percentage measures how much of the time available for each audio bl
 
 **Save report** writes a timestamped YAML file directly into the selected folder. The screenshot option saves a PNG beside it with the same base name. The image can include track names and other visible information.
 
-The mixer starts below the arranger. Press Ctrl+M to hide or show it, or search settings for **Show docked mixer**. Other tools open in separate windows by default. To work in one window, turn off **View → Open tools in separate windows** or use the Dock button on a panel. Alt+D restores the bottom panel. Drag its edge up even when only the tabs are showing.
+The mixer starts below the arranger. Use **Mixer** beside **Panels** to hide it or the adjacent arrow to open it in a window. Ctrl+M hides or shows the mixer. The master comes first by default. In **View → Mixer**, turn on **Center mixer strips when they fit** to center short rows. Wider rows start at the left so the first strip stays reachable.
+
+Hover near the left edge for hidden Media, the right edge for Performance, or the bottom edge for the hidden mixer. The preview opens over the workspace. Move away to dismiss it or choose **Keep open** to dock it. Other tools open in separate windows by default. Turn off **View → Open tools in separate windows** for a shared tab bar. Alt+D restores the bottom panel. **View → Layouts → Reset layout** restores the default panel sizes and layout.
 
 Choose a grid division through 1/128 beside **Snap**. Choose the plain note for straight timing, the bracketed 3 for triplets or the dotted note for dotted timing. Hover for a label. Reset, custom colors and the parent color switch stay visible when the palette scrolls. Search Preferences for **Clip shine** to adjust the highlight across all projects.
 

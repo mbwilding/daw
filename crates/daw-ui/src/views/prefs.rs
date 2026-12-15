@@ -309,7 +309,8 @@ fn workspace(s: &State) -> Vec<Row> {
         toggle("height-per-tab", "Remember height per tab", settings.sizes.per_tab),
         Row::Group("Mixer"),
         toggle("mixer-top-level", "Show only top level tracks", settings.mixer_top_level),
-        toggle("master-left", "Show the master on the left", settings.master_left),
+        toggle("master-left", "Show the master on the left", settings.master_left()),
+        toggle("mixer-center", "Center mixer strips when they fit", settings.mixer_center),
         toggle("mixer-routing", "Show routing cables", settings.mixer_routing),
         Row::Group("MIDI editor"),
         toggle("midi-velocity-handles", "Show velocity handles on notes", midi.velocity_handles),
@@ -1172,7 +1173,7 @@ mod tests {
             macros => "macros", keys => "keys", triggers => "bindings", mouse => "mouse modifiers",
             wheel_adjusts => "mouse wheel", show_adjust_cursor => "hide pointer", fx_locks => "preset output",
             wheel_zooms_time => "mouse wheel scrolls tracks",
-            mixer_top_level => "mixer top level", master_left => "mixer master left", mixer_routing => "mixer routing",
+            mixer_top_level => "mixer top level", master_left => "mixer master left", mixer_center => "mixer center", mixer_routing => "mixer routing",
             midi_view => "midi velocity handles", no_item_grouping => "enable grouping", media_match => "razor grouping",
             transients => "transient detection", dynamic_split => "dynamic split", clock => "secondary time unit",
             seek_on_click => "seek playback", loop_defaults => "loop source", limit_edges => "limit item edge",
@@ -1335,6 +1336,20 @@ mod tests {
             rt.frame(t + 0.05);
             crate::cursor::click_with(&mut rt, format!("popup-item-fx-width-{id}").as_str(), Default::default(), &mut t);
             assert_eq!(rt.state.settings.sizes.fx_chain, width);
+        }
+    }
+
+    #[test]
+    fn search_toggles_mixer_alignment() {
+        let mut s = State::new();
+        menus::pick(&mut s, "settings-search", &mut Tx::default());
+        s.settings_search.as_mut().unwrap().query = TextEdit::new("center mixer");
+        let mut rt = crate::cursor::window(s);
+        let mut t = 0.2;
+        for center in [true, false] {
+            crate::cursor::click_with(&mut rt, "pref-mixer-center", Default::default(), &mut t);
+            assert_eq!(rt.state.settings.mixer_center, center);
+            assert!(rt.state.settings.master_left());
         }
     }
 

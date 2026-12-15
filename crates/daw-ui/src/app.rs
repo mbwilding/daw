@@ -289,6 +289,7 @@ pub struct State {
     pub notice_running: bool,
     pub console: crate::console::Stats,
     pub console_seen: u64,
+    pub(crate) edges: views::edges::Preview,
     pub perf: crate::views::performance::Perf,
     pub wave_hold: bool,
     pub console_filter: TextEdit,
@@ -812,6 +813,7 @@ impl State {
             notice_running: false,
             console: Default::default(),
             console_seen: 0,
+            edges: Default::default(),
             perf: Default::default(),
             wave_hold: false,
             console_filter: TextEdit::new(""),
@@ -2073,11 +2075,11 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
     if s.tuning() || s.correction.busy() { tx.wake_at(t + 0.04); }
     let asked = crate::mcp::answer(s, tx);
     let view = s.view;
-    let rebuild = tick(s, t) | asked | midi | s.js_gfx_poll(t, Some(tx)) | views::plugin_status::poll(s);
+    let rebuild = views::edges::poll(s, tx) | tick(s, t) | asked | midi | s.js_gfx_poll(t, Some(tx)) | views::plugin_status::poll(s);
     s.browser.finish_reveal(tx);
     // Process CPU still changes after the audio graph sleeps. Sample only
     // while visible and never force the engine to wake the UI every block.
-    if s.perf_shown() && s.engine.is_some() { tx.wake_at(s.perf.next_sample()); }
+    if (s.perf_shown() || s.edges.performance()) && s.engine.is_some() { tx.wake_at(s.perf.next_sample()); }
     // Move every timeline layer on the same frame, as for manual scrolling.
     if s.view != view { tx.instant(); }
     if let Some(due) = s.js_gfx.due() {
@@ -2104,7 +2106,7 @@ pub(crate) fn tick(s: &mut State, t: f64) -> bool {
     rebuild |= s.correction_poll();
     rebuild |= s.poll_tuner(t);
     rebuild |= s.surfaces_tick(t, dt) | s.color_poll();
-    rebuild |= s.media_poll() | s.render_poll() | s.freeze_poll() | s.glue_poll() | s.transients_poll() | s.split_preview_tick() | s.subproject_poll() | s.resolve_param_lanes() | s.eq_match_poll() | views::master_audition::poll(s) | s.palette_poll() | s.panels_poll() | s.record_poll() | s.timing_poll() | s.plugin_scan_poll() | s.code_poll() | s.capture_poll() | s.models_poll() | s.browser.poll(s.waker.as_ref(), !s.browser_folded()) | s.pictures_poll() | s.thumbs.poll();
+    rebuild |= s.media_poll() | s.render_poll() | s.freeze_poll() | s.glue_poll() | s.transients_poll() | s.split_preview_tick() | s.subproject_poll() | s.resolve_param_lanes() | s.eq_match_poll() | views::master_audition::poll(s) | s.palette_poll() | s.panels_poll() | s.record_poll() | s.timing_poll() | s.plugin_scan_poll() | s.code_poll() | s.capture_poll() | s.models_poll() | s.browser.poll(s.waker.as_ref(), !s.browser_folded() || s.edges.media()) | s.pictures_poll() | s.thumbs.poll();
     let routing = s.ease_slots(dt);
     rebuild |= routing;
     if s.engine.is_some() {
@@ -2180,7 +2182,7 @@ pub(crate) fn tick(s: &mut State, t: f64) -> bool {
     let show_wave = (show_analyzer || crate::popout::open(s, &crate::popout::Panel::Wave)) && !s.wave_hold;
     let show_image = show_analyzer || crate::popout::open(s, &crate::popout::Panel::Image);
     let console = s.panel_shown(Dock::Console);
-    let perf = s.perf_shown() && s.perf.due(t);
+    let perf = (s.perf_shown() || s.edges.performance()) && s.perf.due(t);
     let Some(engine) = s.engine.as_mut() else { return rebuild };
     let generation = engine.generation();
     if perf {
@@ -2841,7 +2843,7 @@ pub fn run(options: Options) {
             ("mixer-groups", |s| {
                 groups_scene(s);
                 s.big_mixer();
-                s.settings.master_left = true;
+                s.settings.master_left = Some(true);
             }),
             ("groups", |s| {
                 groups_scene(s);

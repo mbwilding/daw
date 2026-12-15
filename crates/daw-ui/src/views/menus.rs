@@ -358,7 +358,8 @@ pub fn mixer_menu(s: &State) -> PopupMenu {
     PopupMenu::new()
         .item(item("mixer-top-level", "Show only top level tracks").checked(s.settings.mixer_top_level))
         .item(item("toggle-master-mixer", "Show master track in mixer").checked(!s.project.master.hide_in_mixer))
-        .item(item("master-left", "Show the master on the left").checked(s.settings.master_left))
+        .item(item("master-left", "Show the master on the left").checked(s.settings.master_left()))
+        .item(item("mixer-center", "Center mixer strips when they fit").checked(s.settings.mixer_center))
         .item(item("mixer-routing", "Show routing cables").checked(s.settings.mixer_routing))
         .item(item("show-all-tracks", "Show every hidden track").enabled(s.project.tracks.iter().any(|t| t.hide_in_mixer || t.hide_in_arrange || t.mixer_collapsed)))
 }
@@ -1150,6 +1151,7 @@ pub enum Cmd {
     MixerCollapse,
     MixerTopLevel,
     MasterLeft,
+    MixerCenter,
     MixerRouting,
     ShowAllTracks,
     NewGroup,
@@ -1318,6 +1320,7 @@ impl Cmd {
             "mixer-collapse" => Cmd::MixerCollapse,
             "mixer-top-level" => Cmd::MixerTopLevel,
             "master-left" => Cmd::MasterLeft,
+            "mixer-center" => Cmd::MixerCenter,
             "mixer-routing" => Cmd::MixerRouting,
             "show-all-tracks" => Cmd::ShowAllTracks,
             "group-new" => Cmd::NewGroup,
@@ -2572,7 +2575,11 @@ pub fn run(s: &mut State, cmd: Cmd) -> Ran {
             s.save_settings();
         }
         Cmd::MasterLeft => {
-            s.settings.master_left = !s.settings.master_left;
+            s.settings.master_left = Some(!s.settings.master_left());
+            s.save_settings();
+        }
+        Cmd::MixerCenter => {
+            s.settings.mixer_center = !s.settings.mixer_center;
             s.save_settings();
         }
         Cmd::ShowAllTracks => {

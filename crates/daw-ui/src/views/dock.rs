@@ -328,7 +328,14 @@ pub(crate) fn video(s: &State, floating: bool, full: bool) -> El {
 /// The Video panel's padding around its picture.
 pub const VIDEO_PAD: f32 = 8.0;
 
+/// Reclaim the tabs and hairline when the mixer is the only docked tool.
+pub(super) const SINGLE_TAB_H: f32 = 42.;
+
 pub fn view(s: &State, mixer_geo: mixer::Geo) -> El {
+    if s.separate_panels() {
+        return col().key("docker").w_full().h(s.dock_h()).min_h(0.).shrink().fill(SIDE())
+            .child(edge()).child(mixer::compact(s, mixer_geo));
+    }
     let docked = s.docked_panels();
     let panel = s.bottom_panel();
     let shown = !s.settings.hide_dock && docked.contains(&panel);
