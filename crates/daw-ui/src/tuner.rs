@@ -3,7 +3,6 @@ use daw_core::{Input, instrument::note_name};
 use rune_ui::{Cx, El, PopupItem, PopupMenu, SharedWindowSpec, Tx, WindowHandle, WindowOptions, col, el, row, text};
 
 pub(crate) const DEFAULT_TOLERANCE: u8 = 1;
-pub(crate) use kit::icon::PIN;
 use kit::icon::LEFT;
 
 pub(crate) const WIDTH: f32 = 148.0;
@@ -11,8 +10,6 @@ pub(crate) const WIDTH: f32 = 148.0;
 #[derive(Default)]
 pub(crate) struct Tuner {
     window: Option<WindowHandle>,
-    pinned: bool,
-    pub(crate) minimizing: bool,
     input: Meter,
     inserts: std::collections::HashMap<InsertKey, Insert>,
 }
@@ -96,7 +93,7 @@ impl State {
     pub(crate) fn poll_tuner(&mut self, t: f64) -> bool {
         let reference = self.settings.tuner_reference.unwrap_or(440).clamp(430, 450);
         let tolerance = self.settings.tuner_tolerance.unwrap_or(DEFAULT_TOLERANCE);
-        // Only visible editors need audio. A pinned window and dock for the same
+        // Only visible editors need audio. A floating window and dock for the same
         // slot share one listener, detector and smoothing history.
         let mut inserts = std::mem::take(&mut self.tuner.inserts);
         let mut changed = false;
@@ -150,12 +147,6 @@ fn shown_cents(c: f32) -> f32 {
 impl Tuner {
     fn close(&mut self) {
         if let Some(handle) = self.window.take() { handle.close(); }
-        self.pinned = false;
-    }
-
-    fn pin(&mut self) {
-        self.pinned = !self.pinned;
-        if let Some(handle) = &self.window { handle.set_always_on_top(self.pinned); }
     }
 
     pub(crate) fn demo_note(&mut self) { self.input.demo_note(); }
@@ -323,15 +314,14 @@ fn expand(s: &mut State, tx: &mut Tx) {
         .titlebar(crate::windows::titlebar(52.0))
         .options(options)
         .centered()
+        .on_created(crate::windows::own_popout)
         .on_key_capture(|s, key, _| {
             if key.key != rune_ui::Key::Escape { return false; }
             s.tuner.close();
             true
         })
         .on_close(|s, _| {
-            s.tuner.minimizing = false;
             s.tuner.window = None;
-            s.tuner.pinned = false;
         });
     s.tuner.window = Some(tx.open_shared_window(spec));
 }
@@ -396,25 +386,17 @@ fn expanded(s: &State, cx: &mut Cx<State>) -> El {
     let width = (w - 48.0).max(100.0);
     let reference = s.settings.tuner_reference.unwrap_or(440).clamp(430, 450);
     let tolerance = s.settings.tuner_tolerance.unwrap_or(DEFAULT_TOLERANCE).min(25);
-    let pin = s.tuner.pinned;
     let input = s.settings.tuner_input.unwrap_or(0);
     let channel = if s.engine.as_ref().is_some_and(|e| input < e.input_channels()) { label(s, input) } else { "No input".into() };
     cx.titlebar_height(52.0 * s.settings.ui_zoom());
     let chrome = cx.chrome_insets();
     let header = row().window_drag().pl(chrome.leading).pr(chrome.trailing).w_full().center_y().gap(10.0)
         .child(text(channel).font(NAME).color(TEXT_2()).grow(1.0).min_w(0.0).truncate())
-        .child(text(format!("A4 {reference} Hz   \u{b1}{tolerance} ct")).font(SMALL).color(DIM()))
-        .child(row().radius(7.0).fill(if pin { CYAN().alpha(0.18) } else { fg(0.04) })
-            .child(kit::ghost_button("tuner-pin", PIN, crate::windows::CONTROL, if pin { "Unpin tuner" } else { "Pin tuner on top" })
-                .on_press(|s: &mut State| s.tuner.pin())))
+        .child(text(format!("A4 {reference} Hz   \u{b1}{tolerance} ct")).key("tuner-reference").font(SMALL).color(DIM()))
         .children(crate::windows::Caption::Tuner.view(cx));
     col().key("root").w_full().h_full().fill(BG()).px(24.0).py(12.0)
         .child(header)
         .child(display(s, &s.tuner.input, width, h, true, "Waiting for signal"))
-        .on_window_focus(|s: &mut State, focused, _| {
-            if !focused && !s.tuner.pinned && !s.tuner.minimizing { s.tuner.close(); }
-            if focused { s.tuner.minimizing = false; }
-        })
 }
 
 pub(crate) fn view(s: &State) -> Option<El> {
@@ -465,7 +447,7 @@ pub(crate) fn view(s: &State) -> Option<El> {
 mod tests {
     use super::*;
     #[test]
-    fn expanded_tuner_points_toward_the_target_and_pins_until_closed() {
+    fn expanded_tuner_points_toward_the_target_and_stays_open_on_focus_loss() {
         assert_eq!(arrows(None, false), (false, false));
         assert_eq!(arrows(Some(-4.0), false), (true, false));
         assert_eq!(arrows(Some(4.0), false), (false, true));
@@ -474,11 +456,13 @@ mod tests {
             let mut s = State::new();
             s.tuner.demo_note();
             let mut rt = rune_ui::Runtime::new(s, expanded, size, rune_ui::Env::new(true, 1.0));
+            rt.state.settings.tuner_enabled = true;
+            rt.update(expand);
             rt.frame(0.0);
             rt.frame(0.1);
             let rect = |id: &str| crate::cursor::rect(&rt, id);
             #[cfg(windows)]
-            crate::windows::assert_caption(&rt, "tuner-pin", size.0);
+            crate::windows::assert_caption(&rt, "tuner-reference", size.0);
             let gauge = rect("tuner-large-gauge");
             let note = rect("tuner-large-note");
             let left = rect("tuner-raise");
@@ -486,12 +470,12 @@ mod tests {
             assert!(gauge[1] + gauge[3] <= note[1]);
             assert!(left[0] + left[2] <= note[0] && note[0] + note[2] <= right[0]);
             assert!((note[0] + note[2] / 2.0 - size.0 / 2.0).abs() < 2.0);
-            let mut clock = 0.2;
-            crate::cursor::click_with(&mut rt, "tuner-pin", Default::default(), &mut clock);
+            assert!(!rt.elements().iter().any(|e| e.key.as_deref() == Some("tuner-pin")));
             rt.window_focus(false);
-            assert!(rt.state.tuner.pinned);
+            rt.frame(0.2);
+            assert!(rt.state.tuner.window.is_some());
             rt.state.tuner.close();
-            assert!(!rt.state.tuner.pinned);
+            assert!(rt.state.tuner.window.is_none());
         }
     }
 

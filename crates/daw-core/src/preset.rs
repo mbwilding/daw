@@ -262,6 +262,10 @@ impl Store {
     }
 
     pub fn load(&self, bank: &str, name: &str) -> Result<Content, String> {
+        self.read(bank, name)
+    }
+
+    fn read<T: serde::de::DeserializeOwned>(&self, bank: &str, name: &str) -> Result<T, String> {
         let path = self.path(bank, name)?;
         let text = std::fs::read_to_string(&path).map_err(|e| format!("can't read {}: {e}", path.display()))?;
         serde_yaml_ng::from_str(&text).map_err(|e| format!("{} isn't a preset: {e}", path.display()))
@@ -269,10 +273,22 @@ impl Store {
 
     /// Save a preset, replacing one of the same name.
     pub fn save(&self, bank: &str, name: &str, content: &Content) -> Result<(), String> {
+        self.write(bank, name, content)
+    }
+
+    fn write(&self, bank: &str, name: &str, content: &impl Serialize) -> Result<(), String> {
         let path = self.path(bank, name)?;
         std::fs::create_dir_all(self.dir(bank)).map_err(|e| e.to_string())?;
         let text = crate::yaml::to_string(content).map_err(|e| e.to_string())?;
-        std::fs::write(&path, text).map_err(|e| format!("can't write {}: {e}", path.display()))
+        crate::file::write(&text, &path).map_err(|e| format!("can't write {}: {e}", path.display()))
+    }
+
+    pub fn load_plugin(&self, bank: &str, name: &str) -> Result<(crate::PluginFormat, crate::PluginRef), String> {
+        self.read(bank, name)
+    }
+
+    pub fn save_plugin(&self, bank: &str, name: &str, format: crate::PluginFormat, state: &crate::PluginRef) -> Result<(), String> {
+        self.write(bank, name, &(format, state))
     }
 
     pub fn rename(&self, bank: &str, from: &str, to: &str) -> Result<(), String> {

@@ -181,6 +181,7 @@ impl State {
     pub fn set_plugin_param(&mut self, key: u64, index: usize, value: f64) {
         let Some(p) = self.engine.as_mut().and_then(|e| e.plugin(key)) else { return };
         let Some((param, v)) = p.params().get(index).map(|i| (i.id, i.denormalize(value))) else { return };
+        self.midi.last_plugin_param = Some((key, param));
         if self.playing {
             let owners = self.project.tracks.iter().filter(|t| self.autorec.override_mode.unwrap_or(t.auto_mode) == daw_core::Mode::LatchPreview).map(|t| (Some(t.id), &t.fx))
                 .chain((self.autorec.override_mode.unwrap_or(self.project.master.auto_mode) == daw_core::Mode::LatchPreview).then_some((None, &self.project.master.fx)));
@@ -735,27 +736,35 @@ pub(crate) fn panel_for(s: &State, owner: Option<TrackId>) -> El {
         .children(super::rigs::naming(s));
     let add = text_button("fx-add", "+ Add", Some(TEAL())).help("Search built-ins and installed plugins").on_press(move |s: &mut State, tx: &mut Tx| s.open_fx_picker(owner, tx));
     let rigs = text_button("fx-rigs", "Rigs", Some(AMBER())).help("Insert a saved FX chain, replace this chain with a rig, or keep it as a rig").on_press(move |s: &mut State, tx: &mut Tx| super::rigs::menu(s, owner, "fx-rigs", tx));
-    let [width, room] = s.lives.fx_panel.get();
+    let floating = s.chains.get(owner);
+    let [width, room] = floating.map_or_else(|| s.lives.fx_panel.get(), |w| w.panel_size.get());
     // Reserve a scrollbar gutter on both axes when deep or parallel chains overflow.
     const ACTION_H: f32 = 28.;
     const GAP: f32 = 8.;
-    let (pane, grid) = super::blocks::panel_grid(s.chain(owner), width, room - ACTION_H - GAP, s.settings.sizes.fx_chain);
+    let native = floating.and_then(|w| w.embed.points()).map(|(w, _)| w);
+    let mixing = s.chains.node_mix.is_some_and(|(o, _)| o == owner);
+    let (pane, grid, shortfall) = super::blocks::panel_grid(s.chain(owner), width, room - ACTION_H - GAP, s.settings.sizes.fx_chain, native, mixing);
+    if let Some(w) = floating { w.embed.pane_shortfall.set(shortfall); }
     let blocks = super::blocks::view(s, owner, focus, pane, grid);
     let expand = (!s.fx_expanded && s.chains.windows.is_empty()).then(|| {
         crate::kit::ghost_button("fx-expand-chain", crate::kit::icon::FULL_SCREEN, 28.0, "Expand FX chain")
             .on_press(|s: &mut State| s.fx_expanded = true)
     });
     let buttons = row().w_full().gap(6.).center_y().child(add.h(ACTION_H).grow(1.)).child(rigs.h(ACTION_H));
-    let header = row().key("fx-header").w_full().min_h(28.).gap(8.0).center_y()
-        .child(title).child(el().grow(1.0)).children(expand);
+    let strip = focus.map(|slot| super::fx_strip::controls(s, owner, slot));
+    let content = row().gap(8.).min_h(28.).center_y().child(title).child(el().grow(1.)).children(strip);
+    let content = if width - pane < 820. {
+        crate::kit::scroll_bar_x(row().grow(1.).min_w(0.).scroll_x().pb(6.).child(content))
+    } else { content.grow(1.) };
+    let header = row().key("fx-header").w_full().gap(8.).center_y().child(content).children(expand);
     let blocks = if s.device_hover == Some(target) { blocks.radius(10.0).fill(CYAN().alpha(0.05)).border(1.5, CYAN().alpha(0.6)) } else { blocks };
     let chain = col().key("fx-blocks").w(pane).min_w(pane).min_h(0.).gap(GAP)
         .child(buttons).child(super::devices::target(blocks.grow(1.), target));
     let tools = col().grow(1.).min_h(0.).min_w(0.).gap(8.)
         .child(super::devices::target(header, target))
         .children((owner.is_none() && s.fx_path(None).is_empty()).then(|| super::mastering::header(s)))
-        .children(monitor.is_none().then(|| super::capture_bar::bar(s)).flatten()).children(super::pins::view(s, owner))
-        .child(editor(s, owner, focus));
+        .children(monitor.is_none().then(|| super::capture_bar::bar(s)).flatten())
+        .child(super::pins::view(s, owner).unwrap_or_else(|| editor(s, owner, focus)));
     row().key("fx-panel").grow(1.0).min_h(0.0).min_w(0.).padding(12.0)
         .child(chain).child(chain_divider(pane, width)).child(tools)
 }
@@ -960,6 +969,38 @@ impl daw_gui::fx_host::FxHost for State {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn chain_measures_the_native_editor_below_the_actual_controls() {
+        let mut s = State::new();
+        let plugin = daw_core::PluginRef::new("test", "Vendor", None);
+        let key = plugin.instance;
+        let mut track = s.project.new_track();
+        let owner = Some(track.id);
+        track.fx.push(FxSlot::plugin("External", PluginFormat::Vst3, plugin));
+        s.project.tracks.push(track);
+        s.settings.sizes.fx_chain = Some(220.);
+        let mut rt = rune_ui::Runtime::new(s, |s, cx| crate::windows::window_view(s, cx, crate::app::Dock::Fx), (1100., 680.), rune_ui::Env::new(true, 1.));
+        rt.update(|s, tx| {
+            s.float_chain(owner, Default::default(), tx);
+            let w = &mut s.chains.windows[0];
+            w.panel = Some(PluginPanel { key, has_editor: true, editor_open: false, keyed: false, extra_pairs: 0, gfx: None, values: vec![], params: vec![] });
+            w.embed.key = Some(key);
+            w.embed.size = Some((1250, 730));
+            w.embed.scale = 1.;
+        });
+        let name = rt.state.chains.windows[0].key.clone();
+        rt.set_window_key(Some(&name));
+        for i in 0..4 { rt.frame(i as f64 * 0.1); }
+        let surface = &rt.state.chains.windows[0].embed;
+        let [x, y, width, height] = surface.layout.get().unwrap();
+        assert_eq!([width, height], [1250., 730.]);
+        assert!(x >= 220. + 24. && y > 38. + 28.);
+        let [vx, vy, vw, vh] = surface.viewport.unwrap();
+        assert!(vw < width && vh < height);
+        assert!((vx + vw + 24. - 1100.).abs() <= 1.);
+        assert!((vy + vh + 24. - 680.).abs() <= 1.);
+    }
 
     #[test]
     fn fx_width_is_shared_and_double_click_restores_automatic_sizing() {

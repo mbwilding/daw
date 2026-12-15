@@ -54,6 +54,12 @@ fn routing(chain: &[daw_core::FxSlot]) -> Vec<(u32, bool, Vec<u32>)> {
     chain.iter().map(|slot| (slot.id, slot.out, slot.inputs.iter().map(|link| link.from).collect())).collect()
 }
 
+// Rune names the primary window "main" in the app and leaves it unkeyed
+// in standalone runtimes. Only detached pickers need a window key.
+fn picker_window(tx: &Tx) -> Option<&str> {
+    tx.window_key().filter(|&key| key != "main")
+}
+
 impl State {
     /// Track and master FX buttons enter the top-level chain. Explicit insert buttons
     /// always use open_fx_picker, preserving the selected wire or container.
@@ -86,11 +92,11 @@ impl State {
     }
 
     pub fn open_fx_picker(&mut self, owner: Option<TrackId>, tx: &mut Tx) {
-        self.open_picker_in(owner, tx.window_key().map(str::to_string), tx);
+        self.open_picker_in(owner, picker_window(tx).map(str::to_string), tx);
     }
 
     fn open_picker_in(&mut self, owner: Option<TrackId>, window: Option<String>, tx: &mut Tx) {
-        if window.as_deref() == tx.window_key() { tx.focus("fx-picker-search", false); }
+        if window.as_deref() == picker_window(tx) { tx.focus("fx-picker-search", false); }
         self.fx_picker = Some(FxPicker {
             owner, window,
             replace: self.fx_replace.take(), place: self.fx_place.take(),
@@ -133,7 +139,7 @@ impl State {
     /// Up, Down, Enter and Escape in the list. Returns whether the key was the list's.
     pub fn fx_picker_key(&mut self, e: &KeyEvent, tx: &mut Tx) -> bool {
         let Some(p) = &self.fx_picker else { return false };
-        if p.window.as_deref() != tx.window_key() { return false; }
+        if p.window.as_deref() != picker_window(tx) { return false; }
         match e.key {
             Key::Escape => self.close_fx_picker(),
             Key::Down | Key::Up => {
@@ -247,13 +253,14 @@ pub fn view(s: &State, p: &FxPicker, (window_w, window_h): (f32, f32)) -> El {
     let width = (window_w - 24.).clamp(1., if compact { 560. } else { 820. });
     let preview_width = if compact { 182. } else { 304. };
     let pad = if window_h < 320. { 8. } else { 16. };
-    let chrome = 2. * pad + 92. + if replacing.is_some() { 32. } else { 0. };
+    let output = p.owner.and_then(TrackId::monitor_pair).map(|pair| format!("Monitor FX · {}", s.monitor_pair_name(pair)));
+    let subtitle = replacing.as_ref().filter(|_| output.is_some());
+    let chrome = 2. * pad + 92. + if subtitle.is_some() { 32. } else { 0. };
     let height = (window_h - chrome - 24.).clamp(32., 390.);
     let results = crate::kit::scroll_bar(col().key("fx-picker-list").w_full().h(height).gap(2.0)
         .scroll(rune_ui::ScrollSpec::default()).children(rows).children(empty));
-    let output = p.owner.and_then(TrackId::monitor_pair).map(|pair| format!("Monitor FX · {}", s.monitor_pair_name(pair)));
     let card = kit::dialog::<State>("fx-picker", output.as_deref().or(replacing.as_deref()).unwrap_or("Add FX"), width, pad)
-        .children(replacing.map(|label| text(label).font(BODY).color(AMBER_TEXT()).max_w((width - pad * 2.).max(1.)).truncate()))
+        .children(subtitle.map(|label| text(label.clone()).font(BODY).color(AMBER_TEXT()).max_w((width - pad * 2.).max(1.)).truncate()))
         .gap(10.0)
         .child(kit::field::search_with("fx-picker-search", &p.query, "Search built-ins and plugins",
             |s: &mut State| &mut s.fx_picker.get_or_insert_with(Default::default).query,

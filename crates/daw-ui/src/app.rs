@@ -221,7 +221,6 @@ pub struct State {
     pub color_seed: u64,
     /// Panels open in windows of their own.
     pub windows: Vec<(Dock, rune_ui::WindowHandle)>,
-    pub pinned_panels: Vec<Dock>,
     /// The pop-up menu open in the main window, drawn there.
     pub popup: Option<rune_ui::PopupMenuRequest>,
     pub menu_sources: views::menus::Sources,
@@ -732,7 +731,6 @@ impl State {
             color_picker: None,
             color_seed: 0,
             windows: Vec::new(),
-            pinned_panels: Vec::new(),
             popup: None,
             menu_sources: Default::default(),
             windows_opened: false,
@@ -1026,6 +1024,18 @@ impl State {
     /// Write a control's change into its track's automation, if it's playing in a mode that
     /// writes. Called before the change applies, so a changed effect setting can be found.
     pub(crate) fn automate(&mut self, edit: &Edit, held: bool) {
+        if let Edit::SetFx { owner, fx } = edit
+            && let Some(before) = self.project.chain_of(*owner)
+        {
+            for (a, b) in before.iter().zip(fx) {
+                if a.id == b.id && a.builtin != b.builtin
+                    && let Some(i) = (0..b.params().len()).find(|&i| a.get_param(i) != b.get_param(i))
+                {
+                    self.midi.last_builtin_param = Some((*owner, b.id, i as u32));
+                    break;
+                }
+            }
+        }
         if !self.playing {
             return;
         }
@@ -1639,6 +1649,8 @@ impl State {
         self.fx_expanded = false;
         #[cfg(windows)]
         self.embedded.windows.clear();
+        self.midi.last_plugin_param = None;
+        self.midi.last_builtin_param = None;
         self.clipboard.new_project();
         self.project = project;
         self.project.monitor_fx.clear();
@@ -2128,6 +2140,9 @@ pub(crate) fn tick(s: &mut State, t: f64) -> bool {
     };
     engine.poll();
     let mut sync_plugins = engine.take_latency_changed();
+    if let Some(&(key, param, _)) = engine.editor_moves().last() {
+        s.midi.last_plugin_param = Some((key, param));
+    }
     if s.playing && !engine.editor_moves().is_empty() {
         let secs = engine.secs();
         for &(key, param, value) in engine.editor_moves() {

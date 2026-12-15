@@ -44,6 +44,7 @@ pub struct Chrome {
     pub loaded: HashMap<(SlotKey, Part, usize), Loaded>,
     pub ab: HashMap<SlotKey, Ab>,
     pub naming: Option<Naming>,
+    pub naming_key: Option<SlotKey>,
     pub name: rune_ui::TextEdit,
     /// The editor shows the project's other effects of its kind in place of its cards.
     pub instances: bool,
@@ -53,7 +54,7 @@ pub struct Chrome {
 
 impl Default for Chrome {
     fn default() -> Self {
-        Chrome { store: None, loaded: HashMap::new(), ab: HashMap::new(), naming: None, name: rune_ui::TextEdit::new(""), instances: false, overlay: Vec::new() }
+        Chrome { store: None, loaded: HashMap::new(), ab: HashMap::new(), naming: None, naming_key: None, name: rune_ui::TextEdit::new(""), instances: false, overlay: Vec::new() }
     }
 }
 
@@ -257,6 +258,7 @@ impl State {
 
     /// Start naming a preset in the editor's header.
     pub fn start_naming(&mut self, naming: Naming) {
+        self.fx_chrome.naming_key = self.slot_key(naming.owner, naming.slot);
         let text = naming.rename.clone().unwrap_or_default();
         self.fx_chrome.name = rune_ui::TextEdit::new(&text);
         self.fx_chrome.naming = Some(naming);

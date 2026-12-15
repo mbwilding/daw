@@ -1139,7 +1139,12 @@ fn header(s: &State, t: &Track, info: RowInfo) -> El {
             .child(title.children(super::strip::pan_knobs(s, t, &format!("hpan-{}", id.0), 18.0, "fader-wheel-tcp")))
             .child(row().center_y().child(toggles))
             .child(row().pl(24.0).gap(6.0).center_y().child(level).child(readout))
-            .children(embedded(t, base_h(t) - ROW_H - 5.0, panel - 6.0 - 6.0 - 10.0 - 24.0))
+            .children({
+                let room = base_h(t) - ROW_H - 5.0;
+                let controls = super::fx_param::track_controls(s, t, room);
+                let left = room - if controls.is_some() { 45.0 } else { 0.0 };
+                controls.into_iter().chain(embedded(t, left, panel - 6.0 - 6.0 - 10.0 - 24.0))
+            })
     } else {
         col().gap(2.0).child(title.h(18.0)).child(toggles)
     };

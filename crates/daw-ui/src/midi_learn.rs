@@ -18,6 +18,8 @@ const REST: f64 = 0.4;
 
 #[derive(Default)]
 pub struct MidiLearn {
+    pub(crate) last_plugin_param: Option<(u64, u32)>,
+    pub(crate) last_builtin_param: Option<(daw_core::Owner, u32, u32)>,
     /// The parameter waiting for a controller to move.
     pub learning: Option<MidiTarget>,
     moves: Vec<Move>,
@@ -98,6 +100,20 @@ impl State {
     fn learn(&mut self, target: MidiTarget, control: Control) {
         let name = self.project.target_param(target).map_or("the parameter", |(_, p)| p.name);
         let map = self.project.midi_map(target).filter(|m| m.control == control).copied().unwrap_or(MidiMap::new(target, control));
+        // The core cannot validate a live external plugin's parameter table.
+        // Validate against the actual instance before recording its mapping.
+        if let Some(key) = self.project.chain_of(target.owner)
+            .and_then(|fx| fx.iter().find(|f| f.id == target.fx)?.plugin.as_ref()).map(|r| r.instance)
+        {
+            let Some(info) = self.engine.as_ref().and_then(|e| e.plugin_ref(key))
+                .and_then(|p| p.params().get(usize::from(target.param))).filter(|p| !p.hidden)
+            else { self.notice = Some("Plugin parameter is unavailable".into()); return };
+            let name = info.name.clone();
+            let maps = daw_core::midi_map::mapped(&self.project.midi_maps, map);
+            self.edit("Learn MIDI", Edit::SetMidiMaps { maps });
+            self.notice = Some(format!("{} moves {name}", control.label()));
+            return;
+        }
         self.edit("Learn MIDI", Edit::MapMidi { map });
         self.notice = Some(format!("{} moves {name}", control.label()));
     }

@@ -542,8 +542,11 @@ mod tests {
     }
 
     #[test]
-    fn replace_keeps_the_slots_place_bypass_and_wet() {
+    fn replace_keeps_the_slots_place_bypass_wet_and_pins() {
         let (mut s, a, _) = two_tracks();
+        s.toggle_pin(Some(a), 0, false, 0, 1);
+        let pins = s.chain(Some(a))[0].pins.clone();
+        assert!(pins.is_some());
         s.change_chain(Some(a), "set", Gesture::Step, |fx| (fx[0].bypass, fx[0].wet) = (true, 0.5));
         let id = s.chain(Some(a))[0].id;
         s.fx_focus = Some(0);
@@ -552,6 +555,7 @@ mod tests {
         s.add_fx(Some(a), "Limiter");
         let f = &s.chain(Some(a))[0];
         assert_eq!((f.name.as_str(), f.id, f.bypass, f.wet), ("Limiter", id, true, 0.5));
+        assert_eq!(f.pins, pins);
         assert_eq!(s.chain(Some(a)).len(), 2);
     }
 

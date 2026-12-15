@@ -28,7 +28,7 @@ fn menu(s: &State, at: At) -> PopupMenu {
     let Ok(bank) = s.preset_bank(at.owner, at.slot, at.part) else { return PopupMenu::new() };
     let shown = s.preset_shown(at.owner, at.slot, at.part, at.index).map(|(l, _)| l);
     let own = s.preset_entries(bank);
-    let mut m = if own.is_empty() {
+    let m = if own.is_empty() {
         PopupMenu::new().item(PopupItem::new("-none", if s.fx_chrome.store.is_some() { "None saved yet" } else { "Nowhere to keep them" }).enabled(false))
     } else {
         own.iter().fold(PopupMenu::new(), |m, n| {
@@ -36,7 +36,12 @@ fn menu(s: &State, at: At) -> PopupMenu {
             m.item(if shown.is_some_and(|l| l.name == *n) { item.checked(true) } else { item })
         })
     };
-    m = m.separator().item(PopupItem::new("save", "Save as…").enabled(s.fx_chrome.store.is_some()));
+    manage(s, at, m.separator())
+}
+
+pub(super) fn manage(s: &State, at: At, mut m: PopupMenu) -> PopupMenu {
+    let shown = s.preset_shown(at.owner, at.slot, at.part, at.index).map(|(l, _)| l);
+    m = m.item(PopupItem::new("save", "Save as…").enabled(s.fx_chrome.store.is_some()));
     if let Some(l) = shown {
         m = m.item(PopupItem::new("rename", format!("Rename “{}”…", l.name))).item(PopupItem::new("delete", format!("Delete “{}”", l.name)));
     }
@@ -62,7 +67,7 @@ fn menu(s: &State, at: At) -> PopupMenu {
     m
 }
 
-fn pick(s: &mut State, at: At, id: &str, tx: &mut Tx) {
+pub(super) fn pick(s: &mut State, at: At, id: &str, tx: &mut Tx) {
     let (owner, slot, part, index) = (at.owner, at.slot, at.part, at.index);
     let done = match id.split_once('|') {
         Some(("u", name)) => s.load_preset(owner, slot, part, index, name),
@@ -136,32 +141,6 @@ fn naming(s: &State, n: &Naming) -> El {
         .child(action("fx-preset-name-ok", "Save", "Save it under this name (Enter)", 52.0).on_press(|s: &mut State| s.finish_naming()))
 }
 
-/// The preset browser for the whole effect: previous, the preset's name opening the menu (dim
-/// once changed), and next.
-fn browser(s: &State, owner: Option<TrackId>, slot: usize) -> El {
-    let at = At { owner, slot, part: Part::Whole, index: 0 };
-    let (name, changed) = s.preset_shown(owner, slot, Part::Whole, 0).map_or(("Presets", true), |(l, c)| (l.name.as_str(), c));
-    let face = row()
-        .w(NAME_W)
-        .h(30.0)
-        .px(10.0)
-        .gap(6.0)
-        .center_y()
-        .radius(8.0)
-        .label("Presets")
-        .help("Load, save and manage presets")
-        .fill(fg(0.04))
-        .border(1.0, fg(0.08))
-        .hover_fill(fg(0.09))
-        .child(text(name.to_string()).font(SMALL).color(if changed { FAINT() } else { TEXT() }).grow(1.0).truncate().min_w(0.0))
-        .child(text("▾").font(SMALL).color(FAINT()));
-    let step = |key: &str, label: &str, help: &str, by: isize| action(key, label, help, 24.0).on_press(move |s: &mut State| {
-        let done = s.step_preset(owner, slot, Part::Whole, 0, by);
-        report(s, done)
-    });
-    row().gap(4.0).center_y().child(step("fx-preset-prev", "‹", "The preset before", -1)).child(opener("fx-preset", face, at)).child(step("fx-preset-next", "›", "The next preset", 1))
-}
-
 /// A/B: which state shows, pressed to switch, and copying either over the other.
 fn ab(s: &State, owner: Option<TrackId>, slot: usize) -> El {
     let (b, same) = s.ab_state(owner, slot);
@@ -183,13 +162,14 @@ fn ab(s: &State, owner: Option<TrackId>, slot: usize) -> El {
 /// naming one; A/B; and the switch for the instance list.
 pub fn head(s: &State, owner: Option<TrackId>, slot: usize) -> El {
     let presets = match &s.fx_chrome.naming {
-        Some(n) if n.owner == owner && n.slot == slot => naming(s, n),
-        _ => browser(s, owner, slot),
+        Some(n) if n.owner == owner && n.slot == slot && n.part != Part::Whole => Some(naming(s, n)),
+        _ if s.chain_full(owner) => Some(super::fx_preset::button(s, owner, slot)),
+        _ => None,
     };
     let kind = s.chain(owner).get(slot).and_then(|f| f.builtin).map_or("", |b| b.kind());
     let on = s.fx_chrome.instances;
     let instances = fx_kit::toggle("fx-instances", &format!("All {kind}s"), on, TEAL(), "Every one of these in the project: open one, or lay its curve over this one's", |s: &mut State| { s.fx_ui.graph_focus = false; s.fx_chrome.instances = !s.fx_chrome.instances; });
-    row().gap(6.0).center_y().child(presets).child(ab(s, owner, slot)).child(instances)
+    row().gap(6.0).center_y().children(presets).child(ab(s, owner, slot)).child(instances)
 }
 
 /// A small button opening the presets of one part of an effect: a band, a modulation source or

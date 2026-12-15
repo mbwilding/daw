@@ -156,7 +156,7 @@ pub struct Grid {
 
 /// Widen the path as branches appear, leaving the editor useful space.
 /// A deeper graph scrolls inside the same full-height viewport.
-pub(super) fn panel_grid(chain: &[FxSlot], width: f32, room: f32, saved: Option<f32>) -> (f32, Grid) {
+pub(super) fn panel_grid(chain: &[FxSlot], width: f32, room: f32, saved: Option<f32>, native: Option<f32>, mixing: bool) -> (f32, Grid, f32) {
     // Use a common lane width so controls and ports do not jump from row to row.
     let preferred = chain.iter().map(|slot| {
         let badge = if slot.oversample.max(slot.container_oversample) == Oversampling::Off { 0.0 } else { 32.0 };
@@ -166,21 +166,34 @@ pub(super) fn panel_grid(chain: &[FxSlot], width: f32, room: f32, saved: Option<
             _ if ch.is_ascii() => 7.5,
             _ => 13.,
         }).sum::<f32>();
-        (76.0 + badge + label).ceil()
+        (96.0 + badge + label).ceil()
     }).fold(AUTO_LANE, f32::max).min(234.);
-    let pane = |lanes: usize| {
+    let preferred_pane = |lanes: usize| {
         if let Some(w) = saved.filter(|w| w.is_finite()) {
-            return w.clamp(MIN_PANE, max_pane(width));
+            return w.max(MIN_PANE);
+        }
+        // A native editor dictates the new window size. Basing the lane width
+        // on the old window would make it grow again after the fit, stealing
+        // space from the editor and bringing back the horizontal scrollbar.
+        if let Some(editor) = native {
+            let needed = (preferred + LANE_GAP) * lanes as f32 - LANE_GAP + 2. * PAD + 14.;
+            return needed.min((editor * 0.75).max(preferred + 2. * PAD + 14.));
         }
         let lane = preferred.min((width * 0.24).max(AUTO_LANE));
         let needed = (lane + LANE_GAP) * lanes as f32 - LANE_GAP + 2. * PAD + 14.;
         needed.min((width - 520.).min(width * 0.6).max(AUTO_LANE + 2. * PAD + 14.))
     };
-    let grid = layout(chain, |lanes| pane(lanes) - 14., room - 24.0 - 2.0 * (PAD + IO));
-    (pane(grid.lanes), grid)
+    let pane = |lanes| {
+        let w = preferred_pane(lanes);
+        if native.is_some() || saved.is_some() { w.min(max_pane(width)) } else { w }
+    };
+    let grid = layout(chain, |lanes| pane(lanes) - 14., room - 24.0 - 2.0 * (PAD + IO), mixing);
+    let actual = pane(grid.lanes);
+    let shortfall = preferred_pane(grid.lanes) - actual;
+    (actual, grid, shortfall)
 }
 
-fn layout(chain: &[FxSlot], width: impl FnOnce(usize) -> f32, height: f32) -> Grid {
+fn layout(chain: &[FxSlot], width: impl FnOnce(usize) -> f32, height: f32, mixing: bool) -> Grid {
     let cols = flow::columns(chain);
     let outs = flow::outputs(chain);
     let mut heir: std::collections::HashMap<From, usize> = std::collections::HashMap::new();
@@ -215,8 +228,9 @@ fn layout(chain: &[FxSlot], width: impl FnOnce(usize) -> f32, height: f32) -> Gr
     }
     let depth = cols.iter().max().map_or(0, |c| c + 1);
     let lanes = at.iter().map(|a| a.1 + 1).max().unwrap_or(1);
-    let tall = height >= 220.0;
-    let detail = chain.iter().any(|f| f.offline || f.container.is_some() || f.plugin.is_some()
+    let mixed = mixing || chain.iter().any(|f| f.wet < 1.);
+    let tall = height >= 220.0 || mixed;
+    let detail = mixed || chain.iter().any(|f| f.offline || f.container.is_some() || f.plugin.is_some()
         || matches!(f.builtin, Some(Builtin::Amp(_) | Builtin::Cab(_))));
     let bh = if !tall { 26.0 } else if detail { 44.0 } else { 36.0 };
     let available = width(lanes);
@@ -451,7 +465,8 @@ fn block(s: &State, g: &Grid, owner: Option<TrackId>, k: usize, f: &FxSlot, focu
         .on_press(move |s: &mut State| toggle_bypass(s, owner, k));
     let bw = g.bw;
     let detail = g.tall.then(|| subtitle(s, f)).flatten();
-    let top = if !g.tall { 5.0 } else if detail.is_some() { 2.0 } else { (g.bh - 20.0) / 2.0 };
+    let mixed = f.wet < 1. || s.chains.node_mix == Some((owner, k));
+    let top = if !g.tall { 5.0 } else if detail.is_some() || mixed { 2.0 } else { (g.bh - 20.0) / 2.0 };
     let meter = el().absolute(8.0, g.bh - 6.0).h(2.0).w(bw - 16.0).radius(1.5).fill(fg(0.06)).child(el().h_full().w_full().radius(1.5).fill(color.alpha(if on { 0.9 } else { 0.25 })).live_w_frac(level(s, From::Slot(k))));
     let hovered = s.fx_drop == Some((owner, Place::Beside(k)));
     let face = col()
@@ -476,10 +491,17 @@ fn block(s: &State, g: &Grid, owner: Option<TrackId>, k: usize, f: &FxSlot, focu
                 .on_press(move |s: &mut State, tx: &mut Tx| {
                     s.fx_place = Some(Place::Beside(k));
                     s.open_fx_picker(owner, tx);
-                })))
-        .children(detail.map(|t| text(t).font(TINY).color(if on { TEXT_2() } else { GHOST() }).truncate().min_w(0.0)))
+                }))
+            .child(row().key(format!("block-remove-{k}")).size(18., 18.).center().radius(5.)
+                .role("button").label(format!("Remove {}", f.name)).help("Remove effect")
+                .focusable(true).press_on_return().hover_fill(hex(0xD43C45).alpha(0.9))
+                .child(crate::kit::icon::CLOSE.el(12., TEXT_2()))
+                .on_press(move |s: &mut State| remove(s, owner, k))))
+        .children((mixed || detail.is_some()).then(|| row().gap(4.).center_y()
+            .children(mixed.then(|| super::fx_strip::node_mix(owner, k, f.wet)))
+            .children(detail.map(|t| text(t).font(TINY).color(if on { TEXT_2() } else { GHOST() }).truncate().min_w(0.0)))))
         .children((g.tall && s.inactive_chain(owner).is_none()).then_some(meter))
-        .on_press(move |s: &mut State| s.fx_focus = Some(k))
+        .on_press(move |s: &mut State| { s.routing = None; s.fx_focus = Some(k); })
         .focusable(true)
         // Delete on a picked block removes it, as in REAPER's FX chain, not the arrange's items.
         .on_key(move |s: &mut State, e: &rune_ui::KeyEvent, tx: &mut Tx| {
@@ -628,6 +650,7 @@ fn block_menu(s: &mut State, owner: Option<TrackId>, k: usize, tx: &mut Tx) {
 }
 
 fn remove(s: &mut State, owner: Option<TrackId>, k: usize) {
+    s.routing = None;
     s.rewire(owner, "Remove effect", |fx| {
         flow::remove(fx, k);
         k.checked_sub(1)
@@ -926,7 +949,7 @@ mod tests {
         let delay = flow::beside(&mut fx, 1, slot("Delay"));
         flow::remove(&mut fx, delay);
         for tall in [true, false] {
-            let g = layout(&fx, |_| 240., if tall { 512. } else { 240. });
+            let g = layout(&fx, |_| 240., if tall { 512. } else { 240. }, false);
             let dry = g.wires.iter().find(|w| w.from == From::Slot(0) && w.to == Some(2)).unwrap();
             assert_eq!(dry.curves.len(), 3);
             let [a, _, _, b] = dry.curves[1];
@@ -955,7 +978,7 @@ mod tests {
     fn split_and_join_share_a_centerline_with_one_receiver() {
         let mut chain = vec![slot("EQ"), slot("Gate"), slot("Compressor")];
         flow::beside(&mut chain, 1, slot("Delay"));
-        let g = layout(&chain, |_| 400., 480.);
+        let g = layout(&chain, |_| 400., 480., false);
         assert_eq!(out_of(&g, From::Input)[0], 200.);
         assert_eq!(out_of(&g, From::Slot(0))[0], 200.);
         assert_eq!(g.incoming[3], 2);
@@ -970,19 +993,22 @@ mod tests {
     fn parallel_paths_take_lanes_of_their_own() {
         let mut chain = vec![slot("Gate"), slot("Amp"), slot("Cab")];
         flow::branch(&mut chain, From::Slot(0), slot("Delay"));
-        let g = layout(&chain, |_| 500., 700.);
+        let g = layout(&chain, |_| 500., 700., false);
         assert_eq!(size(&g), [500., 700.]);
         assert_eq!(block_xy(&g, (2, 0))[0], block_xy(&g, (1, 0))[0]);
-        let taller = layout(&chain, |_| 500., 1200.);
+        let taller = layout(&chain, |_| 500., 1200., false);
         assert_eq!(block_xy(&g, (2, 0)), block_xy(&taller, (2, 0)));
         assert_eq!(into(&taller, None)[1], 1200.);
-        let (pane, wide) = panel_grid(&chain, 1800., 740., None);
+        let (pane, wide, _) = panel_grid(&chain, 1800., 740., None, None, false);
         assert_eq!(size(&wide)[0], pane - 14.);
         assert_eq!(wide.bw, AUTO_LANE);
         let mut named = chain.clone();
         named[0].name = "A very long external plugin title".into();
-        assert!(panel_grid(&named, 1800., 740., None).0 > pane);
-        let (pane, small) = panel_grid(&chain, 650., 200., None);
+        assert!(panel_grid(&named, 1800., 740., None, None, false).0 > pane);
+        let (before, _, extra) = panel_grid(&named, 450., 200., None, Some(980.), false);
+        let (after, _, _) = panel_grid(&named, 1400., 740., None, Some(980.), false);
+        assert_eq!(before + extra, after);
+        let (pane, small, _) = panel_grid(&chain, 650., 200., None, None, false);
         assert!(size(&small)[0] > pane);
         let delay = chain.iter().position(|s| s.name == "Delay").unwrap();
         assert_eq!((g.depth, g.lanes), (3, 2));
@@ -1114,8 +1140,7 @@ mod tests {
         assert_eq!(rt.state.project.tracks.iter().map(|t| t.items.len()).sum::<usize>(), items, "no item went with it");
     }
 
-    #[test]
-    fn a_blocks_right_click_menu_follows_reapers_fx_chain_menu_and_renames_it() {
+    fn right_click_cab() -> (rune_ui::Runtime<State>, TrackId) {
         let spec = rune_ui::AppSpec::new("daw", (1600.0, 960.0), State::new, crate::app::view);
         let mut rt = rune_ui::App::new(spec).in_window_popup_menus(true).on_popup_menu(crate::popup::open).headless_runtime((1600.0, 960.0), rune_ui::Env::new(true, 1.0));
         rt.state.add_track();
@@ -1132,6 +1157,12 @@ mod tests {
         for k in 1..5 {
             rt.frame(k as f64 / 60.0);
         }
+        (rt, id)
+    }
+
+    #[test]
+    fn a_blocks_right_click_menu_follows_reapers_fx_chain_menu_and_renames_it() {
+        let (mut rt, id) = right_click_cab();
         let items: Vec<String> = rt.elements().iter().filter_map(|e| e.key.as_deref()?.strip_prefix("popup-item-").map(str::to_owned)).collect();
         assert_eq!(items[..5], ["add", "fx-replace", "fx-add-container", "fx-move-to-container", "duplicate"], "REAPER's order: {items:?}");
         let at = |id: &str| items.iter().position(|i| i == id).unwrap();
@@ -1147,6 +1178,29 @@ mod tests {
         a.edit = rune_ui::TextEdit::new("Room");
         rt.state.confirm_ask();
         assert_eq!(rt.state.chain(Some(id))[1].name, "Room");
+    }
+
+    #[test]
+    fn right_click_replace_searches_and_changes_only_the_clicked_node() {
+        let (mut rt, id) = right_click_cab();
+        let slot = rt.state.chain(Some(id))[1].id;
+        let (x, y) = crate::cursor::middle(&rt, "popup-item-fx-replace");
+        rt.pointer_move(x, y);
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        for k in 5..9 {
+            rt.frame(k as f64 / 60.);
+        }
+        rt.update(|s, _| s.fx_picker.as_mut().unwrap().query = rune_ui::TextEdit::new("Gate"));
+        rt.frame(0.3);
+        rt.frame(0.4);
+        let mut clock = 0.5;
+        crate::cursor::click_with(&mut rt, "fx-pick-0", Default::default(), &mut clock);
+        let chain = rt.state.chain(Some(id));
+        assert_eq!(chain.len(), 2);
+        assert_eq!(chain[0].name, "Amp");
+        assert_eq!(chain[1].id, slot);
+        assert_eq!(chain[1].name, "Gate");
     }
 
     #[test]

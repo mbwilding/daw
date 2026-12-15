@@ -128,6 +128,9 @@ Captured December 14, 2026. Check items off after verifying the behavior. Start 
 - [x] Switch Monitor FX outputs in place, preserving the window and pin state.
 - [x] Open empty master and track FX in their own chain windows with the first-insert picker.
 - [x] Keep FX window titles stable through close, group Add and Rigs with the chain, and list monitor channels before names.
+- [x] Keep popouts above the main editor without pins or automatic dismissal. Close the focused popout with Escape.
+- [x] Fit floating FX windows to native plugin editors, keep oversized controls reachable and check built-in editor sizing.
+- [x] Add a focused-effect toolbar for presets, parameter actions, routing, mix and bypass. Add a hover-highlighted remove control and a draggable mix percentage for blended nodes.
 - [x] Share compact caption buttons across all DAW windows.
 - [x] Zoom the arranger and MIDI editor under the pointer with Shift+wheel while plain wheel scrolls tracks and Alt+wheel scrolls horizontally.
 - [x] Move Monitor FX to the audio toolbar and identify active output pairs.

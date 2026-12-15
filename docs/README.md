@@ -95,7 +95,7 @@ Each project has its own recovery file. After an unexpected exit, DAW offers the
 
 ## Tool windows and scrolling
 
-Use **Panels** on the editing toolbar or **View → Panels** to open a tool or bring its window forward. Pin a window to keep it above other applications. Performance opens on the right so you can see the track list and the timeline together. Drag the left edge of Performance to resize it or double-click to reset it. DAW remembers the width across projects. Click a track to expand its effects, then click an effect to open that instance.
+Use **Panels** on the editing toolbar or **View → Panels** to open a tool or bring its window forward. On Windows, popouts stay above the main editor. Press Escape to close the focused popout. Performance opens on the right so you can see the track list and the timeline together. Drag the left edge of Performance to resize it or double-click to reset it. DAW remembers the width across projects. Click a track to expand its effects, then click an effect to open that instance.
 
 The **DSP** percentage measures how much of the time available for each audio block the engine used. **Process CPU** measures DAW across all logical processors and excludes separate plugin hosts. Track and effect timings can overlap on different threads, so their percentages can add up to more than 100%. After pausing, tracks rest individually as their tails fade. Monitored inputs remain available.
 
@@ -125,7 +125,7 @@ The stereo scope plots simultaneous samples on master channels 1 and 2. A vertic
 
 Waveform and stereo image colors blend orange for lows, teal for mids and violet for highs. Use the color button on either display to switch it to a single color.
 
-Click any analyzer plot or meter to enlarge it. Analyzer windows close when you click away unless you pin them. Press Escape or close the window when done.
+Click any analyzer plot or meter to enlarge it. Analyzer windows stay open when you switch focus. Press Escape or close the window when done.
 
 The Media sidebar starts in the folder containing the opened project, including imported REAPER sessions. Each tab remembers its current folder. Click **Project** beside **Media** to return to that folder. The button stays highlighted there. A new tab shows it after its first save. Click the star beside a folder name to add it to **Favorites** across projects. Click a filled star to remove just the shortcut.
 
@@ -135,7 +135,7 @@ Click **FX** on a track or the master to open its chain. With separate windows e
 
 In **FX Chain**, click a block to edit it in the panel. Double-click or press Enter on a focused block to open its editor in a separate window. Double-clicking a container opens its contents. The expand button beside **Add** opens the whole chain in a centered dialog. Click outside or press Escape to return to the dock.
 
-Effect windows stay open across track changes. Click the dot beside **Enabled** to bypass an effect. Click it again to re-enable it. Pin keeps a window above other applications. Closing the window leaves the effect running. A native plugin editor can appear in one place at a time. On Windows, the FX tab shows when the editor is in a separate window. Choose **Bring to front** to focus it or **Return to tab** to dock it again. Closing the window also returns it to the tab. Native editor window controls and embedding for plugins running in their own processes are available on Windows.
+Effect windows stay open across track changes. Click the dot beside **Enabled** to bypass an effect. Click it again to re-enable it. Closing the window leaves the effect running. A native plugin editor can appear in one place at a time. On Windows, the FX tab shows when the editor is in a separate window. Choose **Bring to front** to focus it or **Return to tab** to dock it again. Closing the window also returns it to the tab. Native editor window controls and embedding for plugins running in their own processes are available on Windows.
 
 **Side** is the share of total mid/side energy in the difference signal. Equal channels give 0%, uncorrelated stereo tends toward 50%, and equal opposite channels give 100%. Phase correlation ranges from +1 for aligned channels to -1 for opposite polarity. Check the mix in mono if it stays negative.
 
@@ -264,7 +264,7 @@ Use the fullscreen button or **F11** in a floating panel to fill the screen with
 
 The master strip shows your channel names, or pair numbers when unnamed. A count such as **+1** means another pair is active. Hover for the full list. Changing destinations remembers the pairs for that device. New sessions and imports without explicit master routing use this default. Saved project routes take precedence. Use **Options → Search settings → Default master outputs** to change the default without rerouting the current session.
 
-**MON FX** focuses an existing monitor window or starts on the first available master destination. Switching outputs inside the editor keeps its location, size and pin. If both outputs already have editors, they exchange places. The selector only changes which chain you edit.
+**MON FX** focuses an existing monitor window or starts on the first available master destination. Switching outputs inside the editor keeps its location and size. If both outputs already have editors, they exchange places. The selector only changes which chain you edit.
 
 Use **MON FX** beside the audio device status in the top toolbar. It lights up when any pair has enabled effects. Hover to see which outputs are active. Choose an output pair at the top of the chain editor, or right-click **MON FX** to go straight to a pair. Both menus list physical channels first, followed by your custom names. Each pair has its own inserts and bypass switch. For example, use room correction on outputs 1/2 and a headphone EQ on 3/4. Both chains run at the same time. Use **I/O** to route the master mix to both pairs if you want to hear it on both.
 
@@ -330,9 +330,9 @@ Open master FX to see the same chain on the left as on a track. Loudness, peak, 
 
 ## FX chains, containers and the chain menu
 
-Each floating FX chain stays with the track, input, take or master you opened it from. Click FX again to bring that chain forward. You can keep several chains open and pin them independently.
+Each floating FX chain stays with the track, input, take or master you opened it from. Click FX again to bring that chain forward. You can keep several chains open at the same time.
 
-Audio runs down the canvas. Drag an effect onto a cable to put it in series or onto another effect for parallel processing. Hold Ctrl to copy. The cables show live samples from the watched chain, including channel mapping and compensation delays. Click a node to edit it, or double-click to open its own window. Use the pin button to keep that window in front.
+Audio runs down the canvas. Drag an effect onto a cable to put it in series or onto another effect for parallel processing. Hold Ctrl to copy. The cables show live samples from the watched chain, including channel mapping and compensation delays. Click a node to edit it, or double-click to open its own window.
 
 In the FX picker, use the instance count to find where a plugin is used. Recent external plugins appear first when the picker is empty. Searching groups VST3, CLAP and VST2 results in that order. The scan cache, recent plugins and recent projects are stored separately in `plugins.yaml`, `recent-plugins.yaml` and `recents.yaml`.
 
@@ -349,6 +349,10 @@ FX offline unloads a plugin while keeping its state, and its sound passes by unt
 A plugin with more than one stereo output, such as a drum sampler, shows "Tracks for outputs 3 to N" in the FX tab. It adds a track for each extra pair, after the plugin's track, and each plays its pair through its own effects, fader and sends. The track's I/O window shows which plugin it plays, with a button to stop. Over MCP, it's the `PluginOut` edit.
 
 ## Presets, A/B and MIDI learn
+
+Right-click a node and choose **Replace FX…** to search for a replacement. With the node focused, Ctrl+R opens the same picker. The new effect keeps the node's position, connections, pin mapping, bypass and wet mix. Use the **×** to remove a node and Ctrl+Z to undo.
+
+The editor toolbar controls the selected effect. Use **+** to manage saved presets, or open the plugin's own editor for its manufacturer presets. **Param** offers automation envelopes, track controls, MIDI learn and LFO modulation where supported. **Route** shows the channel and pin matrix. Drag the mix dial to blend dry and processed sound. Below 100%, you can also drag the percentage on the node or double-click it to reset to fully wet.
 
 Every built-in effect's header has a preset browser of your own presets, saved on this computer and shared between projects; there are no factory presets. Loading one is one undo step. A lock keeps the mix (on any effect with one) or the limiter's output and ceiling where they are while presets change. Parts of an effect save and load on their own too: an EQ, multiband or saturation band, a modulation source, or the delay's tap pattern. Start new … like this, in the browser's menu, makes an effect's settings what new ones of its kind start as, for you alone, and Start new … as made puts that back.
 
@@ -488,7 +492,7 @@ For very low tunings, mute the other strings and let the picked note ring for at
 
 Green means in tune. Red means outside the target range. Right-click and choose **In tune** to set the tolerance from 0 through 25 cents in whole-cent steps. At zero the display must read 0.0 ct to turn green. The default is ±1 cent. The indicator stays green for an extra 0.2 cents at this setting and one extra cent at wider settings. Try ±5 or ±10 for vocals with vibrato. The same menu sets A4 from 430 to 450 Hz, defaulting to 440 Hz.
 
-Click the tuner to enable it and open a resizable window. Drag the title bar to another screen. The lit arrow points toward the target pitch. Both arrows light in tune. Click away to dismiss, or pin the window to keep it on top. Escape closes the window. Right-click > **Off** stops analysis and keeps the control visible. **Hide tuner** stops analysis and removes it. Restore the control from **Options > Show tuner in top bar**. These choices and the selected channel are saved with the app across projects.
+Click the tuner to enable it and open a resizable window. Drag the title bar to another screen. The lit arrow points toward the target pitch. Both arrows light in tune. The tuner stays open while you work. Escape closes the window. Right-click > **Off** stops analysis and keeps the control visible. **Hide tuner** stops analysis and removes it. Restore the control from **Options > Show tuner in top bar**. These choices and the selected channel are saved with the app across projects.
 
 Let very low strings ring for several cycles after the pick attack. The tuner waits for consistent readings and holds briefly through dropouts. Chords, strong background noise and overlapping voices can give misleading results.
 

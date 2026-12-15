@@ -1,6 +1,7 @@
-//! Temporary inspectors share the project and meters with the main window.
-//! Pinning is per window and never changes the saved project or dock layout.
-use crate::{app::State, kit, theme::*, views};
+//! Inspectors share the project and meters with the main window and stay open across focus changes.
+use crate::{app::State, theme::*, views};
+#[cfg(windows)]
+use crate::kit;
 use daw_core::TrackId;
 use rune_ui::{Cx, El, Key, SharedWindowSpec, Tx, WindowHandle, WindowOptions, col, row, text};
 
@@ -16,7 +17,7 @@ pub(crate) enum Panel {
 }
 
 impl Panel {
-    fn persistent(&self) -> bool {
+    fn is_editor(&self) -> bool {
         !matches!(self, Self::Wave | Self::Spectrum | Self::Image | Self::Levels)
     }
 
@@ -46,16 +47,8 @@ pub(crate) struct Window {
     panel: Panel,
     title: String,
     handle: WindowHandle,
-    pinned: bool,
-    minimizing: bool,
     #[cfg(windows)]
     native: crate::plugin_embed::Embedded,
-}
-
-pub(crate) fn minimizing(s: &mut State, tx: &Tx) {
-    if let Some(w) = s.popouts.iter_mut().find(|w| Some(w.key.as_str()) == tx.window_key()) {
-        w.minimizing = true;
-    }
 }
 
 pub(crate) fn prune(windows: &mut Vec<Window>, project: Option<&daw_core::Project>) {
@@ -99,7 +92,7 @@ pub(crate) fn launch(s: &mut State, panel: Panel, title: String, tx: &mut Tx) {
     static NEXT: AtomicU64 = AtomicU64::new(1);
     let key = format!("inspector-{}", NEXT.fetch_add(1, Ordering::Relaxed));
     let mut options = WindowOptions::default();
-    options.min_size = Some(if panel.persistent() { (540., 320.) } else { (340., 300.) });
+    options.min_size = Some(if panel.is_editor() { (540., 320.) } else { (340., 300.) });
     let tuner = matches!(panel, Panel::Effect { owner, .. } if panel.slot(s)
         .and_then(|slot| s.chain(owner).get(slot)).is_some_and(|fx| matches!(fx.builtin, Some(daw_core::Builtin::Tuner))));
     let size = if tuner { (564., 336.) } else { panel.size() };
@@ -112,6 +105,7 @@ pub(crate) fn launch(s: &mut State, panel: Panel, title: String, tx: &mut Tx) {
         .titlebar(crate::windows::titlebar(60.0))
         .options(options)
         .centered()
+        .on_created(crate::windows::own_popout)
         .on_key_capture(|s, e, tx| {
             if e.key != Key::Escape || tx.text_focused() {
                 return false;
@@ -138,8 +132,6 @@ pub(crate) fn launch(s: &mut State, panel: Panel, title: String, tx: &mut Tx) {
         panel,
         title,
         handle,
-        pinned: false,
-        minimizing: false,
         #[cfg(windows)]
         native: {
             let mut surface = crate::plugin_embed::Embedded::default();
@@ -162,6 +154,20 @@ fn editor_window(s: &State, instance: u64) -> Option<&Window> {
 #[cfg(windows)]
 pub(crate) fn floating(s: &State, key: u64) -> bool {
     editor_window(s, key).is_some()
+}
+
+/// Loading a plugin preset can replace the native instance. Keep its host
+/// window and geometry, and let poll_native attach the replacement.
+#[cfg(windows)]
+pub(crate) fn follow_preset(s: &mut State, old: u64, next: u64) {
+    if old == next { return; }
+    for w in &mut s.popouts {
+        if let Panel::Plugin { key, .. } = &mut w.panel && *key == old {
+            if let Some(p) = s.engine.as_mut().and_then(|e| e.plugin(old)) { p.unembed_editor(); }
+            *key = next;
+            w.native.key = None;
+        }
+    }
 }
 
 #[cfg(windows)]
@@ -211,10 +217,11 @@ pub(crate) fn poll_native(s: &mut State) -> bool {
         };
         if w.native.size != Some(size) {
             w.native.size = Some(size);
-            if let Some(points) = w.native.points() {
-                w.handle.resize(frame_size(points));
-            }
             changed = true;
+        }
+        w.native.key = Some(key);
+        if w.native.viewport.is_some() {
+            w.native.fit_window(&w.handle, (36., 76.), (540., 320.));
         }
     }
     changed
@@ -257,13 +264,17 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
         return rune_ui::el();
     };
     let (width, height) = cx.window_size();
-    let pinned = window.pinned;
-    let key = window.key.clone();
     let panel = window.panel.clone();
     let effect = match panel {
         Panel::Effect { owner, .. } => panel.slot(s).and_then(|i| s.chain(owner).get(i)),
         #[cfg(windows)]
         Panel::Plugin { owner, key } => s.project.chain_of(owner).and_then(|chain| plugin_slot(chain, key)),
+        _ => None,
+    };
+    let presets = match panel {
+        Panel::Effect { owner, .. } if !s.chain_full(owner) => panel.slot(s).map(|slot| (owner, slot)),
+        #[cfg(windows)]
+        Panel::Plugin { owner, key } => s.chain(owner).iter().position(|f| f.plugin.as_ref().is_some_and(|r| r.instance == key)).map(|slot| (owner, slot)),
         _ => None,
     };
     let bypass = effect.map(|fx| {
@@ -287,22 +298,15 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
         .gap(8.)
         .center_y()
         .children(bypass)
-        .child(text(window.title.clone()).font(NAME).color(TEXT_2()).grow(1.).min_w(0.).truncate())
-        .child(row().radius(7.).fill(if pinned { CYAN().alpha(0.2) } else { fg(0.05) }).child(
-            kit::ghost_button("inspector-pin", crate::tuner::PIN, crate::windows::CONTROL, if pinned { "Unpin" } else { "Pin on top" }).on_press(move |s: &mut State| {
-                if let Some(w) = s.popouts.iter_mut().find(|w| w.key == key) {
-                    w.pinned = !w.pinned;
-                    w.handle.set_always_on_top(w.pinned);
-                }
-            }),
-        ))
+        .child(text(window.title.clone()).key("inspector-title").font(NAME).color(TEXT_2()).grow(1.).min_w(0.).truncate())
+        .children(presets.map(|(owner, slot)| views::fx_preset::button(s, owner, slot)))
         .children(crate::windows::Caption::Inspector.view(cx));
     let content = match &window.panel {
         #[cfg(windows)]
         Panel::Plugin { key, .. } => native_editor(window, *key),
         Panel::Effect { owner, .. } => match window.panel.slot(s) {
             Some(slot) => {
-                let live = &s.fx_ui.fx_lives;
+                let live = &s.chain_editor(*owner).fx_lives;
                 let room = live.room.replace(cx.layout_size("fx-editor").unwrap_or([width - 24., height - 64.]));
                 let size = live.size.replace(cx.layout_size("fx-display").unwrap_or([width - 48., height * 0.5]));
                 let editor = views::fx::editor(s, *owner, Some(slot));
@@ -314,7 +318,6 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
         },
         panel => views::dock::inspector(s, panel, width - 24., height - 64., cx.layout_size("spectrum-area")),
     };
-    let key = window.key.clone();
     col()
         .key("root")
         .w_full()
@@ -324,12 +327,6 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
         .fill(BG())
         .child(bar)
         .child(row().grow(1.).min_h(0.).items_stretch().child(content))
-        .on_window_focus(move |s: &mut State, focused, _| {
-            if let Some(w) = s.popouts.iter_mut().find(|w| w.key == key) {
-                if focused { w.minimizing = false; }
-                else if !w.minimizing && !w.pinned && !w.panel.persistent() { w.handle.close(); }
-            }
-        })
 }
 
 #[cfg(test)]
@@ -352,6 +349,7 @@ mod tests {
         rt.set_window_key(Some(&key));
         rt.frame(0.);
         rt.frame(0.1);
+        assert_eq!(rt.elements().iter().filter(|e| e.key.as_deref() == Some("fx-preset")).count(), 1);
         let mut t = 0.2;
         crate::cursor::click_with(&mut rt, "inspector-power", Default::default(), &mut t);
         assert!(rt.state.project.master.fx[0].bypass);
@@ -380,7 +378,8 @@ mod tests {
         rt.set_window_key(Some(&name));
         rt.frame(0.);
         rt.frame(0.1);
-        crate::windows::assert_caption(&rt, "inspector-pin", frame_size((826., 252.)).0);
+        crate::windows::assert_caption(&rt, "inspector-title", frame_size((826., 252.)).0);
+        crate::windows::assert_caption(&rt, "fx-preset-manage", frame_size((826., 252.)).0);
         let [_, y, _, h] = crate::cursor::rect(&rt, "inspector-power");
         assert!(y + h <= crate::cursor::rect(&rt, "native-viewport")[1]);
         let mut t = 0.2;
@@ -388,8 +387,8 @@ mod tests {
         assert!(rt.state.project.master.fx[0].bypass);
         rt.state.undo();
         assert!(!rt.state.project.master.fx[0].bypass);
-        crate::cursor::click_with(&mut rt, "inspector-pin", Default::default(), &mut t);
-        assert!(rt.state.popouts[0].pinned);
+        rt.window_focus(false);
+        assert!(floating(&rt.state, key));
         let mut tab = rune_ui::Runtime::new(State::new(), |_, _| window_notice(42), (320., 140.), rune_ui::Env::new(true, 1.0));
         tab.frame(0.);
         let [x, _, width, _] = crate::cursor::rect(&tab, "fx-redock");
@@ -397,7 +396,7 @@ mod tests {
     }
 
     #[test]
-    fn inspectors_can_be_pinned_independently() {
+    fn inspectors_stay_open_on_focus_loss() {
         for panel in [Panel::Wave, Panel::Spectrum, Panel::Image, Panel::Levels] {
             let mut rt = rune_ui::Runtime::new(State::new(), view, panel.size(), rune_ui::Env::new(true, 1.0));
             rt.update(|s, tx| {
@@ -409,12 +408,13 @@ mod tests {
             rt.set_window_key(Some(&key));
             rt.frame(0.);
             rt.frame(0.1);
-            let mut t = 0.2;
             #[cfg(windows)]
-            crate::windows::assert_caption(&rt, "inspector-pin", panel.size().0);
-            crate::cursor::click_with(&mut rt, "inspector-pin", Default::default(), &mut t);
+            crate::windows::assert_caption(&rt, "inspector-title", panel.size().0);
+            assert!(!rt.elements().iter().any(|e| e.key.as_deref() == Some("inspector-pin")));
             rt.window_focus(false);
-            assert!(rt.state.popouts[0].pinned);
+            rt.frame(0.2);
+            assert_eq!(rt.state.popouts.len(), 1);
+            assert_eq!(rt.state.popouts[0].key, key);
         }
     }
 }

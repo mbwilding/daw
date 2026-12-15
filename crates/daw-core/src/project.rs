@@ -163,13 +163,16 @@ pub struct FxSlot {
     /// UI in TCP" and "in MCP".
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub embed_tcp: bool,
+    /// Controls exposed under the track header. External effects use host IDs.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub track_controls: Vec<u32>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub embed_mcp: bool,
 }
 
 impl FxSlot {
     fn empty(name: String, format: PluginFormat) -> Self {
-        FxSlot { id: 0, name, format, bypass: false, builtin: None, plugin: None, sidechain: None, modulation: Default::default(), impulse: None, model: None, instrument: None, key_pair: 0, inputs: Vec::new(), out: false, wet: 1.0, preset: String::new(), mods: Vec::new(), out_chans: None, pins: None, oversample: crate::fx::Oversampling::Off, container_oversample: crate::fx::Oversampling::Off, container: None, offline: false, auto_bypass: false, embed_tcp: false, embed_mcp: false }
+        FxSlot { id: 0, name, format, bypass: false, builtin: None, plugin: None, sidechain: None, modulation: Default::default(), impulse: None, model: None, instrument: None, key_pair: 0, inputs: Vec::new(), out: false, wet: 1.0, preset: String::new(), mods: Vec::new(), out_chans: None, pins: None, oversample: crate::fx::Oversampling::Off, container_oversample: crate::fx::Oversampling::Off, container: None, offline: false, auto_bypass: false, embed_tcp: false, track_controls: Vec::new(), embed_mcp: false }
     }
 
     pub(crate) fn empty_named(name: &str) -> Self {

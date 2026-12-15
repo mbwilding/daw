@@ -46,27 +46,14 @@ impl Caption {
         } else { square() };
         let divider = || el().size(1., 14.).fill(fg(0.10));
         row().key("window-caption").center_y().radius(7.).clip_rounded(7.).fill(fg(0.05))
-            .child(button("window-minimize", "Minimize", el().size(10., 1.).fill(stroke)).on_press(move |s: &mut State, tx: &mut Tx| {
-                // Minimizing a transient inspector also sends focus loss.
-                match self {
-                    Self::Tuner => s.tuner.minimizing = true,
-                    Self::Inspector => crate::popout::minimizing(s, tx),
-                    _ => {}
-                }
-                tx.minimize();
-            }))
+            .child(button("window-minimize", "Minimize", el().size(10., 1.).fill(stroke)).on_press(|_: &mut State, tx: &mut Tx| tx.minimize()))
             .child(divider())
             .child(button("window-maximize", if maximized { "Restore" } else { "Maximize" }, maximize).on_press(|_: &mut State, tx: &mut Tx| tx.toggle_maximized()))
             .child(divider())
             .child(button("window-close", "Close", crate::kit::icon::CLOSE.el(15., stroke)).hover_fill(hex(0xD43C45).alpha(0.85))
                 .on_press(move |s: &mut State, tx: &mut Tx| match self {
                     Self::Main => if s.request_exit() == CloseResponse::Close { tx.quit(); },
-                    Self::Panel(p) => {
-                        // close_window bypasses on_close_request. Run the same cleanup
-                        // as Alt+F4 before destroying a host with native plugin children.
-                        let close = if p == Panel::Fx { crate::chain_windows::close_request } else { close_request_for(p) };
-                        if close(s, tx) == CloseResponse::Close { tx.close_window(); }
-                    }
+                    Self::Panel(p) => close_panel(p, s, tx),
                     Self::Inspector | Self::Tuner => tx.close_window(),
                 }))
     }
@@ -79,6 +66,24 @@ pub fn set_main(handle: &WindowHandle) {
 
 pub(crate) fn main_handle() -> Option<WindowHandle> {
     MAIN.with(|m| m.borrow().clone())
+}
+
+/// Shared windows are independent top-level windows. Give them a native
+/// owner once, without raising them over other applications on every focus.
+pub(crate) fn own_popout(_window: WindowHandle) {
+    #[cfg(windows)]
+    if let Some(main) = main_handle().as_ref().and_then(crate::plugin_embed::hwnd)
+        && let Some(child) = crate::plugin_embed::hwnd(&_window)
+    {
+        set_owner(child, main);
+    }
+}
+
+#[cfg(windows)]
+fn set_owner(window: isize, main: isize) {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{GWLP_HWNDPARENT, SetWindowLongPtrW};
+    // Both HWNDs belong to this UI thread and are live during on_created.
+    unsafe { SetWindowLongPtrW(window as _, GWLP_HWNDPARENT, main); }
 }
 
 pub(crate) fn key(p: Panel) -> String {
@@ -200,18 +205,6 @@ impl State {
         Panel::ALL.into_iter().filter(|p| self.panel_offered(*p) && !self.is_floating(*p) && self.has_tab(*p))
     }
 
-    fn toggle_panel_pin(&mut self, p: Panel) {
-        let pin = !self.pinned_panels.contains(&p);
-        if pin {
-            self.pinned_panels.push(p);
-        } else {
-            self.pinned_panels.retain(|q| *q != p);
-        }
-        if let Some((_, h)) = self.windows.iter().find(|(q, _)| *q == p) {
-            h.set_always_on_top(pin);
-        }
-    }
-
     /// Float a panel or bring its window forward.
     pub fn float_panel(&mut self, p: Panel, tx: Option<&mut Tx>) {
         if let Some((_, h)) = self.windows.iter().find(|(q, _)| *q == p) {
@@ -244,15 +237,13 @@ impl State {
         }
         let spec = SharedWindowSpec::new(key(p), format!("{} · daw", p.name()), p.window_size(), view_for(p))
             .titlebar(crate::windows::titlebar(38.0))
+            .on_created(own_popout)
         .options(options)
             .on_key(crate::app::on_key)
             .on_key_capture(crate::app::on_key_capture)
             .on_close_request(close_request_for(p))
             .on_close(closed_for(p));
         let handle = tx.open_shared_window(spec);
-        if self.pinned_panels.contains(&p) {
-            handle.set_always_on_top(true);
-        }
         self.windows.push((p, handle));
     }
 
@@ -492,6 +483,12 @@ fn close_request_for(p: Panel) -> fn(&mut State, &mut Tx) -> CloseResponse {
     per_panel!(p, close_request_at)
 }
 
+fn close_panel(p: Panel, s: &mut State, tx: &mut Tx) {
+    // close_window bypasses the request hook. Detach native children first.
+    let close = if p == Panel::Fx { crate::chain_windows::close_request } else { close_request_for(p) };
+    if close(s, tx) == CloseResponse::Close { tx.close_window(); }
+}
+
 fn closed_for(p: Panel) -> fn(&mut State, &mut Tx) {
     per_panel!(p, closed_at)
 }
@@ -504,17 +501,20 @@ pub(crate) fn panel_key(s: &mut State, e: &rune_ui::KeyEvent, tx: &mut Tx) -> bo
     if e.mods != Default::default() || !matches!(e.key, Key::Function(11) | Key::Escape) {
         return false;
     }
-    let window = s.windows.iter().find(|(p, _)| self::key(*p) == key).map(|(_, h)| h)
-        .or_else(|| s.chains.windows.iter().find(|w| w.key == key).map(|w| &w.handle));
-    let Some(window) = window else { return false };
-    if e.key == Key::Escape && !window.placement().is_some_and(|p| p.full_screen) {
-        return false;
-    }
+    let window = s.windows.iter().find(|(p, _)| self::key(*p) == key).map(|(p, h)| (*p, h))
+        .or_else(|| s.chains.windows.iter().find(|w| w.key == key).map(|w| (Panel::Fx, &w.handle)));
+    let Some((panel, handle)) = window else { return false };
     if !tx.key_repeat() {
-        if key.starts_with("fx-chain-") && s.fx_full {
+        if panel == Panel::Fx && s.fx_full {
             crate::views::menus::pick(s, "fx-full", tx);
         } else if e.key == Key::Escape {
-            tx.set_full_screen(false);
+            if panel == Panel::Fx && s.routing.is_some() {
+                s.routing = None;
+            } else if handle.placement().is_some_and(|p| p.full_screen) {
+                tx.set_full_screen(false);
+            } else {
+                close_panel(panel, s, tx);
+            }
         } else {
             tx.toggle_full_screen();
         }
@@ -526,6 +526,9 @@ pub(crate) fn panel_key(s: &mut State, e: &rune_ui::KeyEvent, tx: &mut Tx) -> bo
 pub fn window_view(s: &State, cx: &mut Cx<State>, p: Panel) -> El {
     crate::app::theme_for(s, cx);
     let chain = s.chains.windows.iter().find(|w| Some(w.key.as_str()) == cx.window_key());
+    if let Some(w) = chain.filter(|w| w.embed.key.is_some()) {
+        w.embed.layout.set(cx.layout("plugin-embed"));
+    }
     let owner = chain.map(|w| w.owner);
     let ui = owner.map_or(&s.fx_ui, |o| s.chain_editor(o));
     crate::views::typing::mirror(ui.typing.as_ref());
@@ -547,8 +550,9 @@ pub fn window_view(s: &State, cx: &mut Cx<State>, p: Panel) -> El {
     if let Some(size) = cx.layout_size("fx-editor") {
         ui.fx_lives.room.set(size);
     }
-    if let Some(size) = cx.layout_size("fx-panel") {
-        s.lives.fx_panel.set(size);
+    if let Some(w) = chain {
+        let (width, height) = cx.window_size();
+        w.panel_size.set(cx.layout_size("fx-panel").unwrap_or([width, height - 39.]));
     }
     let full = cx.is_full_screen();
     let body = match p {
@@ -559,7 +563,6 @@ pub fn window_view(s: &State, cx: &mut Cx<State>, p: Panel) -> El {
     };
     cx.titlebar_height(if full { 0.0 } else { 38.0 * s.settings.ui_zoom() });
     let chrome = cx.chrome_insets();
-    let pinned = chain.map_or_else(|| s.pinned_panels.contains(&p), |w| w.pinned);
     let bar = row().window_drag().w_full()
         .key("window-bar")
         .h(38.0)
@@ -571,22 +574,12 @@ pub fn window_view(s: &State, cx: &mut Cx<State>, p: Panel) -> El {
             text("Meters paused").font(SMALL).color(FAINT()).help("Focus this FX chain to resume live meters")
         }))
         .child(el().grow(1.0))
-        .child(row().radius(7.0).fill(if pinned { CYAN().alpha(0.2) } else { fg(0.05) })
-            .child(kit::ghost_button("window-pin", crate::tuner::PIN, CONTROL, if pinned { "Unpin" } else { "Pin on top" })
-                .on_press(move |s: &mut State| {
-                    if let Some(owner) = owner {
-                        if let Some(w) = s.chains.windows.iter_mut().find(|w| w.owner == owner) {
-                            w.pinned = !w.pinned;
-                            w.handle.set_always_on_top(w.pinned);
-                        }
-                    } else { s.toggle_panel_pin(p); }
-                })))
         .child(kit::ghost_button("window-fullscreen", icon::FULL_SCREEN, CONTROL, "Full screen (F11). Press Escape to exit.")
             .on_press(|_: &mut State, tx: &mut Tx| tx.set_full_screen(true)))
         .child(kit::ghost_button("window-dock", icon::DOCK, CONTROL, "Dock it back under the arrange view").on_press(move |s: &mut State, tx: &mut Tx| {
             if let Some(owner) = owner && s.chains.windows.len() > 1 {
                 // There is only one docked FX panel. Never silently close
-                // sibling windows, especially a chain pinned on another screen.
+                // sibling windows, especially a chain on another screen.
                 let menu = rune_ui::PopupMenu::new().item(rune_ui::PopupItem::new("dock-chain", "Dock this chain and close the other FX chains"));
                 tx.popup_menu(menu, "window-dock", move |s: &mut State, picked, _| {
                     if picked == Some("dock-chain") && s.chains.get(owner).is_some() {
@@ -670,6 +663,46 @@ pub(crate) fn assert_caption(rt: &rune_ui::Runtime<State>, neighbor: &str, width
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(windows)]
+    #[test]
+    fn popouts_are_owned_without_becoming_globally_topmost() {
+        use windows_sys::Win32::UI::WindowsAndMessaging::*;
+        use std::ptr::{null, null_mut};
+        // Hidden windows on this test thread, independent of the running editor.
+        unsafe {
+            let create = || CreateWindowExW(0, windows_sys::core::w!("STATIC"), null(), WS_OVERLAPPEDWINDOW,
+                0, 0, 300, 200, null_mut(), null_mut(), null_mut(), null());
+            let main = create();
+            let popout = create();
+            assert!(!main.is_null() && !popout.is_null());
+            set_owner(popout as isize, main as isize);
+            let owner = GetWindow(popout, GW_OWNER);
+            let style = GetWindowLongW(popout, GWL_EXSTYLE) as u32;
+            DestroyWindow(popout);
+            DestroyWindow(main);
+            assert_eq!(owner, main);
+            assert_eq!(style & WS_EX_TOPMOST, 0);
+        }
+    }
+
+    #[test]
+    fn escape_closes_only_the_receiving_chain() {
+        let mut rt = crate::cursor::window(State::new());
+        rt.update(|s, tx| {
+            s.add_track();
+            s.float_chain(None, Default::default(), tx);
+            s.float_chain(Some(s.project.tracks[0].id), Default::default(), tx);
+        });
+        let key = rt.state.chains.get(None).unwrap().key.clone();
+        rt.set_window_key(Some(&key));
+        rt.update(|s, tx| {
+            let esc = rune_ui::KeyEvent { key: rune_ui::Key::Escape, mods: Default::default() };
+            assert!(panel_key(s, &esc, tx));
+            assert!(s.chains.get(None).unwrap().closing);
+            assert!(!s.chains.get(Some(s.project.tracks[0].id)).unwrap().closing);
+        });
+    }
 
     #[cfg(windows)]
     #[test]
@@ -775,16 +808,4 @@ mod tests {
         assert!(rt.state.bottom_visible());
     }
 
-    #[test]
-    fn floating_panels_pin_independently() {
-        let mut s = State::new();
-        s.snap_window = Some(Panel::Mixer);
-        let mut rt = crate::cursor::window(s);
-        let mut t = 0.1;
-        crate::cursor::click_with(&mut rt, "window-pin", Default::default(), &mut t);
-        assert_eq!(rt.state.pinned_panels, [Panel::Mixer]);
-        rt.state.toggle_panel_pin(Panel::Fx);
-        crate::cursor::click_with(&mut rt, "window-pin", Default::default(), &mut t);
-        assert_eq!(rt.state.pinned_panels, [Panel::Fx]);
-    }
 }

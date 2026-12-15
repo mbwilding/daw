@@ -60,9 +60,12 @@ fn paged(page: usize, n: usize) -> std::ops::Range<usize> {
 }
 
 impl State {
-    /// How many channels a chain runs on: its track's, or the master's two.
+    /// Physical monitor pairs are stereo. Project buses can be wider.
     pub fn chain_width(&self, owner: Option<TrackId>) -> usize {
-        owner.and_then(|id| self.project.track(id)).map_or(2, |t| t.pairs() as usize * 2)
+        match owner {
+            None => usize::from(self.project.master.pairs()) * 2,
+            Some(id) => self.project.track(id).map_or(2, |t| usize::from(t.pairs()) * 2),
+        }
     }
 
     /// Turn on or off the route between channel `c` and pin `p` of slot `k`: into the pin, or
@@ -154,6 +157,7 @@ fn pager(which: usize, what: &str, page: usize, n: usize) -> Option<El> {
 /// The routing panel for what `s.routing` names in `owner`'s chain, if anything.
 pub fn view(s: &State, owner: Option<TrackId>) -> Option<El> {
     let routing = s.routing?;
+    if s.inactive_chain(owner).is_some() { return None; }
     let chain = s.chain(owner);
     let width = s.chain_width(owner);
     let rows = paged(s.routing_page[0], width);
@@ -170,7 +174,7 @@ pub fn view(s: &State, owner: Option<TrackId>) -> Option<El> {
             let Pins { ins, outs } = pins;
             let ins = grid("pins-in", "Input pins", ("Ch ", rows.clone()), ("", cols.clone()), CYAN(), move |c, p| ins.get(p) & (1 << c) != 0, move |s: &mut State, c, p| s.toggle_pin(owner, k, false, p, c));
             let outs = grid("pins-out", "Output pins", ("Ch ", rows), ("", cols), AMBER(), move |c, q| outs.get(q) & (1 << c) != 0, move |s: &mut State, c, q| s.toggle_pin(owner, k, true, q, c));
-            (format!("Pin connector · {}", slot.name), row().gap(24.0).child(ins).child(outs), n)
+            (format!("Routing · {}", slot.name), row().gap(24.0).child(ins).child(outs), n)
         }
         Routing::Cable(from, to) => {
             if to.is_some_and(|t| t >= chain.len()) || matches!(from, From::Slot(j) if j >= chain.len()) {
@@ -184,16 +188,25 @@ pub fn view(s: &State, owner: Option<TrackId>) -> Option<El> {
         }
     };
     let cols_what = if matches!(routing, Routing::Pins(_)) { "Pins" } else { "Fed" };
-    let header = row()
+    let channels = match owner {
+        Some(id) => s.project.track(id).map(|t| super::chans::channels_picker("routing-width", owner, &t.name, t.channels)),
+        None => Some(super::chans::channels_picker("routing-width", None, "Master", s.project.master.channels)),
+    };
+    let header = row().w_full().center_y().gap(8.)
+        .child(text(title).font(NAME).color(TEXT()).truncate().grow(1.).min_w(0.))
+        .child(crate::kit::ghost_button("routing-close", crate::kit::icon::CLOSE, 28., "Close routing")
+            .on_press(|s: &mut State| s.routing = None));
+    let actions = row()
         .gap(8.0)
         .center_y()
-        .child(text(title).font(BODY).color(TEXT()).truncate().min_w(0.0))
-        .child(el().grow(1.0))
+        .children(channels)
+        .child(text_button("routing-reset", "Reset", None).help("Restore one-to-one routing").on_press(move |s: &mut State| s.reset_routing(owner, routing)))
         .children(pager(0, "Channels", s.routing_page[0], width))
-        .children(pager(1, cols_what, s.routing_page[1], n))
-        .child(text_button("routing-reset", "Each to its own", None).on_press(move |s: &mut State| s.reset_routing(owner, routing)))
-        .child(text_button("routing-close", "Close", None).on_press(|s: &mut State| s.routing = None));
-    Some(col().key("routing").w_full().gap(8.0).padding(10.0).radius(10.0).fill(fg(0.025)).border(1.0, fg(0.07)).child(header).child(crate::kit::scroll_bar(row().key("routing-grids").w_full().scroll(rune_ui::ScrollSpec::default()).child(body))))
+        .children(pager(1, cols_what, s.routing_page[1], n));
+    let grids = col().key("routing-grids").w_full().grow(1.).min_h(0.).gap(14.).scroll_xy().padding(8.)
+        .child(actions).child(body);
+    Some(col().key("routing").w_full().grow(1.).min_h(0.).gap(8.).padding(10.).radius(10.)
+        .fill(fg(0.025)).border(1., fg(0.07)).child(header).child(crate::kit::scroll_bars_xy(grids)))
 }
 
 #[cfg(test)]

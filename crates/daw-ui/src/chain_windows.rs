@@ -12,6 +12,8 @@ type EditorUi = daw_gui::fx_ui::FxUi<State>;
 
 #[derive(Default)]
 pub(crate) struct Chains {
+    /// Keep the inline mix target mounted through mouse-up at 100% wet.
+    pub node_mix: Option<(Owner, usize)>,
     pub active: Option<Owner>,
     pub windows: Vec<Chain>,
     /// Window currently building a built-in editor. Input handling always
@@ -23,8 +25,8 @@ pub(crate) struct Chain {
     pub owner: Owner,
     pub key: String,
     pub handle: WindowHandle,
-    pub pinned: bool,
     pub closing: bool,
+    pub panel_size: std::cell::Cell<[f32; 2]>,
     pub focus: Option<usize>,
     pub path: Vec<u32>,
     pub panel: Option<PluginPanel>,
@@ -129,6 +131,7 @@ impl State {
             self.fx_full = full;
         }
         self.chains.active = Some(owner);
+        self.routing = None;
         let w = self.chains.get(owner);
         self.fx_focus = w.and_then(|w| w.focus).or(Some(0));
         self.fx_inside = w.filter(|w| !w.path.is_empty()).map(|w| (owner, w.path.clone()));
@@ -158,13 +161,14 @@ impl State {
         let title = if owner.and_then(TrackId::monitor_pair).is_some() { "Monitor FX".into() } else { self.chain_title(owner) };
         let spec = SharedWindowSpec::new(key.clone(), title, Dock::Fx.window_size(), |s, cx| crate::windows::window_view(s, cx, Dock::Fx))
             .titlebar(crate::windows::titlebar(38.))
+            .on_created(crate::windows::own_popout)
             .options(options)
             .on_key(crate::app::on_key)
             .on_key_capture(crate::app::on_key_capture)
             .on_close_request(close_request)
             .on_close(closed);
         let handle = tx.open_shared_window(spec);
-        self.chains.windows.push(Chain { owner, key, handle, pinned: false, closing: false, focus: self.fx_focus, path: vec![], panel: None, embed: Embedded::default(), editor: None, full: false });
+        self.chains.windows.push(Chain { owner, key, handle, closing: false, panel_size: Default::default(), focus: self.fx_focus, path: vec![], panel: None, embed: Embedded::default(), editor: None, full: false });
     }
 
     pub(crate) fn switch_monitor_pair(&mut self, from: usize, to: usize) {
@@ -195,14 +199,14 @@ impl State {
         self.detach_chain_editor(i);
         let other = self.chains.windows.iter().position(|w| w.owner == next);
         // Park the previous editor and load the destination's controls before
-        // changing ownership. Window handles, bounds and pins stay in place.
+        // changing ownership. Window handles and bounds stay in place.
         self.activate_chain(next);
         if let Some(j) = other {
             self.detach_chain_editor(j);
             let [a, b] = self.chains.windows.get_disjoint_mut([i, j]).unwrap();
             std::mem::swap(&mut a.key, &mut b.key);
             std::mem::swap(&mut a.handle, &mut b.handle);
-            std::mem::swap(&mut a.pinned, &mut b.pinned);
+            std::mem::swap(&mut a.panel_size, &mut b.panel_size);
         } else {
             let w = &mut self.chains.windows[i];
             w.owner = next;
@@ -273,7 +277,7 @@ mod tests {
     }
 
     #[test]
-    fn monitor_output_switch_keeps_window_pin_and_targets_the_new_chain() {
+    fn monitor_output_switch_keeps_window_and_targets_the_new_chain() {
         let mut s = State::new();
         s.project.monitor_fx.resize_with(2, Default::default);
         let a = Some(TrackId::monitor_chain(0));
@@ -282,28 +286,24 @@ mod tests {
         rt.update(|s, tx| {
             s.float_chain(a, Default::default(), tx);
             let key = s.chains.windows[0].key.clone();
-            s.chains.windows[0].pinned = true;
             s.fx_focus = Some(3);
             s.fx_inside = Some((a, vec![1]));
             s.fx_ui.graph_focus = true;
             s.retarget_monitor(0, b);
             assert_eq!(s.chains.windows.len(), 1);
             assert_eq!(s.chains.get(b).unwrap().key, key);
-            assert!(s.chains.get(b).unwrap().pinned);
             assert_eq!(s.fx_owner(), Some(b));
             assert_eq!(s.fx_focus, Some(0));
             assert!(s.fx_inside.is_none() && !s.fx_ui.graph_focus);
             assert!(s.pending_panel.is_none());
 
             // A second output opened explicitly stays available without
-            // duplicating either output or moving a pin to another window.
+            // duplicating either output.
             s.float_chain(a, Default::default(), tx);
             s.retarget_monitor(0, a);
             assert_eq!(s.chains.windows.len(), 2);
             assert_eq!(s.fx_owner(), Some(a));
             assert_eq!(s.chains.get(a).unwrap().key, key);
-            assert!(s.chains.get(a).unwrap().pinned);
-            assert!(!s.chains.get(b).unwrap().pinned);
         });
     }
 
@@ -362,9 +362,6 @@ mod tests {
         #[cfg(windows)]
         crate::windows::assert_caption(&rt, "window-dock", 1080.);
         click_with(&mut rt, "block-1", Default::default(), &mut time);
-        click_with(&mut rt, "window-pin", Default::default(), &mut time);
-        assert!(rt.state.chains.get(owner).unwrap().pinned);
-        assert!(!rt.state.chains.get(None).unwrap().pinned);
         assert_eq!(rt.state.focused_fx(owner), Some(1));
         rt.set_window_key(Some(&master));
         rt.window_focus(false);

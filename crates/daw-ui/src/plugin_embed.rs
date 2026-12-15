@@ -23,6 +23,10 @@ pub struct Embedded {
     /// Set when a view builds the place, cleared as each view starts.
     pub built: Cell<bool>,
     placed: Option<Place>,
+    /// Bounds before scrolling, unlike rect. Only needed by floating chain windows.
+    pub(crate) layout: Cell<Option<[f32; 4]>>,
+    pub(crate) pane_shortfall: Cell<f32>,
+    fitted: Option<(u64, (u32, u32), f32)>,
 }
 
 impl Embedded {
@@ -30,6 +34,57 @@ impl Embedded {
     pub fn points(&self) -> Option<(f32, f32)> {
         let k = if self.scale > 0.0 { self.scale } else { 1.0 };
         self.size.map(|(w, h)| (w as f32 / k, h as f32 / k))
+    }
+}
+
+/// Plugin sizes are physical pixels. Rune's widget scale includes UI zoom,
+/// whereas WindowHandle uses the display scale alone. Keep the request in
+/// physical pixels until the final conversion for the window manager.
+fn editor_frame(
+    p: rune_ui::WindowPlacement, outer: (f32, f32), editor: (u32, u32),
+    overhead: (f32, f32), scale: f32, minimum: (f32, f32),
+) -> Option<((f64, f64), (f32, f32))> {
+    if p.minimized || p.maximized || p.full_screen || p.scale <= 0. { return None; }
+    let ((left, top), (width, height)) = p.work_area.or(p.display)?;
+    let dpi = p.scale as f32;
+    let axis = |pos: i32, bounds: (i32, u32), frame: f32, client: u32, size: u32, pad: f32, min: f32| {
+        let border = ((frame * dpi).round() - client as f32).max(0.);
+        let wanted = size as f32 + (pad * scale).ceil();
+        let pixels = (wanted.max((min * dpi).ceil()) + border).min(bounds.1 as f32);
+        let origin = (pos as f64).clamp(bounds.0 as f64, bounds.0 as f64 + (bounds.1 as f32 - pixels) as f64);
+        (origin / p.scale, pixels / dpi)
+    };
+    let (x, w) = axis(p.position.0, (left, width), outer.0, p.content_size.0, editor.0, overhead.0, minimum.0);
+    let (y, h) = axis(p.position.1, (top, height), outer.1, p.content_size.1, editor.1, overhead.1, minimum.1);
+    Some(((x, y), (w, h)))
+}
+
+impl Embedded {
+    /// Size on a new editor or a plugin/DPI size change. Dragging a window
+    /// edge, scrolling the plugin or adjusting the divider must not undo a
+    /// manual resize. Don't query the OS on subsequent idle or audio ticks.
+    pub(crate) fn fit_window(&mut self, handle: &rune_ui::WindowHandle, overhead: (f32, f32), minimum: (f32, f32)) {
+        let (Some(key), Some(size)) = (self.key, self.size) else { return };
+        let signature = (key, size, self.scale);
+        if self.fitted == Some(signature) || self.scale <= 0. || size.0 == 0 || size.1 == 0 { return; }
+        let Some(p) = handle.placement() else { return };
+        self.fitted = Some(signature);
+        if let Some(outer) = handle.outer_size()
+            && let Some((origin, extent)) = editor_frame(p, outer, size, overhead, self.scale, minimum)
+        {
+            handle.set_outer_frame(origin, extent);
+        }
+    }
+
+    fn fit_chain(&mut self, handle: &rune_ui::WindowHandle) {
+        if !self.built.get() { return; }
+        let Some([x, y, width, height]) = self.layout.get() else { return };
+        let Some((w, h)) = self.points() else { return };
+        // Opening the editor and receiving its first DPI-aware layout can
+        // span multiple ticks. Wait until the reported bounds match.
+        if (w - width).abs() > 1. || (h - height).abs() > 1. { return; }
+        // Trailing panel padding plus the scrollbar gutters on each axis.
+        self.fit_window(handle, (x + self.pane_shortfall.get() + 24., y + 24.), (360., 220.));
     }
 }
 
@@ -84,6 +139,7 @@ impl State {
             let w = &mut self.chains.windows[i];
             if let Some(engine) = self.engine.as_mut() {
                 changed |= w.embed.poll(engine, target, host);
+                if !w.closing { w.embed.fit_chain(&w.handle); }
             }
         }
         self.place_embedded();
@@ -117,6 +173,9 @@ impl Embedded {
                 p.unembed_editor();
             }
             (e.size, e.placed) = (None, None);
+            e.fitted = None;
+            e.layout.set(None);
+            e.built.set(false);
             if let Some((k, p)) = target.and_then(|k| Some((k, engine.plugin(k)?)))
                 && p.can_embed()
                 && let Ok(size) = {
@@ -153,6 +212,35 @@ impl Embedded {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn native_size_is_preserved_at_mixed_dpi_and_ui_zoom() {
+        let mut p = rune_ui::WindowPlacement {
+            position: (-1200, 200), scale: 1.5, content_size: (1170, 870),
+            work_area: Some(((-2560, 0), (2560, 1400))), ..Default::default()
+        };
+        // 30px of outer frame, 2px per layout point, 1.5px per desktop point.
+        let fit = |p| editor_frame(p, (800., 600.), (1200, 720), (300., 150.), 2., (360., 220.));
+        let ((x, y), (w, h)) = fit(p).unwrap();
+        assert_eq!((x, y), (-1220., 200. / 1.5));
+        assert_eq!((w, h), (1220., 700.));
+        for mode in 0..3 {
+            p.maximized = mode == 0;
+            p.full_screen = mode == 1;
+            p.minimized = mode == 2;
+            assert!(fit(p).is_none());
+        }
+    }
+
+    #[test]
+    fn oversized_editor_is_clipped_to_the_usable_monitor() {
+        let p = rune_ui::WindowPlacement {
+            position: (200, 400), scale: 1., content_size: (820, 500),
+            work_area: Some(((50, 0), (1550, 900))), ..Default::default()
+        };
+        let frame = editor_frame(p, (820., 500.), (2380, 1600), (250., 170.), 1., (360., 220.));
+        assert_eq!(frame, Some(((50., 0.), (1550., 900.))));
+    }
 
     #[test]
     fn an_editor_shows_only_where_its_panel_does() {
