@@ -1039,13 +1039,15 @@ fn color_bar(id: TrackId, name: &str, color: Color, audible: bool, selected: boo
         .on_press(move |s: &mut State, tx: &mut Tx| s.color_bar_press(id, anchor.clone(), tx.mods()))
 }
 
-// The default REAPER 7 panel steps inward by 20 logical pixels. Leave
-// enough space for the routing controls in our fixed-width track panel.
-fn folder_indent(depth: usize) -> f32 {
-    (depth.min(3) as f32 * super::NEST_W) + depth.saturating_sub(3).min(3) as f32 * 2.
+// Share the available gutter across all levels. Reserve the compact control
+// strip even when the drag preview is one level deeper than the current tree.
+fn folder_indent(width: f32, depth: usize, deepest: usize) -> f32 {
+    let available = (width - 206.).max(0.);
+    let step = (available / deepest.max(depth).max(1) as f32).min(super::NEST_W);
+    (depth as f32 * step).round().min(available)
 }
 
-fn header(s: &State, t: &Track, info: RowInfo) -> El {
+fn header(s: &State, t: &Track, info: RowInfo, indent: f32) -> El {
     let id = t.id;
     let color = track_rgb(t.color);
     let RowInfo { depth, audible, folder, .. } = info;
@@ -1072,7 +1074,6 @@ fn header(s: &State, t: &Track, info: RowInfo) -> El {
             .on_hover_change(move |s: &mut State, inside, _| s.name_hover = if inside { Some(id) } else { s.name_hover.filter(|&h| h != id) })
     };
 
-    let indent = folder_indent(depth);
     let panel = s.track_panel_width() - indent;
     let gap = if depth == 0 { 2.5 } else { 2. };
     let button = ((panel - 22. - 8. * gap - 16. - 24. - 26.) / 6.).min(24.);
@@ -1209,6 +1210,10 @@ fn header(s: &State, t: &Track, info: RowInfo) -> El {
             e.x = 0.0;
             magnify(s, e, tx)
         })
+        .children((depth > 6 && indent >= 24.).then(|| {
+            text(depth.to_string()).absolute(4., 4.).font(SMALL).color(DIM())
+                .help(format!("Nested {depth} levels deep"))
+        }))
         .child(row().key(format!("track-panel-{}", id.0)).w(panel).h_full()
         .fill(if selected { PANEL().mix(color, 0.14) } else if s.settings.tint.track_panel && t.color.is_some() { PANEL().mix(color, 0.035) } else { PANEL().alpha(0.55) })
         .children(selected.then(|| el().key(format!("track-picked-{}", id.0)).absolute(0.0, 0.0).w(panel).h_full().border(1.0, color.alpha(0.55))))
@@ -3835,7 +3840,8 @@ fn comp_drag(s: &mut State, id: TrackId, k: usize, to: CompArea, d: &Drag) {
 /// A track's FX chain being dragged by its FX button.
 struct ChainDrag(TrackId);
 
-fn track_row(s: &State, t: &Track, rows: &Rc<[TrackId]>, info: &RowInfo, dragged: Option<&Dragged>, children: &[usize]) -> El {
+fn track_row(s: &State, t: &Track, rows: &Rc<[TrackId]>, info: &RowInfo, dragged: Option<&Dragged>, children: &[usize], deepest: usize) -> El {
+    let indent = folder_indent(s.track_panel_width(), info.depth, deepest);
     let id = t.id;
     let index = info.shown;
     let row_h = info.layout.row_h;
@@ -3847,7 +3853,7 @@ fn track_row(s: &State, t: &Track, rows: &Rc<[TrackId]>, info: &RowInfo, dragged
         .h(row_h)
         .on_press(move |s: &mut State, tx: &mut Tx| s.click_track(id, tx.mods()))
         .on_secondary_press(move |s: &mut State, at, tx| menus::track_context(s, id, at, tx))
-        .child(header(s, t, *info).on_drag(move |s: &mut State, d: &mut Drag, tx: &mut Tx| {
+        .child(header(s, t, *info, indent).on_drag(move |s: &mut State, d: &mut Drag, tx: &mut Tx| {
             if d.phase == Phase::Down && crate::kit::double(d.clicks) {
                 if s.name_hover == Some(id) {
                     s.start_rename(id, tx);
@@ -3865,7 +3871,6 @@ fn track_row(s: &State, t: &Track, rows: &Rc<[TrackId]>, info: &RowInfo, dragged
         .children(s.spacer_move.is_some_and(|(from, to)| to == Some(id) && from != id).then(|| el().key(format!("spacer-drop-{}", id.0)).absolute(0.0, 0.0).w_full().h(3.0).fill(CYAN())))
         .children((s.device_hover == Some(Target::Track(id))).then(|| exact(el().key("device-hover").absolute(0.0, 0.0).w_full().h(row_h).fill(CYAN().alpha(0.06)).border(1.5, CYAN().alpha(0.6)))));
     let row = super::devices::target(row, Target::Track(id));
-    let indent = folder_indent(info.depth);
     let autos = super::automation::rows(s, t, s.track_panel_width() - indent, s.lives.lane_width.get());
     let autos = if indent == 0. { autos } else { autos.into_iter().map(|lane| lane.pl(indent)).collect() };
     let row = if autos.is_empty() && t.spacer.is_none() { row } else { col().key(format!("track-box-{}", id.0)).w_full().children(t.spacer.map(|h| spacer(s, t, h, rows))).child(row).children(autos) };
@@ -4075,6 +4080,7 @@ pub fn view(s: &State, height: f32) -> El {
         }).clone()
     };
     let infos: Rc<[RowInfo]> = rows.iter().map(|&id| info(id)).collect();
+    let deepest = infos.iter().map(|i| i.depth).max().unwrap_or(0);
     let heights: Vec<f32> = infos.iter().map(|i| i.layout.track_h).collect();
     let rows_h: f32 = heights.iter().sum();
     let dragged: Rc<Option<Dragged>> = Rc::new(s.item_drag.and_then(|d| dragging(s, d, &rows, &heights)));
@@ -4148,7 +4154,7 @@ pub fn view(s: &State, height: f32) -> El {
                 .border(1.0, CYAN().alpha(0.35))
                 .shadow(0.0, 18.0, SHADOW())
                 .opacity(0.96)
-                .child(header(s, t, RowInfo { depth, ..info }))
+                .child(header(s, t, RowInfo { depth, ..info }, folder_indent(s.track_panel_width(), depth, deepest)))
                 .children(destination),
         ))
     });
@@ -4159,7 +4165,7 @@ pub fn view(s: &State, height: f32) -> El {
         ids.len(),
         ROW_H,
         move |_: &State, i| format!("row-{}", keys[i].0).into(),
-        move |s: &State, i| s.project.tracks.get(infos[i].index).filter(|t| t.id == ids[i]).map_or_else(el, |t| track_row(s, t, &ids, &infos[i], (*dragged).as_ref(), folder_media.get(&t.id).map_or(&[], Vec::as_slice))),
+        move |s: &State, i| s.project.tracks.get(infos[i].index).filter(|t| t.id == ids[i]).map_or_else(el, |t| track_row(s, t, &ids, &infos[i], (*dragged).as_ref(), folder_media.get(&t.id).map_or(&[], Vec::as_slice), deepest)),
     ).virtual_rows_version(&version[..]);
     let rows_y = s.lives.rows_y.clone();
     let rows = col()
@@ -4448,7 +4454,7 @@ mod tests {
         let mut s = State::new();
         s.settings.hide_dock = true;
         let mut ids = Vec::new();
-        for _ in 0..5 {
+        for _ in 0..13 {
             let mut track = s.project.new_track();
             track.parent = ids.last().copied();
             track.height = Some(50.);
@@ -4461,7 +4467,12 @@ mod tests {
             let panel = crate::cursor::rect(&rt, &format!("track-panel-{}", id.0));
             let arm = crate::cursor::rect(&rt, &format!("arm-{}", id.0));
             let io = crate::cursor::rect(&rt, &format!("io-{}", id.0));
-            assert!((panel[0] - first[0] - folder_indent(i)).abs() < 1.);
+            assert!((panel[0] - first[0] - folder_indent(PANEL_W, i, 12)).abs() < 1.);
+            if i > 0 {
+                let previous = crate::cursor::rect(&rt, &format!("track-panel-{}", ids[i-1].0));
+                assert!(panel[0] >= previous[0] + 5.);
+            }
+            assert_eq!(folder_indent(480., i, 12), i as f32 * super::super::NEST_W);
             assert!((panel[0] + panel[2] - first[0] - PANEL_W).abs() < 1.);
             assert!(arm[0] > panel[0] && io[0] + io[2] <= panel[0] + panel[2], "{panel:?} {arm:?} {io:?}");
         }

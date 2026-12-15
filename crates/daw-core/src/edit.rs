@@ -2125,6 +2125,20 @@ mod tests {
     }
 
     #[test]
+    fn dragging_deeply_nested_tracks_keeps_every_parent() {
+        let mut p = named(17);
+        let ids: Vec<_> = p.tracks.iter().map(|t| t.id).collect();
+        for (i, &id) in ids.iter().enumerate().skip(1) {
+            Edit::move_track_nested(&p, id, i, 1).unwrap().apply(&mut p).unwrap();
+            assert_eq!(p.track(id).unwrap().parent, Some(ids[i - 1]));
+            assert_eq!(p.depth(id), i);
+        }
+        Edit::move_track_nested(&p, ids[16], 16, -16).unwrap().apply(&mut p).unwrap();
+        assert_eq!(p.depth(ids[16]), 0);
+        assert_eq!(p.depth(ids[15]), 15);
+    }
+
+    #[test]
     fn a_drag_sideways_nests_a_track_or_takes_it_out() {
         let mut p = named(4);
         let id = |p: &Project, n: &str| p.tracks.iter().find(|t| t.name == n).unwrap().id;

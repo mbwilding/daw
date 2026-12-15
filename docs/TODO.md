@@ -3,6 +3,7 @@
 Captured December 14, 2026. Check items off after verifying the behavior. Start with the render crash and recording inputs.
 
 - [x] Toggle the focused DAW window with F11 and close a floating tuner, analyzer or FX window from its original control.
+- [x] Show deeper folder levels in the arranger and keep track controls aligned when space is tight.
 - [x] Resize arranger track headers, remember their width, and support double-click reset.
 - [x] Improve light theme contrast across panels and editors and adapt the toolbar logo.
 - [x] Use plain draggable headings for single tools. Open edge previews after 125 ms and hide them after 180 ms, allowing 320 ms for the top toolbar.
