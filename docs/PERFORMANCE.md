@@ -10,6 +10,8 @@ The [daw demo](../demo/README.md) supplies the tracks. The CPU, latency and drop
 
 Sort by **Busiest first** to identify expensive tracks. Expand a track to inspect its effects. A guide in the track color groups the indented effect names, meters and latency readings. Click an effect to open that instance. Switch back to **Track order** to follow the arrangement.
 
+Track and effect bars use a fixed scale. A full bar represents 100% of one worker’s time for an audio block. A track using 6.4% fills 6.4% of its bar, even when it tops the list. The percentage can exceed 100% if processing takes longer than the block budget.
+
 The **DSP** percentage measures how much of the time available for each audio block the engine used. **Process CPU** measures DAW across all logical processors and excludes separate plugin hosts. Track and effect timings can overlap on different threads, so their percentages can add up to more than 100%. After pausing, tracks rest individually as their tails fade. Monitored inputs remain available.
 
 ## Save a report

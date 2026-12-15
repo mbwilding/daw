@@ -218,9 +218,9 @@ fn tiles(s: &State, p: &Performance) -> El {
         .child(row().w_full().gap(6.0).child(latency).child(dropouts))
 }
 
-/// A share drawn against the busiest track's.
-fn against(share: f32, top: f32) -> El {
-    bar(if top > 0.0 { share / top } else { 0.0 }, heat(share * 4.0))
+/// Share of one worker's block budget, on the same scale as the readout.
+fn worker_meter(share: f32) -> El {
+    bar(share, heat(share))
 }
 
 fn cells(name: El, meter: El, cpu: String, latency: String, held: String) -> El {
@@ -237,7 +237,7 @@ fn cells(name: El, meter: El, cpu: String, latency: String, held: String) -> El 
         .children((latency != "–" || (!held.is_empty() && held != "–")).then(|| note(delay)))
 }
 
-fn track_row(s: &State, t: &TrackCost, top: f32, rate: f64) -> El {
+fn track_row(s: &State, t: &TrackCost, rate: f64) -> El {
     let (name, color) = match t.track.and_then(|id| s.project.track(id)) {
         Some(track) => (track.name.as_str(), track_rgb(track.color)),
         None => ("Master", TEXT_2()),
@@ -257,7 +257,7 @@ fn track_row(s: &State, t: &TrackCost, top: f32, rate: f64) -> El {
         Some(id) => format!("perf-track-{}", id.0),
         None => "perf-master".into(),
     };
-    let line = cells(head, against(t.cpu, top).key(format!("{key}-meter")), percent(t.cpu), ms(t.latency, rate), ms(t.compensation, rate))
+    let line = cells(head, worker_meter(t.cpu).key(format!("{key}-meter")), percent(t.cpu), ms(t.latency, rate), ms(t.compensation, rate))
         .key(key)
         .py(7.0)
         .radius(9.0)
@@ -276,7 +276,7 @@ fn track_row(s: &State, t: &TrackCost, top: f32, rate: f64) -> El {
                 .or_else(|| daw_core::container::find(chain, f.id));
             let fx = effect.map_or("Effect", |c| c.name.as_str());
             let name = row().center_y().child(text(fx).font(SMALL).color(TEXT_2()).truncate().min_w(0.0));
-            let line = cells(name, against(f.cpu, top).key(format!("perf-fx-{}-{}", id.map_or(0, |id| id.0), f.slot)), percent(f.cpu), ms(f.latency, rate), String::new()).py(4.0);
+            let line = cells(name, worker_meter(f.cpu).key(format!("perf-fx-{}-{}", id.map_or(0, |id| id.0), f.slot)), percent(f.cpu), ms(f.latency, rate), String::new()).py(4.0);
             if effect.is_some_and(|c| !c.is_container()) {
                 let fx_id = f.id;
                 line.hover_fill(fg(0.05)).role("button").label(format!("Open {fx} in a window"))
@@ -298,7 +298,6 @@ fn table(s: &State, p: &Performance, compact: bool) -> El {
         tracks.sort_by(|a, b| b.cpu.total_cmp(&a.cpu));
     }
     let master = p.tracks.iter().find(|t| t.track.is_none());
-    let top = p.tracks.iter().map(|t| t.cpu).fold(0.0f32, f32::max);
     let choices = &[(false, "Busiest first"), (true, "Track order")];
     let select = |s: &mut State, v| s.perf.in_order = v;
     let order = if compact {
@@ -306,7 +305,7 @@ fn table(s: &State, p: &Performance, compact: bool) -> El {
     } else {
         row().w_full().center_y().justify_between().px(4.0).child(label("Tracks")).child(kit::segmented(choices, s.perf.in_order, select))
     };
-    let rows = crate::kit::scroll_bar(col().key("perf-rows").w_full().grow(1.0).min_h(0.0).gap(2.0).scroll(rune_ui::ScrollSpec::default()).children(tracks.into_iter().chain(master).map(|t| track_row(s, t, top, p.sample_rate))));
+    let rows = crate::kit::scroll_bar(col().key("perf-rows").w_full().grow(1.0).min_h(0.0).gap(2.0).scroll(rune_ui::ScrollSpec::default()).children(tracks.into_iter().chain(master).map(|t| track_row(s, t, p.sample_rate))));
     well()
         .w_full()
         .grow(1.0)
