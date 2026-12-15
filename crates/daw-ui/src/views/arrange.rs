@@ -3952,7 +3952,7 @@ pub(crate) fn move_viewport(s: &State) -> bool {
     let dx = bar_x(s, s.lives.follow_origin.get());
     if dx <= 0. && -dx < s.lives.follow_pad.get() && s.lives.timeline.is_mounted() {
         s.lives.follow_offset.set([dx, 0.]);
-        let width = s.lives.lane_width.get();
+        let width = across_width(s, s.lives.lane_width.get());
         let span = span_bars(s);
         let w = ((s.bars as f64 / span) as f32 * width).clamp(24., width.max(24.));
         let thumb = |bar: f64| ((bar / span) as f32 * width).min(width - w);
@@ -4123,7 +4123,9 @@ pub fn view(s: &State, height: f32) -> El {
         })
         .children(ghost)
         .child(col().key("rows-body").w_full().grow(1.0).child(tracks).child(tail));
-    let rows = kit::scroll_bar(rows);
+    let right = super::edges::scroll_inset(s, daw_core::layout::Edge::Right);
+    let bottom = super::edges::scroll_inset(s, daw_core::layout::Edge::Bottom);
+    let rows = kit::inset_scroll_bar(rows, right);
 
     let tempo_lane = s.settings.show_tempo.then(|| tempo_track(s, width));
     let tempo_h = if tempo_lane.is_some() { TEMPO_H + 1.0 } else { 0.0 };
@@ -4181,7 +4183,7 @@ pub fn view(s: &State, height: f32) -> El {
                 .child(el().absolute(0.0, 0.0).size(1.0, grid_h).fill(CYAN().alpha(0.5)))
                 .child(el().absolute(x1 - x0 - 1.0, 0.0).size(1.0, grid_h).fill(CYAN().alpha(0.5)))
         })))
-        .child(col().w_full().h_full().child(header_row).child(el().w_full().h(1.0).fill(fg(0.07))).children(tempo_lane).children(master_row).child(rows).child(across_bar(s, width)))
+        .child(col().w_full().h_full().child(header_row).child(el().w_full().h(1.0).fill(fg(0.07))).children(tempo_lane).children(master_row).child(rows))
         .child(exact(el().absolute(PANEL_W, header_h(s)).size(width, visible_h).clip_rounded(0.))
         .children((0..p.markers.len()).filter_map(|i| {
             let x = pos_x(s, p.markers[i].position);
@@ -4190,6 +4192,7 @@ pub fn view(s: &State, height: f32) -> El {
         .children((cursor_x >= 0.).then(|| exact(el().key("edit-cursor").absolute(cursor_x, 0.).live_offset(&s.lives.follow_offset).size(1.0, grid_h).fill(fg(0.22))))))
         .children(others(s, width, grid_h))
         .child(playhead)
+        .child(across_bar(s, across_width(s, width)).pin(Some(0.), None, Some(0.), Some(bottom)))
 }
 
 /// How long the timeline's scroll range is in bars: the project with room after it, or what's shown.
@@ -4199,6 +4202,11 @@ fn span_bars(s: &State) -> f64 {
 }
 
 /// The scroll bar along the bottom of the timeline: drag the thumb, or press beside it to jump.
+fn across_width(s: &State, width: f32) -> f32 {
+    // Leave the vertical thumb reachable even at the bottom of its travel.
+    (width - super::edges::scroll_inset(s, daw_core::layout::Edge::Right) - 16.).max(0.)
+}
+
 fn across_bar(s: &State, width: f32) -> El {
     let span = span_bars(s);
     let width = width.max(0.0);

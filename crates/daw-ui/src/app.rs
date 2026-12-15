@@ -2538,8 +2538,8 @@ pub(crate) fn view(s: &State, cx: &mut Cx<State>) -> El {
     } else if (caption.is_some() || chrome.height > 0.0) && let Some([_, height]) = cx.layout_size("toolbar-head") {
         cx.titlebar_height(height * s.settings.ui_zoom());
     }
+    if let Some(bounds) = cx.layout("arrange-screen") { s.lives.dock_bounds.set(bounds); }
     let sizes = views::Sizes {
-        dragging_panel: cx.is_app_dragging() && cx.active_app_drag().is_some_and(|d| d.payload().downcast_ref::<Dock>().is_some()),
         caption,
         toolbar: cx.window_size().0,
         menu_width: cx.layout_size("menu-width").map(|[w, _]| w),
