@@ -1,6 +1,6 @@
-# DAW
+# daw
 
-Record audio, edit MIDI, build parallel effects chains and master a mix in one cross-platform workstation written in Rust.
+**daw** (stylized in lowercase) is a cross-platform digital audio workstation written in Rust. Record audio, edit MIDI, build parallel effects chains and master a mix.
 
 [![daw demo arranged across nested drum, bass and instrument tracks](docs/images/daw.png)](demo/README.md)
 
