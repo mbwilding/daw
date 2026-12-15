@@ -37,7 +37,9 @@ pub fn playable(p: &Project) -> Cow<'_, Project> {
             }
         })
         .collect();
-    Cow::Owned(p.with(tracks, p.master.clone()))
+    let mut live = p.with(tracks, p.master.clone());
+    live.monitor_fx.clone_from(&p.monitor_fx);
+    Cow::Owned(live)
 }
 
 /// What to render to freeze track `id`: the track alone, as it sounds before its fader, and

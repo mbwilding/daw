@@ -328,6 +328,13 @@ pub struct Mix {
     pub nodes: Vec<NodeMix>,
     pub master_outs: MasterOuts,
     pub master_flow: Option<Box<[f32]>>,
+    monitors: Vec<MonitorMix>,
+}
+
+struct MonitorMix {
+    fx: Vec<Option<daw_core::Builtin>>,
+    mods: Vec<Modulation>,
+    flow: Option<Box<[f32]>>,
 }
 
 /// The master's gain to each device output pair and the master's pair it plays there, or none
@@ -340,6 +347,7 @@ pub struct Staged {
     pub tracks: Vec<Vec<usize>>,
     regions: Vec<Vec<daw_core::ItemId>>,
     pub master: Vec<usize>,
+    monitors: Vec<Vec<usize>>,
 }
 
 impl Staged {
@@ -351,7 +359,8 @@ impl Staged {
     }
 
     pub fn of(g: &Graph, tracks: usize) -> Staged {
-        let mut s = Staged { tracks: vec![Vec::new(); tracks], regions: vec![Vec::new(); tracks], master: crate::flow::staged(&g.master_fx) };
+        let monitors = g.monitors.iter().map(|m| crate::flow::staged(&m.fx)).collect();
+        let mut s = Staged { monitors, tracks: vec![Vec::new(); tracks], regions: vec![Vec::new(); tracks], master: crate::flow::staged(&g.master_fx) };
         for n in &g.nodes {
             if let Some(t) = s.tracks.get_mut(n.slot) {
                 *t = crate::flow::staged(&n.fx);
@@ -458,7 +467,13 @@ impl Mix {
         let master_mods = modulations(&project.master.fx, &before.master.fx, rate, project.master.fx_oversample);
         let master_stage = project.master.strip();
         let master_flow = crate::flow::gains(&project.master.fx, &staged.master);
-        Mix { generation, master: master_stage.gains_at([], 0.0), master_stage, master_fx: project.master.fx.iter().map(|s| s.builtin).collect(), master_mods, nodes, master_outs: master_outs(&project.master.outputs, project.master.pairs() as usize), master_flow }
+        let monitors = project.monitor_fx.iter().zip(&before.monitor_fx).zip(&staged.monitors)
+            .map(|((m, old), slots)| MonitorMix {
+                fx: m.fx.iter().map(|s| s.builtin).collect(),
+                mods: modulations(&m.fx, &old.fx, rate, m.fx_oversample),
+                flow: crate::flow::gains(&m.fx, slots),
+            }).collect();
+        Mix { generation, monitors, master: master_stage.gains_at([], 0.0), master_stage, master_fx: project.master.fx.iter().map(|s| s.builtin).collect(), master_mods, nodes, master_outs: master_outs(&project.master.outputs, project.master.pairs() as usize), master_flow }
     }
 
     /// Put these settings into the running graph. Never allocates: replaced modulators stay
@@ -468,6 +483,12 @@ impl Mix {
         g.master = self.master;
         g.master_stage = self.master_stage;
         g.master_outs = self.master_outs;
+        for (m, update) in g.monitors.iter_mut().zip(&mut self.monitors) {
+            configure(&mut m.fx, &update.fx, &mut update.mods);
+            if let (Some(f), Some(gains)) = (m.flow.as_deref_mut(), update.flow.as_deref()) {
+                f.set_gains(gains);
+            }
+        }
         configure(&mut g.master_fx, &self.master_fx, &mut self.master_mods);
         if let (Some(f), Some(gains)) = (g.master_flow.as_deref_mut(), self.master_flow.as_deref()) {
             f.set_gains(gains);
@@ -553,6 +574,11 @@ pub fn mix_only(a: &Project, b: &Project) -> bool {
         && a.loop_range == b.loop_range
         && a.looping == b.looping
         && a.metronome == b.metronome
+        && a.monitor_fx.len() == b.monitor_fx.len()
+        && a.monitor_fx.iter().zip(&b.monitor_fx).all(|(x, y)| x.fx_bypass == y.fx_bypass
+            && x.fx_oversample == y.fx_oversample && chain(&x.fx, &y.fx)
+            && x.fx.iter().zip(&y.fx).all(|(a, b)| a.instrument == b.instrument
+                && a.plugin.as_ref().map(|p| p.instance) == b.plugin.as_ref().map(|p| p.instance)))
         && chain(&a.master.fx, &b.master.fx)
         && a.master.fx_oversample == b.master.fx_oversample
         && a.master.fx_bypass == b.master.fx_bypass
@@ -588,6 +614,7 @@ pub fn copy_mix(to: &mut Project, from: &Project) {
     (to.master.mute, to.master.mono, to.master.polarity, to.pan_law) = (from.master.mute, from.master.mono, from.master.polarity, from.pan_law);
     to.master.outputs.clone_from(&from.master.outputs);
     chain(&mut to.master.fx, &from.master.fx);
+    for (x, y) in to.monitor_fx.iter_mut().zip(&from.monitor_fx) { chain(&mut x.fx, &y.fx); }
     for (x, y) in to.tracks.iter_mut().zip(&from.tracks) {
         x.volume_db = y.volume_db;
         x.pan = y.pan;
@@ -702,9 +729,13 @@ pub fn compensate(g: &mut Graph, latency: &mut dyn FnMut(&Stage) -> usize) {
     g.master_latency = own;
     g.master_inputs = inputs;
     g.latency = master + own;
+    for m in &mut g.monitors {
+        let (_, inputs) = chain_latency(&m.fx, &mut m.over, m.flow.as_deref_mut(), latency, g.latency, true);
+        m.inputs = inputs;
+    }
     // Include disconnected outputs and branches tapped before the last effect.
     let longest = g.nodes.iter().flat_map(|n| n.stage_inputs.iter().copied().chain([n.latency]))
-        .chain(g.master_inputs.iter().copied()).fold(g.latency, usize::max);
+        .chain(g.master_inputs.iter().copied()).chain(g.monitors.iter().flat_map(|m| m.inputs.iter().copied())).fold(g.latency, usize::max);
     g.timeline = crate::processor::Timeline::new(longest);
 }
 
@@ -727,7 +758,8 @@ fn chain_latency(fx: &[(usize, Stage)], over: &mut Overs, flow: Option<&mut crat
 /// Make room in each oversampled plugin's stage to bring down its extra output pairs, as many
 /// as `pairs` says its plugin, by instance key, has.
 pub fn extra_outs(g: &mut Graph, pairs: &dyn Fn(u64) -> usize) {
-    let chains = g.nodes.iter_mut().map(|n| (&n.fx, &mut n.over)).chain([(&g.master_fx, &mut g.master_over)]);
+    let chains = g.nodes.iter_mut().map(|n| (&n.fx, &mut n.over)).chain([(&g.master_fx, &mut g.master_over)])
+        .chain(g.monitors.iter_mut().map(|m| (&m.fx, &mut m.over)));
     for (fx, over) in chains {
         for ((_, s), o) in fx.iter().zip(over.each.iter_mut()) {
             if let (Stage::Plugin { key, .. }, Some(o)) = (s, o) {
@@ -1229,8 +1261,21 @@ impl Graph {
         }
     }
 
+    pub fn build_monitors(&mut self, project: &Project, pairs: usize, clips: &dyn Fn(&Path) -> Option<Arc<Clip>>, plugins: &mut Plugins) {
+        let count = pairs.min(OUT_PAIRS).min(project.monitor_fx.len());
+        let Some(last) = project.monitor_fx[..count].iter().rposition(|m| !m.fx.is_empty()) else { return };
+        self.monitors = project.monitor_fx[..=last].iter().map(|m| {
+            let fx = chain(&m.fx, (m.fx_oversample, m.fx_bypass), 2, self.sample_rate, project.tempo.bpm, clips, plugins);
+            let wet = wets(&m.fx, &fx);
+            let quiet = quiets(&m.fx, &fx, self.sample_rate);
+            let over = crate::over::overs(&m.fx, m.fx_oversample, &fx, 1);
+            let flow = if m.fx_bypass { None } else { crate::flow::build(&m.fx, &fx, 1) };
+            Monitor { fx, over, wet, quiet, flow, inputs: Vec::new() }
+        }).collect();
+    }
+
     fn stages(&mut self) -> impl Iterator<Item = &mut Stage> {
-        self.nodes.iter_mut().flat_map(|n| n.fx.iter_mut()).chain(self.master_fx.iter_mut()).map(|(_, s)| s)
+        self.nodes.iter_mut().flat_map(|n| n.fx.iter_mut()).chain(self.master_fx.iter_mut()).chain(self.monitors.iter_mut().flat_map(|m| &mut m.fx)).map(|(_, s)| s)
     }
 
     /// Leave the running processors of the plugins `restarts` names in the graph this one
@@ -1258,6 +1303,7 @@ impl Graph {
         for stage in self.stages() {
             let Stage::Plugin { key, run: run @ None, from: Some((node, at)), .. } = stage else { continue };
             let chain = match *node {
+                Some(n) if n >= old.nodes.len() => old.monitors.get_mut(n - old.nodes.len()).map(|m| &mut m.fx),
                 Some(n) => old.nodes.get_mut(n).map(|n| &mut n.fx),
                 None => Some(&mut old.master_fx),
             };
@@ -1314,7 +1360,13 @@ impl Places {
                 p.items.insert(r.live.item, j);
             }
         }
-        let chains = g.nodes.iter().enumerate().map(|(k, n)| (Some(k), &n.fx)).chain([(None, &g.master_fx)]);
+        for (pair, m) in g.monitors.iter().enumerate() {
+            p.register_tuners(Some(TrackId::monitor_chain(pair)), &m.fx, &m.over.ids);
+        }
+        // Monitor chains follow the track indices in the processor lookup
+        // only. They have no track slot, route or project meter.
+        let chains = g.nodes.iter().map(|n| &n.fx).chain(g.monitors.iter().map(|m| &m.fx))
+            .enumerate().map(|(k, fx)| (Some(k), fx)).chain([(None, &g.master_fx)]);
         for (node, chain) in chains {
             for (at, (_, s)) in chain.iter().enumerate() {
                 if let Stage::Plugin { key, .. } = s {
@@ -1543,9 +1595,21 @@ fn region_curve(item: &daw_core::Item, kind: daw_core::TakeEnv, sample_rate: f64
     item.envelope(kind).map(|c| Box::new(daw_core::Curve { points: c.points.iter().map(|p| daw_core::Point { at: (p.at - item.position) * sample_rate, ..*p }).collect() }))
 }
 
+/// A listening path downstream of both the master and direct sends. It has
+/// internal delay alignment, but adds no latency to the project graph.
+pub struct Monitor {
+    pub fx: Vec<(usize, Stage)>,
+    pub over: Overs,
+    pub wet: Box<[f32]>,
+    pub quiet: Box<[Quiet]>,
+    pub flow: Option<Box<crate::flow::Flow>>,
+    pub inputs: Vec<usize>,
+}
+
 /// An immutable render plan compiled off the audio thread. Nodes run deepest first, so a
 /// folder's children are summed into its buffer before the folder applies its own fader.
 pub struct Graph {
+    pub monitors: Vec<Monitor>,
     pub generation: u64,
     pub nodes: Vec<Node>,
     pub buffers: Vec<Buffer>,
@@ -2033,6 +2097,7 @@ pub fn compile(project: &Project, sample_rate: f64, generation: u64, clips: &dyn
     let ((a, b), whole) = repeat.unwrap_or(((0.0, 0.0), false));
     let monitoring = nodes.iter().any(|n| n.input.is_some());
     Graph {
+        monitors: Vec::new(),
         early,
         monitoring,
         armed: project.tracks.iter().any(|t| t.armed),

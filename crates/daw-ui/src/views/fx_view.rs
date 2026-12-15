@@ -85,7 +85,7 @@ pub fn other_target(s: &State) -> Option<(Option<usize>, Option<usize>)> {
     let (owner, slot, _) = focused(s)?;
     let index = |id: Option<TrackId>| -> Option<Option<usize>> {
         match id {
-            Some(id) => s.project.index_of(id).map(Some),
+            Some(id) => id.monitor_pair().map(daw_engine::monitor_slot).or_else(|| s.project.index_of(id)).map(Some),
             None => Some(None),
         }
     };

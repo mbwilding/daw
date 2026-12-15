@@ -92,6 +92,7 @@ pub mod toolbar;
 pub mod wavetable_edit;
 pub mod track_io;
 pub mod master_row;
+mod monitor_fx;
 pub mod chans;
 pub mod synth_mixer;
 pub mod synth_oscillator;

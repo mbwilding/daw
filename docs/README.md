@@ -254,6 +254,12 @@ Right-click a track's R for REAPER's record arm menu. The input is none, a mono 
 
 ## Mixer and routing
 
+### Monitor FX
+
+Use **MON FX** beside **FX** on the master row or mixer strip. Choose an output pair at the top of the chain editor, or right-click **MON FX** to go straight to a pair. Each pair has its own inserts and bypass switch. For example, use room correction on outputs 1/2 and a headphone EQ on 3/4. Both chains run at the same time. Use **I/O** to route the master mix to both pairs if you want to hear it on both.
+
+Monitor FX process the signal going to that hardware pair, including direct track sends. Recordings, project renders and the master meters stay upstream. Effects that add latency can make one output sound later than another. DAW stores these chains in `monitor-fx.yaml` alongside app settings, keyed by audio device and physical channels. Changing projects keeps them in place. You can also find **Monitor FX** under **Options → Search settings**.
+
 Select tracks and click a swatch on the editing toolbar. Right-click the palette to hide it or toggle **Parent colors**. **View > Track colors** brings it back. Scroll the standard colors with a mouse wheel or trackpad. Reset, **+** for custom colors, and the folder switch stay visible beside the swatches.
 
 **Parent colors** is on by default. Coloring a folder also colors its nested tracks, even when collapsed. Use the folder switch to turn this off. Color a child directly to override its parent. Reset the child with the crossed swatch to follow its parent again. Undo restores the previous colors and overrides together.

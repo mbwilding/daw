@@ -135,6 +135,9 @@ fn usages(s: &State, kind: &Kind) -> Vec<Usage> {
         }
     };
     visit(&s.project.master.fx, None, &|| "Master".into(), true);
+    for (pair, chain) in s.project.monitor_fx.iter().enumerate() {
+        visit(&chain.fx, Some(TrackId::monitor_chain(pair)), &|| format!("Monitor · {}", s.monitor_pair_name(pair)), true);
+    }
     for (i, t) in s.project.tracks.iter().enumerate() {
         let name = || format!("{}  {}", i + 1, t.name);
         visit(&t.fx, Some(t.id), &name, true);
@@ -194,6 +197,11 @@ pub fn hover(s: &mut State, target: Target, h: &PayloadHover) {
 impl State {
     pub fn drop_device(&mut self, target: Target, kind: &Kind) {
         let owner = match target {
+            Target::Track(id) if id.monitor_pair().is_some() && (matches!(kind, Kind::Instrument(_))
+                || matches!(kind, Kind::Plugin { format, id } if self.catalog.plugins.iter().any(|p| p.instrument && p.format == *format && p.id == *id))) => {
+                self.notice = Some("Monitor FX accepts audio effects only.".into());
+                return;
+            }
             Target::Track(id) => Some(id),
             Target::Master if matches!(kind, Kind::Instrument(_)) || matches!(kind, Kind::Plugin { format, id } if self.catalog.plugins.iter().any(|p| p.instrument && p.format == *format && p.id == *id)) => {
                 self.notice = Some("Instruments go on tracks, not the master".into());
@@ -213,7 +221,7 @@ impl State {
         }
         let placing = self.fx_place.is_some();
         self.fx_master = owner.is_none();
-        if let Some(id) = owner {
+        if let Some(id) = owner.filter(|id| id.monitor_pair().is_none()) {
             self.selected = self.project.chain_track(id).or(Some(id));
         }
         match kind {

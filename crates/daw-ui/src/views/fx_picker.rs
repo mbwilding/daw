@@ -27,7 +27,7 @@ fn matching(s: &State, p: &FxPicker) -> Vec<Device> {
     let words = super::browser::words(&p.query.text);
     let mut list: Vec<_> = devices::all(s)
         .iter()
-        .filter(|d| (p.owner.is_some() || !d.instrument) && daw_host::supports(d.format) && d.matches(&words))
+        .filter(|d| (!d.instrument || p.owner.is_some_and(|id| id.monitor_pair().is_none())) && daw_host::supports(d.format) && d.matches(&words))
         .cloned()
         .collect();
     if words.is_empty() {
@@ -245,7 +245,8 @@ pub fn view(s: &State, p: &FxPicker, (window_w, window_h): (f32, f32)) -> El {
     let height = (window_h - chrome - 24.).clamp(32., 390.);
     let results = crate::kit::scroll_bar(col().key("fx-picker-list").w_full().h(height).gap(2.0)
         .scroll(rune_ui::ScrollSpec::default()).children(rows).children(empty));
-    let card = kit::dialog::<State>("fx-picker", replacing.as_deref().unwrap_or("Add FX"), width, pad)
+    let output = p.owner.and_then(TrackId::monitor_pair).map(|pair| format!("Monitor FX · {}", s.monitor_pair_name(pair)));
+    let card = kit::dialog::<State>("fx-picker", output.as_deref().or(replacing.as_deref()).unwrap_or("Add FX"), width, pad)
         .children(replacing.map(|label| text(label).font(BODY).color(AMBER_TEXT()).max_w((width - pad * 2.).max(1.)).truncate()))
         .gap(10.0)
         .child(kit::field::search_with("fx-picker-search", &p.query, "Search effects and plugins",
@@ -332,6 +333,33 @@ mod tests {
         let expected: Vec<_> = [(Vst3, "Delta"), (Vst3, "Zulu"), (Clap, "Beta"), (Vst2, "Alpha")].into_iter()
             .filter_map(|(f, name)| daw_host::supports(f).then_some(name)).collect();
         assert_eq!(names, expected);
+    }
+
+    #[test]
+    fn master_monitor_button_and_picker_edit_only_the_output_chain() {
+        let mut rt = crate::cursor::window(State::new());
+        let mut clock = 0.5;
+        rt.frame(clock);
+        let [fx, _, w, _] = crate::cursor::rect(&rt, "fx-master-row");
+        let [mon, _, width, _] = crate::cursor::rect(&rt, "monitor-fx-master-row");
+        let [io, _, io_width, _] = crate::cursor::rect(&rt, "io-master-row");
+        let [lane, ..] = crate::cursor::rect(&rt, "master-lane");
+        assert!(fx + w < mon && mon + width < io && io + io_width <= lane);
+        crate::cursor::click_with(&mut rt, "monitor-fx-master-row", Default::default(), &mut clock);
+        let owner = Some(TrackId::monitor_chain(0));
+        assert_eq!(rt.state.fx_owner(), Some(owner));
+        assert!(rt.state.fx_picker.is_none());
+        crate::cursor::click_with(&mut rt, "fx-add", Default::default(), &mut clock);
+        let picker = rt.state.fx_picker.as_ref().unwrap();
+        assert_eq!(picker.owner, owner);
+        assert!(matching(&rt.state, picker).iter().all(|d| !d.instrument));
+        rt.update(|s, tx| s.pick_fx(&Kind::Effect("EQ"), tx));
+        assert_eq!(rt.state.chain(owner).len(), 1);
+        assert_eq!(rt.state.watch_target(), Some((Some(daw_engine::monitor_slot(0)), 0)));
+        rt.state.fx_command(super::super::fx_chain::FxCmd::BypassChain);
+        assert!(rt.state.project.monitor_fx[0].fx_bypass);
+        assert!(!rt.state.project.master.fx_bypass && rt.state.project.master.fx.is_empty());
+        assert!(!rt.state.history.dirty());
     }
 
     #[test]

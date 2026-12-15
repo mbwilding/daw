@@ -246,6 +246,29 @@ pub enum Scope {
 }
 
 impl Edit {
+    /// The one device output edited by every step. Reject mixed batches at
+    /// the UI boundary so no device edits enter project history or collaboration.
+    pub fn monitor_pair(&self) -> Option<usize> {
+        match self {
+            Self::SetFx { owner, .. } | Self::ChainOversample { owner, .. }
+            | Self::ChainBypass { owner, .. } | Self::ChainPdc { owner, .. }
+            | Self::PutSlot { owner, .. } | Self::DropSlot { owner, .. } => owner.and_then(TrackId::monitor_pair),
+            Self::Batch(steps) => {
+                let (first, rest) = steps.split_first()?;
+                let pair = first.monitor_pair()?;
+                rest.iter().all(|step| step.monitor_pair() == Some(pair)).then_some(pair)
+            }
+            _ => None,
+        }
+    }
+
+    pub fn touches_monitor_fx(&self) -> bool {
+        match self {
+            Self::Batch(steps) => steps.iter().any(Self::touches_monitor_fx),
+            _ => self.monitor_pair().is_some(),
+        }
+    }
+
     /// The variant's name, as the edit's JSON keys it, read from its serialization without
     /// building it.
     pub fn name(&self) -> &'static str {
@@ -253,8 +276,9 @@ impl Edit {
         self.serialize(VariantName).err().map_or("Edit", |n| n.0)
     }
 
-    /// Whether everyone in a session gets this edit. A batch is shared if any of it is.
+    /// Whether everyone in a session gets this edit. Monitor chains always stay local.
     pub fn scope(&self) -> Scope {
+        if self.touches_monitor_fx() { return Scope::Machine; }
         match self {
             Edit::Solo { .. } | Edit::ListenMute { .. } | Edit::Lanes { .. } | Edit::Collapse { .. } | Edit::Height { .. } | Edit::ShowAutomation { .. } | Edit::Meter { .. } | Edit::MasterMono { .. } | Edit::SoloCutsParent { .. } => Scope::Personal,
             Edit::SoloPlain { .. } | Edit::SoloDefeat { .. } | Edit::ShowInMixer { .. } | Edit::ShowInArrange { .. } | Edit::CollapseInMixer { .. } => Scope::Personal,
@@ -1049,7 +1073,10 @@ impl Edit {
             }
             Edit::ChainBypass { owner, bypass } => {
                 let at = match owner {
-                    Some(id) => &mut p.track_mut(id).ok_or(EditError::NoTrack(id))?.fx_bypass,
+                    Some(id) => match id.monitor_pair() {
+                        Some(pair) => &mut p.monitor_fx.get_mut(pair).ok_or(EditError::NoTrack(id))?.fx_bypass,
+                        None => &mut p.track_mut(id).ok_or(EditError::NoTrack(id))?.fx_bypass,
+                    },
                     None => &mut p.master.fx_bypass,
                 };
                 Edit::ChainBypass { owner, bypass: std::mem::replace(at, bypass) }
@@ -1587,6 +1614,59 @@ mod tests {
             p.tracks.push(t);
         }
         p
+    }
+
+    #[test]
+    fn monitor_chains_keep_pair_edits_local_and_out_of_song_files() {
+        use crate::{MonitorFx, fx::Oversampling};
+        let mut p = with_tracks(1);
+        let original = p.clone();
+        p.monitor_fx.resize(2, MonitorFx::default());
+        let id = TrackId::monitor_chain(1);
+        let owner = Some(id);
+        assert_eq!(id.monitor_pair(), Some(1));
+        assert_eq!(id.take_item(), None);
+        assert_eq!(id.input_track(), None);
+        assert_eq!(TrackId::MASTER.monitor_pair(), None);
+        assert_eq!(p.chain_pdc(owner), None);
+        let mut slot = FxSlot::builtin(crate::fx::Builtin::new("EQ").unwrap());
+        slot.name = "Private headphone correction".into();
+        let change = Edit::Batch(vec![
+            Edit::SetFx { owner, fx: vec![slot] },
+            Edit::ChainOversample { owner, oversample: Oversampling::X2 },
+            Edit::ChainBypass { owner, bypass: true },
+        ]);
+        assert_eq!(change.monitor_pair(), Some(1));
+        assert_eq!(change.scope(), Scope::Machine);
+        let inverse = change.apply(&mut p).unwrap();
+        assert_eq!(p.chain_bypass(owner), Some(true));
+        assert_eq!(p.chain_oversample(owner), Some(Oversampling::X2));
+        assert_ne!(p.chain_of(owner).unwrap()[0].id, 0);
+        assert_eq!(p.monitor_fx[0], MonitorFx::default());
+        assert_eq!(p.master, original.master);
+        assert_eq!(p.tracks, original.tracks);
+        assert!(crate::sync::diff(&original, &p).is_empty());
+        assert!(crate::render::soloed(&p, None).monitor_fx.is_empty());
+        let yaml = crate::file::to_string(&p).unwrap();
+        assert_eq!(yaml, crate::file::to_string(&original).unwrap());
+        let injected = format!("{yaml}\nmonitor_fx: [{{fx_bypass: true}}]\n");
+        assert!(crate::file::from_str(&injected).unwrap().monitor_fx.is_empty());
+        let settings = crate::yaml::to_string(&p.monitor_fx).unwrap();
+        assert_eq!(serde_yaml_ng::from_str::<Vec<MonitorFx>>(&settings).unwrap(), p.monitor_fx);
+        inverse.apply(&mut p).unwrap();
+        assert_eq!(p.monitor_fx[1], MonitorFx::default());
+    }
+
+    #[test]
+    fn monitor_edits_do_not_span_output_pairs_or_project_history() {
+        let bypass = |pair| Edit::ChainBypass { owner: Some(TrackId::monitor_chain(pair)), bypass: true };
+        for other in [bypass(1), Edit::MasterVolume { db: -3.0 }] {
+            let mixed = Edit::Batch(vec![other, Edit::Batch(vec![bypass(0)])]);
+            assert!(mixed.touches_monitor_fx());
+            assert_eq!(mixed.monitor_pair(), None);
+            assert_eq!(mixed.scope(), Scope::Machine);
+        }
+        assert!(bypass(0).apply(&mut Project::default()).is_err());
     }
 
     #[test]

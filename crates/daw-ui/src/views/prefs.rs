@@ -203,6 +203,7 @@ fn audio(s: &State) -> Vec<Row> {
     vec![
         Row::Group("Device"),
         button("audio-settings", "Audio device settings…"),
+        button("monitor-fx", "Monitor FX by output pair…"),
         button("driver-panel", "Audio driver settings…").enabled(s.engine.as_ref().is_some_and(|e| e.has_driver_panel())),
         Row::Note("The device, sample rate, buffer size and channel names apply when you press Apply in the device window, which reopens the device."),
         Row::Group("Metronome"),
@@ -744,6 +745,7 @@ fn matches(page: &Page, group: &str, row: &Row, query: &str) -> bool {
         Row::Button { id, .. } if id.starts_with("backup-") => "backup directory path location",
         Row::Button { id, .. } if id == "plugin-pictures" => "plugin pictures images screenshots thumbnails regenerate missing previews",
         Row::Button { id, .. } if id == "audio-settings" => "asio driver buffer size sample rate input device output channel names work ahead automatic heavy mixes anticipative playback",
+        Row::Button { id, .. } if id == "monitor-fx" => "hardware system monitoring effects chain playback speakers headphones room correction eq bypass",
         Row::Toggle { id, .. } if id == "favorite-folder" => "favorites star pin shortcut samples library browser",
         Row::Toggle { id, .. } if id == "auto-audition" => "media browser auto-audition preview automatic autoplay auto play selected files audio samples click selection",
         Row::Toggle { id, .. } if id == "parent-colors" => "inherit inheritance nested folder children child tracks",
@@ -1159,7 +1161,7 @@ mod tests {
         for query in ["snap to grid", "grid division", "grid triplet", "grid dotted"] {
             assert!(Window::Project.pages().iter().any(|p| !search_rows(&s, p, query).is_empty()), "missing {query}");
         }
-        for query in ["fx chain width", "performance sidebar width", "resize right panel", "show docked mixer"] {
+        for query in ["fx chain width", "performance sidebar width", "resize right panel", "show docked mixer", "monitor fx", "headphone eq", "room correction"] {
             assert!(Window::Preferences.pages().iter().any(|p| !search_rows(&s, p, query).is_empty()), "missing {query}");
         }
         for (field, query) in queries {
@@ -1205,6 +1207,19 @@ mod tests {
         let escape = KeyEvent { key: Key::Escape, mods: Default::default() };
         assert!(crate::app::on_key_capture(&mut rt.state, &escape, &mut Tx::default()));
         assert!(rt.state.settings_search.is_none() && rt.state.actions.is_none());
+    }
+
+    #[test]
+    fn settings_search_opens_monitor_fx_without_changing_the_project() {
+        let mut s = State::new();
+        menus::pick(&mut s, "settings-search", &mut Tx::default());
+        s.settings_search.as_mut().unwrap().query = TextEdit::new("headphone eq");
+        let mut rt = crate::cursor::window(s);
+        let mut t = 0.2;
+        crate::cursor::click_with(&mut rt, "pref-monitor-fx", Default::default(), &mut t);
+        assert_eq!(rt.state.fx_owner(), Some(Some(daw_core::TrackId::monitor_chain(0))));
+        assert!(!rt.state.history.dirty());
+        assert!(rt.state.settings_search.is_none() && rt.state.prefs.is_none());
     }
 
     #[test]

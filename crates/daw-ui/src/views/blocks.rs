@@ -574,8 +574,10 @@ fn block_menu(s: &mut State, owner: Option<TrackId>, k: usize, tx: &mut Tx) {
         .submenu(format!("FX instance oversampling ({})", oversample.short()), oversample_menu("os", Some(oversample)));
     let menu = super::fx_chain::menu_tail(s, owner, Some(k), menu)
         .separator()
-        .item(PopupItem::new("pins", if pins { "Pin connector… (routed)" } else { "Pin connector…" }))
-        .item(PopupItem::new("capture", "Capture as a model…").enabled(!notes));
+        .item(PopupItem::new("pins", if pins { "Pin connector… (routed)" } else { "Pin connector…" }));
+    let menu = if owner.and_then(TrackId::monitor_pair).is_some() { menu } else {
+        menu.item(PopupItem::new("capture", "Capture as a model…").enabled(!notes))
+    };
     let anchor = format!("block-{k}");
     tx.popup_menu(crate::keys::hint(&s.settings, menu), anchor.clone(), move |s: &mut State, picked, tx| match picked {
         Some("add") => {

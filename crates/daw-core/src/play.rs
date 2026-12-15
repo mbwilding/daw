@@ -14,7 +14,10 @@ pub fn playable(p: &Project) -> Cow<'_, Project> {
     let takes = |t: &Track| t.items.iter().any(|i| t.plays(i) && i.take().is_some_and(|k| !k.fx.is_empty()));
     let input = |t: &Track| !t.input_fx.is_empty() && t.armed;
     let opened = |t: &Track| crate::container::needs_play(&t.fx);
-    if !frozen.tracks.iter().any(|t| t.play_offset != 0.0 || takes(t) || input(t) || opened(t)) && !crate::container::needs_play(&frozen.master.fx) {
+    if !frozen.tracks.iter().any(|t| t.play_offset != 0.0 || takes(t) || input(t) || opened(t))
+        && !crate::container::needs_play(&frozen.master.fx)
+        && !frozen.monitor_fx.iter().any(|m| crate::container::needs_play(&m.fx))
+    {
         return frozen;
     }
     let mut q = frozen.into_owned();
@@ -76,6 +79,11 @@ pub fn playable(p: &Project) -> Cow<'_, Project> {
     if crate::container::needs_play(&q.master.fx) {
         q.master.fx = crate::container::playable(&q.master.fx, q.master.pairs() as usize * 2).into_owned();
     }
+    for m in &mut q.monitor_fx {
+        if crate::container::needs_play(&m.fx) {
+            m.fx = crate::container::playable(&m.fx, 2).into_owned();
+        }
+    }
     Cow::Owned(q)
 }
 
@@ -112,6 +120,23 @@ mod tests {
         assert_eq!(twice.tracks.len(), 2);
         assert_eq!(twice.tracks[1].items[0].position, 1.5);
         assert_eq!(twice.tracks[1].fx.len(), 1);
+    }
+
+    #[test]
+    fn monitor_effects_stay_local_when_playing_frozen_tracks() {
+        let mut p = Project::default();
+        let mut off = reverb();
+        off.offline = true;
+        let fx = vec![off, reverb()];
+        p.monitor_fx.push(crate::MonitorFx { fx, ..Default::default() });
+        let expected = crate::container::playable(&p.monitor_fx[0].fx, 2).into_owned();
+        assert_eq!(playable(&p).monitor_fx[0].fx, expected);
+        let mut track = p.new_track();
+        track.frozen = Some(crate::freeze::Frozen { path: "test.wav".into(), start: 0.0, length: 1.0 });
+        p.tracks.push(track);
+        let live = playable(&p);
+        assert_eq!(live.monitor_fx[0].fx, expected);
+        assert!(p.monitor_fx[0].fx[0].offline);
     }
 
     #[test]

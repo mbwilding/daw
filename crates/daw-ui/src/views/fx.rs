@@ -73,6 +73,9 @@ impl State {
         if self.fx_master {
             return Some(None);
         }
+        if let Some(id) = self.fx_extra.filter(|id| id.monitor_pair().is_some()) {
+            return self.project.chain(Some(id)).map(|_| Some(id));
+        }
         if let Some(id) = self.fx_extra.filter(|id| self.selected.is_some() && self.project.chain_track(*id) == self.selected && self.project.chain(Some(*id)).is_some()) {
             return Some(Some(id));
         }
@@ -264,7 +267,10 @@ impl State {
     }
 
     fn open_hosted_window(&mut self, owner: Option<TrackId>, key: u64, name: String, _tx: Option<&mut Tx>) {
-        let place = owner.and_then(|id| self.project.track(id)).map_or("Master".to_string(), |t| t.name.clone());
+        let place = match owner.and_then(TrackId::monitor_pair) {
+            Some(pair) => self.monitor_pair_name(pair),
+            None => owner.and_then(|id| self.project.track(id)).map_or("Master".to_string(), |t| t.name.clone()),
+        };
         let title = format!("{name} · {place}");
         let Some(p) = self.engine.as_mut().and_then(|e| e.plugin(key)) else { return };
         #[cfg(windows)]
@@ -359,6 +365,10 @@ impl State {
     pub fn show_fx(&mut self, owner: Option<TrackId>, slot: usize) {
         if !self.chains.windows.is_empty() { self.activate_chain(owner); }
         match owner {
+            Some(id) if id.monitor_pair().is_some() => {
+                self.fx_extra = Some(id);
+                self.fx_master = false;
+            }
             Some(id) => {
                 self.selected = self.project.chain_track(id).or(Some(id));
                 self.fx_extra = (self.selected != Some(id)).then_some(id);
@@ -419,7 +429,7 @@ impl State {
         let owner = self.fx_owner()?;
         let slot = self.focused_fx(owner)?;
         let track = match owner {
-            Some(id) => Some(self.project.index_of(id)?),
+            Some(id) => Some(id.monitor_pair().map(daw_engine::monitor_slot).or_else(|| self.project.index_of(id))?),
             None => None,
         };
         let Some(played) = self.played_chain(owner) else { return Some((track, slot)) };
@@ -438,7 +448,9 @@ impl State {
         if !daw_core::container::needs_play(top) {
             return None;
         }
-        let width = owner.and_then(|id| self.project.track(id)).map_or(self.project.master.pairs(), |t| t.pairs()) as usize * 2;
+        let width = if owner.and_then(TrackId::monitor_pair).is_some() { 2 } else {
+            owner.and_then(|id| self.project.track(id)).map_or(self.project.master.pairs(), |t| t.pairs()) as usize * 2
+        };
         Some(daw_core::container::playable(top, width).into_owned())
     }
 
@@ -604,8 +616,8 @@ fn plugin_body(s: &State, owner: Option<TrackId>, slot: usize, f: &FxSlot) -> El
             }
         })
     });
-    let key_picker = owner.filter(|_| panel.keyed).map(|id| sidechain(s, id, slot));
-    let outs = owner.filter(|_| panel.extra_pairs > 0).map(|id| {
+    let key_picker = owner.filter(|id| panel.keyed && id.monitor_pair().is_none()).map(|id| sidechain(s, id, slot));
+    let outs = owner.filter(|id| panel.extra_pairs > 0 && id.monitor_pair().is_none()).map(|id| {
         let n = panel.extra_pairs;
         let played = s.project.tracks.iter().filter(|t| t.plugin_out.is_some_and(|o| o.track == id && o.fx == f.id && f.id != 0 && (o.pair as usize) <= n)).count();
         let label = if played == n { format!("Outputs 3 to {} on tracks", 2 + 2 * n) } else { format!("Tracks for outputs 3 to {}", 2 + 2 * n) };
@@ -731,7 +743,9 @@ pub(crate) fn panel_for(s: &State, owner: Option<TrackId>) -> El {
     }
     let target = owner.map_or(super::devices::Target::Master, super::devices::Target::Track);
     let track = owner.and_then(|id| s.project.track(s.project.chain_track(id)?));
+    let monitor = owner.and_then(TrackId::monitor_pair);
     let (name, what) = match owner {
+        Some(_) if monitor.is_some() => (String::new(), "Monitor FX · Playback only"),
         Some(id) if id.take_item().is_some() => (s.project.chain_item(id).and_then(|(_, i)| i.take()).map_or_else(String::new, |t| t.name.clone()), "Take FX"),
         Some(id) if id.input_track().is_some() => (track.map_or_else(String::new, |t| t.name.clone()), "Input FX"),
         _ => (track.map_or("Master".to_string(), |t| t.name.clone()), "FX chain"),
@@ -743,12 +757,13 @@ pub(crate) fn panel_for(s: &State, owner: Option<TrackId>) -> El {
         .min_w(0.)
         .child(row().gap(6.).center_y().min_w(0.)
             .children(super::fx_chain::chain_switch(s, owner, "fx-chain-power"))
-            .child(el().size(10., 10.).radius(5.).fill(color))
-            .child(text(name).font(NAME).color(TEXT()).truncate().min_w(0.)))
+            .children(monitor.map(|pair| super::monitor_fx::selector(s, pair)))
+            .children(monitor.is_none().then(|| el().size(10., 10.).radius(5.).fill(color)))
+            .children(monitor.is_none().then(|| text(name).font(NAME).color(TEXT()).truncate().min_w(0.))))
         .children((what != "FX chain").then(|| crate::kit::caption(what)))
         .children(super::fx_chain::breadcrumb(s, owner))
         .children(super::rigs::naming(s));
-    let add = text_button("fx-add", "+ Add", Some(TEAL())).help(if owner.is_some() { "Add an instrument or effect" } else { "Add an effect" }).on_press(move |s: &mut State, tx: &mut Tx| s.open_fx_picker(owner, tx));
+    let add = text_button("fx-add", "+ Add", Some(TEAL())).help(if owner.is_some() && monitor.is_none() { "Add an instrument or effect" } else { "Add an effect" }).on_press(move |s: &mut State, tx: &mut Tx| s.open_fx_picker(owner, tx));
     let rigs = text_button("fx-rigs", "Rigs", Some(AMBER())).help("Insert a saved FX chain, replace this chain with a rig, or keep it as a rig").on_press(move |s: &mut State, tx: &mut Tx| super::rigs::menu(s, owner, "fx-rigs", tx));
     let [width, room] = s.lives.fx_panel.get();
     // Reserve a scrollbar gutter on both axes when deep or parallel chains overflow.
@@ -767,7 +782,7 @@ pub(crate) fn panel_for(s: &State, owner: Option<TrackId>) -> El {
     let tools = col().grow(1.).min_h(0.).min_w(0.).gap(8.)
         .child(super::devices::target(header, target))
         .children((owner.is_none() && s.fx_path(None).is_empty()).then(|| super::mastering::header(s)))
-        .children(super::capture_bar::bar(s)).children(super::pins::view(s, owner))
+        .children(monitor.is_none().then(|| super::capture_bar::bar(s)).flatten()).children(super::pins::view(s, owner))
         .child(editor(s, owner, focus));
     row().key("fx-panel").grow(1.0).min_h(0.0).min_w(0.).padding(12.0)
         .child(super::devices::target(blocks, target)).child(chain_divider(pane, width)).child(tools)
@@ -942,12 +957,12 @@ impl daw_gui::fx_host::FxHost for State {
     }
 
     fn key_picker(&self, id: TrackId, slot: usize) -> Option<rune_ui::El> {
-        Some(super::fx_kit::key_button(self, id, slot))
+        id.monitor_pair().is_none().then(|| super::fx_kit::key_button(self, id, slot))
     }
 
     fn dial_hooks(dial: rune_ui::El, owner: Option<TrackId>, slot: usize, target: daw_core::modulation::ModTarget) -> rune_ui::El {
         let dial = match target {
-            daw_core::modulation::ModTarget::Param(i) => crate::midi_learn::on_dial(dial, owner, slot, i as usize),
+            daw_core::modulation::ModTarget::Param(i) if owner.and_then(TrackId::monitor_pair).is_none() => crate::midi_learn::on_dial(dial, owner, slot, i as usize),
             _ => dial,
         };
         dial.on_payload_drop_as(move |s: &mut State, d: &super::modulation::ModDrag, _, _| super::modulation::connect(s, owner, slot, *d, target))

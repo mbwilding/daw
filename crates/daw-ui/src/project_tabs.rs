@@ -51,6 +51,7 @@ macro_rules! document {
         impl Document {
             fn park(s: &mut State) -> Self {
                 s.capture_plugins();
+                s.detach_monitors();
                 Self {
                     autosave: s.park_autosave(),
                     project: mem::take(&mut s.project),
@@ -258,6 +259,7 @@ impl State {
     }
 
     pub(crate) fn request_exit(&mut self) -> CloseResponse {
+        if !self.project.monitor_fx.is_empty() { self.capture_plugins(); }
         if self.tabs.confirming() { return CloseResponse::Defer; }
         if self.is_recording() {
             self.notice = Some("Stop recording before closing DAW.".into());

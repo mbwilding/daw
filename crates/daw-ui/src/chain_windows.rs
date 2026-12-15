@@ -67,6 +67,9 @@ impl State {
 
     pub(crate) fn chain_title(&self, owner: Owner) -> String {
         let Some(id) = owner else { return "Master · FX".into() };
+        if let Some(pair) = id.monitor_pair() {
+            return format!("Monitor FX · {}", self.monitor_pair_name(pair));
+        }
         let name = self.project.chain_track(id).and_then(|id| self.project.track(id)).map_or("Track", |t| &t.name);
         let kind = if id.take_item().is_some() {
             "Take FX"
@@ -153,6 +156,16 @@ impl State {
             });
         let handle = tx.open_shared_window(spec);
         self.chains.windows.push(Chain { owner, key, handle, pinned: false, focus: self.fx_focus, path: vec![], panel: None, embed: Embedded::default(), editor: None, full: false });
+    }
+
+    pub(crate) fn switch_monitor_pair(&mut self, from: usize, to: usize) {
+        if from == to || to >= self.out_pairs() { return; }
+        let owner = Some(TrackId::monitor_chain(from));
+        if let Some(i) = self.chains.windows.iter().position(|w| w.owner == owner && !w.pinned) {
+            self.remember_frames();
+            self.remove_chain_window(i, true);
+        }
+        self.open_monitor_fx(to);
     }
 
     fn remove_chain_window(&mut self, i: usize, close: bool) {

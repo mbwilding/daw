@@ -833,10 +833,14 @@ fn strip(s: &State, spec: StripSpec, width: f32, g: Geo) -> El {
         Some(t) if t.pan_mode != daw_core::strip::PanMode::Balance => row().gap(6.0).center().children(super::strip::pan_knobs(s, t, &g.part("pan", &key), 30.0, MCP_WHEEL)),
         Some(t) => row().gap(8.0).center().children(super::strip::pan_knobs(s, t, &g.part("pan", &key), 40.0, MCP_WHEEL)).child(text(kit::pan_text(pan)).font(MONO).color(TEXT_2()).w(30.0)),
         None => row()
-            .gap(8.0)
+            .gap(4.0)
             .center()
             .child(kit::pan_knob(&g.part("pan", &key), pan, color, &format!("{name} pan"), move |s: &mut State, pan, gst| s.gesture("Pan", pan_edit(id, pan), gst)).on_wheel(move |s: &mut State, e: rune_ui::WheelEvent, _| super::strip::knob_wheel(s, MCP_WHEEL, None, crate::track_selection::Control::Pan, &e)))
-            .child(text(kit::pan_text(pan)).font(MONO).color(TEXT_2()).w(30.0)),
+            .children((width >= 180.).then(|| text(kit::pan_text(pan)).font(MONO).color(TEXT_2()).w(30.0)))
+            .child(kit::chip(&g.key("master-fx"), "FX", !fx.is_empty() && !s.project.master.fx_bypass, CYAN(), "Open master FX or add the first effect", 28.)
+                .on_press(|s: &mut State, tx: &mut Tx| s.open_chain_button(None, true, tx))
+                .on_secondary_press(|s: &mut State, _, tx| s.open_chain_button(None, false, tx)))
+            .child(super::monitor_fx::button(s, &g.key("monitor-fx-master"))),
     };
     let wide = if master { s.project.master.pairs() as usize } else { 1 };
     let meter_w = if wide > 1 { (24.0 / wide as f32).max(3.0) } else if master { 12.0 } else { 7.0 };

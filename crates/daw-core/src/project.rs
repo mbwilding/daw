@@ -258,6 +258,18 @@ impl TrackId {
     /// Stands for the master where a track is asked for: razor areas on its envelope lanes.
     pub const MASTER: TrackId = TrackId(MASTER_TRACK);
 
+    /// Output pairs use the master namespace, leaving the master itself at offset zero.
+    pub fn monitor_chain(pair: usize) -> TrackId {
+        assert!(pair <= u16::MAX as usize);
+        TrackId(MASTER_TRACK | (pair as u64 + 1))
+    }
+
+    /// Zero-based logical output pair, relative to the first enabled device channel.
+    pub fn monitor_pair(self) -> Option<usize> {
+        let offset = self.0.wrapping_sub(MASTER_TRACK + 1);
+        (offset <= u64::from(u16::MAX)).then_some(offset as usize)
+    }
+
     /// The owner that names this track's input effects where a chain's owner is asked for.
     pub fn input_chain(self) -> TrackId {
         TrackId(self.0 | INPUT_CHAIN)
@@ -2789,8 +2801,22 @@ impl Marker {
     }
 }
 
+/// Machine-local listening effects on a hardware output pair. A monitor chain
+/// comes after the final mix and never participates in project delay compensation.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct MonitorFx {
+    pub fx: Vec<FxSlot>,
+    pub fx_bypass: bool,
+    pub fx_oversample: crate::fx::Oversampling,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct Project {
+    /// Runtime view of the active device's chains for shared FX editing. Only
+    /// the app's device settings can persist or supply these, never a song.
+    #[serde(skip)]
+    pub monitor_fx: Vec<MonitorFx>,
     pub name: String,
     #[serde(default)]
     pub format_version: crate::file::Version,
@@ -2898,6 +2924,7 @@ pub struct Opened {
 impl Default for Project {
     fn default() -> Self {
         Self {
+            monitor_fx: Vec::new(),
             name: "Untitled".into(),
             format_version: Default::default(),
             tempo: Tempo::default(),
@@ -2935,9 +2962,13 @@ impl Default for Project {
 
 impl Project {
     /// An effect chain by its owner: a track's, the master's with `None`, an item's playing
-    /// take's ([`ItemId::chain`]) or a track's input effects ([`TrackId::input_chain`]).
+    /// take's ([`ItemId::chain`]), track input effects ([`TrackId::input_chain`]) or
+    /// a machine-local output chain ([`TrackId::monitor_chain`]).
     pub fn chain(&self, owner: Option<TrackId>) -> Option<&Vec<FxSlot>> {
         let Some(id) = owner else { return Some(&self.master.fx) };
+        if let Some(pair) = id.monitor_pair() {
+            return Some(&self.monitor_fx.get(pair)?.fx);
+        }
         if let Some(t) = self.track(id) {
             return Some(&t.fx);
         }
@@ -2949,6 +2980,9 @@ impl Project {
 
     pub fn chain_mut(&mut self, owner: Option<TrackId>) -> Option<&mut Vec<FxSlot>> {
         let Some(id) = owner else { return Some(&mut self.master.fx) };
+        if let Some(pair) = id.monitor_pair() {
+            return Some(&mut self.monitor_fx.get_mut(pair)?.fx);
+        }
         if let Some(k) = self.index_of(id) {
             return Some(&mut self.tracks[k].fx);
         }
@@ -2960,9 +2994,21 @@ impl Project {
         Some(&mut self.track_mut(id.input_track()?)?.input_fx)
     }
 
+    /// Whole-chain bypass is available on tracks, the master and monitor outputs.
+    pub fn chain_bypass(&self, owner: Option<TrackId>) -> Option<bool> {
+        let Some(id) = owner else { return Some(self.master.fx_bypass) };
+        if let Some(pair) = id.monitor_pair() {
+            return Some(self.monitor_fx.get(pair)?.fx_bypass);
+        }
+        Some(self.track(id)?.fx_bypass)
+    }
+
     /// How a chain is oversampled as a whole, by its owner as [`Project::chain`] names it.
     pub fn chain_oversample(&self, owner: Option<TrackId>) -> Option<crate::fx::Oversampling> {
         let Some(id) = owner else { return Some(self.master.fx_oversample) };
+        if let Some(pair) = id.monitor_pair() {
+            return Some(self.monitor_fx.get(pair)?.fx_oversample);
+        }
         if let Some(t) = self.track(id) {
             return Some(t.fx_oversample);
         }
@@ -2974,6 +3020,9 @@ impl Project {
 
     pub fn chain_oversample_mut(&mut self, owner: Option<TrackId>) -> Option<&mut crate::fx::Oversampling> {
         let Some(id) = owner else { return Some(&mut self.master.fx_oversample) };
+        if let Some(pair) = id.monitor_pair() {
+            return Some(&mut self.monitor_fx.get_mut(pair)?.fx_oversample);
+        }
         if let Some(k) = self.index_of(id) {
             return Some(&mut self.tracks[k].fx_oversample);
         }
@@ -3109,8 +3158,9 @@ impl Project {
     /// A copy with `tracks` and `master` in place of its own, which are never cloned, to play or
     /// render: it leaves out the MIDI mappings.
     pub fn with(&self, tracks: Vec<Track>, master: Master) -> Project {
-        let Project { name, format_version, tempo, tracks: _, master: _, regions, markers, loop_range, looping, metronome, key, key_snap, next_id, midi_maps: _, groups, pan_law, solo_cuts_parent, timebase, tempo_timebase, marker_timebase, region_timebase, follow_tempo, notes: _, sample_rate, auto_crossfade, preserve_pitch, frame_rate, video, whole_matrix, ripple, opened: _ } = self;
+        let Project { monitor_fx: _, name, format_version, tempo, tracks: _, master: _, regions, markers, loop_range, looping, metronome, key, key_snap, next_id, midi_maps: _, groups, pan_law, solo_cuts_parent, timebase, tempo_timebase, marker_timebase, region_timebase, follow_tempo, notes: _, sample_rate, auto_crossfade, preserve_pitch, frame_rate, video, whole_matrix, ripple, opened: _ } = self;
         Project {
+            monitor_fx: Vec::new(),
             name: name.clone(),
             format_version: *format_version,
             tempo: tempo.clone(),

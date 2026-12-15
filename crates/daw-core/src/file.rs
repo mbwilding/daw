@@ -79,7 +79,8 @@ fn stage(text: &str, path: &Path) -> std::io::Result<tempfile::NamedTempFile> {
     Ok(tmp)
 }
 
-pub(crate) fn write(text: &str, path: &Path) -> Result<(), FileError> {
+/// Atomically replace a UTF-8 file, including application-owned YAML.
+pub fn write(text: &str, path: &Path) -> Result<(), FileError> {
     stage(text, path)?.persist(path).map_err(|e| e.error)?;
     Ok(())
 }

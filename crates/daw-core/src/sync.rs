@@ -91,6 +91,7 @@ impl Project {
         self.master.hide_in_arrange = from.master.hide_in_arrange;
         self.master.hide_in_mixer = from.master.hide_in_mixer;
         self.midi_maps.clone_from(&from.midi_maps);
+        self.monitor_fx.clone_from(&from.monitor_fx);
     }
 
     /// Note an id in use, so ids handed out later from the same person's range come after it.
@@ -111,7 +112,7 @@ impl Project {
 /// The edits that turn `a` into `b`, leaving personal state alone. Applied to `a` in order,
 /// they give `b`'s song and mix.
 pub fn diff(a: &Project, b: &Project) -> Vec<Edit> {
-    let Project { name: _, format_version: _, tempo, tracks, master, regions, markers, loop_range, looping: _, metronome: _, key, key_snap, next_id: _, midi_maps: _, groups, pan_law, solo_cuts_parent: _, timebase, tempo_timebase, marker_timebase, region_timebase, follow_tempo, notes, sample_rate, auto_crossfade, preserve_pitch, frame_rate, video, whole_matrix, ripple: _, opened: _ } = b;
+    let Project { monitor_fx: _, name: _, format_version: _, tempo, tracks, master, regions, markers, loop_range, looping: _, metronome: _, key, key_snap, next_id: _, midi_maps: _, groups, pan_law, solo_cuts_parent: _, timebase, tempo_timebase, marker_timebase, region_timebase, follow_tempo, notes, sample_rate, auto_crossfade, preserve_pitch, frame_rate, video, whole_matrix, ripple: _, opened: _ } = b;
     let mut out = Vec::new();
     let was = by_id(&a.tracks);
     out.extend(dropped(&a.tracks, tracks, |t| t.id).map(|id| Edit::RemoveTrack { id }));

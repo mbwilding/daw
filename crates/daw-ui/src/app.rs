@@ -464,6 +464,7 @@ pub struct State {
     pub(crate) feed: Option<daw_engine::Feed>,
     /// The settings' keys for the audio device's output and input channels.
     pub port_keys: (String, Option<String>),
+    pub(crate) monitor: crate::monitor_fx::Rack,
     /// The group the groups panel shows the members of.
     pub group_shown: Option<daw_core::group::GroupId>,
     /// The group whose name is being edited, in `rename`.
@@ -867,6 +868,7 @@ impl State {
             slots_settled: None,
             feed: None,
             port_keys: Default::default(),
+            monitor: Default::default(),
             group_shown: None,
             group_renaming: None,
             route_lit: None,
@@ -878,11 +880,21 @@ impl State {
     }
 
     pub fn sync(&mut self) {
+        if self.engine.as_ref().is_some_and(|e| e.info().host != "Offline") {
+            self.ensure_monitor_fx();
+        }
         self.changes += 1;
         let mut view = crate::collab::engine_view(&self.project, self.collab.as_ref());
         self.autorec.overlay(&mut view);
         self.timing.overlay(&mut view, self.history.revision());
         daw_session::request_media(&view, &self.settings.metronome, |p| self.media.request(p));
+        for slot in view.monitor_fx.iter().flat_map(|m| &m.fx) {
+            daw_core::paths::each_in_slot(slot, &mut |kind, path| {
+                if matches!(kind, daw_core::paths::Kind::Sound | daw_core::paths::Kind::Sample) {
+                    self.media.request(path);
+                }
+            });
+        }
         if let Some(e) = self.engine.as_mut() {
             e.set_metronome(&self.settings.metronome);
             let media = &self.media;
@@ -935,6 +947,9 @@ impl State {
     }
 
     pub fn try_edit(&mut self, label: &str, edit: Edit) -> Result<(), daw_core::EditError> {
+        if edit.touches_monitor_fx() {
+            return self.monitor_edit(edit, Gesture::Step);
+        }
         if self.playing && self.autorec.preview(&self.project, &edit, Gesture::Step) {
             self.sync();
             return Ok(());
@@ -1028,6 +1043,10 @@ impl State {
 
     /// Apply a continuous change, such as a fader drag, as one undo step.
     pub fn gesture(&mut self, label: &str, edit: Edit, g: Gesture) {
+        if edit.touches_monitor_fx() {
+            if let Err(e) = self.monitor_edit(edit, g) { self.notice = Some(e.to_string()); }
+            return;
+        }
         if self.playing && self.autorec.preview(&self.project, &edit, g) {
             self.sync();
             return;
@@ -1538,6 +1557,7 @@ impl State {
         self.preview = None;
         self.playing = false;
         self.capture_plugins();
+        self.detach_monitors();
         self.engine = None;
         let mut engine = Engine::start_with_settings(&self.project, &self.settings, wake.clone());
         self.live = engine.live();
@@ -1566,6 +1586,8 @@ impl State {
     }
 
     pub(crate) fn install_project(&mut self, project: Project, path: Option<PathBuf>, interactive: bool) {
+        if !self.project.monitor_fx.is_empty() { self.capture_plugins(); }
+        self.detach_monitors();
         self.tabs.cancel();
         self.wave_hold = false;
         for live in &self.lives.master_wave { live.set([0.0; 4]); }
@@ -1592,6 +1614,7 @@ impl State {
         self.embedded.windows.clear();
         self.clipboard.new_project();
         self.project = project;
+        self.project.monitor_fx.clear();
         for slot in self.project.tracks.iter_mut().flat_map(|t| t.fx.iter_mut()) {
             let format = slot.format;
             if let Some(p) = slot.plugin.as_mut()
@@ -2088,7 +2111,9 @@ pub(crate) fn tick(s: &mut State, t: f64) -> bool {
     if engine.plugins_changed() {
         s.history.touch();
     }
+    let monitor_changed = engine.take_monitor_changed();
     let editors = engine.editors_open();
+    s.poll_monitor_fx(monitor_changed);
     if sync_plugins { s.sync(); rebuild = true; }
     #[cfg(windows)]
     { rebuild |= s.poll_editor_controls(); }
@@ -2148,6 +2173,7 @@ pub(crate) fn tick(s: &mut State, t: f64) -> bool {
     let (changes, n_changes) = engine.changes();
     let watched = watch.and_then(|(track, slot)| {
         let chain = match track {
+            Some(t) if t >= daw_engine::monitor_slot(0) => &s.project.monitor_fx.get(t - daw_engine::monitor_slot(0))?.fx[..],
             Some(t) => s.project.tracks.get(t).map_or(&[][..], |t| &t.fx),
             None => &s.project.master.fx,
         };

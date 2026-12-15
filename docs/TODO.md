@@ -124,6 +124,7 @@ Captured December 14, 2026. Check items off after verifying the behavior. Start 
 
 ## Recording performance follow-up
 
+- [x] Add system-level Monitor FX per device and physical output pair. Provide a separate master button and the track FX editor. Verify independent routing, recording and render exclusion, tab switching, persistence and settings search.
 - [x] Added in-memory master and track bypass to the live profile with `DAW_QA_BYPASS_FX`. Stopped the recording comparison by request after 128 and 256 frames. No change to DAW's recording defaults.
 - [x] Overlap long, independent folder inserts within monitored callbacks. With master and LO enabled, 12 paired passes at 128 frames in the same loaded sessions missed 16,037 of 20,640 deadlines without early inserts and 6,812 with them. Verify bit-identical monitored audio with child automation, delay compensation and editor fallback.
 - [x] Overlap independent intermediate FX chains when building the routing graph. Preserve shared destination and external MIDI order. The monitored folder test produced identical samples without callback allocations. Across three matched 16-thread Hiron comparisons at 44.1 kHz, missed deadlines fell from 236 to 66 of 2,580 at 256 frames, 29 to 11 of 1,290 at 512, and 11 to 0 of 645 at 1,024. Excluded one pair with heavy background CPU load.

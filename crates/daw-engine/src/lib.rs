@@ -120,6 +120,8 @@ pub struct Engine {
     /// multiple of the rate to start them again at once their old processor has been dropped.
     renegotiate: HashMap<u64, (usize, usize)>,
     plugins_changed: bool,
+    monitor_changed: bool,
+    monitor_plugins: HashSet<u64>,
     latency_changed: bool,
     editor_moves: Vec<(u64, u32, f64)>,
     /// Some plugin's note names changed since the last look.
@@ -200,7 +202,7 @@ fn found(project: &Project, metronome: &daw_core::settings::Metronome, clips: &d
     let clicks = project.tracks.iter().flat_map(|t| &t.items).filter_map(daw_core::Item::click_source).flat_map(daw_core::click::ClickSource::samples).map(at);
     ids.clear();
     ids.extend(items);
-    for slot in chains.flat_map(daw_core::container::walk) {
+    for slot in chains.chain(project.monitor_fx.iter().map(|m| m.fx.as_slice())).flat_map(daw_core::container::walk) {
         if let Some(ir) = &slot.impulse {
             ids.push(at(ir));
         }
@@ -212,7 +214,7 @@ fn found(project: &Project, metronome: &daw_core::settings::Metronome, clips: &d
 }
 
 /// Call `f` on every effect chain of the project: each track's, its input effects' and its
-/// takes', then the master's.
+/// takes', then the master and monitor chains.
 fn each_chain(project: &mut Project, f: &mut dyn FnMut(&mut [daw_core::FxSlot])) {
     for t in &mut project.tracks {
         let daw_core::Track { fx, input_fx, items, .. } = t;
@@ -223,6 +225,12 @@ fn each_chain(project: &mut Project, f: &mut dyn FnMut(&mut [daw_core::FxSlot]))
         }
     }
     f(&mut project.master.fx);
+    for m in &mut project.monitor_fx { f(&mut m.fx); }
+}
+
+/// A monitor pair's analyzer slot, outside the track and master slots.
+pub fn monitor_slot(pair: usize) -> usize {
+    (1 << 30) + pair
 }
 
 const CRASHED: &str = "It stopped in its own process; its sound is passed by until it starts again.";
@@ -372,6 +380,8 @@ fn parts(project: &Project, info: DeviceInfo) -> Parts {
         stale: HashSet::new(),
         renegotiate: HashMap::new(),
         plugins_changed: false,
+        monitor_changed: false,
+        monitor_plugins: HashSet::new(),
         latency_changed: false,
         editor_moves: Vec::new(),
         names_changed: false,
@@ -544,16 +554,25 @@ impl Engine {
 
     // A canceled offline engine is discarded. Never abort a live graph replacement.
     fn sync_until(&mut self, project: &Project, clips: impl Fn(&Path) -> Option<Arc<Clip>>, stopped: &dyn Fn() -> bool) {
-        let playable = daw_core::play::playable(project);
+        let offline = self.info.host == "Offline";
+        let mut playable = daw_core::play::playable(project);
+        if offline && !playable.monitor_fx.is_empty() {
+            playable.to_mut().monitor_fx.clear();
+        }
         let project: &Project = &playable;
         self.generation += 1;
         found(project, &self.metronome, &clips, &mut self.clip_ids);
         let rate = self.sample_rate();
         let mut smooth = false;
         if let Some(b) = &mut self.built {
+            let same_monitors = b.project.monitor_fx == project.monitor_fx &&
+                b.project.monitor_fx.iter().zip(&project.monitor_fx).all(|(a, b)| {
+                    let instance = |s: &daw_core::FxSlot| s.plugin.as_ref().map(|p| p.instance);
+                    daw_core::container::walk(&a.fx).map(instance).eq(daw_core::container::walk(&b.fx).map(instance))
+                });
             let same_media = b.found == self.clip_ids && b.metronome == self.metronome;
             if same_media {
-                if let Some(command) = b.scalar(project, &self.places, self.generation) {
+                if same_monitors && let Some(command) = b.scalar(project, &self.places, self.generation) {
                     self.send(command);
                     return;
                 }
@@ -573,18 +592,17 @@ impl Engine {
                 smooth = old.master.fx_bypass != project.master.fx_bypass || changed(&old.master.fx, &project.master.fx)
                     || old.tracks.iter().zip(&project.tracks).any(|(x, y)| x.id == y.id && (x.fx_bypass != y.fx_bypass || changed(&x.fx, &y.fx)));
             }
-            if same_media && let Some(patch) = graph::ChainPatch::prepare(&mut b.project, project, &mut self.places, &mut b.staged, &mut self.costs, self.generation, rate) {
+            if same_media && same_monitors && let Some(patch) = graph::ChainPatch::prepare(&mut b.project, project, &mut self.places, &mut b.staged, &mut self.costs, self.generation, rate) {
                 self.send(Command::Chain(patch, smooth));
                 return;
             }
         }
         self.builds += 1;
-        let offline = self.info.host == "Offline";
         let (hosted, failed, catalog, stale, renegotiate) = (&mut self.plugins, &mut self.failed, &self.catalog, &self.stale, &mut self.renegotiate);
         let mut seen = HashSet::new();
         let opening = &mut self.opening;
         if let Some(o) = opening { o.queue.clear(); }
-        let mut g = graph::compile(project, rate, self.generation, &clips, &mut |slot, channels, factor| {
+        let mut prepare = |slot: &daw_core::FxSlot, channels: usize, factor: usize| {
             let key = slot.plugin.as_ref()?.instance;
             if !seen.insert(key) || failed.contains_key(&key) {
                 return None;
@@ -623,7 +641,14 @@ impl Engine {
                     None
                 }
             }
-        });
+        };
+        let mut g = graph::compile(project, rate, self.generation, &clips, &mut prepare);
+        if !offline {
+            g.build_monitors(project, (self.info.channels as usize / 2).max(1), &clips, &mut prepare);
+        }
+        self.monitor_plugins.clear();
+        self.monitor_plugins.extend(project.monitor_fx.iter().flat_map(|m| daw_core::container::walk(&m.fx))
+            .filter_map(|s| s.plugin.as_ref().map(|p| p.instance)));
         if let Some(o) = opening {
             if let Some(p) = &o.pending {
                 // Project equality ignores runtime instance IDs. The same preset can
@@ -649,7 +674,8 @@ impl Engine {
         let mut delays = std::collections::HashMap::new();
         let mut plugin_latency = std::collections::HashMap::new();
         let chains = g.nodes.iter_mut().map(|n| (&n.fx, &mut n.over, 1 + g.extra[n.slot].len()))
-            .chain(std::iter::once((&g.master_fx, &mut g.master_over, g.master_sum.len())));
+            .chain(std::iter::once((&g.master_fx, &mut g.master_over, g.master_sum.len())))
+            .chain(g.monitors.iter_mut().map(|m| (&m.fx, &mut m.over, 1)));
         for (fx, over, pairs) in chains {
             for (i, (_, stage)) in fx.iter().enumerate() {
                 let graph::Stage::Plugin { key, bypass, run, .. } = stage else { continue };
@@ -894,7 +920,7 @@ impl Engine {
             }
             if p.take_dirty() {
                 self.stale.insert(key);
-                self.plugins_changed = true;
+                if self.monitor_plugins.contains(&key) { self.monitor_changed = true; } else { self.plugins_changed = true; }
             }
             self.names_changed |= p.take_names_changed();
         }
@@ -1038,7 +1064,12 @@ impl Engine {
     /// automation, so the project has unsaved changes.
     /// Some plugin has changes the project hasn't taken yet.
     pub fn unsaved_plugins(&self) -> bool {
-        !self.stale.is_empty()
+        self.stale.iter().any(|key| !self.monitor_plugins.contains(key))
+    }
+
+    /// Save monitor plugin edits to app preferences without dirtying the song.
+    pub fn take_monitor_changed(&mut self) -> bool {
+        std::mem::take(&mut self.monitor_changed)
     }
 
     pub fn take_latency_changed(&mut self) -> bool {
@@ -1065,8 +1096,8 @@ impl Engine {
         chain.iter().filter(|s| !s.bypass).filter_map(|s| self.plugins.get(&s.plugin.as_ref()?.instance)).map(|p| p.note_names()).find(|n| !n.is_empty())
     }
 
-    /// Write the settings of every plugin that changed into the project, ready to save.
-    /// Returns whether any did.
+    /// Capture every modified plugin into its slot. Only song changes make
+    /// the project dirty. Monitor edits use `take_monitor_changed` instead.
     pub fn capture(&mut self, project: &mut Project) -> bool {
         let mut any = false;
         each_chain(project, &mut |chain| {
@@ -1076,7 +1107,7 @@ impl Engine {
                 if p.crashed() || !(self.stale.contains(&r.instance) | p.take_dirty()) { return }
                 if p.capture(r).is_ok() {
                     self.stale.remove(&r.instance);
-                    any = true;
+                    if self.monitor_plugins.contains(&r.instance) { self.monitor_changed = true; } else { any = true; }
                 } else {
                     self.stale.insert(r.instance);
                 }
@@ -2848,6 +2879,95 @@ mod tests {
         engine.play();
         let out = run(&mut proc, 9_600)[19_000];
         assert!((out - 0.5).abs() < 0.05, "a delay plays the muted kick its follower listens to: {out}");
+    }
+
+    #[test]
+    fn monitor_plugin_survives_graph_replacement_without_dirtying_the_project() {
+        let dir = daw_core::scratch::path("monitor-plugin");
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("monitor");
+        std::fs::write(&path, "desc:Monitor test\n@sample\nspl0 = 0.25; spl1 = 0.125;\n").unwrap();
+        let info = daw_host::describe(daw_host::Format::Js, &path).unwrap().remove(0);
+        let slot = daw_core::FxSlot::plugin(&info.name, daw_core::PluginFormat::Js, info.reference());
+        let key = slot.plugin.as_ref().unwrap().instance;
+        let mut p = Project { metronome: false, ..Default::default() };
+        p.monitor_fx.push(daw_core::MonitorFx { fx: vec![slot], ..Default::default() });
+        let device = DeviceInfo { host: "Live test".into(), name: String::new(), sample_rate: 48_000, channels: 2,
+            error: None, note: None, input: None, input_error: None };
+        let Parts { mut engine, mut processor, .. } = parts(&p, device);
+        engine.set_catalog(daw_host::Catalog { plugins: vec![info], ..Default::default() });
+        engine.sync(&p, |_| None);
+        engine.play();
+        assert_eq!(&run(&mut processor, 4096)[8190..], &[0.25, 0.125]);
+        let track = p.new_track();
+        p.tracks.push(track);
+        engine.sync(&p, |_| None);
+        assert_eq!(&run(&mut processor, 4096)[8190..], &[0.25, 0.125]);
+        engine.stale.insert(key);
+        assert!(!engine.unsaved_plugins());
+        assert!(!engine.capture(&mut p));
+        assert!(engine.take_monitor_changed());
+        assert!(!engine.stale.contains(&key));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn monitor_inserts_are_after_routing_and_leave_taps_and_offline_audio_clean() {
+        let mut p = Project { metronome: false, ..Default::default() };
+        let mut t = p.new_track();
+        t.items.push(daw_core::Item::audio("dc.wav", 0.0, 1.0));
+        t.output = daw_core::Output { pairs: vec![daw_core::HwOut::new(1)] };
+        p.tracks.push(t);
+        p.master.outputs.push(daw_core::HwOut::new(1));
+        let dc = Arc::new(Clip::from_planes("dc.wav", 48_000, [vec![0.25; 48_000], vec![0.25; 48_000]]));
+        let clips = |_: &Path| Some(dc.clone());
+        let info = DeviceInfo { host: "Live test".into(), name: String::new(), sample_rate: 48_000, channels: 4,
+            error: None, note: None, input: None, input_error: None };
+        let Parts { mut engine, mut processor, mut taps, .. } = parts(&p, info);
+        let listen = |proc: &mut Processor| {
+            let mut out = [0.0; 4 * 257];
+            for _ in 0..12 {
+                assert_no_alloc::assert_no_alloc(|| proc.process(&mut out, 4));
+            }
+            <[f32; 4]>::try_from(&out[out.len()-4..]).unwrap()
+        };
+        engine.sync(&p, clips);
+        engine.play();
+        let dry = listen(&mut processor);
+        assert!(dry[0] > 0.01 && dry[2] > dry[0]);
+        let utility = |gain_db| daw_core::FxSlot::builtin(daw_core::Builtin::Utility(daw_core::fx::Utility { gain_db, ..Default::default() }));
+        p.monitor_fx = vec![daw_core::MonitorFx::default(); 2];
+        p.monitor_fx[0].fx.push(utility(-6.0));
+        p.monitor_fx[1].fx.extend([utility(-6.0), utility(-6.0)]);
+        engine.sync(&p, clips);
+        let wet = listen(&mut processor);
+        for i in 0..4 {
+            let gain = daw_core::mix::db_to_gain(if i < 2 { -6.0 } else { -12.0 });
+            assert!((wet[i] - dry[i] * gain).abs() < 1e-5, "{dry:?} -> {wet:?}");
+        }
+        let mut last = 0.0;
+        while let Ok(v) = taps.pop() { last = v; }
+        assert_eq!(last, dry[1]);
+        let builds = engine.builds;
+        if let Some(daw_core::Builtin::Utility(u)) = &mut p.monitor_fx[0].fx[0].builtin {
+            u.gain_db = -12.0;
+        }
+        engine.sync(&p, clips);
+        let adjusted = listen(&mut processor);
+        assert_eq!(engine.builds, builds);
+        assert!((adjusted[0] - dry[0] * daw_core::mix::db_to_gain(-12.0)).abs() < 1e-5);
+        assert_eq!(&adjusted[2..], &wet[2..]);
+        p.monitor_fx[1].fx_bypass = true;
+        engine.sync(&p, clips);
+        let bypassed = listen(&mut processor);
+        assert_eq!(bypassed, [adjusted[0], adjusted[1], dry[2], dry[3]]);
+        p.monitor_fx[0].fx.push(daw_core::FxSlot::builtin(daw_core::Builtin::new("Limiter").unwrap()));
+        engine.sync(&p, clips);
+        assert_eq!(engine.latency(), 0);
+        let (mut offline, mut proc) = Engine::offline(&p, 48_000);
+        offline.sync(&p, clips);
+        offline.play();
+        assert_eq!(listen(&mut proc), dry);
     }
 
     #[test]

@@ -59,15 +59,16 @@ fn header(s: &State) -> El {
         .child(kit::knob("hpan-master", Bipolar { value: pan, reset: 0.0, size: 18.0 }, color, "Master pan", &kit::pan_text(pan), |s: &mut State, pan, g| s.gesture("Pan", Edit::MasterPan { pan }, g))
             .on_wheel(|s: &mut State, e: rune_ui::WheelEvent, _| super::strip::knob_wheel(s, "fader-wheel-tcp", None, crate::track_selection::Control::Pan, &e)));
     let toggles = row()
-        .gap(4.0)
-        .child(super::strip::master_buttons(s, &|k| format!("arrange-{k}"), 2.0 * 24.0 + 38.0 + 8.0))
+        .gap(3.0)
+        .child(super::strip::master_buttons(s, &|k| format!("arrange-{k}"), 86.0))
         .child(super::arrange::auto_chip_for(s, None, "master", m.auto_mode, m.show_automation))
         .child(super::fx_chain::strip_power(None, m.fx_bypass, m.fx.is_empty()))
-        .child(chip("fx-master-row", "FX", !m.fx.is_empty() && !m.fx_bypass, CYAN(), "Open master FX or add the first effect", 30.0)
+        .child(chip("fx-master-row", "FX", !m.fx.is_empty() && !m.fx_bypass, CYAN(), "Open master FX or add the first effect", 28.0)
             .on_press(|s: &mut State, tx: &mut rune_ui::Tx| s.open_chain_button(None, true, tx))
             .on_secondary_press(|s: &mut State, _, tx| s.open_chain_button(None, false, tx)))
+        .child(super::monitor_fx::button(s, "monitor-fx-master-row"))
         .child(
-            chip("io-master-row", "I/O", !m.outputs.is_empty(), TEAL(), "Master outputs; right click to add one", 34.0)
+            chip("io-master-row", "I/O", !m.outputs.is_empty(), TEAL(), "Master outputs; right click to add one", 30.0)
                 .on_press(|s: &mut State| s.io_window = Some(None))
                 .on_secondary_press(|s: &mut State, at, tx| super::track_io::add_menu(s, None, at, tx)),
         );

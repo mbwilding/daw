@@ -986,6 +986,7 @@ impl Job {
     pub fn project(&self, project: &Project) -> Project {
         if self.item.is_none() && self.sound == StemSound::Track && (self.solo.is_some() || !self.tracks.is_empty()) {
             let mut p = project.clone();
+            p.monitor_fx.clear();
             for t in &mut p.tracks {
                 t.solo = false;
             }
@@ -1058,6 +1059,7 @@ impl Job {
 /// `project` with only `solo` soloed, for rendering a stem; the project itself for the mix.
 pub fn soloed(project: &Project, solo: Option<TrackId>) -> Project {
     let mut p = project.clone();
+    p.monitor_fx.clear();
     if let Some(id) = solo {
         for t in &mut p.tracks {
             t.solo = t.id == id;

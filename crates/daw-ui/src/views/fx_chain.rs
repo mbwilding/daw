@@ -161,7 +161,7 @@ pub fn menu(s: &State, owner: Option<TrackId>, k: Option<usize>, block: bool, ex
         .item(item(FxCmd::MoveToContainer, "Move FX to container").enabled(has));
     let m = if is_container { m.item(item(FxCmd::Open, "Show container contents")).item(item(FxCmd::Unwrap, "Move FX out of container")) } else { m };
     let m = if s.fx_path(owner).is_empty() { m } else { m.item(item(FxCmd::Up, "Back to the chain around this container")) };
-    extra(m.separator().submenu("FX chains", chains).separator())
+    let m = extra(m.separator().submenu("FX chains", chains).separator())
         .item(item(FxCmd::CopyAll, "Copy all FX").enabled(!chain.is_empty()))
         .item(item(FxCmd::Copy, "Copy selected FX").enabled(has))
         .item(item(FxCmd::Cut, "Cut selected FX").enabled(has))
@@ -174,8 +174,9 @@ pub fn menu(s: &State, owner: Option<TrackId>, k: Option<usize>, block: bool, ex
         .item(item(FxCmd::Offline, "FX offline").enabled(has).checked(f.is_some_and(|f| f.offline)))
         .separator()
         .item(item(FxCmd::Rename, "Rename FX instance…").enabled(has))
-        .item(item(FxCmd::Float, "Open FX in window").enabled(f.is_some_and(|f| !f.is_container())))
-        .item(item(FxCmd::EmbedTcp, "Show embedded UI in TCP").enabled(has).checked(f.is_some_and(|f| f.embed_tcp)))
+        .item(item(FxCmd::Float, "Open FX in window").enabled(f.is_some_and(|f| !f.is_container())));
+    if owner.and_then(TrackId::monitor_pair).is_some() { return m; }
+    m.item(item(FxCmd::EmbedTcp, "Show embedded UI in TCP").enabled(has).checked(f.is_some_and(|f| f.embed_tcp)))
         .item(item(FxCmd::EmbedMcp, "Show embedded UI in MCP").enabled(has).checked(f.is_some_and(|f| f.embed_mcp)))
         .separator()
         .submenu("Chain PDC mode", pdc_menu)
@@ -184,8 +185,9 @@ pub fn menu(s: &State, owner: Option<TrackId>, k: Option<usize>, block: bool, ex
 /// The rest of REAPER's FX chain menu, after the oversampling the block menu puts in.
 pub fn menu_tail(s: &State, owner: Option<TrackId>, k: Option<usize>, m: PopupMenu) -> PopupMenu {
     let f = k.and_then(|k| s.chain(owner).get(k));
-    m.item(item(FxCmd::AutoBypass, "Force auto-bypass on silence for selected FX").enabled(f.is_some()).checked(f.is_some_and(|f| f.auto_bypass)))
-        .item(item(FxCmd::Multichannel, "Build multichannel routing for output of selected FX…").enabled(f.is_some_and(|f| !f.is_container())))
+    let m = m.item(item(FxCmd::AutoBypass, "Force auto-bypass on silence for selected FX").enabled(f.is_some()).checked(f.is_some_and(|f| f.auto_bypass)));
+    if owner.and_then(TrackId::monitor_pair).is_some() { return m; }
+    m.item(item(FxCmd::Multichannel, "Build multichannel routing for output of selected FX…").enabled(f.is_some_and(|f| !f.is_container())))
 }
 
 /// The whole menu, as the track menu's FX submenu and the command list carry it.
@@ -209,6 +211,11 @@ impl State {
     /// Run a chain command. Returns what's left to the window.
     pub fn fx_command(&mut self, c: FxCmd) -> Option<FxChainUi> {
         let owner = self.fx_owner()?;
+        if owner.and_then(TrackId::monitor_pair).is_some()
+            && matches!(c, FxCmd::Multichannel | FxCmd::Pdc(_) | FxCmd::EmbedTcp | FxCmd::EmbedMcp)
+        {
+            return None;
+        }
         let k = self.focused_fx(owner);
         let picked = k.and_then(|k| self.chain(owner).get(k)).cloned();
         match c {
@@ -374,10 +381,7 @@ impl State {
 }
 
 pub(crate) fn chain_bypass(s: &State, owner: Option<TrackId>) -> Option<bool> {
-    match owner {
-        Some(id) => Some(s.project.track(id)?.fx_bypass),
-        None => Some(s.project.master.fx_bypass),
-    }
+    s.project.chain_bypass(owner)
 }
 
 fn toggle_chain(s: &mut State, owner: Option<TrackId>) {

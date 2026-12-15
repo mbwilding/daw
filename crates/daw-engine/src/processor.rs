@@ -1633,6 +1633,9 @@ impl Processor {
                 let pair = |k: usize| {
                     let d = &self.direct[k];
                     let src = |p: usize| if p == 0 { &self.mix } else { &self.wide[p - 1] };
+                    if !self.exporting && self.graph.monitors.get(k).is_some_and(|m| !m.fx.is_empty()) {
+                        return [d[i * 2], d[i * 2 + 1]];
+                    }
                     match outs[k] {
                         Some((g, from)) => {
                             let m = src(from);
@@ -1832,6 +1835,12 @@ impl Processor {
                     }
                     if new.master_over.ids == was.master_over.ids && let (Some(flow), Some(prev)) = (&mut new.master_flow, &mut was.master_flow) {
                         flow.carry_delays(prev);
+                    }
+                    for (m, prev) in new.monitors.iter_mut().zip(&mut was.monitors) {
+                        if m.over.ids == prev.over.ids && let (Some(flow), Some(old)) = (&mut m.flow, &mut prev.flow) {
+                            flow.carry_delays(old);
+                        }
+                        crate::graph::adopt_chain((&mut m.fx, &mut m.over), (&mut prev.fx, &mut prev.over));
                     }
                     crate::graph::adopt_chain((&mut graph.master_fx, &mut graph.master_over), (&mut self.graph.master_fx, &mut self.graph.master_over));
                     graph.adopt_plugins(&mut self.graph);
@@ -2264,6 +2273,7 @@ impl Processor {
         if let Some(start) = began {
             cells[0].fetch_add(start.elapsed().as_nanos() as u64, Ordering::Relaxed);
         }
+        let monitor_clock = clock;
         let gain_clock = clock.delayed(g.latency);
         let clock = self.clock + offset as i64;
         for node in &g.nodes {
@@ -2357,6 +2367,27 @@ impl Processor {
         self.master_wide[..2].copy_from_slice(&self.master_peak);
         crate::record::push(&mut self.taps, mix.len() & !1, mix.iter().copied());
         self.click.add(&g.click, output_frame - g.latency as i64, mix);
+        // Combine the hardware send with its routed master pair exactly once.
+        // All recording, analysis and metering taps are upstream. The reamp
+        // test signal is injected later so calibration remains unprocessed.
+        if !self.exporting {
+            for (pair, m) in g.monitors.iter_mut().enumerate() {
+                if m.fx.is_empty() { continue; }
+                let dst = &mut self.direct[pair][offset * 2..(offset + n) * 2];
+                if let Some((gain, from)) = g.master_outs[pair] {
+                    let src = if from == 0 { &*mix } else { &self.wide[from - 1][offset * 2..(offset + n) * 2] };
+                    for (d, s) in dst.as_chunks_mut::<2>().0.iter_mut().zip(src.as_chunks::<2>().0) {
+                        d[0] += s[0] * gain[0];
+                        d[1] += s[1] * gain[1];
+                    }
+                }
+                let slot = crate::monitor_slot(pair);
+                run_chain((&mut m.fx, &m.wet, &mut m.over, &mut m.quiet), m.flow.as_deref_mut(), dst,
+                    (&mut [], &[], (slot, &mut [])), (&[], tempo, transport, monitor_clock, &m.inputs),
+                    watch, watch_code(Some(slot), 0), (Some(&mut self.watch_taps), Some(&mut self.other_taps)),
+                    &self.shared, None, None, 0..usize::MAX);
+            }
+        }
         if self.scrub.on {
             self.pos = (self.pos + moved).max(0);
         } else if self.playing {
@@ -2814,7 +2845,8 @@ fn chain_echo_gap(fx: &[(usize, crate::graph::Stage)], rate: f64) -> usize {
 fn graph_echo_gap(graph: &crate::graph::Graph) -> usize {
     // Parallel tracks cannot feed one another within a scheduling level.
     // Across levels, allow an upstream echo to enter another wet delay.
-    let mut gap = chain_echo_gap(&graph.master_fx, graph.sample_rate);
+    let monitors = graph.monitors.iter().map(|m| chain_echo_gap(&m.fx, graph.sample_rate)).max().unwrap_or(0);
+    let mut gap = chain_echo_gap(&graph.master_fx, graph.sample_rate) + monitors;
     let mut start = 0;
     for &end in &graph.levels {
         gap += graph.nodes[start..end].iter().map(|n| chain_echo_gap(&n.fx, graph.sample_rate)).max().unwrap_or(0);

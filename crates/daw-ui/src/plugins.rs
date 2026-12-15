@@ -349,6 +349,9 @@ impl State {
         if self.engine.as_mut().is_some_and(|e| e.capture(&mut self.project)) {
             self.changes += 1;
         }
+        if self.engine.as_mut().is_some_and(daw_engine::Engine::take_monitor_changed) {
+            self.persist_monitor_fx();
+        }
     }
 }
 

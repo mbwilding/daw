@@ -3,6 +3,7 @@
 
 pub mod about;
 mod app;
+mod monitor_fx;
 mod auto_record;
 mod track_templates;
 mod autosave;

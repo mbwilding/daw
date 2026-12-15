@@ -106,7 +106,10 @@ pub fn menu(s: &State, owner: Option<TrackId>, anchor: &str, tx: &mut Tx) {
             return;
         }
         if picked == "save" {
-            let name = owner.and_then(|id| s.project.track(id)).map_or("Master".to_string(), |t| t.name.clone());
+            let name = owner.and_then(TrackId::monitor_pair).map_or_else(
+                || owner.and_then(|id| s.project.track(id)).map_or("Master".to_string(), |t| t.name.clone()),
+                |pair| s.monitor_pair_name(pair),
+            );
             s.rig_naming = Some((owner, TextEdit::new(&name)));
             return;
         }

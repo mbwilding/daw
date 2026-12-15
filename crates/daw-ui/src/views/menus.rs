@@ -585,7 +585,7 @@ fn with_preview(s: &State, menu: PopupMenu) -> PopupMenu {
 /// The master's outputs, levels and automation, for the Track menu and the master's right
 /// click menus.
 fn master_menu(s: &State) -> PopupMenu {
-    master_automation(s).separator().item(item("mastering-chain", "Add mastering chain or open limiter")).item(item("master-io", "Master outputs and levels…")).submenu("Master outputs", s.master_output_menu())
+    master_automation(s).separator().item(item("mastering-chain", "Add mastering chain or open limiter")).item(item("monitor-fx", "Monitor FX…")).item(item("master-io", "Master outputs and levels…")).submenu("Master outputs", s.master_output_menu())
 }
 
 fn options_menu(s: &State) -> PopupMenu {
@@ -720,6 +720,7 @@ pub enum Cmd {
     Undo,
     Redo,
     AudioSettings,
+    MonitorFx,
     DriverPanel,
     About,
     CrashReports,
@@ -1243,6 +1244,7 @@ impl Cmd {
             "undo" => Cmd::Undo,
             "redo" => Cmd::Redo,
             "audio-settings" => Cmd::AudioSettings,
+            "monitor-fx" => Cmd::MonitorFx,
             "driver-panel" => Cmd::DriverPanel,
             "about" => Cmd::About,
             "crash-reports" => Cmd::CrashReports,
@@ -1870,6 +1872,10 @@ pub fn run(s: &mut State, cmd: Cmd) -> Ran {
         Cmd::Undo => s.undo(),
         Cmd::Redo => s.redo(),
         Cmd::AudioSettings => s.open_audio_settings(),
+        Cmd::MonitorFx => {
+            s.prefs = None;
+            s.open_monitor_fx(0);
+        }
         Cmd::DriverPanel => s.open_driver_panel(),
         Cmd::MasterOutput(k) => s.toggle_master_output(k),
         Cmd::About => s.about = Some(0),

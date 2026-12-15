@@ -166,7 +166,8 @@ pub fn fill(g: &mut crate::graph::Graph, project: &daw_core::Project, rate: f64,
     let mut links = Vec::new();
     let (nodes, master) = (&mut g.nodes, &mut g.master_fx);
     let chains = nodes.iter_mut().filter_map(|n| Some((project.tracks.get(n.slot)?, &mut n.fx))).map(|(t, fx)| (&t.fx, &t.automation[..], fx));
-    for (slots, lanes, stages) in chains.chain(std::iter::once((&project.master.fx, &project.master.automation[..], master))) {
+    let monitors = g.monitors.iter_mut().zip(&project.monitor_fx).map(|(m, src)| (&src.fx, &[][..], &mut m.fx));
+    for (slots, lanes, stages) in chains.chain(std::iter::once((&project.master.fx, &project.master.automation[..], master))).chain(monitors) {
         for (k, stage) in stages.iter_mut() {
             let crate::graph::Stage::Plugin { key, auto, .. } = stage else { continue };
             let Some(slot) = slots.get(*k) else { continue };
