@@ -23,6 +23,11 @@
 - Search for affected terms and previous names across the root README, `docs/`, demo, examples, inline documentation and these instructions. Update all affected material in the same commit as the change. Remove obsolete instructions and keep the guide index, reference pages and screenshots in sync.
 - Verify changed instructions and examples against the implementation. Check links and anchors and run the relevant documentation checks. If the existing documentation remains accurate, briefly explain why in the handoff.
 
+### Demo audio
+
+- For every change to audio processing or anything that could affect the sound, re-render `demo/daw.daw` and refresh `demo/daw.mp3` in the same commit. This includes DSP, synthesis, playback, routing, automation, timing, resampling, rendering, audio dependencies and the demo itself.
+- Follow the [preview instructions](demo/README.md#refresh-the-preview). Keep the project playable with built-ins and the included media. Encode the lossless render at LAME V0, listen to the decoded preview, check loudness and true peak and investigate unexpected differences. If the new preview is byte-identical, report the verification.
+
 ### Visual documentation
 
 - Document each new or changed user-facing feature in its [view guide](docs/README.md). For a new window, add a guide and link it from the index.

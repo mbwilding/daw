@@ -12,7 +12,7 @@
 
 ## Try the demo
 
-Open [demo/daw.daw](demo/daw.daw) from this checkout and press **Space**. The [32-second tour](demo/README.md) takes you from the first drum loop to the last delay tail. It uses the included audio and built-in instruments and effects.
+[Listen to the demo (MP3)](demo/daw.mp3) or open [demo/daw.daw](demo/daw.daw) from this checkout and press **Space**. The [32-second tour](demo/README.md) covers synthesized MIDI drums, kick-driven dynamic EQ and reverse audio clips alongside MIDI on one track. All instruments and effects are built in.
 
 ## Explore the workstation
 

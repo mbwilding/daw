@@ -1,16 +1,32 @@
 # daw
 
-Open [daw.daw](daw.daw) and press **Space** to play. Keep the [Audio](Audio/) folder beside the project when copying it. All instruments and effects are built into DAW.
+[Listen to the MP3](daw.mp3) · [Open the project](daw.daw) · [User guides](../docs/README.md)
 
-The song runs for 32 seconds in D minor at 120 BPM. Each region spans four bars.
+Keep the [Audio](Audio/) folder beside the project and press **Space** to play. The arrangement runs for 16 bars in D minor at 120 BPM. The preview includes one extra second for the effects to ring out.
+
+## Follow the arrangement
 
 | Bars | Region | Try this |
 | --- | --- | --- |
-| 1–4 | Prelude | Expand **Rhythm** and then **Kit** to see the drums enter one part at a time. |
-| 5–8 | Drive | Solo **Rhythm** and bypass its compressor to hear how it shapes the drums and bass together. |
-| 9–12 | Breakdown | Open a **Keys** MIDI clip and follow the chords as the drums drop out. |
-| 13–16 | Afterglow | Open **Lead** FX and listen to the delay and reverb after the last note. |
+| 1–4 | Prelude | Expand **Rhythm → Kit**. Open a Kick, Snare or Hats clip in the [piano roll](../docs/MIDI.md) and vary its velocity. Each drum has its own built-in synth patch. |
+| 5–8 | Drive | Open **Bass → FX → EQ**. Watch the two dynamic bands respond to the kick. Bypass the EQ to hear the overlap return. |
+| 9–12 | Breakdown | Solo **Arp**. The notes and the reversed audio clips share one track. Listen for **Surge** in bar 12 and the MIDI phrase that answers it in bar 13. |
+| 13–16 | Afterglow | Follow the higher lead melody and the final reverse swell. Open [Master FX](../docs/MASTERING.md) to inspect the EQ, clipper and limiter. |
 
-## Source material
+## Inside the mix
 
-The composition, MIDI parts and ten one-bar drum and bass loops were created for this demo. The loops were synthesized from scratch and stored as mono 16-bit PCM WAV files at 24 kHz. The project uses no third-party samples or plugins.
+The kick starts with a fast pitch sweep and settles near 49 Hz. It drives [dynamic EQ](../docs/EFFECTS.md#eq) on two tracks. On Bass, the 57 Hz and 118 Hz bands can dip by up to 5.2 and 2.3 dB. On Harmony, a wider band at 182 Hz can dip by up to 2.6 dB. The lead stays clear of that sidechain. Pan automation moves the arpeggio across the stereo field while a volume envelope eases the lead back during the breakdown.
+
+All seven instruments use the built-in Synthesizer. The four stereo WAV clips are reversed, faded excerpts of the Arp synth and its delay, stored as 32 kHz, 16-bit PCM. The source MIDI stays editable. Changing the notes does not automatically update the printed swells.
+
+## Refresh the preview
+
+From the repository root, follow the [build setup](../docs/DEVELOPMENT.md#building). Install the FFmpeg command-line tool with libmp3lame support. Use a lossless intermediate and encode once at the highest VBR quality.
+
+```sh
+cargo run --locked -p daw -- render demo/daw.daw target/demo.wav --rate 48000 --format 24
+ffmpeg -y -i target/demo.wav -af volume=-1dB -map_metadata -1 -c:a libmp3lame -q:a 0 -compression_level 0 -metadata title=daw demo/daw.mp3
+ffmpeg -hide_banner -i demo/daw.mp3 -af ebur128=peak=true -f null -
+```
+
+The 1 dB trim leaves room for peaks introduced by MP3 encoding. Check the decoded peak and adjust the trim if necessary. Listen through the last delay tail before committing the preview.
