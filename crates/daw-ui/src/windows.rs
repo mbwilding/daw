@@ -47,7 +47,7 @@ pub(crate) fn key(p: Panel) -> String {
 
 fn frame_of(h: &WindowHandle) -> Option<Frame> {
     let p = h.placement()?;
-    if p.minimized {
+    if p.minimized || p.full_screen {
         return None;
     }
     let (position, size) = p.restore.unwrap_or((p.position, p.content_size));
@@ -96,6 +96,7 @@ impl State {
             return;
         }
         if let Some((_, h)) = self.windows.iter().find(|(p, _)| *p == Panel::Video) {
+            if h.placement().is_some_and(|p| p.full_screen) { return; }
             let pad = 2.0 * crate::views::dock::VIDEO_PAD;
             h.resize((size.0 as f32 + pad, size.1 as f32 + pad));
             self.video.fitted = Some(size);
@@ -455,6 +456,32 @@ fn closed_for(p: Panel) -> fn(&mut State, &mut Tx) {
     per_panel!(p, closed_at)
 }
 
+/// Listen only in the window that received the key. A fullscreen panel on a
+/// second monitor must not intercept Escape in the arranger or a sibling.
+pub(crate) fn panel_key(s: &mut State, e: &rune_ui::KeyEvent, tx: &mut Tx) -> bool {
+    use rune_ui::Key;
+    let Some(key) = tx.window_key() else { return false };
+    if e.mods != Default::default() || !matches!(e.key, Key::Function(11) | Key::Escape) {
+        return false;
+    }
+    let window = s.windows.iter().find(|(p, _)| self::key(*p) == key).map(|(_, h)| h)
+        .or_else(|| s.chains.windows.iter().find(|w| w.key == key).map(|w| &w.handle));
+    let Some(window) = window else { return false };
+    if e.key == Key::Escape && !window.placement().is_some_and(|p| p.full_screen) {
+        return false;
+    }
+    if !tx.key_repeat() {
+        if key.starts_with("fx-chain-") && s.fx_full {
+            crate::views::menus::pick(s, "fx-full", tx);
+        } else if e.key == Key::Escape {
+            tx.set_full_screen(false);
+        } else {
+            tx.toggle_full_screen();
+        }
+    }
+    true
+}
+
 /// A panel's window: the panel filling it, under a bar that docks it back.
 pub fn window_view(s: &State, cx: &mut Cx<State>, p: Panel) -> El {
     crate::app::theme_for(s, cx);
@@ -483,12 +510,14 @@ pub fn window_view(s: &State, cx: &mut Cx<State>, p: Panel) -> El {
     if let Some(size) = cx.layout_size("fx-panel") {
         s.lives.fx_panel.set(size);
     }
+    let full = cx.is_full_screen();
     let body = match p {
+        Panel::Video => dock::video(s, true, full),
         Panel::Fx if chain.is_some() => crate::views::fx::panel_for(s, owner.flatten()),
         Panel::Mixer => mixer::view(s, mixer::Geo::fit(cx.layout_size("mixer"), cx.layout_size("fader-well").map(|[_, h]| h - 16.0), s.project.tracks.len())),
         other => dock::body(s, other, mixer::Geo::fit(None, None, s.project.tracks.len())),
     };
-    cx.titlebar_height(38.0 * s.settings.ui_zoom());
+    cx.titlebar_height(if full { 0.0 } else { 38.0 * s.settings.ui_zoom() });
     let chrome = cx.chrome_insets();
     let pinned = chain.map_or_else(|| s.pinned_panels.contains(&p), |w| w.pinned);
     let bar = row().window_drag().w_full()
@@ -513,6 +542,8 @@ pub fn window_view(s: &State, cx: &mut Cx<State>, p: Panel) -> El {
                         }
                     } else { s.toggle_panel_pin(p); }
                 })))
+        .child(kit::ghost_button("window-fullscreen", icon::FULL_SCREEN, CONTROL, "Full screen (F11). Press Escape to exit.")
+            .on_press(|_: &mut State, tx: &mut Tx| tx.set_full_screen(true)))
         .child(kit::ghost_button("window-dock", icon::DOCK, CONTROL, "Dock it back under the arrange view").on_press(move |s: &mut State, tx: &mut Tx| {
             if let Some(owner) = owner && s.chains.windows.len() > 1 {
                 // There is only one docked FX panel. Never silently close
@@ -529,7 +560,7 @@ pub fn window_view(s: &State, cx: &mut Cx<State>, p: Panel) -> El {
             }
         }));
     let picker = s.fx_picker.as_ref().filter(|f| f.window.as_deref() == cx.window_key()).map(|f| crate::views::fx_picker::view(s, f, cx.window_size()));
-    el().key("root").w_full().h_full().fill(BG()).child(col().w_full().h_full().child(bar).child(kit::hairline()).child(col().grow(1.0).min_h(0.0).child(body))).children(picker)
+    el().key("root").w_full().h_full().fill(BG()).child(col().w_full().h_full().children((!full).then_some(bar)).children((!full).then(kit::hairline)).child(col().grow(1.0).min_h(0.0).child(body))).children(picker)
         .on_window_focus(move |s: &mut State, focused, _| { if focused && let Some(o) = owner { s.activate_chain(o); } })
 }
 
@@ -585,6 +616,30 @@ fn confirm_name(s: &mut State) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn video_fullscreen_fills_the_window_and_keeps_other_windows_independent() {
+        let mut rt = rune_ui::Runtime::new(State::new(), |s, cx| window_view(s, cx, Panel::Video), (960., 540.), rune_ui::Env::new(true, 1.));
+        rt.set_window_key(Some(&key(Panel::Video)));
+        rt.frame(0.);
+        let mut time = 0.1;
+        crate::cursor::click_with(&mut rt, "window-fullscreen", Default::default(), &mut time);
+        rt.set_full_screen(true);
+        rt.frame(time + 0.1);
+        assert_eq!(crate::cursor::rect(&rt, "video-panel"), [0., 0., 960., 540.]);
+        assert!(!rt.elements().iter().any(|el| el.key.as_deref() == Some("window-bar")));
+        rt.set_full_screen(false);
+        rt.frame(time + 0.2);
+        assert!(crate::cursor::rect(&rt, "video-panel")[1] >= 38.);
+        let f11 = rune_ui::KeyEvent { key: rune_ui::Key::Function(11), mods: Default::default() };
+        rt.update(|s, tx| {
+            s.float_chain(None, Default::default(), tx);
+            assert!(!panel_key(s, &f11, tx));
+        });
+        let chain = rt.state.chains.get(None).unwrap().key.clone();
+        rt.set_window_key(Some(&chain));
+        rt.update(|s, tx| assert!(panel_key(s, &f11, tx)));
+    }
 
     #[test]
     fn detached_tools_leave_the_mixer_and_performance_sidebar_visible() {

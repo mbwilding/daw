@@ -136,7 +136,9 @@ impl State {
         }
         static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
         let key = format!("fx-chain-{}", NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed));
-        let spec = SharedWindowSpec::new(key.clone(), self.chain_title(owner), Dock::Fx.window_size(), |s, cx| crate::windows::window_view(s, cx, Dock::Fx))
+        // Monitor windows can change pairs. Their custom titlebar shows the live pair.
+        let title = if owner.and_then(TrackId::monitor_pair).is_some() { "Monitor FX".into() } else { self.chain_title(owner) };
+        let spec = SharedWindowSpec::new(key.clone(), title, Dock::Fx.window_size(), |s, cx| crate::windows::window_view(s, cx, Dock::Fx))
             .titlebar(rune_ui::Titlebar::new(38.).own_frame(true))
             .options(options)
             .on_key(crate::app::on_key)
@@ -160,22 +162,53 @@ impl State {
 
     pub(crate) fn switch_monitor_pair(&mut self, from: usize, to: usize) {
         if from == to || to >= self.out_pairs() { return; }
+        self.ensure_monitor_fx();
         let owner = Some(TrackId::monitor_chain(from));
-        if let Some(i) = self.chains.windows.iter().position(|w| w.owner == owner && !w.pinned) {
-            self.remember_frames();
-            self.remove_chain_window(i, true);
+        let next = Some(TrackId::monitor_chain(to));
+        if let Some(i) = self.chains.windows.iter().position(|w| w.owner == owner) {
+            self.retarget_monitor(i, next);
+        } else {
+            self.open_monitor_fx(to);
         }
-        self.open_monitor_fx(to);
     }
 
-    fn remove_chain_window(&mut self, i: usize, close: bool) {
-        let w = self.chains.windows.remove(i);
+    fn detach_chain_editor(&mut self, i: usize) {
+        let w = &mut self.chains.windows[i];
         if let Some(p) = w.embed.key.and_then(|k| self.engine.as_mut()?.plugin(k)) {
             p.unembed_editor();
         }
+        w.embed = Embedded::default();
+        w.panel = None;
         if self.fx_picker.as_ref().is_some_and(|p| p.window.as_ref() == Some(&w.key)) {
             self.fx_picker = None;
         }
+    }
+
+    fn retarget_monitor(&mut self, i: usize, next: Owner) {
+        self.detach_chain_editor(i);
+        let other = self.chains.windows.iter().position(|w| w.owner == next);
+        // Park the previous editor and load the destination's controls before
+        // changing ownership. Window handles, bounds and pins stay in place.
+        self.activate_chain(next);
+        if let Some(j) = other {
+            self.detach_chain_editor(j);
+            let [a, b] = self.chains.windows.get_disjoint_mut([i, j]).unwrap();
+            std::mem::swap(&mut a.key, &mut b.key);
+            std::mem::swap(&mut a.handle, &mut b.handle);
+            std::mem::swap(&mut a.pinned, &mut b.pinned);
+        } else {
+            let w = &mut self.chains.windows[i];
+            w.owner = next;
+            w.focus = Some(0);
+            w.path.clear();
+            w.editor = None;
+            w.full = false;
+        }
+    }
+
+    fn remove_chain_window(&mut self, i: usize, close: bool) {
+        self.detach_chain_editor(i);
+        let w = self.chains.windows.remove(i);
         if close {
             w.handle.close();
         }
@@ -211,6 +244,41 @@ impl State {
 mod tests {
     use super::*;
     use crate::cursor::{click_with, rect};
+
+    #[test]
+    fn monitor_output_switch_keeps_window_pin_and_targets_the_new_chain() {
+        let mut s = State::new();
+        s.project.monitor_fx.resize_with(2, Default::default);
+        let a = Some(TrackId::monitor_chain(0));
+        let b = Some(TrackId::monitor_chain(1));
+        let mut rt = crate::cursor::window(s);
+        rt.update(|s, tx| {
+            s.float_chain(a, Default::default(), tx);
+            let key = s.chains.windows[0].key.clone();
+            s.chains.windows[0].pinned = true;
+            s.fx_focus = Some(3);
+            s.fx_inside = Some((a, vec![1]));
+            s.fx_ui.graph_focus = true;
+            s.retarget_monitor(0, b);
+            assert_eq!(s.chains.windows.len(), 1);
+            assert_eq!(s.chains.get(b).unwrap().key, key);
+            assert!(s.chains.get(b).unwrap().pinned);
+            assert_eq!(s.fx_owner(), Some(b));
+            assert_eq!(s.fx_focus, Some(0));
+            assert!(s.fx_inside.is_none() && !s.fx_ui.graph_focus);
+            assert!(s.pending_panel.is_none());
+
+            // A second output opened explicitly stays available without
+            // duplicating either output or moving a pin to another window.
+            s.float_chain(a, Default::default(), tx);
+            s.retarget_monitor(0, a);
+            assert_eq!(s.chains.windows.len(), 2);
+            assert_eq!(s.fx_owner(), Some(a));
+            assert_eq!(s.chains.get(a).unwrap().key, key);
+            assert!(s.chains.get(a).unwrap().pinned);
+            assert!(!s.chains.get(b).unwrap().pinned);
+        });
+    }
 
     #[test]
     fn inactive_chain_keeps_its_editor_and_cannot_replace_the_watched_cable_map() {

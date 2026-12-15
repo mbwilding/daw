@@ -70,10 +70,35 @@ impl State {
         if parts.is_empty() { "No output".into() } else { parts.join(", ") }
     }
 
-    /// The pairs the master plays to.
-    pub fn master_summary(&self) -> String {
-        let outs = &self.project.master.outputs;
-        if outs.is_empty() { "No output".into() } else { outs.iter().map(|o| self.short(o.pair)).collect::<Vec<_>>().join(", ") }
+    fn pair_alias(&self, k: u16) -> Option<String> {
+        let ports = self.out_ports();
+        let c = ports.first as usize + 2 * k as usize;
+        let right = if 2 * k as usize + 1 == self.out_channels() { None } else { ports.name(c + 1) };
+        match (ports.name(c), right) {
+            (Some(l), Some(r)) if l != r => Some(format!("{l}/{r}")),
+            (Some(n), _) | (_, Some(n)) => Some(n.into()),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn pair_label(&self, k: u16) -> String {
+        self.pair_alias(k).unwrap_or_else(|| self.pair_numbers(k))
+    }
+
+    /// Include physical numbers in menus and tooltips to distinguish duplicate names.
+    pub(crate) fn pair_detail(&self, k: u16) -> String {
+        let numbers = self.pair_numbers(k);
+        match self.pair_alias(k) {
+            Some(alias) if alias != numbers => format!("{alias} · {numbers}"),
+            _ => numbers,
+        }
+    }
+
+    pub(crate) fn master_summary(&self) -> (String, usize) {
+        match self.project.master.outputs.split_first() {
+            Some((first, rest)) => (self.pair_label(first.pair), rest.len()),
+            None => ("No output".into(), 0),
+        }
     }
 
     /// Turn a track's send to its folder or the master on or off with `None`, and every
@@ -107,7 +132,7 @@ impl State {
     /// and picked as `prefix` and its number.
     fn pairs_menu(&self, m: PopupMenu, outs: &[HwOut], prefix: &str) -> PopupMenu {
         let top = outs.iter().map(|o| o.pair as usize + 1).max().unwrap_or(0);
-        (0..self.out_pairs().max(top)).fold(m, |m, k| m.item(PopupItem::new(format!("{prefix}{k}"), self.pair_name(k as u16)).checked(outs.iter().any(|o| o.pair as usize == k))))
+        (0..self.out_pairs().max(top)).fold(m, |m, k| m.item(PopupItem::new(format!("{prefix}{k}"), self.pair_detail(k as u16)).checked(outs.iter().any(|o| o.pair as usize == k))))
     }
 
     /// The output pairs offered that aren't in `outs`, picked as `prefix` and their number, to
@@ -117,7 +142,7 @@ impl State {
         if free.is_empty() {
             return PopupMenu::new().item(PopupItem::new(format!("{prefix}none"), "Every output pair is in use").enabled(false));
         }
-        free.into_iter().fold(PopupMenu::new(), |m, k| m.item(PopupItem::new(format!("{prefix}{k}"), self.pair_name(k))))
+        free.into_iter().fold(PopupMenu::new(), |m, k| m.item(PopupItem::new(format!("{prefix}{k}"), self.pair_detail(k))))
     }
 
     /// The edit that changes output pair `pair` of track `owner`, or of the master with `None`.
@@ -164,7 +189,7 @@ impl State {
     }
 }
 
-fn toggle(pairs: &mut Vec<HwOut>, k: u16) {
+pub(crate) fn toggle(pairs: &mut Vec<HwOut>, k: u16) {
     match pairs.iter().position(|o| o.pair == k) {
         Some(i) => {
             pairs.remove(i);
@@ -178,11 +203,15 @@ fn toggle(pairs: &mut Vec<HwOut>, k: u16) {
 
 impl State {
     fn short(&self, k: u16) -> String {
+        format!("Out {}", self.pair_numbers(k))
+    }
+
+    fn pair_numbers(&self, k: u16) -> String {
         let c = self.out_ports().first as usize + 2 * k as usize;
         if c + 1 == self.out_ports().first as usize + self.out_channels() {
-            format!("Out {}", c + 1)
+            (c + 1).to_string()
         } else {
-            format!("Out {}/{}", c + 1, c + 2)
+            format!("{}/{}", c + 1, c + 2)
         }
     }
 }
@@ -198,6 +227,29 @@ fn named(base: String, names: [Option<&str>; 2]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn master_and_monitor_show_custom_names_and_keep_extra_outputs_counted() {
+        let mut s = State::new();
+        s.engine = Some(daw_engine::Engine::offline(&s.project, 48000).0);
+        let key = s.port_keys.0.clone();
+        s.settings.output_ports.insert(key.clone(), Ports {
+            names: ["ML", "MR", "HL", "HR", "Studio", "Studio"].map(String::from).into(),
+            ..Default::default()
+        });
+        s.project.master.outputs = vec![HwOut::new(1)];
+        assert_eq!(s.master_summary(), ("HL/HR".into(), 0));
+        assert_eq!(s.monitor_pair_name(1), "HL/HR");
+        assert_eq!(s.pair_detail(1), "HL/HR · 3/4");
+        s.project.master.outputs.insert(0, HwOut::new(0));
+        assert_eq!(s.master_summary(), ("ML/MR".into(), 1));
+        assert_eq!(s.pair_label(2), "Studio");
+        assert_eq!(s.pair_detail(3), "7/8");
+        s.settings.output_ports.get_mut(&key).unwrap().first = 2;
+        assert_eq!(s.master_summary(), ("HL/HR".into(), 1));
+        s.project.master.outputs.clear();
+        assert_eq!(s.master_summary(), ("No output".into(), 0));
+    }
 
     #[test]
     fn names_follow_the_channels_and_outputs_toggle() {

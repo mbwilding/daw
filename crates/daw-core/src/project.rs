@@ -2906,6 +2906,8 @@ pub struct Project {
 /// on as it opens the project. Each is `None` where the project didn't say.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Opened {
+    /// Keep explicit imported hardware routes, even when they happen to be 1/2.
+    pub explicit_master_outputs: bool,
     /// Points per second across the arrange view.
     pub zoom: Option<f64>,
     /// Seconds at the arrange view's left edge.

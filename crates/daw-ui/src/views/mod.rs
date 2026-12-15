@@ -381,6 +381,7 @@ fn any_press(s: &mut State, button: rune_ui::PointerButton, _: rune_ui::PointerE
 }
 
 pub struct Sizes {
+    pub caption: Option<bool>,
     pub toolbar: f32,
     pub menu_width: Option<f32>,
     pub height: f32,
@@ -530,7 +531,7 @@ pub fn root(s: &State, z: Sizes) -> El {
         .on_any_press(any_press)
         .radial_gradient([0.78, -0.12], [1100.0, 520.0], [(0.0, hex(0x5B8CFF).alpha(0.10)), (1.0, hex(0x5B8CFF).alpha(0.0))])
         .child(el().absolute(0.0, 0.0).w_full().h_full().radial_gradient([0.06, 1.12], [900.0, 480.0], [(0.0, TEAL().alpha(0.07)), (1.0, TEAL().alpha(0.0))]))
-        .child(col().w_full().h_full().child(toolbar::view(s, z.toolbar, z.chrome, z.menu_width)).children(crate::project_tabs::strip(s)).child(hairline()).child(body));
+        .child(col().w_full().h_full().child(toolbar::view(s, z.toolbar, z.chrome, z.menu_width, z.caption)).children(crate::project_tabs::strip(s)).child(hairline()).child(body));
     if s.fx_expanded {
         let close = crate::kit::ghost_button("fx-collapse-chain", crate::kit::icon::CLOSE, 28., "Return to dock")
             .on_press(|s: &mut State| s.fx_expanded = false);

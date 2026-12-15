@@ -316,7 +316,7 @@ fn outputs(s: &State, owner: Option<TrackId>, outs: &[HwOut], base: &str) -> El 
 
 fn hw_row(s: &State, owner: Option<TrackId>, o: &HwOut, key: &str) -> El {
     let pair = o.pair;
-    let name = s.pair_name(pair);
+    let name = s.pair_detail(pair);
     let change = move |s: &mut State, label: &str, g: Gesture, f: &dyn Fn(&mut HwOut)| {
         if let Some(e) = s.hw_edit(owner, pair, f) {
             s.gesture(label, e, g);

@@ -16,13 +16,14 @@ fn logo() -> El {
 
 const MENU_PAD: f32 = 5.0;
 
-fn menu_bar(full: bool) -> El {
+fn menu_bar(full: bool, padding: f32) -> El {
+    // Always measure at normal spacing so tighter padding can't cause oscillation.
+    let measure = || row().key("menu-width").absolute(0.0, 0.0).h(0.0).clip_rounded(0.0)
+        .children(menus::MENUS.map(|title| text(title).font(BODY).px(MENU_PAD)));
     if !full {
         return row()
             .key("menu-all")
-            // Measure the same labels even when folded, without duplicating any actions.
-            .child(row().key("menu-width").absolute(0.0, 0.0).h(0.0).clip_rounded(0.0)
-                .children(menus::MENUS.map(|title| text(title).font(BODY).px(MENU_PAD))))
+            .child(measure())
             .size(CONTROL, CONTROL)
             .center()
             .radius(8.0)
@@ -40,12 +41,13 @@ fn menu_bar(full: bool) -> El {
             })
             .child(icon::MENU.el(16.0, MENU()));
     }
-    row().key("menu-width").children(menus::MENUS.iter().map(|&name| {
+    let bar = if padding == MENU_PAD { row().key("menu-width") } else { row().child(measure()) };
+    bar.children(menus::MENUS.iter().map(|&name| {
         let key = format!("menu-{name}");
         let anchor = key.clone();
         row()
             .key(key)
-            .px(MENU_PAD)
+            .px(padding)
             .h(CONTROL).center_y()
             .radius(8.0)
             .hover_fill(fg(0.06))
@@ -258,7 +260,7 @@ fn spare(width: f32, compact: bool, stacked: bool, tuner: bool, collab: bool) ->
     let transport = 7.0 * CONTROL + 6.0 * 5.0;
     let time = if compact { 320.0 } else { 372.0 };
     let status = if compact { 100.0 } else { 150.0 };
-    let mut room = width - pads - 4.0 * gap - status;
+    let mut room = width - pads - 5.0 * gap - status - super::monitor_fx::WIDTH;
     if !stacked { room -= transport + time + 2.0 * gap; }
     if tuner { room -= crate::tuner::WIDTH + gap; }
     if collab { room -= 120.0 + gap; }
@@ -349,8 +351,30 @@ fn editing_tools(s: &State, pad: f32) -> El {
             }))))
 }
 
-pub fn view(s: &State, total: f32, chrome: rune_ui::ChromeInsets, menu_width: Option<f32>) -> El {
-    let width = total - chrome.leading - chrome.trailing;
+/// Keep the painted controls and pointer targets inside the same compact strip.
+/// Rune retains window dragging and resizing, with its native buttons disabled.
+fn caption(maximized: bool) -> El {
+    let button = |key: &str, label: &'static str, glyph: El| {
+        row().key(key).size(CONTROL, CONTROL).center().role("button").label(label).help(label)
+            .focusable(true).press_on_return().hover_fill(fg(0.12)).child(glyph)
+    };
+    let stroke = TEXT_2();
+    let square = || el().size(10., 10.).radius(1.5).border(1., stroke);
+    let maximize = if maximized {
+        el().size(13., 13.).child(square().absolute(3., 0.)).child(square().absolute(0., 3.).fill(PANEL()))
+    } else { square() };
+    let divider = || el().size(1., 14.).fill(fg(0.10));
+    row().key("main-caption").center_y().radius(7.).clip_rounded(7.).fill(fg(0.05))
+        .child(button("main-minimize", "Minimize", el().size(10., 1.).fill(stroke)).on_press(|_: &mut State, tx: &mut Tx| tx.minimize()))
+        .child(divider())
+        .child(button("main-maximize", if maximized { "Restore" } else { "Maximize" }, maximize).on_press(|_: &mut State, tx: &mut Tx| tx.toggle_maximized()))
+        .child(divider())
+        .child(button("main-close", "Close", crate::kit::icon::CLOSE.el(15., stroke)).hover_fill(hex(0xD43C45).alpha(0.85))
+            .on_press(|s: &mut State, tx: &mut Tx| if s.request_exit() == rune_ui::CloseResponse::Close { tx.quit(); }))
+}
+
+pub fn view(s: &State, total: f32, chrome: rune_ui::ChromeInsets, menu_width: Option<f32>, maximized: Option<bool>) -> El {
+    let width = total - chrome.leading - chrome.trailing - if maximized.is_some() { 3. * CONTROL + 2. + 12. } else { 0. };
     let tuner = !s.settings.hide_tuner;
     let collab = s.collab.is_some();
     let dirty = s.history.dirty();
@@ -361,8 +385,10 @@ pub fn view(s: &State, total: f32, chrome: rune_ui::ChromeInsets, menu_width: Op
     let tuner_below = stacked && total >= 760.0 && tuner;
     let room = |compact| spare(width, compact, stacked, tuner && !tuner_below, collab);
     let labels = menu_width.unwrap_or(540.0).ceil();
-    let full = room(true) >= minimum + labels;
-    let menu = if full { labels } else { CONTROL };
+    let padding = if room(true) >= minimum + labels { MENU_PAD } else { 3.0 };
+    let fitted = labels - 2.0 * (MENU_PAD - padding) * menus::MENUS.len() as f32;
+    let full = room(true) >= minimum + fitted;
+    let menu = if full { fitted } else { CONTROL };
     // Prefer all menus over a long project title, branding and device details.
     let compact = stacked || !full || room(false) < menu + 180.0;
     let remaining = room(compact) - menu;
@@ -379,11 +405,12 @@ pub fn view(s: &State, total: f32, chrome: rune_ui::ChromeInsets, menu_width: Op
         .pl(pad + chrome.leading).pr(pad + chrome.trailing).py(5.0)
         .center_y().gap(if compact { 8.0 } else { 12.0 })
         .children(crate::windows::caption_strip(chrome, total, [0.0; 2]))
-        .child(brand.key("project-title")).child(menu_bar(full)).child(el().grow(1.0))
+        .child(brand.key("project-title")).child(menu_bar(full, padding)).child(el().grow(1.0))
         .children((!stacked).then(|| transport(s)))
         .children((!stacked).then(|| time(s, compact)))
         .children((!tuner_below).then(|| crate::tuner::view(s)).flatten())
-        .child(el().grow(1.0)).children(crate::views::collab::pill(s)).child(status(s, summarize, compact));
+        .child(el().grow(1.0)).children(crate::views::collab::pill(s))
+        .child(super::monitor_fx::button(s).h(CONTROL)).child(status(s, summarize, compact)).children(maximized.map(caption));
     col().key("toolbar").w_full()
         .gap(2.0).fill(PANEL().alpha(0.78)).backdrop_blur(crate::theme::blur(18.0)).child(head)
         .children(stacked.then(|| crate::kit::scroll_bar_x(row().key("transport-row").w_full().px(pad).pb(5.0).center_y().gap(8.0).scroll_x()
@@ -488,6 +515,28 @@ mod tests {
     }
 
     #[test]
+    #[cfg(windows)]
+    fn main_caption_buttons_match_the_logo_and_stay_inside_the_toolbar() {
+        for width in [720., 1100., 1600., 2400.] {
+            let mut rt = rune_ui::Runtime::new(State::new(), crate::app::view, (width, 720.), rune_ui::Env::new(true, 1.));
+            let mut chrome = rune_ui::ChromeInsets::default();
+            chrome.height = 56.;
+            rt.set_chrome_insets(chrome);
+            rt.frame(0.);
+            rt.frame(0.016);
+            let [left, y, w, h] = crate::cursor::rect(&rt, "main-caption");
+            let margin = crate::cursor::rect(&rt, "project-title")[0];
+            assert!((width - left - w - margin).abs() < 1.);
+            let [x, _, status, _] = crate::cursor::rect(&rt, "status");
+            assert!(x + status < left);
+            assert_eq!((w, h), (CONTROL * 3. + 2., CONTROL));
+            for (i, key) in ["main-minimize", "main-maximize", "main-close"].iter().enumerate() {
+                assert_eq!(crate::cursor::rect(&rt, key), [left + i as f32 * (CONTROL + 1.), y, CONTROL, CONTROL]);
+            }
+        }
+    }
+
+    #[test]
     fn title_drags_without_stealing_controls_or_covering_status() {
         for (width, leading, trailing) in [(720.0, 0.0, 138.0), (1100.0, 0.0, 138.0), (1160.0, 0.0, 138.0), (1280.0, 78.0, 0.0), (1600.0, 0.0, 138.0), (2400.0, 0.0, 138.0)] {
             let mut rt = rune_ui::Runtime::new(State::new(), crate::app::view, (width, 720.0), rune_ui::Env::new(true, 1.0));
@@ -557,6 +606,8 @@ mod tests {
                 assert_eq!((w, h), (side, side), "{key} at {width}");
             }
             assert_eq!(crate::cursor::rect(&rt, "status")[3], side);
+            let [x, _, w, h] = crate::cursor::rect(&rt, "monitor-fx");
+            assert!(x >= 0. && x + w < crate::cursor::rect(&rt, "status")[0] && h == side);
             assert_eq!(crate::cursor::rect(&rt, "tuner")[3], crate::cursor::rect(&rt, "time-panel")[3]);
             assert!(crate::cursor::rect(&rt, "rows")[3] >= 70.0);
         }

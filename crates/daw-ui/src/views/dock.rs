@@ -294,7 +294,7 @@ pub fn body(s: &State, panel: Dock, mixer_geo: mixer::Geo) -> El {
         Dock::Analyzer => analyzer(s),
         Dock::Midi => super::piano::view(s),
         Dock::Fx => super::fx::panel(s),
-        Dock::Video => video(s),
+        Dock::Video => video(s, false, false),
         Dock::Scripts => super::panels::view(s),
         Dock::Performance => super::performance::view(s),
         Dock::Console => console(s),
@@ -306,20 +306,22 @@ pub fn body(s: &State, panel: Dock, mixer_geo: mixer::Geo) -> El {
 
 /// The Video panel: the picture at the playhead, keeping its aspect ratio or stretched as
 /// REAPER's video window's options say, which its right click menu holds.
-fn video(s: &State) -> El {
+pub(crate) fn video(s: &State, floating: bool, full: bool) -> El {
     let picture = match &s.video.showing {
         Some(_) if s.settings.video_stretch => el().w_full().h_full().pixels(&s.video.pixels),
         Some(_) => el().w_full().h_full().pixels_fit(&s.video.pixels, rune_ui::SurfaceFit::Fit),
         None => col().w_full().h_full().center().child(text("No video at the playhead").font(SMALL).color(FAINT())),
     };
-    well()
+    let frame = if full { col().fill(rune_ui::Color::BLACK) } else { well().px(VIDEO_PAD).py(VIDEO_PAD) };
+    let frame = if floating {
+        frame.on_double_press(|_: &mut State, tx: &mut Tx| tx.toggle_full_screen())
+    } else { frame };
+    frame
         .key("video-panel")
         .grow(1.0)
         .min_w(0.0)
         .min_h(0.0)
-        .px(VIDEO_PAD)
-        .py(VIDEO_PAD)
-        .child(el().grow(1.0).w_full().min_h(0.0).radius(4.0).clip_rounded(4.0).fill(rune_ui::Color::BLACK).child(picture))
+        .child(if full { picture } else { el().grow(1.0).w_full().min_h(0.0).radius(4.0).clip_rounded(4.0).fill(rune_ui::Color::BLACK).child(picture) })
         .on_secondary_press(|s: &mut State, at, tx: &mut Tx| super::menus::show(s, super::prefs::video_menu(s), at, tx))
 }
 

@@ -55,7 +55,7 @@ impl Rack {
 
 impl State {
     pub(crate) fn monitor_pair_name(&self, pair: usize) -> String {
-        self.pair_name(pair as u16)
+        self.pair_label(pair as u16)
     }
 
     pub(crate) fn ensure_monitor_fx(&mut self) {

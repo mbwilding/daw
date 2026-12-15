@@ -200,9 +200,16 @@ fn project_defaults(s: &State) -> Vec<Row> {
 }
 
 fn audio(s: &State) -> Vec<Row> {
+    let defaults = s.default_master_outputs();
+    let pairs = (0..s.out_pairs() as u16).fold(PopupMenu::new(), |menu, pair| {
+        menu.item(PopupItem::new(format!("default-master-out-{pair}"), s.pair_detail(pair))
+            .checked(defaults.iter().any(|o| o.pair == pair)))
+    });
     vec![
         Row::Group("Device"),
         button("audio-settings", "Audio device settings…"),
+        choice("Default master outputs", pairs).enabled(!s.port_keys.0.is_empty()),
+        Row::Note("Changing master destinations also updates this device’s defaults for new projects."),
         button("monitor-fx", "Monitor FX by output pair…"),
         button("driver-panel", "Audio driver settings…").enabled(s.engine.as_ref().is_some_and(|e| e.has_driver_panel())),
         Row::Note("The device, sample rate, buffer size and channel names apply when you press Apply in the device window, which reopens the device."),
@@ -504,6 +511,7 @@ fn project_settings(s: &State) -> Vec<Row> {
     vec![
         Row::Group("Audio"),
         choice("Project sample rate", rate),
+        choice("Master outputs", s.master_output_menu()),
         Row::Group("Timebase"),
         choice("Timebase for items, automation and markers", timebase),
         choice("Timebase for the tempo map", tempo),
@@ -741,6 +749,7 @@ fn matches(page: &Page, group: &str, row: &Row, query: &str) -> bool {
     let aliases = match row {
         Row::Toggle { id, .. } if id == "clean-recovery" => "clean up cleanup autosave duplicates restore files",
         Row::Toggle { id, .. } if id.starts_with("backup-") => "history backup previous copies",
+        Row::Choice { title, .. } if title == "Default master outputs" => "remember hardware routing speakers headphones pairs new project",
         Row::Choice { title, .. } if title == "Versions to keep per project" => "history retention limit timestamp backups",
         Row::Button { id, .. } if id.starts_with("backup-") => "backup directory path location",
         Row::Button { id, .. } if id == "plugin-pictures" => "plugin pictures images screenshots thumbnails regenerate missing previews",
@@ -764,6 +773,7 @@ fn matches(page: &Page, group: &str, row: &Row, query: &str) -> bool {
     };
     let title = format!("{} {group} {} {aliases}", page.name, row.title()).to_lowercase();
     query.split_whitespace().all(|word| title.contains(word) || match row {
+        Row::Choice { title, .. } if matches!(title.as_str(), "Master outputs" | "Default master outputs") => false, // User-defined channel names.
         Row::Choice { menu, .. } => menu.entries().iter().any(|e| matches!(e, PopupEntry::Item(i) if i.title().to_lowercase().contains(word))),
         Row::Toggle { id, .. } | Row::Button { id, .. } | Row::Field { id, .. } => id.contains(word),
         _ => false,
@@ -897,9 +907,22 @@ fn row_el(s: &State, fields: &[(String, TextEdit)], r: Row, n: usize) -> Option<
             row().child(b)
         }
         Row::Choice { title, menu, enabled } => {
-            let value = if title == "Plugin scanning" { "Scan options".to_owned() } else { current(&menu).unwrap_or_default() };
+            let value = match title.as_str() {
+                "Plugin scanning" => "Scan options".to_owned(),
+                "Default master outputs" | "Master outputs" => {
+                    let n = menu.entries().iter().filter(|e| matches!(e, PopupEntry::Item(i) if i.is_checked())).count();
+                    match n {
+                        0 => "No output".into(),
+                        1 => current(&menu).unwrap_or_default(),
+                        _ => format!("{n} pairs"),
+                    }
+                }
+                _ => current(&menu).unwrap_or_default(),
+            };
             let key = match title.as_str() {
                 "Versions to keep per project" => "pref-backup-keep".to_owned(),
+                "Default master outputs" => "pref-default-master".to_owned(),
+                "Master outputs" => "pref-project-master".to_owned(),
                 "FX chain width" => "pref-fx-width".to_owned(),
                 "Performance sidebar width" => "pref-perf-width".to_owned(),
                 _ => format!("pref-choice-{n}"),
@@ -1131,6 +1154,7 @@ mod tests {
         let queries = coverage! {
             plugin_folders => "vst3 paths",
             audio => "audio device", input_ports => "input names", output_ports => "output names",
+            master_output_pairs => "default master outputs",
             collab => "host session", default_track_fx => "default fx chain", record => "guitar timing",
             theme => "theme", ui_scale => "interface size", effects => "blur", palette => "colors file",
             ambient => "ambient", hide_browser => "browser", auto_audition => "auto audition media", favorite_folders => "favorite media folder", hide_track_colors => "track color palette",
@@ -1207,6 +1231,24 @@ mod tests {
         let escape = KeyEvent { key: Key::Escape, mods: Default::default() };
         assert!(crate::app::on_key_capture(&mut rt.state, &escape, &mut Tx::default()));
         assert!(rt.state.settings_search.is_none() && rt.state.actions.is_none());
+    }
+
+    #[test]
+    fn search_changes_master_defaults_without_rerouting_the_open_project() {
+        let spec = rune_ui::AppSpec::new("daw", (1600., 960.), State::new, crate::app::view);
+        let mut rt = rune_ui::App::new(spec).in_window_popup_menus(true).on_popup_menu(crate::popup::open)
+            .headless_runtime((1600., 960.), rune_ui::Env::new(true, 1.));
+        rt.state.port_keys.0 = "Test".into();
+        menus::pick(&mut rt.state, "settings-search", &mut Tx::default());
+        rt.state.settings_search.as_mut().unwrap().query = TextEdit::new("remember master outputs");
+        let mut t = 0.2;
+        rt.frame(t);
+        crate::cursor::click_with(&mut rt, "pref-default-master", Default::default(), &mut t);
+        rt.frame(t + 0.05);
+        crate::cursor::click_with(&mut rt, "popup-item-default-master-out-0", Default::default(), &mut t);
+        assert!(rt.state.default_master_outputs().is_empty());
+        assert_eq!(rt.state.project.master.outputs, vec![daw_core::HwOut::new(0)]);
+        assert!(!rt.state.history.dirty());
     }
 
     #[test]

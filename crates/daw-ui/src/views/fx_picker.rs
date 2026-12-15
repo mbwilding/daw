@@ -336,16 +336,15 @@ mod tests {
     }
 
     #[test]
-    fn master_monitor_button_and_picker_edit_only_the_output_chain() {
+    fn toolbar_monitor_button_and_picker_edit_only_the_output_chain() {
         let mut rt = crate::cursor::window(State::new());
         let mut clock = 0.5;
         rt.frame(clock);
         let [fx, _, w, _] = crate::cursor::rect(&rt, "fx-master-row");
-        let [mon, _, width, _] = crate::cursor::rect(&rt, "monitor-fx-master-row");
         let [io, _, io_width, _] = crate::cursor::rect(&rt, "io-master-row");
         let [lane, ..] = crate::cursor::rect(&rt, "master-lane");
-        assert!(fx + w < mon && mon + width < io && io + io_width <= lane);
-        crate::cursor::click_with(&mut rt, "monitor-fx-master-row", Default::default(), &mut clock);
+        assert!(fx + w < io && io + io_width <= lane);
+        crate::cursor::click_with(&mut rt, "monitor-fx", Default::default(), &mut clock);
         let owner = Some(TrackId::monitor_chain(0));
         assert_eq!(rt.state.fx_owner(), Some(owner));
         assert!(rt.state.fx_picker.is_none());
@@ -356,7 +355,9 @@ mod tests {
         rt.update(|s, tx| s.pick_fx(&Kind::Effect("EQ"), tx));
         assert_eq!(rt.state.chain(owner).len(), 1);
         assert_eq!(rt.state.watch_target(), Some((Some(daw_engine::monitor_slot(0)), 0)));
+        assert_eq!(super::super::monitor_fx::active_outputs(&rt.state), ["1/2"]);
         rt.state.fx_command(super::super::fx_chain::FxCmd::BypassChain);
+        assert!(super::super::monitor_fx::active_outputs(&rt.state).is_empty());
         assert!(rt.state.project.monitor_fx[0].fx_bypass);
         assert!(!rt.state.project.master.fx_bypass && rt.state.project.master.fx.is_empty());
         assert!(!rt.state.history.dirty());

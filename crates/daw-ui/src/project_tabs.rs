@@ -202,7 +202,7 @@ impl State {
     /// All interactive paths (chooser, recents, browser and drops) share this decision.
     pub fn open_path(&mut self, path: &std::path::Path) {
         if self.tabs.confirming() || self.activate_path(path) || !self.tab_ready() { return; }
-        if self.path.is_some() || self.history.dirty() || self.import_report.is_some() || self.project != Project::default() {
+        if self.path.is_some() || self.history.dirty() || self.import_report.is_some() || self.has_project_content() {
             self.tabs.prompt = Some(Prompt::Open(path.to_owned()));
         } else {
             self.open_destination(path.to_owned(), false);

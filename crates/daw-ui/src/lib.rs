@@ -42,6 +42,7 @@ pub mod lsp;
 pub mod mcp;
 mod pinch;
 mod popup;
+mod master_outputs;
 mod ports;
 mod media;
 mod midi_learn;

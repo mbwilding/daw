@@ -116,9 +116,24 @@ fn subtitle(s: &State, t: &Track) -> String {
     }
 }
 
+/// Keep the count outside the truncated text so even long names show extra routes.
+pub(super) fn master_output_label(s: &State, font: rune_ui::TextStyle) -> El {
+    let (name, extra) = s.master_summary();
+    let outputs = &s.project.master.outputs;
+    let help = if outputs.is_empty() {
+        "No output".into()
+    } else {
+        outputs.iter().map(|o| s.pair_detail(o.pair)).collect::<Vec<_>>().join("\n")
+    };
+    row().center_y().gap(3.).min_w(0.)
+        .child(text(format!("→ {name}")).font(font).color(FAINT()).truncate().min_w(0.))
+        .children((extra > 0).then(|| text(format!("+{extra}")).font(font).color(DIM())))
+        .help(help)
+}
+
 /// The strip's subtitle, saying where it plays: click it to choose.
-fn output_line(sub: String, id: Option<TrackId>, name: &str, key: String) -> El {
-    let face = text(sub).key(key.as_str()).font(SUB).color(FAINT()).truncate().role("button").label(format!("{name} output")).help("Where it plays: click to choose").hover_fill(fg(0.08)).radius(4.0);
+fn output_line(sub: El, id: Option<TrackId>, name: &str, key: String) -> El {
+    let face = sub.key(key.as_str()).role("button").label(format!("{name} output")).hover_fill(fg(0.08)).radius(4.0);
     let menu = move |s: &State| match id {
         Some(id) => s.project.track(id).map_or_else(rune_ui::PopupMenu::new, |t| s.output_menu(t)),
         None => s.master_output_menu(),
@@ -785,7 +800,7 @@ struct StripSpec<'a> {
     key: String,
     id: Option<TrackId>,
     name: String,
-    sub: String,
+    sub: El,
     color: Color,
     db: f32,
     pan: f32,
@@ -836,11 +851,10 @@ fn strip(s: &State, spec: StripSpec, width: f32, g: Geo) -> El {
             .gap(4.0)
             .center()
             .child(kit::pan_knob(&g.part("pan", &key), pan, color, &format!("{name} pan"), move |s: &mut State, pan, gst| s.gesture("Pan", pan_edit(id, pan), gst)).on_wheel(move |s: &mut State, e: rune_ui::WheelEvent, _| super::strip::knob_wheel(s, MCP_WHEEL, None, crate::track_selection::Control::Pan, &e)))
-            .children((width >= 180.).then(|| text(kit::pan_text(pan)).font(MONO).color(TEXT_2()).w(30.0)))
+            .children((width >= 128.).then(|| text(kit::pan_text(pan)).font(MONO).color(TEXT_2()).w(30.0)))
             .child(kit::chip(&g.key("master-fx"), "FX", !fx.is_empty() && !s.project.master.fx_bypass, CYAN(), "Open master FX or add the first effect", 28.)
                 .on_press(|s: &mut State, tx: &mut Tx| s.open_chain_button(None, true, tx))
-                .on_secondary_press(|s: &mut State, _, tx| s.open_chain_button(None, false, tx)))
-            .child(super::monitor_fx::button(s, &g.key("monitor-fx-master"))),
+                .on_secondary_press(|s: &mut State, _, tx| s.open_chain_button(None, false, tx))),
     };
     let wide = if master { s.project.master.pairs() as usize } else { 1 };
     let meter_w = if wide > 1 { (24.0 / wide as f32).max(3.0) } else if master { 12.0 } else { 7.0 };
@@ -957,7 +971,7 @@ fn master_spec<'a>(s: &'a State, key: &str) -> StripSpec<'a> {
         key: key.into(),
         id: None,
         name: "Master".into(),
-        sub: format!("→ {}", s.master_summary()),
+        sub: master_output_label(s, SUB),
         color: TEXT(),
         db: p.master.volume_db,
         pan: p.master.pan,
@@ -1000,7 +1014,7 @@ fn track_spec<'a>(t: &'a Track, meter: &'a Meter, key: String, sub: String, inde
         key,
         id: Some(t.id),
         name: t.name.clone(),
-        sub,
+        sub: text(sub).font(SUB).color(FAINT()).truncate().help("Click to choose where this track plays"),
         color: track_rgb(t.color),
         db: t.volume_db,
         pan: t.pan,

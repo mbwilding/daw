@@ -876,6 +876,7 @@ pub enum Cmd {
     /// Turn a track's send to its folder or the master on or off with `None`, or an output pair.
     Output(Option<u16>),
     MasterOutput(u16),
+    DefaultMasterOutput(u16),
     Palette(Option<String>),
     Effects(daw_core::settings::Effects),
     Macro(String),
@@ -1640,6 +1641,7 @@ impl Cmd {
             p if p.starts_with("palette-") => Cmd::Palette(Some(p[8..].to_string())),
             o if o.starts_with("output-") => Cmd::Output(Some(o[7..].parse().ok()?)),
             o if o.starts_with("master-out-") => Cmd::MasterOutput(o[11..].parse().ok()?),
+            o if o.starts_with("default-master-out-") => Cmd::DefaultMasterOutput(o.strip_prefix("default-master-out-")?.parse().ok()?),
             "auto-override-off" => Cmd::AutoOverride(None),
             m if m.starts_with("auto-override-") => Cmd::AutoOverride(Some(daw_core::Mode::ALL.into_iter().find(|x| x.label().eq_ignore_ascii_case(&m[14..]))?)),
             m if m.starts_with("touch-return-") => Cmd::TouchReturn(m[13..].parse::<u32>().ok()?.min(5000)),
@@ -1874,10 +1876,17 @@ pub fn run(s: &mut State, cmd: Cmd) -> Ran {
         Cmd::AudioSettings => s.open_audio_settings(),
         Cmd::MonitorFx => {
             s.prefs = None;
-            s.open_monitor_fx(0);
+            s.show_monitor_fx();
         }
         Cmd::DriverPanel => s.open_driver_panel(),
         Cmd::MasterOutput(k) => s.toggle_master_output(k),
+        Cmd::DefaultMasterOutput(k) => {
+            if usize::from(k) < s.out_pairs() {
+                let mut outputs = s.default_master_outputs();
+                crate::ports::toggle(&mut outputs, k);
+                s.remember_master_outputs(&outputs);
+            }
+        }
         Cmd::About => s.about = Some(0),
         Cmd::Actions => return Ran::Ui(Ui::Actions),
         Cmd::SearchSettings => return Ran::Ui(Ui::SearchSettings),

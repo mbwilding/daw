@@ -1193,7 +1193,7 @@ mod tests {
         p.tracks.push(t);
         let spec = daw_core::render::RenderSpec { mono: true, stems: vec![p.tracks[0].id], ..Default::default() };
         let folder = std::path::PathBuf::from("renders");
-        p.opened = Some(Box::new(daw_core::project::Opened { zoom: Some(100.0), scroll: Some(4.0), cursor: Some(3.0), rate: None, grid: Some((8, Some(true))), render: Some(spec.clone()), render_folder: Some(folder.clone()), render_pattern: Some("$project - $region".into()) }));
+        p.opened = Some(Box::new(daw_core::project::Opened { explicit_master_outputs: false, zoom: Some(100.0), scroll: Some(4.0), cursor: Some(3.0), rate: None, grid: Some((8, Some(true))), render: Some(spec.clone()), render_folder: Some(folder.clone()), render_pattern: Some("$project - $region".into()) }));
         let mut s = State::new();
         s.replace_project(p, None);
         assert!(s.project.opened.is_none());

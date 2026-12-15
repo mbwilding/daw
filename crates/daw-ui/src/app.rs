@@ -956,7 +956,9 @@ impl State {
         }
         self.capture_plugins();
         self.automate(&edit, false);
+        let reroute = matches!(&edit, Edit::MasterOutputs { outputs } if !self.same_master_pairs(outputs));
         daw_session::edit::apply(&mut self.project, &mut self.history, label, edit)?;
+        if reroute { self.remember_current_outputs(); }
         self.sync();
         Ok(())
     }
@@ -1351,7 +1353,9 @@ impl State {
     pub fn undo(&mut self) {
         self.settle_midi(f64::INFINITY);
         let shown = self.ab_shown();
+        let before = self.project.master.outputs.clone();
         if let Some(label) = self.history.undo(&mut self.project).map(|l| l.to_string()) {
+            if !self.same_master_pairs(&before) { self.remember_current_outputs(); }
             self.ab_follow(&label, shown);
             self.notice = Some(format!("Undid {label}"));
             self.after_history();
@@ -1360,7 +1364,9 @@ impl State {
 
     pub fn redo(&mut self) {
         let shown = self.ab_shown();
+        let before = self.project.master.outputs.clone();
         if let Some(label) = self.history.redo(&mut self.project).map(|l| l.to_string()) {
+            if !self.same_master_pairs(&before) { self.remember_current_outputs(); }
             self.ab_follow(&label, shown);
             self.notice = Some(format!("Redid {label}"));
             self.after_history();
@@ -1504,7 +1510,7 @@ impl State {
     }
 
     pub fn new_project(&mut self) {
-        self.replace(Project::default(), None);
+        self.replace(self.blank_project(), None);
     }
 
     pub fn replace_project(&mut self, project: Project, path: Option<PathBuf>) {
@@ -1554,6 +1560,7 @@ impl State {
 
     pub fn restart_audio(&mut self) {
         let Some(wake) = self.waker.clone() else { return };
+        let blank = self.path.is_none() && self.import_report.is_none() && !self.history.dirty() && !self.has_project_content();
         self.preview = None;
         self.playing = false;
         self.capture_plugins();
@@ -1576,6 +1583,7 @@ impl State {
         });
         self.port_keys = crate::ports::keys(engine.info());
         self.engine = Some(engine);
+        if blank { self.project.master.outputs = self.default_master_outputs(); }
         self.sync_reopened_audio();
         let at = self.cursor;
         self.seek(at);
@@ -1750,7 +1758,11 @@ impl State {
     pub(crate) fn accept_open(&mut self, path: &Path, opened: daw_session::Opened, interactive: bool) {
         let restored = opened.path.is_none() && file::import_format(path).is_none();
         let found = opened.found;
-        self.install_project(opened.project, opened.path, interactive);
+        let mut project = opened.project;
+        if opened.report.is_some() && !project.opened.as_ref().is_some_and(|o| o.explicit_master_outputs) {
+            project.master.outputs = self.default_master_outputs();
+        }
+        self.install_project(project, opened.path, interactive);
         if !restored { self.project_media(path); }
         self.import_report = opened.report;
         self.plugin_status.pending = interactive;
@@ -1986,6 +1998,7 @@ pub(crate) fn boot(s: &mut State, wake: Waker) {
     s.check_recovery();
     s.port_keys = crate::ports::keys(engine.info());
     s.engine = Some(engine);
+    s.project.master.outputs = s.default_master_outputs();
     s.sync();
 }
 
@@ -2337,6 +2350,7 @@ pub(crate) fn on_key_capture(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
     if tx.text_focused() || s.actions.is_some() || s.fx_picker.is_some() || s.note_tool.is_some() || s.custom.is_some() {
         return false;
     }
+    if crate::windows::panel_key(s, e, tx) { return true; }
     if e.key == Key::Escape && s.plugin_status.open {
         s.plugin_status.open = false;
         return true;
@@ -2448,10 +2462,12 @@ pub(crate) fn view(s: &State, cx: &mut Cx<State>) -> El {
         s.lives.fx_panel.set(size);
     }
     let chrome = cx.chrome_insets();
-    if chrome.height > 0.0 && let Some([_, height]) = cx.layout_size("toolbar-head") {
+    let caption = (cfg!(windows) && !cx.is_full_screen() && (windowed() || chrome.height > 0.) && chrome.trailing == 0. && chrome.leading == 0.).then(|| cx.is_maximized());
+    if (caption.is_some() || chrome.height > 0.0) && let Some([_, height]) = cx.layout_size("toolbar-head") {
         cx.titlebar_height(height * s.settings.ui_zoom());
     }
     let sizes = views::Sizes {
+        caption,
         toolbar: cx.window_size().0,
         menu_width: cx.layout_size("menu-width").map(|[w, _]| w),
         height: cx.window_size().1,
@@ -3870,7 +3886,7 @@ pub fn run(options: Options) {
         min_size: Some((1100.0, 720.0)),
         ..AppSpec::new("daw", WINDOW_SIZE, State::new, view)
     };
-    rune_ui::App::new(spec).on_close_request(|s, _| s.request_exit()).titlebar(rune_ui::Titlebar::new(56.0).own_frame(true)).in_window_popup_menus(true).on_popup_menu(crate::popup::open).on_key_capture(on_key_capture).on_window(crate::windows::set_main).args(rune).run();
+    rune_ui::App::new(spec).on_close_request(|s, _| s.request_exit()).titlebar(rune_ui::Titlebar::new(56.0).own_frame(true).controls(!cfg!(windows))).in_window_popup_menus(true).on_popup_menu(crate::popup::open).on_key_capture(on_key_capture).on_window(crate::windows::set_main).args(rune).run();
 }
 
 #[cfg(test)]

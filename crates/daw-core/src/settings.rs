@@ -81,6 +81,9 @@ pub struct Settings {
     /// Each output device's channels as this machine uses them, by `host/device name`.
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub output_ports: std::collections::BTreeMap<String, Ports>,
+    /// Physical first channels of preferred master pairs, by output device.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub master_output_pairs: std::collections::BTreeMap<String, Vec<usize>>,
     /// Your name and port for shared sessions.
     #[serde(default)]
     pub collab: CollabSettings,

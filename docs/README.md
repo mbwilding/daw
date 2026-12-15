@@ -254,9 +254,17 @@ Right-click a track's R for REAPER's record arm menu. The input is none, a mono 
 
 ## Mixer and routing
 
+### Floating panels
+
+Use the fullscreen button or **F11** in a floating panel to fill the screen with its content. **Escape** returns to the window. You can also double-click the picture in the floating Video panel.
+
 ### Monitor FX
 
-Use **MON FX** beside **FX** on the master row or mixer strip. Choose an output pair at the top of the chain editor, or right-click **MON FX** to go straight to a pair. Each pair has its own inserts and bypass switch. For example, use room correction on outputs 1/2 and a headphone EQ on 3/4. Both chains run at the same time. Use **I/O** to route the master mix to both pairs if you want to hear it on both.
+The master strip shows your channel names, or pair numbers when unnamed. A count such as **+1** means another pair is active. Hover for the full list. Changing destinations remembers the pairs for that device. New sessions and imports without explicit master routing use this default. Saved project routes take precedence. Use **Options → Search settings → Default master outputs** to change the default without rerouting the current session.
+
+**MON FX** focuses an existing monitor window or starts on the first available master destination. Switching outputs inside the editor keeps its location, size and pin. If both outputs already have editors, they exchange places. The selector only changes which chain you edit.
+
+Use **MON FX** beside the audio device status in the top toolbar. It lights up when any pair has enabled effects. Hover to see which outputs are active. Choose an output pair at the top of the chain editor, or right-click **MON FX** to go straight to a pair. Each pair has its own inserts and bypass switch. For example, use room correction on outputs 1/2 and a headphone EQ on 3/4. Both chains run at the same time. Use **I/O** to route the master mix to both pairs if you want to hear it on both.
 
 Monitor FX process the signal going to that hardware pair, including direct track sends. Recordings, project renders and the master meters stay upstream. Effects that add latency can make one output sound later than another. DAW stores these chains in `monitor-fx.yaml` alongside app settings, keyed by audio device and physical channels. Changing projects keeps them in place. You can also find **Monitor FX** under **Options → Search settings**.
 

@@ -174,6 +174,7 @@ fn convert(text: &str, dir: &Path, warnings: &mut Vec<String>) -> Result<Project
         _ => {}
     });
     if !master_outs.is_empty() {
+        opened.explicit_master_outputs = true;
         p.master.outputs = master_outs;
     }
     if let Some(n) = proj.chunk("NOTES") {
