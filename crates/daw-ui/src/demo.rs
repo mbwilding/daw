@@ -365,7 +365,7 @@ pub(crate) fn daw(s: &mut State) {
     s.browser.project_dir = Some(folder.clone());
     s.browser.dir = Some(folder.join("Audio"));
     for track in &mut s.project.tracks {
-        track.height = Some(if track.name == "Arp" { 116.0 } else { 46.0 });
+        track.height = Some(if track.name == "Arp" { 116.0 } else { 54.0 });
         for path in track.items.iter().filter_map(|item| item.audio_path()) {
             if s.media.get(path).is_some() {
                 continue;
@@ -394,13 +394,15 @@ pub(crate) fn daw(s: &mut State) {
         .map(|t| t.id);
     // Enlarge the quiet stereo swells without changing their playback gain.
     s.peaks_zoom = 8.0;
-    s.settings.clip_shine = Some(35);
-    s.settings.panels_in_windows = Some(true);
-    s.settings.hide_browser = true;
-    s.settings.hide_performance = false;
-    s.settings.hide_dock = true;
-    s.bars = 24.25;
-    s.cursor = s.project.tempo.bar_start(6.5);
+    // Match the stock windowed layout even when capturing without a desktop.
+    let layout = daw_core::layout::Layout::default();
+    s.settings.panels_in_windows = Some(layout.panels_in_windows.unwrap_or(true));
+    s.settings.hide_browser = layout.hide_browser;
+    s.settings.hide_performance = layout.hide_performance;
+    s.settings.hide_dock = layout.hide_dock;
+    let tempo = &s.project.tempo;
+    s.bars = tempo.bar_at_qn(tempo.qn_at(s.project.loop_range.1)) as f32 + 0.25;
+    s.cursor = s.project.tempo.bar_start(6.0);
     crate::views::performance::demo_readings(s);
     s.dock = crate::app::Dock::Mixer;
 }

@@ -2,7 +2,7 @@
 
 **daw** (stylized in lowercase) is a cross-platform digital audio workstation written in Rust. Record audio, edit MIDI, build parallel effects chains and master a mix.
 
-[![daw demo arranged across nested drum, bass and instrument tracks](docs/images/daw.png)](demo/README.md)
+[![daw with Media, the arranger, Mixer and Performance in the default layout](docs/images/daw.png)](docs/images/daw.png)
 
 | [FX Chain](docs/FX.md) | [Analyzer](docs/ANALYZER.md) | [Performance](docs/PERFORMANCE.md) |
 | --- | --- | --- |

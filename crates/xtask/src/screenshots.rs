@@ -168,10 +168,16 @@ pub fn run(args: Vec<String>) -> Result<(), String> {
         } else {
             "dark"
         };
+        // Show the full workspace at native 1440p with room for the stock docks.
+        let (size, scale) = if scene == "daw" && panel == "workspace" {
+            ("2560x1440", "1")
+        } else {
+            ("1600x900", "1.6")
+        };
         let result = cmd
             .env("DAW_DOCS_PANEL", panel)
             .args([
-                "--scene", scene, "--size", "1600x900", "--scale", "1.6", "--theme", theme, "--at",
+                "--scene", scene, "--size", size, "--scale", scale, "--theme", theme, "--at",
                 "0.45", "--snap",
             ])
             .arg(&dest)
