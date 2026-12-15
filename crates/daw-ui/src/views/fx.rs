@@ -436,6 +436,7 @@ impl State {
             return None;
         }
         let owner = self.fx_owner()?;
+        if super::fx_chain::chain_bypass(self, owner) == Some(true) { return None; }
         let slot = self.focused_fx(owner)?;
         let track = match owner {
             Some(id) => Some(id.monitor_pair().map(daw_engine::monitor_slot).or_else(|| self.project.index_of(id))?),
@@ -722,58 +723,78 @@ pub(crate) fn panel_for(s: &State, owner: Option<TrackId>) -> El {
     let target = owner.map_or(super::devices::Target::Master, super::devices::Target::Track);
     let track = owner.and_then(|id| s.project.track(s.project.chain_track(id)?));
     let monitor = owner.and_then(TrackId::monitor_pair);
-    let (name, what) = match owner {
-        Some(_) if monitor.is_some() => (String::new(), "Monitor FX · Playback only"),
+    let (name, kind) = match owner {
+        Some(_) if monitor.is_some() => (String::new(), "Monitor FX"),
         Some(id) if id.take_item().is_some() => (s.project.chain_item(id).and_then(|(_, i)| i.take()).map_or_else(String::new, |t| t.name.clone()), "Take FX"),
         Some(id) if id.input_track().is_some() => (track.map_or_else(String::new, |t| t.name.clone()), "Input FX"),
-        _ => (track.map_or("Master".to_string(), |t| t.name.clone()), "FX chain"),
+        _ => (track.map_or("Master".to_string(), |t| t.name.clone()), "FX Chain"),
     };
-    let color = track.map_or(fg(0.7), |t| track_rgb(t.color));
-    let title = col()
-        .gap(4.0)
-        .max_w(220.0)
-        .min_w(0.)
-        .child(row().gap(6.).center_y().min_w(0.)
-            .children(super::fx_chain::chain_switch(s, owner, "fx-chain-power"))
-            .children(monitor.map(|pair| super::monitor_fx::selector(s, pair)))
-            .children(monitor.is_none().then(|| el().size(10., 10.).radius(5.).fill(color)))
-            .children(monitor.is_none().then(|| text(name).font(NAME).color(TEXT()).truncate().min_w(0.))))
-        .children((what != "FX chain").then(|| crate::kit::caption(what)))
-        .children(super::fx_chain::breadcrumb(s, owner))
-        .children(super::rigs::naming(s));
-    let add = text_button("fx-add", "+ Add", Some(TEAL())).help("Add an effect at the end of the chain, after all parallel lanes").on_press(move |s: &mut State, tx: &mut Tx| s.open_fx_picker(owner, tx));
-    let rigs = text_button("fx-rigs", "Rigs", Some(AMBER())).help("Insert a saved FX chain, replace this chain with a rig, or keep it as a rig").on_press(move |s: &mut State, tx: &mut Tx| super::rigs::menu(s, owner, "fx-rigs", tx));
     let floating = s.chains.get(owner);
     let [width, room] = floating.map_or_else(|| s.lives.fx_panel.get(), |w| w.panel_size.get());
-    // Reserve a scrollbar gutter on both axes when deep or parallel chains overflow.
-    const ACTION_H: f32 = 28.;
-    const GAP: f32 = 8.;
+    // A shallow dock needs a single row above Input to fit the first insert.
+    let shallow = room < 230.;
+    let (action_h, gap, rows) = if shallow { (25., 4., 1.) } else { (28., 8., 2.) };
     let native = floating.and_then(|w| w.embed.points()).map(|(w, _)| w);
     let wiring = s.chains.wiring.contains(&owner);
-    let routing = crate::kit::chip("fx-routing", "Routing", wiring, CYAN(),
-        "Show cable connections, destinations, levels and channel maps", 68.).h(ACTION_H)
+    let (pane, grid, shortfall) = super::blocks::panel_grid(s.chain(owner), width, room - rows * (action_h + gap), s.settings.sizes.fx_chain, native, wiring);
+    if let Some(w) = floating { w.embed.pane_shortfall.set(shortfall); }
+    let power = super::fx_chain::rack_switch(s, owner);
+    let compact = shallow && power.is_some() && pane < 280.;
+    let add = if compact && pane < 210. {
+        crate::kit::icon_button("fx-add", crate::kit::icon::PLUS, [action_h; 2], Some(TEAL()), "Add FX")
+    } else {
+        text_button("fx-add", "+ Add", Some(TEAL())).px(6.)
+    }.help("Add an effect at the end of the chain, after all parallel lanes")
+        .on_press(move |s: &mut State, tx: &mut Tx| s.open_fx_picker(owner, tx));
+    let rigs = if compact {
+        crate::kit::icon_button("fx-rigs", crate::kit::icon::FOLDER, [action_h; 2], Some(AMBER()), "Rigs")
+    } else {
+        text_button("fx-rigs", "Rigs", Some(AMBER())).px(8.)
+    }.help("Insert a saved FX chain, replace this chain with a rig, or keep it as a rig")
+        .on_press(move |s: &mut State, tx: &mut Tx| super::rigs::menu(s, owner, "fx-rigs", tx));
+    let routing = if compact {
+        crate::kit::icon_chip("fx-routing", crate::kit::icon::ROUTE, None, wiring, CYAN(), "Routing", action_h)
+    } else {
+        crate::kit::chip("fx-routing", "Routing", wiring, CYAN(), "Routing", 68.)
+    }.help("Show cable connections, destinations, levels and channel maps")
         .on_press(move |s: &mut State| {
             if !s.chains.wiring.remove(&owner) { s.chains.wiring.insert(owner); }
             s.routing = None;
             s.fx_drop = None;
         });
-    let (pane, grid, shortfall) = super::blocks::panel_grid(s.chain(owner), width, room - ACTION_H - GAP, s.settings.sizes.fx_chain, native, wiring);
-    if let Some(w) = floating { w.embed.pane_shortfall.set(shortfall); }
     let blocks = super::blocks::view(s, owner, focus, pane, grid);
     let expand = (!s.fx_expanded && s.chains.windows.is_empty()).then(|| {
         crate::kit::ghost_button("fx-expand-chain", crate::kit::icon::FULL_SCREEN, 28.0, "Expand FX chain")
             .on_press(|s: &mut State| s.fx_expanded = true)
     });
-    let buttons = row().w_full().gap(5.).center_y().child(add.h(ACTION_H).px(6.).grow(1.)).child(rigs.h(ACTION_H).px(8.)).child(routing);
+    let title = row().min_w(0.).center_y().gap(7.)
+        .children(track.map(|t| el().size(3., 14.).radius(1.5).fill(track_rgb(t.color))))
+        .children((name.is_empty() || pane >= 292. || kind != "FX Chain").then(|| text(kind).font(NAME).color(TEXT_2())))
+        .children((!name.is_empty() && (pane >= 292. || kind != "FX Chain")).then(|| text("/").font(BODY).color(FAINT())))
+        .child(text(name.clone()).font(NAME).color(TEXT()).min_w(0.).grow(1.).truncate().help(name));
+    let buttons = row().w_full().gap(4.).center_y()
+        .child(add.h(action_h).grow(1.)).child(rigs.h(action_h)).child(routing.h(action_h));
+    let (rack_header, buttons, editor_title) = if shallow {
+        (None, buttons.key("fx-rack-header").children(power), Some(title.w(130.)))
+    } else {
+        let header = row().key("fx-rack-header").w_full().h(action_h).center_y().gap(7.)
+            .child(title.grow(1.)).children(power);
+        (Some(header), buttons, None)
+    };
     let strip = focus.map(|slot| super::fx_strip::controls(s, owner, slot));
-    let content = row().gap(8.).min_h(28.).center_y().child(title).child(el().grow(1.)).children(strip);
+    let content = row().gap(8.).min_h(28.).center_y().children(editor_title)
+        .children(monitor.map(|pair| col().gap(4.).child(super::monitor_fx::selector(s, pair))
+            .child(crate::kit::caption("Playback only"))))
+        .children(super::fx_chain::breadcrumb(s, owner))
+        .children(super::rigs::naming(s))
+        .child(el().grow(1.)).children(strip);
     let content = if width - pane < 820. {
         crate::kit::scroll_bar_x(row().grow(1.).min_w(0.).scroll_x().pb(6.).child(content))
     } else { content.grow(1.) };
     let header = row().key("fx-header").w_full().gap(8.).center_y().child(content).children(expand);
     let blocks = if s.device_hover == Some(target) { blocks.radius(10.0).fill(CYAN().alpha(0.05)).border(1.5, CYAN().alpha(0.6)) } else { blocks };
-    let chain = col().key("fx-blocks").w(pane).min_w(pane).min_h(0.).gap(GAP)
-        .child(buttons).child(super::devices::target(blocks.grow(1.), target));
+    let chain = col().key("fx-blocks").w(pane).min_w(pane).min_h(0.).gap(gap)
+        .children(rack_header).child(buttons).child(super::devices::target(blocks.grow(1.), target));
     let tools = col().grow(1.).min_h(0.).min_w(0.).gap(8.)
         .child(super::devices::target(header, target))
         .children((owner.is_none() && s.fx_path(None).is_empty()).then(|| super::mastering::header(s)))
@@ -1054,9 +1075,18 @@ mod tests {
             let mut t = 1.0;
             let check = |rt: &rune_ui::Runtime<State>| {
                 let [x, y, w, h] = crate::cursor::rect(rt, "fx-blocks");
+                let mut previous = (x, y);
+                for key in ["fx-add", "fx-rigs", "fx-routing", "fx-chain-power"] {
+                    let [left, top, width, height] = crate::cursor::rect(rt, key);
+                    assert!(left >= x && left + width <= x + w + 1. && top >= y && top + height <= y + h);
+                    assert!(left >= previous.0 || top + height <= previous.1, "{size:?} {key} overlaps the previous control");
+                    previous = (left + width, top);
+                }
                 let key = if rt.state.fx_expanded { "block-2" } else { "block-0" };
                 let [_, top, _, height] = crate::cursor::rect(rt, key);
-                assert!(top >= y && top + height <= y + h, "{size:?} node {top}+{height}, viewport {y}+{h}");
+                let [_, viewport, _, room] = crate::cursor::rect(rt, "fx-flow");
+                assert!(top >= viewport && top + height + 4. <= viewport + room,
+                    "{size:?} node {top}+{height}, viewport {viewport}+{room}");
                 let [editor_x, editor_y, _, editor_h] = crate::cursor::rect(rt, "fx-editor");
                 assert!(x + w <= editor_x);
                 assert!(y < editor_y && (y + h - editor_y - editor_h).abs() <= 1.0);

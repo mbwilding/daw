@@ -110,6 +110,7 @@ The test runs at 44.1 kHz with 128, 256, 512 and 1,024 frames. To compare a ligh
 
 ### FX chains and plugin management
 
+- [x] Move All FX to the rack header and show bypass in the Input row. Verify that audio continues, waveforms stop and resume, and individual switches and node positions stay in place.
 - [x] Use the same targets for picking, moving and copying effects. Check serial gaps, parallel lanes and shared inserts before splits and after joins.
 - [x] Drag a lane’s Join to a downstream effect or Output. Check level, pins, plugin state and undo with nested containers and hosted plugins.
 - [x] Mirror split and join curves. Show a single signal after the mix and verify clipping and cancellation without allocating on the audio thread.

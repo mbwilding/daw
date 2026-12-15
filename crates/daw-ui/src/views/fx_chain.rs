@@ -383,7 +383,7 @@ pub(crate) fn chain_bypass(s: &State, owner: Option<TrackId>) -> Option<bool> {
     s.project.chain_bypass(owner)
 }
 
-fn toggle_chain(s: &mut State, owner: Option<TrackId>) {
+pub(super) fn toggle_chain(s: &mut State, owner: Option<TrackId>) {
     if let Some(bypass) = chain_bypass(s, owner) {
         s.edit("Toggle chain bypass", daw_core::Edit::ChainBypass { owner, bypass: !bypass });
     }
@@ -402,6 +402,23 @@ pub(super) fn strip_power(owner: Option<TrackId>, bypass: bool, empty: bool) -> 
                 toggle_chain(s, None);
             }
         })
+}
+
+/// The fixed-width rack switch stays in place when its label changes.
+pub(super) fn rack_switch(s: &State, owner: Option<TrackId>) -> Option<El> {
+    let bypass = chain_bypass(s, owner)?;
+    if !bypass && s.project.chain_of(owner)?.is_empty() { return None; }
+    let (label, accent, hint) = if bypass {
+        ("Bypassed", AMBER(), "Enable the entire FX chain with the existing plugin switches")
+    } else {
+        ("All FX", TEAL(), "Bypass the entire FX chain without changing individual plugins")
+    };
+    Some(row().key("fx-chain-power").size(92., 25.).radius(6.).gap(8.).center()
+        .fill(accent.alpha(0.10)).border(1., accent.alpha(0.34)).hover_fill(accent.alpha(0.19))
+        .role("switch").checked(!bypass).focusable(true).press_on_return().label("All FX").help(hint)
+        .child(super::fx_kit::power_light(true, accent))
+        .child(text(label).font(SMALL).color(accent_text(accent)))
+        .on_press(move |s: &mut State| toggle_chain(s, owner)))
 }
 
 pub fn chain_switch(s: &State, owner: Option<TrackId>, key: &str) -> Option<El> {

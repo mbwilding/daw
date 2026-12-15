@@ -466,7 +466,11 @@ Open master FX to see the same chain on the left as on a track. Loudness, peak, 
 
 Each floating FX chain stays with the track, input, take or master you opened it from. Click FX again to bring that chain forward. You can keep several chains open at the same time.
 
-Audio flows from **Input** at the top to **Output** at the bottom. Click an effect to edit it or double-click to open its window. The dot controls bypass. The selected effect’s toolbar holds Mix, Pins, presets and automation. Waves on the connections show signal direction and level. Red marks peaks at or above 0 dBFS after cable gain.
+Audio flows from **Input** at the top to **Output** at the bottom. Click an effect to edit it or double-click to open its window. Use the dot on a node or beside **Mix** to bypass just that effect. The selected effect’s toolbar also holds Pins, presets and automation.
+
+Click **All FX** in the rack header to bypass a track, master or monitor chain. The rack dims, the **Input** row turns amber and the waveforms stop. You can still change individual switches. Click **Enable** in the Input row or **Bypassed** in the header to resume with those switches in place.
+
+Moving waveforms show signal direction and level. Red marks peaks at or above 0 dBFS after cable gain.
 
 | Goal | How to do it |
 | --- | --- |

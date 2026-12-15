@@ -266,15 +266,21 @@ fn accepts_block(s: &State, owner: Option<TrackId>, p: &DragPayload) -> bool {
     local::<BlockDrag>(s, owner, p).is_some() || p.downcast_ref::<super::devices::DeviceDrag>().is_some()
 }
 
-fn block(s: &State, g: &Grid, owner: Option<TrackId>, k: usize, f: &FxSlot, focused: bool) -> El {
-    let color = tint(f);
+fn block(s: &State, g: &Grid, owner: Option<TrackId>, k: usize, f: &FxSlot, focused: bool, bypassed: bool) -> El {
+    // Dim the signal path independently of each insert's stored power state.
+    let color = if bypassed { tint(f).mix(BG(), 0.60) } else { tint(f) };
     let on = !f.bypass;
     let power = power_switch(format!("block-on-{k}"), f, 20.)
         .on_press(move |s: &mut State| toggle_bypass(s, owner, k));
     let bw = g.bw;
     let (detail, issue) = subtitle(s, f);
     let top = (g.bh - 20.) / 2.;
-    let meter = el().absolute(8.0, g.bh - 4.0).h(2.0).w(bw - 16.0).radius(1.5).fill(fg(0.06)).child(el().h_full().w_full().radius(1.5).fill(color.alpha(if on { 0.9 } else { 0.25 })).live_w_frac(level(s, From::Slot(k))));
+    let meter = (on && !bypassed && s.inactive_chain(owner).is_none()).then(|| {
+        el().key(format!("block-meter-{k}")).absolute(8., g.bh - 4.).h(2.).w(bw - 16.).radius(1.5)
+            .fill(fg(0.06)).child(el().h_full().w_full().radius(1.5).fill(color.alpha(0.9))
+                .live_w_frac(level(s, From::Slot(k))))
+    });
+    let ink = if !on { FAINT() } else if bypassed { DIM() } else { TEXT() };
     let hovered = s.fx_drop == Some((owner, Place::Beside(k)));
     let join_target = is_join_target(s, owner, Some(k));
     let accepting = g.wiring || join_target;
@@ -293,7 +299,7 @@ fn block(s: &State, g: &Grid, owner: Option<TrackId>, k: usize, f: &FxSlot, focu
         .help(format!("{}{detail} · Click to edit, double-click to open. {hint}", f.name))
         .child(row().gap(4.0).center_y().child(power)
             .children(issue.then(|| text("!").font(BODY).color(AMBER_TEXT())))
-            .child(text(f.name.clone()).font(BODY).color(if on { TEXT() } else { FAINT() }).truncate().grow(1.0).min_w(0.0))
+            .child(text(f.name.clone()).font(BODY).color(ink).truncate().grow(1.0).min_w(0.0))
             .children(oversample_badge(f))
             .child(row().key(format!("block-remove-{k}")).size(18., 18.).center().radius(5.)
                 .group_opacity(0., 1.).group_focus_within(format!("block-{k}"))
@@ -301,7 +307,7 @@ fn block(s: &State, g: &Grid, owner: Option<TrackId>, k: usize, f: &FxSlot, focu
                 .focusable(true).press_on_return().hover_fill(hex(0xD43C45).alpha(0.9))
                 .child(crate::kit::icon::CLOSE.el(12., TEXT_2()))
                 .on_press(move |s: &mut State| remove(s, owner, k))))
-        .children(s.inactive_chain(owner).is_none().then_some(meter))
+        .children(meter)
         .on_press(move |s: &mut State| { s.routing = None; s.fx_focus = Some(k); })
         .focusable(true)
         // Delete removes the selected block and leaves arranger items alone.
@@ -573,9 +579,28 @@ fn io_node(key: &str, label: &str, x: f32, y: f32, w: f32) -> El {
     row().key(key).absolute(x, y).size(w, IO).hover_fill(fg(0.06)).pl(10.0).center_y().radius(10.0).fill(fg(0.03)).border(1.0, fg(0.08)).child(text(label).font(TINY).color(DIM()))
 }
 
+/// Keep the input and routing pin at the same height when the chain is
+/// bypassed. The whole row is a target so Enable is easy to reach.
+fn bypassed_input(owner: Option<TrackId>, width: f32) -> El {
+    let compact = width < 220.;
+    row().key("blocks-in").absolute(IO_PAD, IO_PAD).size(width, IO)
+        .gap(if compact { 4. } else { 8. }).center_y().pl(if compact { 7. } else { 10. }).pr(4.).radius(7.)
+        .fill(AMBER().alpha(0.085)).border(1., AMBER().alpha(0.28)).hover_fill(AMBER().alpha(0.16))
+        .role("button").focusable(true).press_on_return().label("Enable bypassed FX chain")
+        .help("Enable the entire FX chain and keep the individual plugin switches")
+        .child(text("Input").font(TINY).color(AMBER_TEXT()))
+        .child(el().size(1., 11.).fill(AMBER().alpha(0.34)))
+        .child(text(if compact { "Bypassed" } else { "FX chain bypassed" })
+            .font(if compact { TINY } else { SMALL }).color(AMBER_TEXT()).grow(1.).min_w(0.).truncate())
+        .child(row().key("fx-chain-enable").px(if compact { 6. } else { 8. }).h(16.).center()
+            .fill(AMBER().alpha(0.14)).radius(5.).child(text("Enable").font(TINY).color(AMBER_TEXT())))
+        .on_press(move |s: &mut State| super::fx_chain::toggle_chain(s, owner))
+}
+
 /// Draw the same board that the panel measured for its scroll viewport.
 pub fn view(s: &State, owner: Option<TrackId>, focus: Option<usize>, pane: f32, g: Grid) -> El {
     let chain = s.chain(owner);
+    let bypassed = super::fx_chain::chain_bypass(s, owner) == Some(true);
     let [w, h] = size(&g);
 
     let tone = |f| match f {
@@ -604,13 +629,15 @@ pub fn view(s: &State, owner: Option<TrackId>, focus: Option<usize>, pane: f32, 
     let mut board = el().key("blocks").size(w, h).min_w(w).min_h(h);
     for band in &g.bands {
         let color = tint(&chain[band.tint]);
+        let color = if bypassed { color.mix(BG(), 0.65) } else { color };
         board = board.child(el().absolute(band.x, band.y).size(band.width, band.height)
             .radius(10.).fill(color.alpha(0.035)).border(1., color.alpha(0.11)));
     }
-    board = board.child(canvas(sh).absolute(0.0, 0.0).size(w, h));
+    board = board.child(canvas(sh).opacity(if bypassed { 0.42 } else { 1. }).absolute(0.0, 0.0).size(w, h));
     // The engine publishes a single watched chain. Inactive windows must
     // neither consume its waveforms nor overwrite the watched cable mapping.
-    let watching = s.inactive_chain(owner).is_none();
+    let active = s.inactive_chain(owner).is_none();
+    let watching = active && !bypassed;
     // A container has no independent output probe after flattening. Do
     // not show the entire bus's mix on that container's return.
     let nested = !s.fx_path(owner).is_empty();
@@ -636,10 +663,10 @@ pub fn view(s: &State, owner: Option<TrackId>, focus: Option<usize>, pane: f32, 
             offset += curve_length([a, b, c, d]);
         }
     }
-    if watching { s.lives.cable_count.set(count); }
+    if active { s.lives.cable_count.set(count); }
     let strip = pane - 2. * IO_PAD - 14.;
     let input = el().w_full().h(IO_PAD + IO)
-        .child(io_node("blocks-in", "Input", IO_PAD, IO_PAD, strip))
+        .child(if bypassed { bypassed_input(owner, strip) } else { io_node("blocks-in", "Input", IO_PAD, IO_PAD, strip) })
         .children(g.wiring.then(|| port("blocks-in-port", CYAN(), From::Input, owner).absolute(strip * 0.5 + IO_PAD - 7., IO_PAD + IO - 7.)));
     let join = is_join_target(s, owner, None);
     let output = el().w_full().h(IO_PAD + IO).child(
@@ -665,7 +692,7 @@ pub fn view(s: &State, owner: Option<TrackId>, focus: Option<usize>, pane: f32, 
     );
     for (k, f) in chain.iter().enumerate() {
         let [x, y] = block_xy(&g, g.at[k]);
-        board = board.child(block(s, &g, owner, k, f, focus == Some(k)).absolute(x, y));
+        board = board.child(block(s, &g, owner, k, f, focus == Some(k), bypassed).absolute(x, y));
         if g.wiring && g.incoming[k] > 1 {
             board = board.child(el().key(format!("merge-{k}")).absolute(x + g.bw * 0.5 - 5., y - 5.)
                 .size(10., 10.).radius(5.).fill(PANEL()).border(1.5, TEAL())

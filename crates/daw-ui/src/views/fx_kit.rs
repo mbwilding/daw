@@ -32,7 +32,7 @@ pub fn frame(s: &State, owner: Option<TrackId>, slot: usize, display: El, bar: E
         .h(HEAD_H)
         .gap(10.0)
         .center_y()
-        .children(s.chain(owner).get(slot).map(|f| super::blocks::power_switch("fx-editor-bypass".into(), f, 22.0)
+        .children(s.chain(owner).get(slot).filter(|_| s.chain_full(owner)).map(|f| super::blocks::power_switch("fx-editor-bypass".into(), f, 22.0)
             .on_press(move |s: &mut State| super::blocks::toggle_bypass(s, owner, slot))))
         .child(text(name).font(NAME).max_w(135.0).truncate().color(if bypass { FAINT() } else { TEXT() }))
         .child(if narrow { crate::kit::scroll_bar_x(row().key("fx-presets-scroll").grow(1.0).min_w(0.0).pb(10.0).scroll_x().child(presets)) } else { presets });

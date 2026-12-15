@@ -145,7 +145,9 @@ pub(super) fn layout(chain: &[FxSlot], width: impl FnOnce(usize) -> f32, height:
     let lanes = if custom { custom_lanes(&mut at, depth) } else { assign_lanes(&groups, &mut at) };
     let available = width(lanes);
     let bh = if height < 220. { 28. } else { 34. };
-    let gap = if wiring { 38. } else { 30. };
+    // In the smallest dock leave space below the first insert while still
+    // fitting the 22-point add target between adjacent nodes.
+    let gap = if wiring { 38. } else if height < 72. { 24. } else { 30. };
     let mut extra = vec![0_f32; depth + 1];
     let (mut splits, mut joins) = (Vec::new(), Vec::new());
     for group in &groups {
