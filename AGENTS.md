@@ -17,7 +17,13 @@
 - Expose edits and menu commands through the MCP schemas and typed tools. Run `cargo test --locked -p daw-core -p daw-ui -p daw` after changing project state, edits or MCP.
 - Record asset provenance in [the licensing review](docs/LICENSING.md). Follow [the capture guide](docs/CAPTURING.md) for gear captures.
 
-## Visual documentation
+## Documentation for every change
+
+- Review the final diff for documentation impact before committing or handing off any change. Include fixes, removals, renames, defaults, internal APIs, dependencies, build steps and CI workflows.
+- Search for affected terms and previous names across the root README, `docs/`, demo, examples, inline documentation and these instructions. Update all affected material in the same commit as the change. Remove obsolete instructions and keep the guide index, reference pages and screenshots in sync.
+- Verify changed instructions and examples against the implementation. Check links and anchors and run the relevant documentation checks. If the existing documentation remains accurate, briefly explain why in the handoff.
+
+### Visual documentation
 
 - Document each new or changed user-facing feature in its [view guide](docs/README.md). For a new window, add a guide and link it from the index.
 - Add or update a representative headless scene and its entry in `crates/xtask/src/screenshots.rs`. Follow [the capture guide](docs/SCREENSHOTS.md). Use portable demo content and keep personal paths, device names and third-party artwork out of captures.
