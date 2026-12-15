@@ -12,6 +12,7 @@ pub(crate) const WIDTH: f32 = 148.0;
 pub(crate) struct Tuner {
     window: Option<WindowHandle>,
     pinned: bool,
+    pub(crate) minimizing: bool,
     input: Meter,
     inserts: std::collections::HashMap<InsertKey, Insert>,
 }
@@ -319,7 +320,7 @@ fn expand(s: &mut State, tx: &mut Tx) {
     let mut options = WindowOptions::default();
     options.min_size = Some((380.0, 236.0));
     let spec = SharedWindowSpec::new("tuner-window", "Tuner", (564.0, 288.0), expanded)
-        .titlebar(rune_ui::Titlebar::new(52.0).own_frame(true))
+        .titlebar(crate::windows::titlebar(52.0))
         .options(options)
         .centered()
         .on_key_capture(|s, key, _| {
@@ -328,6 +329,7 @@ fn expand(s: &mut State, tx: &mut Tx) {
             true
         })
         .on_close(|s, _| {
+            s.tuner.minimizing = false;
             s.tuner.window = None;
             s.tuner.pinned = false;
         });
@@ -400,17 +402,18 @@ fn expanded(s: &State, cx: &mut Cx<State>) -> El {
     cx.titlebar_height(52.0 * s.settings.ui_zoom());
     let chrome = cx.chrome_insets();
     let header = row().window_drag().pl(chrome.leading).pr(chrome.trailing).w_full().center_y().gap(10.0)
-        .children(crate::windows::caption_strip(chrome, w, [24.0, 12.0]))
         .child(text(channel).font(NAME).color(TEXT_2()).grow(1.0).min_w(0.0).truncate())
         .child(text(format!("A4 {reference} Hz   \u{b1}{tolerance} ct")).font(SMALL).color(DIM()))
         .child(row().radius(7.0).fill(if pin { CYAN().alpha(0.18) } else { fg(0.04) })
             .child(kit::ghost_button("tuner-pin", PIN, crate::windows::CONTROL, if pin { "Unpin tuner" } else { "Pin tuner on top" })
-                .on_press(|s: &mut State| s.tuner.pin())));
+                .on_press(|s: &mut State| s.tuner.pin())))
+        .children(crate::windows::Caption::Tuner.view(cx));
     col().key("root").w_full().h_full().fill(BG()).px(24.0).py(12.0)
         .child(header)
         .child(display(s, &s.tuner.input, width, h, true, "Waiting for signal"))
         .on_window_focus(|s: &mut State, focused, _| {
-            if !focused && !s.tuner.pinned { s.tuner.close(); }
+            if !focused && !s.tuner.pinned && !s.tuner.minimizing { s.tuner.close(); }
+            if focused { s.tuner.minimizing = false; }
         })
 }
 
@@ -474,6 +477,8 @@ mod tests {
             rt.frame(0.0);
             rt.frame(0.1);
             let rect = |id: &str| crate::cursor::rect(&rt, id);
+            #[cfg(windows)]
+            crate::windows::assert_caption(&rt, "tuner-pin", size.0);
             let gauge = rect("tuner-large-gauge");
             let note = rect("tuner-large-note");
             let left = rect("tuner-raise");

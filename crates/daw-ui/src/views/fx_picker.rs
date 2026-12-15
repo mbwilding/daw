@@ -59,38 +59,44 @@ impl State {
     /// always use open_fx_picker, preserving the selected wire or container.
     pub(super) fn open_chain_button(&mut self, owner: Option<TrackId>, add_if_empty: bool, tx: &mut Tx) {
         if let Some(id) = owner { self.selected = Some(id); }
-        if self.chains.get(owner).is_some() {
-            self.activate_chain(owner);
-            self.show_dock(crate::app::Dock::Fx);
-            return;
+        let existing = self.chains.get(owner).is_some();
+        if !self.chains.windows.is_empty() { self.activate_chain(owner); }
+        if !existing {
+            self.fx_master = owner.is_none();
+            self.fx_extra = None;
+            self.fx_inside = None;
+            self.fx_focus = Some(0);
+            self.fx_replace = None;
+            self.fx_place = None;
         }
-        if !self.chains.windows.is_empty() {
-            if add_if_empty && self.project.chain_of(owner).is_some_and(|fx| fx.is_empty()) {
-                self.open_fx_picker(owner, tx);
-                return;
+        let fx = crate::app::Dock::Fx;
+        self.show_dock(fx);
+        // Open now so the first-insert picker belongs to the chain, even
+        // when the click originated in a separate mixer window.
+        if self.pending_panel == Some(fx) {
+            self.pending_panel = None;
+            self.float_panel(fx, Some(tx));
+        }
+        if add_if_empty && self.project.chain_of(owner).is_some_and(|fx| fx.is_empty()) {
+            let window = self.chains.get(owner).map(|w| w.key.clone());
+            if !self.fx_picker.as_ref().is_some_and(|p| p.owner == owner && p.window == window) {
+                self.open_picker_in(owner, window, tx);
             }
-            self.activate_chain(owner);
         }
-        self.fx_master = owner.is_none();
-        self.fx_extra = None;
-        self.fx_inside = None;
-        self.fx_replace = None;
-        self.fx_place = None;
-        let empty = add_if_empty && self.chain(owner).is_empty();
-        if !empty || (!self.separate_panels() && !self.is_floating(crate::app::Dock::Fx)) {
-            self.show_dock(crate::app::Dock::Fx);
-        }
-        if empty { self.open_fx_picker(owner, tx); }
     }
 
     pub fn open_fx_picker(&mut self, owner: Option<TrackId>, tx: &mut Tx) {
+        self.open_picker_in(owner, tx.window_key().map(str::to_string), tx);
+    }
+
+    fn open_picker_in(&mut self, owner: Option<TrackId>, window: Option<String>, tx: &mut Tx) {
+        if window.as_deref() == tx.window_key() { tx.focus("fx-picker-search", false); }
         self.fx_picker = Some(FxPicker {
-            owner, window: tx.window_key().map(str::to_string),
+            owner, window,
             replace: self.fx_replace.take(), place: self.fx_place.take(),
             routing: routing(self.chain(owner)), path: self.fx_path(owner).to_vec(),
             ..FxPicker::default()
         });
-        tx.focus("fx-picker-search", false);
     }
 
     fn close_fx_picker(&mut self) {
@@ -251,7 +257,7 @@ pub fn view(s: &State, p: &FxPicker, (window_w, window_h): (f32, f32)) -> El {
         .gap(10.0)
         .child(kit::field::search_with("fx-picker-search", &p.query, "Search effects and plugins",
             |s: &mut State| &mut s.fx_picker.get_or_insert_with(Default::default).query,
-            |input| input.on_input_change(|s: &mut State, tx: &mut Tx| {
+            |input| input.autofocus().on_input_change(|s: &mut State, tx: &mut Tx| {
                 if let Some(p) = &mut s.fx_picker { p.at = 0; }
                 tx.scroll_to("fx-picker-list", 0.0, 0.0);
             })))
@@ -361,6 +367,50 @@ mod tests {
         assert!(rt.state.project.monitor_fx[0].fx_bypass);
         assert!(!rt.state.project.master.fx_bypass && rt.state.project.master.fx.is_empty());
         assert!(!rt.state.history.dirty());
+    }
+
+    #[test]
+    fn empty_fx_buttons_open_distinct_windows_with_the_picker_inside() {
+        let mut s = State::new();
+        s.settings.panels_in_windows = Some(true);
+        s.add_track();
+        let track = s.project.tracks[0].id;
+        let mut rt = rune_ui::Runtime::new(s, |s, cx| {
+            if cx.window_key().is_some() {
+                crate::windows::window_view(s, cx, crate::app::Dock::Fx)
+            } else {
+                crate::app::view(s, cx)
+            }
+        }, (1600., 960.), rune_ui::Env::new(true, 1.));
+        let mut clock = 0.5;
+        rt.frame(0.);
+        for (owner, button) in [(None, "fx-master-row".to_string()), (Some(track), format!("fx-{}", track.0))] {
+            crate::cursor::click_with(&mut rt, button.as_str(), Default::default(), &mut clock);
+            let key = rt.state.chains.get(owner).unwrap().key.clone();
+            let picker = rt.state.fx_picker.as_ref().unwrap();
+            assert_eq!(picker.owner, owner);
+            assert_eq!(picker.window.as_ref(), Some(&key));
+            assert!(rt.elements().iter().all(|el| el.key.as_deref() != Some("fx-picker")));
+            rt.set_window_key(Some(&key));
+            clock += 0.2;
+            rt.frame(clock);
+            assert!(crate::cursor::rect(&rt, "fx-picker-search")[2] > 0.);
+            assert!(crate::cursor::rect(&rt, "fx-picker-scrim")[1] >= 38.);
+            rt.update(|s, tx| {
+                assert!(s.fx_picker_key(&KeyEvent { key: Key::Escape, mods: Default::default() }, tx));
+            });
+            clock += 0.2;
+            rt.frame(clock);
+            assert!(crate::cursor::rect(&rt, "fx-add")[2] > 0.);
+            rt.set_window_key(None);
+            clock += 0.2;
+            rt.frame(clock);
+        }
+        assert_eq!(rt.state.chains.windows.len(), 2);
+        rt.update(|s, tx| s.open_chain_button(None, false, tx));
+        assert_eq!(rt.state.fx_owner(), Some(None));
+        assert!(rt.state.fx_picker.is_none());
+        assert_eq!(rt.state.chains.windows.len(), 2);
     }
 
     #[test]

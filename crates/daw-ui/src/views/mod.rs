@@ -499,7 +499,7 @@ pub fn root(s: &State, z: Sizes) -> El {
         return col().key("root").w_full().h_full().fill(BG()).on_any_press(any_press)
             .children((z.chrome.height > 0.0).then(|| row().w_full().h(z.chrome.height).window_drag().fill(PANEL())
                 .pl(z.chrome.leading + 16.0).pr(z.chrome.trailing + 16.0).center_y()
-                .children(crate::windows::caption_strip(z.chrome, z.toolbar, [0.0; 2])).child(text(s.project.name.clone()).font(NAME).color(TEXT_2()).truncate())))
+                .child(text(s.project.name.clone()).font(NAME).color(TEXT_2()).grow(1.).min_w(0.).truncate()).children(z.caption.map(|max| crate::windows::Caption::Main.controls(max)))))
             .child(el().grow(1.0).min_h(0.0).w_full().child(editor))
             .children(s.fx_picker.as_ref().filter(|p| p.window.is_none()).map(|p| fx_picker::view(s, p, (z.toolbar, z.height))))
             .children(s.scan_progress.as_ref().map(|scan| scan_card(s, scan, 20.0)))

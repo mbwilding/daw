@@ -47,8 +47,15 @@ pub(crate) struct Window {
     title: String,
     handle: WindowHandle,
     pinned: bool,
+    minimizing: bool,
     #[cfg(windows)]
     native: crate::plugin_embed::Embedded,
+}
+
+pub(crate) fn minimizing(s: &mut State, tx: &Tx) {
+    if let Some(w) = s.popouts.iter_mut().find(|w| Some(w.key.as_str()) == tx.window_key()) {
+        w.minimizing = true;
+    }
 }
 
 pub(crate) fn prune(windows: &mut Vec<Window>, project: Option<&daw_core::Project>) {
@@ -102,7 +109,7 @@ pub(crate) fn launch(s: &mut State, panel: Panel, title: String, tx: &mut Tx) {
         _ => size,
     };
     let spec = SharedWindowSpec::new(key.clone(), title.clone(), size, view)
-        .titlebar(rune_ui::Titlebar::new(60.0).own_frame(true))
+        .titlebar(crate::windows::titlebar(60.0))
         .options(options)
         .centered()
         .on_key_capture(|s, e, tx| {
@@ -132,6 +139,7 @@ pub(crate) fn launch(s: &mut State, panel: Panel, title: String, tx: &mut Tx) {
         title,
         handle,
         pinned: false,
+        minimizing: false,
         #[cfg(windows)]
         native: {
             let mut surface = crate::plugin_embed::Embedded::default();
@@ -278,7 +286,6 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
         .h(36.)
         .gap(8.)
         .center_y()
-        .children(crate::windows::caption_strip(chrome, width, [12.0, 12.0]))
         .children(bypass)
         .child(text(window.title.clone()).font(NAME).color(TEXT_2()).grow(1.).min_w(0.).truncate())
         .child(row().radius(7.).fill(if pinned { CYAN().alpha(0.2) } else { fg(0.05) }).child(
@@ -288,7 +295,8 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
                     w.handle.set_always_on_top(w.pinned);
                 }
             }),
-        ));
+        ))
+        .children(crate::windows::Caption::Inspector.view(cx));
     let content = match &window.panel {
         #[cfg(windows)]
         Panel::Plugin { key, .. } => native_editor(window, *key),
@@ -317,8 +325,9 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
         .child(bar)
         .child(row().grow(1.).min_h(0.).items_stretch().child(content))
         .on_window_focus(move |s: &mut State, focused, _| {
-            if !focused && let Some(w) = s.popouts.iter().find(|w| w.key == key && !w.pinned && !w.panel.persistent()) {
-                w.handle.close();
+            if let Some(w) = s.popouts.iter_mut().find(|w| w.key == key) {
+                if focused { w.minimizing = false; }
+                else if !w.minimizing && !w.pinned && !w.panel.persistent() { w.handle.close(); }
             }
         })
 }
@@ -371,6 +380,7 @@ mod tests {
         rt.set_window_key(Some(&name));
         rt.frame(0.);
         rt.frame(0.1);
+        crate::windows::assert_caption(&rt, "inspector-pin", frame_size((826., 252.)).0);
         let [_, y, _, h] = crate::cursor::rect(&rt, "inspector-power");
         assert!(y + h <= crate::cursor::rect(&rt, "native-viewport")[1]);
         let mut t = 0.2;
@@ -400,6 +410,8 @@ mod tests {
             rt.frame(0.);
             rt.frame(0.1);
             let mut t = 0.2;
+            #[cfg(windows)]
+            crate::windows::assert_caption(&rt, "inspector-pin", panel.size().0);
             crate::cursor::click_with(&mut rt, "inspector-pin", Default::default(), &mut t);
             rt.window_focus(false);
             assert!(rt.state.popouts[0].pinned);

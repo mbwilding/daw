@@ -351,28 +351,6 @@ fn editing_tools(s: &State, pad: f32) -> El {
             }))))
 }
 
-/// Keep the painted controls and pointer targets inside the same compact strip.
-/// Rune retains window dragging and resizing, with its native buttons disabled.
-fn caption(maximized: bool) -> El {
-    let button = |key: &str, label: &'static str, glyph: El| {
-        row().key(key).size(CONTROL, CONTROL).center().role("button").label(label).help(label)
-            .focusable(true).press_on_return().hover_fill(fg(0.12)).child(glyph)
-    };
-    let stroke = TEXT_2();
-    let square = || el().size(10., 10.).radius(1.5).border(1., stroke);
-    let maximize = if maximized {
-        el().size(13., 13.).child(square().absolute(3., 0.)).child(square().absolute(0., 3.).fill(PANEL()))
-    } else { square() };
-    let divider = || el().size(1., 14.).fill(fg(0.10));
-    row().key("main-caption").center_y().radius(7.).clip_rounded(7.).fill(fg(0.05))
-        .child(button("main-minimize", "Minimize", el().size(10., 1.).fill(stroke)).on_press(|_: &mut State, tx: &mut Tx| tx.minimize()))
-        .child(divider())
-        .child(button("main-maximize", if maximized { "Restore" } else { "Maximize" }, maximize).on_press(|_: &mut State, tx: &mut Tx| tx.toggle_maximized()))
-        .child(divider())
-        .child(button("main-close", "Close", crate::kit::icon::CLOSE.el(15., stroke)).hover_fill(hex(0xD43C45).alpha(0.85))
-            .on_press(|s: &mut State, tx: &mut Tx| if s.request_exit() == rune_ui::CloseResponse::Close { tx.quit(); }))
-}
-
 pub fn view(s: &State, total: f32, chrome: rune_ui::ChromeInsets, menu_width: Option<f32>, maximized: Option<bool>) -> El {
     let width = total - chrome.leading - chrome.trailing - if maximized.is_some() { 3. * CONTROL + 2. + 12. } else { 0. };
     let tuner = !s.settings.hide_tuner;
@@ -404,13 +382,12 @@ pub fn view(s: &State, total: f32, chrome: rune_ui::ChromeInsets, menu_width: Op
     let head = row().key("toolbar-head").w_full().window_drag()
         .pl(pad + chrome.leading).pr(pad + chrome.trailing).py(5.0)
         .center_y().gap(if compact { 8.0 } else { 12.0 })
-        .children(crate::windows::caption_strip(chrome, total, [0.0; 2]))
         .child(brand.key("project-title")).child(menu_bar(full, padding)).child(el().grow(1.0))
         .children((!stacked).then(|| transport(s)))
         .children((!stacked).then(|| time(s, compact)))
         .children((!tuner_below).then(|| crate::tuner::view(s)).flatten())
         .child(el().grow(1.0)).children(crate::views::collab::pill(s))
-        .child(super::monitor_fx::button(s).h(CONTROL)).child(status(s, summarize, compact)).children(maximized.map(caption));
+        .child(super::monitor_fx::button(s).h(CONTROL)).child(status(s, summarize, compact)).children(maximized.map(|max| crate::windows::Caption::Main.controls(max)));
     col().key("toolbar").w_full()
         .gap(2.0).fill(PANEL().alpha(0.78)).backdrop_blur(crate::theme::blur(18.0)).child(head)
         .children(stacked.then(|| crate::kit::scroll_bar_x(row().key("transport-row").w_full().px(pad).pb(5.0).center_y().gap(8.0).scroll_x()
@@ -524,13 +501,13 @@ mod tests {
             rt.set_chrome_insets(chrome);
             rt.frame(0.);
             rt.frame(0.016);
-            let [left, y, w, h] = crate::cursor::rect(&rt, "main-caption");
+            let [left, y, w, h] = crate::cursor::rect(&rt, "window-caption");
             let margin = crate::cursor::rect(&rt, "project-title")[0];
             assert!((width - left - w - margin).abs() < 1.);
             let [x, _, status, _] = crate::cursor::rect(&rt, "status");
             assert!(x + status < left);
             assert_eq!((w, h), (CONTROL * 3. + 2., CONTROL));
-            for (i, key) in ["main-minimize", "main-maximize", "main-close"].iter().enumerate() {
+            for (i, key) in ["window-minimize", "window-maximize", "window-close"].iter().enumerate() {
                 assert_eq!(crate::cursor::rect(&rt, key), [left + i as f32 * (CONTROL + 1.), y, CONTROL, CONTROL]);
             }
         }
@@ -550,15 +527,6 @@ mod tests {
             let [x, _, w, _] = crate::cursor::rect(&rt, "status");
             assert!(x + w <= width - trailing + 1.0, "status at {x} + {w} for {width}");
             assert!(crate::cursor::rect(&rt, "project-title")[0] >= leading);
-            if cfg!(windows) && trailing > 0.0 {
-                let [left, _, width_of_buttons, height] = crate::cursor::rect(&rt, "caption-strip");
-                assert_eq!(height, CONTROL);
-                assert_eq!((left, width_of_buttons), (width - trailing, trailing));
-                for (key, boundary) in [("caption-first", 1.0), ("caption-second", 2.0)] {
-                    let [x, ..] = crate::cursor::rect(&rt, key);
-                    assert!((x - left - boundary * trailing / 3.0).abs() < 1.0);
-                }
-            }
             for key in ["project-title", "play-rate", "status", "record"] {
                 let (x, y) = crate::cursor::middle(&rt, key);
                 rt.pointer_move(x, y);

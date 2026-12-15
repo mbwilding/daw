@@ -126,6 +126,8 @@ Captured December 14, 2026. Check items off after verifying the behavior. Start 
 
 - [x] Add system-level Monitor FX per device and physical output pair. Provide a separate master button and the track FX editor. Verify independent routing, recording and render exclusion, tab switching, persistence and settings search.
 - [x] Switch Monitor FX outputs in place, preserving the window and pin state.
+- [x] Open empty master and track FX in their own chain windows with the first-insert picker.
+- [x] Share compact caption buttons across all DAW windows.
 - [x] Move Monitor FX to the audio toolbar and identify active output pairs.
 - [x] Remember master output pairs per device and show compact custom names without an Out prefix.
 - [x] Add content-only fullscreen for floating panels including video.

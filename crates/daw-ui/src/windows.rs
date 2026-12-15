@@ -15,21 +15,61 @@ thread_local! {
 
 pub(crate) const CONTROL: f32 = 28.0;
 
-/// One continuous background with dividers at the native hit boundaries.
-/// Rune owns the full hit boxes, Snap Layouts, restore glyph and red close hover.
-pub(crate) fn caption_strip(chrome: rune_ui::ChromeInsets, width: f32, inset: [f32; 2]) -> Option<El> {
-    if !cfg!(windows) || chrome.trailing <= 0.0 || chrome.height <= 0.0 {
-        return None;
+pub(crate) fn titlebar(height: f32) -> rune_ui::Titlebar {
+    rune_ui::Titlebar::new(height).own_frame(true).controls(!cfg!(windows))
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum Caption {
+    Main,
+    Panel(Panel),
+    Tuner,
+    Inspector,
+}
+
+impl Caption {
+    pub(crate) fn view(self, cx: &Cx<State>) -> Option<El> {
+        (cfg!(windows) && !cx.is_full_screen()).then(|| self.controls(cx.is_maximized()))
     }
-    let cell = chrome.trailing / 3.0;
-    let side = (cell.min(chrome.height) - 6.0).clamp(0.0, CONTROL);
-    let x = width - inset[0] - chrome.trailing;
-    let y = (chrome.height - side) * 0.5 - inset[1];
-    let divider = (side * 0.5).round();
-    Some(row().key("caption-strip").absolute(x, y).size(chrome.trailing, side)
-        .radius(7.0).fill(fg(0.045)).border(1.0, fg(0.08))
-        .children([("caption-first", 1.0), ("caption-second", 2.0)].map(|(key, i)| el().key(key).absolute(i * cell, (side - divider) * 0.5)
-            .size(1.0, divider).fill(fg(0.12)))))
+
+    /// Keep the painted controls and pointer targets inside the same compact strip.
+    /// Rune retains window dragging and resizing, with its native buttons disabled.
+    pub(crate) fn controls(self, maximized: bool) -> El {
+        let button = |key: &str, label: &'static str, glyph: El| {
+            row().key(key).size(CONTROL, CONTROL).center().role("button").label(label).help(label)
+                .focusable(true).press_on_return().hover_fill(fg(0.12)).child(glyph)
+        };
+        let stroke = TEXT_2();
+        let square = || el().size(10., 10.).radius(1.5).border(1., stroke);
+        let maximize = if maximized {
+            el().size(13., 13.).child(square().absolute(3., 0.)).child(square().absolute(0., 3.).fill(PANEL()))
+        } else { square() };
+        let divider = || el().size(1., 14.).fill(fg(0.10));
+        row().key("window-caption").center_y().radius(7.).clip_rounded(7.).fill(fg(0.05))
+            .child(button("window-minimize", "Minimize", el().size(10., 1.).fill(stroke)).on_press(move |s: &mut State, tx: &mut Tx| {
+                // Minimizing a transient inspector also sends focus loss.
+                match self {
+                    Self::Tuner => s.tuner.minimizing = true,
+                    Self::Inspector => crate::popout::minimizing(s, tx),
+                    _ => {}
+                }
+                tx.minimize();
+            }))
+            .child(divider())
+            .child(button("window-maximize", if maximized { "Restore" } else { "Maximize" }, maximize).on_press(|_: &mut State, tx: &mut Tx| tx.toggle_maximized()))
+            .child(divider())
+            .child(button("window-close", "Close", crate::kit::icon::CLOSE.el(15., stroke)).hover_fill(hex(0xD43C45).alpha(0.85))
+                .on_press(move |s: &mut State, tx: &mut Tx| match self {
+                    Self::Main => if s.request_exit() == CloseResponse::Close { tx.quit(); },
+                    Self::Panel(p) => {
+                        // close_window bypasses on_close_request. Run the same cleanup
+                        // as Alt+F4 before destroying a host with native plugin children.
+                        let close = if p == Panel::Fx { crate::chain_windows::close_request } else { close_request_for(p) };
+                        if close(s, tx) == CloseResponse::Close { tx.close_window(); }
+                    }
+                    Self::Inspector | Self::Tuner => tx.close_window(),
+                }))
+    }
 }
 
 /// Keep the main window's handle, from `App::on_window`.
@@ -186,7 +226,7 @@ impl State {
             let next = self.docked().next().unwrap_or(p);
             self.dock = next;
         }
-        let Some(tx) = tx.filter(|_| crate::app::windowed()) else { return };
+        let Some(tx) = tx.filter(|_| crate::app::windowed() || (p == Panel::Fx && self.separate_panels())) else { return };
         let mut options = WindowOptions::default();
         options.min_size = Some((360.0, 220.0));
         if let Some(f) = self.settings.frames.get(&p).filter(|f| on_screen(f)) {
@@ -203,7 +243,7 @@ impl State {
             return;
         }
         let spec = SharedWindowSpec::new(key(p), format!("{} · daw", p.name()), p.window_size(), view_for(p))
-            .titlebar(rune_ui::Titlebar::new(38.0).own_frame(true))
+            .titlebar(crate::windows::titlebar(38.0))
         .options(options)
             .on_key(crate::app::on_key)
             .on_key_capture(crate::app::on_key_capture)
@@ -522,7 +562,6 @@ pub fn window_view(s: &State, cx: &mut Cx<State>, p: Panel) -> El {
     let pinned = chain.map_or_else(|| s.pinned_panels.contains(&p), |w| w.pinned);
     let bar = row().window_drag().w_full()
         .key("window-bar")
-        .children(caption_strip(chrome, cx.window_size().0, [0.0; 2]))
         .h(38.0)
         .pl(14.0 + chrome.leading).pr(8.0 + chrome.trailing)
         .gap(8.0)
@@ -558,9 +597,16 @@ pub fn window_view(s: &State, cx: &mut Cx<State>, p: Panel) -> El {
             } else {
                 s.dock_panel(p);
             }
-        }));
-    let picker = s.fx_picker.as_ref().filter(|f| f.window.as_deref() == cx.window_key()).map(|f| crate::views::fx_picker::view(s, f, cx.window_size()));
-    el().key("root").w_full().h_full().fill(BG()).child(col().w_full().h_full().children((!full).then_some(bar)).children((!full).then(kit::hairline)).child(col().grow(1.0).min_h(0.0).child(body))).children(picker)
+        }))
+        .children(Caption::Panel(p).view(cx));
+    // Keep the window controls live while choosing the first insert.
+    let picker = s.fx_picker.as_ref().filter(|f| f.window.as_deref() == cx.window_key()).map(|f| {
+        let (w, h) = cx.window_size();
+        let size = (w, if full { h } else { h - 39. });
+        crate::views::fx_picker::view(s, f, size).modal_scope("panel-content")
+    });
+    let content = col().key("panel-content").grow(1.0).min_h(0.0).child(body).children(picker);
+    el().key("root").w_full().h_full().fill(BG()).child(col().w_full().h_full().children((!full).then_some(bar)).children((!full).then(kit::hairline)).child(content))
         .on_window_focus(move |s: &mut State, focused, _| { if focused && let Some(o) = owner { s.activate_chain(o); } })
 }
 
@@ -613,9 +659,38 @@ fn confirm_name(s: &mut State) {
     }
 }
 
+#[cfg(all(test, windows))]
+pub(crate) fn assert_caption(rt: &rune_ui::Runtime<State>, neighbor: &str, width: f32) {
+    let [x, _, w, _] = crate::cursor::rect(rt, neighbor);
+    let [left, _, size, h] = crate::cursor::rect(rt, "window-caption");
+    assert!(x + w < left && left + size < width);
+    assert_eq!((size, h), (CONTROL * 3. + 2., CONTROL));
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(windows)]
+    #[test]
+    fn caption_closes_only_its_own_panel_or_chain() {
+        for p in [Panel::Video, Panel::Fx] {
+            let mut rt = rune_ui::Runtime::new(State::new(), view_for(p), (360., 320.), rune_ui::Env::new(true, 1.));
+            rt.update(|s, tx| {
+                s.settings.floating.push(Panel::Video);
+                s.float_chain(None, Default::default(), tx);
+            });
+            let name = if p == Panel::Video { key(p) } else { rt.state.chains.get(None).unwrap().key.clone() };
+            rt.set_window_key(Some(&name));
+            rt.frame(0.);
+            rt.frame(0.1);
+            assert_caption(&rt, "window-dock", 360.);
+            let mut time = 0.2;
+            crate::cursor::click_with(&mut rt, "window-close", Default::default(), &mut time);
+            assert_eq!(rt.state.is_floating(Panel::Video), p != Panel::Video);
+            assert_eq!(rt.state.chains.get(None).is_some(), p != Panel::Fx);
+        }
+    }
 
     #[test]
     fn video_fullscreen_fills_the_window_and_keeps_other_windows_independent() {
@@ -623,6 +698,8 @@ mod tests {
         rt.set_window_key(Some(&key(Panel::Video)));
         rt.frame(0.);
         let mut time = 0.1;
+        #[cfg(windows)]
+        assert_caption(&rt, "window-dock", 960.);
         crate::cursor::click_with(&mut rt, "window-fullscreen", Default::default(), &mut time);
         rt.set_full_screen(true);
         rt.frame(time + 0.1);

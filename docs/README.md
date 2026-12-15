@@ -131,7 +131,7 @@ The Media sidebar starts in the folder containing the opened project, including 
 
 Enter words in **Search media** to include its subfolders. DAW searches in the background and shows up to 400 matching files. Selecting a result keeps the filter in place. Use **Show in folder** to reveal the file or use its play button to preview it. The play button beside **Media** turns green when **Audition** is on and previews audio as you select it. This option starts off and applies across projects. Open projects from **File**.
 
-Click **FX** on a track or the master to open its chain. If the chain is empty, the plugin search opens immediately. Right-click **FX** to see an empty chain without starting a search. Use **+ Add** or a cable’s **+** to search for another effect. Move the pointer over a result or use the arrow keys to preview its saved editor picture. **Capture preview** opens an external editor in a separate background process and saves a picture without adding anything to your project. Search results show VST3 first, then CLAP, VST2 and the remaining formats. Click a result or press Enter to insert it. Right-click a plugin in the FX picker to capture or regenerate its preview. **Preferences > Plug-ins > Generate missing previews** processes supported external effects and instruments with no saved image. Canceling keeps completed captures.
+Click **FX** on a track or the master to open its chain. With separate windows enabled, each chain opens in its own window. An empty chain opens plugin search inside that window. Press **Escape** to dismiss search and keep the chain open. Right-click **FX** to see an empty chain without starting a search. Use **+ Add** or a cable’s **+** to search for another effect. Move the pointer over a result or use the arrow keys to preview its saved editor picture. **Capture preview** opens an external editor in a separate background process and saves a picture without adding anything to your project. Search results show VST3 first, then CLAP, VST2 and the remaining formats. Click a result or press Enter to insert it. Right-click a plugin in the FX picker to capture or regenerate its preview. **Preferences > Plug-ins > Generate missing previews** processes supported external effects and instruments with no saved image. Canceling keeps completed captures.
 
 In **FX Chain**, click a block to edit it in the panel. Double-click or press Enter on a focused block to open its editor in a separate window. Double-clicking a container opens its contents. The expand button beside **Add** opens the whole chain in a centered dialog. Click outside or press Escape to return to the dock.
 
@@ -255,6 +255,8 @@ Right-click a track's R for REAPER's record arm menu. The input is none, a mono 
 ## Mixer and routing
 
 ### Floating panels
+
+On Windows, the main window, floating panels, tuner and DAW-hosted plugin editors share the same minimize, maximize and close controls. Closing a floating window leaves the session open.
 
 Use the fullscreen button or **F11** in a floating panel to fill the screen with its content. **Escape** returns to the window. You can also double-click the picture in the floating Video panel.
 

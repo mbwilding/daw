@@ -40,6 +40,14 @@ impl Chains {
     }
 }
 
+pub(crate) fn close_request(s: &mut State, tx: &mut Tx) -> rune_ui::CloseResponse {
+    if let Some(i) = s.chains.windows.iter().position(|w| Some(w.key.as_str()) == tx.window_key()) {
+        s.remember_frames();
+        s.remove_chain_window(i, false);
+    }
+    rune_ui::CloseResponse::Close
+}
+
 impl State {
     pub(crate) fn inactive_chain(&self, owner: Owner) -> Option<&Chain> {
         if self.chains.active == Some(owner) { None } else { self.chains.get(owner) }
@@ -139,18 +147,11 @@ impl State {
         // Monitor windows can change pairs. Their custom titlebar shows the live pair.
         let title = if owner.and_then(TrackId::monitor_pair).is_some() { "Monitor FX".into() } else { self.chain_title(owner) };
         let spec = SharedWindowSpec::new(key.clone(), title, Dock::Fx.window_size(), |s, cx| crate::windows::window_view(s, cx, Dock::Fx))
-            .titlebar(rune_ui::Titlebar::new(38.).own_frame(true))
+            .titlebar(crate::windows::titlebar(38.))
             .options(options)
             .on_key(crate::app::on_key)
             .on_key_capture(crate::app::on_key_capture)
-            .on_close_request(|s, tx| {
-                // Detach native plugin children before the OS destroys the host.
-                if let Some(i) = s.chains.windows.iter().position(|w| Some(w.key.as_str()) == tx.window_key()) {
-                    s.remember_frames();
-                    s.remove_chain_window(i, false);
-                }
-                rune_ui::CloseResponse::Close
-            })
+            .on_close_request(close_request)
             .on_close(|s, tx| {
                 if let Some(i) = s.chains.windows.iter().position(|w| Some(w.key.as_str()) == tx.window_key()) {
                     s.remove_chain_window(i, false);
@@ -332,6 +333,8 @@ mod tests {
         rt.window_focus(true);
         rt.frame(0.1);
         let mut time = 0.2;
+        #[cfg(windows)]
+        crate::windows::assert_caption(&rt, "window-dock", 1080.);
         click_with(&mut rt, "block-1", Default::default(), &mut time);
         click_with(&mut rt, "window-pin", Default::default(), &mut time);
         assert!(rt.state.chains.get(owner).unwrap().pinned);
