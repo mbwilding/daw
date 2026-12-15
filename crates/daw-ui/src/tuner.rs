@@ -315,8 +315,9 @@ fn expand(s: &mut State, tx: &mut Tx) {
         .options(options)
         .centered()
         .on_created(crate::windows::own_popout)
-        .on_key_capture(|s, key, _| {
-            if key.key != rune_ui::Key::Escape { return false; }
+        .on_key_capture(|s, key, tx| {
+            if key.key != rune_ui::Key::Escape { return crate::app::transport_key(s, key, tx); }
+            if tx.text_focused() { return false; }
             s.tuner.close();
             true
         })

@@ -2123,9 +2123,13 @@ pub(crate) fn tick(s: &mut State, t: f64) -> bool {
         rebuild = true;
     }
     #[cfg(windows)]
-    if daw_engine::daw_host::take_editor_space() {
-        s.play_stop();
-        rebuild = true;
+    if let Some(key) = daw_engine::daw_host::take_editor_key() {
+        use daw_engine::daw_host::EditorKey;
+        let key = match key {
+            EditorKey::Space => Key::Text(" ".into()),
+            EditorKey::Enter => Key::Enter,
+        };
+        rebuild |= transport_key(s, &KeyEvent { key, mods: Default::default() }, &mut Tx::default());
     }
     let watch = s.watch_target();
     let (wanted, other) = (views::fx_view::analyzer_wanted(s), views::fx_view::other_target(s));
@@ -2389,13 +2393,22 @@ pub(crate) fn on_key_capture(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
         s.plugin_status.open = false;
         return true;
     }
-    if e.key == Key::Enter && e.mods == rune_ui::Mods::default() && s.dialog_open() {
+    if e.key == Key::Enter && e.mods == rune_ui::Mods::default() && s.dialog_above_fx() {
         return !tx.key_repeat() && s.dialog_enter();
+    }
+    transport_key(s, e, tx)
+}
+
+/// Inspectors share transport bindings without forwarding unrelated editing commands.
+pub(crate) fn transport_key(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
+    if tx.text_focused() || s.popup.is_some() || s.fx_picker.is_some() || s.settings_search.is_some()
+        || s.tabs.confirming() || s.reviewing_recovery() || s.actions.is_some() {
+        return false;
     }
     let found = crate::keys::find(&s.settings, e, tx, s.midi_focused());
     let id = match found.as_deref() {
         Some(id @ "play-stop") => id,
-        Some(id @ "play-pause") if !s.dialog_open() => id,
+        Some(id @ "play-pause") if !s.dialog_above_fx() => id,
         _ => return false,
     };
     if !tx.key_repeat() {

@@ -1,18 +1,18 @@
 //! A native editor owns keyboard focus, so its messages never reach Rune.
-//! Inspect only this UI thread, and only route unmodified Space in our editor windows.
+//! Inspect only this UI thread, and only route plain Space and Enter in our editor windows.
 use super::win32::{CLASS, EMBED_CLASS};
 use std::cell::Cell;
 use std::ptr::null_mut;
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows_sys::Win32::System::Threading::GetCurrentThreadId;
-use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, VK_CONTROL, VK_MENU, VK_SHIFT, VK_SPACE, VK_LWIN, VK_RWIN};
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, VK_CONTROL, VK_MENU, VK_SHIFT, VK_SPACE, VK_RETURN, VK_LWIN, VK_RWIN};
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
 thread_local! {
     static HOOK: Hook = Hook(unsafe {
         SetWindowsHookExW(WH_GETMESSAGE, Some(on_message), null_mut(), GetCurrentThreadId())
     });
-    static SPACE: Cell<bool> = const { Cell::new(false) };
+    static TRANSPORT: Cell<Option<EditorKey>> = const { Cell::new(None) };
 }
 
 struct Hook(HHOOK);
@@ -29,13 +29,24 @@ pub(crate) fn install() {
     HOOK.with(|_| {});
 }
 
-pub(crate) fn request() {
-    SPACE.set(true);
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+pub enum EditorKey {
+    Space = 1,
+    Enter = 2,
+}
+
+pub(crate) fn request(key: EditorKey) {
+    TRANSPORT.set(Some(key));
 }
 
 /// Called by the UI and by a plugin worker sending its idle response.
+pub fn take_editor_key() -> Option<EditorKey> {
+    TRANSPORT.take()
+}
+
 pub fn take_editor_space() -> bool {
-    SPACE.replace(false)
+    TRANSPORT.get() == Some(EditorKey::Space) && take_editor_key().is_some()
 }
 
 fn editor_target(mut hwnd: HWND) -> bool {
@@ -70,11 +81,13 @@ unsafe extern "system" fn on_message(code: i32, removed: WPARAM, ptr: LPARAM) ->
     unsafe {
         if code == HC_ACTION as i32 && removed == PM_REMOVE as usize && ptr != 0 {
             let msg = &mut *(ptr as *mut MSG);
-            if msg.message == WM_KEYDOWN && msg.wParam == VK_SPACE as usize
+            if msg.message == WM_KEYDOWN && (msg.wParam == VK_SPACE as usize || msg.wParam == VK_RETURN as usize)
                 && [VK_CONTROL, VK_SHIFT, VK_MENU, VK_LWIN, VK_RWIN].into_iter().all(|vk| GetKeyState(vk as i32) >= 0)
                 && editor_target(msg.hwnd)
             {
-                if msg.lParam & (1 << 30) == 0 { request(); }
+                if msg.lParam & (1 << 30) == 0 {
+                    request(if msg.wParam == VK_SPACE as usize { EditorKey::Space } else { EditorKey::Enter });
+                }
                 msg.message = WM_NULL;
             }
         }
@@ -87,7 +100,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn only_first_space_in_an_editor_routes_to_transport() {
+    fn only_first_space_or_enter_in_an_editor_routes_to_transport() {
         let editor = crate::editor::Window::new("Playback key test").unwrap();
         let crate::editor::Parent::Win32(root) = editor.parent() else { unreachable!() };
         unsafe {
@@ -97,21 +110,21 @@ mod tests {
                 assert!(!hwnd.is_null());
                 hwnd
             };
-            let press = |hwnd: HWND, repeat: bool| {
-                assert_ne!(PostMessageW(hwnd, WM_KEYDOWN, VK_SPACE as usize, (repeat as isize) << 30), 0);
+            let press = |hwnd: HWND, key: u16, repeat: bool| {
+                assert_ne!(PostMessageW(hwnd, WM_KEYDOWN, key as usize, (repeat as isize) << 30), 0);
                 let mut msg = MSG::default();
                 assert_ne!(PeekMessageW(&mut msg, hwnd, WM_KEYDOWN, WM_KEYDOWN, PM_REMOVE), 0);
                 msg.message
             };
             let target = child("STATIC");
-            assert_eq!(press(target, false), WM_NULL);
-            assert!(take_editor_space());
-            assert_eq!(press(target, true), WM_NULL);
-            assert!(!take_editor_space());
-            assert_eq!(press(child("EDIT"), false), WM_KEYDOWN);
-            assert!(!take_editor_space());
-            assert_eq!(press(child("COMBOBOX"), false), WM_KEYDOWN);
-            assert!(!take_editor_space());
+            for (key, action) in [(VK_SPACE, EditorKey::Space), (VK_RETURN, EditorKey::Enter)] {
+                assert_eq!(press(target, key, false), WM_NULL);
+                assert_eq!(take_editor_key(), Some(action));
+                assert_eq!(press(target, key, true), WM_NULL);
+                assert_eq!(press(child("EDIT"), key, false), WM_KEYDOWN);
+                assert_eq!(press(child("COMBOBOX"), key, false), WM_KEYDOWN);
+                assert_eq!(take_editor_key(), None);
+            }
         }
     }
 }

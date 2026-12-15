@@ -250,7 +250,12 @@ pub fn solo_chip(key: &str, t: &daw_core::Track, w: f32) -> El {
 impl State {
     /// Whether one of the dialogs [`root`] lays over the window is open.
     pub fn dialog_open(&self) -> bool {
-        self.tabs.confirming() || self.reviewing_recovery() || self.fx_expanded || self.metronome_open
+        self.fx_expanded || self.dialog_above_fx()
+    }
+
+    /// An expanded chain is an editor. Only a dialog above it takes Enter.
+    pub(crate) fn dialog_above_fx(&self) -> bool {
+        self.tabs.confirming() || self.reviewing_recovery() || self.metronome_open
             || self.transient_dialog
             || self.report_open || self.plugin_status.open
             || self.settings_import.is_some()

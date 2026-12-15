@@ -749,7 +749,11 @@ impl Driver for Remote {
             let edits = (0..n).map(|_| Ok((r.u32()?, r.f64()?, r.f64()?))).collect::<Result<_>>()?;
             let result = (Idle { edits, dirty: r.bool()?, rescan: r.bool()?, names: r.bool()?, latency_changed: r.bool()? }, r.bool()?, r.bool()?, r.u32()?, r.u32()?);
             #[cfg(windows)]
-            if r.bool()? { crate::editor::space::request(); }
+            match r.u8()? {
+                1 => crate::editor::space::request(crate::EditorKey::Space),
+                2 => crate::editor::space::request(crate::EditorKey::Enter),
+                _ => {}
+            }
             Ok(result)
         };
         let (idle, open, toggle, width, height) = read().unwrap_or_default();
@@ -1142,7 +1146,7 @@ impl Host {
                 } else { (0, 0) };
                 let w = w.bool(idle.dirty).bool(idle.rescan).bool(idle.names).bool(idle.latency_changed).bool(self.window.is_some()).bool(toggle).u32(width).u32(height);
                 #[cfg(windows)]
-                let w = w.bool(crate::take_editor_space());
+                let w = w.u8(crate::take_editor_key().map_or(0, |key| key as u8));
                 w
             }
             op::HAS_EDITOR => w.bool(self.driver()?.editor().is_some()),

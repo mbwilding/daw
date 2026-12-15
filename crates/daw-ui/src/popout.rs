@@ -107,9 +107,8 @@ pub(crate) fn launch(s: &mut State, panel: Panel, title: String, tx: &mut Tx) {
         .centered()
         .on_created(crate::windows::own_popout)
         .on_key_capture(|s, e, tx| {
-            if e.key != Key::Escape || tx.text_focused() {
-                return false;
-            }
+            if e.key != Key::Escape { return crate::app::transport_key(s, e, tx); }
+            if tx.text_focused() { return false; }
             if let Some(w) = s.popouts.iter().find(|w| Some(w.key.as_str()) == tx.window_key()) {
                 w.handle.close();
             }
@@ -332,6 +331,26 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn popout_transport_plays_pauses_and_leaves_picker_keys_alone() {
+        let mut s = State::new();
+        let mut tx = Tx::default();
+        let press = |s: &mut State, key, tx: &mut Tx| crate::app::transport_key(s, &rune_ui::KeyEvent { key, mods: Default::default() }, tx);
+        assert!(press(&mut s, Key::Text(" ".into()), &mut tx));
+        assert!(s.playing);
+        s.fx_expanded = true;
+        s.metronome_open = true;
+        assert!(!press(&mut s, Key::Enter, &mut tx));
+        assert!(s.playing);
+        s.metronome_open = false;
+        assert!(press(&mut s, Key::Enter, &mut tx));
+        assert!(!s.playing);
+        s.open_fx_picker(None, &mut tx);
+        assert!(!press(&mut s, Key::Enter, &mut tx));
+        assert!(!press(&mut s, Key::Text(" ".into()), &mut tx));
+        assert!(!s.playing);
+    }
 
     #[test]
     fn effect_tracks_its_instance_through_reordering_and_closes_on_removal() {

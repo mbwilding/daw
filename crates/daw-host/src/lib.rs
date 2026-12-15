@@ -31,7 +31,7 @@ pub use catalog::{Catalog, Failed, Seen, candidates, describe, scan, search_path
 pub use daw_core::PluginFormat as Format;
 pub use editor::{Picture, Place, set_dark};
 #[cfg(windows)]
-pub use editor::space::take_editor_space;
+pub use editor::space::{EditorKey, take_editor_key, take_editor_space};
 pub use plugin::{PICTURE_AFTER, Plugin, ProjectLoad, load, load_local, load_sandboxed};
 #[cfg(feature = "vst3")]
 #[doc(hidden)]
