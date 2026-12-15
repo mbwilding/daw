@@ -8,7 +8,13 @@ use std::time::{Duration, Instant};
 const HOT: f32 = 10.;
 
 pub(super) fn gutter(s: &State, edge: Edge) -> f32 {
-    if hidden(s, edge) { HOT } else { 0. }
+    // Empty docks also expose the screen edge (including an auto-hidden OS taskbar).
+    let adjacent = match edge {
+        Edge::Bottom => s.bottom_visible(),
+        Edge::Right if !s.separate_panels() => s.perf_shown(),
+        _ => s.edge_visible(edge),
+    };
+    if adjacent { 0. } else { HOT + 8. }
 }
 const OPEN: Duration = Duration::from_millis(300);
 const CLOSE: Duration = Duration::from_millis(450);
@@ -191,10 +197,13 @@ pub(super) fn targets(z: &Sizes) -> El {
                 }
             })
     };
-    row().absolute(0., 0.).w_full().h_full().raise()
-        .child(target(Edge::Left).w(side).h_full())
-        .child(col().grow(1.).h_full().child(el().grow(3.)).child(target(Edge::Bottom).grow(1.).w_full()))
-        .child(target(Edge::Right).w(side).h_full())
+    // A straight drag down from either sidebar must reach the bottom dock.
+    col().absolute(0., 0.).w_full().h_full().raise()
+        .child(row().w_full().grow(3.).min_h(0.)
+            .child(target(Edge::Left).w(side).h_full())
+            .child(el().grow(1.))
+            .child(target(Edge::Right).w(side).h_full()))
+        .child(target(Edge::Bottom).grow(1.).w_full())
 }
 
 fn controls(edge: Edge, p: Dock, preview: bool, vertical: bool) -> El {
@@ -361,6 +370,46 @@ mod tests {
                 assert!(!rt.state.edges.top);
             }
         }
+    }
+
+    #[test]
+    fn mixer_drags_straight_down_from_an_unpinned_left_group_to_an_empty_bottom() {
+        let mut s = State::new();
+        s.settings.panels_in_windows = Some(true);
+        s.settings.sizes.browser = Some(317.);
+        s.dock_at(Dock::Mixer, Edge::Left);
+        s.set_edge_pinned(Edge::Left, false);
+        s.set_edge_pinned(Edge::Right, false);
+        for _ in 0..20 { s.add_track(); }
+        let mut rt = crate::cursor::window(s);
+        rt.frame(0.1);
+        rt.frame(0.2);
+        let [_,y,_,h] = rect(&rt, "arrange-screen");
+        let [_,by,_,bh] = rect(&rt, "across-track");
+        assert!(by + bh <= y + h - 18., "bottom gap {}", y + h - by - bh);
+        let bar = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("scroll-bar")
+            && e.path.contains("rows-scroll-area")).unwrap().rect;
+        let trigger = rect(&rt, "perf-show");
+        assert!(bar[0] + bar[2] <= trigger[0] - 8.);
+        rt.pointer_move(bar[0] + bar[2] - 1., bar[1] + 8.);
+        rt.frame(0.3);
+        assert!(rt.state.edges.pending.is_none());
+        rt.pointer_move(4., y + 90.);
+        rt.frame(0.4);
+        rt.update(|s, tx| {
+            s.edges.pending.as_mut().unwrap().1 = Instant::now();
+            assert!(poll(s, tx));
+        });
+        rt.frame(0.5);
+        let (x,sy) = middle(&rt, "panel-tab-mixer");
+        rt.pointer_move(x, sy);
+        rt.frame(0.6);
+        crate::cursor::drag_with(&mut rt, "panel-tab-mixer", (0., y+h-24.-sy), Default::default(), &mut 0.7);
+        assert_eq!(rt.state.dock_edge(Dock::Mixer), Some(Edge::Bottom));
+        assert_eq!(rt.state.edge_active(Edge::Left), Some(Dock::Media));
+        assert!(rt.state.bottom_visible());
+        assert!(rt.state.edges.open.is_none());
+        assert!(rect(&rt, "dock-mixer")[3] > 0.);
     }
 
     #[test]
