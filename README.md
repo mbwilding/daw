@@ -12,7 +12,7 @@
 
 ## Try the demo
 
-[Listen to the demo (MP3)](demo/daw.mp3) or open [demo/daw.daw](demo/daw.daw) from this checkout and press **Space**. On **Arp**, look for the pan envelope beneath the teal audio and blue MIDI clips. Explore the [168 BPM synth-pop session](demo/README.md) to hear how the hook changes over a pulsing bass line, editable synth drums and kick-driven dynamic EQ. All instruments and effects are built in.
+[Listen to the demo (MP3)](demo/daw.mp3) or open [demo/daw.daw](demo/daw.daw) from this checkout and press **Space**. On **Arp**, look for the pan envelope beneath the teal audio and blue MIDI clips. Explore the [170 BPM synth-pop session](demo/README.md) to hear a vocal-style synth trade phrases with the hook over a pulsing bass line, editable synth drums and kick-driven dynamic EQ. All instruments and effects are built in.
 
 ## Explore the workstation
 

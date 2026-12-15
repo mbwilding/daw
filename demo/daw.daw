@@ -1,7 +1,7 @@
 name: daw
 format_version: 1
 tempo:
-  bpm: 168.0
+  bpm: 170.0
   num: 4
   den: 4
 tracks:
@@ -157,8 +157,8 @@ tracks:
     collapsed: false
     items:
       - id: 75
-        position: 2.857142857142857
-        length: 1.4285714285714286
+        position: 2.823529411764706
+        length: 1.411764705882353
         offset: 0.0
         gain_db: 0.0
         fade_in: 0.0
@@ -178,8 +178,8 @@ tracks:
         active_take: 0
         muted: false
       - id: 76
-        position: 4.285714285714286
-        length: 1.4285714285714286
+        position: 4.235294117647059
+        length: 1.411764705882353
         offset: 0.0
         gain_db: 0.0
         fade_in: 0.0
@@ -199,8 +199,8 @@ tracks:
         active_take: 0
         muted: false
       - id: 77
-        position: 5.714285714285714
-        length: 1.4285714285714286
+        position: 5.647058823529412
+        length: 1.411764705882353
         offset: 0.0
         gain_db: 0.0
         fade_in: 0.0
@@ -224,8 +224,8 @@ tracks:
         active_take: 0
         muted: false
       - id: 78
-        position: 7.142857142857143
-        length: 1.4285714285714286
+        position: 7.058823529411765
+        length: 1.411764705882353
         offset: 0.0
         gain_db: 0.0
         fade_in: 0.0
@@ -253,8 +253,8 @@ tracks:
         active_take: 0
         muted: false
       - id: 79
-        position: 8.571428571428571
-        length: 1.4285714285714286
+        position: 8.470588235294118
+        length: 1.411764705882353
         offset: 0.0
         gain_db: 0.0
         fade_in: 0.0
@@ -278,8 +278,8 @@ tracks:
         active_take: 0
         muted: false
       - id: 80
-        position: 10.0
-        length: 1.4285714285714286
+        position: 9.882352941176471
+        length: 1.411764705882353
         offset: 0.0
         gain_db: 0.0
         fade_in: 0.0
@@ -311,8 +311,8 @@ tracks:
         active_take: 0
         muted: false
       - id: 81
-        position: 11.428571428571429
-        length: 1.4285714285714286
+        position: 11.294117647058824
+        length: 1.411764705882353
         offset: 0.0
         gain_db: 0.0
         fade_in: 0.0
@@ -336,8 +336,8 @@ tracks:
         active_take: 0
         muted: false
       - id: 82
-        position: 12.857142857142858
-        length: 1.4285714285714286
+        position: 12.705882352941178
+        length: 1.411764705882353
         offset: 0.0
         gain_db: 0.0
         fade_in: 0.0
@@ -365,8 +365,8 @@ tracks:
         active_take: 0
         muted: false
       - id: 83
-        position: 14.285714285714286
-        length: 1.4285714285714286
+        position: 14.11764705882353
+        length: 1.411764705882353
         offset: 0.0
         gain_db: 0.0
         fade_in: 0.0
@@ -390,8 +390,8 @@ tracks:
         active_take: 0
         muted: false
       - id: 84
-        position: 15.714285714285715
-        length: 1.4285714285714286
+        position: 15.529411764705884
+        length: 1.411764705882353
         offset: 0.0
         gain_db: 0.0
         fade_in: 0.0
@@ -419,8 +419,8 @@ tracks:
         active_take: 0
         muted: false
       - id: 85
-        position: 17.142857142857142
-        length: 1.4285714285714286
+        position: 16.941176470588236
+        length: 1.411764705882353
         offset: 0.0
         gain_db: 0.0
         fade_in: 0.0
@@ -436,8 +436,8 @@ tracks:
         active_take: 0
         muted: false
       - id: 86
-        position: 20.0
-        length: 1.4285714285714286
+        position: 19.764705882352942
+        length: 1.411764705882353
         offset: 0.0
         gain_db: 0.0
         fade_in: 0.0
@@ -457,8 +457,8 @@ tracks:
         active_take: 0
         muted: false
       - id: 87
-        position: 21.42857142857143
-        length: 1.4285714285714286
+        position: 21.176470588235297
+        length: 1.411764705882353
         offset: 0.0
         gain_db: 0.0
         fade_in: 0.0
@@ -482,8 +482,8 @@ tracks:
         active_take: 0
         muted: false
       - id: 88
-        position: 22.857142857142858
-        length: 1.4285714285714286
+        position: 22.58823529411765
+        length: 1.411764705882353
         offset: 0.0
         gain_db: 0.0
         fade_in: 0.0
@@ -507,8 +507,8 @@ tracks:
         active_take: 0
         muted: false
       - id: 89
-        position: 24.285714285714285
-        length: 1.4285714285714286
+        position: 24.0
+        length: 1.411764705882353
         offset: 0.0
         gain_db: 0.0
         fade_in: 0.0
@@ -536,8 +536,8 @@ tracks:
         active_take: 0
         muted: false
       - id: 90
-        position: 25.714285714285715
-        length: 1.4285714285714286
+        position: 25.411764705882355
+        length: 1.411764705882353
         offset: 0.0
         gain_db: 0.0
         fade_in: 0.0
@@ -561,8 +561,8 @@ tracks:
         active_take: 0
         muted: false
       - id: 91
-        position: 27.142857142857142
-        length: 1.4285714285714286
+        position: 26.823529411764707
+        length: 1.411764705882353
         offset: 0.0
         gain_db: 0.0
         fade_in: 0.0
@@ -594,8 +594,8 @@ tracks:
         active_take: 0
         muted: false
       - id: 92
-        position: 28.571428571428573
-        length: 1.4285714285714286
+        position: 28.23529411764706
+        length: 1.411764705882353
         offset: 0.0
         gain_db: 0.0
         fade_in: 0.0
@@ -619,8 +619,8 @@ tracks:
         active_take: 0
         muted: false
       - id: 93
-        position: 30.0
-        length: 1.4285714285714286
+        position: 29.647058823529413
+        length: 1.411764705882353
         offset: 0.0
         gain_db: 0.0
         fade_in: 0.0
@@ -648,8 +648,8 @@ tracks:
         active_take: 0
         muted: false
       - id: 94
-        position: 31.42857142857143
-        length: 1.4285714285714286
+        position: 31.058823529411768
+        length: 1.411764705882353
         offset: 0.0
         gain_db: 0.0
         fade_in: 0.0
@@ -673,8 +673,8 @@ tracks:
         active_take: 0
         muted: false
       - id: 95
-        position: 32.85714285714286
-        length: 1.4285714285714286
+        position: 32.47058823529412
+        length: 1.411764705882353
         offset: 0.0
         gain_db: 0.0
         fade_in: 0.0
@@ -2288,8 +2288,8 @@ tracks:
     collapsed: false
     items:
       - id: 96
-        position: 2.857142857142857
-        length: 1.4285714285714286
+        position: 2.823529411764706
+        length: 1.411764705882353
         offset: 0.0
         gain_db: 0.0
         fade_in: 0.0
@@ -2305,8 +2305,8 @@ tracks:
         active_take: 0
         muted: false
       - id: 97
-        position: 4.285714285714286
-        length: 1.4285714285714286
+        position: 4.235294117647059
+        length: 1.411764705882353
         offset: 0.0
         gain_db: 0.0
         fade_in: 0.0
@@ -2334,8 +2334,8 @@ tracks:
         active_take: 0
         muted: false
       - id: 98
-        position: 5.714285714285714
-        length: 1.4285714285714286
+        position: 5.647058823529412
+        length: 1.411764705882353
         offset: 0.0
         gain_db: 0.0
         fade_in: 0.0
@@ -2355,8 +2355,8 @@ tracks:
         active_take: 0
         muted: false
       - id: 99
-        position: 7.142857142857143
-        length: 1.4285714285714286
+        position: 7.058823529411765
+        length: 1.411764705882353
         offset: 0.0
         gain_db: 0.0
         fade_in: 0.0
@@ -2376,8 +2376,8 @@ tracks:
         active_take: 0
         muted: false
       - id: 100
-        position: 8.571428571428571
-        length: 1.4285714285714286
+        position: 8.470588235294118
+        length: 1.411764705882353
         offset: 0.0
         gain_db: 0.0
         fade_in: 0.0
@@ -2397,8 +2397,8 @@ tracks:
         active_take: 0
         muted: false
       - id: 101
-        position: 10.0
-        length: 1.4285714285714286
+        position: 9.882352941176471
+        length: 1.411764705882353
         offset: 0.0
         gain_db: 0.0
         fade_in: 0.0
@@ -2418,8 +2418,8 @@ tracks:
         active_take: 0
         muted: false
       - id: 102
-        position: 11.428571428571429
-        length: 1.4285714285714286
+        position: 11.294117647058824
+        length: 1.411764705882353
         offset: 0.0
         gain_db: 0.0
         fade_in: 0.0
@@ -2439,8 +2439,8 @@ tracks:
         active_take: 0
         muted: false
       - id: 103
-        position: 12.857142857142858
-        length: 1.4285714285714286
+        position: 12.705882352941178
+        length: 1.411764705882353
         offset: 0.0
         gain_db: 0.0
         fade_in: 0.0
@@ -2460,8 +2460,8 @@ tracks:
         active_take: 0
         muted: false
       - id: 104
-        position: 14.285714285714286
-        length: 1.4285714285714286
+        position: 14.11764705882353
+        length: 1.411764705882353
         offset: 0.0
         gain_db: 0.0
         fade_in: 0.0
@@ -2481,8 +2481,8 @@ tracks:
         active_take: 0
         muted: false
       - id: 105
-        position: 15.714285714285715
-        length: 1.4285714285714286
+        position: 15.529411764705884
+        length: 1.411764705882353
         offset: 0.0
         gain_db: 0.0
         fade_in: 0.0
@@ -2502,8 +2502,8 @@ tracks:
         active_take: 0
         muted: false
       - id: 106
-        position: 18.571428571428573
-        length: 1.4285714285714286
+        position: 18.35294117647059
+        length: 1.411764705882353
         offset: 0.0
         gain_db: 0.0
         fade_in: 0.0
@@ -2519,8 +2519,8 @@ tracks:
         active_take: 0
         muted: false
       - id: 107
-        position: 20.0
-        length: 1.4285714285714286
+        position: 19.764705882352942
+        length: 1.411764705882353
         offset: 0.0
         gain_db: 0.0
         fade_in: 0.0
@@ -2536,8 +2536,8 @@ tracks:
         active_take: 0
         muted: false
       - id: 108
-        position: 21.42857142857143
-        length: 1.4285714285714286
+        position: 21.176470588235297
+        length: 1.411764705882353
         offset: 0.0
         gain_db: 0.0
         fade_in: 0.0
@@ -2573,8 +2573,8 @@ tracks:
         active_take: 0
         muted: false
       - id: 109
-        position: 22.857142857142858
-        length: 1.4285714285714286
+        position: 22.58823529411765
+        length: 1.411764705882353
         offset: 0.0
         gain_db: 0.0
         fade_in: 0.0
@@ -2594,8 +2594,8 @@ tracks:
         active_take: 0
         muted: false
       - id: 110
-        position: 24.285714285714285
-        length: 1.4285714285714286
+        position: 24.0
+        length: 1.411764705882353
         offset: 0.0
         gain_db: 0.0
         fade_in: 0.0
@@ -2615,8 +2615,8 @@ tracks:
         active_take: 0
         muted: false
       - id: 111
-        position: 25.714285714285715
-        length: 1.4285714285714286
+        position: 25.411764705882355
+        length: 1.411764705882353
         offset: 0.0
         gain_db: 0.0
         fade_in: 0.0
@@ -2636,8 +2636,8 @@ tracks:
         active_take: 0
         muted: false
       - id: 112
-        position: 27.142857142857142
-        length: 1.4285714285714286
+        position: 26.823529411764707
+        length: 1.411764705882353
         offset: 0.0
         gain_db: 0.0
         fade_in: 0.0
@@ -2657,8 +2657,8 @@ tracks:
         active_take: 0
         muted: false
       - id: 113
-        position: 28.571428571428573
-        length: 1.4285714285714286
+        position: 28.23529411764706
+        length: 1.411764705882353
         offset: 0.0
         gain_db: 0.0
         fade_in: 0.0
@@ -2678,8 +2678,8 @@ tracks:
         active_take: 0
         muted: false
       - id: 114
-        position: 30.0
-        length: 1.4285714285714286
+        position: 29.647058823529413
+        length: 1.411764705882353
         offset: 0.0
         gain_db: 0.0
         fade_in: 0.0
@@ -2699,8 +2699,8 @@ tracks:
         active_take: 0
         muted: false
       - id: 115
-        position: 31.42857142857143
-        length: 1.4285714285714286
+        position: 31.058823529411768
+        length: 1.411764705882353
         offset: 0.0
         gain_db: 0.0
         fade_in: 0.0
@@ -4346,8 +4346,8 @@ tracks:
     collapsed: false
     items:
       - id: 116
-        position: 1.4285714285714286
-        length: 1.4285714285714286
+        position: 1.411764705882353
+        length: 1.411764705882353
         offset: 0.0
         gain_db: 0.0
         fade_in: 0.0
@@ -4391,8 +4391,8 @@ tracks:
         active_take: 0
         muted: false
       - id: 117
-        position: 2.857142857142857
-        length: 1.4285714285714286
+        position: 2.823529411764706
+        length: 1.411764705882353
         offset: 0.0
         gain_db: 0.0
         fade_in: 0.0
@@ -4444,8 +4444,8 @@ tracks:
         active_take: 0
         muted: false
       - id: 118
-        position: 4.285714285714286
-        length: 1.4285714285714286
+        position: 4.235294117647059
+        length: 1.411764705882353
         offset: 0.0
         gain_db: 0.0
         fade_in: 0.0
@@ -4481,8 +4481,8 @@ tracks:
         active_take: 0
         muted: false
       - id: 119
-        position: 5.714285714285714
-        length: 1.4285714285714286
+        position: 5.647058823529412
+        length: 1.411764705882353
         offset: 0.0
         gain_db: 0.0
         fade_in: 0.0
@@ -4526,8 +4526,8 @@ tracks:
         active_take: 0
         muted: false
       - id: 120
-        position: 7.142857142857143
-        length: 1.4285714285714286
+        position: 7.058823529411765
+        length: 1.411764705882353
         offset: 0.0
         gain_db: 0.0
         fade_in: 0.0
@@ -4571,8 +4571,8 @@ tracks:
         active_take: 0
         muted: false
       - id: 121
-        position: 8.571428571428571
-        length: 1.4285714285714286
+        position: 8.470588235294118
+        length: 1.411764705882353
         offset: 0.0
         gain_db: 0.0
         fade_in: 0.0
@@ -4624,8 +4624,8 @@ tracks:
         active_take: 0
         muted: false
       - id: 122
-        position: 10.0
-        length: 1.4285714285714286
+        position: 9.882352941176471
+        length: 1.411764705882353
         offset: 0.0
         gain_db: 0.0
         fade_in: 0.0
@@ -4669,8 +4669,8 @@ tracks:
         active_take: 0
         muted: false
       - id: 123
-        position: 11.428571428571429
-        length: 1.4285714285714286
+        position: 11.294117647058824
+        length: 1.411764705882353
         offset: 0.0
         gain_db: 0.0
         fade_in: 0.0
@@ -4714,8 +4714,8 @@ tracks:
         active_take: 0
         muted: false
       - id: 124
-        position: 12.857142857142858
-        length: 1.4285714285714286
+        position: 12.705882352941178
+        length: 1.411764705882353
         offset: 0.0
         gain_db: 0.0
         fade_in: 0.0
@@ -4759,8 +4759,8 @@ tracks:
         active_take: 0
         muted: false
       - id: 125
-        position: 14.285714285714286
-        length: 1.4285714285714286
+        position: 14.11764705882353
+        length: 1.411764705882353
         offset: 0.0
         gain_db: 0.0
         fade_in: 0.0
@@ -4812,8 +4812,8 @@ tracks:
         active_take: 0
         muted: false
       - id: 126
-        position: 15.714285714285715
-        length: 1.4285714285714286
+        position: 15.529411764705884
+        length: 1.411764705882353
         offset: 0.0
         gain_db: 0.0
         fade_in: 0.0
@@ -4857,8 +4857,8 @@ tracks:
         active_take: 0
         muted: false
       - id: 127
-        position: 20.0
-        length: 1.4285714285714286
+        position: 19.764705882352942
+        length: 1.411764705882353
         offset: 0.0
         gain_db: 0.0
         fade_in: 0.0
@@ -4910,8 +4910,8 @@ tracks:
         active_take: 0
         muted: false
       - id: 128
-        position: 21.42857142857143
-        length: 1.4285714285714286
+        position: 21.176470588235297
+        length: 1.411764705882353
         offset: 0.0
         gain_db: 0.0
         fade_in: 0.0
@@ -4947,8 +4947,8 @@ tracks:
         active_take: 0
         muted: false
       - id: 129
-        position: 22.857142857142858
-        length: 1.4285714285714286
+        position: 22.58823529411765
+        length: 1.411764705882353
         offset: 0.0
         gain_db: 0.0
         fade_in: 0.0
@@ -4992,8 +4992,8 @@ tracks:
         active_take: 0
         muted: false
       - id: 130
-        position: 24.285714285714285
-        length: 1.4285714285714286
+        position: 24.0
+        length: 1.411764705882353
         offset: 0.0
         gain_db: 0.0
         fade_in: 0.0
@@ -5037,8 +5037,8 @@ tracks:
         active_take: 0
         muted: false
       - id: 131
-        position: 25.714285714285715
-        length: 1.4285714285714286
+        position: 25.411764705882355
+        length: 1.411764705882353
         offset: 0.0
         gain_db: 0.0
         fade_in: 0.0
@@ -5090,8 +5090,8 @@ tracks:
         active_take: 0
         muted: false
       - id: 132
-        position: 27.142857142857142
-        length: 1.4285714285714286
+        position: 26.823529411764707
+        length: 1.411764705882353
         offset: 0.0
         gain_db: 0.0
         fade_in: 0.0
@@ -5135,8 +5135,8 @@ tracks:
         active_take: 0
         muted: false
       - id: 133
-        position: 28.571428571428573
-        length: 1.4285714285714286
+        position: 28.23529411764706
+        length: 1.411764705882353
         offset: 0.0
         gain_db: 0.0
         fade_in: 0.0
@@ -5180,8 +5180,8 @@ tracks:
         active_take: 0
         muted: false
       - id: 134
-        position: 30.0
-        length: 1.4285714285714286
+        position: 29.647058823529413
+        length: 1.411764705882353
         offset: 0.0
         gain_db: 0.0
         fade_in: 0.0
@@ -5225,8 +5225,8 @@ tracks:
         active_take: 0
         muted: false
       - id: 135
-        position: 31.42857142857143
-        length: 1.4285714285714286
+        position: 31.058823529411768
+        length: 1.411764705882353
         offset: 0.0
         gain_db: 0.0
         fade_in: 0.0
@@ -6850,8 +6850,8 @@ tracks:
     collapsed: false
     items:
       - id: 136
-        position: 5.714285714285714
-        length: 1.4285714285714286
+        position: 5.647058823529412
+        length: 1.411764705882353
         offset: 0.0
         gain_db: 0.0
         fade_in: 0.0
@@ -6867,8 +6867,8 @@ tracks:
         active_take: 0
         muted: false
       - id: 137
-        position: 11.428571428571429
-        length: 1.4285714285714286
+        position: 11.294117647058824
+        length: 1.411764705882353
         offset: 0.0
         gain_db: 0.0
         fade_in: 0.0
@@ -6884,8 +6884,8 @@ tracks:
         active_take: 0
         muted: false
       - id: 138
-        position: 17.142857142857142
-        length: 1.4285714285714286
+        position: 16.941176470588236
+        length: 1.411764705882353
         offset: 0.0
         gain_db: 0.0
         fade_in: 0.0
@@ -6901,8 +6901,8 @@ tracks:
         active_take: 0
         muted: false
       - id: 139
-        position: 22.857142857142858
-        length: 1.4285714285714286
+        position: 22.58823529411765
+        length: 1.411764705882353
         offset: 0.0
         gain_db: 0.0
         fade_in: 0.0
@@ -6918,8 +6918,8 @@ tracks:
         active_take: 0
         muted: false
       - id: 140
-        position: 28.571428571428573
-        length: 1.4285714285714286
+        position: 28.23529411764706
+        length: 1.411764705882353
         offset: 0.0
         gain_db: 0.0
         fade_in: 0.0
@@ -6935,8 +6935,8 @@ tracks:
         active_take: 0
         muted: false
       - id: 141
-        position: 32.85714285714286
-        length: 1.4285714285714286
+        position: 32.47058823529412
+        length: 1.411764705882353
         offset: 0.0
         gain_db: 0.0
         fade_in: 0.0
@@ -8524,8 +8524,8 @@ tracks:
     collapsed: false
     items:
       - id: 142
-        position: 2.857142857142857
-        length: 1.4285714285714286
+        position: 2.823529411764706
+        length: 1.411764705882353
         offset: 0.0
         gain_db: 0.0
         fade_in: 0.0
@@ -8536,13 +8536,13 @@ tracks:
               notes:
                 - start: 0.0
                   length: 3.5
-                  pitch: 33
+                  pitch: 34
                   velocity: 120
         active_take: 0
         muted: false
       - id: 143
-        position: 4.285714285714286
-        length: 1.4285714285714286
+        position: 4.235294117647059
+        length: 1.411764705882353
         offset: 0.0
         gain_db: 0.0
         fade_in: 0.0
@@ -8553,13 +8553,13 @@ tracks:
               notes:
                 - start: 0.0
                   length: 2.25
-                  pitch: 30
+                  pitch: 29
                   velocity: 120
         active_take: 0
         muted: false
       - id: 144
-        position: 5.714285714285714
-        length: 1.4285714285714286
+        position: 5.647058823529412
+        length: 1.411764705882353
         offset: 0.0
         gain_db: 0.0
         fade_in: 0.0
@@ -8570,25 +8570,25 @@ tracks:
               notes:
                 - start: 0.0
                   length: 1.375
-                  pitch: 31
+                  pitch: 30
                   velocity: 120
                 - start: 1.5
                   length: 0.4375
-                  pitch: 43
+                  pitch: 42
                   velocity: 120
                 - start: 2.0
                   length: 0.725
-                  pitch: 31
+                  pitch: 30
                   velocity: 120
                 - start: 3.0
                   length: 0.875
-                  pitch: 31
+                  pitch: 30
                   velocity: 120
         active_take: 0
         muted: false
       - id: 145
-        position: 7.142857142857143
-        length: 1.4285714285714286
+        position: 7.058823529411765
+        length: 1.411764705882353
         offset: 0.0
         gain_db: 0.0
         fade_in: 0.0
@@ -8599,25 +8599,25 @@ tracks:
               notes:
                 - start: 0.0
                   length: 1.375
-                  pitch: 35
+                  pitch: 32
                   velocity: 120
                 - start: 1.5
                   length: 0.4375
-                  pitch: 47
+                  pitch: 44
                   velocity: 120
                 - start: 2.0
                   length: 0.725
-                  pitch: 35
+                  pitch: 32
                   velocity: 120
                 - start: 3.0
                   length: 0.875
-                  pitch: 35
+                  pitch: 32
                   velocity: 120
         active_take: 0
         muted: false
       - id: 146
-        position: 8.571428571428571
-        length: 1.4285714285714286
+        position: 8.470588235294118
+        length: 1.411764705882353
         offset: 0.0
         gain_db: 0.0
         fade_in: 0.0
@@ -8628,25 +8628,25 @@ tracks:
               notes:
                 - start: 0.0
                   length: 1.375
-                  pitch: 33
+                  pitch: 34
                   velocity: 120
                 - start: 1.5
                   length: 0.4375
-                  pitch: 45
+                  pitch: 46
                   velocity: 120
                 - start: 2.0
                   length: 0.725
-                  pitch: 33
+                  pitch: 34
                   velocity: 120
                 - start: 3.0
                   length: 0.875
-                  pitch: 33
+                  pitch: 34
                   velocity: 120
         active_take: 0
         muted: false
       - id: 147
-        position: 10.0
-        length: 1.4285714285714286
+        position: 9.882352941176471
+        length: 1.411764705882353
         offset: 0.0
         gain_db: 0.0
         fade_in: 0.0
@@ -8657,112 +8657,25 @@ tracks:
               notes:
                 - start: 0.0
                   length: 1.375
-                  pitch: 30
+                  pitch: 29
                   velocity: 120
                 - start: 1.5
                   length: 0.4375
-                  pitch: 42
+                  pitch: 41
                   velocity: 120
                 - start: 2.0
                   length: 0.725
-                  pitch: 30
+                  pitch: 29
                   velocity: 120
                 - start: 3.0
                   length: 0.875
-                  pitch: 30
+                  pitch: 29
                   velocity: 120
         active_take: 0
         muted: false
       - id: 148
-        position: 11.428571428571429
-        length: 1.4285714285714286
-        offset: 0.0
-        gain_db: 0.0
-        fade_in: 0.0
-        fade_out: 0.0
-        takes:
-          - name: Bass
-            source: !Midi
-              notes:
-                - start: 0.0
-                  length: 1.375
-                  pitch: 31
-                  velocity: 120
-                - start: 1.5
-                  length: 0.4375
-                  pitch: 43
-                  velocity: 120
-                - start: 2.0
-                  length: 0.725
-                  pitch: 31
-                  velocity: 120
-                - start: 3.0
-                  length: 0.875
-                  pitch: 31
-                  velocity: 120
-        active_take: 0
-        muted: false
-      - id: 149
-        position: 12.857142857142858
-        length: 1.4285714285714286
-        offset: 0.0
-        gain_db: 0.0
-        fade_in: 0.0
-        fade_out: 0.0
-        takes:
-          - name: Bass
-            source: !Midi
-              notes:
-                - start: 0.0
-                  length: 1.375
-                  pitch: 35
-                  velocity: 120
-                - start: 1.5
-                  length: 0.4375
-                  pitch: 47
-                  velocity: 120
-                - start: 2.0
-                  length: 0.725
-                  pitch: 35
-                  velocity: 120
-                - start: 3.0
-                  length: 0.875
-                  pitch: 35
-                  velocity: 120
-        active_take: 0
-        muted: false
-      - id: 150
-        position: 14.285714285714286
-        length: 1.4285714285714286
-        offset: 0.0
-        gain_db: 0.0
-        fade_in: 0.0
-        fade_out: 0.0
-        takes:
-          - name: Bass
-            source: !Midi
-              notes:
-                - start: 0.0
-                  length: 1.375
-                  pitch: 33
-                  velocity: 120
-                - start: 1.5
-                  length: 0.4375
-                  pitch: 45
-                  velocity: 120
-                - start: 2.0
-                  length: 0.725
-                  pitch: 33
-                  velocity: 120
-                - start: 3.0
-                  length: 0.875
-                  pitch: 33
-                  velocity: 120
-        active_take: 0
-        muted: false
-      - id: 151
-        position: 15.714285714285715
-        length: 1.4285714285714286
+        position: 11.294117647058824
+        length: 1.411764705882353
         offset: 0.0
         gain_db: 0.0
         fade_in: 0.0
@@ -8789,9 +8702,96 @@ tracks:
                   velocity: 120
         active_take: 0
         muted: false
+      - id: 149
+        position: 12.705882352941178
+        length: 1.411764705882353
+        offset: 0.0
+        gain_db: 0.0
+        fade_in: 0.0
+        fade_out: 0.0
+        takes:
+          - name: Bass
+            source: !Midi
+              notes:
+                - start: 0.0
+                  length: 1.375
+                  pitch: 32
+                  velocity: 120
+                - start: 1.5
+                  length: 0.4375
+                  pitch: 44
+                  velocity: 120
+                - start: 2.0
+                  length: 0.725
+                  pitch: 32
+                  velocity: 120
+                - start: 3.0
+                  length: 0.875
+                  pitch: 32
+                  velocity: 120
+        active_take: 0
+        muted: false
+      - id: 150
+        position: 14.11764705882353
+        length: 1.411764705882353
+        offset: 0.0
+        gain_db: 0.0
+        fade_in: 0.0
+        fade_out: 0.0
+        takes:
+          - name: Bass
+            source: !Midi
+              notes:
+                - start: 0.0
+                  length: 1.375
+                  pitch: 34
+                  velocity: 120
+                - start: 1.5
+                  length: 0.4375
+                  pitch: 46
+                  velocity: 120
+                - start: 2.0
+                  length: 0.725
+                  pitch: 34
+                  velocity: 120
+                - start: 3.0
+                  length: 0.875
+                  pitch: 34
+                  velocity: 120
+        active_take: 0
+        muted: false
+      - id: 151
+        position: 15.529411764705884
+        length: 1.411764705882353
+        offset: 0.0
+        gain_db: 0.0
+        fade_in: 0.0
+        fade_out: 0.0
+        takes:
+          - name: Bass
+            source: !Midi
+              notes:
+                - start: 0.0
+                  length: 1.375
+                  pitch: 29
+                  velocity: 120
+                - start: 1.5
+                  length: 0.4375
+                  pitch: 41
+                  velocity: 120
+                - start: 2.0
+                  length: 0.725
+                  pitch: 29
+                  velocity: 120
+                - start: 3.0
+                  length: 0.875
+                  pitch: 29
+                  velocity: 120
+        active_take: 0
+        muted: false
       - id: 152
-        position: 17.142857142857142
-        length: 1.4285714285714286
+        position: 16.941176470588236
+        length: 1.411764705882353
         offset: 0.0
         gain_db: 0.0
         fade_in: 0.0
@@ -8802,13 +8802,13 @@ tracks:
               notes:
                 - start: 0.0
                   length: 3.5
-                  pitch: 28
+                  pitch: 30
                   velocity: 120
         active_take: 0
         muted: false
       - id: 153
-        position: 18.571428571428573
-        length: 1.4285714285714286
+        position: 18.35294117647059
+        length: 1.411764705882353
         offset: 0.0
         gain_db: 0.0
         fade_in: 0.0
@@ -8819,13 +8819,13 @@ tracks:
               notes:
                 - start: 0.0
                   length: 3.5
-                  pitch: 31
+                  pitch: 32
                   velocity: 120
         active_take: 0
         muted: false
       - id: 154
-        position: 20.0
-        length: 1.4285714285714286
+        position: 19.764705882352942
+        length: 1.411764705882353
         offset: 0.0
         gain_db: 0.0
         fade_in: 0.0
@@ -8836,13 +8836,13 @@ tracks:
               notes:
                 - start: 0.0
                   length: 3.5
-                  pitch: 35
+                  pitch: 34
                   velocity: 120
         active_take: 0
         muted: false
       - id: 155
-        position: 21.42857142857143
-        length: 1.4285714285714286
+        position: 21.176470588235297
+        length: 1.411764705882353
         offset: 0.0
         gain_db: 0.0
         fade_in: 0.0
@@ -8853,100 +8853,13 @@ tracks:
               notes:
                 - start: 0.0
                   length: 2.25
-                  pitch: 33
+                  pitch: 32
                   velocity: 120
         active_take: 0
         muted: false
       - id: 156
-        position: 22.857142857142858
-        length: 1.4285714285714286
-        offset: 0.0
-        gain_db: 0.0
-        fade_in: 0.0
-        fade_out: 0.0
-        takes:
-          - name: Bass
-            source: !Midi
-              notes:
-                - start: 0.0
-                  length: 1.375
-                  pitch: 31
-                  velocity: 120
-                - start: 1.5
-                  length: 0.4375
-                  pitch: 43
-                  velocity: 120
-                - start: 2.0
-                  length: 0.725
-                  pitch: 31
-                  velocity: 120
-                - start: 3.0
-                  length: 0.875
-                  pitch: 31
-                  velocity: 120
-        active_take: 0
-        muted: false
-      - id: 157
-        position: 24.285714285714285
-        length: 1.4285714285714286
-        offset: 0.0
-        gain_db: 0.0
-        fade_in: 0.0
-        fade_out: 0.0
-        takes:
-          - name: Bass
-            source: !Midi
-              notes:
-                - start: 0.0
-                  length: 1.375
-                  pitch: 35
-                  velocity: 120
-                - start: 1.5
-                  length: 0.4375
-                  pitch: 47
-                  velocity: 120
-                - start: 2.0
-                  length: 0.725
-                  pitch: 35
-                  velocity: 120
-                - start: 3.0
-                  length: 0.875
-                  pitch: 35
-                  velocity: 120
-        active_take: 0
-        muted: false
-      - id: 158
-        position: 25.714285714285715
-        length: 1.4285714285714286
-        offset: 0.0
-        gain_db: 0.0
-        fade_in: 0.0
-        fade_out: 0.0
-        takes:
-          - name: Bass
-            source: !Midi
-              notes:
-                - start: 0.0
-                  length: 1.375
-                  pitch: 33
-                  velocity: 120
-                - start: 1.5
-                  length: 0.4375
-                  pitch: 45
-                  velocity: 120
-                - start: 2.0
-                  length: 0.725
-                  pitch: 33
-                  velocity: 120
-                - start: 3.0
-                  length: 0.875
-                  pitch: 33
-                  velocity: 120
-        active_take: 0
-        muted: false
-      - id: 159
-        position: 27.142857142857142
-        length: 1.4285714285714286
+        position: 22.58823529411765
+        length: 1.411764705882353
         offset: 0.0
         gain_db: 0.0
         fade_in: 0.0
@@ -8973,9 +8886,9 @@ tracks:
                   velocity: 120
         active_take: 0
         muted: false
-      - id: 160
-        position: 28.571428571428573
-        length: 1.4285714285714286
+      - id: 157
+        position: 24.0
+        length: 1.411764705882353
         offset: 0.0
         gain_db: 0.0
         fade_in: 0.0
@@ -8986,25 +8899,112 @@ tracks:
               notes:
                 - start: 0.0
                   length: 1.375
-                  pitch: 31
+                  pitch: 32
                   velocity: 120
                 - start: 1.5
                   length: 0.4375
-                  pitch: 43
+                  pitch: 44
                   velocity: 120
                 - start: 2.0
                   length: 0.725
-                  pitch: 31
+                  pitch: 32
                   velocity: 120
                 - start: 3.0
                   length: 0.875
-                  pitch: 31
+                  pitch: 32
+                  velocity: 120
+        active_take: 0
+        muted: false
+      - id: 158
+        position: 25.411764705882355
+        length: 1.411764705882353
+        offset: 0.0
+        gain_db: 0.0
+        fade_in: 0.0
+        fade_out: 0.0
+        takes:
+          - name: Bass
+            source: !Midi
+              notes:
+                - start: 0.0
+                  length: 1.375
+                  pitch: 34
+                  velocity: 120
+                - start: 1.5
+                  length: 0.4375
+                  pitch: 46
+                  velocity: 120
+                - start: 2.0
+                  length: 0.725
+                  pitch: 34
+                  velocity: 120
+                - start: 3.0
+                  length: 0.875
+                  pitch: 34
+                  velocity: 120
+        active_take: 0
+        muted: false
+      - id: 159
+        position: 26.823529411764707
+        length: 1.411764705882353
+        offset: 0.0
+        gain_db: 0.0
+        fade_in: 0.0
+        fade_out: 0.0
+        takes:
+          - name: Bass
+            source: !Midi
+              notes:
+                - start: 0.0
+                  length: 1.375
+                  pitch: 29
+                  velocity: 120
+                - start: 1.5
+                  length: 0.4375
+                  pitch: 41
+                  velocity: 120
+                - start: 2.0
+                  length: 0.725
+                  pitch: 29
+                  velocity: 120
+                - start: 3.0
+                  length: 0.875
+                  pitch: 29
+                  velocity: 120
+        active_take: 0
+        muted: false
+      - id: 160
+        position: 28.23529411764706
+        length: 1.411764705882353
+        offset: 0.0
+        gain_db: 0.0
+        fade_in: 0.0
+        fade_out: 0.0
+        takes:
+          - name: Bass
+            source: !Midi
+              notes:
+                - start: 0.0
+                  length: 1.375
+                  pitch: 30
+                  velocity: 120
+                - start: 1.5
+                  length: 0.4375
+                  pitch: 42
+                  velocity: 120
+                - start: 2.0
+                  length: 0.725
+                  pitch: 30
+                  velocity: 120
+                - start: 3.0
+                  length: 0.875
+                  pitch: 30
                   velocity: 120
         active_take: 0
         muted: false
       - id: 161
-        position: 30.0
-        length: 1.4285714285714286
+        position: 29.647058823529413
+        length: 1.411764705882353
         offset: 0.0
         gain_db: 0.0
         fade_in: 0.0
@@ -9015,25 +9015,25 @@ tracks:
               notes:
                 - start: 0.0
                   length: 1.375
-                  pitch: 35
+                  pitch: 32
                   velocity: 120
                 - start: 1.5
                   length: 0.4375
-                  pitch: 47
+                  pitch: 44
                   velocity: 120
                 - start: 2.0
                   length: 0.725
-                  pitch: 35
+                  pitch: 32
                   velocity: 120
                 - start: 3.0
                   length: 0.875
-                  pitch: 35
+                  pitch: 32
                   velocity: 120
         active_take: 0
         muted: false
       - id: 162
-        position: 31.42857142857143
-        length: 1.4285714285714286
+        position: 31.058823529411768
+        length: 1.411764705882353
         offset: 0.0
         gain_db: 0.0
         fade_in: 0.0
@@ -9044,25 +9044,25 @@ tracks:
               notes:
                 - start: 0.0
                   length: 1.375
-                  pitch: 33
+                  pitch: 34
                   velocity: 120
                 - start: 1.5
                   length: 0.4375
-                  pitch: 45
+                  pitch: 46
                   velocity: 120
                 - start: 2.0
                   length: 0.725
-                  pitch: 33
+                  pitch: 34
                   velocity: 120
                 - start: 3.0
                   length: 0.875
-                  pitch: 33
+                  pitch: 34
                   velocity: 120
         active_take: 0
         muted: false
       - id: 163
-        position: 32.85714285714286
-        length: 1.4285714285714286
+        position: 32.47058823529412
+        length: 1.411764705882353
         offset: 0.0
         gain_db: 0.0
         fade_in: 0.0
@@ -9073,7 +9073,7 @@ tracks:
               notes:
                 - start: 0.0
                   length: 3.5
-                  pitch: 38
+                  pitch: 37
                   velocity: 120
         active_take: 0
         muted: false
@@ -10759,8 +10759,8 @@ tracks:
     collapsed: false
     items:
       - id: 164
-        position: 5.714285714285714
-        length: 1.4285714285714286
+        position: 5.647058823529412
+        length: 1.411764705882353
         offset: 0.0
         gain_db: 0.0
         fade_in: 0.0
@@ -10771,41 +10771,41 @@ tracks:
               notes:
                 - start: 0.0
                   length: 0.345
-                  pitch: 43
+                  pitch: 42
                   velocity: 81
                 - start: 0.5
                   length: 0.345
-                  pitch: 43
+                  pitch: 42
                   velocity: 105
                 - start: 1.0
                   length: 0.345
-                  pitch: 43
+                  pitch: 42
                   velocity: 81
                 - start: 1.5
                   length: 0.345
-                  pitch: 55
+                  pitch: 54
                   velocity: 105
                 - start: 2.0
                   length: 0.345
-                  pitch: 43
+                  pitch: 42
                   velocity: 81
                 - start: 2.5
                   length: 0.345
-                  pitch: 43
+                  pitch: 42
                   velocity: 105
                 - start: 3.0
                   length: 0.345
-                  pitch: 43
+                  pitch: 42
                   velocity: 81
                 - start: 3.5
                   length: 0.345
-                  pitch: 55
+                  pitch: 54
                   velocity: 105
         active_take: 0
         muted: false
       - id: 165
-        position: 7.142857142857143
-        length: 1.4285714285714286
+        position: 7.058823529411765
+        length: 1.411764705882353
         offset: 0.0
         gain_db: 0.0
         fade_in: 0.0
@@ -10816,41 +10816,41 @@ tracks:
               notes:
                 - start: 0.0
                   length: 0.345
-                  pitch: 47
+                  pitch: 44
                   velocity: 81
                 - start: 0.5
                   length: 0.345
-                  pitch: 47
+                  pitch: 44
                   velocity: 105
                 - start: 1.0
                   length: 0.345
-                  pitch: 47
+                  pitch: 44
                   velocity: 81
                 - start: 1.5
                   length: 0.345
-                  pitch: 59
+                  pitch: 56
                   velocity: 105
                 - start: 2.0
                   length: 0.345
-                  pitch: 47
+                  pitch: 44
                   velocity: 81
                 - start: 2.5
                   length: 0.345
-                  pitch: 47
+                  pitch: 44
                   velocity: 105
                 - start: 3.0
                   length: 0.345
-                  pitch: 47
+                  pitch: 44
                   velocity: 81
                 - start: 3.5
                   length: 0.345
-                  pitch: 59
+                  pitch: 56
                   velocity: 105
         active_take: 0
         muted: false
       - id: 166
-        position: 8.571428571428571
-        length: 1.4285714285714286
+        position: 8.470588235294118
+        length: 1.411764705882353
         offset: 0.0
         gain_db: 0.0
         fade_in: 0.0
@@ -10861,41 +10861,41 @@ tracks:
               notes:
                 - start: 0.0
                   length: 0.345
-                  pitch: 45
+                  pitch: 46
                   velocity: 81
                 - start: 0.5
                   length: 0.345
-                  pitch: 45
+                  pitch: 46
                   velocity: 105
                 - start: 1.0
                   length: 0.345
-                  pitch: 45
+                  pitch: 46
                   velocity: 81
                 - start: 1.5
                   length: 0.345
-                  pitch: 57
+                  pitch: 58
                   velocity: 105
                 - start: 2.0
                   length: 0.345
-                  pitch: 45
+                  pitch: 46
                   velocity: 81
                 - start: 2.5
                   length: 0.345
-                  pitch: 45
+                  pitch: 46
                   velocity: 105
                 - start: 3.0
                   length: 0.345
-                  pitch: 45
+                  pitch: 46
                   velocity: 81
                 - start: 3.5
                   length: 0.345
-                  pitch: 57
+                  pitch: 58
                   velocity: 105
         active_take: 0
         muted: false
       - id: 167
-        position: 10.0
-        length: 1.4285714285714286
+        position: 9.882352941176471
+        length: 1.411764705882353
         offset: 0.0
         gain_db: 0.0
         fade_in: 0.0
@@ -10906,41 +10906,41 @@ tracks:
               notes:
                 - start: 0.0
                   length: 0.345
-                  pitch: 42
+                  pitch: 41
                   velocity: 81
                 - start: 0.5
                   length: 0.345
-                  pitch: 42
+                  pitch: 41
                   velocity: 105
                 - start: 1.0
                   length: 0.345
-                  pitch: 42
+                  pitch: 41
                   velocity: 81
                 - start: 1.5
                   length: 0.345
-                  pitch: 54
+                  pitch: 53
                   velocity: 105
                 - start: 2.0
                   length: 0.345
-                  pitch: 42
+                  pitch: 41
                   velocity: 81
                 - start: 2.5
                   length: 0.345
-                  pitch: 42
+                  pitch: 41
                   velocity: 105
                 - start: 3.0
                   length: 0.345
-                  pitch: 42
+                  pitch: 41
                   velocity: 81
                 - start: 3.5
                   length: 0.345
-                  pitch: 54
+                  pitch: 53
                   velocity: 105
         active_take: 0
         muted: false
       - id: 168
-        position: 11.428571428571429
-        length: 1.4285714285714286
+        position: 11.294117647058824
+        length: 1.411764705882353
         offset: 0.0
         gain_db: 0.0
         fade_in: 0.0
@@ -10951,41 +10951,41 @@ tracks:
               notes:
                 - start: 0.0
                   length: 0.345
-                  pitch: 43
+                  pitch: 42
                   velocity: 81
                 - start: 0.5
                   length: 0.345
-                  pitch: 43
+                  pitch: 42
                   velocity: 105
                 - start: 1.0
                   length: 0.345
-                  pitch: 43
+                  pitch: 42
                   velocity: 81
                 - start: 1.5
                   length: 0.345
-                  pitch: 55
+                  pitch: 54
                   velocity: 105
                 - start: 2.0
                   length: 0.345
-                  pitch: 43
+                  pitch: 42
                   velocity: 81
                 - start: 2.5
                   length: 0.345
-                  pitch: 43
+                  pitch: 42
                   velocity: 105
                 - start: 3.0
                   length: 0.345
-                  pitch: 43
+                  pitch: 42
                   velocity: 81
                 - start: 3.5
                   length: 0.345
-                  pitch: 55
+                  pitch: 54
                   velocity: 105
         active_take: 0
         muted: false
       - id: 169
-        position: 12.857142857142858
-        length: 1.4285714285714286
+        position: 12.705882352941178
+        length: 1.411764705882353
         offset: 0.0
         gain_db: 0.0
         fade_in: 0.0
@@ -10996,41 +10996,41 @@ tracks:
               notes:
                 - start: 0.0
                   length: 0.345
-                  pitch: 47
+                  pitch: 44
                   velocity: 81
                 - start: 0.5
                   length: 0.345
-                  pitch: 47
+                  pitch: 44
                   velocity: 105
                 - start: 1.0
                   length: 0.345
-                  pitch: 47
+                  pitch: 44
                   velocity: 81
                 - start: 1.5
                   length: 0.345
-                  pitch: 59
+                  pitch: 56
                   velocity: 105
                 - start: 2.0
                   length: 0.345
-                  pitch: 47
+                  pitch: 44
                   velocity: 81
                 - start: 2.5
                   length: 0.345
-                  pitch: 47
+                  pitch: 44
                   velocity: 105
                 - start: 3.0
                   length: 0.345
-                  pitch: 47
+                  pitch: 44
                   velocity: 81
                 - start: 3.5
                   length: 0.345
-                  pitch: 59
+                  pitch: 56
                   velocity: 105
         active_take: 0
         muted: false
       - id: 170
-        position: 14.285714285714286
-        length: 1.4285714285714286
+        position: 14.11764705882353
+        length: 1.411764705882353
         offset: 0.0
         gain_db: 0.0
         fade_in: 0.0
@@ -11041,41 +11041,41 @@ tracks:
               notes:
                 - start: 0.0
                   length: 0.345
-                  pitch: 45
+                  pitch: 46
                   velocity: 81
                 - start: 0.5
                   length: 0.345
-                  pitch: 45
+                  pitch: 46
                   velocity: 105
                 - start: 1.0
                   length: 0.345
-                  pitch: 45
+                  pitch: 46
                   velocity: 81
                 - start: 1.5
                   length: 0.345
-                  pitch: 57
+                  pitch: 58
                   velocity: 105
                 - start: 2.0
                   length: 0.345
-                  pitch: 45
+                  pitch: 46
                   velocity: 81
                 - start: 2.5
                   length: 0.345
-                  pitch: 45
+                  pitch: 46
                   velocity: 105
                 - start: 3.0
                   length: 0.345
-                  pitch: 45
+                  pitch: 46
                   velocity: 81
                 - start: 3.5
                   length: 0.345
-                  pitch: 57
+                  pitch: 58
                   velocity: 105
         active_take: 0
         muted: false
       - id: 171
-        position: 15.714285714285715
-        length: 1.4285714285714286
+        position: 15.529411764705884
+        length: 1.411764705882353
         offset: 0.0
         gain_db: 0.0
         fade_in: 0.0
@@ -11086,41 +11086,41 @@ tracks:
               notes:
                 - start: 0.0
                   length: 0.345
-                  pitch: 42
+                  pitch: 41
                   velocity: 81
                 - start: 0.5
                   length: 0.345
-                  pitch: 42
+                  pitch: 41
                   velocity: 105
                 - start: 1.0
                   length: 0.345
-                  pitch: 42
+                  pitch: 41
                   velocity: 81
                 - start: 1.5
                   length: 0.345
-                  pitch: 54
+                  pitch: 53
                   velocity: 105
                 - start: 2.0
                   length: 0.345
-                  pitch: 42
+                  pitch: 41
                   velocity: 81
                 - start: 2.5
                   length: 0.345
-                  pitch: 42
+                  pitch: 41
                   velocity: 105
                 - start: 3.0
                   length: 0.345
-                  pitch: 42
+                  pitch: 41
                   velocity: 81
                 - start: 3.5
                   length: 0.345
-                  pitch: 54
+                  pitch: 53
                   velocity: 105
         active_take: 0
         muted: false
       - id: 172
-        position: 22.857142857142858
-        length: 1.4285714285714286
+        position: 22.58823529411765
+        length: 1.411764705882353
         offset: 0.0
         gain_db: 0.0
         fade_in: 0.0
@@ -11131,41 +11131,41 @@ tracks:
               notes:
                 - start: 0.0
                   length: 0.345
-                  pitch: 43
+                  pitch: 42
                   velocity: 81
                 - start: 0.5
                   length: 0.345
-                  pitch: 43
+                  pitch: 42
                   velocity: 105
                 - start: 1.0
                   length: 0.345
-                  pitch: 43
+                  pitch: 42
                   velocity: 81
                 - start: 1.5
                   length: 0.345
-                  pitch: 55
+                  pitch: 54
                   velocity: 105
                 - start: 2.0
                   length: 0.345
-                  pitch: 43
+                  pitch: 42
                   velocity: 81
                 - start: 2.5
                   length: 0.345
-                  pitch: 43
+                  pitch: 42
                   velocity: 105
                 - start: 3.0
                   length: 0.345
-                  pitch: 43
+                  pitch: 42
                   velocity: 81
                 - start: 3.5
                   length: 0.345
-                  pitch: 55
+                  pitch: 54
                   velocity: 105
         active_take: 0
         muted: false
       - id: 173
-        position: 24.285714285714285
-        length: 1.4285714285714286
+        position: 24.0
+        length: 1.411764705882353
         offset: 0.0
         gain_db: 0.0
         fade_in: 0.0
@@ -11176,41 +11176,41 @@ tracks:
               notes:
                 - start: 0.0
                   length: 0.345
-                  pitch: 47
+                  pitch: 44
                   velocity: 81
                 - start: 0.5
                   length: 0.345
-                  pitch: 47
+                  pitch: 44
                   velocity: 105
                 - start: 1.0
                   length: 0.345
-                  pitch: 47
+                  pitch: 44
                   velocity: 81
                 - start: 1.5
                   length: 0.345
-                  pitch: 59
+                  pitch: 56
                   velocity: 105
                 - start: 2.0
                   length: 0.345
-                  pitch: 47
+                  pitch: 44
                   velocity: 81
                 - start: 2.5
                   length: 0.345
-                  pitch: 47
+                  pitch: 44
                   velocity: 105
                 - start: 3.0
                   length: 0.345
-                  pitch: 47
+                  pitch: 44
                   velocity: 81
                 - start: 3.5
                   length: 0.345
-                  pitch: 59
+                  pitch: 56
                   velocity: 105
         active_take: 0
         muted: false
       - id: 174
-        position: 25.714285714285715
-        length: 1.4285714285714286
+        position: 25.411764705882355
+        length: 1.411764705882353
         offset: 0.0
         gain_db: 0.0
         fade_in: 0.0
@@ -11221,41 +11221,41 @@ tracks:
               notes:
                 - start: 0.0
                   length: 0.345
-                  pitch: 45
+                  pitch: 46
                   velocity: 81
                 - start: 0.5
                   length: 0.345
-                  pitch: 45
+                  pitch: 46
                   velocity: 105
                 - start: 1.0
                   length: 0.345
-                  pitch: 45
+                  pitch: 46
                   velocity: 81
                 - start: 1.5
                   length: 0.345
-                  pitch: 57
+                  pitch: 58
                   velocity: 105
                 - start: 2.0
                   length: 0.345
-                  pitch: 45
+                  pitch: 46
                   velocity: 81
                 - start: 2.5
                   length: 0.345
-                  pitch: 45
+                  pitch: 46
                   velocity: 105
                 - start: 3.0
                   length: 0.345
-                  pitch: 45
+                  pitch: 46
                   velocity: 81
                 - start: 3.5
                   length: 0.345
-                  pitch: 57
+                  pitch: 58
                   velocity: 105
         active_take: 0
         muted: false
       - id: 175
-        position: 27.142857142857142
-        length: 1.4285714285714286
+        position: 26.823529411764707
+        length: 1.411764705882353
         offset: 0.0
         gain_db: 0.0
         fade_in: 0.0
@@ -11266,41 +11266,41 @@ tracks:
               notes:
                 - start: 0.0
                   length: 0.345
-                  pitch: 42
+                  pitch: 41
                   velocity: 81
                 - start: 0.5
                   length: 0.345
-                  pitch: 42
+                  pitch: 41
                   velocity: 105
                 - start: 1.0
                   length: 0.345
-                  pitch: 42
+                  pitch: 41
                   velocity: 81
                 - start: 1.5
                   length: 0.345
-                  pitch: 54
+                  pitch: 53
                   velocity: 105
                 - start: 2.0
                   length: 0.345
-                  pitch: 42
+                  pitch: 41
                   velocity: 81
                 - start: 2.5
                   length: 0.345
-                  pitch: 42
+                  pitch: 41
                   velocity: 105
                 - start: 3.0
                   length: 0.345
-                  pitch: 42
+                  pitch: 41
                   velocity: 81
                 - start: 3.5
                   length: 0.345
-                  pitch: 54
+                  pitch: 53
                   velocity: 105
         active_take: 0
         muted: false
       - id: 176
-        position: 28.571428571428573
-        length: 1.4285714285714286
+        position: 28.23529411764706
+        length: 1.411764705882353
         offset: 0.0
         gain_db: 0.0
         fade_in: 0.0
@@ -11311,41 +11311,41 @@ tracks:
               notes:
                 - start: 0.0
                   length: 0.345
-                  pitch: 43
+                  pitch: 42
                   velocity: 81
                 - start: 0.5
                   length: 0.345
-                  pitch: 43
+                  pitch: 42
                   velocity: 105
                 - start: 1.0
                   length: 0.345
-                  pitch: 43
+                  pitch: 42
                   velocity: 81
                 - start: 1.5
                   length: 0.345
-                  pitch: 55
+                  pitch: 54
                   velocity: 105
                 - start: 2.0
                   length: 0.345
-                  pitch: 43
+                  pitch: 42
                   velocity: 81
                 - start: 2.5
                   length: 0.345
-                  pitch: 43
+                  pitch: 42
                   velocity: 105
                 - start: 3.0
                   length: 0.345
-                  pitch: 43
+                  pitch: 42
                   velocity: 81
                 - start: 3.5
                   length: 0.345
-                  pitch: 55
+                  pitch: 54
                   velocity: 105
         active_take: 0
         muted: false
       - id: 177
-        position: 30.0
-        length: 1.4285714285714286
+        position: 29.647058823529413
+        length: 1.411764705882353
         offset: 0.0
         gain_db: 0.0
         fade_in: 0.0
@@ -11356,41 +11356,41 @@ tracks:
               notes:
                 - start: 0.0
                   length: 0.345
-                  pitch: 47
+                  pitch: 44
                   velocity: 81
                 - start: 0.5
                   length: 0.345
-                  pitch: 47
+                  pitch: 44
                   velocity: 105
                 - start: 1.0
                   length: 0.345
-                  pitch: 47
+                  pitch: 44
                   velocity: 81
                 - start: 1.5
                   length: 0.345
-                  pitch: 59
+                  pitch: 56
                   velocity: 105
                 - start: 2.0
                   length: 0.345
-                  pitch: 47
+                  pitch: 44
                   velocity: 81
                 - start: 2.5
                   length: 0.345
-                  pitch: 47
+                  pitch: 44
                   velocity: 105
                 - start: 3.0
                   length: 0.345
-                  pitch: 47
+                  pitch: 44
                   velocity: 81
                 - start: 3.5
                   length: 0.345
-                  pitch: 59
+                  pitch: 56
                   velocity: 105
         active_take: 0
         muted: false
       - id: 178
-        position: 31.42857142857143
-        length: 1.4285714285714286
+        position: 31.058823529411768
+        length: 1.411764705882353
         offset: 0.0
         gain_db: 0.0
         fade_in: 0.0
@@ -11401,35 +11401,35 @@ tracks:
               notes:
                 - start: 0.0
                   length: 0.345
-                  pitch: 45
+                  pitch: 46
                   velocity: 81
                 - start: 0.5
                   length: 0.345
-                  pitch: 45
+                  pitch: 46
                   velocity: 105
                 - start: 1.0
                   length: 0.345
-                  pitch: 45
+                  pitch: 46
                   velocity: 81
                 - start: 1.5
                   length: 0.345
-                  pitch: 57
+                  pitch: 58
                   velocity: 105
                 - start: 2.0
                   length: 0.345
-                  pitch: 45
+                  pitch: 46
                   velocity: 81
                 - start: 2.5
                   length: 0.345
-                  pitch: 45
+                  pitch: 46
                   velocity: 105
                 - start: 3.0
                   length: 0.345
-                  pitch: 45
+                  pitch: 46
                   velocity: 81
                 - start: 3.5
                   length: 0.345
-                  pitch: 57
+                  pitch: 58
                   velocity: 105
         active_take: 0
         muted: false
@@ -13274,7 +13274,7 @@ tracks:
     name: Keys
     color: '#4CBFE6'
     color_override: true
-    volume_db: -9
+    volume_db: -8
     pan: -0.1
     mute: false
     solo: false
@@ -13290,7 +13290,7 @@ tracks:
     items:
       - id: 179
         position: 0.0
-        length: 1.4285714285714286
+        length: 1.411764705882353
         offset: 0.0
         gain_db: 0.0
         fade_in: 0.0
@@ -13301,21 +13301,21 @@ tracks:
               notes:
                 - start: 0.0
                   length: 3.875
-                  pitch: 55
+                  pitch: 54
                   velocity: 58
                 - start: 0.0105
                   length: 3.875
-                  pitch: 59
+                  pitch: 58
                   velocity: 58
                 - start: 0.021
                   length: 3.875
-                  pitch: 62
+                  pitch: 61
                   velocity: 58
         active_take: 0
         muted: false
       - id: 180
-        position: 1.4285714285714286
-        length: 1.4285714285714286
+        position: 1.411764705882353
+        length: 1.411764705882353
         offset: 0.0
         gain_db: 0.0
         fade_in: 0.0
@@ -13326,21 +13326,21 @@ tracks:
               notes:
                 - start: 0.0
                   length: 3.875
-                  pitch: 54
+                  pitch: 56
                   velocity: 58
                 - start: 0.0105
                   length: 3.875
-                  pitch: 59
+                  pitch: 60
                   velocity: 58
                 - start: 0.021
                   length: 3.875
-                  pitch: 62
+                  pitch: 63
                   velocity: 58
         active_take: 0
         muted: false
       - id: 181
-        position: 2.857142857142857
-        length: 1.4285714285714286
+        position: 2.823529411764706
+        length: 1.411764705882353
         offset: 0.0
         gain_db: 0.0
         fade_in: 0.0
@@ -13351,25 +13351,25 @@ tracks:
               notes:
                 - start: 0.0
                   length: 3.875
-                  pitch: 57
+                  pitch: 53
                   velocity: 79
                 - start: 0.0105
                   length: 3.875
-                  pitch: 61
+                  pitch: 58
                   velocity: 79
                 - start: 0.021
                   length: 3.875
-                  pitch: 64
+                  pitch: 61
                   velocity: 79
                 - start: 0.0315
                   length: 3.875
-                  pitch: 71
+                  pitch: 68
                   velocity: 79
         active_take: 0
         muted: false
       - id: 182
-        position: 4.285714285714286
-        length: 1.4285714285714286
+        position: 4.235294117647059
+        length: 1.411764705882353
         offset: 0.0
         gain_db: 0.0
         fade_in: 0.0
@@ -13380,25 +13380,25 @@ tracks:
               notes:
                 - start: 0.0
                   length: 2.5
-                  pitch: 54
+                  pitch: 53
                   velocity: 79
                 - start: 0.0105
                   length: 2.5
-                  pitch: 57
+                  pitch: 56
                   velocity: 79
                 - start: 0.021
                   length: 2.5
-                  pitch: 62
+                  pitch: 60
                   velocity: 79
                 - start: 0.0315
                   length: 2.5
-                  pitch: 64
+                  pitch: 68
                   velocity: 79
         active_take: 0
         muted: false
       - id: 183
-        position: 5.714285714285714
-        length: 1.4285714285714286
+        position: 5.647058823529412
+        length: 1.411764705882353
         offset: 0.0
         gain_db: 0.0
         fade_in: 0.0
@@ -13409,57 +13409,57 @@ tracks:
               notes:
                 - start: 0.0
                   length: 1.175
-                  pitch: 55
+                  pitch: 54
                   velocity: 89
                 - start: 1.5
                   length: 0.4125
-                  pitch: 55
+                  pitch: 54
                   velocity: 71
                 - start: 2.5
                   length: 1.125
-                  pitch: 55
+                  pitch: 54
                   velocity: 84
                 - start: 0.0105
                   length: 1.175
-                  pitch: 59
+                  pitch: 58
                   velocity: 89
                 - start: 1.5105
                   length: 0.4125
-                  pitch: 59
+                  pitch: 58
                   velocity: 71
                 - start: 2.5105
                   length: 1.125
-                  pitch: 59
+                  pitch: 58
                   velocity: 84
                 - start: 0.021
                   length: 1.175
-                  pitch: 62
+                  pitch: 61
                   velocity: 89
                 - start: 1.521
                   length: 0.4125
-                  pitch: 62
+                  pitch: 61
                   velocity: 71
                 - start: 2.521
                   length: 1.125
-                  pitch: 62
+                  pitch: 61
                   velocity: 84
                 - start: 0.0315
                   length: 1.175
-                  pitch: 66
+                  pitch: 68
                   velocity: 89
                 - start: 1.5315
                   length: 0.4125
-                  pitch: 66
+                  pitch: 68
                   velocity: 71
                 - start: 2.5315
                   length: 1.125
-                  pitch: 66
+                  pitch: 68
                   velocity: 84
         active_take: 0
         muted: false
       - id: 184
-        position: 7.142857142857143
-        length: 1.4285714285714286
+        position: 7.058823529411765
+        length: 1.411764705882353
         offset: 0.0
         gain_db: 0.0
         fade_in: 0.0
@@ -13470,57 +13470,57 @@ tracks:
               notes:
                 - start: 0.0
                   length: 1.175
-                  pitch: 54
+                  pitch: 56
                   velocity: 89
                 - start: 1.5
                   length: 0.4125
-                  pitch: 54
+                  pitch: 56
                   velocity: 71
                 - start: 2.5
                   length: 1.125
-                  pitch: 54
+                  pitch: 56
                   velocity: 84
                 - start: 0.0105
                   length: 1.175
-                  pitch: 59
+                  pitch: 60
                   velocity: 89
                 - start: 1.5105
                   length: 0.4125
-                  pitch: 59
+                  pitch: 60
                   velocity: 71
                 - start: 2.5105
                   length: 1.125
-                  pitch: 59
+                  pitch: 60
                   velocity: 84
                 - start: 0.021
                   length: 1.175
-                  pitch: 62
+                  pitch: 63
                   velocity: 89
                 - start: 1.521
                   length: 0.4125
-                  pitch: 62
+                  pitch: 63
                   velocity: 71
                 - start: 2.521
                   length: 1.125
-                  pitch: 62
+                  pitch: 63
                   velocity: 84
                 - start: 0.0315
                   length: 1.175
-                  pitch: 69
+                  pitch: 68
                   velocity: 89
                 - start: 1.5315
                   length: 0.4125
-                  pitch: 69
+                  pitch: 68
                   velocity: 71
                 - start: 2.5315
                   length: 1.125
-                  pitch: 69
+                  pitch: 68
                   velocity: 84
         active_take: 0
         muted: false
       - id: 185
-        position: 8.571428571428571
-        length: 1.4285714285714286
+        position: 8.470588235294118
+        length: 1.411764705882353
         offset: 0.0
         gain_db: 0.0
         fade_in: 0.0
@@ -13531,57 +13531,57 @@ tracks:
               notes:
                 - start: 0.0
                   length: 1.175
-                  pitch: 57
+                  pitch: 53
                   velocity: 89
                 - start: 1.5
                   length: 0.4125
-                  pitch: 57
+                  pitch: 53
                   velocity: 71
                 - start: 2.5
                   length: 1.125
-                  pitch: 57
+                  pitch: 53
                   velocity: 84
                 - start: 0.0105
                   length: 1.175
-                  pitch: 61
+                  pitch: 58
                   velocity: 89
                 - start: 1.5105
                   length: 0.4125
-                  pitch: 61
+                  pitch: 58
                   velocity: 71
                 - start: 2.5105
                   length: 1.125
-                  pitch: 61
+                  pitch: 58
                   velocity: 84
                 - start: 0.021
                   length: 1.175
-                  pitch: 64
+                  pitch: 61
                   velocity: 89
                 - start: 1.521
                   length: 0.4125
-                  pitch: 64
+                  pitch: 61
                   velocity: 71
                 - start: 2.521
                   length: 1.125
-                  pitch: 64
+                  pitch: 61
                   velocity: 84
                 - start: 0.0315
                   length: 1.175
-                  pitch: 71
+                  pitch: 68
                   velocity: 89
                 - start: 1.5315
                   length: 0.4125
-                  pitch: 71
+                  pitch: 68
                   velocity: 71
                 - start: 2.5315
                   length: 1.125
-                  pitch: 71
+                  pitch: 68
                   velocity: 84
         active_take: 0
         muted: false
       - id: 186
-        position: 10.0
-        length: 1.4285714285714286
+        position: 9.882352941176471
+        length: 1.411764705882353
         offset: 0.0
         gain_db: 0.0
         fade_in: 0.0
@@ -13592,57 +13592,57 @@ tracks:
               notes:
                 - start: 0.0
                   length: 1.175
-                  pitch: 54
+                  pitch: 53
                   velocity: 89
                 - start: 1.5
                   length: 0.4125
-                  pitch: 54
+                  pitch: 53
                   velocity: 71
                 - start: 2.5
                   length: 1.125
-                  pitch: 54
+                  pitch: 53
                   velocity: 84
                 - start: 0.0105
                   length: 1.175
-                  pitch: 57
+                  pitch: 56
                   velocity: 89
                 - start: 1.5105
                   length: 0.4125
-                  pitch: 57
+                  pitch: 56
                   velocity: 71
                 - start: 2.5105
                   length: 1.125
-                  pitch: 57
+                  pitch: 56
                   velocity: 84
                 - start: 0.021
                   length: 1.175
-                  pitch: 62
+                  pitch: 60
                   velocity: 89
                 - start: 1.521
                   length: 0.4125
-                  pitch: 62
+                  pitch: 60
                   velocity: 71
                 - start: 2.521
                   length: 1.125
-                  pitch: 62
+                  pitch: 60
                   velocity: 84
                 - start: 0.0315
                   length: 1.175
-                  pitch: 64
+                  pitch: 68
                   velocity: 89
                 - start: 1.5315
                   length: 0.4125
-                  pitch: 64
+                  pitch: 68
                   velocity: 71
                 - start: 2.5315
                   length: 1.125
-                  pitch: 64
+                  pitch: 68
                   velocity: 84
         active_take: 0
         muted: false
       - id: 187
-        position: 11.428571428571429
-        length: 1.4285714285714286
+        position: 11.294117647058824
+        length: 1.411764705882353
         offset: 0.0
         gain_db: 0.0
         fade_in: 0.0
@@ -13653,57 +13653,57 @@ tracks:
               notes:
                 - start: 0.0
                   length: 1.175
-                  pitch: 55
+                  pitch: 54
                   velocity: 89
                 - start: 1.5
                   length: 0.4125
-                  pitch: 55
+                  pitch: 54
                   velocity: 71
                 - start: 2.5
                   length: 1.125
-                  pitch: 55
+                  pitch: 54
                   velocity: 84
                 - start: 0.0105
                   length: 1.175
-                  pitch: 59
+                  pitch: 58
                   velocity: 89
                 - start: 1.5105
                   length: 0.4125
-                  pitch: 59
+                  pitch: 58
                   velocity: 71
                 - start: 2.5105
                   length: 1.125
-                  pitch: 59
+                  pitch: 58
                   velocity: 84
                 - start: 0.021
                   length: 1.175
-                  pitch: 62
+                  pitch: 61
                   velocity: 89
                 - start: 1.521
                   length: 0.4125
-                  pitch: 62
+                  pitch: 61
                   velocity: 71
                 - start: 2.521
                   length: 1.125
-                  pitch: 62
+                  pitch: 61
                   velocity: 84
                 - start: 0.0315
                   length: 1.175
-                  pitch: 66
+                  pitch: 68
                   velocity: 89
                 - start: 1.5315
                   length: 0.4125
-                  pitch: 66
+                  pitch: 68
                   velocity: 71
                 - start: 2.5315
                   length: 1.125
-                  pitch: 66
+                  pitch: 68
                   velocity: 84
         active_take: 0
         muted: false
       - id: 188
-        position: 12.857142857142858
-        length: 1.4285714285714286
+        position: 12.705882352941178
+        length: 1.411764705882353
         offset: 0.0
         gain_db: 0.0
         fade_in: 0.0
@@ -13714,57 +13714,57 @@ tracks:
               notes:
                 - start: 0.0
                   length: 1.175
-                  pitch: 54
+                  pitch: 56
                   velocity: 89
                 - start: 1.5
                   length: 0.4125
-                  pitch: 54
+                  pitch: 56
                   velocity: 71
                 - start: 2.5
                   length: 1.125
-                  pitch: 54
+                  pitch: 56
                   velocity: 84
                 - start: 0.0105
                   length: 1.175
-                  pitch: 59
+                  pitch: 60
                   velocity: 89
                 - start: 1.5105
                   length: 0.4125
-                  pitch: 59
+                  pitch: 60
                   velocity: 71
                 - start: 2.5105
                   length: 1.125
-                  pitch: 59
+                  pitch: 60
                   velocity: 84
                 - start: 0.021
                   length: 1.175
-                  pitch: 62
+                  pitch: 63
                   velocity: 89
                 - start: 1.521
                   length: 0.4125
-                  pitch: 62
+                  pitch: 63
                   velocity: 71
                 - start: 2.521
                   length: 1.125
-                  pitch: 62
+                  pitch: 63
                   velocity: 84
                 - start: 0.0315
                   length: 1.175
-                  pitch: 69
+                  pitch: 68
                   velocity: 89
                 - start: 1.5315
                   length: 0.4125
-                  pitch: 69
+                  pitch: 68
                   velocity: 71
                 - start: 2.5315
                   length: 1.125
-                  pitch: 69
+                  pitch: 68
                   velocity: 84
         active_take: 0
         muted: false
       - id: 189
-        position: 14.285714285714286
-        length: 1.4285714285714286
+        position: 14.11764705882353
+        length: 1.411764705882353
         offset: 0.0
         gain_db: 0.0
         fade_in: 0.0
@@ -13775,57 +13775,57 @@ tracks:
               notes:
                 - start: 0.0
                   length: 1.175
-                  pitch: 57
+                  pitch: 53
                   velocity: 89
                 - start: 1.5
                   length: 0.4125
-                  pitch: 57
+                  pitch: 53
                   velocity: 71
                 - start: 2.5
                   length: 1.125
-                  pitch: 57
+                  pitch: 53
                   velocity: 84
                 - start: 0.0105
                   length: 1.175
-                  pitch: 61
+                  pitch: 58
                   velocity: 89
                 - start: 1.5105
                   length: 0.4125
-                  pitch: 61
+                  pitch: 58
                   velocity: 71
                 - start: 2.5105
                   length: 1.125
-                  pitch: 61
+                  pitch: 58
                   velocity: 84
                 - start: 0.021
                   length: 1.175
-                  pitch: 64
+                  pitch: 61
                   velocity: 89
                 - start: 1.521
                   length: 0.4125
-                  pitch: 64
+                  pitch: 61
                   velocity: 71
                 - start: 2.521
                   length: 1.125
-                  pitch: 64
+                  pitch: 61
                   velocity: 84
                 - start: 0.0315
                   length: 1.175
-                  pitch: 71
+                  pitch: 68
                   velocity: 89
                 - start: 1.5315
                   length: 0.4125
-                  pitch: 71
+                  pitch: 68
                   velocity: 71
                 - start: 2.5315
                   length: 1.125
-                  pitch: 71
+                  pitch: 68
                   velocity: 84
         active_take: 0
         muted: false
       - id: 190
-        position: 15.714285714285715
-        length: 1.4285714285714286
+        position: 15.529411764705884
+        length: 1.411764705882353
         offset: 0.0
         gain_db: 0.0
         fade_in: 0.0
@@ -13836,57 +13836,57 @@ tracks:
               notes:
                 - start: 0.0
                   length: 1.175
-                  pitch: 54
+                  pitch: 53
                   velocity: 89
                 - start: 1.5
                   length: 0.4125
-                  pitch: 54
+                  pitch: 53
                   velocity: 71
                 - start: 2.5
                   length: 1.125
-                  pitch: 54
+                  pitch: 53
                   velocity: 84
                 - start: 0.0105
                   length: 1.175
-                  pitch: 57
+                  pitch: 56
                   velocity: 89
                 - start: 1.5105
                   length: 0.4125
-                  pitch: 57
+                  pitch: 56
                   velocity: 71
                 - start: 2.5105
                   length: 1.125
-                  pitch: 57
+                  pitch: 56
                   velocity: 84
                 - start: 0.021
                   length: 1.175
-                  pitch: 62
+                  pitch: 60
                   velocity: 89
                 - start: 1.521
                   length: 0.4125
-                  pitch: 62
+                  pitch: 60
                   velocity: 71
                 - start: 2.521
                   length: 1.125
-                  pitch: 62
+                  pitch: 60
                   velocity: 84
                 - start: 0.0315
                   length: 1.175
-                  pitch: 64
+                  pitch: 68
                   velocity: 89
                 - start: 1.5315
                   length: 0.4125
-                  pitch: 64
+                  pitch: 68
                   velocity: 71
                 - start: 2.5315
                   length: 1.125
-                  pitch: 64
+                  pitch: 68
                   velocity: 84
         active_take: 0
         muted: false
       - id: 191
-        position: 17.142857142857142
-        length: 1.4285714285714286
+        position: 16.941176470588236
+        length: 1.411764705882353
         offset: 0.0
         gain_db: 0.0
         fade_in: 0.0
@@ -13897,25 +13897,25 @@ tracks:
               notes:
                 - start: 0.0
                   length: 3.875
-                  pitch: 55
+                  pitch: 54
                   velocity: 79
                 - start: 0.0105
                   length: 3.875
-                  pitch: 59
+                  pitch: 58
                   velocity: 79
                 - start: 0.021
                   length: 3.875
-                  pitch: 62
+                  pitch: 61
                   velocity: 79
                 - start: 0.0315
                   length: 3.875
-                  pitch: 64
+                  pitch: 68
                   velocity: 79
         active_take: 0
         muted: false
       - id: 192
-        position: 18.571428571428573
-        length: 1.4285714285714286
+        position: 18.35294117647059
+        length: 1.411764705882353
         offset: 0.0
         gain_db: 0.0
         fade_in: 0.0
@@ -13926,25 +13926,25 @@ tracks:
               notes:
                 - start: 0.0
                   length: 3.875
-                  pitch: 55
+                  pitch: 56
                   velocity: 79
                 - start: 0.0105
                   length: 3.875
-                  pitch: 59
+                  pitch: 60
                   velocity: 79
                 - start: 0.021
                   length: 3.875
-                  pitch: 62
+                  pitch: 63
                   velocity: 79
                 - start: 0.0315
                   length: 3.875
-                  pitch: 66
+                  pitch: 68
                   velocity: 79
         active_take: 0
         muted: false
       - id: 193
-        position: 20.0
-        length: 1.4285714285714286
+        position: 19.764705882352942
+        length: 1.411764705882353
         offset: 0.0
         gain_db: 0.0
         fade_in: 0.0
@@ -13955,25 +13955,25 @@ tracks:
               notes:
                 - start: 0.0
                   length: 3.875
-                  pitch: 54
+                  pitch: 53
                   velocity: 79
                 - start: 0.0105
                   length: 3.875
-                  pitch: 59
+                  pitch: 58
                   velocity: 79
                 - start: 0.021
                   length: 3.875
-                  pitch: 62
+                  pitch: 61
                   velocity: 79
                 - start: 0.0315
                   length: 3.875
-                  pitch: 69
+                  pitch: 68
                   velocity: 79
         active_take: 0
         muted: false
       - id: 194
-        position: 21.42857142857143
-        length: 1.4285714285714286
+        position: 21.176470588235297
+        length: 1.411764705882353
         offset: 0.0
         gain_db: 0.0
         fade_in: 0.0
@@ -13984,25 +13984,25 @@ tracks:
               notes:
                 - start: 0.0
                   length: 2.5
-                  pitch: 57
+                  pitch: 56
                   velocity: 79
                 - start: 0.0105
                   length: 2.5
-                  pitch: 61
+                  pitch: 60
                   velocity: 79
                 - start: 0.021
                   length: 2.5
-                  pitch: 64
+                  pitch: 63
                   velocity: 79
                 - start: 0.0315
                   length: 2.5
-                  pitch: 71
+                  pitch: 68
                   velocity: 79
         active_take: 0
         muted: false
       - id: 195
-        position: 22.857142857142858
-        length: 1.4285714285714286
+        position: 22.58823529411765
+        length: 1.411764705882353
         offset: 0.0
         gain_db: 0.0
         fade_in: 0.0
@@ -14013,57 +14013,57 @@ tracks:
               notes:
                 - start: 0.0
                   length: 1.175
-                  pitch: 55
+                  pitch: 54
                   velocity: 89
                 - start: 1.5
                   length: 0.4125
-                  pitch: 55
+                  pitch: 54
                   velocity: 71
                 - start: 2.5
                   length: 1.125
-                  pitch: 55
+                  pitch: 54
                   velocity: 84
                 - start: 0.0105
                   length: 1.175
-                  pitch: 59
+                  pitch: 58
                   velocity: 89
                 - start: 1.5105
                   length: 0.4125
-                  pitch: 59
+                  pitch: 58
                   velocity: 71
                 - start: 2.5105
                   length: 1.125
-                  pitch: 59
+                  pitch: 58
                   velocity: 84
                 - start: 0.021
                   length: 1.175
-                  pitch: 62
+                  pitch: 61
                   velocity: 89
                 - start: 1.521
                   length: 0.4125
-                  pitch: 62
+                  pitch: 61
                   velocity: 71
                 - start: 2.521
                   length: 1.125
-                  pitch: 62
+                  pitch: 61
                   velocity: 84
                 - start: 0.0315
                   length: 1.175
-                  pitch: 66
+                  pitch: 68
                   velocity: 89
                 - start: 1.5315
                   length: 0.4125
-                  pitch: 66
+                  pitch: 68
                   velocity: 71
                 - start: 2.5315
                   length: 1.125
-                  pitch: 66
+                  pitch: 68
                   velocity: 84
         active_take: 0
         muted: false
       - id: 196
-        position: 24.285714285714285
-        length: 1.4285714285714286
+        position: 24.0
+        length: 1.411764705882353
         offset: 0.0
         gain_db: 0.0
         fade_in: 0.0
@@ -14074,57 +14074,57 @@ tracks:
               notes:
                 - start: 0.0
                   length: 1.175
-                  pitch: 54
+                  pitch: 56
                   velocity: 89
                 - start: 1.5
                   length: 0.4125
-                  pitch: 54
+                  pitch: 56
                   velocity: 71
                 - start: 2.5
                   length: 1.125
-                  pitch: 54
+                  pitch: 56
                   velocity: 84
                 - start: 0.0105
                   length: 1.175
-                  pitch: 59
+                  pitch: 60
                   velocity: 89
                 - start: 1.5105
                   length: 0.4125
-                  pitch: 59
+                  pitch: 60
                   velocity: 71
                 - start: 2.5105
                   length: 1.125
-                  pitch: 59
+                  pitch: 60
                   velocity: 84
                 - start: 0.021
                   length: 1.175
-                  pitch: 62
+                  pitch: 63
                   velocity: 89
                 - start: 1.521
                   length: 0.4125
-                  pitch: 62
+                  pitch: 63
                   velocity: 71
                 - start: 2.521
                   length: 1.125
-                  pitch: 62
+                  pitch: 63
                   velocity: 84
                 - start: 0.0315
                   length: 1.175
-                  pitch: 69
+                  pitch: 68
                   velocity: 89
                 - start: 1.5315
                   length: 0.4125
-                  pitch: 69
+                  pitch: 68
                   velocity: 71
                 - start: 2.5315
                   length: 1.125
-                  pitch: 69
+                  pitch: 68
                   velocity: 84
         active_take: 0
         muted: false
       - id: 197
-        position: 25.714285714285715
-        length: 1.4285714285714286
+        position: 25.411764705882355
+        length: 1.411764705882353
         offset: 0.0
         gain_db: 0.0
         fade_in: 0.0
@@ -14135,57 +14135,57 @@ tracks:
               notes:
                 - start: 0.0
                   length: 1.175
-                  pitch: 57
+                  pitch: 53
                   velocity: 89
                 - start: 1.5
                   length: 0.4125
-                  pitch: 57
+                  pitch: 53
                   velocity: 71
                 - start: 2.5
                   length: 1.125
-                  pitch: 57
+                  pitch: 53
                   velocity: 84
                 - start: 0.0105
                   length: 1.175
-                  pitch: 61
+                  pitch: 58
                   velocity: 89
                 - start: 1.5105
                   length: 0.4125
-                  pitch: 61
+                  pitch: 58
                   velocity: 71
                 - start: 2.5105
                   length: 1.125
-                  pitch: 61
+                  pitch: 58
                   velocity: 84
                 - start: 0.021
                   length: 1.175
-                  pitch: 64
+                  pitch: 61
                   velocity: 89
                 - start: 1.521
                   length: 0.4125
-                  pitch: 64
+                  pitch: 61
                   velocity: 71
                 - start: 2.521
                   length: 1.125
-                  pitch: 64
+                  pitch: 61
                   velocity: 84
                 - start: 0.0315
                   length: 1.175
-                  pitch: 71
+                  pitch: 68
                   velocity: 89
                 - start: 1.5315
                   length: 0.4125
-                  pitch: 71
+                  pitch: 68
                   velocity: 71
                 - start: 2.5315
                   length: 1.125
-                  pitch: 71
+                  pitch: 68
                   velocity: 84
         active_take: 0
         muted: false
       - id: 198
-        position: 27.142857142857142
-        length: 1.4285714285714286
+        position: 26.823529411764707
+        length: 1.411764705882353
         offset: 0.0
         gain_db: 0.0
         fade_in: 0.0
@@ -14196,57 +14196,57 @@ tracks:
               notes:
                 - start: 0.0
                   length: 1.175
-                  pitch: 54
+                  pitch: 53
                   velocity: 89
                 - start: 1.5
                   length: 0.4125
-                  pitch: 54
+                  pitch: 53
                   velocity: 71
                 - start: 2.5
                   length: 1.125
-                  pitch: 54
+                  pitch: 53
                   velocity: 84
                 - start: 0.0105
                   length: 1.175
-                  pitch: 57
+                  pitch: 56
                   velocity: 89
                 - start: 1.5105
                   length: 0.4125
-                  pitch: 57
+                  pitch: 56
                   velocity: 71
                 - start: 2.5105
                   length: 1.125
-                  pitch: 57
+                  pitch: 56
                   velocity: 84
                 - start: 0.021
                   length: 1.175
-                  pitch: 62
+                  pitch: 60
                   velocity: 89
                 - start: 1.521
                   length: 0.4125
-                  pitch: 62
+                  pitch: 60
                   velocity: 71
                 - start: 2.521
                   length: 1.125
-                  pitch: 62
+                  pitch: 60
                   velocity: 84
                 - start: 0.0315
                   length: 1.175
-                  pitch: 64
+                  pitch: 68
                   velocity: 89
                 - start: 1.5315
                   length: 0.4125
-                  pitch: 64
+                  pitch: 68
                   velocity: 71
                 - start: 2.5315
                   length: 1.125
-                  pitch: 64
+                  pitch: 68
                   velocity: 84
         active_take: 0
         muted: false
       - id: 199
-        position: 28.571428571428573
-        length: 1.4285714285714286
+        position: 28.23529411764706
+        length: 1.411764705882353
         offset: 0.0
         gain_db: 0.0
         fade_in: 0.0
@@ -14257,57 +14257,57 @@ tracks:
               notes:
                 - start: 0.0
                   length: 1.175
-                  pitch: 55
+                  pitch: 54
                   velocity: 89
                 - start: 1.5
                   length: 0.4125
-                  pitch: 55
+                  pitch: 54
                   velocity: 71
                 - start: 2.5
                   length: 1.125
-                  pitch: 55
+                  pitch: 54
                   velocity: 84
                 - start: 0.0105
                   length: 1.175
-                  pitch: 59
+                  pitch: 58
                   velocity: 89
                 - start: 1.5105
                   length: 0.4125
-                  pitch: 59
+                  pitch: 58
                   velocity: 71
                 - start: 2.5105
                   length: 1.125
-                  pitch: 59
+                  pitch: 58
                   velocity: 84
                 - start: 0.021
                   length: 1.175
-                  pitch: 62
+                  pitch: 61
                   velocity: 89
                 - start: 1.521
                   length: 0.4125
-                  pitch: 62
+                  pitch: 61
                   velocity: 71
                 - start: 2.521
                   length: 1.125
-                  pitch: 62
+                  pitch: 61
                   velocity: 84
                 - start: 0.0315
                   length: 1.175
-                  pitch: 66
+                  pitch: 68
                   velocity: 89
                 - start: 1.5315
                   length: 0.4125
-                  pitch: 66
+                  pitch: 68
                   velocity: 71
                 - start: 2.5315
                   length: 1.125
-                  pitch: 66
+                  pitch: 68
                   velocity: 84
         active_take: 0
         muted: false
       - id: 200
-        position: 30.0
-        length: 1.4285714285714286
+        position: 29.647058823529413
+        length: 1.411764705882353
         offset: 0.0
         gain_db: 0.0
         fade_in: 0.0
@@ -14318,57 +14318,57 @@ tracks:
               notes:
                 - start: 0.0
                   length: 1.175
-                  pitch: 54
+                  pitch: 56
                   velocity: 89
                 - start: 1.5
                   length: 0.4125
-                  pitch: 54
+                  pitch: 56
                   velocity: 71
                 - start: 2.5
                   length: 1.125
-                  pitch: 54
+                  pitch: 56
                   velocity: 84
                 - start: 0.0105
                   length: 1.175
-                  pitch: 59
+                  pitch: 60
                   velocity: 89
                 - start: 1.5105
                   length: 0.4125
-                  pitch: 59
+                  pitch: 60
                   velocity: 71
                 - start: 2.5105
                   length: 1.125
-                  pitch: 59
+                  pitch: 60
                   velocity: 84
                 - start: 0.021
                   length: 1.175
-                  pitch: 62
+                  pitch: 63
                   velocity: 89
                 - start: 1.521
                   length: 0.4125
-                  pitch: 62
+                  pitch: 63
                   velocity: 71
                 - start: 2.521
                   length: 1.125
-                  pitch: 62
+                  pitch: 63
                   velocity: 84
                 - start: 0.0315
                   length: 1.175
-                  pitch: 69
+                  pitch: 68
                   velocity: 89
                 - start: 1.5315
                   length: 0.4125
-                  pitch: 69
+                  pitch: 68
                   velocity: 71
                 - start: 2.5315
                   length: 1.125
-                  pitch: 69
+                  pitch: 68
                   velocity: 84
         active_take: 0
         muted: false
       - id: 201
-        position: 31.42857142857143
-        length: 1.4285714285714286
+        position: 31.058823529411768
+        length: 1.411764705882353
         offset: 0.0
         gain_db: 0.0
         fade_in: 0.0
@@ -14379,57 +14379,57 @@ tracks:
               notes:
                 - start: 0.0
                   length: 1.175
-                  pitch: 57
+                  pitch: 53
                   velocity: 89
                 - start: 1.5
                   length: 0.4125
-                  pitch: 57
+                  pitch: 53
                   velocity: 71
                 - start: 2.5
                   length: 1.125
-                  pitch: 57
+                  pitch: 53
                   velocity: 84
                 - start: 0.0105
                   length: 1.175
-                  pitch: 61
+                  pitch: 58
                   velocity: 89
                 - start: 1.5105
                   length: 0.4125
-                  pitch: 61
+                  pitch: 58
                   velocity: 71
                 - start: 2.5105
                   length: 1.125
-                  pitch: 61
+                  pitch: 58
                   velocity: 84
                 - start: 0.021
                   length: 1.175
-                  pitch: 64
+                  pitch: 61
                   velocity: 89
                 - start: 1.521
                   length: 0.4125
-                  pitch: 64
+                  pitch: 61
                   velocity: 71
                 - start: 2.521
                   length: 1.125
-                  pitch: 64
+                  pitch: 61
                   velocity: 84
                 - start: 0.0315
                   length: 1.175
-                  pitch: 71
+                  pitch: 68
                   velocity: 89
                 - start: 1.5315
                   length: 0.4125
-                  pitch: 71
+                  pitch: 68
                   velocity: 71
                 - start: 2.5315
                   length: 1.125
-                  pitch: 71
+                  pitch: 68
                   velocity: 84
         active_take: 0
         muted: false
       - id: 202
-        position: 32.85714285714286
-        length: 1.4285714285714286
+        position: 32.47058823529412
+        length: 1.411764705882353
         offset: 0.0
         gain_db: 0.0
         fade_in: 0.0
@@ -14440,19 +14440,19 @@ tracks:
               notes:
                 - start: 0.0
                   length: 3.875
-                  pitch: 54
+                  pitch: 53
                   velocity: 79
                 - start: 0.0105
                   length: 3.875
-                  pitch: 57
+                  pitch: 56
                   velocity: 79
                 - start: 0.021
                   length: 3.875
-                  pitch: 62
+                  pitch: 61
                   velocity: 79
                 - start: 0.0315
                   length: 3.875
-                  pitch: 69
+                  pitch: 65
                   velocity: 79
         active_take: 0
         muted: false
@@ -16241,7 +16241,7 @@ tracks:
     height: 104.0
     color: '#7186FC'
     color_override: true
-    volume_db: -2.6
+    volume_db: -1.5
     pan: 0
     mute: false
     solo: false
@@ -16257,7 +16257,7 @@ tracks:
     items:
       - id: 203
         position: 0.0
-        length: 1.4285714285714286
+        length: 1.411764705882353
         offset: 0.0
         gain_db: 0.0
         fade_in: 0.0
@@ -16267,34 +16267,38 @@ tracks:
             source: !Midi
               notes:
                 - start: 0.0
-                  length: 0.9
-                  pitch: 71
-                  velocity: 119
+                  length: 0.44
+                  pitch: 73
+                  velocity: 122
+                - start: 0.5
+                  length: 0.3625
+                  pitch: 68
+                  velocity: 84
                 - start: 1.0
-                  length: 0.45
-                  pitch: 78
-                  velocity: 97
-                - start: 1.5
-                  length: 0.925
-                  pitch: 74
-                  velocity: 121
-                - start: 2.5
-                  length: 0.45
-                  pitch: 71
-                  velocity: 94
+                  length: 0.67
+                  pitch: 70
+                  velocity: 102
+                - start: 1.75
+                  length: 0.445
+                  pitch: 73
+                  velocity: 119
+                - start: 2.25
+                  length: 0.6375
+                  pitch: 70
+                  velocity: 92
                 - start: 3.0
-                  length: 0.45
-                  pitch: 74
-                  velocity: 114
+                  length: 0.4125
+                  pitch: 68
+                  velocity: 108
                 - start: 3.5
-                  length: 0.4
-                  pitch: 69
-                  velocity: 85
+                  length: 0.4175
+                  pitch: 70
+                  velocity: 83
         active_take: 0
         muted: false
       - id: 204
-        position: 1.4285714285714286
-        length: 1.4285714285714286
+        position: 1.411764705882353
+        length: 1.411764705882353
         offset: 0.0
         gain_db: 0.0
         fade_in: 0.0
@@ -16304,38 +16308,38 @@ tracks:
             source: !Midi
               notes:
                 - start: 0.0
-                  length: 0.45
-                  pitch: 71
-                  velocity: 119
+                  length: 0.44
+                  pitch: 72
+                  velocity: 122
                 - start: 0.5
-                  length: 0.4
-                  pitch: 74
-                  velocity: 83
+                  length: 0.3625
+                  pitch: 68
+                  velocity: 84
                 - start: 1.0
-                  length: 0.45
-                  pitch: 78
-                  velocity: 97
-                - start: 1.5
-                  length: 0.425
-                  pitch: 81
-                  velocity: 121
-                - start: 2.0
-                  length: 0.4
-                  pitch: 78
-                  velocity: 75
-                - start: 2.5
-                  length: 0.8875
-                  pitch: 74
-                  velocity: 94
+                  length: 0.67
+                  pitch: 70
+                  velocity: 102
+                - start: 1.75
+                  length: 0.445
+                  pitch: 72
+                  velocity: 119
+                - start: 2.25
+                  length: 0.6375
+                  pitch: 75
+                  velocity: 92
+                - start: 3.0
+                  length: 0.4125
+                  pitch: 72
+                  velocity: 108
                 - start: 3.5
-                  length: 0.4
-                  pitch: 74
-                  velocity: 85
+                  length: 0.4175
+                  pitch: 68
+                  velocity: 83
         active_take: 0
         muted: false
       - id: 205
-        position: 2.857142857142857
-        length: 1.4285714285714286
+        position: 2.823529411764706
+        length: 1.411764705882353
         offset: 0.0
         gain_db: 0.0
         fade_in: 0.0
@@ -16345,34 +16349,38 @@ tracks:
             source: !Midi
               notes:
                 - start: 0.0
-                  length: 0.9
+                  length: 0.44
+                  pitch: 73
+                  velocity: 122
+                - start: 0.5
+                  length: 0.3625
+                  pitch: 68
+                  velocity: 84
+                - start: 1.0
+                  length: 0.67
+                  pitch: 70
+                  velocity: 102
+                - start: 1.75
+                  length: 0.445
                   pitch: 73
                   velocity: 119
-                - start: 1.0
-                  length: 0.45
-                  pitch: 81
-                  velocity: 97
-                - start: 1.5
-                  length: 0.925
-                  pitch: 76
-                  velocity: 121
-                - start: 2.5
-                  length: 0.45
-                  pitch: 73
-                  velocity: 94
+                - start: 2.25
+                  length: 0.6375
+                  pitch: 70
+                  velocity: 92
                 - start: 3.0
-                  length: 0.45
-                  pitch: 76
-                  velocity: 114
+                  length: 0.4125
+                  pitch: 68
+                  velocity: 108
                 - start: 3.5
-                  length: 0.4
-                  pitch: 71
-                  velocity: 85
+                  length: 0.4175
+                  pitch: 65
+                  velocity: 83
         active_take: 0
         muted: false
       - id: 206
-        position: 4.285714285714286
-        length: 1.4285714285714286
+        position: 4.235294117647059
+        length: 1.411764705882353
         offset: 0.0
         gain_db: 0.0
         fade_in: 0.0
@@ -16382,30 +16390,26 @@ tracks:
             source: !Midi
               notes:
                 - start: 0.0
-                  length: 0.45
-                  pitch: 69
-                  velocity: 119
+                  length: 0.44
+                  pitch: 72
+                  velocity: 122
                 - start: 0.5
-                  length: 0.4
-                  pitch: 74
-                  velocity: 83
+                  length: 0.3625
+                  pitch: 68
+                  velocity: 84
                 - start: 1.0
-                  length: 0.45
-                  pitch: 78
-                  velocity: 97
-                - start: 1.5
-                  length: 0.425
-                  pitch: 76
-                  velocity: 121
-                - start: 2.0
-                  length: 0.4
-                  pitch: 74
-                  velocity: 75
+                  length: 0.67
+                  pitch: 65
+                  velocity: 102
+                - start: 1.75
+                  length: 0.445
+                  pitch: 68
+                  velocity: 119
         active_take: 0
         muted: false
       - id: 207
-        position: 4.285714285714286
-        length: 1.4285714285714286
+        position: 4.235294117647059
+        length: 1.411764705882353
         offset: 0.0
         gain_db: 0.0
         fade_in: 0.0
@@ -16418,8 +16422,8 @@ tracks:
         active_take: 0
         muted: false
       - id: 208
-        position: 5.714285714285714
-        length: 1.4285714285714286
+        position: 5.647058823529412
+        length: 1.411764705882353
         offset: 0.0
         gain_db: 0.0
         fade_in: 0.0
@@ -16429,34 +16433,30 @@ tracks:
             source: !Midi
               notes:
                 - start: 0.0
-                  length: 0.9
-                  pitch: 59
-                  velocity: 119
+                  length: 0.44
+                  pitch: 61
+                  velocity: 122
                 - start: 1.0
-                  length: 0.45
-                  pitch: 66
-                  velocity: 97
-                - start: 1.5
-                  length: 0.925
-                  pitch: 74
-                  velocity: 121
-                - start: 2.5
-                  length: 0.45
-                  pitch: 59
-                  velocity: 94
+                  length: 0.67
+                  pitch: 58
+                  velocity: 102
+                - start: 1.75
+                  length: 0.445
+                  pitch: 61
+                  velocity: 119
                 - start: 3.0
-                  length: 0.45
-                  pitch: 74
-                  velocity: 114
+                  length: 0.4125
+                  pitch: 56
+                  velocity: 108
                 - start: 3.5
-                  length: 0.4
-                  pitch: 57
-                  velocity: 85
+                  length: 0.4175
+                  pitch: 58
+                  velocity: 83
         active_take: 0
         muted: false
       - id: 209
-        position: 7.142857142857143
-        length: 1.4285714285714286
+        position: 7.058823529411765
+        length: 1.411764705882353
         offset: 0.0
         gain_db: 0.0
         fade_in: 0.0
@@ -16466,38 +16466,30 @@ tracks:
             source: !Midi
               notes:
                 - start: 0.0
-                  length: 0.45
-                  pitch: 59
-                  velocity: 119
-                - start: 0.5
-                  length: 0.4
-                  pitch: 74
-                  velocity: 83
+                  length: 0.44
+                  pitch: 60
+                  velocity: 122
                 - start: 1.0
-                  length: 0.45
-                  pitch: 66
-                  velocity: 97
-                - start: 1.5
-                  length: 0.425
-                  pitch: 81
-                  velocity: 121
-                - start: 2.0
-                  length: 0.4
-                  pitch: 78
-                  velocity: 75
-                - start: 2.5
-                  length: 0.8875
-                  pitch: 62
-                  velocity: 94
+                  length: 0.67
+                  pitch: 58
+                  velocity: 102
+                - start: 1.75
+                  length: 0.445
+                  pitch: 60
+                  velocity: 119
+                - start: 3.0
+                  length: 0.4125
+                  pitch: 72
+                  velocity: 108
                 - start: 3.5
-                  length: 0.4
-                  pitch: 62
-                  velocity: 85
+                  length: 0.4175
+                  pitch: 68
+                  velocity: 83
         active_take: 0
         muted: false
       - id: 210
-        position: 8.571428571428571
-        length: 1.4285714285714286
+        position: 8.470588235294118
+        length: 1.411764705882353
         offset: 0.0
         gain_db: 0.0
         fade_in: 0.0
@@ -16507,34 +16499,30 @@ tracks:
             source: !Midi
               notes:
                 - start: 0.0
-                  length: 0.9
+                  length: 0.44
+                  pitch: 61
+                  velocity: 122
+                - start: 1.0
+                  length: 0.67
+                  pitch: 58
+                  velocity: 102
+                - start: 1.75
+                  length: 0.445
                   pitch: 61
                   velocity: 119
-                - start: 1.0
-                  length: 0.45
-                  pitch: 69
-                  velocity: 97
-                - start: 1.5
-                  length: 0.925
-                  pitch: 76
-                  velocity: 121
-                - start: 2.5
-                  length: 0.45
-                  pitch: 61
-                  velocity: 94
                 - start: 3.0
-                  length: 0.45
-                  pitch: 76
-                  velocity: 114
+                  length: 0.4125
+                  pitch: 56
+                  velocity: 108
                 - start: 3.5
-                  length: 0.4
-                  pitch: 59
-                  velocity: 85
+                  length: 0.4175
+                  pitch: 53
+                  velocity: 83
         active_take: 0
         muted: false
       - id: 211
-        position: 10.0
-        length: 1.4285714285714286
+        position: 9.882352941176471
+        length: 1.411764705882353
         offset: 0.0
         gain_db: 0.0
         fade_in: 0.0
@@ -16544,38 +16532,30 @@ tracks:
             source: !Midi
               notes:
                 - start: 0.0
-                  length: 0.45
-                  pitch: 57
-                  velocity: 119
-                - start: 0.5
-                  length: 0.4
-                  pitch: 74
-                  velocity: 83
+                  length: 0.44
+                  pitch: 60
+                  velocity: 122
                 - start: 1.0
-                  length: 0.45
-                  pitch: 66
-                  velocity: 97
-                - start: 1.5
-                  length: 0.425
-                  pitch: 76
-                  velocity: 121
-                - start: 2.0
-                  length: 0.4
-                  pitch: 74
-                  velocity: 75
-                - start: 2.5
-                  length: 0.8875
-                  pitch: 57
-                  velocity: 94
+                  length: 0.67
+                  pitch: 53
+                  velocity: 102
+                - start: 1.75
+                  length: 0.445
+                  pitch: 56
+                  velocity: 119
+                - start: 3.0
+                  length: 0.4125
+                  pitch: 63
+                  velocity: 108
                 - start: 3.5
-                  length: 0.4
-                  pitch: 57
-                  velocity: 85
+                  length: 0.4175
+                  pitch: 65
+                  velocity: 83
         active_take: 0
         muted: false
       - id: 212
-        position: 10.0
-        length: 1.4285714285714286
+        position: 9.882352941176471
+        length: 1.411764705882353
         offset: 0.0
         gain_db: 0.0
         fade_in: 0.0
@@ -16588,8 +16568,8 @@ tracks:
         active_take: 0
         muted: false
       - id: 213
-        position: 11.428571428571429
-        length: 1.4285714285714286
+        position: 11.294117647058824
+        length: 1.411764705882353
         offset: 0.0
         gain_db: 0.0
         fade_in: 0.0
@@ -16599,34 +16579,30 @@ tracks:
             source: !Midi
               notes:
                 - start: 0.0
-                  length: 0.9
-                  pitch: 59
-                  velocity: 119
+                  length: 0.44
+                  pitch: 61
+                  velocity: 122
                 - start: 1.0
-                  length: 0.45
-                  pitch: 66
-                  velocity: 97
-                - start: 1.5
-                  length: 0.925
-                  pitch: 74
-                  velocity: 121
-                - start: 2.5
-                  length: 0.45
-                  pitch: 59
-                  velocity: 94
+                  length: 0.67
+                  pitch: 58
+                  velocity: 102
+                - start: 1.75
+                  length: 0.445
+                  pitch: 61
+                  velocity: 119
                 - start: 3.0
-                  length: 0.45
-                  pitch: 74
-                  velocity: 114
+                  length: 0.4125
+                  pitch: 56
+                  velocity: 108
                 - start: 3.5
-                  length: 0.4
-                  pitch: 57
-                  velocity: 85
+                  length: 0.4175
+                  pitch: 58
+                  velocity: 83
         active_take: 0
         muted: false
       - id: 214
-        position: 12.857142857142858
-        length: 1.4285714285714286
+        position: 12.705882352941178
+        length: 1.411764705882353
         offset: 0.0
         gain_db: 0.0
         fade_in: 0.0
@@ -16636,38 +16612,30 @@ tracks:
             source: !Midi
               notes:
                 - start: 0.0
-                  length: 0.45
-                  pitch: 59
-                  velocity: 119
-                - start: 0.5
-                  length: 0.4
-                  pitch: 74
-                  velocity: 83
+                  length: 0.44
+                  pitch: 60
+                  velocity: 122
                 - start: 1.0
-                  length: 0.45
-                  pitch: 66
-                  velocity: 97
-                - start: 1.5
-                  length: 0.425
-                  pitch: 81
-                  velocity: 121
-                - start: 2.0
-                  length: 0.4
-                  pitch: 78
-                  velocity: 75
-                - start: 2.5
-                  length: 0.8875
-                  pitch: 62
-                  velocity: 94
+                  length: 0.67
+                  pitch: 58
+                  velocity: 102
+                - start: 1.75
+                  length: 0.445
+                  pitch: 60
+                  velocity: 119
+                - start: 3.0
+                  length: 0.4125
+                  pitch: 72
+                  velocity: 108
                 - start: 3.5
-                  length: 0.4
-                  pitch: 62
-                  velocity: 85
+                  length: 0.4175
+                  pitch: 68
+                  velocity: 83
         active_take: 0
         muted: false
       - id: 215
-        position: 14.285714285714286
-        length: 1.4285714285714286
+        position: 14.11764705882353
+        length: 1.411764705882353
         offset: 0.0
         gain_db: 0.0
         fade_in: 0.0
@@ -16677,34 +16645,30 @@ tracks:
             source: !Midi
               notes:
                 - start: 0.0
-                  length: 0.9
+                  length: 0.44
+                  pitch: 61
+                  velocity: 122
+                - start: 1.0
+                  length: 0.67
+                  pitch: 58
+                  velocity: 102
+                - start: 1.75
+                  length: 0.445
                   pitch: 61
                   velocity: 119
-                - start: 1.0
-                  length: 0.45
-                  pitch: 69
-                  velocity: 97
-                - start: 1.5
-                  length: 0.925
-                  pitch: 76
-                  velocity: 121
-                - start: 2.5
-                  length: 0.45
-                  pitch: 61
-                  velocity: 94
                 - start: 3.0
-                  length: 0.45
-                  pitch: 76
-                  velocity: 114
+                  length: 0.4125
+                  pitch: 56
+                  velocity: 108
                 - start: 3.5
-                  length: 0.4
-                  pitch: 59
-                  velocity: 85
+                  length: 0.4175
+                  pitch: 53
+                  velocity: 83
         active_take: 0
         muted: false
       - id: 216
-        position: 15.714285714285715
-        length: 1.4285714285714286
+        position: 15.529411764705884
+        length: 1.411764705882353
         offset: 0.0
         gain_db: 0.0
         fade_in: 0.0
@@ -16714,30 +16678,22 @@ tracks:
             source: !Midi
               notes:
                 - start: 0.0
-                  length: 0.45
-                  pitch: 57
-                  velocity: 119
-                - start: 0.5
-                  length: 0.4
-                  pitch: 74
-                  velocity: 83
+                  length: 0.44
+                  pitch: 60
+                  velocity: 122
                 - start: 1.0
-                  length: 0.45
-                  pitch: 66
-                  velocity: 97
-                - start: 1.5
-                  length: 0.425
-                  pitch: 76
-                  velocity: 121
-                - start: 2.0
-                  length: 0.4
-                  pitch: 74
-                  velocity: 75
+                  length: 0.67
+                  pitch: 53
+                  velocity: 102
+                - start: 1.75
+                  length: 0.445
+                  pitch: 56
+                  velocity: 119
         active_take: 0
         muted: false
       - id: 217
-        position: 15.714285714285715
-        length: 1.4285714285714286
+        position: 15.529411764705884
+        length: 1.411764705882353
         offset: 0.0
         gain_db: 0.0
         fade_in: 0.0
@@ -16750,8 +16706,8 @@ tracks:
         active_take: 0
         muted: false
       - id: 218
-        position: 17.142857142857142
-        length: 1.4285714285714286
+        position: 16.941176470588236
+        length: 1.411764705882353
         offset: 0.0
         gain_db: 0.0
         fade_in: 0.0
@@ -16761,22 +16717,26 @@ tracks:
             source: !Midi
               notes:
                 - start: 0.0
-                  length: 0.9
-                  pitch: 55
-                  velocity: 119
+                  length: 0.44
+                  pitch: 61
+                  velocity: 122
                 - start: 1.0
-                  length: 0.45
-                  pitch: 64
-                  velocity: 97
+                  length: 0.67
+                  pitch: 58
+                  velocity: 102
+                - start: 1.75
+                  length: 0.445
+                  pitch: 61
+                  velocity: 119
                 - start: 3.0
-                  length: 0.45
-                  pitch: 57
-                  velocity: 114
+                  length: 0.4125
+                  pitch: 56
+                  velocity: 108
         active_take: 0
         muted: false
       - id: 219
-        position: 18.571428571428573
-        length: 1.4285714285714286
+        position: 18.35294117647059
+        length: 1.411764705882353
         offset: 0.0
         gain_db: 0.0
         fade_in: 0.0
@@ -16786,22 +16746,26 @@ tracks:
             source: !Midi
               notes:
                 - start: 0.0
-                  length: 0.45
-                  pitch: 59
-                  velocity: 119
+                  length: 0.44
+                  pitch: 60
+                  velocity: 122
                 - start: 1.0
-                  length: 0.45
-                  pitch: 66
-                  velocity: 97
-                - start: 2.0
-                  length: 0.4
-                  pitch: 57
-                  velocity: 75
+                  length: 0.67
+                  pitch: 58
+                  velocity: 102
+                - start: 1.75
+                  length: 0.445
+                  pitch: 60
+                  velocity: 119
+                - start: 3.0
+                  length: 0.4125
+                  pitch: 60
+                  velocity: 108
         active_take: 0
         muted: false
       - id: 220
-        position: 20.0
-        length: 1.4285714285714286
+        position: 19.764705882352942
+        length: 1.411764705882353
         offset: 0.0
         gain_db: 0.0
         fade_in: 0.0
@@ -16811,22 +16775,26 @@ tracks:
             source: !Midi
               notes:
                 - start: 0.0
-                  length: 0.9
-                  pitch: 59
-                  velocity: 119
-                - start: 1.0
-                  length: 0.45
-                  pitch: 66
-                  velocity: 97
-                - start: 3.0
-                  length: 0.45
+                  length: 0.44
                   pitch: 61
-                  velocity: 114
+                  velocity: 122
+                - start: 1.0
+                  length: 0.67
+                  pitch: 58
+                  velocity: 102
+                - start: 1.75
+                  length: 0.445
+                  pitch: 61
+                  velocity: 119
+                - start: 3.0
+                  length: 0.4125
+                  pitch: 56
+                  velocity: 108
         active_take: 0
         muted: false
       - id: 221
-        position: 21.42857142857143
-        length: 1.4285714285714286
+        position: 21.176470588235297
+        length: 1.411764705882353
         offset: 0.0
         gain_db: 0.0
         fade_in: 0.0
@@ -16836,30 +16804,26 @@ tracks:
             source: !Midi
               notes:
                 - start: 0.0
-                  length: 0.45
-                  pitch: 61
-                  velocity: 119
+                  length: 0.44
+                  pitch: 60
+                  velocity: 122
                 - start: 0.5
-                  length: 0.4
-                  pitch: 64
-                  velocity: 83
+                  length: 0.3625
+                  pitch: 56
+                  velocity: 84
                 - start: 1.0
-                  length: 0.45
-                  pitch: 69
-                  velocity: 97
-                - start: 1.5
-                  length: 0.425
-                  pitch: 64
-                  velocity: 121
-                - start: 2.0
-                  length: 0.4
-                  pitch: 59
-                  velocity: 75
+                  length: 0.67
+                  pitch: 58
+                  velocity: 102
+                - start: 1.75
+                  length: 0.445
+                  pitch: 60
+                  velocity: 119
         active_take: 0
         muted: false
       - id: 222
-        position: 21.42857142857143
-        length: 1.4285714285714286
+        position: 21.176470588235297
+        length: 1.411764705882353
         offset: 0.0
         gain_db: 0.0
         fade_in: 0.0
@@ -16872,8 +16836,8 @@ tracks:
         active_take: 0
         muted: false
       - id: 223
-        position: 22.857142857142858
-        length: 1.4285714285714286
+        position: 22.58823529411765
+        length: 1.411764705882353
         offset: 0.0
         gain_db: 0.0
         fade_in: 0.0
@@ -16883,34 +16847,30 @@ tracks:
             source: !Midi
               notes:
                 - start: 0.0
-                  length: 0.9
-                  pitch: 59
-                  velocity: 119
+                  length: 0.44
+                  pitch: 61
+                  velocity: 122
                 - start: 1.0
-                  length: 0.45
-                  pitch: 66
-                  velocity: 97
-                - start: 1.5
-                  length: 0.925
-                  pitch: 74
-                  velocity: 121
-                - start: 2.5
-                  length: 0.45
-                  pitch: 59
-                  velocity: 94
+                  length: 0.67
+                  pitch: 58
+                  velocity: 102
+                - start: 1.75
+                  length: 0.445
+                  pitch: 61
+                  velocity: 119
                 - start: 3.0
-                  length: 0.45
-                  pitch: 74
-                  velocity: 114
+                  length: 0.4125
+                  pitch: 56
+                  velocity: 108
                 - start: 3.5
-                  length: 0.4
-                  pitch: 57
-                  velocity: 85
+                  length: 0.4175
+                  pitch: 58
+                  velocity: 83
         active_take: 0
         muted: false
       - id: 224
-        position: 24.285714285714285
-        length: 1.4285714285714286
+        position: 24.0
+        length: 1.411764705882353
         offset: 0.0
         gain_db: 0.0
         fade_in: 0.0
@@ -16920,38 +16880,30 @@ tracks:
             source: !Midi
               notes:
                 - start: 0.0
-                  length: 0.45
-                  pitch: 59
-                  velocity: 119
-                - start: 0.5
-                  length: 0.4
-                  pitch: 74
-                  velocity: 83
+                  length: 0.44
+                  pitch: 60
+                  velocity: 122
                 - start: 1.0
-                  length: 0.45
-                  pitch: 66
-                  velocity: 97
-                - start: 1.5
-                  length: 0.425
-                  pitch: 81
-                  velocity: 121
-                - start: 2.0
-                  length: 0.4
-                  pitch: 78
-                  velocity: 75
-                - start: 2.5
-                  length: 0.8875
-                  pitch: 62
-                  velocity: 94
+                  length: 0.67
+                  pitch: 58
+                  velocity: 102
+                - start: 1.75
+                  length: 0.445
+                  pitch: 60
+                  velocity: 119
+                - start: 3.0
+                  length: 0.4125
+                  pitch: 72
+                  velocity: 108
                 - start: 3.5
-                  length: 0.4
-                  pitch: 62
-                  velocity: 85
+                  length: 0.4175
+                  pitch: 68
+                  velocity: 83
         active_take: 0
         muted: false
       - id: 225
-        position: 25.714285714285715
-        length: 1.4285714285714286
+        position: 25.411764705882355
+        length: 1.411764705882353
         offset: 0.0
         gain_db: 0.0
         fade_in: 0.0
@@ -16961,34 +16913,30 @@ tracks:
             source: !Midi
               notes:
                 - start: 0.0
-                  length: 0.9
+                  length: 0.44
+                  pitch: 61
+                  velocity: 122
+                - start: 1.0
+                  length: 0.67
+                  pitch: 58
+                  velocity: 102
+                - start: 1.75
+                  length: 0.445
                   pitch: 61
                   velocity: 119
-                - start: 1.0
-                  length: 0.45
-                  pitch: 69
-                  velocity: 97
-                - start: 1.5
-                  length: 0.925
-                  pitch: 76
-                  velocity: 121
-                - start: 2.5
-                  length: 0.45
-                  pitch: 61
-                  velocity: 94
                 - start: 3.0
-                  length: 0.45
-                  pitch: 76
-                  velocity: 114
+                  length: 0.4125
+                  pitch: 56
+                  velocity: 108
                 - start: 3.5
-                  length: 0.4
-                  pitch: 59
-                  velocity: 85
+                  length: 0.4175
+                  pitch: 53
+                  velocity: 83
         active_take: 0
         muted: false
       - id: 226
-        position: 27.142857142857142
-        length: 1.4285714285714286
+        position: 26.823529411764707
+        length: 1.411764705882353
         offset: 0.0
         gain_db: 0.0
         fade_in: 0.0
@@ -16998,38 +16946,30 @@ tracks:
             source: !Midi
               notes:
                 - start: 0.0
-                  length: 0.45
-                  pitch: 57
-                  velocity: 119
-                - start: 0.5
-                  length: 0.4
-                  pitch: 74
-                  velocity: 83
+                  length: 0.44
+                  pitch: 60
+                  velocity: 122
                 - start: 1.0
-                  length: 0.45
-                  pitch: 66
-                  velocity: 97
-                - start: 1.5
-                  length: 0.425
-                  pitch: 76
-                  velocity: 121
-                - start: 2.0
-                  length: 0.4
-                  pitch: 74
-                  velocity: 75
-                - start: 2.5
-                  length: 0.8875
-                  pitch: 57
-                  velocity: 94
+                  length: 0.67
+                  pitch: 53
+                  velocity: 102
+                - start: 1.75
+                  length: 0.445
+                  pitch: 56
+                  velocity: 119
+                - start: 3.0
+                  length: 0.4125
+                  pitch: 63
+                  velocity: 108
                 - start: 3.5
-                  length: 0.4
-                  pitch: 57
-                  velocity: 85
+                  length: 0.4175
+                  pitch: 65
+                  velocity: 83
         active_take: 0
         muted: false
       - id: 227
-        position: 27.142857142857142
-        length: 1.4285714285714286
+        position: 26.823529411764707
+        length: 1.411764705882353
         offset: 0.0
         gain_db: 0.0
         fade_in: 0.0
@@ -17042,8 +16982,8 @@ tracks:
         active_take: 0
         muted: false
       - id: 228
-        position: 28.571428571428573
-        length: 1.4285714285714286
+        position: 28.23529411764706
+        length: 1.411764705882353
         offset: 0.0
         gain_db: 0.0
         fade_in: 0.0
@@ -17053,34 +16993,30 @@ tracks:
             source: !Midi
               notes:
                 - start: 0.0
-                  length: 0.9
-                  pitch: 59
-                  velocity: 119
+                  length: 0.44
+                  pitch: 61
+                  velocity: 122
                 - start: 1.0
-                  length: 0.45
-                  pitch: 66
-                  velocity: 97
-                - start: 1.5
-                  length: 0.925
-                  pitch: 74
-                  velocity: 121
-                - start: 2.5
-                  length: 0.45
-                  pitch: 59
-                  velocity: 94
+                  length: 0.67
+                  pitch: 58
+                  velocity: 102
+                - start: 1.75
+                  length: 0.445
+                  pitch: 61
+                  velocity: 119
                 - start: 3.0
-                  length: 0.45
-                  pitch: 74
-                  velocity: 114
+                  length: 0.4125
+                  pitch: 56
+                  velocity: 108
                 - start: 3.5
-                  length: 0.4
-                  pitch: 57
-                  velocity: 85
+                  length: 0.4175
+                  pitch: 58
+                  velocity: 83
         active_take: 0
         muted: false
       - id: 229
-        position: 30.0
-        length: 1.4285714285714286
+        position: 29.647058823529413
+        length: 1.411764705882353
         offset: 0.0
         gain_db: 0.0
         fade_in: 0.0
@@ -17090,38 +17026,30 @@ tracks:
             source: !Midi
               notes:
                 - start: 0.0
-                  length: 0.45
-                  pitch: 59
-                  velocity: 119
-                - start: 0.5
-                  length: 0.4
-                  pitch: 74
-                  velocity: 83
+                  length: 0.44
+                  pitch: 60
+                  velocity: 122
                 - start: 1.0
-                  length: 0.45
-                  pitch: 66
-                  velocity: 97
-                - start: 1.5
-                  length: 0.425
-                  pitch: 81
-                  velocity: 121
-                - start: 2.0
-                  length: 0.4
-                  pitch: 78
-                  velocity: 75
-                - start: 2.5
-                  length: 0.8875
-                  pitch: 62
-                  velocity: 94
+                  length: 0.67
+                  pitch: 58
+                  velocity: 102
+                - start: 1.75
+                  length: 0.445
+                  pitch: 60
+                  velocity: 119
+                - start: 3.0
+                  length: 0.4125
+                  pitch: 72
+                  velocity: 108
                 - start: 3.5
-                  length: 0.4
-                  pitch: 62
-                  velocity: 85
+                  length: 0.4175
+                  pitch: 68
+                  velocity: 83
         active_take: 0
         muted: false
       - id: 230
-        position: 31.42857142857143
-        length: 1.4285714285714286
+        position: 31.058823529411768
+        length: 1.411764705882353
         offset: 0.0
         gain_db: 0.0
         fade_in: 0.0
@@ -17131,34 +17059,30 @@ tracks:
             source: !Midi
               notes:
                 - start: 0.0
-                  length: 0.9
+                  length: 0.44
+                  pitch: 61
+                  velocity: 122
+                - start: 1.0
+                  length: 0.67
+                  pitch: 58
+                  velocity: 102
+                - start: 1.75
+                  length: 0.445
                   pitch: 61
                   velocity: 119
-                - start: 1.0
-                  length: 0.45
-                  pitch: 69
-                  velocity: 97
-                - start: 1.5
-                  length: 0.925
-                  pitch: 76
-                  velocity: 121
-                - start: 2.5
-                  length: 0.45
-                  pitch: 61
-                  velocity: 94
                 - start: 3.0
-                  length: 0.45
-                  pitch: 76
-                  velocity: 114
+                  length: 0.4125
+                  pitch: 56
+                  velocity: 108
                 - start: 3.5
-                  length: 0.4
-                  pitch: 59
-                  velocity: 85
+                  length: 0.4175
+                  pitch: 53
+                  velocity: 83
         active_take: 0
         muted: false
       - id: 231
-        position: 31.42857142857143
-        length: 0.7142857142857143
+        position: 31.058823529411768
+        length: 0.7058823529411765
         offset: 0.0
         gain_db: 0.0
         fade_in: 0.0
@@ -17171,8 +17095,8 @@ tracks:
         active_take: 0
         muted: false
       - id: 232
-        position: 32.85714285714286
-        length: 1.4285714285714286
+        position: 32.47058823529412
+        length: 1.411764705882353
         offset: 0.0
         gain_db: 0.0
         fade_in: 0.0
@@ -17182,21 +17106,21 @@ tracks:
             source: !Midi
               notes:
                 - start: 0.0
-                  length: 0.45
-                  pitch: 74
-                  velocity: 119
+                  length: 0.44
+                  pitch: 73
+                  velocity: 122
                 - start: 0.5
-                  length: 0.4
-                  pitch: 69
-                  velocity: 83
+                  length: 0.3625
+                  pitch: 68
+                  velocity: 84
                 - start: 1.0
-                  length: 0.45
-                  pitch: 66
-                  velocity: 97
-                - start: 1.5
-                  length: 0.425
-                  pitch: 62
-                  velocity: 121
+                  length: 0.67
+                  pitch: 65
+                  velocity: 102
+                - start: 1.75
+                  length: 0.445
+                  pitch: 61
+                  velocity: 119
         active_take: 0
         muted: false
     automation:
@@ -17206,23 +17130,23 @@ tracks:
           points:
             - at: 0.0
               value: -0.12
-            - at: 4.28571
+            - at: 4.23529
               value: 0.25
-            - at: 5.71429
+            - at: 5.64706
               value: 0
-            - at: 10.0
+            - at: 9.88235
               value: -0.23
-            - at: 14.28571
+            - at: 14.11765
               value: 0.18
-            - at: 17.14286
+            - at: 16.94118
               value: -0.18
-            - at: 21.42857
+            - at: 21.17647
               value: 0.28
-            - at: 22.85714
+            - at: 22.58824
               value: 0.06
-            - at: 28.57143
+            - at: 28.23529
               value: -0.22
-            - at: 32.85714
+            - at: 32.47059
               value: 0.1
     fx:
       - id: 1
@@ -17235,7 +17159,7 @@ tracks:
               osc:
                 on: true
                 table: Basic
-                position: 0.64
+                position: 0.698
                 level: 0.75
                 pan: 0.0
                 octave: 0
@@ -17248,13 +17172,13 @@ tracks:
                 ratio_of: null
                 track_pitch: true
                 track_bend: true
-                unison: 5
-                detune: 0.146
+                unison: 4
+                detune: 0.109
                 range: 1.0
                 unison_mode: Linear
                 stack: Off
                 blend: 0.75
-                width: 0.83
+                width: 0.73
                 spread_position: 0.0
                 spread_warps:
                   - 0.0
@@ -17424,11 +17348,11 @@ tracks:
           filters:
             - on: true
               kind: LowPass24
-              cutoff: 1760
+              cutoff: 2550
               resonance: 0.12
               drive: 0.0
               clean: false
-              mix: 0.23
+              mix: 1.0
               pan: 0.0
               key_track: 0.0
               var: 0.5
@@ -17459,11 +17383,11 @@ tracks:
                 solo: 0.0
                 polarity: 0.0
           envs:
-            - attack: 0.0017
+            - attack: 0.004
               hold: 0.0
-              decay: 0.245
-              sustain: 0.135
-              release: 0.126
+              decay: 0.31
+              sustain: 0.31
+              release: 0.082
               attack_curve: 0.0
               decay_curve: -0.54
               release_curve: -0.5
@@ -18787,7 +18711,7 @@ tracks:
           offset: 1.0
           spread: 1.0
           reading: Tape
-          feedback: 0.255
+          feedback: 0.215
           feedback_pan: 0.0
           cross: 0.0
           ping_pong: true
@@ -18796,7 +18720,7 @@ tracks:
           invert_right: false
           freeze: 0.0
           width: 1.0
-          mix: 0.21
+          mix: 0.155
           input_db: 0.0
           output_db: 0.0
           drive: 0.0
@@ -18839,7 +18763,7 @@ tracks:
     sends: []
     pan_mode: modern_balance
   - id: 70
-    name: Lead
+    name: Vox
     show_automation: true
     color: '#BD86FF'
     volume_db: -3
@@ -18857,399 +18781,509 @@ tracks:
     collapsed: false
     items:
       - id: 233
-        position: 5.714285714285714
-        length: 1.4285714285714286
+        position: 4.235294117647059
+        length: 1.411764705882353
         offset: 0.0
         gain_db: 0.0
         fade_in: 0.0
         fade_out: 0.0
         takes:
-          - name: Lead
+          - name: Vox
             source: !Midi
               notes:
-                - start: 0.5
-                  length: 0.75
-                  pitch: 78
-                  velocity: 107
-                - start: 1.5
-                  length: 0.425
-                  pitch: 76
-                  velocity: 107
-                - start: 2.0
-                  length: 1.4
-                  pitch: 74
-                  velocity: 107
+                - start: 3.0
+                  length: 0.4125
+                  pitch: 65
+                  velocity: 102
+                - start: 3.5
+                  length: 0.465
+                  pitch: 68
+                  velocity: 86
         active_take: 0
         muted: false
       - id: 234
-        position: 7.142857142857143
-        length: 1.4285714285714286
+        position: 5.647058823529412
+        length: 1.411764705882353
         offset: 0.0
         gain_db: 0.0
         fade_in: 0.0
         fade_out: 0.0
         takes:
-          - name: Lead
+          - name: Vox
             source: !Midi
               notes:
                 - start: 0.0
-                  length: 0.5
+                  length: 0.675
+                  pitch: 70
+                  velocity: 102
+                - start: 0.75
+                  length: 0.4
+                  pitch: 70
+                  velocity: 86
+                - start: 1.25
+                  length: 0.3875
+                  pitch: 68
+                  velocity: 86
+                - start: 1.75
+                  length: 1.35
+                  pitch: 70
+                  velocity: 115
+                - start: 3.5
+                  length: 0.475
                   pitch: 73
-                  velocity: 107
-                - start: 0.5
-                  length: 1.0
-                  pitch: 74
-                  velocity: 107
-                - start: 2.0
-                  length: 1.5
-                  pitch: 71
-                  velocity: 107
+                  velocity: 86
         active_take: 0
         muted: false
       - id: 235
-        position: 8.571428571428571
-        length: 1.4285714285714286
+        position: 7.058823529411765
+        length: 1.411764705882353
         offset: 0.0
         gain_db: 0.0
         fade_in: 0.0
         fade_out: 0.0
         takes:
-          - name: Lead
+          - name: Vox
             source: !Midi
               notes:
-                - start: 0.5
-                  length: 0.875
-                  pitch: 73
-                  velocity: 107
+                - start: 0.0
+                  length: 0.9
+                  pitch: 72
+                  velocity: 115
+                - start: 1.0
+                  length: 0.4
+                  pitch: 68
+                  velocity: 102
                 - start: 1.5
-                  length: 1.25
-                  pitch: 76
-                  velocity: 107
-                - start: 3.0
-                  length: 0.5
-                  pitch: 73
-                  velocity: 107
+                  length: 0.3875
+                  pitch: 68
+                  velocity: 102
+                - start: 2.0
+                  length: 1.225
+                  pitch: 63
+                  velocity: 115
         active_take: 0
         muted: false
       - id: 236
-        position: 10.0
-        length: 1.4285714285714286
+        position: 8.470588235294118
+        length: 1.411764705882353
         offset: 0.0
         gain_db: 0.0
         fade_in: 0.0
         fade_out: 0.0
         takes:
-          - name: Lead
+          - name: Vox
             source: !Midi
               notes:
                 - start: 0.0
-                  length: 1.25
-                  pitch: 69
-                  velocity: 107
-                - start: 1.5
-                  length: 0.5
-                  pitch: 71
-                  velocity: 107
-                - start: 2.0
-                  length: 1.5
-                  pitch: 74
-                  velocity: 107
+                  length: 0.625
+                  pitch: 65
+                  velocity: 102
+                - start: 0.75
+                  length: 0.4
+                  pitch: 65
+                  velocity: 86
+                - start: 1.25
+                  length: 0.425
+                  pitch: 68
+                  velocity: 86
+                - start: 1.75
+                  length: 1.45
+                  pitch: 70
+                  velocity: 115
+                - start: 3.5
+                  length: 0.475
+                  pitch: 68
+                  velocity: 86
         active_take: 0
         muted: false
       - id: 237
-        position: 11.428571428571429
-        length: 1.4285714285714286
+        position: 9.882352941176471
+        length: 1.411764705882353
         offset: 0.0
         gain_db: 0.0
         fade_in: 0.0
         fade_out: 0.0
         takes:
-          - name: Lead
+          - name: Vox
             source: !Midi
               notes:
-                - start: 0.5
-                  length: 0.75
-                  pitch: 78
-                  velocity: 107
-                - start: 1.5
-                  length: 0.425
-                  pitch: 76
-                  velocity: 107
-                - start: 2.0
+                - start: 0.0
                   length: 1.4
-                  pitch: 74
-                  velocity: 107
+                  pitch: 65
+                  velocity: 115
+                - start: 1.5
+                  length: 0.475
+                  pitch: 63
+                  velocity: 102
+                - start: 2.0
+                  length: 1.125
+                  pitch: 65
+                  velocity: 115
+                - start: 3.5
+                  length: 0.45
+                  pitch: 68
+                  velocity: 86
         active_take: 0
         muted: false
       - id: 238
-        position: 12.857142857142858
-        length: 1.4285714285714286
+        position: 11.294117647058824
+        length: 1.411764705882353
         offset: 0.0
         gain_db: 0.0
         fade_in: 0.0
         fade_out: 0.0
         takes:
-          - name: Lead
+          - name: Vox
             source: !Midi
               notes:
                 - start: 0.0
-                  length: 0.5
+                  length: 1.15
+                  pitch: 70
+                  velocity: 115
+                - start: 1.25
+                  length: 0.4
+                  pitch: 68
+                  velocity: 86
+                - start: 1.75
+                  length: 0.7
+                  pitch: 70
+                  velocity: 102
+                - start: 2.5
+                  length: 1.2
                   pitch: 73
-                  velocity: 107
-                - start: 0.5
-                  length: 1.0
-                  pitch: 74
-                  velocity: 107
-                - start: 2.0
-                  length: 1.5
-                  pitch: 71
-                  velocity: 107
+                  velocity: 115
         active_take: 0
         muted: false
       - id: 239
-        position: 14.285714285714286
-        length: 1.4285714285714286
+        position: 12.705882352941178
+        length: 1.411764705882353
         offset: 0.0
         gain_db: 0.0
         fade_in: 0.0
         fade_out: 0.0
         takes:
-          - name: Lead
+          - name: Vox
             source: !Midi
               notes:
                 - start: 0.0
-                  length: 0.75
-                  pitch: 76
-                  velocity: 107
+                  length: 0.9
+                  pitch: 72
+                  velocity: 115
                 - start: 1.0
-                  length: 0.5
-                  pitch: 78
-                  velocity: 107
+                  length: 0.4
+                  pitch: 68
+                  velocity: 102
                 - start: 1.5
-                  length: 1.45
-                  pitch: 81
-                  velocity: 107
-                - start: 3.0
-                  length: 0.75
-                  pitch: 76
-                  velocity: 107
+                  length: 0.3875
+                  pitch: 68
+                  velocity: 102
+                - start: 2.0
+                  length: 1.225
+                  pitch: 63
+                  velocity: 115
         active_take: 0
         muted: false
       - id: 240
-        position: 15.714285714285715
-        length: 1.4285714285714286
+        position: 14.11764705882353
+        length: 1.411764705882353
         offset: 0.0
         gain_db: 0.0
         fade_in: 0.0
         fade_out: 0.0
         takes:
-          - name: Lead
+          - name: Vox
             source: !Midi
               notes:
                 - start: 0.0
-                  length: 1.75
-                  pitch: 78
-                  velocity: 107
-                - start: 2.0
-                  length: 1.0
-                  pitch: 74
-                  velocity: 107
+                  length: 0.675
+                  pitch: 73
+                  velocity: 102
+                - start: 0.75
+                  length: 0.41
+                  pitch: 73
+                  velocity: 86
+                - start: 1.25
+                  length: 0.425
+                  pitch: 72
+                  velocity: 86
+                - start: 1.75
+                  length: 1.725
+                  pitch: 70
+                  velocity: 115
         active_take: 0
         muted: false
       - id: 241
-        position: 22.857142857142858
-        length: 1.4285714285714286
+        position: 15.529411764705884
+        length: 1.411764705882353
         offset: 0.0
         gain_db: 0.0
         fade_in: 0.0
         fade_out: 0.0
         takes:
-          - name: Lead
+          - name: Vox
             source: !Midi
               notes:
-                - start: 0.5
-                  length: 0.75
-                  pitch: 78
-                  velocity: 107
+                - start: 0.0
+                  length: 1.325
+                  pitch: 68
+                  velocity: 115
                 - start: 1.5
-                  length: 0.425
-                  pitch: 76
-                  velocity: 107
-                - start: 2.0
-                  length: 1.4
-                  pitch: 74
-                  velocity: 107
+                  length: 1.7
+                  pitch: 65
+                  velocity: 115
         active_take: 0
         muted: false
       - id: 242
-        position: 24.285714285714285
-        length: 1.4285714285714286
+        position: 21.176470588235297
+        length: 1.411764705882353
         offset: 0.0
         gain_db: 0.0
         fade_in: 0.0
         fade_out: 0.0
         takes:
-          - name: Lead
+          - name: Vox
             source: !Midi
               notes:
-                - start: 0.0
-                  length: 0.5
-                  pitch: 73
-                  velocity: 107
-                - start: 0.5
-                  length: 1.0
-                  pitch: 74
-                  velocity: 107
-                - start: 2.0
-                  length: 1.5
-                  pitch: 71
-                  velocity: 107
+                - start: 3.0
+                  length: 0.4125
+                  pitch: 65
+                  velocity: 102
+                - start: 3.5
+                  length: 0.465
+                  pitch: 68
+                  velocity: 86
         active_take: 0
         muted: false
       - id: 243
-        position: 25.714285714285715
-        length: 1.4285714285714286
+        position: 22.58823529411765
+        length: 1.411764705882353
         offset: 0.0
         gain_db: 0.0
         fade_in: 0.0
         fade_out: 0.0
         takes:
-          - name: Lead
+          - name: Vox
             source: !Midi
               notes:
                 - start: 0.0
-                  length: 0.75
-                  pitch: 76
-                  velocity: 107
-                - start: 1.0
-                  length: 0.5
-                  pitch: 78
-                  velocity: 107
-                - start: 1.5
-                  length: 1.45
-                  pitch: 81
-                  velocity: 107
-                - start: 3.0
-                  length: 0.75
-                  pitch: 76
-                  velocity: 107
+                  length: 0.675
+                  pitch: 70
+                  velocity: 102
+                - start: 0.75
+                  length: 0.4
+                  pitch: 70
+                  velocity: 86
+                - start: 1.25
+                  length: 0.3875
+                  pitch: 68
+                  velocity: 86
+                - start: 1.75
+                  length: 1.35
+                  pitch: 70
+                  velocity: 115
+                - start: 3.5
+                  length: 0.475
+                  pitch: 73
+                  velocity: 86
         active_take: 0
         muted: false
       - id: 244
-        position: 27.142857142857142
-        length: 1.4285714285714286
+        position: 24.0
+        length: 1.411764705882353
         offset: 0.0
         gain_db: 0.0
         fade_in: 0.0
         fade_out: 0.0
         takes:
-          - name: Lead
+          - name: Vox
             source: !Midi
               notes:
                 - start: 0.0
-                  length: 1.25
-                  pitch: 69
-                  velocity: 107
-                - start: 1.5
-                  length: 0.5
-                  pitch: 71
-                  velocity: 107
-                - start: 2.0
-                  length: 1.5
-                  pitch: 74
-                  velocity: 107
+                  length: 0.7
+                  pitch: 72
+                  velocity: 102
+                - start: 0.75
+                  length: 0.4
+                  pitch: 73
+                  velocity: 86
+                - start: 1.25
+                  length: 1.05
+                  pitch: 75
+                  velocity: 115
+                - start: 2.5
+                  length: 0.65
+                  pitch: 72
+                  velocity: 102
         active_take: 0
         muted: false
       - id: 245
-        position: 28.571428571428573
-        length: 1.4285714285714286
+        position: 25.411764705882355
+        length: 1.411764705882353
         offset: 0.0
         gain_db: 0.0
         fade_in: 0.0
         fade_out: 0.0
         takes:
-          - name: Lead
+          - name: Vox
             source: !Midi
               notes:
-                - start: 0.5
-                  length: 0.75
-                  pitch: 78
-                  velocity: 107
-                - start: 1.5
+                - start: 0.0
+                  length: 0.675
+                  pitch: 73
+                  velocity: 102
+                - start: 0.75
+                  length: 0.41
+                  pitch: 73
+                  velocity: 86
+                - start: 1.25
                   length: 0.425
-                  pitch: 76
-                  velocity: 107
-                - start: 2.0
-                  length: 1.4
-                  pitch: 74
-                  velocity: 107
+                  pitch: 72
+                  velocity: 86
+                - start: 1.75
+                  length: 1.725
+                  pitch: 70
+                  velocity: 115
         active_take: 0
         muted: false
       - id: 246
-        position: 30.0
-        length: 1.4285714285714286
+        position: 26.823529411764707
+        length: 1.411764705882353
         offset: 0.0
         gain_db: 0.0
         fade_in: 0.0
         fade_out: 0.0
         takes:
-          - name: Lead
+          - name: Vox
             source: !Midi
               notes:
                 - start: 0.0
-                  length: 0.5
-                  pitch: 73
-                  velocity: 107
-                - start: 0.5
-                  length: 1.0
-                  pitch: 74
-                  velocity: 107
+                  length: 1.4
+                  pitch: 65
+                  velocity: 115
+                - start: 1.5
+                  length: 0.475
+                  pitch: 63
+                  velocity: 102
                 - start: 2.0
-                  length: 1.5
-                  pitch: 71
-                  velocity: 107
+                  length: 1.125
+                  pitch: 65
+                  velocity: 115
+                - start: 3.5
+                  length: 0.45
+                  pitch: 68
+                  velocity: 86
         active_take: 0
         muted: false
       - id: 247
-        position: 31.42857142857143
-        length: 1.4285714285714286
+        position: 28.23529411764706
+        length: 1.411764705882353
         offset: 0.0
         gain_db: 0.0
         fade_in: 0.0
         fade_out: 0.0
         takes:
-          - name: Lead
-            source: !Midi
-              notes:
-                - start: 0.5
-                  length: 0.875
-                  pitch: 73
-                  velocity: 107
-                - start: 1.5
-                  length: 1.25
-                  pitch: 76
-                  velocity: 107
-                - start: 3.0
-                  length: 0.5
-                  pitch: 73
-                  velocity: 107
-        active_take: 0
-        muted: false
-      - id: 248
-        position: 32.85714285714286
-        length: 1.4285714285714286
-        offset: 0.0
-        gain_db: 0.0
-        fade_in: 0.0
-        fade_out: 0.0
-        takes:
-          - name: Lead
+          - name: Vox
             source: !Midi
               notes:
                 - start: 0.0
-                  length: 2.5
-                  pitch: 74
-                  velocity: 107
+                  length: 1.15
+                  pitch: 70
+                  velocity: 115
+                - start: 1.25
+                  length: 0.4
+                  pitch: 68
+                  velocity: 86
+                - start: 1.75
+                  length: 0.7
+                  pitch: 70
+                  velocity: 102
+                - start: 2.5
+                  length: 1.2
+                  pitch: 73
+                  velocity: 115
+        active_take: 0
+        muted: false
+      - id: 248
+        position: 29.647058823529413
+        length: 1.411764705882353
+        offset: 0.0
+        gain_db: 0.0
+        fade_in: 0.0
+        fade_out: 0.0
+        takes:
+          - name: Vox
+            source: !Midi
+              notes:
+                - start: 0.0
+                  length: 0.9
+                  pitch: 72
+                  velocity: 115
+                - start: 1.0
+                  length: 0.4
+                  pitch: 68
+                  velocity: 102
+                - start: 1.5
+                  length: 0.3875
+                  pitch: 68
+                  velocity: 102
+                - start: 2.0
+                  length: 1.225
+                  pitch: 63
+                  velocity: 115
+        active_take: 0
+        muted: false
+      - id: 249
+        position: 31.058823529411768
+        length: 1.411764705882353
+        offset: 0.0
+        gain_db: 0.0
+        fade_in: 0.0
+        fade_out: 0.0
+        takes:
+          - name: Vox
+            source: !Midi
+              notes:
+                - start: 0.0
+                  length: 0.675
+                  pitch: 73
+                  velocity: 102
+                - start: 0.75
+                  length: 0.41
+                  pitch: 73
+                  velocity: 86
+                - start: 1.25
+                  length: 0.425
+                  pitch: 72
+                  velocity: 86
+                - start: 1.75
+                  length: 1.725
+                  pitch: 70
+                  velocity: 115
+        active_take: 0
+        muted: false
+      - id: 250
+        position: 32.47058823529412
+        length: 1.411764705882353
+        offset: 0.0
+        gain_db: 0.0
+        fade_in: 0.0
+        fade_out: 0.0
+        takes:
+          - name: Vox
+            source: !Midi
+              notes:
+                - start: 0.0
+                  length: 0.6875
+                  pitch: 68
+                  velocity: 102
+                - start: 0.75
+                  length: 0.45
+                  pitch: 65
+                  velocity: 86
+                - start: 1.25
+                  length: 2.0
+                  pitch: 61
+                  velocity: 115
         active_take: 0
         muted: false
     automation:
@@ -19258,23 +19292,25 @@ tracks:
         curve:
           points:
             - at: 0.0
-              value: -8
-            - at: 5.71429
-              value: -1.5
-            - at: 11.42857
+              value: -6
+            - at: 5.29412
               value: -1
-            - at: 17.0
+            - at: 5.64706
+              value: 1.6
+            - at: 11.29412
+              value: 2
+            - at: 16.8
+              value: 1
+            - at: 16.94118
+              value: -6
+            - at: 22.23529
               value: -1
-            - at: 17.14286
-              value: -8
-            - at: 21.42857
-              value: -8
-            - at: 22.85714
-              value: -0.5
-            - at: 31.42857
-              value: -1
-            - at: 32.85714
-              value: -4
+            - at: 22.58824
+              value: 2
+            - at: 31.05882
+              value: 1.7
+            - at: 32.47059
+              value: 0.2
     fx:
       - id: 1
         name: Synthesizer
@@ -19286,8 +19322,8 @@ tracks:
               osc:
                 on: true
                 table: Basic
-                position: 0.61
-                level: 0.75
+                position: 0.41
+                level: 0.635
                 pan: 0.0
                 octave: 0
                 semitones: 0.0
@@ -19299,13 +19335,13 @@ tracks:
                 ratio_of: null
                 track_pitch: true
                 track_bend: true
-                unison: 5
-                detune: 0.134
+                unison: 2
+                detune: 0.042
                 range: 1.0
                 unison_mode: Linear
                 stack: Off
                 blend: 0.75
-                width: 0.76
+                width: 0.46
                 spread_position: 0.0
                 spread_warps:
                   - 0.0
@@ -19432,11 +19468,11 @@ tracks:
             - slot: 1
               osc:
                 on: true
-                table: Basic
-                position: 0.64
-                level: 0.138
+                table: Formant
+                position: 0.782
+                level: 0.51
                 pan: 0.0
-                octave: 1
+                octave: -1
                 semitones: 0
                 fine: 0.0
                 coarse: 0.0
@@ -19446,8 +19482,8 @@ tracks:
                 ratio_of: null
                 track_pitch: true
                 track_bend: true
-                unison: 3
-                detune: 0.11
+                unison: 1
+                detune: 0.0
                 range: 1.0
                 unison_mode: Linear
                 stack: Off
@@ -19622,11 +19658,11 @@ tracks:
           filters:
             - on: true
               kind: LowPass24
-              cutoff: 2250
+              cutoff: 1700
               resonance: 0.12
               drive: 0.0
               clean: false
-              mix: 0.168
+              mix: 1.0
               pan: 0.0
               key_track: 0.0
               var: 0.5
@@ -19657,11 +19693,11 @@ tracks:
                 solo: 0.0
                 polarity: 0.0
           envs:
-            - attack: 0.014
+            - attack: 0.019
               hold: 0.0
-              decay: 0.29
-              sustain: 0.76
-              release: 0.093
+              decay: 0.26
+              sustain: 0.77
+              release: 0.078
               attack_curve: 0.0
               decay_curve: -0.29
               release_curve: -0.5
@@ -19708,7 +19744,7 @@ tracks:
                     curve: sine
                     glide: 1.0
                     random: false
-                rate_hz: 1.0
+                rate_hz: 5.25
                 sync: null
                 offset: 1.0
                 balance: 0.0
@@ -19722,8 +19758,8 @@ tracks:
               direction: Forward
               host: false
               swing: false
-              rise: 0.0
-              delay: 0.0
+              rise: 0.106
+              delay: 0.09
               smooth: 0.0
               loopback: null
               curve:
@@ -20131,7 +20167,63 @@ tracks:
             - on: true
               source: !Env 1
               target: 440
-              amount: 0.168
+              amount: 0.055
+              aux: null
+              curve: 0.0
+              bipolar: false
+              aux_invert: false
+              aux_curve: 0.0
+              scale: 1.0
+              slew:
+                - 0.0
+                - 0.0
+              shape: null
+            - on: true
+              source: !Env 1
+              target: 52
+              amount: -0.163
+              aux: null
+              curve: 0.0
+              bipolar: false
+              aux_invert: false
+              aux_curve: 0.0
+              scale: 1.0
+              slew:
+                - 0.0
+                - 0.0
+              shape: null
+            - on: true
+              source: Velocity
+              target: 52
+              amount: -0.075
+              aux: null
+              curve: 0.0
+              bipolar: false
+              aux_invert: false
+              aux_curve: 0.0
+              scale: 1.0
+              slew:
+                - 0.0
+                - 0.0
+              shape: null
+            - on: true
+              source: !Lfo 0
+              target: 4
+              amount: 0.072
+              aux: null
+              curve: 0.0
+              bipolar: false
+              aux_invert: false
+              aux_curve: 0.0
+              scale: 1.0
+              slew:
+                - 0.0
+                - 0.0
+              shape: null
+            - on: true
+              source: !Lfo 0
+              target: 56
+              amount: 0.072
               aux: null
               curve: 0.0
               bipolar: false
@@ -20144,16 +20236,16 @@ tracks:
               shape: null
           voicing:
             polyphony: 16
-            mono: false
+            mono: true
             legato: false
-            always_glide: false
+            always_glide: true
             velocity: 0.7
             bend_range: 2.0
             steal: Oldest
             one_per_note: false
             glide_curve: 0.0
             scaled_glide: false
-          glide: 0.0
+          glide: 0.029
           gain_db: -6.0
           effects:
             racks:
@@ -20994,7 +21086,7 @@ tracks:
           invert_right: false
           freeze: 0.0
           width: 1.0
-          mix: 0.13
+          mix: 0.104
           input_db: 0.0
           output_db: 0.0
           drive: 0.0
@@ -21056,7 +21148,7 @@ tracks:
           gate_sync: false
           gate_beats: 1.0
           freeze: false
-          mix: 0.25
+          mix: 0.197
           input_db: 0.0
           output_db: 0.0
           auto_gain: true
@@ -21129,26 +21221,26 @@ master:
 regions:
   - name: Pickup
     start: 0.0
-    end: 5.714285714285714
+    end: 5.647058823529412
     color: '#709AFF'
   - name: Hook
-    start: 5.714285714285714
-    end: 17.142857142857142
+    start: 5.647058823529412
+    end: 16.941176470588236
     color: '#23CFAC'
   - name: Break
-    start: 17.142857142857142
-    end: 22.857142857142858
+    start: 16.941176470588236
+    end: 22.58823529411765
     color: '#BA8BFF'
   - name: Return
-    start: 22.857142857142858
-    end: 32.85714285714286
+    start: 22.58823529411765
+    end: 32.47058823529412
     color: '#FF8D67'
   - name: Ring out
-    start: 32.85714285714286
-    end: 34.285714285714285
+    start: 32.47058823529412
+    end: 33.88235294117647
     color: '#FD5E88'
 markers: []
-loop_range: [0.0, 34.285714285714285]
+loop_range: [0.0, 33.88235294117647]
 looping: false
 metronome: false
 next_id: 2003
