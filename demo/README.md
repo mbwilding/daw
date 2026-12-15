@@ -1,4 +1,4 @@
-# DAW
+# daw
 
 Open [daw.daw](daw.daw) and press **Space** to play. Keep the [Audio](Audio/) folder beside the project when copying it. All instruments and effects are built into DAW.
 

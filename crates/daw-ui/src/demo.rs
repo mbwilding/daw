@@ -370,7 +370,7 @@ pub(crate) fn daw(s: &mut State) {
             if s.media.get(path).is_some() {
                 continue;
             }
-            let clip = daw_media::decode(path, s.media.rate()).expect("decode DAW media");
+            let clip = daw_media::decode(path, s.media.rate()).expect("decode demo media");
             s.media.insert(Arc::new(clip));
             s.browser.entries.push(crate::views::browser::Entry {
                 name: path.file_name().unwrap().to_string_lossy().into_owned(),

@@ -2,7 +2,7 @@
 
 Record audio, edit MIDI, build parallel effects chains and master a mix in one cross-platform workstation written in Rust.
 
-[![DAW demo arranged across nested drum, bass and instrument tracks](docs/images/daw.png)](demo/README.md)
+[![daw demo arranged across nested drum, bass and instrument tracks](docs/images/daw.png)](demo/README.md)
 
 | [FX Chain](docs/FX.md) | [Analyzer](docs/ANALYZER.md) | [Performance](docs/PERFORMANCE.md) |
 | --- | --- | --- |

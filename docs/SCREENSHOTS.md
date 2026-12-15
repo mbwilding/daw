@@ -1,6 +1,6 @@
 # Capture screenshots
 
-[Gallery](GALLERY.md) · [Build setup](DEVELOPMENT.md#building) · [DAW](../demo/README.md)
+[Gallery](GALLERY.md) · [Build setup](DEVELOPMENT.md#building) · [daw](../demo/README.md)
 
 The screenshot task uses DAW's debug renderer. You can refresh a single guide without opening windows or arranging a desktop.
 
@@ -19,7 +19,7 @@ Each capture draws a 1600 × 900 layout at 1.6× scale to produce a 2560 × 1440
 
 ## Add a view
 
-1. Choose an existing scene in [app.rs](../crates/daw-ui/src/app.rs) or add one with representative data. Use [DAW](../demo/daw.daw) for project views. Seed changing displays such as meters and histories with illustrative data.
+1. Choose an existing scene in [app.rs](../crates/daw-ui/src/app.rs) or add one with representative data. Use [daw](../demo/daw.daw) for project views. Seed changing displays such as meters and histories with illustrative data.
 2. Add a row to `VIEWS` in [screenshots.rs](../crates/xtask/src/screenshots.rs). Give it a unique image ID, scene name, panel ID, guide filename without the extension and caption. Use `workspace` for a complete workspace or modal. An ID ending in `-light` selects the light theme.
 3. Run `cargo screenshots` with the new ID. Open the result at full size. Check the selection, text, edges and signal displays. Keep personal paths, real sessions and external plugin artwork out of the image.
 4. Embed the result in its guide, for example `![Master waveform and stereo scope](images/analyzer.png)`. Link a new guide from the [index](README.md). Refresh the [overview](../README.md) for major new views.

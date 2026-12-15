@@ -22,7 +22,7 @@ The root MIT license covers the project's own code. Retain copyright and license
 
 ## Asset and source provenance
 
-The [DAW project](../demo/README.md) includes original MIDI and ten synthesized WAV loops created for this repository. The [screenshots](GALLERY.md) come from DAW's headless renderer using the demo project and example scenes. Neither requires third-party samples or plugin artwork.
+The [daw project](../demo/README.md) includes original MIDI and ten synthesized WAV loops created for this repository. The [screenshots](GALLERY.md) come from DAW's headless renderer using the demo project and example scenes. Neither requires third-party samples or plugin artwork.
 
 - `crates/daw-dsp/tests/nam/`: test-only NAM fixtures, input and reference outputs from NeuralAmpModelerCore, MIT, with its `LICENSE` beside them.
 - `crates/daw-engine/tests/golden/`: renders made by our own engine.
