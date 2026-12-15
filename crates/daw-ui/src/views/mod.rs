@@ -34,6 +34,7 @@ pub mod fx_kit;
 mod fx_param;
 pub mod fx_picker;
 pub(crate) mod edges;
+pub(super) mod dock_content;
 pub(crate) mod fx_preset;
 mod fx_strip;
 pub mod note_tools;
@@ -415,7 +416,7 @@ impl State {
         if sizes.saved_height(panel).is_none() {
             // Leave room for the arranger under the editing toolbar on small displays.
             h = h.min((self.lives.work_h.get() * 0.46).max(340.0));
-            if self.separate_panels() { h -= dock::SINGLE_TAB_H; }
+            if self.separate_panels() && panel == crate::app::Dock::Mixer && self.edge_tabs(daw_core::layout::Edge::Bottom).len() == 1 { h -= dock::SINGLE_TAB_H; }
             if self.timing_height() > 0.0 {
                 h -= self.timing_height() + arrange::ROW_H;
             }
@@ -433,7 +434,7 @@ impl State {
     }
 }
 
-fn browser_edge(folded: bool) -> El {
+pub(super) fn browser_edge(folded: bool) -> El {
     let line = el().w(1.0).h_full().fill(fg(0.06));
     if folded {
         return line;
@@ -522,8 +523,7 @@ pub fn root(s: &State, z: Sizes) -> El {
         .min_h(0.0)
         // Keep the browser live when search results replace the folder
         // tree while the retained timeline is moving.
-        .child(browser::view(s, z.height))
-        .child(browser_edge(s.browser_folded()))
+        .children(edges::left(s, &z))
         .child(col().key("work").grow(1.0).min_w(0.0).min_h(0.0)
                 .children(crate::correction::panel(s))
                 .children(crate::tighten::panel(s))
@@ -531,9 +531,9 @@ pub fn root(s: &State, z: Sizes) -> El {
                 .child(row().w_full().grow(1.0).min_h(arrange::LEAST_H).clip_rounded(0.0)
                     .child(row().key("timeline-host").grow(1.).min_w(0.).h_full()
                         .retained(&s.lives.timeline, move |s: &State, _| arrange::view(s, z.arrange_h))))
-                .children((!s.separate_panels() || s.bottom_visible()).then(|| dock::view(s, mixer::Geo::docked(z.dock, z.dock_fader_h, s.project.tracks.len())))))
-        .children(performance::sidebar(s, z.toolbar))
-        .children(edges::bottom(s))
+                .children(edges::bottom(s, &z)))
+        .children(edges::right(s, &z))
+        .children(edges::triggers(s))
         .children(edges::overlay(s, &z));
     let mut root = el()
         .key("root")

@@ -1161,7 +1161,7 @@ impl State {
 
     /// Whether the MIDI editor, docked or inside its item, is where keys go.
     pub fn midi_focused(&self) -> bool {
-        self.midi_focus && target(self).is_some_and(|(_, i)| self.dock == Dock::Midi || self.piano.inline == Some(i.id))
+        self.midi_focus && target(self).is_some_and(|(_, i)| self.panel_shown(Dock::Midi) || self.piano.inline == Some(i.id))
     }
 
     pub fn move_pitch_cursor(&mut self, by: i32) {
@@ -3014,13 +3014,14 @@ pub fn view(s: &State) -> El {
     let across = row().h(BAR).child(el().w(KEYS_W)).child(roll_bar(s, &f, w, false)).child(el().w(BAR));
     let body = match s.piano.mode {
         MidiMode::PianoRoll => col().hover_group_pointer().grow(1.0).min_h(0.0).child(lane).child(vel).child(across),
-        MidiMode::EventList => event_list(s, item, f.anchor),
+        MidiMode::EventList => crate::kit::scroll_bar_x(row().key("event-list-across").grow(1.).min_h(0.).w_full().scroll_x()
+            .child(event_list(s, item, f.anchor).min_w(490.))),
     };
     col()
         .grow(1.0)
         .min_h(0.0)
         .on_any_press(|s: &mut State, _, p: rune_ui::PointerEvent, _| s.midi_focus = (0.0..=p.w).contains(&p.x) && (0.0..=p.h).contains(&p.y))
-        .child(header)
+        .child(crate::kit::scroll_bar_x(header.key("piano-tools").w_full().scroll_x()))
         .child(body)
 }
 

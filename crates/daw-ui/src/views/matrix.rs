@@ -132,7 +132,9 @@ pub fn view(s: &State) -> El {
         .min_h(0.0)
         .gap(8.0)
         .padding(16.0)
-        .child(row().justify_between().center_y().child(kit::caption("Routing matrix")).child(text("Rows send to columns: click to add or remove").font(SMALL).color(FAINT())))
+        .child(row().justify_between().center_y().gap(8.).child(kit::caption("Routing matrix"))
+            .child(text("Click a cell to add or remove a send").font(SMALL).color(FAINT()).min_w(0.).truncate()
+                .help("Rows send to columns. Click a cell to add or remove a send.")))
         .child(crate::kit::scroll_bars_xy(col().key("matrix-scroll").grow(1.0).min_h(0.0).scroll_xy().child(grid)))
 }
 

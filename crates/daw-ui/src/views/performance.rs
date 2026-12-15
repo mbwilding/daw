@@ -88,7 +88,6 @@ pub struct Perf {
     pub open: HashSet<Option<TrackId>>,
     /// List tracks in their order rather than busiest first.
     pub in_order: bool,
-    pub sidebar: bool,
 }
 
 impl Perf {
@@ -121,11 +120,12 @@ impl State {
     }
 
     pub(crate) fn browser_folded(&self) -> bool {
-        self.settings.hide_browser || self.performance_needs_browser_space()
+        if self.separate_panels() { !self.panel_shown(Panel::Media) }
+        else { self.settings.hide_browser || self.performance_needs_browser_space() }
     }
 
     pub(crate) fn fold_performance(&mut self) {
-        if self.separate_panels() { self.perf.sidebar = false; } else { self.toggle_dock(); }
+        if self.separate_panels() { self.settings.hide_performance = true; self.save_settings(); } else { self.toggle_dock(); }
     }
 }
 
@@ -369,8 +369,8 @@ fn diagnostics(tx: &mut rune_ui::Tx, screenshot: bool) {
     });
 }
 
-const MIN_WIDTH: f32 = 320.;
-use super::edges::RAIL;
+pub(super) const MIN_WIDTH: f32 = 320.;
+
 
 pub(super) fn has_sidebar(s: &State) -> bool {
     !s.is_floating(Panel::Performance) && (s.separate_panels() || s.dock == Panel::Performance)
@@ -379,7 +379,8 @@ pub(super) fn has_sidebar(s: &State) -> bool {
 /// Give the browser first choice of the space left over after reserving both
 /// a usable Performance panel and the arranger. Neither clamp edits a preference.
 pub(super) fn reserved(s: &State) -> f32 {
-    if !has_sidebar(s) { 0. } else if s.perf_shown() { MIN_WIDTH } else { RAIL }
+    if s.separate_panels() { return if s.edge_visible(daw_core::layout::Edge::Right) { MIN_WIDTH } else { 0. }; }
+    if has_sidebar(s) && s.perf_shown() { MIN_WIDTH } else { 0. }
 }
 
 pub(super) fn set_width(s: &mut State, width: Option<f32>) {
@@ -387,7 +388,7 @@ pub(super) fn set_width(s: &mut State, width: Option<f32>) {
     s.save_settings();
 }
 
-fn divider(width: f32, limit: f32) -> El {
+pub(super) fn divider(width: f32, limit: f32) -> El {
     row().key("perf-divider").absolute(0., 0.).w(8.).h_full().center().raise()
         .cursor(rune_ui::Cursor::ResizeEw).role("separator")
         .label("Resize Performance sidebar").help("Drag to resize Performance. Double-click to fit automatically.")
@@ -417,11 +418,9 @@ pub(super) fn sidebar(s: &State, width: f32) -> Option<El> {
     if !has_sidebar(s) {
         return None;
     }
+    if !s.perf_shown() { return None; }
     let panel = col().key("perf-sidebar").h_full().min_h(0.0);
-    if !s.perf_shown() {
-        return Some(panel.w(RAIL).child(super::edges::side(false)));
-    }
-    let browser = if s.browser_folded() { RAIL } else { s.browser_w() };
+    let browser = if s.browser_folded() { 0. } else { s.browser_w() };
     let limit = (width - browser - 1. - super::arrange::LEAST_W).max(MIN_WIDTH);
     let auto = (width * 0.25).clamp(342., 480.);
     let pane = s.settings.sizes.performance.unwrap_or(auto).clamp(MIN_WIDTH, limit);
@@ -536,7 +535,7 @@ mod tests {
             crate::demo::items(&mut s);
             demo(&mut s);
             s.settings.panels_in_windows = Some(separate);
-            s.perf.sidebar = separate;
+            s.settings.hide_performance = false;
             s.perf.in_order = true;
             let open = s.perf.open.clone();
             let mut rt = crate::cursor::window(s);
@@ -545,9 +544,9 @@ mod tests {
             assert!(rect(&rt, "perf-hide")[2] > 0.);
             click_with(&mut rt, "perf-hide", Default::default(), &mut time);
             assert!(!rt.state.perf_shown());
-            assert_eq!(rect(&rt, "perf-sidebar")[2], RAIL);
+            assert!(!rt.elements().iter().any(|e| e.key.as_deref() == Some("perf-sidebar")));
             assert!(rect(&rt, "work")[2] > width + 200.0);
-            assert_eq!(rect(&rt, "perf-show")[2], RAIL);
+            assert!(rect(&rt, "perf-show")[2] <= 8.);
             click_with(&mut rt, "perf-show", Default::default(), &mut time);
             assert!(rt.state.perf_shown() && rt.state.perf.in_order);
             assert_eq!(rt.state.perf.open, open);
@@ -602,21 +601,21 @@ mod tests {
             crate::demo::items(&mut s);
             demo(&mut s);
             s.settings.panels_in_windows = Some(separate);
-            s.perf.sidebar = separate;
+            s.settings.hide_performance = false;
             let mut rt = rune_ui::Runtime::new(s, crate::app::view, (840., 720.), rune_ui::Env::new(true, 1.));
             let mut t = 0.4;
             for i in 0..6 { rt.frame(i as f64 / 60.); }
-            assert_eq!(rect(&rt, "browser")[2], RAIL);
+            assert!(!rt.elements().iter().any(|e| e.key.as_deref() == Some("browser")));
             assert!(rect(&rt, "work")[2] >= crate::views::arrange::LEAST_W);
             assert!(!rt.state.settings.hide_browser);
             click_with(&mut rt, "browser-show", Default::default(), &mut t);
-            assert_eq!(rect(&rt, "perf-sidebar")[2], RAIL);
-            assert!(rect(&rt, "browser")[2] > RAIL);
+            assert!(!rt.elements().iter().any(|e| e.key.as_deref() == Some("perf-sidebar")));
+            assert!(rect(&rt, "browser")[2] > 8.);
             click_with(&mut rt, "perf-show", Default::default(), &mut t);
-            assert_eq!(rect(&rt, "browser")[2], RAIL);
+            assert!(!rt.elements().iter().any(|e| e.key.as_deref() == Some("browser")));
             assert!(!rt.state.settings.hide_browser);
             click_with(&mut rt, "perf-hide", Default::default(), &mut t);
-            assert!(rect(&rt, "browser")[2] > RAIL);
+            assert!(rect(&rt, "browser")[2] > 8.);
         }
     }
 

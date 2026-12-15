@@ -28,6 +28,7 @@ pub enum Panel {
     Matrix,
     /// The code editor for JS effects. Its tab shows while a file is open in it.
     Code,
+    Media,
 }
 
 impl Panel {
@@ -36,7 +37,7 @@ impl Panel {
         matches!(self, Panel::Mixer | Panel::Midi | Panel::Fx | Panel::Analyzer)
     }
 
-    pub const ALL: [Panel; 11] = [Panel::Mixer, Panel::Midi, Panel::Fx, Panel::Analyzer, Panel::Video, Panel::Scripts, Panel::Performance, Panel::Groups, Panel::Matrix, Panel::Code, Panel::Console];
+    pub const ALL: [Panel; 12] = [Panel::Mixer, Panel::Midi, Panel::Fx, Panel::Analyzer, Panel::Video, Panel::Scripts, Panel::Performance, Panel::Groups, Panel::Matrix, Panel::Code, Panel::Console, Panel::Media];
 
     pub fn name(self) -> &'static str {
         match self {
@@ -51,6 +52,7 @@ impl Panel {
             Panel::Groups => "Groups",
             Panel::Matrix => "Routing Matrix",
             Panel::Code => "Code",
+            Panel::Media => "Media",
         }
     }
 
@@ -67,6 +69,7 @@ impl Panel {
             Panel::Groups => "groups",
             Panel::Matrix => "matrix",
             Panel::Code => "code",
+            Panel::Media => "media",
         }
     }
 
@@ -88,7 +91,52 @@ impl Panel {
             Panel::Groups => (900.0, 480.0),
             Panel::Matrix => (980.0, 560.0),
             Panel::Code => (1000.0, 680.0),
+            Panel::Media => (460.0, 680.0),
         }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum Edge { Left, Right, Bottom }
+
+impl Edge {
+    pub const ALL: [Edge; 3] = [Edge::Left, Edge::Right, Edge::Bottom];
+
+    pub fn id(self) -> &'static str {
+        match self { Self::Left => "left", Self::Right => "right", Self::Bottom => "bottom" }
+    }
+
+    pub fn name(self) -> &'static str {
+        match self { Self::Left => "Left", Self::Right => "Right", Self::Bottom => "Bottom" }
+    }
+
+    pub fn parse(id: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|edge| edge.id() == id)
+    }
+}
+
+/// A panel has one home. Floating it temporarily leaves its home intact.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct Docking {
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub placements: BTreeMap<Panel, Edge>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub active: BTreeMap<Edge, Panel>,
+}
+
+impl Docking {
+    pub fn is_empty(&self) -> bool {
+        self.placements.is_empty() && self.active.is_empty()
+    }
+
+    pub fn home(&self, panel: Panel) -> Option<Edge> {
+        self.placements.get(&panel).copied().or(match panel {
+            Panel::Media => Some(Edge::Left),
+            Panel::Performance => Some(Edge::Right),
+            Panel::Mixer => Some(Edge::Bottom),
+            _ => None,
+        })
     }
 }
 
@@ -181,6 +229,12 @@ impl Sizes {
 #[derive(Clone, PartialEq, Debug, Default, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct Layout {
     pub name: String,
+    #[serde(default, skip_serializing_if = "Docking::is_empty")]
+    pub docking: Docking,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub panels_in_windows: Option<bool>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub hide_performance: bool,
     /// The panel under the arrange view.
     #[serde(default)]
     pub dock: Panel,

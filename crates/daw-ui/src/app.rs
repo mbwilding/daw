@@ -1231,6 +1231,10 @@ impl State {
     }
 
     pub fn toggle_browser(&mut self) {
+        if self.separate_panels() {
+            self.toggle_tool(Dock::Media);
+            return;
+        }
         if self.performance_needs_browser_space() {
             self.fold_performance();
             if !self.settings.hide_browser { return; }
@@ -1334,7 +1338,20 @@ impl State {
         if self.project.master.hide_in_arrange { Edit::Batch(vec![Edit::MasterShowInArrange { on: true }, e]) } else { e }
     }
 
+    pub(crate) fn toggle_tool(&mut self, panel: Dock) {
+        if let Some(edge) = self.dock_edge(panel) && self.panel_shown(panel) {
+            self.set_edge_pinned(edge, false);
+        } else {
+            self.show_dock(panel);
+        }
+    }
+
     pub fn toggle_dock(&mut self) {
+        if self.separate_panels() && self.edge_active(daw_core::layout::Edge::Bottom).is_some() {
+            let edge = daw_core::layout::Edge::Bottom;
+            self.set_edge_pinned(edge, !self.edge_pinned(edge));
+            return;
+        }
         if self.separate_panels() && self.is_floating(Dock::Mixer) {
             self.dock_panel(Dock::Mixer);
             return;
@@ -1345,12 +1362,12 @@ impl State {
 
     /// Show a panel under the arrange view, unfolding it if it was folded away.
     pub fn show_dock(&mut self, dock: Dock) {
-        if dock == Dock::Performance && self.separate_panels() && !self.is_floating(dock) {
-            self.perf.sidebar = true;
+        self.midi_focus = dock == Dock::Midi;
+        if self.separate_panels() && self.dock_edge(dock).is_some() {
+            self.select_tab(dock);
             return;
         }
-        self.midi_focus = dock == Dock::Midi;
-        if self.is_floating(dock) || (self.separate_panels() && !matches!(dock, Dock::Mixer | Dock::Performance)) {
+        if self.is_floating(dock) || self.separate_panels() {
             if self.separate_panels() { self.dock = dock; }
             self.pending_panel = Some(dock);
             return;
@@ -2079,7 +2096,7 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
     s.browser.finish_reveal(tx);
     // Process CPU still changes after the audio graph sleeps. Sample only
     // while visible and never force the engine to wake the UI every block.
-    if (s.perf_shown() || s.edges.performance()) && s.engine.is_some() { tx.wake_at(s.perf.next_sample()); }
+    if (s.perf_shown() || s.edges.showing(Dock::Performance)) && s.engine.is_some() { tx.wake_at(s.perf.next_sample()); }
     // Move every timeline layer on the same frame, as for manual scrolling.
     if s.view != view { tx.instant(); }
     if let Some(due) = s.js_gfx.due() {
@@ -2106,7 +2123,7 @@ pub(crate) fn tick(s: &mut State, t: f64) -> bool {
     rebuild |= s.correction_poll();
     rebuild |= s.poll_tuner(t);
     rebuild |= s.surfaces_tick(t, dt) | s.color_poll();
-    rebuild |= s.media_poll() | s.render_poll() | s.freeze_poll() | s.glue_poll() | s.transients_poll() | s.split_preview_tick() | s.subproject_poll() | s.resolve_param_lanes() | s.eq_match_poll() | views::master_audition::poll(s) | s.palette_poll() | s.panels_poll() | s.record_poll() | s.timing_poll() | s.plugin_scan_poll() | s.code_poll() | s.capture_poll() | s.models_poll() | s.browser.poll(s.waker.as_ref(), !s.browser_folded() || s.edges.media()) | s.pictures_poll() | s.thumbs.poll();
+    rebuild |= s.media_poll() | s.render_poll() | s.freeze_poll() | s.glue_poll() | s.transients_poll() | s.split_preview_tick() | s.subproject_poll() | s.resolve_param_lanes() | s.eq_match_poll() | views::master_audition::poll(s) | s.palette_poll() | s.panels_poll() | s.record_poll() | s.timing_poll() | s.plugin_scan_poll() | s.code_poll() | s.capture_poll() | s.models_poll() | s.browser.poll(s.waker.as_ref(), !s.browser_folded() || s.edges.showing(Dock::Media)) | s.pictures_poll() | s.thumbs.poll();
     let routing = s.ease_slots(dt);
     rebuild |= routing;
     if s.engine.is_some() {
@@ -2182,7 +2199,7 @@ pub(crate) fn tick(s: &mut State, t: f64) -> bool {
     let show_wave = (show_analyzer || crate::popout::open(s, &crate::popout::Panel::Wave)) && !s.wave_hold;
     let show_image = show_analyzer || crate::popout::open(s, &crate::popout::Panel::Image);
     let console = s.panel_shown(Dock::Console);
-    let perf = (s.perf_shown() || s.edges.performance()) && s.perf.due(t);
+    let perf = (s.perf_shown() || s.edges.showing(Dock::Performance)) && s.perf.due(t);
     let Some(engine) = s.engine.as_mut() else { return rebuild };
     let generation = engine.generation();
     if perf {
@@ -3139,9 +3156,10 @@ pub fn run(options: Options) {
                 s.settings.panels_in_windows = Some(true);
                 s.settings.clip_shine = Some(60);
                 crate::views::performance::demo(s);
-                s.perf.sidebar = true;
+                s.settings.hide_performance = false;
             }),
             ("collapsed-sidebars", |s| {
+                s.settings.hide_performance = true;
                 crate::demo::items(s);
                 s.settings.hide_browser = true;
                 s.settings.panels_in_windows = Some(true);
@@ -3779,9 +3797,27 @@ pub fn run(options: Options) {
             ("render-progress", crate::demo::render_progress),
             ("render-done", crate::demo::render_done),
             ("big", crate::demo::big),
+            ("docked-analyzer", |s| {
+                use daw_core::layout::Edge;
+                s.project.name = "First take".into();
+                s.new_tab();
+                crate::demo::items(s);
+                s.project.name = "Night drive".into();
+                s.settings.panels_in_windows = Some(true);
+                s.dock_at(Dock::Analyzer, Edge::Bottom);
+                s.dock_at(Dock::Media, Edge::Right);
+                s.dock_at(Dock::Mixer, Edge::Left);
+            }),
+            ("docked-media", |s| {
+                use daw_core::layout::Edge;
+                crate::demo::items(s);
+                s.settings.panels_in_windows = Some(true);
+                s.dock_at(Dock::Media, Edge::Bottom);
+                s.dock_at(Dock::Analyzer, Edge::Left);
+            }),
             ("1080-main", |s| { crate::demo::big(s); s.settings.panels_in_windows = Some(true); }),
             ("1080-track", |s| { crate::demo::big(s); s.settings.panels_in_windows = Some(true); s.settings.hide_dock = true; }),
-            ("1080-perf", |s| { crate::demo::big(s); s.settings.panels_in_windows = Some(true); s.perf.sidebar = true; }),
+            ("1080-perf", |s| { crate::demo::big(s); s.settings.panels_in_windows = Some(true); s.settings.hide_performance = false; }),
             ("fx-picker", |s| {
                 crate::demo::items(s);
                 if let Some(path) = crate::plugins::catalog_path() {

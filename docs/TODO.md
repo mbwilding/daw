@@ -2,7 +2,11 @@
 
 Captured December 14, 2026. Check items off after verifying the behavior. Start with the render crash and recording inputs.
 
-- [ ] Add optional master pinning to both mixers and verify scrolling on both sides.
+- [x] Use Documents\DAW for unsaved recordings and the initial project save folder.
+- [x] Give project tabs a distinct themed background and close buttons for inactive projects.
+- [x] Dock tools independently on the left, right or bottom, including Media. Consolidate toolbar access under Panels.
+- [x] Use invisible hover targets for hidden panels and default panels to pinned.
+- [x] Add optional master pinning to both mixers and verify scrolling on both sides.
 - [x] Default the mixer to master first and left alignment. Offer centering when all strips fit. Reclaim the single mixer tab bar and preview collapsed panels on edge hover.
 
 ## Project backups and recovery

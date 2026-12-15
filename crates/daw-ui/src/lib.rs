@@ -31,6 +31,7 @@ mod cursor;
 pub mod console;
 mod chain_windows;
 mod windows;
+mod docking;
 mod dirs;
 pub mod file_type;
 pub mod grid;

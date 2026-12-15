@@ -20,7 +20,7 @@ const SCALE_MIN_H: f32 = 150.0;
 #[derive(Clone, Copy)]
 pub struct Geo {
     pub w: f32,
-    viewport: f32,
+    pub(super) viewport: f32,
     pub band_h: f32,
     pub fader_h: f32,
     pub from: DragFrom,
@@ -939,6 +939,9 @@ fn strip(s: &State, spec: StripSpec, g: Geo) -> El {
                 .gap(6.0)
                 .children(track.and_then(|t| fold_in_mixer(s, t, &g.part("mixer-fold", &key))))
                 .child(col().gap(2.0).grow(1.0).min_w(0.0).child(row().gap(6.0).center_y().child(text(name.clone()).font(NAME).color(TEXT()).truncate().min_w(0.0)).children(track.and_then(|t| super::groups::marks(s, t)))).child(output_line(sub, id, &name, g.part("output", &key))))
+                .children(master.then(|| kit::icon_button(&g.key("pin-master"), icon::PIN, [18.; 2], (!s.settings.scroll_master).then_some(CYAN()),
+                    if s.settings.scroll_master { "Pin master while scrolling" } else { "Unpin master while scrolling" })
+                    .on_press(|s: &mut State| { menus::run(s, menus::Cmd::MasterPin); })))
                 .child(io_handle(id, &name, g.part("io", &key))),
         )
         .children((g.inserts > 0).then(|| insert_list(s, fx, &name, id, g)))
@@ -1094,7 +1097,11 @@ fn strips(s: &State, g: Geo, at: std::rc::Rc<[(TrackId, usize, usize)]>) -> Vec<
     if !g.master {
         return vec![tracks];
     }
-    let master = strip(s, master_spec(s, "master"), g);
+    let mut master = strip(s, master_spec(s, "master"), g);
+    if !s.settings.scroll_master {
+        master = master.fill(STRIP_MASTER()).raise();
+        master = if g.master_left { master.sticky_left(8.) } else { master.sticky_right(8.) };
+    }
     if g.master_left { vec![master, tracks] } else { vec![tracks, master] }
 }
 
@@ -1123,6 +1130,31 @@ pub fn compact(s: &State, g: Geo) -> El {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pinned_master_stays_reachable_while_tracks_scroll() {
+        for window in [false, true] {
+            for left in [false, true] {
+                let mut s = State::new();
+                for _ in 0..24 { s.add_track(); }
+                s.settings.panels_in_windows = Some(true);
+                s.settings.master_left = Some(left);
+                if window { s.snap_window = Some(crate::app::Dock::Mixer); }
+                let mut rt = crate::cursor::window(s);
+                for i in 1..5 { rt.frame(i as f64 / 60.); }
+                let key = if window { "mixer" } else { "dock-mixer" };
+                let master = if window { "strip-master" } else { "dock-strip-master" };
+                let [x, _, w, _] = crate::cursor::rect(&rt, key);
+                rt.update(|_, tx| tx.scroll_to_x(key, 540.));
+                for i in 5..35 { rt.frame(i as f64 / 60.); }
+                let [mx, _, mw, _] = crate::cursor::rect(&rt, master);
+                assert!(mx >= x && mx + mw <= x + w + 1., "{left} {window} master {mx} in {x} {w}");
+                let mut t = 1.;
+                crate::cursor::click_with(&mut rt, if window { "pin-master" } else { "dock-pin-master" }, Default::default(), &mut t);
+                assert!(rt.state.settings.scroll_master);
+            }
+        }
+    }
 
     #[test]
     fn mixer_aligns_left_unless_centered_and_all_strips_fit() {

@@ -1,46 +1,56 @@
 //! Temporary panels overlay the arrange view. Only Keep open changes layout.
-use super::{Sizes, browser, mixer, performance};
+use super::{Sizes, browser, dock, dock_content, mixer, performance};
 use crate::{app::{Dock, State}, kit, theme::*};
-use rune_ui::{El, Tx, col, el, row, text};
+use daw_core::layout::Edge;
+use rune_ui::{El, PopupItem, PopupMenu, Tx, col, el, row};
 use std::time::{Duration, Instant};
 
-pub(super) const RAIL: f32 = 8.;
+const HOT: f32 = 8.;
 const OPEN: Duration = Duration::from_millis(300);
 const CLOSE: Duration = Duration::from_millis(450);
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-enum Edge { Media, Performance, Mixer }
-
-impl Edge {
-    fn hidden(self, s: &State) -> bool {
-        match self {
-            Self::Media => s.browser_folded(),
-            Self::Performance => performance::has_sidebar(s) && !s.perf_shown(),
-            Self::Mixer => s.separate_panels() && s.settings.hide_dock && !s.is_floating(Dock::Mixer),
-        }
+impl State {
+    pub(crate) fn edge_visible(&self, edge: Edge) -> bool {
+        if !self.edge_pinned(edge) || self.edge_active(edge).is_none() { return false; }
+        if edge == Edge::Bottom { return true; }
+        let both_fit = self.lives.screen_w.get() >= super::arrange::LEAST_W + daw_core::layout::BROWSER_MIN + performance::MIN_WIDTH + 1.;
+        let other = if edge == Edge::Left { Edge::Right } else { Edge::Left };
+        both_fit || !self.edge_pinned(other) || self.edge_active(other).is_none()
+            || edge == self.dock_edge(self.dock).filter(|e| *e != Edge::Bottom).unwrap_or(Edge::Right)
     }
+}
 
-    fn pin(self, s: &mut State) {
-        s.edges = Preview::default();
-        if !self.hidden(s) { return; }
-        match self {
-            Self::Media => s.toggle_browser(),
-            Self::Performance => s.show_dock(Dock::Performance),
-            Self::Mixer => s.toggle_dock(),
-        }
+fn at(s: &State, edge: Edge) -> Option<Dock> {
+    if s.separate_panels() { return s.edge_active(edge); }
+    match edge {
+        Edge::Left if !s.is_floating(Dock::Media) => Some(Dock::Media),
+        Edge::Right if performance::has_sidebar(s) => Some(Dock::Performance),
+        _ => None,
     }
+}
+
+fn hidden(s: &State, edge: Edge) -> bool {
+    at(s, edge).is_some() && if s.separate_panels() { !s.edge_visible(edge) }
+        else if edge == Edge::Left { s.browser_folded() } else { !s.perf_shown() }
+}
+
+fn pin(s: &mut State, edge: Edge) {
+    s.edges = Preview::default();
+    if s.separate_panels() { s.set_edge_pinned(edge, !s.edge_visible(edge)); }
+    else if edge == Edge::Left { s.toggle_browser(); }
+    else { s.show_dock(Dock::Performance); }
 }
 
 #[derive(Default)]
 pub(crate) struct Preview {
     open: Option<Edge>,
+    panel: Option<Dock>,
     pending: Option<(Edge, Instant)>,
     leave: Option<Instant>,
 }
 
 impl Preview {
-    pub(crate) fn media(&self) -> bool { self.open == Some(Edge::Media) }
-    pub(crate) fn performance(&self) -> bool { self.open == Some(Edge::Performance) }
+    pub(crate) fn showing(&self, p: Dock) -> bool { self.panel == Some(p) }
 
     fn hover(&mut self, edge: Edge, inside: bool, tx: &mut Tx) {
         let now = Instant::now();
@@ -58,7 +68,7 @@ impl Preview {
 
 pub(crate) fn poll(s: &mut State, tx: &mut Tx) -> bool {
     let before = s.edges.open;
-    if before.is_some_and(|edge| !edge.hidden(s)) {
+    if before.is_some_and(|edge| !hidden(s, edge)) {
         s.edges = Preview::default();
         return true;
     }
@@ -66,60 +76,177 @@ pub(crate) fn poll(s: &mut State, tx: &mut Tx) -> bool {
     let now = Instant::now();
     let busy = s.popup.is_some() || s.dialog_open() || tx.is_app_dragging() || s.resize_from.is_some();
     if let Some((edge, due)) = s.edges.pending {
-        if busy || !edge.hidden(s) { s.edges.pending = None; }
+        if busy || !hidden(s, edge) { s.edges.pending = None; }
         else if due <= now {
-            s.edges = Preview { open: Some(edge), ..Default::default() };
+            s.edges = Preview { open: Some(edge), panel: at(s, edge), ..Default::default() };
         } else { tx.wake_after(due - now); }
     }
     if let Some(due) = s.edges.leave {
         if due > now { tx.wake_after(due - now); }
-        else if busy || (s.edges.media() && tx.text_focused()) { tx.wake_after(CLOSE); }
+        else if busy || (tx.text_focused()) { tx.wake_after(CLOSE); }
         else {
             s.edges.open = None;
+            s.edges.panel = None;
             s.edges.leave = None;
         }
     }
     before != s.edges.open
 }
 
-fn trigger(face: El, edge: Edge) -> El {
-    face.on_hover_change(move |s: &mut State, inside, tx| s.edges.hover(edge, inside, tx))
-        .on_press(move |s: &mut State| edge.pin(s))
+pub(super) fn triggers(s: &State) -> Vec<El> {
+    Edge::ALL.into_iter().filter(|&e| hidden(s, e) && s.edges.open != Some(e)).map(|edge| {
+        let face = match edge {
+            Edge::Left => el().key("browser-show").absolute(0., 0.).w(HOT).h_full(),
+            Edge::Right => el().key("perf-show").pin(None, Some(0.), Some(0.), Some(0.)).w(HOT),
+            Edge::Bottom => el().key("mixer-show").pin(Some(HOT), None, Some(HOT), Some(0.)).h(HOT),
+        };
+        face.raise().role("button").label(format!("Show {} panel", edge.name()))
+            .on_hover_change(move |s: &mut State, inside, tx| s.edges.hover(edge, inside, tx))
+            .on_press(move |s: &mut State| pin(s, edge))
+    }).collect()
 }
 
-pub(super) fn side(media: bool) -> El {
-    let (edge, key, label) = if media { (Edge::Media, "browser-show", "Show Media") }
-        else { (Edge::Performance, "perf-show", "Show Performance") };
-    trigger(el().key(key).w(RAIL).h_full().role("button").label(label), edge)
+pub(super) fn menu() -> El {
+    kit::text_button("panels-menu", "Panels ▾", None).h(24.)
+        .help("Show, move or float panels")
+        .on_press(|s: &mut State, tx: &mut Tx| {
+            let mut menu = PopupMenu::new();
+            for p in Dock::ALL.into_iter().filter(|&p| s.panel_offered(p)) {
+                let place = s.dock_edge(p).map_or("Window", |e| e.name());
+                let mut choices = PopupMenu::new().item(PopupItem::new(format!("show-{}", p.id()), "Show panel"));
+                if let Some(edge) = s.dock_edge(p) {
+                    choices = choices.item(PopupItem::new(format!("edge-pin-{}", edge.id()), format!("Pin {} panel", edge.id())).checked(s.edge_pinned(edge)));
+                }
+                choices = choices.separator();
+                let suffix = if p == Dock::Fx && s.chains.windows.len() > 1 { " and close other FX chains" } else { "" };
+                for edge in Edge::ALL {
+                    choices = choices.item(PopupItem::new(format!("place-{}-{}", p.id(), edge.id()), format!("Dock {}{suffix}", edge.id()))
+                        .checked(s.dock_edge(p) == Some(edge)));
+                }
+                choices = choices.item(PopupItem::new(format!("place-{}-float", p.id()), "Open in a window").checked(s.is_floating(p)));
+                menu = menu.submenu(format!("{}   ·   {place}", p.name()), choices);
+            }
+            tx.popup_menu(menu.separator().item(PopupItem::new("layout-reset", "Reset layout")), "panels-menu",
+                |s: &mut State, id: Option<&str>, tx| {
+                    let Some(id) = id else { return };
+                    if let Some(p) = id.strip_prefix("show-").and_then(Dock::parse) { s.show_dock(p); }
+                    else { super::menus::pick(s, id, tx); }
+                });
+        })
 }
 
-pub(super) fn bottom(s: &State) -> Option<El> {
-    Edge::Mixer.hidden(s).then(|| trigger(el().key("mixer-show").role("button").label("Show mixer")
-        .pin(Some(RAIL), None, Some(RAIL), Some(0.)).h(RAIL).raise(), Edge::Mixer))
+fn controls(edge: Edge, p: Dock, preview: bool, vertical: bool) -> El {
+    let key = if preview { "edge-keep" } else { match edge {
+        Edge::Left => "browser-hide", Edge::Right => "perf-hide", Edge::Bottom => "dock-toggle",
+    }};
+    let pin_button = kit::icon_button(key, kit::icon::PIN, [24.; 2], (!preview).then_some(CYAN()),
+        if preview { "Keep this panel open" } else { "Unpin and auto-hide this panel" })
+        .on_press(move |s: &mut State| pin(s, edge));
+    let more = format!("dock-options-{}", edge.id());
+    let button = kit::ghost_button(&more, kit::icon::CHEVRON_DOWN, 24., "Move panel or open in a window")
+        .on_press(move |s: &mut State, tx: &mut Tx| {
+            tx.popup_menu(s.dock_menu(p), more.clone(), move |s: &mut State, id, tx| {
+                if let Some(id) = id { s.dock_pick(p, id, tx); }
+            });
+        });
+    (if vertical { col() } else { row() }).gap(2.).child(pin_button).child(button)
 }
 
-pub(super) fn keep() -> El {
-    kit::text_button("edge-keep", "Keep open", Some(CYAN())).h(24.)
-        .on_press(|s: &mut State| { if let Some(edge) = s.edges.open { edge.pin(s); } })
+fn header(s: &State, edge: Edge, active: Dock, preview: bool) -> El {
+    let tabs = if s.separate_panels() { s.edge_tabs(edge) } else { vec![active] };
+    if tabs.len() == 1 {
+        return row().h(34.).w_full().pl(12.).pr(6.).center_y().fill(PANEL())
+            .child(rune_ui::text(active.name()).font(NAME).color(TEXT_2()).grow(1.).min_w(0.).truncate()
+                .key(format!("panel-tab-{}", active.id()))
+                .on_secondary_press_local(move |s: &mut State, at: rune_ui::PointerEvent, tx: &mut Tx| {
+                    tx.popup_menu(s.dock_menu(active), at.window(), move |s: &mut State, picked, tx| {
+                        if let Some(id) = picked { s.dock_pick(active, id, tx); }
+                    });
+                }))
+            .child(controls(edge, active, preview, false));
+    }
+    let tabs = tabs.into_iter().map(|p| {
+        kit::text_button(&format!("panel-tab-{}", p.id()), p.name(), (p == active).then_some(CYAN())).h(24.)
+            .on_press(move |s: &mut State| {
+                if preview {
+                    s.settings.docking.active.insert(edge, p);
+                    s.edges.panel = Some(p);
+                    s.save_settings();
+                } else { s.select_tab(p); }
+            })
+            .on_secondary_press_local(move |s: &mut State, at: rune_ui::PointerEvent, tx: &mut Tx| {
+                tx.popup_menu(s.dock_menu(p), at.window(), move |s: &mut State, picked, tx| {
+                    if let Some(id) = picked { s.dock_pick(p, id, tx); }
+                });
+            })
+    });
+    row().h(34.).w_full().px(6.).center_y().gap(6.).fill(PANEL())
+        .child(kit::scroll_bar_x(row().key(format!("edge-tabs-{}", edge.id())).gap(4.).grow(1.).min_w(0.).scroll_x().children(tabs)))
+        .child(controls(edge, active, preview, false))
+}
+
+fn group(s: &State, z: &Sizes, edge: Edge, p: Dock, w: f32, h: f32, preview: bool) -> El {
+    let slim = edge == Edge::Bottom && p == Dock::Mixer && s.edge_tabs(edge).len() == 1;
+    let (width, height) = if slim { (w - 30., h) } else { (w, h - 34.) };
+    let body = match p {
+        Dock::Media => browser::content(s, height, false, width),
+        Dock::Performance => performance::content(s, width < 340.),
+        Dock::Mixer => mixer::compact(s, mixer::Geo::docked(Some([width, height]), z.dock_fader_h, s.project.tracks.len())),
+        _ => dock_content::content(s, p, width.max(1.), height.max(1.)),
+    };
+    let frame = el().grow(1.).min_w(0.).min_h(0.).clip_rounded(0.).child(body);
+    if slim {
+        row().grow(1.).min_h(0.).w_full().child(frame).child(controls(edge, p, preview, true).pt(8.).w(30.))
+    } else {
+        col().grow(1.).min_h(0.).w_full().child(header(s, edge, p, preview)).child(frame)
+    }
+}
+
+fn right_size(s: &State, z: &Sizes) -> (f32, f32) {
+    let left = if s.edge_visible(Edge::Left) { s.browser_w() + 1. } else { 0. };
+    let max = (z.toolbar - left - super::arrange::LEAST_W).max(performance::MIN_WIDTH);
+    let pref = s.settings.sizes.performance.unwrap_or((z.toolbar * 0.25).clamp(342., 480.));
+    (pref.clamp(performance::MIN_WIDTH, max), max)
+}
+
+pub(super) fn left(s: &State, z: &Sizes) -> Option<El> {
+    let p = at(s, Edge::Left)?;
+    if hidden(s, Edge::Left) { return None; }
+    let w = s.browser_w();
+    let content = if s.separate_panels() { group(s, z, Edge::Left, p, w, s.lives.work_h.get().min(z.height), false) }
+        else { browser::content(s, z.height, true, w) };
+    Some(row().h_full().child(col().w(w).h_full().min_h(0.).fill(SIDE()).child(content)).child(super::browser_edge(false)))
+}
+
+pub(super) fn right(s: &State, z: &Sizes) -> Option<El> {
+    if !s.separate_panels() { return performance::sidebar(s, z.toolbar); }
+    if !s.edge_visible(Edge::Right) { return None; }
+    let (w, max) = right_size(s, z);
+    Some(col().key("perf-sidebar").w(w).h_full().min_h(0.).fill(SIDE())
+        .child(group(s, z, Edge::Right, s.edge_active(Edge::Right)?, w, s.lives.work_h.get().min(z.height), false))
+        .child(performance::divider(w, max)))
+}
+
+pub(super) fn bottom(s: &State, z: &Sizes) -> Option<El> {
+    if !s.separate_panels() { return Some(dock::view(s, mixer::Geo::docked(z.dock, z.dock_fader_h, s.project.tracks.len()))); }
+    if !s.bottom_visible() { return None; }
+    let w = z.toolbar - if s.edge_visible(Edge::Left) { s.browser_w() + 1. } else { 0. }
+        - if s.edge_visible(Edge::Right) { right_size(s, z).0 } else { 0. };
+    Some(col().key("docker").w_full().h(s.dock_h()).min_h(0.).shrink().fill(SIDE())
+        .child(dock::edge()).child(group(s, z, Edge::Bottom, s.bottom_panel(), w, s.dock_h() - 5., false)))
 }
 
 pub(super) fn overlay(s: &State, z: &Sizes) -> Option<El> {
-    let edge = s.edges.open.filter(|edge| edge.hidden(s))?;
+    let edge = s.edges.open.filter(|&e| hidden(s, e))?;
     let panel = col().key("edge-preview").fill(SIDE()).shadow(6., 24., SHADOW()).raise()
         .on_hover_change(move |s: &mut State, inside, tx| s.edges.hover(edge, inside, tx));
-    let header = |name: &'static str| row().w_full().px(12.).h(36.).center_y().justify_between()
-        .child(text(name).font(NAME).color(TEXT())).child(keep());
-    Some(match edge {
-        Edge::Media => panel.absolute(0., 0.).w(s.browser_w()).h_full()
-            .child(browser::content(s, z.height, true)),
-        Edge::Performance => {
-            let width = s.settings.sizes.performance.unwrap_or((z.toolbar * 0.25).clamp(342., 480.)).min(z.toolbar);
-            panel.pin(None, Some(0.), Some(0.), Some(0.)).w(width)
-                .child(header("Performance")).child(performance::content(s, width < 340.))
-        }
-        Edge::Mixer => panel.pin(Some(0.), None, Some(0.), Some(0.)).h(s.dock_h())
-            .child(header("Mixer")).child(mixer::compact(s, mixer::Geo::docked(z.dock, z.dock_fader_h, s.project.tracks.len()))),
-    })
+    let height = s.lives.work_h.get().min(z.height);
+    let (panel, w, h) = match edge {
+        Edge::Left => (panel.absolute(0., 0.).h_full(), s.browser_w(), height),
+        Edge::Right => (panel.pin(None, Some(0.), Some(0.), Some(0.)), right_size(s,z).0, height),
+        Edge::Bottom => (panel.pin(Some(0.), None, None, Some(0.)).h(s.dock_h()), z.toolbar, s.dock_h()),
+    };
+    Some(panel.w(w).child(group(s, z, edge, at(s, edge)?, w, h, true)))
 }
 
 #[cfg(test)]
@@ -128,10 +255,32 @@ mod tests {
     use crate::cursor::{click_with, middle, rect};
 
     #[test]
-    fn hover_previews_do_not_reflow_the_workspace_and_pin_only_on_request() {
-        for (edge, trigger) in [(Edge::Media, "browser-show"), (Edge::Performance, "perf-show"), (Edge::Mixer, "mixer-show")] {
+    fn media_and_analyzer_can_share_each_dock_and_switch_without_moving_other_tools() {
+        for edge in Edge::ALL {
             let mut s = State::new();
             s.settings.panels_in_windows = Some(true);
+            s.dock_at(Dock::Media, edge);
+            s.dock_at(Dock::Analyzer, edge);
+            let mut rt = crate::cursor::window(s);
+            let mut t = 0.3;
+            rt.frame(t);
+            assert!(rt.state.panel_shown(Dock::Analyzer));
+            click_with(&mut rt, "panel-tab-media", Default::default(), &mut t);
+            assert!(rt.state.panel_shown(Dock::Media));
+            assert!(!rt.state.panel_shown(Dock::Analyzer));
+            assert!(rect(&rt, "browser-list")[3] > 0.);
+            click_with(&mut rt, "panel-tab-analyzer", Default::default(), &mut t);
+            assert!(rt.state.panel_shown(Dock::Analyzer));
+            assert_eq!(rt.state.dock_edge(Dock::Mixer), Some(Edge::Bottom));
+        }
+    }
+
+    #[test]
+    fn hover_previews_do_not_reflow_the_workspace_and_pin_only_on_request() {
+        for (edge, trigger) in [(Edge::Left, "browser-show"), (Edge::Right, "perf-show"), (Edge::Bottom, "mixer-show")] {
+            let mut s = State::new();
+            s.settings.panels_in_windows = Some(true);
+            s.settings.hide_performance = true;
             s.settings.hide_browser = true;
             s.settings.hide_dock = true;
             let mut rt = crate::cursor::window(s);
@@ -163,7 +312,7 @@ mod tests {
                 assert!(rt.state.edges.leave.is_none());
                 if pin {
                     click_with(&mut rt, "edge-keep", Default::default(), &mut (t + 0.3));
-                    assert!(!edge.hidden(&rt.state));
+                    assert!(!hidden(&rt.state, edge));
                 } else {
                     rt.pointer_move(700., 350.);
                     rt.frame(t + 0.3);
@@ -173,7 +322,7 @@ mod tests {
                         assert!(poll(s, tx));
                     });
                     rt.frame(t + 0.4);
-                    assert!(edge.hidden(&rt.state));
+                    assert!(hidden(&rt.state, edge));
                 }
                 assert_eq!(rt.state.edges.open, None);
             }

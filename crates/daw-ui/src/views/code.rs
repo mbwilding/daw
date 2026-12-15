@@ -209,6 +209,10 @@ pub(crate) fn marks(d: &Doc) -> (Vec<Span>, Vec<LineFill>, Shape) {
 }
 
 pub fn view(s: &State) -> El {
+    layout(s, false, 0.)
+}
+
+pub(super) fn layout(s: &State, narrow: bool, height: f32) -> El {
     let Some(d) = s.code.doc() else {
         return col()
             .w_full()
@@ -235,14 +239,22 @@ pub fn view(s: &State) -> El {
         .center_y()
         .px(8.0)
         .py(6.0)
-        .child(tabs.grow(1.0).min_w(0.0))
+        .child(if narrow { tabs } else { kit::scroll_bar_x(tabs.key("code-tabs").grow(1.0).min_w(0.0).scroll_x()) })
         .children(badge)
         .child(text_button("code-new", "New", None).help("A new JS effect from a template in the app's Effects folder").on_press(|s: &mut State| report(s, State::new_js_effect)))
         .child(save)
         .child(text_button("code-close", "Close", None).on_press(|s: &mut State| s.close_code()));
     let failed = d.failed.as_ref().map(|e| text(format!("The last save didn't compile, so its slots still run the code before it: {e}")).key("code-failed").font(SMALL).color(REC()).wrap().w_full().px(10.0).py(4.0));
     let code = crate::kit::scroll_bars_xy(col().key(SCROLL).grow(1.0).min_w(0.0).h_full().scroll_xy().child(editor(s, d)));
-    col().w_full().grow(1.0).min_h(0.0).child(bar).child(kit::hairline()).children(failed).child(row().w_full().grow(1.0).min_h(0.0).child(code).child(problems(d)))
+    let bar = if narrow { kit::scroll_bar_x(bar.key("code-tabs").w_full().scroll_x()) } else { bar };
+    let detail = if narrow {
+        let h = if d.problems.is_empty() { 34. } else { (height * 0.26).clamp(64., 180.) };
+        col().child(col().grow(1.).min_h(0.).child(code)).child(problems(d).w_full().h(h))
+    } else {
+        row().child(code).child(problems(d))
+    };
+    col().w_full().grow(1.0).min_h(0.0).child(bar).child(kit::hairline()).children(failed)
+        .child(detail.w_full().grow(1.).min_h(0.))
 }
 
 fn report<T>(s: &mut State, f: fn(&mut State) -> Result<T, String>) {

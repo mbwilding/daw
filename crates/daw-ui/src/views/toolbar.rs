@@ -339,22 +339,7 @@ fn editing_tools(s: &State, pad: f32) -> El {
             .child(crate::tighten::panel_button(s)))
         .children((!colors).then(|| el().grow(1.0)))
         .children(colors.then(|| super::track_colors::view(s).cache()))
-        .children(detached.then(|| row().pb(6.0).gap(6.).center_y()
-            .children(s.bottom_visible().then(|| row().gap(2.).center_y()
-                .child(kit::text_button("dock-toggle", "Mixer", Some(CYAN())).h(24.)
-                    .help("Hide the mixer (Ctrl+M)").on_press(|s: &mut State| s.toggle_dock()))
-                .child(kit::ghost_button("dock-float", icon::POP_OUT, 24., "Open mixer in its own window")
-                    .on_press(|s: &mut State, tx: &mut Tx| s.float_panel(crate::app::Dock::Mixer, Some(tx))))))
-            .child(kit::text_button("panels-menu", "Panels ▾", None).h(24.0)
-            .help("Open a tool or bring its window forward")
-            .on_press(|s: &mut State, tx: &mut rune_ui::Tx| {
-                use crate::app::Dock;
-                let menu = Dock::ALL.into_iter().filter(|p| s.panel_offered(*p))
-                    .fold(rune_ui::PopupMenu::new(), |m, p| m.item(rune_ui::PopupItem::new(p.id(), p.name()).checked(s.panel_shown(p))));
-                tx.popup_menu(menu, "panels-menu", |s: &mut State, id: Option<&str>, _| {
-                    if let Some(panel) = id.and_then(Dock::parse) { menus::run(s, menus::Cmd::Dock(panel)); }
-                });
-            }))))
+        .children(detached.then(|| row().pb(6.).child(super::edges::menu())))
 }
 
 pub fn view(s: &State, total: f32, chrome: rune_ui::ChromeInsets, menu_width: Option<f32>, maximized: Option<bool>) -> El {

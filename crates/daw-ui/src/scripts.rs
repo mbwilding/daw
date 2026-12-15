@@ -583,7 +583,7 @@ impl State {
 
     /// Whether the Scripts panel is showing, docked or in its window.
     pub fn panels_shown(&self) -> bool {
-        (self.dock == crate::app::Dock::Scripts && !self.settings.hide_dock) || self.is_floating(crate::app::Dock::Scripts)
+        self.panel_shown(crate::app::Dock::Scripts)
     }
 
     /// Lend the project to scripts, taking it back after without a copy unless a script kept it.

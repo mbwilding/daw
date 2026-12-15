@@ -524,14 +524,7 @@ fn results(s: &State, q: &str) -> El {
     list("browser-results", body)
 }
 
-pub fn view(s: &State, window_h: f32) -> El {
-    if s.browser_folded() {
-        return col().key("browser").w(super::edges::RAIL).h_full().child(super::edges::side(true));
-    }
-    content(s, window_h, false)
-}
-
-pub(super) fn content(s: &State, window_h: f32, preview: bool) -> El {
+pub(super) fn content(s: &State, window_h: f32, legacy: bool, width: f32) -> El {
     let b = &s.browser;
     let q = b.search.text.trim();
     let top = col()
@@ -541,9 +534,8 @@ pub(super) fn content(s: &State, window_h: f32, preview: bool) -> El {
                 .gap(8.0)
                 .center_y()
                 .child(kit::field::search("browser-search", &b.search, "Search media", |s: &mut State| &mut s.browser.search).grow(1.0).min_w(0.0))
-                .child(if preview { super::edges::keep() } else {
-                    kit::ghost_button("browser-hide", icon::SIDEBAR, 30.0, "Hide the browser (Ctrl+Alt+X)").on_press(|s: &mut State| s.toggle_browser())
-                }),
+                .children(legacy.then(|| kit::icon_button("browser-hide", icon::PIN, [26.; 2], Some(CYAN()), "Auto-hide Media")
+                    .on_press(|s: &mut State| s.toggle_browser()))),
         )
         .child(row().center_y().gap(6.)
             .child(caption("Media").grow(1.0))
@@ -556,7 +548,7 @@ pub(super) fn content(s: &State, window_h: f32, preview: bool) -> El {
             .child(kit::icon_button("auto-audition", icon::PLAY, [26.; 2], s.settings.auto_audition.then(|| hex(0x39D980)),
                 if s.settings.auto_audition { "Audition on · Stop automatically previewing selections" } else { "Audition off · Automatically preview selected audio" })
                 .on_press(|s: &mut State, tx: &mut Tx| super::menus::pick(s, "auto-audition", tx))));
-    let panel = col().key(if preview { "browser-preview" } else { "browser" }).w(s.browser_w()).h_full().gap(14.0).padding(14.0).fill(SIDE().alpha(0.72)).child(top);
+    let panel = col().key("browser").w_full().h_full().gap(14.0).padding(14.0).fill(SIDE().alpha(0.72)).child(top);
     if !q.is_empty() {
         return panel.child(results(s, q));
     }
@@ -616,12 +608,15 @@ pub(super) fn content(s: &State, window_h: f32, preview: bool) -> El {
         })
     };
     // A long list of mapped drives must leave room for the media rows.
-    let locations = col().key("browser-locations").gap(14.0).max_h((window_h * 0.32).max(84.))
+    let locations = col().key("browser-locations").gap(14.0)
         .scroll(rune_ui::ScrollSpec::default()).children(favorites).child(places).child(drives);
-    let mut panel = panel
-        .child(crate::kit::scroll_bar(locations))
-        .child(heading)
-        .child(crate::kit::scroll_bar(col().key("browser-list").grow(1.0).min_h(0.0).gap(2.0).scroll(rune_ui::ScrollSpec::default()).children(parent).child(body)));
+    let files = kit::scroll_bar(col().key("browser-list").grow(1.).min_h(0.).gap(2.).scroll(rune_ui::ScrollSpec::default()).children(parent).child(body));
+    if width >= 560. {
+        return panel.child(row().w_full().grow(1.).min_h(0.).gap(14.)
+            .child(kit::scroll_bar(locations.w((width * 0.28).clamp(180., 320.)).h_full()))
+            .child(col().grow(1.).min_w(0.).gap(8.).child(heading).child(files)));
+    }
+    let mut panel = panel.child(kit::scroll_bar(locations.max_h((window_h * 0.32).max(84.)))).child(heading).child(files);
     if window_h >= 720. && let Some(sel) = b.selected.as_ref().and_then(|p| b.entries.iter().find(|e| &e.path == p)) {
         let ext = sel.path.extension().map(|e| e.to_string_lossy().to_uppercase()).unwrap_or_default();
         panel = panel.child(

@@ -202,6 +202,10 @@ fn member_row(t: &Track, g: &Group) -> El {
 const HEADS: [&str; 14] = ["Volume", "Pan", "Width", "Mute", "Solo", "Ø", "Arm", "Auto", "VCA", "Vol rev", "Pan rev", "Wid rev", "VCA pre", "No lead"];
 
 pub fn view(s: &State) -> El {
+    layout(s, false, 0.)
+}
+
+pub(super) fn layout(s: &State, narrow: bool, height: f32) -> El {
     let shown = s.shown_group().map(|g| g.id);
     let list = col()
         .key("groups-list")
@@ -225,7 +229,13 @@ pub fn view(s: &State) -> El {
                 .child(text("Click a cell to step through Both (leads and follows), Lead and Follow. A VCA lead's fader scales its followers without moving theirs; VCA pre scales a follower before its effects. No lead keeps a member that follows from leading. Hold Shift as you take a control to move it alone.").font(SMALL).color(FAINT()).wrap())
         }
     };
-    row().key("groups-panel").grow(1.0).min_h(0.0).gap(18.0).padding(16.0).items_stretch().child(list).child(grid)
+    let (panel, list) = if narrow {
+        (col().gap(8.).padding(10.), list.w_full().h((height * 0.3).clamp(78., 220.)))
+    } else {
+        (row().gap(18.).padding(16.), list)
+    };
+    panel.key("groups-panel").grow(1.).min_h(0.).items_stretch()
+        .child(kit::scroll_bar(list.scroll(rune_ui::ScrollSpec::default()))).child(grid)
 }
 
 #[cfg(test)]

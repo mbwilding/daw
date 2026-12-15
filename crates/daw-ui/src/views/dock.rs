@@ -25,7 +25,7 @@ pub(crate) fn wave_seconds(choice: Option<u8>) -> u8 {
     choice.filter(|v| WAVE_WINDOWS.contains(v)).unwrap_or(WAVE_DEFAULT)
 }
 
-fn color_toggle(s: &State, wave: bool) -> El {
+pub(super) fn color_toggle(s: &State, wave: bool) -> El {
     let plain = if wave { s.settings.plain_waveform } else { s.settings.plain_stereo_image };
     row().key(if wave { "wave-color" } else { "image-color" }).size(26.0, 24.0).radius(6.0).center().gap(2.0)
         .fill(fg(if plain { 0.04 } else { 0.09 })).hover_fill(fg(0.14))
@@ -39,7 +39,7 @@ fn color_toggle(s: &State, wave: bool) -> El {
         })
 }
 
-fn waveform(s: &State, width: f32) -> El {
+pub(super) fn waveform(s: &State, width: f32) -> El {
     use rune_ui::{ElementShader, ShaderSpec, ShaderUniforms};
     thread_local! {
         static WAVE: ShaderSpec = ShaderSpec::new(concat!("const MONO: bool = false;\n", include_str!("master_wave.wgsl")));
@@ -91,8 +91,12 @@ fn waveform(s: &State, width: f32) -> El {
 }
 
 fn analyzer(s: &State) -> El {
+    let [width, height] = s.lives.analyzer_size.get();
+    horizontal_analyzer(s, width, height)
+}
+
+pub(super) fn horizontal_analyzer(s: &State, width: f32, height: f32) -> El {
     let lives = &s.lives;
-    let [width, height] = lives.analyzer_size.get();
     let width = width.max(920.0);
     let height = height.max(228.0);
     let extra = width - 920.0;
@@ -125,7 +129,7 @@ pub(crate) fn inspector(s: &State, panel: &crate::popout::Panel, width: f32, hei
     }
 }
 
-fn spectrum(s: &State, spectrum_width: f32, [w, h]: [f32; 2]) -> El {
+pub(super) fn spectrum(s: &State, spectrum_width: f32, [w, h]: [f32; 2]) -> El {
     let lives = &s.lives;
     let h = h.max(40.0);
     let floor = daw_engine::SPECTRUM_FLOOR_DB;
@@ -155,7 +159,7 @@ fn spectrum(s: &State, spectrum_width: f32, [w, h]: [f32; 2]) -> El {
         .child(hz_axis)
 }
 
-fn loudness(s: &State, meter_width: f32, height: f32) -> El {
+pub(super) fn loudness(s: &State, meter_width: f32, height: f32) -> El {
     let lives = &s.lives;
     let readings = if meter_width < 320.0 {
         col().grow(1.0).justify_between()
@@ -246,7 +250,7 @@ fn tabs(s: &State) -> El {
 }
 
 /// The dock's top edge: drag it to make the panel taller or shorter.
-fn edge() -> El {
+pub(super) fn edge() -> El {
     el().key("dock-edge")
         .w_full()
         .h(5.0)
@@ -291,13 +295,14 @@ const TEAR: f32 = 40.0;
 pub fn body(s: &State, panel: Dock, mixer_geo: mixer::Geo) -> El {
     match panel {
         Dock::Mixer => mixer::compact(s, mixer_geo),
+        Dock::Media => super::browser::content(s, mixer_geo.height, false, mixer_geo.viewport),
         Dock::Analyzer => analyzer(s),
         Dock::Midi => super::piano::view(s),
         Dock::Fx => super::fx::panel(s),
         Dock::Video => video(s, false, false),
         Dock::Scripts => super::panels::view(s),
         Dock::Performance => super::performance::view(s),
-        Dock::Console => console(s),
+        Dock::Console => console(s, false),
         Dock::Groups => super::groups::view(s),
         Dock::Matrix => super::matrix::view(s),
         Dock::Code => super::code::view(s),
@@ -332,10 +337,6 @@ pub const VIDEO_PAD: f32 = 8.0;
 pub(super) const SINGLE_TAB_H: f32 = 42.;
 
 pub fn view(s: &State, mixer_geo: mixer::Geo) -> El {
-    if s.separate_panels() {
-        return col().key("docker").w_full().h(s.dock_h()).min_h(0.).shrink().fill(SIDE())
-            .child(edge()).child(mixer::compact(s, mixer_geo));
-    }
     let docked = s.docked_panels();
     let panel = s.bottom_panel();
     let shown = !s.settings.hide_dock && docked.contains(&panel);
@@ -399,13 +400,13 @@ fn level_color(level: &str) -> Color {
 }
 
 /// The log and the engine's numbers, for working on the app. Only debug builds show it.
-fn console(s: &State) -> El {
+pub(super) fn console(s: &State, narrow: bool) -> El {
     let c = &s.console;
     let info = s.engine.as_ref().map(|e| e.info().clone());
     let device = info.as_ref().map_or("No audio".to_string(), |i| format!("{} · {}", i.host, i.name));
     let rate = info.as_ref().map_or("–".to_string(), |i| format!("{} Hz", i.sample_rate));
     let buffer = s.engine.as_ref().and_then(|e| e.buffer_frames()).map_or("–".to_string(), |b| format!("{b} frames"));
-    let fact = |name: &str, value: String| col().gap(2.0).child(text(name.to_string()).font(SMALL).color(FAINT())).child(text(value).font(MONO).color(TEXT_2()));
+    let fact = |name: &str, value: String| col().gap(2.0).min_w(0.).child(text(name.to_string()).font(SMALL).color(FAINT())).child(text(value.clone()).font(MONO).color(TEXT_2()).truncate().help(value));
     let pair = |a: El, b: El| row().gap(12.0).child(a.w(108.0)).child(b);
     let facts = col()
         .w(260.0)
@@ -424,24 +425,27 @@ fn console(s: &State) -> El {
     let lines = crate::console::lines(400, level, &s.console_filter.text);
     let empty = lines.is_empty();
     let rows = col().gap(1.0).children(lines.into_iter().map(|l| {
-        row()
-            .gap(10.0)
-            .px(8.0)
-            .py(2.0)
+        let meta = row().gap(8.)
             .child(text(format!("{:>8.2}", l.at)).font(MONO).color(GHOST()))
             .child(text(l.level).font(MONO).color(level_color(l.level)).w(44.0))
-            .child(text(l.source).font(MONO).color(FAINT()).w(80.0).truncate())
-            .child(text(l.text).font(MONO).color(level_color(l.level)).grow(1.0).min_w(0.0).wrap())
+            .child(text(l.source).font(MONO).color(FAINT()).w(80.0).truncate());
+        let message = text(l.text).font(MONO).color(level_color(l.level)).min_w(0.).wrap();
+        if narrow {
+            col().gap(2.).py(5.).child(meta).child(message.w_full())
+        } else {
+            row().gap(10.).px(8.).py(2.).child(meta).child(message.grow(1.))
+        }
     }));
+    let search = || kit::field::search("console-filter", &s.console_filter, "Filter the log", |s: &mut State| &mut s.console_filter);
     let bar = row()
         .gap(8.0)
         .center_y()
-        .child(kit::field::search("console-filter", &s.console_filter, "Filter the log", |s: &mut State| &mut s.console_filter).w(260.0))
+        .children((!narrow).then(|| search().w(260.0)))
         .child(row().gap(2.0).children(LEVELS.iter().enumerate().map(|(i, (name, _))| {
             let on = s.console_level == i;
             row()
                 .key(format!("console-level-{name}"))
-                .px(10.0)
+                .px(if narrow { 6.0 } else { 10.0 })
                 .py(5.0)
                 .radius(7.0)
                 .fill(if on { fg(0.08) } else { fg(0.0) })
@@ -456,16 +460,22 @@ fn console(s: &State) -> El {
     let log = well()
         .grow(1.0)
         .min_w(0.0)
+        .min_h(0.0)
         .gap(8.0)
         .py(10.0)
         .px(10.0)
+        .children(narrow.then(|| search().w_full()))
         .child(bar)
         .child(if empty {
             el().grow(1.0).center().child(text("Nothing logged yet").font(SMALL).color(FAINT()))
         } else {
             crate::kit::scroll_bar(col().key("console-lines").grow(1.0).min_h(0.0).scroll(rune_ui::ScrollSpec::stick_bottom()).child(rows))
         });
-    row().grow(1.0).min_h(0.0).gap(12.0).px(16.0).pb(12.0).child(facts).child(log)
+    if narrow {
+        col().grow(1.).min_h(0.).gap(8.).padding(8.).child(facts.w_full()).child(log)
+    } else {
+        row().grow(1.).min_h(0.).gap(12.).px(16.).pb(12.).child(facts).child(log)
+    }
 }
 
 #[cfg(test)]

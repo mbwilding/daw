@@ -32,7 +32,7 @@ impl State {
         let folder = match self.path.as_deref().and_then(Path::parent) {
             Some(dir) if last.subfolder && dir.file_name().is_some_and(|n| n.to_string_lossy() == self.project.name) => dir.parent().unwrap_or(dir).to_path_buf(),
             Some(dir) => dir.to_path_buf(),
-            None => crate::views::browser::documents().or_else(|| std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME")).map(PathBuf::from)).unwrap_or_else(|| PathBuf::from(".")),
+            None => crate::dirs::projects(),
         };
         self.save_name = rune_ui::TextEdit::new(self.project.name.clone());
         self.save_dialog = Some(SaveDialog { folder, subfolder: last.subfolder, media: last.media });
@@ -147,6 +147,27 @@ pub fn view(s: &State, d: &SaveDialog) -> El {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn first_save_and_recordings_share_documents_until_the_project_has_a_path() {
+        let mut rt = crate::cursor::window(State::new());
+        rt.update(|s, tx| s.save_as(tx));
+        rt.frame(0.1);
+        let first = rt.state.save_dialog.as_ref().unwrap();
+        assert!(first.folder.ends_with(Path::new("Documents").join("DAW")));
+        assert_eq!(first.folder, rt.state.record_dir());
+        crate::cursor::click_with(&mut rt, "save-cancel", Default::default(), &mut 0.2);
+        assert!(rt.state.save_dialog.is_none());
+        let dir = daw_core::scratch::path("save-project").join("Song");
+        rt.update(|s, tx| {
+            s.path = Some(dir.join("Song.daw"));
+            s.project.name = "Song".into();
+            s.settings.save_as.subfolder = true;
+            s.save_as(tx);
+        });
+        assert_eq!(rt.state.record_dir(), dir.join("Audio"));
+        assert_eq!(rt.state.save_dialog.as_ref().unwrap().folder, dir.parent().unwrap());
+    }
 
     #[test]
     fn a_saved_project_folder_moves_with_its_media_and_finds_what_moved_inside_it() {

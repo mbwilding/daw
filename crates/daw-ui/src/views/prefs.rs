@@ -5,6 +5,7 @@
 use super::menus;
 use std::path::PathBuf;
 use daw_core::settings::same_file;
+use daw_core::layout::{Edge, Panel};
 use crate::app::State;
 use crate::kit;
 use crate::theme::*;
@@ -290,26 +291,53 @@ fn pane_width(prefix: &str, current: Option<f32>, mut widths: Vec<u16>) -> Popup
     PopupMenu::picker(options, &current.map_or_else(|| format!("{prefix}-auto"), |w| format!("{prefix}-{w}")))
 }
 
+fn placement(s: &State, panel: Panel) -> Row {
+    let selected = s.preferred_edge(panel);
+    let suffix = if panel == Panel::Fx && s.chains.windows.len() > 1 { " and close other FX chains" } else { "" };
+    let items = Edge::ALL.into_iter().map(|edge| (edge.id(), format!("{}{suffix}", edge.name())))
+        .chain([("float", "Floating window".to_owned())])
+        .map(|(id, name)| (format!("place-{}-{id}", panel.id()), name));
+    let now = format!("place-{}-{}", panel.id(), selected.map_or("float", Edge::id));
+    choice(&format!("Dock {}", panel.name()), PopupMenu::picker(items, &now))
+}
+
+fn pin_edge(s: &State, edge: Edge) -> Row {
+    let mut title = format!("Pin {} panel", edge.id());
+    let names = s.edge_tabs(edge).into_iter().map(Panel::name).collect::<Vec<_>>();
+    if !names.is_empty() {
+        title.push_str(&format!(" ({})", names.join(", ")));
+    }
+    toggle(&format!("edge-pin-{}", edge.id()), &title, s.edge_pinned(edge))
+}
+
 fn workspace(s: &State) -> Vec<Row> {
     let settings = &s.settings;
     let midi = settings.midi_view;
-    vec![
+    let mut rows = vec![
         Row::Group("Arrange view"),
-        toggle("toggle-browser", "Show the media browser sidebar", !s.browser_folded()),
         toggle("favorite-folder", "Favorite current media folder", s.browser.dir.as_ref().is_some_and(|dir| s.favorite_media(dir))),
         toggle("toggle-tempo", "Show tempo track", settings.show_tempo),
         choice("Ruler and transport secondary time unit", menus::clock_menu(s)),
         Row::Group("FX chain"),
         choice("FX chain width", pane_width("fx-width", settings.sizes.fx_chain, vec![144, 180, 240, 320, 420, 560])),
-        Row::Group("Performance"),
-        choice("Performance sidebar width", pane_width("perf-width", settings.sizes.performance, vec![320, 360, 420, 480, 560, 640])),
-        Row::Group("Bottom panel"),
+        Row::Group("Panel layout"),
         toggle("separate-panels", "Open tools in separate windows", s.separate_panels()),
-        toggle("toggle-dock", if s.separate_panels() { "Show the docked mixer" } else { "Show the bottom panel" }, s.bottom_visible()),
         toggle("height-per-tab", "Remember height per tab", settings.sizes.per_tab),
+        choice("Left sidebar width", pane_width("browser-width", settings.sizes.browser, vec![264, 288, 320, 360, 420, 480, 560, 640])),
+        choice("Right sidebar width", pane_width("perf-width", settings.sizes.performance, vec![320, 360, 420, 480, 560, 640])),
+    ];
+    if !s.separate_panels() {
+        rows.push(toggle("toggle-browser", "Show the media browser sidebar", !s.browser_folded()));
+        rows.push(toggle("toggle-dock", "Show the bottom panel", s.bottom_visible()));
+    }
+    rows.extend(Edge::ALL.into_iter().map(|edge| pin_edge(s, edge)));
+    rows.push(Row::Group("Panel docking"));
+    rows.extend(Panel::ALL.into_iter().filter(|&p| s.panel_offered(p)).map(|p| placement(s, p)));
+    rows.extend([
         Row::Group("Mixer"),
         toggle("mixer-top-level", "Show only top level tracks", settings.mixer_top_level),
         toggle("master-left", "Show the master on the left", settings.master_left()),
+        toggle("master-pin", "Pin master while scrolling", !settings.scroll_master),
         toggle("mixer-center", "Center mixer strips when they fit", settings.mixer_center),
         toggle("mixer-routing", "Show routing cables", settings.mixer_routing),
         Row::Group("MIDI editor"),
@@ -322,7 +350,8 @@ fn workspace(s: &State) -> Vec<Row> {
         toggle("preset-lock-output", "Keep gain and output when loading a preset", settings.fx_locks.output),
         button("fx-chain-save-default", "Save current FX chain as default for new tracks").enabled(s.fx_owner().is_some()),
         button("model-folder", "Add an amp model folder…"),
-    ]
+    ]);
+    rows
 }
 
 fn previews(s: &State) -> Vec<Row> {
@@ -761,7 +790,15 @@ fn matches(page: &Page, group: &str, row: &Row, query: &str) -> bool {
         Row::Toggle { id, .. } if id == "parent-colors" => "inherit inheritance nested folder children child tracks",
         Row::Toggle { id, .. } if id == "toggle-dock" => "show docked mixer bottom panel",
         Row::Toggle { id, .. } if id == "height-per-tab" => "dock size separate",
-        Row::Choice { title, .. } if title == "Performance sidebar width" => "right panel resize splitter divider horizontal automatic cpu dsp",
+        Row::Toggle { id, title, .. } if id.starts_with("edge-pin-") => {
+            if title.contains("Media") { "auto hide auto-hide autohide unpin hover reveal preview show docked sidebar browser" }
+            else { "auto hide auto-hide autohide unpin hover reveal preview show docked sidebar" }
+        }
+        Row::Toggle { id, .. } if id == "master-pin" => "sticky keep visible fixed lock mixer unpin",
+        Row::Choice { title, .. } if title == "Left sidebar width" => "browser media left panel resize splitter divider horizontal automatic",
+        Row::Choice { title, .. } if title == "Right sidebar width" => "performance right panel resize splitter divider horizontal automatic cpu dsp",
+        Row::Choice { title, .. } if title == "Dock Media" => "media browser location placement sidebar move tabs pop out undock",
+        Row::Choice { title, .. } if title.starts_with("Dock ") => "location placement sidebar move tabs pop out undock",
         Row::Choice { title, .. } if title == "FX chain width" => "horizontal resize splitter divider plugin routing nodes automatic",
         Row::Button { id, .. } if id == "actions" => "keyboard shortcuts hotkeys mouse midi bindings macros triggers",
         Row::Button { id, .. } if id == "metronome-settings" => "click count in sound volume bars playback",
@@ -896,7 +933,11 @@ fn row_el(s: &State, fields: &[(String, TextEdit)], r: Row, n: usize) -> Option<
         Row::Note(t) => text(t).font(SMALL).color(GHOST()).wrap(),
         Row::Text(t) => text(t).font(BODY).color(TEXT_2()).wrap(),
         Row::Toggle { id, title, on, enabled } => {
-            let face = kit::field::tick_face(&format!("pref-{id}"), on, false, &title, enabled);
+            // All tab names stay searchable, even if the row has room only for the edge name.
+            let compact = id.starts_with("edge-pin-") && title.len() > 52;
+            let label = if compact { title.split(" (").next().unwrap_or(&title) } else { &title };
+            let face = kit::field::tick_face(&format!("pref-{id}"), on, false, label, enabled);
+            let face = if compact { face.help(title) } else { face };
             if enabled { face.on_press(move |s: &mut State, tx: &mut Tx| pick(s, &id, tx)) } else { face }
         }
         Row::Button { id, title, enabled } => {
@@ -925,7 +966,9 @@ fn row_el(s: &State, fields: &[(String, TextEdit)], r: Row, n: usize) -> Option<
                 "Default master outputs" => "pref-default-master".to_owned(),
                 "Master outputs" => "pref-project-master".to_owned(),
                 "FX chain width" => "pref-fx-width".to_owned(),
-                "Performance sidebar width" => "pref-perf-width".to_owned(),
+                "Left sidebar width" => "pref-browser-width".to_owned(),
+                "Right sidebar width" => "pref-perf-width".to_owned(),
+                _ if title.starts_with("Dock ") => format!("pref-place-{}", title[5..].to_lowercase().replace(' ', "-")),
                 _ => format!("pref-choice-{n}"),
             };
             let anchor = key.clone();
@@ -1142,7 +1185,7 @@ mod tests {
     #[test]
     fn every_preference_has_a_search_term_or_is_saved_state() {
         // Exhaustive destructuring makes adding a Settings field a compile-time reminder.
-        // Remembered history, user content and window geometry are not controls.
+        // Remembered history, active tab selection, user content and window geometry are not controls.
         macro_rules! coverage {
             ($($field:ident => $query:literal),+ $(,)?) => {{
                 let daw_core::Settings {
@@ -1159,7 +1202,7 @@ mod tests {
             collab => "host session", default_track_fx => "default fx chain", record => "guitar timing",
             theme => "theme", ui_scale => "interface size", effects => "blur", palette => "colors file",
             ambient => "ambient", hide_browser => "browser", auto_audition => "auto audition media", favorite_folders => "favorite media folder", hide_track_colors => "track color palette",
-            parent_colors => "parent colors", clip_shine => "clip shine", hide_dock => "bottom panel", panels_in_windows => "separate windows", master_wave_seconds => "waveform duration",
+            parent_colors => "parent colors", clip_shine => "clip shine", hide_dock => "bottom panel", panels_in_windows => "separate windows", docking => "dock analyzer bottom", master_wave_seconds => "waveform duration",
             master_wave_mono => "waveform mono", plain_waveform => "waveform frequency",
             plain_stereo_image => "stereo image frequency", tuner_input => "tuner input", tuner_enabled => "tuner off",
             hide_tuner => "show tuner", tuner_tolerance => "tuner tolerance", tuner_reference => "tuner reference",
@@ -1173,7 +1216,7 @@ mod tests {
             macros => "macros", keys => "keys", triggers => "bindings", mouse => "mouse modifiers",
             wheel_adjusts => "mouse wheel", show_adjust_cursor => "hide pointer", fx_locks => "preset output",
             wheel_zooms_time => "mouse wheel scrolls tracks",
-            mixer_top_level => "mixer top level", master_left => "mixer master left", mixer_center => "mixer center", mixer_routing => "mixer routing",
+            mixer_top_level => "mixer top level", master_left => "mixer master left", mixer_center => "mixer center", scroll_master => "pin master", hide_performance => "pin right panel", mixer_routing => "mixer routing",
             midi_view => "midi velocity handles", no_item_grouping => "enable grouping", media_match => "razor grouping",
             transients => "transient detection", dynamic_split => "dynamic split", clock => "secondary time unit",
             seek_on_click => "seek playback", loop_defaults => "loop source", limit_edges => "limit item edge",
@@ -1186,8 +1229,14 @@ mod tests {
         for query in ["snap to grid", "grid division", "grid triplet", "grid dotted"] {
             assert!(Window::Project.pages().iter().any(|p| !search_rows(&s, p, query).is_empty()), "missing {query}");
         }
-        for query in ["fx chain width", "performance sidebar width", "resize right panel", "show docked mixer", "monitor fx", "headphone eq", "room correction"] {
+        for query in ["fx chain width", "performance sidebar width", "resize right panel", "show docked mixer", "monitor fx", "headphone eq", "room correction", "browser width", "unpin performance", "auto hide media", "mixer hover"] {
             assert!(Window::Preferences.pages().iter().any(|p| !search_rows(&s, p, query).is_empty()), "missing {query}");
+        }
+        for panel in Panel::ALL.into_iter().filter(|&p| s.panel_offered(p)) {
+            for destination in ["left", "right", "bottom", "floating"] {
+                let query = format!("dock {} {destination}", panel.name().to_lowercase());
+                assert!(Window::Preferences.pages().iter().any(|p| !search_rows(&s, p, &query).is_empty()), "missing {query}");
+            }
         }
         for (field, query) in queries {
             assert!(pages.iter().any(|(page, rows)| {
@@ -1340,6 +1389,46 @@ mod tests {
     }
 
     #[test]
+    fn search_toggles_master_and_edge_pins() {
+        for (query, key, edge) in [
+            ("pin master", "pref-master-pin", None),
+            ("pin performance", "pref-edge-pin-right", Some(Edge::Right)),
+            ("auto hide media", "pref-edge-pin-left", Some(Edge::Left)),
+            ("pin bottom", "pref-edge-pin-bottom", Some(Edge::Bottom)),
+        ] {
+            let mut s = State::new();
+            s.settings.panels_in_windows = Some(true);
+            menus::pick(&mut s, "settings-search", &mut Tx::default());
+            s.settings_search.as_mut().unwrap().query = TextEdit::new(query);
+            let mut rt = crate::cursor::window(s);
+            let mut t = 0.2;
+            for off in [true, false] {
+                crate::cursor::click_with(&mut rt, key, Default::default(), &mut t);
+                assert_eq!(edge.map_or(rt.state.settings.scroll_master, |e| !rt.state.edge_pinned(e)), off);
+            }
+        }
+    }
+
+    #[test]
+    fn search_moves_media_and_analyzer_without_editing_the_project() {
+        for (panel, query, edge) in [(Panel::Media, "dock media browser right", Edge::Right), (Panel::Analyzer, "dock analyzer bottom", Edge::Bottom)] {
+            let spec = rune_ui::AppSpec::new("daw", (1600., 960.), State::new, crate::app::view);
+            let mut rt = rune_ui::App::new(spec).in_window_popup_menus(true).on_popup_menu(crate::popup::open)
+                .headless_runtime((1600., 960.), rune_ui::Env::new(true, 1.));
+            rt.state.settings.panels_in_windows = Some(true);
+            menus::pick(&mut rt.state, "settings-search", &mut Tx::default());
+            rt.state.settings_search.as_mut().unwrap().query = TextEdit::new(query);
+            let mut t = 0.2;
+            rt.frame(t);
+            crate::cursor::click_with(&mut rt, format!("pref-place-{}", panel.id()).as_str(), Default::default(), &mut t);
+            rt.frame(t + 0.05);
+            crate::cursor::click_with(&mut rt, format!("popup-item-place-{}-{}", panel.id(), edge.id()).as_str(), Default::default(), &mut t);
+            assert_eq!(rt.state.edge_active(edge), Some(panel));
+            assert!(rt.state.settings_search.is_some() && !rt.state.history.dirty());
+        }
+    }
+
+    #[test]
     fn search_toggles_mixer_alignment() {
         let mut s = State::new();
         menus::pick(&mut s, "settings-search", &mut Tx::default());
@@ -1362,26 +1451,29 @@ mod tests {
         let mut rt = crate::cursor::window(s);
         let mut t = 0.2;
         for visible in [false, true] {
-            crate::cursor::click_with(&mut rt, "pref-toggle-dock", Default::default(), &mut t);
+            crate::cursor::click_with(&mut rt, "pref-edge-pin-bottom", Default::default(), &mut t);
             assert_eq!(rt.state.bottom_visible(), visible);
             assert!(rt.state.separate_panels());
         }
     }
 
     #[test]
-    fn search_changes_and_resets_performance_sidebar_width() {
-        let spec = rune_ui::AppSpec::new("daw", (1600., 960.), State::new, crate::app::view);
-        let mut rt = rune_ui::App::new(spec).in_window_popup_menus(true).on_popup_menu(crate::popup::open)
-            .headless_runtime((1600., 960.), rune_ui::Env::new(true, 1.));
-        menus::pick(&mut rt.state, "settings-search", &mut Tx::default());
-        rt.state.settings_search.as_mut().unwrap().query = TextEdit::new("performance sidebar width");
-        let mut t = 0.2;
-        rt.frame(t);
-        for (id, width) in [("480", Some(480.)), ("auto", None)] {
-            crate::cursor::click_with(&mut rt, "pref-perf-width", Default::default(), &mut t);
-            rt.frame(t + 0.05);
-            crate::cursor::click_with(&mut rt, format!("popup-item-perf-width-{id}").as_str(), Default::default(), &mut t);
-            assert_eq!(rt.state.settings.sizes.performance, width);
+    fn search_changes_and_resets_sidebar_widths() {
+        for (query, prefix) in [("performance sidebar width", "perf"), ("browser width", "browser")] {
+            let spec = rune_ui::AppSpec::new("daw", (1600., 960.), State::new, crate::app::view);
+            let mut rt = rune_ui::App::new(spec).in_window_popup_menus(true).on_popup_menu(crate::popup::open)
+                .headless_runtime((1600., 960.), rune_ui::Env::new(true, 1.));
+            menus::pick(&mut rt.state, "settings-search", &mut Tx::default());
+            rt.state.settings_search.as_mut().unwrap().query = TextEdit::new(query);
+            let mut t = 0.2;
+            rt.frame(t);
+            for (id, width) in [("480", Some(480.)), ("auto", None)] {
+                crate::cursor::click_with(&mut rt, format!("pref-{prefix}-width").as_str(), Default::default(), &mut t);
+                rt.frame(t + 0.05);
+                crate::cursor::click_with(&mut rt, format!("popup-item-{prefix}-width-{id}").as_str(), Default::default(), &mut t);
+                let sizes = &rt.state.settings.sizes;
+                assert_eq!(if prefix == "perf" { sizes.performance } else { sizes.browser }, width);
+            }
         }
     }
 

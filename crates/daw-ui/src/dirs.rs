@@ -64,6 +64,37 @@ pub fn settings() -> Option<PathBuf> {
     data().map(|d| d.join("settings.yaml"))
 }
 
+/// The Windows Documents folder can be redirected to another drive or OneDrive.
+#[cfg(windows)]
+fn documents() -> Option<PathBuf> {
+    use std::{ffi::OsString, os::windows::ffi::OsStringExt, ptr::null_mut};
+    use windows_sys::Win32::{Foundation::MAX_PATH, UI::Shell::{
+        CSIDL_FLAG_DONT_VERIFY, CSIDL_PERSONAL, SHGFP_TYPE_CURRENT, SHGetFolderPathW,
+    }};
+    let mut path = [0u16; MAX_PATH as usize];
+    // SAFETY: the API writes at most MAX_PATH UTF-16 units into this buffer.
+    let hr = unsafe {
+        SHGetFolderPathW(null_mut(), (CSIDL_PERSONAL | CSIDL_FLAG_DONT_VERIFY) as i32,
+            null_mut(), SHGFP_TYPE_CURRENT as u32, path.as_mut_ptr())
+    };
+    let n = path.iter().position(|&c| c == 0)?;
+    (hr == 0 && n > 0).then(|| PathBuf::from(OsString::from_wide(&path[..n])))
+        .or_else(|| env("USERPROFILE").map(|p| p.join("Documents")))
+}
+
+#[cfg(not(windows))]
+fn documents() -> Option<PathBuf> {
+    env("HOME").map(|p| p.join("Documents"))
+}
+
+/// Shared default for new projects and recordings made before the first save.
+/// File writers create the folder on demand, never when opening a dialog.
+pub(crate) fn projects() -> PathBuf {
+    if cfg!(test) { return tests().join("Documents").join("DAW"); }
+    if let Some(p) = portable() { return p.join("Projects"); }
+    documents().unwrap_or_else(|| PathBuf::from(".")).join("DAW")
+}
+
 /// The first of `first`, then `nth(2)`, `nth(3)` and on, that no file `{name}{ext}` in `dir`
 /// has taken.
 pub fn free_name(dir: &std::path::Path, first: &str, ext: &str, nth: impl Fn(u32) -> String) -> String {

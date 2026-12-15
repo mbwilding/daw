@@ -83,6 +83,10 @@ Settings, autosaves and crash reports live in `%APPDATA%\daw` on Windows, `~/Lib
 
 When a project is open, opening another file lets you choose **Open in new tab** or **Replace current**. Replacing a changed project prompts you to save or discard the edits. A blank tab opens the file directly. Choosing an already open native project switches to its tab.
 
+Unsaved projects record into `Documents\DAW` by default. The first Save As dialog starts there too. After saving, new recordings go into the project's `Audio` folder. Portable installations use their local `Projects` folder for unsaved work.
+
+Every project tab has a close button. Closing a background tab leaves the current project active unless you need to switch to save changes.
+
 Choose **File → New project tab** or **Open project in new tab**. Click a tab or use Ctrl+Tab and Ctrl+Shift+Tab to move between projects. Each tab keeps its edits, undo history, cursor, selection, grid and zoom. Switching stops transport and loads the selected project's plugins on the shared audio engine. Finish a recording or render before switching. The dot marks unsaved edits. Closing a changed tab asks whether to save or discard it.
 
 **File → Save new version** (Ctrl+Alt+Shift+S on Windows) continues work in a numbered sibling such as `Song_001.daw`. DAW skips names already in use and keeps the same media files. Unsaved projects and imported REAPER sessions first need a native filename, so the command opens Save As.
@@ -101,9 +105,11 @@ The **DSP** percentage measures how much of the time available for each audio bl
 
 **Save report** writes a timestamped YAML file directly into the selected folder. The screenshot option saves a PNG beside it with the same base name. The image can include track names and other visible information.
 
-The mixer starts below the arranger. Use **Mixer** beside **Panels** to hide it or the adjacent arrow to open it in a window. Ctrl+M hides or shows the mixer. The master comes first by default. In **View → Mixer**, turn on **Center mixer strips when they fit** to center short rows. Wider rows start at the left so the first strip stays reachable.
+Use **Panels** to move any tool to the left, right, bottom, or a floating window. Tools sharing an edge appear as tabs. Click a tab to switch tools or right-click to move it. Media starts on the left, Performance on the right, and Mixer at the bottom. All three start pinned. On narrow displays, the most recently selected side takes priority when both cannot fit.
 
-Hover near the left edge for hidden Media, the right edge for Performance, or the bottom edge for the hidden mixer. The preview opens over the workspace. Move away to dismiss it or choose **Keep open** to dock it. Other tools open in separate windows by default. Turn off **View → Open tools in separate windows** for a shared tab bar. Alt+D restores the bottom panel. **View → Layouts → Reset layout** restores the default panel sizes and layout.
+Click the pin to auto-hide a group. Hover near that edge to preview it over the workspace. Move away to dismiss it or click the pin again to keep the group visible. The bottom mixer has its pin and placement arrow on the right. Ctrl+M toggles the mixer. Alt+D toggles the bottom dock. Save or reset panel positions and sizes in **View → Layouts**. Turn off **View → Open tools in separate windows** for the shared bottom tab bar.
+
+The separate pin on the master strip keeps it visible when you scroll the mixer. The master starts on the left. Change either setting under **View → Mixer**. Turn on **Center mixer strips when they fit** to center short rows. Wider rows stay left-aligned.
 
 Choose a grid division through 1/128 beside **Snap**. Choose the plain note for straight timing, the bracketed 3 for triplets or the dotted note for dotted timing. Hover for a label. Reset, custom colors and the parent color switch stay visible when the palette scrolls. Search Preferences for **Clip shine** to adjust the highlight across all projects.
 

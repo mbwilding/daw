@@ -2,6 +2,7 @@
 
 use crate::app::{Dock, State};
 use daw_core::{Anchor, Timebase};
+use daw_core::layout::Edge;
 use rune_ui::{PopupEntry, PopupItem, PopupMenu, Tx};
 
 pub const MENUS: [&str; 11] = ["File", "Edit", "View", "Insert", "Item", "Track", "Transport", "Options", "Actions", "Collaborate", "Help"];
@@ -359,6 +360,7 @@ pub fn mixer_menu(s: &State) -> PopupMenu {
         .item(item("mixer-top-level", "Show only top level tracks").checked(s.settings.mixer_top_level))
         .item(item("toggle-master-mixer", "Show master track in mixer").checked(!s.project.master.hide_in_mixer))
         .item(item("master-left", "Show the master on the left").checked(s.settings.master_left()))
+        .item(item("master-pin", "Pin master while scrolling").checked(!s.settings.scroll_master))
         .item(item("mixer-center", "Center mixer strips when they fit").checked(s.settings.mixer_center))
         .item(item("mixer-routing", "Show routing cables").checked(s.settings.mixer_routing))
         .item(item("show-all-tracks", "Show every hidden track").enabled(s.project.tracks.iter().any(|t| t.hide_in_mixer || t.hide_in_arrange || t.mixer_collapsed)))
@@ -752,6 +754,8 @@ pub enum Cmd {
     ParentColors,
     HeightPerTab,
     FxChainWidth(Option<u16>),
+    BrowserWidth(Option<u16>),
+    EdgePin(Edge),
     PerformanceWidth(Option<u16>),
     CloseAfterRender,
     LockPreset(bool),
@@ -1127,6 +1131,7 @@ pub enum Cmd {
     ClipShine(u8),
     /// Give a panel a window of its own, or dock it again.
     Float(Dock),
+    Place(Dock, Option<Edge>),
     Layout(usize),
     LayoutSave,
     LayoutDelete(usize),
@@ -1152,6 +1157,7 @@ pub enum Cmd {
     MixerTopLevel,
     MasterLeft,
     MixerCenter,
+    MasterPin,
     MixerRouting,
     ShowAllTracks,
     NewGroup,
@@ -1255,6 +1261,15 @@ impl Cmd {
             "settings-search" => Cmd::SearchSettings,
             "parent-colors" => Cmd::ParentColors,
             "height-per-tab" => Cmd::HeightPerTab,
+            id if id.starts_with("browser-width-") => {
+                let width = id.strip_prefix("browser-width-")?;
+                Cmd::BrowserWidth(if width == "auto" { None } else { Some(width.parse().ok()?) })
+            }
+            id if id.starts_with("edge-pin-") => Cmd::EdgePin(Edge::parse(id.strip_prefix("edge-pin-")?)?),
+            id if id.starts_with("place-") => {
+                let (panel, pos) = id.strip_prefix("place-")?.rsplit_once('-')?;
+                Cmd::Place(Dock::parse(panel)?, if pos == "float" { None } else { Some(Edge::parse(pos)?) })
+            }
             id if id.starts_with("perf-width-") => {
                 let width = id.strip_prefix("perf-width-")?;
                 Cmd::PerformanceWidth(if width == "auto" { None } else { Some(width.parse().ok()?) })
@@ -1321,6 +1336,7 @@ impl Cmd {
             "mixer-top-level" => Cmd::MixerTopLevel,
             "master-left" => Cmd::MasterLeft,
             "mixer-center" => Cmd::MixerCenter,
+            "master-pin" => Cmd::MasterPin,
             "mixer-routing" => Cmd::MixerRouting,
             "show-all-tracks" => Cmd::ShowAllTracks,
             "group-new" => Cmd::NewGroup,
@@ -1755,6 +1771,7 @@ pub enum Ui {
     RenameItem(crate::media::ItemRef),
     Instant,
     Float(Dock),
+    Place(Dock, Option<Edge>),
     /// Take the window full screen, or bring it back.
     FullScreen(bool),
     Layout(usize),
@@ -1896,6 +1913,12 @@ pub fn run(s: &mut State, cmd: Cmd) -> Ran {
         Cmd::ModelFolder => return Ran::Ui(Ui::ModelFolder),
         Cmd::ParentColors => super::track_colors::toggle_parent(s),
         Cmd::HeightPerTab => super::dock::toggle_heights(s),
+        Cmd::BrowserWidth(width) => {
+            s.settings.sizes.browser = width.map(|w| f32::from(w).max(daw_core::layout::BROWSER_MIN));
+            s.save_settings();
+        }
+        Cmd::EdgePin(edge) => s.set_edge_pinned(edge, !s.edge_pinned(edge)),
+        Cmd::Place(p, edge) => return Ran::Ui(Ui::Place(p, edge)),
         Cmd::PerformanceWidth(width) => super::performance::set_width(s, width.map(f32::from)),
         Cmd::FxChainWidth(width) => {
             s.settings.sizes.fx_chain = width.map(f32::from);
@@ -2001,7 +2024,7 @@ pub fn run(s: &mut State, cmd: Cmd) -> Ran {
         Cmd::AddRegion => s.add_region(),
         Cmd::NewMidi => s.new_midi_item(),
         Cmd::InsertClick => s.insert_click_source(),
-        Cmd::Dock(Dock::Mixer) if s.separate_panels() && s.bottom_visible() => s.toggle_dock(),
+        Cmd::Dock(Dock::Mixer) if s.separate_panels() => s.toggle_tool(Dock::Mixer),
         Cmd::Dock(d) => s.show_dock(d),
         Cmd::FavoriteFolder => {
             if let Some(dir) = s.browser.dir.clone() { s.toggle_favorite_media(dir); }
@@ -2578,6 +2601,10 @@ pub fn run(s: &mut State, cmd: Cmd) -> Ran {
             s.settings.master_left = Some(!s.settings.master_left());
             s.save_settings();
         }
+        Cmd::MasterPin => {
+            s.settings.scroll_master = !s.settings.scroll_master;
+            s.save_settings();
+        }
         Cmd::MixerCenter => {
             s.settings.mixer_center = !s.settings.mixer_center;
             s.save_settings();
@@ -2751,6 +2778,10 @@ pub fn finish(s: &mut State, ui: Ui, tx: &mut Tx) {
         Ui::Rename(id) => s.start_rename(id, tx),
         Ui::RenameItem(r) => s.start_item_rename(r, tx),
         Ui::Instant => tx.instant(),
+        Ui::Place(p, edge) => {
+            let suffix = edge.map_or("float", |e| e.id());
+            s.dock_pick(p, &format!("dock-{suffix}"), tx);
+        }
         Ui::Float(p) => s.toggle_float(p, Some(tx)),
         Ui::FullScreen(on) => tx.set_full_screen(on),
         Ui::Layout(i) => {

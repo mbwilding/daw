@@ -182,6 +182,9 @@ pub struct Settings {
     pub backups: Backups,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub clean_recovery_copies: bool,
+    /// Panel homes and the selected tab on each dock edge.
+    #[serde(default, skip_serializing_if = "crate::layout::Docking::is_empty")]
+    pub docking: crate::layout::Docking,
     /// Panels in windows of their own.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub floating: Vec<crate::layout::Panel>,
@@ -246,6 +249,12 @@ pub struct Settings {
     /// Center the mixer strips when they all fit in view.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub mixer_center: bool,
+    /// Scroll the master with the tracks instead of keeping it visible.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub scroll_master: bool,
+    /// The Performance sidebar opens temporarily from the right edge.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub hide_performance: bool,
     /// Keep an explicit right-side choice when the default is left.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub master_left: Option<bool>,
@@ -992,7 +1001,7 @@ mod tests {
     #[test]
     fn mixer_alignment_defaults_and_explicit_choices_round_trip() {
         let mut s = Settings::default();
-        assert!(s.master_left() && !s.mixer_center);
+        assert!(s.master_left() && !s.mixer_center && !s.scroll_master && !s.hide_performance);
         s.master_left = Some(false);
         s.mixer_center = true;
         let restored: Settings = serde_yaml_ng::from_str(&serde_yaml_ng::to_string(&s).unwrap()).unwrap();

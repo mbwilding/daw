@@ -94,7 +94,7 @@ impl State {
     pub(crate) fn record_dir(&self) -> PathBuf {
         match self.path.as_ref().and_then(|p| p.parent()) {
             Some(dir) => dir.join("Audio"),
-            None => crate::dirs::data().map(|d| d.join("recordings")).unwrap_or_else(|| std::env::temp_dir().join("daw-recordings")),
+            None => crate::dirs::projects(),
         }
     }
 

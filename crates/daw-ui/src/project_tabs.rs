@@ -12,6 +12,7 @@ pub(crate) struct Tabs {
     current: usize,
     prompt: Option<Prompt>,
     after_save: Option<Next>,
+    save_when_ready: bool,
     pub scroll: Option<f32>,
 }
 
@@ -22,6 +23,7 @@ enum Prompt {
 
 enum Next {
     Close,
+    CloseParked(usize),
     Quit,
     Replace(PathBuf),
 }
@@ -31,6 +33,7 @@ impl Tabs {
     pub fn cancel(&mut self) {
         self.prompt = None;
         self.after_save = None;
+        self.save_when_ready = false;
     }
     pub fn count(&self) -> usize { self.parked.len() + 1 }
 }
@@ -227,6 +230,23 @@ impl State {
         }
     }
 
+    fn request_close_at(&mut self, index: usize) {
+        if index == self.tabs.current { return self.request_tab_close(); }
+        if index >= self.tabs.count() || self.tabs.confirming() || !self.tab_ready() { return; }
+        if self.tab_at(index).1.dirty() {
+            self.tabs.prompt = Some(Prompt::Unsaved(Next::CloseParked(index)));
+        } else {
+            self.close_parked(index);
+        }
+    }
+
+    // Closing a background project must not reload the active project's plugins.
+    fn close_parked(&mut self, index: usize) {
+        if index == self.tabs.current || index >= self.tabs.count() { return; }
+        self.tabs.parked.remove(index - usize::from(index > self.tabs.current));
+        self.tabs.current -= usize::from(index < self.tabs.current);
+    }
+
     fn close_current(&mut self) {
         self.tabs.cancel();
         if !self.tab_ready() { return; }
@@ -242,6 +262,7 @@ impl State {
         match next {
             Next::Replace(path) => self.open_destination(path, false),
             Next::Close => self.close_current(),
+            Next::CloseParked(index) => self.close_parked(index),
             Next::Quit => {
                 self.close_current();
                 if self.request_exit() == CloseResponse::Close { tx.quit(); }
@@ -250,6 +271,12 @@ impl State {
     }
 
     pub(crate) fn finish_tab_save(&mut self, tx: &mut Tx) {
+        if self.tabs.save_when_ready && self.project_io.ready().is_ok() {
+            self.tabs.save_when_ready = false;
+            self.tabs.after_save = Some(Next::Close);
+            self.save(tx);
+            return;
+        }
         if self.tabs.after_save.is_some() && self.save_dialog.is_none() && self.project_io.ready().is_ok()
             && let Some(next) = self.tabs.after_save.take()
             && !self.history.dirty()
@@ -288,14 +315,15 @@ pub fn strip(s: &State) -> Option<El> {
         let name = if p.name.is_empty() { "Untitled" } else { &p.name };
         let label = format!("{name}{}", if h.dirty() { " •" } else { "" });
         row().center_y().gap(4.).radius(7.).pl(6.).pr(3.).h(24.)
-            .fill(if active { CYAN().alpha(0.14) } else { fg(0.035) })
+            .fill(if active { PANEL().mix(CYAN(), 0.18) } else { PANEL().mix(TEXT_2(), 0.08) })
+            .border(1., if active { CYAN().alpha(0.55) } else { fg(0.09) })
             .child(text(label).key(format!("project-tab-{i}")).font(NAME).color(if active { CYAN() } else { TEXT_2() })
                 .px(6.).py(2.).max_w(220.).truncate().cursor(rune_ui::Cursor::Pointer)
                 .on_press(move |s: &mut State| s.switch_tab(i)))
-            .children(active.then(|| kit::ghost_button("close-project-tab", kit::icon::CLOSE, 22., "Close project tab")
-                .on_press(|s: &mut State| s.request_tab_close())))
+            .child(kit::ghost_button(&format!("close-project-tab-{i}"), kit::icon::CLOSE, 22., "Close project tab")
+                .on_press(move |s: &mut State| s.request_close_at(i)))
     });
-    Some(row().w_full().gap(6.).px(10.).py(3.).center_y()
+    Some(row().w_full().gap(6.).px(10.).py(4.).center_y().fill(SIDE().mix(CYAN(), 0.045))
         .child(kit::scroll_bar_x(row().key("project-tabs").gap(5.).min_w(0.).shrink().scroll_x().children(tabs)))
         .child(kit::text_button("new-project-tab", "+", None).size(24., 24.).px(0.).radius(6.).help("New project tab").on_press(|s: &mut State| s.new_tab())))
 }
@@ -315,6 +343,10 @@ pub fn confirmation(s: &State) -> Option<El> {
                 ]))
         }
         Prompt::Unsaved(next) => {
+            let current = if let Next::CloseParked(index) = next {
+                let name = &s.tab_at(*index).0.name;
+                if name.is_empty() { "Untitled" } else { name }
+            } else { current };
             let (verb, discard) = match next {
                 Next::Replace(_) => ("replacing it", "Discard and replace"),
                 _ => ("closing", "Discard and close"),
@@ -327,6 +359,13 @@ pub fn confirmation(s: &State) -> Option<El> {
                     }),
                     kit::text_button("tab-save", "Save", Some(CYAN())).on_press(|s: &mut State, tx: &mut Tx| {
                         if let Some(Prompt::Unsaved(next)) = s.tabs.prompt.take() {
+                            if let Next::CloseParked(index) = next {
+                                // Only saving needs the document's live plugin state.
+                                // A later switch cancels this request via install_project.
+                                s.switch_tab(index);
+                                if s.tabs.current == index { s.tabs.save_when_ready = true; }
+                                return;
+                            }
                             s.tabs.after_save = Some(next);
                             s.save(tx);
                         }
@@ -340,6 +379,34 @@ pub fn confirmation(s: &State) -> Option<El> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn every_project_has_a_close_button_and_background_close_keeps_the_current_project() {
+        let mut s = State::new();
+        s.add_track();
+        s.project.name = "Guitar".into();
+        s.new_tab();
+        s.new_tab();
+        s.project.name = "Bass".into();
+        let mut rt = crate::cursor::window(s);
+        let mut t = 0.2;
+        for i in 0..3 {
+            assert!(crate::cursor::rect(&rt, &format!("close-project-tab-{i}"))[2] > 0.);
+        }
+        for key in ["close-project-tab-1", "close-project-tab-0", "tab-cancel"] {
+            crate::cursor::click_with(&mut rt, key, Default::default(), &mut t);
+        }
+        assert_eq!(rt.state.tabs.count(), 2);
+        assert_eq!(rt.state.tabs.current, 1);
+        assert_eq!(rt.state.project.name, "Bass");
+        assert_eq!(rt.state.tab_at(0).0.name, "Guitar");
+        for key in ["close-project-tab-0", "tab-discard"] {
+            crate::cursor::click_with(&mut rt, key, Default::default(), &mut t);
+        }
+        assert_eq!(rt.state.tabs.count(), 1);
+        assert_eq!(rt.state.tabs.current, 0);
+        assert_eq!(rt.state.project.name, "Bass");
+    }
 
     #[test]
     fn switching_retains_independent_history_selection_and_view() {
