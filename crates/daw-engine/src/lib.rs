@@ -2108,6 +2108,14 @@ mod tests {
         use_test_plugin_worker();
         let mut p = daw_core::file::open(Path::new(&std::env::var_os("DAW_QA_RPP").unwrap())).unwrap();
         p.looping = false;
+        let monitor = std::env::var("DAW_QA_MONITOR").ok();
+        if let Some(name) = &monitor {
+            let track = p.tracks.iter_mut().find(|t| t.name.trim() == name).expect("unknown monitoring track");
+            track.armed = true;
+            track.monitor = true;
+            track.input = daw_core::Input::Audio { channel: 0, stereo: false };
+            eprintln!("Simulating instrument input on {name}");
+        }
         let rate = 44_100;
         let info = DeviceInfo { host: "Live test".into(), name: String::new(), sample_rate: rate, channels: 2, error: None, note: None, input: None, input_error: None };
         let Parts { mut engine, mut processor, .. } = parts(&p, info);
@@ -2151,6 +2159,8 @@ mod tests {
         engine.play();
         for frames in [128, 256, 512, 1024] {
             engine.seek(start);
+            let input: Vec<f32> = (0..frames).map(|i| (std::f32::consts::TAU * i as f32 / frames as f32).sin() * 0.02).collect();
+            if monitor.is_some() { assert!(!processor.can_anticipate()); }
             let mut audio = vec![0.0; 2 * frames];
             let budget = frames as f64 / rate as f64;
             let mut times = Vec::new();
@@ -2158,6 +2168,7 @@ mod tests {
             let mut next = Instant::now();
             let warm = rate as usize / frames;
             for i in 0..warm*6 {
+                if monitor.is_some() { engine.offline_input(&input, 1, None); }
                 let before = Instant::now();
                 processor.process(&mut audio, 2);
                 let elapsed = before.elapsed().as_secs_f64();
@@ -2173,6 +2184,9 @@ mod tests {
             times.sort_by(f64::total_cmp);
             let mut perf = engine.performance();
             eprintln!("frames {frames}, threads {}, peak {loud:.3}, budget {:.2}ms, p50 {:.1}%, p95 {:.1}%, p99 {:.1}%, over {}/{}", perf.threads, budget*1000.0, times[times.len()/2]*100.0, times[times.len()*95/100]*100.0, times[times.len()*99/100]*100.0, times.iter().filter(|&&t| t > 1.0).count(), times.len());
+            if monitor.is_some() {
+                assert!(loud.is_finite() && loud > 1e-5);
+            }
             perf.tracks.sort_by(|a,b| b.cpu.total_cmp(&a.cpu));
             for t in perf.tracks.iter().take(12) {
                 let name = t.track.and_then(|id| p.track(id)).map_or("Master", |t| t.name.as_str());
@@ -2180,6 +2194,44 @@ mod tests {
                 let fx: Vec<_> = t.fx.iter().filter_map(|f| Some(format!("{} {:.1}%",chain.get(f.slot)?.name,f.cpu*100.0))).collect();
                 eprintln!("{name}: {:.1}% {fx:?}", t.cpu*100.0);
             }
+        }
+        if monitor.is_some() {
+            assert_eq!(engine.input_channels(), 1);
+            // Let inactive chains sleep while monitoring stays live. Measure
+            // the first scheduling window separately from steady playback.
+            let mut audio = [0.0; 1024];
+            let input: [f32; 512] = std::array::from_fn(|i| (std::f32::consts::TAU * i as f32 / 512.0).sin() * 0.02);
+            let budget = Duration::from_secs_f64(512.0 / rate as f64);
+            for trial in 1..=3 {
+                engine.pause();
+                let mut next = Instant::now();
+                for i in 0..896 {
+                    engine.offline_input(&input, 1, None);
+                    processor.process(&mut audio, 2);
+                    if i % 8 == 0 { engine.poll(); }
+                    next += budget;
+                    std::thread::sleep(next.saturating_duration_since(Instant::now()));
+                }
+                engine.play();
+                let mut times = [Duration::ZERO; 64];
+                for elapsed in &mut times {
+                    engine.offline_input(&input, 1, None);
+                    let before = Instant::now();
+                    processor.process(&mut audio, 2);
+                    *elapsed = before.elapsed();
+                    assert!(audio.iter().all(|v| v.is_finite()));
+                    next += budget;
+                    std::thread::sleep(next.saturating_duration_since(Instant::now()));
+                }
+                times.sort_unstable();
+                eprintln!("Resume {trial} at 512 frames, p50 {:?}, p95 {:?}, over {}/64", times[32], times[60], times.iter().filter(|&&t| t > budget).count());
+            }
+            engine.pause();
+            drop(processor);
+            drop(engine);
+            #[cfg(windows)]
+            daw_host::shutdown_vst3();
+            return;
         }
         let mut block = [0.0; 1024];
         for phase in ["playing", "tail", "settled", "resumed"] {

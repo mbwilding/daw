@@ -1191,6 +1191,20 @@ fn helpers_for(ns: u64) -> usize {
 }
 
 impl Graph {
+    /// Stopped blocks can train the scheduler to run sleeping chains serially.
+    /// Restore startup parallelism while measuring playback again.
+    pub fn resume_workers(&mut self) {
+        self.helpers.fill(usize::MAX);
+        self.source_helpers = usize::MAX;
+        self.level_ns.fill(0);
+        self.source_ns = 0;
+        self.source_cost.fill(0);
+        for (s, n) in self.spent.iter_mut().zip(&self.nodes) {
+            *s = (self.costs[n.cost].load(std::sync::atomic::Ordering::Relaxed), 0);
+        }
+        self.blocks = 0;
+    }
+
     /// Every [`REORDER`] blocks, sort each level's tracks by what they cost since last time,
     /// costliest first.
     pub fn reorder(&mut self) {

@@ -124,6 +124,8 @@ Captured December 14, 2026. Check items off after verifying the behavior. Start 
 
 ## Recording performance follow-up
 
+- [x] Profile Hiron with simulated live input on Mon and restore parallel processing immediately on resume. At 44.1 kHz and 512 frames, the first 64 callbacks across three resumes missed 34 of 192 deadlines before and 1 of 192 after, with no compiler activity detected during measurement. The test loaded 104 plugin instances with 20 unavailable. A separate monitored mix matched single-threaded output bit for bit through pause and resume.
+- [ ] Reduce sustained direct monitoring cost. Even without concurrent builds, Hiron missed 1,618 of 1,720 deadlines at 128 frames. Keep this separate from the resume fix. Repeat the ignored `profile_live_project` test with `DAW_QA_MONITOR=Mon` and compare against the same project and catalog under similar CPU load.
 - [x] Investigate recording with playback buffered. Allow unmonitored dry audio inputs and align recorded frames to the hardware callback. Check sends, sidechains and live fallback with simulated callbacks.
 - [x] Test buffered dry capture on an RME Babyface Pro with silent ASIO callbacks. At 44.1 kHz and 1,024 frames, 95 input and 95 output callbacks completed without dropouts or device errors. This exposed the former eight-channel capture limit.
 - [ ] Verify round-trip monitoring latency and dropouts under full session load on the physical ASIO interface. Software-monitored sessions currently use the direct graph. A mixed live and buffered graph would need separate scheduling and timestamped routing across both paths.

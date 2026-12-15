@@ -1350,6 +1350,9 @@ impl Processor {
 
     fn roll(&mut self) {
         self.playhead.0.clear();
+        if !self.playing {
+            self.graph.resume_workers();
+        }
         self.playing = true;
         self.chase();
         self.shared.reset_analysis.store(true, Ordering::Relaxed);
@@ -2916,6 +2919,51 @@ fn paused_tracks_rest_independently_and_clear_their_performance_and_peak_meters(
     assert_no_alloc::assert_no_alloc(|| proc.process(&mut out, 2));
     assert!(engine.feed().tracks[0][0] > 0.0);
     assert!(engine.performance().tracks[0].fx[0].cpu > 0.0);
+}
+
+#[test]
+fn monitored_mix_matches_serial_across_pause_and_resume() {
+    let mut p = daw_core::Project { metronome: false, ..Default::default() };
+    let mut bus = p.new_track();
+    let parent = bus.id;
+    bus.fx.push(daw_core::FxSlot::builtin(daw_core::Builtin::new("Compressor").unwrap()));
+    p.tracks.push(bus);
+    for i in 0..6 {
+        let mut track = p.new_track();
+        track.parent = Some(parent);
+        track.armed = i < 3;
+        track.monitor = track.armed;
+        track.input = daw_core::Input::Audio { channel: 0, stereo: false };
+        track.fx.push(daw_core::FxSlot::builtin(daw_core::Builtin::new("Compressor").unwrap()));
+        p.tracks.push(track);
+    }
+    let render = |workers| {
+        let (mut engine, mut proc) = crate::Engine::offline(&p, 48_000);
+        proc.set_workers(workers);
+        engine.sync(&p, |_| None);
+        let mut out = vec![0.0; 256 * 800];
+        for (block, audio) in out.as_chunks_mut::<256>().0.iter_mut().enumerate() {
+            match block {
+                0 | 640 => engine.play(),
+                160 => engine.pause(),
+                _ => {}
+            }
+            let input: [f32; 128] = std::array::from_fn(|i| ((block * 128 + i) as f32 * 0.03).sin() * 0.05);
+            engine.offline_input(&input, 1, None);
+            assert_no_alloc::assert_no_alloc(|| proc.process(audio, 2));
+            if block == 640 {
+                assert_eq!(proc.graph.source_helpers, usize::MAX);
+                assert!(proc.graph.helpers.iter().all(|&n| n == usize::MAX));
+            }
+        }
+        for range in [0..160, 160..640, 640..800] {
+            assert!(out[range.start * 256..range.end * 256].iter().any(|v| v.abs() > 0.01));
+        }
+        out
+    };
+    let serial = render(0);
+    let parallel = render(3);
+    assert!(serial.iter().zip(parallel).all(|(&a, b)| a.to_bits() == b.to_bits()));
 }
 
 #[test]
