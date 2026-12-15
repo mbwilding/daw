@@ -217,6 +217,13 @@ impl State {
         }
     }
 
+    pub(crate) fn close_chain_window(&mut self, owner: Owner) -> bool {
+        let Some(i) = self.chains.windows.iter().position(|w| w.owner == owner) else { return false };
+        self.remember_frames();
+        self.remove_chain_window(i, true);
+        true
+    }
+
     fn remove_chain_window(&mut self, i: usize, close: bool) {
         self.detach_chain_editor(i);
         let w = self.chains.windows.remove(i);

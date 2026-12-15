@@ -16,8 +16,8 @@ pub(super) fn scroll_inset(s: &State, edge: Edge) -> f32 {
     };
     if adjacent { 0. } else { HOT + 4. }
 }
-const OPEN: Duration = Duration::from_millis(300);
-const CLOSE: Duration = Duration::from_millis(450);
+const OPEN: Duration = Duration::from_millis(150);
+const CLOSE: Duration = Duration::from_millis(180);
 
 impl State {
     pub(crate) fn edge_visible(&self, edge: Edge) -> bool {
@@ -273,7 +273,7 @@ fn controls(edge: Edge, p: Dock, preview: bool) -> El {
 
 fn header(s: &State, edge: Edge, active: Dock, preview: bool) -> El {
     let tabs = if s.separate_panels() { s.edge_tabs(edge) } else { vec![active] };
-    if tabs.len() == 1 && active != Dock::Mixer {
+    if tabs.len() == 1 {
         return row().h(34.).w_full().pl(12.).pr(6.).center_y().fill(PANEL())
             .child(draggable(rune_ui::text(active.name()).font(NAME).color(TEXT_2()).grow(1.).min_w(0.).truncate()
                 .key(format!("panel-tab-{}", active.id())), active).help("Drag to dock or right-click for panel options")
@@ -382,6 +382,8 @@ mod tests {
         assert_eq!(crate::popup::anchor(&rt.state), Some("panels-menu"));
         click_with(&mut rt, "panels-menu", Default::default(), &mut t);
         assert!(rt.state.popup.is_none());
+        assert!(rt.find("edge-tabs-bottom").is_none());
+        assert!(rt.find("dock-options-bottom").is_some());
         let (x,y) = middle(&rt, "panel-tab-mixer");
         rt.secondary_down(x,y);
         rt.secondary_up(x,y);
@@ -396,6 +398,7 @@ mod tests {
         let (a,b) = middle(&rt, "panel-tab-mixer");
         crate::cursor::drag_with(&mut rt, "panel-tab-mixer", (50.-a, 300.-b), Default::default(), &mut t);
         assert_eq!(rt.state.dock_edge(Dock::Mixer), Some(Edge::Left));
+        assert!(rt.find("edge-tabs-left").is_some());
         let [x,y,w,_] = rect(&rt, "arrange-screen");
         let (a,b) = middle(&rt, "panel-tab-mixer");
         crate::cursor::drag_with(&mut rt, "panel-tab-mixer", (x+w/2.-a, y+55.-b), Default::default(), &mut t);

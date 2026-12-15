@@ -99,7 +99,7 @@ Each project has its own recovery file. After an unexpected exit, DAW offers the
 
 ## Tool windows and scrolling
 
-Use **Panels** on the editing toolbar or **View → Panels** to open a tool or bring its window forward. On Windows, popouts stay above the main editor. Press Escape to close the focused popout. Performance opens on the right so you can see the track list and the timeline together. Drag the left edge of Performance to resize it or double-click to reset it. DAW remembers the width across projects. Click a track to expand its effects, then click an effect to open that instance.
+Use **Panels** on the editing toolbar or **View → Panels** to open a tool or bring its window forward. Press F11 to toggle full screen for the focused DAW window. On Windows, popouts stay above the main editor. Press Escape to close the focused popout. Performance opens on the right so you can see the track list and the timeline together. Drag the left edge of Performance to resize it or double-click to reset it. DAW remembers the width across projects. Click a track to expand its effects, then click an effect to open that instance.
 
 The **DSP** percentage measures how much of the time available for each audio block the engine used. **Process CPU** measures DAW across all logical processors and excludes separate plugin hosts. Track and effect timings can overlap on different threads, so their percentages can add up to more than 100%. After pausing, tracks rest individually as their tails fade. Monitored inputs remain available.
 
@@ -109,7 +109,7 @@ Use **Panels** to move any tool to the left, right, bottom, or a floating window
 
 The pin beside **Panels** hides the toolbar and project tabs together. Hover at the top to reveal them, or search settings for **Pin top toolbar**. The toolbar stays on the top edge. Saved layouts remember this choice.
 
-Click the pin to auto-hide a group. Hover near that edge to preview it over the workspace. Move away to dismiss it or click the pin again to keep the group visible. Mixer keeps a draggable tab even when it is alone. Ctrl+M toggles the mixer. Alt+D toggles the bottom dock. Save or reset panel positions and sizes in **View → Layouts**. Turn off **View → Open tools in separate windows** for the shared bottom tab bar.
+Click the pin to auto-hide a group. Hover near that edge to preview it over the workspace. Move away to dismiss it or click the pin again to keep the group visible. A single tool has a plain draggable heading. Tabs appear when two or more tools share that dock. Ctrl+M toggles the mixer. Alt+D toggles the bottom dock. Save or reset panel positions and sizes in **View → Layouts**. Turn off **View → Open tools in separate windows** for the shared bottom tab bar.
 
 The separate pin on the master strip keeps it visible when you scroll the mixer. The master starts on the left. Change either setting under **View → Mixer**. Turn on **Center mixer strips when they fit** to center short rows. Wider rows stay left-aligned.
 
@@ -135,7 +135,7 @@ The stereo scope plots simultaneous samples on master channels 1 and 2. A vertic
 
 Waveform and stereo image colors blend orange for lows, teal for mids and violet for highs. Use the color button on either display to switch it to a single color.
 
-Click any analyzer plot or meter to enlarge it. Analyzer windows stay open when you switch focus. Press Escape or close the window when done.
+Click any analyzer plot or meter to enlarge it. Click the same plot or the transport tuner again to close its enlarged window. Analyzer windows stay open when you switch focus. Press Escape or close the window when done.
 
 The Media sidebar starts in the folder containing the opened project, including imported REAPER sessions. Each tab remembers its current folder. Click **Project** beside **Media** to return to that folder. The button stays highlighted there. A new tab shows it after its first save. Click the star beside a folder name to add it to **Favorites** across projects. Click a filled star to remove just the shortcut.
 
@@ -145,7 +145,7 @@ Click **FX** on a track or the master to open its chain. With separate windows e
 
 In **FX Chain**, click a block to edit it in the panel. Double-click or press Enter on a focused block to open its editor in a separate window. Double-clicking a container opens its contents. The expand button beside **Add** opens the whole chain in a centered dialog. Click outside or press Escape to return to the dock.
 
-Effect windows stay open across track changes. Click the dot beside **Enabled** to bypass an effect. Click it again to re-enable it. Closing the window leaves the effect running. A native plugin editor can appear in one place at a time. On Windows, the FX tab shows when the editor is in a separate window. Choose **Bring to front** to focus it or **Return to tab** to dock it again. Closing the window also returns it to the tab. Native editor window controls and embedding for plugins running in their own processes are available on Windows.
+Click the same track or master FX button again to close just its chain window. Effect windows stay open across track changes. Click the dot beside **Enabled** to bypass an effect. Click it again to re-enable it. Closing the window leaves the effect running. A native plugin editor can appear in one place at a time. On Windows, the FX tab shows when the editor is in a separate window. Choose **Bring to front** to focus it or **Return to tab** to dock it again. Closing the window also returns it to the tab. Native editor window controls and embedding for plugins running in their own processes are available on Windows.
 
 **Side** is the share of total mid/side energy in the difference signal. Equal channels give 0%, uncorrelated stereo tends toward 50%, and equal opposite channels give 100%. Phase correlation ranges from +1 for aligned channels to -1 for opposite polarity. Check the mix in mono if it stays negative.
 

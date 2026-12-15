@@ -303,11 +303,11 @@ fn reading(s: &State, t: &Meter, enabled: bool, available: bool) -> (Option<u8>,
 }
 
 fn expand(s: &mut State, tx: &mut Tx) {
-    if !s.tuning() { s.enable_tuner(true); }
-    if let Some(window) = &s.tuner.window {
-        window.focus();
+    if s.tuner.window.is_some() {
+        s.tuner.close();
         return;
     }
+    if !s.tuning() { s.enable_tuner(true); }
     let mut options = WindowOptions::default();
     options.min_size = Some((380.0, 236.0));
     let spec = SharedWindowSpec::new("tuner-window", "Tuner", (564.0, 288.0), expanded)
@@ -436,7 +436,7 @@ pub(crate) fn view(s: &State) -> Option<El> {
     Some(rune_ui::col().key("tuner").size(WIDTH, crate::views::toolbar::READOUT_H).center().gap(2.0).fill(WELL()).hover_fill(fg(0.07))
         .radius(7.0).border(1.0,if enabled {color.alpha(0.4)}else{fg(0.07)})
         .role("button").label(format!("Tuner · {detail}"))
-        .help(format!("Tuner · {detail} · A4 {reference} Hz\nLeft is flat, right is sharp. Click to expand. Right-click for input and calibration."))
+        .help(format!("Tuner · {detail} · A4 {reference} Hz\nLeft is flat, right is sharp. Click to toggle the tuner window. Right-click for input and calibration."))
         .child(face).child(scale)
         .on_press(expand)
         .on_secondary_press(|s:&mut State,at,tx:&mut rune_ui::Tx|{
@@ -475,8 +475,9 @@ mod tests {
             rt.window_focus(false);
             rt.frame(0.2);
             assert!(rt.state.tuner.window.is_some());
-            rt.state.tuner.close();
+            rt.update(expand);
             assert!(rt.state.tuner.window.is_none());
+            assert!(rt.state.settings.tuner_enabled);
         }
     }
 

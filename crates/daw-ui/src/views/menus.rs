@@ -2039,6 +2039,7 @@ pub fn run(s: &mut State, cmd: Cmd) -> Ran {
         Cmd::NewMidi => s.new_midi_item(),
         Cmd::InsertClick => s.insert_click_source(),
         Cmd::Dock(Dock::Mixer) if s.separate_panels() => s.toggle_tool(Dock::Mixer),
+        Cmd::Dock(d) if s.windows.iter().any(|(p, _)| *p == d) => s.dock_panel(d),
         Cmd::Dock(d) => s.show_dock(d),
         Cmd::FavoriteFolder => {
             if let Some(dir) = s.browser.dir.clone() { s.toggle_favorite_media(dir); }

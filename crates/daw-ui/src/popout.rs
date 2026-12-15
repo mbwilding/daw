@@ -85,7 +85,8 @@ pub(crate) fn open(s: &State, panel: &Panel) -> bool {
 
 pub(crate) fn launch(s: &mut State, panel: Panel, title: String, tx: &mut Tx) {
     if let Some(w) = s.popouts.iter().find(|w| w.panel == panel) {
-        w.handle.focus();
+        // The close callback detaches any native editor before removing its window.
+        w.handle.close();
         return;
     }
     use std::sync::atomic::{AtomicU64, Ordering};
@@ -419,7 +420,6 @@ mod tests {
         for panel in [Panel::Wave, Panel::Spectrum, Panel::Image, Panel::Levels] {
             let mut rt = rune_ui::Runtime::new(State::new(), view, panel.size(), rune_ui::Env::new(true, 1.0));
             rt.update(|s, tx| {
-                launch(s, panel.clone(), "test".into(), tx);
                 launch(s, panel.clone(), "test".into(), tx);
             });
             assert_eq!(rt.state.popouts.len(), 1);

@@ -256,6 +256,13 @@ impl State {
         let Some(fx) = daw_core::container::inner(chain, &path).and_then(|c| c.get(slot)) else { return };
         let name = fx.name.clone();
         if let Some(p) = &fx.plugin {
+            if let Some(plugin) = self.engine.as_mut().and_then(|e| e.plugin(p.instance))
+                && plugin.editor_open()
+            {
+                plugin.close_editor();
+                self.plugin_panel_poll();
+                return;
+            }
             self.open_hosted_window(owner, p.instance, name, Some(tx));
         } else if !fx.is_container() {
             let panel = crate::popout::Panel::Effect { owner, path, id: fx.id };

@@ -64,8 +64,9 @@ impl State {
     /// Track and master FX buttons enter the top-level chain. Explicit insert buttons
     /// always use open_fx_picker, preserving the selected wire or container.
     pub(super) fn open_chain_button(&mut self, owner: Option<TrackId>, add_if_empty: bool, tx: &mut Tx) {
-        if let Some(id) = owner { self.selected = Some(id); }
+        if add_if_empty && self.close_chain_window(owner) { return; }
         let existing = self.chains.get(owner).is_some();
+        if let Some(id) = owner { self.selected = Some(id); }
         if !self.chains.windows.is_empty() { self.activate_chain(owner); }
         if !existing {
             self.fx_master = owner.is_none();
@@ -418,6 +419,11 @@ mod tests {
         assert_eq!(rt.state.fx_owner(), Some(None));
         assert!(rt.state.fx_picker.is_none());
         assert_eq!(rt.state.chains.windows.len(), 2);
+        crate::cursor::click_with(&mut rt, "fx-master-row", Default::default(), &mut clock);
+        assert!(rt.state.chains.get(None).is_none());
+        assert!(rt.state.chains.get(Some(track)).is_some());
+        crate::cursor::click_with(&mut rt, format!("fx-{}", track.0).as_str(), Default::default(), &mut clock);
+        assert!(rt.state.chains.windows.is_empty());
     }
 
     #[test]

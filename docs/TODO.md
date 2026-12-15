@@ -2,6 +2,8 @@
 
 Captured December 14, 2026. Check items off after verifying the behavior. Start with the render crash and recording inputs.
 
+- [x] Toggle the focused DAW window with F11 and close a floating tuner, analyzer or FX window from its original control.
+- [x] Use plain draggable headings for single tools and shorten hover panel delays to 150 ms to open and 180 ms to hide.
 - [x] Stabilize far-right scrolling, restore top-edge hover without a gap, support closing and undocking tabs, and fix Panels when multiple tools share an edge.
 - [x] Reveal arranger scrollbars independently near their edges and keep a four-pixel gap from panel triggers.
 - [x] Overlay inset scrollbars without shrinking the arranger and resolve tab drops using the highlighted zone at pointer release.

@@ -1339,7 +1339,9 @@ impl State {
     }
 
     pub(crate) fn toggle_tool(&mut self, panel: Dock) {
-        if let Some(edge) = self.dock_edge(panel) && self.panel_shown(panel) {
+        if self.is_floating(panel) && self.windows.iter().any(|(p, _)| *p == panel) {
+            self.dock_panel(panel);
+        } else if let Some(edge) = self.dock_edge(panel) && self.panel_shown(panel) {
             self.set_edge_pinned(edge, false);
         } else {
             self.show_dock(panel);
@@ -2408,6 +2410,9 @@ pub(crate) fn on_key_capture(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
         }
         return true;
     }
+    if e.key == Key::Function(11) && e.mods == Default::default() {
+        return crate::windows::panel_key(s, e, tx) || crate::windows::fullscreen_key(e, tx);
+    }
     if tx.text_focused() || s.actions.is_some() || s.fx_picker.is_some() || s.note_tool.is_some() || s.custom.is_some() {
         return false;
     }
@@ -2424,6 +2429,7 @@ pub(crate) fn on_key_capture(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
 
 /// Inspectors share transport bindings without forwarding unrelated editing commands.
 pub(crate) fn transport_key(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
+    if crate::windows::fullscreen_key(e, tx) { return true; }
     if tx.text_focused() || s.popup.is_some() || s.fx_picker.is_some() || s.settings_search.is_some()
         || s.tabs.confirming() || s.reviewing_recovery() || s.actions.is_some() {
         return false;

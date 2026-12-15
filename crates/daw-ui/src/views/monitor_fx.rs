@@ -9,7 +9,7 @@ impl State {
             && Some(w.owner) == self.chains.active)
             .or_else(|| self.chains.windows.iter().find(|w| w.owner.and_then(TrackId::monitor_pair).is_some()))
         {
-            w.handle.focus();
+            self.close_chain_window(w.owner);
             return;
         }
         let pair = self.project.master.outputs.iter().map(|o| usize::from(o.pair))

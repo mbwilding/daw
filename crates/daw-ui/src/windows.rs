@@ -537,6 +537,12 @@ fn closed_for(p: Panel) -> fn(&mut State, &mut Tx) {
 
 /// Listen only in the window that received the key. A fullscreen panel on a
 /// second monitor must not intercept Escape in the arranger or a sibling.
+pub(crate) fn fullscreen_key(e: &rune_ui::KeyEvent, tx: &mut Tx) -> bool {
+    if e.key != rune_ui::Key::Function(11) || e.mods != Default::default() { return false; }
+    if !tx.key_repeat() { tx.toggle_full_screen(); }
+    true
+}
+
 pub(crate) fn panel_key(s: &mut State, e: &rune_ui::KeyEvent, tx: &mut Tx) -> bool {
     use rune_ui::Key;
     let Some(key) = tx.window_key() else { return false };
@@ -768,6 +774,22 @@ mod tests {
             assert_eq!(rt.state.is_floating(Panel::Video), p != Panel::Video);
             assert_eq!(rt.state.chains.get(None).is_some(), p != Panel::Fx);
         }
+    }
+
+    #[test]
+    fn f11_toggles_the_main_editor_and_inspectors_without_transport_changes() {
+        let mut rt = crate::cursor::window(State::new());
+        let mut f11 = rune_ui::KeyEvent { key: rune_ui::Key::Function(11), mods: Default::default() };
+        for full in [false, true] {
+            rt.set_full_screen(full);
+            rt.update(|s, tx| {
+                assert!(crate::app::on_key_capture(s, &f11, tx));
+                assert!(crate::app::transport_key(s, &f11, tx));
+                assert!(!s.playing);
+            });
+        }
+        f11.mods.shift = true;
+        rt.update(|_, tx| assert!(!fullscreen_key(&f11, tx)));
     }
 
     #[test]
