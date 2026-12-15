@@ -42,7 +42,8 @@ pub fn anchor(s: &State) -> Option<&str> {
 
 /// The open menu's layer, to go last in the main window's root.
 pub fn layers(s: &State) -> Option<El> {
-    let layer = daw_gui::popup::layer(s)?;
+    // Keep both painting and hit testing above raised previews and sticky mixer strips.
+    let layer = daw_gui::popup::layer(s)?.raise();
     if anchor(s) != Some("menu-all") { return Some(layer) }
     // In compact mode only the first column represents menu bar titles.
     // Switch those immediately, retaining the usual grace period deeper in the tree.

@@ -2537,6 +2537,7 @@ pub(crate) fn view(s: &State, cx: &mut Cx<State>) -> El {
         cx.titlebar_height(height * s.settings.ui_zoom());
     }
     let sizes = views::Sizes {
+        dragging_panel: cx.is_app_dragging() && cx.active_app_drag().is_some_and(|d| d.payload().downcast_ref::<Dock>().is_some()),
         caption,
         toolbar: cx.window_size().0,
         menu_width: cx.layout_size("menu-width").map(|[w, _]| w),

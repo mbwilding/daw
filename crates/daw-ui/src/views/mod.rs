@@ -391,6 +391,7 @@ fn any_press(s: &mut State, button: rune_ui::PointerButton, _: rune_ui::PointerE
 }
 
 pub struct Sizes {
+    pub dragging_panel: bool,
     pub caption: Option<bool>,
     pub toolbar: f32,
     pub menu_width: Option<f32>,
@@ -529,12 +530,15 @@ pub fn root(s: &State, z: Sizes) -> El {
                 .children(crate::tighten::panel(s))
                 .children(crate::tighten::controls(s))
                 .child(row().w_full().grow(1.0).min_h(arrange::LEAST_H).clip_rounded(0.0)
+                    .pr(edges::gutter(s, daw_core::layout::Edge::Right))
+                    .pb(edges::gutter(s, daw_core::layout::Edge::Bottom))
                     .child(row().key("timeline-host").grow(1.).min_w(0.).h_full()
                         .retained(&s.lives.timeline, move |s: &State, _| arrange::view(s, z.arrange_h))))
                 .children(edges::bottom(s, &z)))
         .children(edges::right(s, &z))
         .children(edges::triggers(s))
-        .children(edges::overlay(s, &z));
+        .children(edges::overlay(s, &z))
+        .children(z.dragging_panel.then(|| edges::targets(&z)));
     let mut root = el()
         .key("root")
         .w_full()

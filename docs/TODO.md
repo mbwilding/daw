@@ -2,6 +2,8 @@
 
 Captured December 14, 2026. Check items off after verifying the behavior. Start with the render crash and recording inputs.
 
+- [x] Keep menus above hover panels, clear scrollbars around wider triggers and drag tool tabs between docks.
+- [ ] Allow the top toolbar to auto-hide without moving it to other edges.
 - [x] Use Documents\DAW for unsaved recordings and the initial project save folder.
 - [x] Give project tabs a distinct themed background and close buttons for inactive projects.
 - [x] Dock tools independently on the left, right or bottom, including Media. Consolidate toolbar access under Panels.
