@@ -20,7 +20,6 @@ const SCALE_MIN_H: f32 = 150.0;
 #[derive(Clone, Copy)]
 pub struct Geo {
     pub w: f32,
-    pub master_w: f32,
     pub band_h: f32,
     pub fader_h: f32,
     pub from: DragFrom,
@@ -40,8 +39,8 @@ impl Geo {
         let [width, height] = size.unwrap_or([1408.0, 780.0]);
         let n = tracks as f32;
         let avail = width - 32.0 - GAP * n;
-        let w = (avail / (n + 1.3)).clamp(116.0, 210.0);
-        Geo { w, master_w: (w * 1.3).max(150.0), band_h: (height * 0.16).clamp(124.0, 260.0), fader_h: fader_h.unwrap_or(FADER_H).max(40.0), from: DragFrom::Mixer, inserts: 4, sends: true, height, master_left: false, master: true }
+        let w = (avail / (n + 1.0)).clamp(116.0, 132.0);
+        Geo { w, band_h: (height * 0.16).clamp(124.0, 260.0), fader_h: fader_h.unwrap_or(FADER_H).max(40.0), from: DragFrom::Mixer, inserts: 4, sends: true, height, master_left: false, master: true }
     }
 
     /// Docked under the arrange view: laid out as in a window of its own when the panel is
@@ -69,21 +68,21 @@ impl Geo {
     }
 
     fn width(&self, n: usize) -> f32 {
-        n as f32 * (self.w + GAP) + if self.master { self.master_w } else { 0.0 }
+        n as f32 * (self.w + GAP) + if self.master { self.w } else { 0.0 }
     }
 
     fn center(&self, i: Option<usize>, n: usize) -> f32 {
         match i {
             Some(i) => self.center_at(i as f32),
             None if !self.master => n as f32 * (self.w + GAP),
-            None if self.master_left => self.master_w / 2.0,
-            None => n as f32 * (self.w + GAP) + self.master_w / 2.0,
+            None if self.master_left => self.w / 2.0,
+            None => n as f32 * (self.w + GAP) + self.w / 2.0,
         }
     }
 
     /// Where the first track strip starts.
     fn lead(&self) -> f32 {
-        if self.master_left && self.master { self.master_w + GAP } else { 0.0 }
+        if self.master_left && self.master { self.w + GAP } else { 0.0 }
     }
 
     /// The middle of a strip at a slot that may be between two while it moves.
@@ -517,7 +516,7 @@ fn routing(s: &State, shown: &[&Track], g: Geo) -> El {
             Some(t) => (Some(t.id), center(Some(i))),
             None => (None, center(None)),
         };
-        let w = if i < n { pitch } else { g.master_w };
+        let w = if i < n { pitch } else { g.w };
         let lit = s.route_drag.is_some() && s.route_hover == Some(to);
         band = band.child(socket(el().key(format!("routing-socket-{i}")).absolute(x - w / 2.0, 0.0).size(w, band_h).fill(if lit { CYAN().alpha(0.08) } else { Color::TRANSPARENT }), to));
     }
@@ -829,7 +828,8 @@ fn pan_edit(id: Option<TrackId>, pan: f32) -> Edit {
 /// The mouse modifier place for the wheel over the mixer's faders and knobs.
 const MCP_WHEEL: &str = "fader-wheel-mcp";
 
-fn strip(s: &State, spec: StripSpec, width: f32, g: Geo) -> El {
+fn strip(s: &State, spec: StripSpec, g: Geo) -> El {
+    let width = g.w;
     let StripSpec { key, id, name, sub, color, db, pan, meter: m, palette, fx, track, index } = spec;
     let db = s.autorec.audible(id, daw_core::Target::Volume, db);
     let pan = s.autorec.audible(id, daw_core::Target::Pan, pan);
@@ -845,8 +845,8 @@ fn strip(s: &State, spec: StripSpec, width: f32, g: Geo) -> El {
     })
     .on_wheel(move |s: &mut State, e: rune_ui::WheelEvent, _| super::strip::fader_wheel(s, MCP_WHEEL, id, &e));
     let pan_row = match track {
-        Some(t) if t.pan_mode != daw_core::strip::PanMode::Balance => row().gap(6.0).center().children(super::strip::pan_knobs(s, t, &g.part("pan", &key), 30.0, MCP_WHEEL)),
-        Some(t) => row().gap(8.0).center().children(super::strip::pan_knobs(s, t, &g.part("pan", &key), 40.0, MCP_WHEEL)).child(text(kit::pan_text(pan)).font(MONO).color(TEXT_2()).w(30.0)),
+        Some(t) if t.pan_mode != daw_core::strip::PanMode::Balance => row().gap(4.0).center().children(super::strip::pan_knobs(s, t, &g.part("pan", &key), ((width - 68.) / 2.).min(30.), MCP_WHEEL)),
+        Some(t) => row().gap(4.0).center().children(super::strip::pan_knobs(s, t, &g.part("pan", &key), (width - 98.).clamp(24., 32.), MCP_WHEEL)).children((width >= 124.).then(|| text(kit::pan_text(pan)).font(MONO).color(TEXT_2()).w(30.0))),
         None => row()
             .gap(4.0)
             .center()
@@ -857,9 +857,14 @@ fn strip(s: &State, spec: StripSpec, width: f32, g: Geo) -> El {
                 .on_secondary_press(|s: &mut State, _, tx| s.open_chain_button(None, false, tx))),
     };
     let wide = if master { s.project.master.pairs() as usize } else { 1 };
-    let meter_w = if wide > 1 { (24.0 / wide as f32).max(3.0) } else if master { 12.0 } else { 7.0 };
+    let meter_w = if wide > 1 { (20.0 / wide as f32 - 2.).max(3.0) } else { 7.0 };
+    let bars = row().gap(3.0).child(meter::stereo(m, h, meter_w, if wide > 1 { 1.0 } else { 3.0 }, &palette))
+        .children(s.lives.master_pairs.iter().take(wide - 1).map(|m| meter::stereo(m, h, meter_w, 1.0, &palette)));
+    let bars = if wide <= 4 { bars } else {
+        kit::scroll_bar_x(el().key(g.key("master-meter-pairs")).w(38.).h(h).scroll_x().child(bars))
+    };
     let meters = el()
-        .child(row().gap(3.0).child(meter::stereo(m, h, meter_w, if wide > 1 { 1.0 } else { 3.0 }, &palette)).children(s.lives.master_pairs.iter().take(wide - 1).map(|m| meter::stereo(m, h, meter_w, 1.0, &palette))))
+        .child(bars)
         .child(super::strip::clip_light(g.part("clip", &key), m, meter_w * 2.0 + 3.0, id).absolute(0.0, -7.0))
         .on_secondary_press(move |s: &mut State, at, tx| {
             if let Some(id) = id {
@@ -873,7 +878,7 @@ fn strip(s: &State, spec: StripSpec, width: f32, g: Geo) -> El {
         .radius(10.0)
         .fill(WELL())
         .border(1.0, fg(0.05))
-        .child(row().pin(Some(4.0), Some(8.0), Some(4.0), Some(8.0)).gap(6.0).children((h >= SCALE_MIN_H).then(|| fader_scale(g.part("fader-scale", &key), h))).child(fader).child(meters));
+        .child(row().pin(Some(4.0), Some(8.0), Some(4.0), Some(8.0)).gap(6.0).children((h >= SCALE_MIN_H && wide == 1).then(|| fader_scale(g.part("fader-scale", &key), h))).child(fader).child(meters));
     let readout = row()
         .justify_between()
         .child(text(scale::db_text(db)).font(READOUT).color(TEXT()))
@@ -1033,7 +1038,7 @@ fn ghost(s: &State, at: &[(TrackId, usize, usize)], x0: f32, y0: f32, bottom: f3
     let t = s.project.track(f.id)?;
     let meter = s.lives.track(f.id);
     let index = at.iter().find(|x| x.0 == f.id).map_or(0, |x| x.2);
-    let card = strip(s, track_spec(t, &meter, format!("ghost-{}", f.id.0), subtitle(s, t), index), g.w, g);
+    let card = strip(s, track_spec(t, &meter, format!("ghost-{}", f.id.0), subtitle(s, t), index), g);
     Some(
         row()
             .key(g.key("strip-ghost"))
@@ -1064,7 +1069,7 @@ fn strips(s: &State, g: Geo, at: std::rc::Rc<[(TrackId, usize, usize)]>) -> Vec<
             match s.project.tracks.get(k).filter(|t| t.id == id).or_else(|| s.project.track(id)) {
                 Some(t) => {
                     let m = s.lives.track(t.id);
-                    let card = strip(s, track_spec(t, &m, t.id.0.to_string(), subtitle(s, t), index), g.w, g);
+                    let card = strip(s, track_spec(t, &m, t.id.0.to_string(), subtitle(s, t), index), g);
                     let card = match t.spacer {
                         Some(h) => row().items_stretch().child(el().key(g.key(&format!("mixer-spacer-{}", t.id.0))).w(h.min(MAX_MIXER_SPACER))).child(card),
                         None => card,
@@ -1078,7 +1083,7 @@ fn strips(s: &State, g: Geo, at: std::rc::Rc<[(TrackId, usize, usize)]>) -> Vec<
     if !g.master {
         return vec![tracks];
     }
-    let master = strip(s, master_spec(s, "master"), g.master_w, g);
+    let master = strip(s, master_spec(s, "master"), g);
     if g.master_left { vec![master, tracks] } else { vec![tracks, master] }
 }
 
@@ -1106,6 +1111,20 @@ pub fn compact(s: &State, g: Geo) -> El {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn compact_strips_keep_routing_centered_on_either_side() {
+        for n in [1, 4, 12, 64] {
+            for mut g in [Geo::fit(Some([1536., 816.]), None, n), Geo::docked(Some([1632., 340.]), None, n)] {
+                assert!((116.0..=132.0).contains(&g.w));
+                let pitch = g.w + GAP;
+                assert!((g.width(n) - ((n + 1) as f32 * pitch - GAP)).abs() < 0.01);
+                assert!((g.center(None, n) - g.center(Some(n - 1), n) - pitch).abs() < 0.01);
+                g.master_left = true;
+                assert!((g.center(Some(0), n) - g.center(None, n) - pitch).abs() < 0.01);
+            }
+        }
+    }
 
     #[test]
     fn mixer_bypass_stays_on_the_outer_chain_when_editing_a_container() {

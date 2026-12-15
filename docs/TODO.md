@@ -130,6 +130,7 @@ Captured December 14, 2026. Check items off after verifying the behavior. Start 
 - [x] Keep FX window titles stable through close, group Add and Rigs with the chain, and list monitor channels before names.
 - [x] Keep popouts above the main editor without pins or automatic dismissal. Close the focused popout with Escape.
 - [x] Route Space and Enter from popouts and native plugin editors to transport while preserving typing and menu interaction.
+- [x] Check the 1080p workspace at 100% and 125% scaling. Compact the mixer and give master and track strips the same width.
 - [x] Fit floating FX windows to native plugin editors, keep oversized controls reachable and check built-in editor sizing.
 - [x] Add a focused-effect toolbar for presets, parameter actions, routing, mix and bypass. Add a hover-highlighted remove control and a draggable mix percentage for blended nodes.
 - [x] Share compact caption buttons across all DAW windows.

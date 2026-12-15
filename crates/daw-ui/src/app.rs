@@ -2469,6 +2469,10 @@ pub(crate) fn theme_for(s: &State, cx: &mut Cx<State>) {
 
 pub(crate) fn view(s: &State, cx: &mut Cx<State>) -> El {
     if let Some(p) = s.snap_window {
+        if p == Dock::Fx {
+            let (width, height) = cx.window_size();
+            s.lives.fx_panel.set(cx.layout_size("fx-panel").unwrap_or([width, height - 39.]));
+        }
         return crate::windows::window_view(s, cx, p);
     }
     theme_for(s, cx);
@@ -3773,6 +3777,9 @@ pub fn run(options: Options) {
             ("render-progress", crate::demo::render_progress),
             ("render-done", crate::demo::render_done),
             ("big", crate::demo::big),
+            ("1080-main", |s| { crate::demo::big(s); s.settings.panels_in_windows = Some(true); }),
+            ("1080-track", |s| { crate::demo::big(s); s.settings.panels_in_windows = Some(true); s.settings.hide_dock = true; }),
+            ("1080-perf", |s| { crate::demo::big(s); s.settings.panels_in_windows = Some(true); s.perf.sidebar = true; }),
             ("fx-picker", |s| {
                 crate::demo::items(s);
                 if let Some(path) = crate::plugins::catalog_path() {
