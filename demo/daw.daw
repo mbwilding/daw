@@ -10899,6 +10899,7 @@ tracks:
         gain_db: 0.0
         fade_in: 0.0
         fade_out: 0.0
+        color: '#32E1C4'
         takes:
           - name: Rise
             source: !Audio
@@ -11031,6 +11032,7 @@ tracks:
         gain_db: 0.0
         fade_in: 0.0
         fade_out: 0.0
+        color: '#32E1C4'
         takes:
           - name: Drift
             source: !Audio
@@ -11122,6 +11124,7 @@ tracks:
         gain_db: 0.0
         fade_in: 0.0
         fade_out: 0.0
+        color: '#32E1C4'
         takes:
           - name: Surge
             source: !Audio
@@ -11254,6 +11257,7 @@ tracks:
         gain_db: 0.0
         fade_in: 0.0
         fade_out: 0.0
+        color: '#32E1C4'
         takes:
           - name: Resolve
             source: !Audio

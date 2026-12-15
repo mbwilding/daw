@@ -10,8 +10,10 @@ Keep the [Audio](Audio/) folder beside the project and press **Space** to play. 
 | --- | --- | --- |
 | 1–4 | Prelude | Expand **Rhythm → Kit**. Open a Kick, Snare or Hats clip in the [piano roll](../docs/MIDI.md) and vary its velocity. Each drum has its own built-in synth patch. |
 | 5–8 | Drive | Open **Bass → FX → EQ**. Watch the two dynamic bands respond to the kick. Bypass the EQ to hear the overlap return. |
-| 9–12 | Breakdown | Solo **Arp**. The notes and the reversed audio clips share one track. Listen for **Surge** in bar 12 and the MIDI phrase that answers it in bar 13. |
+| 9–12 | Breakdown | Solo **Arp**. The teal stereo waveforms and blue MIDI clips share one track. Listen for **Surge** in bar 12 and the MIDI phrase that answers it in bar 13. |
 | 13–16 | Afterglow | Follow the higher lead melody and the final reverse swell. Open [Master FX](../docs/MASTERING.md) to inspect the EQ, clipper and limiter. |
+
+To see the quiet swells as clearly as in the [overview](../README.md), make the Arp track taller and press **Shift+Up** six times from the default waveform zoom. **Shift+Down** reverses the zoom. Neither shortcut changes playback gain.
 
 ## Inside the mix
 

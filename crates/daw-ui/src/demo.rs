@@ -365,7 +365,7 @@ pub(crate) fn daw(s: &mut State) {
     s.browser.project_dir = Some(folder.clone());
     s.browser.dir = Some(folder.join("Audio"));
     for track in &mut s.project.tracks {
-        track.height = Some(62.0);
+        track.height = Some(if track.name == "Arp" { 134.0 } else { 54.0 });
         for path in track.items.iter().filter_map(|item| item.audio_path()) {
             if s.media.get(path).is_some() {
                 continue;
@@ -392,6 +392,8 @@ pub(crate) fn daw(s: &mut State) {
         .iter()
         .find(|t| t.name == "Bass")
         .map(|t| t.id);
+    // Enlarge the quiet stereo swells without changing their playback gain.
+    s.peaks_zoom = 8.0;
     s.settings.clip_shine = Some(35);
     s.settings.panels_in_windows = Some(true);
     s.settings.hide_browser = true;
