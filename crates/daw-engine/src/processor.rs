@@ -580,11 +580,12 @@ fn silent(buf: &[f32], own: &[crate::graph::Buffer], frames: usize) -> bool {
 }
 
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
-fn run_chain((chain, wet, overs, quiet): (&mut [(usize, crate::graph::Stage)], &[f32], &mut crate::over::Overs, &mut [crate::graph::Quiet]), mut flow: Option<&mut crate::flow::Flow>, buf: &mut [f32], (keys, keyed, (slot, own)): Keys, (events, tempo, transport, clock, inputs): (&[daw_host::Event], &daw_core::TempoMap, &daw_host::Transport, GainClock, &[usize]), watch: u64, node: u64, (mut taps, mut other): (Option<&mut rtrb::Producer<f32>>, Option<&mut rtrb::Producer<f32>>), shared: &Shared, spent: Option<&[AtomicU64]>, sent: Sent) -> bool {
+fn run_chain((chain, wet, overs, quiet): (&mut [(usize, crate::graph::Stage)], &[f32], &mut crate::over::Overs, &mut [crate::graph::Quiet]), mut flow: Option<&mut crate::flow::Flow>, buf: &mut [f32], (keys, keyed, (slot, own)): Keys, (events, tempo, transport, clock, inputs): (&[daw_host::Event], &daw_core::TempoMap, &daw_host::Transport, GainClock, &[usize]), watch: u64, node: u64, (mut taps, mut other): (Option<&mut rtrb::Producer<f32>>, Option<&mut rtrb::Producer<f32>>), shared: &Shared, spent: Option<&[AtomicU64]>, sent: Sent, stages: std::ops::Range<usize>) -> bool {
     let compared = if other.is_some() { shared.other.load(Ordering::Relaxed) } else { 0 };
     let flowing = watch >> 32 == node >> 32;
     let mut routes = flowing.then(|| shared.flow_routes.writer());
-    if let Some(f) = flow.as_deref_mut() {
+    let complete = stages.end >= chain.len();
+    if stages.start == 0 && let Some(f) = flow.as_deref_mut() {
         f.start(buf, own);
     }
     let crate::over::Overs { each, spans, dry, .. } = overs;
@@ -596,7 +597,7 @@ fn run_chain((chain, wet, overs, quiet): (&mut [(usize, crate::graph::Stage)], &
     }
     let frames = buf.len() / 2;
     let mut owed = None;
-    for (i, (((k, stage), over), dry)) in chain.iter_mut().zip(each.iter_mut()).zip(dry.iter_mut()).enumerate() {
+    for (i, (((k, stage), over), dry)) in chain.iter_mut().zip(each.iter_mut()).zip(dry.iter_mut()).enumerate().take(stages.end).skip(stages.start) {
         let span = spans.iter().position(|s| (s.first..=s.last).contains(&i));
         let first = span.is_none_or(|j| spans[j].first == i);
         if first && let Some(f) = flow.as_deref_mut() {
@@ -812,7 +813,7 @@ fn run_chain((chain, wet, overs, quiet): (&mut [(usize, crate::graph::Stage)], &
             }
         }
     }
-    if let Some(f) = flow {
+    if complete && let Some(f) = flow {
         f.gather_watched(None, buf, own, routes.as_mut());
     }
     if let Some(writer) = routes { writer.finish(); }
@@ -887,6 +888,48 @@ fn play<P: AsMut<[f32]> + AsRef<[f32]>>(stage: &mut crate::graph::Stage, (buf, p
 /// Send a block of the watched effect's signal to the analyzer, tagged with what it is.
 fn tap(taps: &mut rtrb::Producer<f32>, tag: f32, buf: &[f32]) {
     daw_dsp::analysis::tap(taps, tag, buf);
+}
+
+/// The first half of the inserts can run at an earlier barrier. With two
+/// barriers we can also run the next quarter before the normal dispatch.
+/// Leave the fader, event clearing, meters and all sends at the original level.
+#[derive(Clone, Copy)]
+struct FolderWork {
+    plan: crate::graph::Early,
+    lead: usize,
+    split: usize,
+}
+
+impl FolderWork {
+    fn new(plan: crate::graph::Early, node: &crate::graph::Node, watch: u64, compared: u64) -> Option<Self> {
+        // The active editor and live insert patches can change between blocks.
+        let code = watch_code(Some(node.slot), 0) >> 32;
+        if code == watch >> 32 || code == compared >> 32 || node.fx.len() < 6
+            || !node.auto.is_empty() || !node.keys.is_empty() || node.out.is_some() || !node.vca.is_empty()
+        {
+            return None;
+        }
+        let lead = node.fx.len() / 2;
+        let split = if plan.first.is_some() { lead + node.fx.len() / 4 } else { lead };
+        // Oversampling spans and forwarded MIDI/SysEx must stay in one call.
+        if node.over.spans.iter().any(|s| [lead, split].iter().any(|&i| s.first < i && s.last >= i))
+            || node.fx[..split].iter().any(|(_, s)| matches!(s, crate::graph::Stage::Plugin { run: Some(p), .. } if p.sends_midi()))
+        {
+            return None;
+        }
+        Some(Self { plan, lead, split })
+    }
+
+    fn prefix(self, level: usize) -> Option<(usize, std::ops::Range<usize>)> {
+        if self.plan.first == Some(level) {
+            Some((self.plan.index, 0..self.lead))
+        } else if self.plan.level == level {
+            let start = if self.plan.first.is_some() { self.lead } else { 0 };
+            Some((self.plan.index, start..self.split))
+        } else {
+            None
+        }
+    }
 }
 
 /// A slice handed to the pool's threads, each taking different elements.
@@ -1473,8 +1516,14 @@ impl Processor {
     }
 
     #[cfg(test)]
+    pub(crate) fn profile_early(&mut self, early: Option<crate::graph::Early>) -> Option<crate::graph::Early> {
+        std::mem::replace(&mut self.graph.early, early)
+    }
+
+    #[cfg(test)]
     pub(crate) fn log_routing_levels(&self, project: &daw_core::Project) {
         let mut from = 0;
+        eprintln!("Early folder {:?}", self.graph.early);
         for (level, &end) in self.graph.levels.iter().enumerate() {
             let tracks: Vec<_> = self.graph.nodes[from..end].iter()
                 .filter(|n| !n.fx.is_empty())
@@ -2006,6 +2055,10 @@ impl Processor {
         });
         let state = daw_host::Transport { playing, recording: playing && recording, cycle, ..Default::default() };
         let transport = &StageClock { input: clock, tempo, factor: 1, lead: 0.0, state: &state }.at(0);
+        // Monitored blocks have limited time to run a long final chain.
+        // Dispatch only within this block, keeping the same clock and PDC.
+        let early = g.early.filter(|_| playing && !self.exporting && self.pool.workers() >= 3)
+            .and_then(|plan| FolderWork::new(plan, &g.nodes[plan.index], watch, compared));
         let mut from = 0;
         for (level, &to) in g.levels.iter().enumerate() {
             for node in &mut g.nodes[from..to] {
@@ -2032,17 +2085,27 @@ impl Processor {
                 send_audio((&mut g.buffers, &mut g.extra), node, SendMode::PreFx, clock);
             }
             {
-                let nodes = Shards::new(&mut g.nodes[from..to]);
+                let prefix = early.and_then(|work| work.prefix(level));
+                let nodes = Shards::new(&mut g.nodes);
                 let buffers = Shards::new(&mut g.buffers);
                 let extra = Shards::new(&mut g.extra);
                 let watched = Shard(&mut self.watch_taps as *mut rtrb::Producer<f32>);
                 let compare = Shard(&mut self.other_taps as *mut rtrb::Producer<f32>);
                 let (taps, shared, costs, order) = (&g.taps, &*self.shared, &*g.costs, &g.order[from..to]);
-                self.pool.run(nodes.len, g.helpers[level], &|k| {
+                let added = usize::from(prefix.is_some());
+                self.pool.run(order.len() + added, g.helpers[level].saturating_add(added), &|k| {
                     let began = Instant::now();
-                    // SAFETY: as above, `order` naming each node once; only the watched node's
-                    // chain reaches the watch taps.
-                    let node = unsafe { nodes.get(order[k] - from) };
+                    let (index, stages) = if let Some((index, stages)) = &prefix && k == 0 {
+                        assert!(*index >= to);
+                        (*index, stages.clone())
+                    } else {
+                        let index = order[k - added];
+                        let start = early.filter(|work| work.plan.index == index).map_or(0, |work| work.split);
+                        (index, start..usize::MAX)
+                    };
+                    // SAFETY: order covers this level once and the optional prefix
+                    // belongs to a later level with its own buffer and no keys.
+                    let node = unsafe { nodes.get(index) };
                     let slot = node.slot;
                     let buf = unsafe { &mut buffers.get(slot)[..n * 2] };
                     // SAFETY: as the buffers; each node has its own slot.
@@ -2079,7 +2142,11 @@ impl Processor {
                     let other = (compared >> 32 == code >> 32).then(|| unsafe { compare.get() });
                     let cells = &costs[node.cost..=node.cost + node.fx.len()];
                     let sent = node.out.is_some().then_some((&mut node.sent, &mut node.sent_sysex));
-                    node.passes_midi = run_chain((&mut node.fx, &node.wet, &mut node.over, &mut node.quiet), node.flow.as_deref_mut(), buf, (&mut node.keys, taps, (slot, own)), (&node.events, tempo, transport, clock, &node.stage_inputs), watch, code, (out, other), shared, clock.meter.then_some(&cells[1..]), sent);
+                    node.passes_midi = run_chain((&mut node.fx, &node.wet, &mut node.over, &mut node.quiet), node.flow.as_deref_mut(), buf, (&mut node.keys, taps, (slot, own)), (&node.events, tempo, transport, clock, &node.stage_inputs), watch, code, (out, other), shared, clock.meter.then_some(&cells[1..]), sent, stages.clone());
+                    if stages.end != usize::MAX {
+                        node.took.1 += began.elapsed().as_nanos() as u64;
+                        return;
+                    }
                     node.events.clear();
                     if settling {
                         let peak = own.iter().fold(Idle::peak(buf), |p, b| p.max(Idle::peak(&b[..n * 2])));
@@ -2089,7 +2156,7 @@ impl Processor {
                     if alone {
                         node.faded = Some(fader(node, buf, own, clock));
                     }
-                    node.took.1 = began.elapsed().as_nanos() as u64;
+                    node.took.1 += began.elapsed().as_nanos() as u64;
                 });
             }
             for k in from..to {
@@ -2193,7 +2260,7 @@ impl Processor {
         }
         let cells = &g.costs[g.master_cost..=g.master_cost + g.master_fx.len()];
         crate::graph::automate_chain(&g.master_params, &mut g.master_fx, |i| clock.delayed(g.master_inputs[i]).secs(0));
-        run_chain((&mut g.master_fx, &g.master_wet, &mut g.master_over, &mut g.master_quiet), g.master_flow.as_deref_mut(), &mut mix[..n * 2], (&mut [], &[], (usize::MAX, &mut g.master_extra)), (&[], tempo, transport, clock, &g.master_inputs), watch, watch_code(None, 0), (Some(&mut self.watch_taps), Some(&mut self.other_taps)), &self.shared, (!self.exporting).then_some(&cells[1..]), None);
+        run_chain((&mut g.master_fx, &g.master_wet, &mut g.master_over, &mut g.master_quiet), g.master_flow.as_deref_mut(), &mut mix[..n * 2], (&mut [], &[], (usize::MAX, &mut g.master_extra)), (&[], tempo, transport, clock, &g.master_inputs), watch, watch_code(None, 0), (Some(&mut self.watch_taps), Some(&mut self.other_taps)), &self.shared, (!self.exporting).then_some(&cells[1..]), None, 0..usize::MAX);
         if let Some(start) = began {
             cells[0].fetch_add(start.elapsed().as_nanos() as u64, Ordering::Relaxed);
         }
@@ -2934,6 +3001,71 @@ fn paused_tracks_rest_independently_and_clear_their_performance_and_peak_meters(
     assert_no_alloc::assert_no_alloc(|| proc.process(&mut out, 2));
     assert!(engine.feed().tracks[0][0] > 0.0);
     assert!(engine.performance().tracks[0].fx[0].cpu > 0.0);
+}
+
+#[test]
+fn early_folder_matches_serial_through_resume_and_delay_compensation() {
+    use daw_core::{Builtin, FxSlot, Input, Project};
+    let mut p = Project { metronome: false, ..Default::default() };
+    for (index, count) in [1, 4, 1, 4, 1, 0, 8, 0, 4, 4].into_iter().enumerate() {
+        let mut t = p.new_track();
+        for i in 0..count {
+            let effect = if index == 6 && i == 1 { "Limiter" } else { "Compressor" };
+            t.fx.push(FxSlot::builtin(Builtin::new(effect).unwrap()));
+        }
+        p.tracks.push(t);
+    }
+    for (child, parent) in [(0, 1), (1, 8), (8, 4), (2, 3), (3, 9), (9, 4), (5, 6), (7, 6)] {
+        p.tracks[child].parent = Some(p.tracks[parent].id);
+    }
+    for i in [0, 5, 7] {
+        let track = &mut p.tracks[i];
+        track.armed = true;
+        track.monitor = true;
+        track.input = Input::Audio { channel: 0, stereo: false };
+    }
+    let mut lane = daw_core::Lane::new(daw_core::Target::Volume);
+    lane.curve = daw_core::Curve::new(vec![daw_core::Point::new(0.0, -12.0), daw_core::Point::new(0.5, 0.0)]);
+    p.tracks[5].automation.push(lane);
+    let render = |workers, frames: usize| {
+        let (mut engine, mut proc) = crate::Engine::offline(&p, 48_000);
+        proc.set_workers(workers);
+        engine.sync(&p, |_| None);
+        engine.play();
+        let mut out = vec![0.0; 256 * frames * 2];
+        let mut input = vec![0.0; frames];
+        for (k, audio) in out.chunks_exact_mut(frames * 2).enumerate() {
+            if k == 96 { engine.pause(); }
+            if k == 160 { engine.play(); }
+            if k == 180 { engine.watch(Some((Some(6), 1))); }
+            if k == 205 { engine.watch(None); }
+            for (i, sample) in input.iter_mut().enumerate() {
+                *sample = ((k * frames + i) as f32 * 0.05).sin() * 0.15;
+            }
+            engine.offline_input(&input, 1, None);
+            assert_no_alloc::assert_no_alloc(|| proc.process(audio, 2));
+        }
+        let plan = proc.graph.early.unwrap();
+        assert!(plan.first.is_some_and(|first| first < plan.level));
+        let folder = &proc.graph.nodes[plan.index];
+        assert!(FolderWork::new(plan, folder, 0, 0).is_some());
+        assert!(FolderWork::new(plan, folder, watch_code(Some(6), 1), 0).is_none());
+        assert!(FolderWork::new(plan, folder, 0, watch_code(Some(6), 1)).is_none());
+        assert_eq!(proc.graph.nodes[plan.index].slot, 6);
+        assert!(plan.index >= proc.graph.levels[plan.level]);
+        assert!(proc.graph.latency > 0);
+        out
+    };
+    for frames in [128, 256, 512, 1024] {
+        let serial = render(0, frames);
+        assert!(serial.iter().any(|x| x.abs() > 0.01));
+        assert!(serial.iter().zip(render(4, frames)).all(|(a, b)| a.to_bits() == b.to_bits()));
+    }
+    let mut lane = daw_core::Lane::new(daw_core::Target::PreFxPan);
+    lane.curve = daw_core::Curve::new(vec![daw_core::Point::new(0.0, 0.5)]);
+    p.tracks[6].automation.push(lane);
+    let (_, proc) = crate::Engine::offline(&p, 48_000);
+    assert!(proc.graph.early.is_none());
 }
 
 #[test]

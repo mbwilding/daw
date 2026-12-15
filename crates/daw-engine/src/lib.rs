@@ -2109,6 +2109,22 @@ mod tests {
         let mut p = daw_core::file::open(Path::new(&std::env::var_os("DAW_QA_RPP").unwrap())).unwrap();
         p.looping = false;
         let monitor = std::env::var("DAW_QA_MONITOR").ok();
+        let mut bypassed = Vec::new();
+        if let Ok(names) = std::env::var("DAW_QA_BYPASS_FX") {
+            for name in names.split('|').map(str::trim) {
+                if name.eq_ignore_ascii_case("master") {
+                    p.master.fx_bypass = true;
+                    bypassed.push(None);
+                } else {
+                    let mut matches = p.tracks.iter_mut().filter(|t| t.name.trim() == name);
+                    let track = matches.next().expect("unknown bypass track");
+                    assert!(matches.next().is_none(), "ambiguous bypass track {name}");
+                    track.fx_bypass = true;
+                    bypassed.push(Some(track.id));
+                }
+                eprintln!("Benchmark bypass: {name}");
+            }
+        }
         if let Some(name) = &monitor {
             let track = p.tracks.iter_mut().find(|t| t.name.trim() == name).expect("unknown monitoring track");
             track.armed = true;
@@ -2157,7 +2173,17 @@ mod tests {
         }
         let start = std::env::var("DAW_QA_START").ok().and_then(|s| s.parse().ok()).unwrap_or(238.8849);
         engine.play();
-        for frames in [128, 256, 512, 1024] {
+        let compare = monitor.is_some() && std::env::var_os("DAW_QA_EARLY").is_some();
+        let plan = if compare { processor.profile_early(None) } else { None };
+        let sizes = [128, 256, 512, 1024];
+        let repeats = if compare { 4 } else { 1 };
+        for (trial, frames) in sizes.into_iter().flat_map(|n| std::iter::repeat_n(n, repeats)).enumerate() {
+            if compare {
+                let enabled = matches!(trial % 4, 1 | 2);
+                let selected = plan.expect("no early folder");
+                processor.profile_early(enabled.then_some(selected));
+                eprintln!("Early inserts {enabled}: {selected:?}");
+            }
             engine.seek(start);
             let input: Vec<f32> = (0..frames).map(|i| (std::f32::consts::TAU * i as f32 / frames as f32).sin() * 0.02).collect();
             if monitor.is_some() { assert!(!processor.can_anticipate()); }
@@ -2183,6 +2209,15 @@ mod tests {
             }
             times.sort_by(f64::total_cmp);
             let mut perf = engine.performance();
+            for &id in &bypassed {
+                let t = perf.tracks.iter().find(|t| t.track == id).expect("missing benchmark track");
+                assert!(t.fx.iter().all(|fx| fx.cpu == 0.0), "bypassed inserts ran on {id:?}");
+            }
+            if !bypassed.is_empty() && let Some(name) = &monitor {
+                let id = p.tracks.iter().find(|t| t.name.trim() == name).unwrap().id;
+                let t = perf.tracks.iter().find(|t| t.track == Some(id)).unwrap();
+                assert!(t.fx.iter().any(|fx| fx.cpu > 0.0), "monitoring chain inactive");
+            }
             eprintln!("frames {frames}, threads {}, peak {loud:.3}, budget {:.2}ms, p50 {:.1}%, p95 {:.1}%, p99 {:.1}%, over {}/{}", perf.threads, budget*1000.0, times[times.len()/2]*100.0, times[times.len()*95/100]*100.0, times[times.len()*99/100]*100.0, times.iter().filter(|&&t| t > 1.0).count(), times.len());
             if monitor.is_some() {
                 assert!(loud.is_finite() && loud > 1e-5);
@@ -2197,6 +2232,7 @@ mod tests {
         }
         if monitor.is_some() {
             assert_eq!(engine.input_channels(), 1);
+            if compare { processor.profile_early(plan); }
             processor.log_routing_levels(&p);
             // Let inactive chains sleep while monitoring stays live. Measure
             // the first scheduling window separately from steady playback.

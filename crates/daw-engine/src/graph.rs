@@ -1596,6 +1596,7 @@ pub struct Graph {
     /// Where each level of `nodes` ends. A level's tracks hear only tracks in levels before it,
     /// so they can be worked out at once.
     pub levels: Vec<usize>,
+    pub early: Option<Early>,
     /// The order each level's tracks go to the threads: the costliest first, so a heavy one
     /// isn't left to start last while the other threads wait for it.
     pub order: Box<[usize]>,
@@ -1688,6 +1689,78 @@ fn overlap_chains(nodes: &[Node], levels: &[usize], tracks: &[daw_core::Track]) 
     (widths.iter().sum::<usize>() < before).then_some(at)
 }
 
+fn regroup(nodes: &mut [Node], levels: &mut Vec<usize>, positions: &[usize]) {
+    nodes.sort_by_key(|n| positions[n.slot]);
+    levels.clear();
+    for (k, pair) in nodes.windows(2).enumerate() {
+        if positions[pair[0].slot] != positions[pair[1].slot] { levels.push(k + 1); }
+    }
+    levels.push(nodes.len());
+}
+
+/// A later folder and the earlier levels that can share its serial work.
+#[derive(Clone, Copy, Debug)]
+pub struct Early {
+    pub level: usize,
+    pub index: usize,
+    pub first: Option<usize>,
+}
+
+/// A folder fed exclusively by plain leaf tracks can start its inserts
+/// alongside another branch. Route its children first in their original
+/// order. Leave all shared destinations and the master sum in place.
+fn early_folder(nodes: &mut [Node], levels: &mut Vec<usize>, tracks: &[daw_core::Track]) -> Option<Early> {
+    if levels.len() < 3 || !nodes.iter().any(|n| n.input.is_some()) { return None; }
+    let mut incoming = vec![false; tracks.len()];
+    let mut keyed = vec![false; tracks.len()];
+    let mut children = vec![0; tracks.len()];
+    for n in nodes.iter() {
+        for s in &n.sends { incoming[s.slot] = true; }
+        for o in &n.outs { incoming[o.to] = true; }
+        for key in &n.keys { keyed[key.from] = true; }
+        if let Some(p) = n.parent { children[p] += 1; }
+    }
+    for n in nodes.iter() {
+        if let Some(p) = n.parent
+            && (children[n.slot] != 0 || incoming[n.slot] || keyed[n.slot] || !n.fx.is_empty() || !n.keys.is_empty()
+                || !n.hw.is_empty() || !n.sends.is_empty() || !n.outs.is_empty() || tracks[n.slot].midi_out.is_some())
+        {
+            incoming[p] = true;
+        }
+    }
+    let folder = nodes.iter().filter(|n| children[n.slot] > 0 && !incoming[n.slot] && n.to_master
+        && !tracks[n.slot].fx_bypass && n.fx.len() >= 6 && n.sends.is_empty() && n.keys.is_empty() && n.outs.is_empty()
+        && n.auto.is_empty() && n.vca.is_empty() && tracks[n.slot].midi_out.is_none())
+        .max_by_key(|n| n.fx.len())?.slot;
+    let index = nodes.iter().position(|n| n.slot == folder)?;
+    let mut from = 0;
+    let mut best = None;
+    for (level, &end) in levels.iter().enumerate() {
+        if end > index { break; }
+        let width = nodes[from..end].iter().map(|n| n.fx.len()).max().unwrap_or(0);
+        if level > 0 && width >= 3 && nodes[from..end].iter().filter(|n| !n.fx.is_empty()).count() >= 2 {
+            best = best.max(Some((width, level)));
+        }
+        from = end;
+    }
+    let (_, level) = best?;
+    let mut positions = vec![0; tracks.len()];
+    from = 0;
+    for (i, &end) in levels.iter().enumerate() {
+        for n in &nodes[from..end] {
+            positions[n.slot] = if n.parent == Some(folder) { 0 } else { i };
+        }
+        from = end;
+    }
+    regroup(nodes, levels, &positions);
+    let index = nodes.iter().position(|n| n.slot == folder)?;
+    let level = levels.iter().position(|&end| positions[nodes[end - 1].slot] == level)?;
+    let first = (1..level).rev().find(|&i| {
+        nodes[levels[i - 1]..levels[i]].iter().any(|n| n.fx.len() >= 4)
+    });
+    Some(Early { index, level, first })
+}
+
 /// Sort nodes, given in an order where each comes after what it hears, into levels.
 fn leveled(nodes: Vec<Node>, tracks: &[daw_core::Track]) -> (Vec<Node>, Vec<usize>) {
     let count = tracks.len();
@@ -1719,14 +1792,7 @@ fn leveled(nodes: Vec<Node>, tracks: &[daw_core::Track]) -> (Vec<Node>, Vec<usiz
     levels.push(paired.len());
     let mut nodes: Vec<_> = paired.into_iter().map(|(_, n)| n).collect();
     if let Some(at) = overlap_chains(&nodes, &levels, tracks) {
-        nodes.sort_by_key(|n| at[n.slot]);
-        levels.clear();
-        for (k, pair) in nodes.windows(2).enumerate() {
-            if at[pair[0].slot] != at[pair[1].slot] {
-                levels.push(k + 1);
-            }
-        }
-        levels.push(nodes.len());
+        regroup(&mut nodes, &mut levels, &at);
     }
     (nodes, levels)
 }
@@ -1938,7 +2004,8 @@ pub fn compile(project: &Project, sample_rate: f64, generation: u64, clips: &dyn
         })
         .collect();
     nodes.sort_by_key(|n| n.0);
-    let (mut nodes, levels) = leveled(nodes.into_iter().map(|(_, n)| n).collect(), &project.tracks);
+    let (mut nodes, mut levels) = leveled(nodes.into_iter().map(|(_, n)| n).collect(), &project.tracks);
+    let early = early_folder(&mut nodes, &mut levels, &project.tracks);
     let mut place = vec![0; count];
     for (k, n) in nodes.iter().enumerate() {
         place[n.slot] = k;
@@ -1966,6 +2033,7 @@ pub fn compile(project: &Project, sample_rate: f64, generation: u64, clips: &dyn
     let ((a, b), whole) = repeat.unwrap_or(((0.0, 0.0), false));
     let monitoring = nodes.iter().any(|n| n.input.is_some());
     Graph {
+        early,
         monitoring,
         armed: project.tracks.iter().any(|t| t.armed),
         dry_capture: project.tracks.iter().filter(|t| t.armed)
