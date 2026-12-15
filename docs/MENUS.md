@@ -1167,7 +1167,7 @@ Right-click an effect to edit it. Most commands are also available under **Track
 
 Click **+** on a cable to insert an effect on that connection. Click the output pin on a block to insert before all outgoing paths split. Use **Add parallel effect** to create a lane that shares the selected effect's input and destination. Removing the last effect in a parallel lane closes the lane.
 
-Drag an output pin onto another effect to add a connection. Drag the cable's **+** or its receiving end to move the connection. Right-click the cable control to choose **Move connection to**, adjust its channels, change its level where supported or remove the connection.
+Hover over a cable’s **+** and click **×** to disconnect it without removing an effect. Drag an output pin onto another effect to add a connection. Drag a cable to **Output** to move that send directly to the output. If the effect already feeds **Output**, the existing output mapping stays in place. Drag the cable's **+** or its receiving end to move the connection. Right-click the cable control to choose **Move connection to**, adjust its channels, change its level where supported or remove the connection.
 
 | Item | Cmd |
 | --- | --- |

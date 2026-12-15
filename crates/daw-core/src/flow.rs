@@ -226,7 +226,14 @@ pub fn reroute(chain: &mut Vec<FxSlot>, from: From, old: Option<usize>, new: Opt
     let Some(mut link) = cable(chain, from, old) else { return false };
     match new {
         Some(k) if !can_connect(chain, from, k) => return false,
-        None if from == From::Input || link.gain_db != 0.0 || cable(chain, from, None).is_some() => return false,
+        None if from == From::Input => return false,
+        None if cable(chain, from, None).is_some() => {
+            // The output already exists. Drop just the redundant send, keeping
+            // the output's own channel mapping and every other destination.
+            disconnect(chain, from, old.unwrap());
+            return true;
+        }
+        None if link.gain_db != 0.0 => return false,
         _ => {}
     }
     spell(chain);
@@ -775,6 +782,20 @@ mod tests {
         let k = shift(&mut chain, moved, From::Slot(3), None).unwrap();
         assert_eq!(chain[k].out_chans, Some(swap));
         assert_eq!(heard(&chain, 2), ["Amp"]);
+    }
+
+    #[test]
+    fn moving_to_an_existing_output_keeps_its_map_and_the_other_lane() {
+        let mut chain = vec![slot("EQ"), slot("Multiband"), slot("EQ"), slot("Transient")];
+        let sat = beside(&mut chain, 1, slot("Saturation"));
+        assert!(to_output(&mut chain, sat));
+        let map = ChanMap::straight(2);
+        chain[sat].out_chans = Some(map.clone());
+        set_gain(&mut chain, From::Slot(sat), 3, -6.);
+        assert!(reroute(&mut chain, From::Slot(sat), Some(3), None));
+        assert_eq!(heard(&chain, 3), ["Multiband"]);
+        assert_eq!(outputs(&chain), [false, false, true, false, true]);
+        assert_eq!(chain[sat].out_chans, Some(map));
     }
 
     #[test]

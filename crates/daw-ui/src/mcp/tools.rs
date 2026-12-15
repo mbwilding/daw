@@ -93,7 +93,7 @@ fn make() -> Vec<Tool> {
         tool("model", "The NAM model the Amp in a slot plays: info shows its name, gear and knobs (name, the range the model hears, where it starts from 0 to 1); edit names it, its gear and its knobs and sets where knobs start. Changes are kept in the model's .nam (in extra metadata NAM's loaders skip, so it still plays anywhere); a model from outside this person's library is copied in first and the Amp pointed at the copy, leaving the original as it was. load plays a .nam, its knobs at their starts.", model),
         tool("rig", "Rigs: whole chains, graph and all, kept by name. List this person's rigs (there are no starter rigs), load one in place of a track's chain or the master's (one undo step; a missing capture or plugin is reported and degrades to silence or the dry sound), keep a chain as a rig, or delete one of this person's.", rig),
         tool("fx_chain", "the FX chain menu for a track's chain, or the master's with no track. Show (each slot with its bypass, offline, auto-bypass, embedding and container, the containers opened, the chain's PDC mode, how many effects are copied and in the default track chain), replace (put a built-in `kind` or a `plugin`, as add_effect takes them, in `slot`'s place, keeping its place, bypass, pins and wet), copy / cut (`slot`), copy_all, paste (after `slot`, or at the end), add_container, move_to_container (`slots`, or `slot`), unwrap (take a container's effects out where it was), open (show inside the container at `slot`, so slots count inside it until up), up, load / save (a chain file at `path`: load reads ours, .dawchain, or the .RfxChain; save always writes .dawchain, only `slot` when given), load_default / save_default / clear_default (the chain new tracks start with, kept on this machine), offline (unload the plugin keeping its state), auto_bypass (stop it after a second of silence in and out), embed_tcp / embed_mcp (show its UI in the track panel or mixer strip), each set by `on` or flipped, and pdc (`mode`: per_chain, per_fx, ignore, or hardware_outputs on the master). Each change is one undo step.", fx_chain),
-        tool("fx_graph", "See or change how a chain's effects connect, as the blocks in the effects panel do. A chain is a graph: each slot hears the slot before it unless it lists inputs, every slot no later slot hears is summed at the output, and parallel paths are lined up for latency. Slots count from 0; `from` left out is the chain's input, `to` left out its output. Show (each slot's inputs with their gains, and which reach the output), connect (send `from` into `to` too, refusing loops; with no `to`, send it to the output as well, as a split's dry path), disconnect (with no `to`, take it off the output when something else hears it), gain (a cable's level in dB), move (take `slot` out and put it on the cable from `from` to `to`), remove (its listeners hear what it heard), amp_model (play a NAM capture, `path` to a .nam file, through the Amp in `slot`; answers what the file says about itself), cab_ir (play the impulse response at `path` through the Cab in `slot`, or clear the IR with no path), pins (the pin connector of `slot`: `ins` lists each input pin's channels and `outs` the channels each output pin plays to, counted from 1; a channel no output pin plays to passes by; neither given puts each pin back on its own channel) or channels (which channels of `from` feed which of `to`'s on their cable, `chans` listing for each channel fed the channels feeding it; with no `to`, the channels `from` plays into the output; left out, each feeds its own). Show also gives the chain's channel count. Each change is one undo step.", fx_graph),
+        tool("fx_graph", "See or change how a chain's effects connect, as the blocks in the effects panel do. A chain is a graph: each slot hears the slot before it unless it lists inputs, every slot no later slot hears is summed at the output, and parallel paths are lined up for latency. Slots count from 0; `from` left out is the chain's input, `to` left out its output. Show (each slot's inputs with their gains, and which reach the output), connect (send `from` into `to` too, refusing loops; with no `to`, send it to the output as well, as a split's dry path), disconnect (with no `to`, take it off the output when something else hears it), reroute (move the cable from `from` → `to` to `destination`, omitted for Output. An existing Output connection is kept), gain (a cable's level in dB), move (take `slot` out and put it on the cable from `from` to `to`), remove (its listeners hear what it heard), amp_model (play a NAM capture, `path` to a .nam file, through the Amp in `slot`; answers what the file says about itself), cab_ir (play the impulse response at `path` through the Cab in `slot`, or clear the IR with no path), pins (the pin connector of `slot`: `ins` lists each input pin's channels and `outs` the channels each output pin plays to, counted from 1; a channel no output pin plays to passes by; neither given puts each pin back on its own channel) or channels (which channels of `from` feed which of `to`'s on their cable, `chans` listing for each channel fed the channels feeding it; with no `to`, the channels `from` plays into the output; left out, each feeds its own). Show also gives the chain's channel count. Each change is one undo step.", fx_graph),
         tool("plugins", "List installed plugins, optionally filtered, or rescan the plugin folders. Each has the path of a PNG picture of its window once one has been taken (the plugin-pictures command takes them all).", plugins),
         tool("search", "Search for media and projects under Music, Documents and Desktop, and all effects and instruments. Device matches are immediate. Repeat the same query while searching is true to collect file matches.", search),
         tool("plugin_params", "Read an effect's parameters and set some, by index or name: a loaded plugin's, or a built-in's (EQ, compressor and the rest), whose changes are undoable. Plugins can also open their own window. Built-in choices that aren't numbers, such as an EQ band's shape, change with edit SetFx. A built-in's presets, whole or of one band, modulation source or the delay's taps, are loaded and saved with fx_preset; A/B compare is fx_compare.", plugin_params),
@@ -2124,6 +2124,7 @@ fn rig(s: &mut State, a: RigArgs, _: &mut Ctx) -> Result<Value, String> {
 pub enum GraphAction {
     Show,
     Connect,
+    Reroute,
     Disconnect,
     Gain,
     Move,
@@ -2146,6 +2147,9 @@ pub struct FxGraph {
     /// Where a cable ends: a slot, or left out for the chain's output.
     #[serde(default)]
     to: Option<usize>,
+    /// For reroute, the new receiving slot. Omit to move the cable to Output.
+    #[serde(default)]
+    destination: Option<usize>,
     /// The slot moved, removed, or given a model or impulse response.
     #[serde(default)]
     slot: Option<usize>,
@@ -2195,6 +2199,12 @@ fn fx_graph(s: &mut State, a: FxGraph, _: &mut Ctx) -> Result<Value, String> {
     };
     match a.action {
         GraphAction::Show => {}
+        GraphAction::Reroute => {
+            change(s, "Move cable", &mut |fx| {
+                flow::reroute(fx, from, a.to, a.destination)
+                    .then_some(()).ok_or_else(|| "Cannot move this cable. Check the endpoints, feedback and output gain.".into())
+            })?;
+        }
         GraphAction::Connect if a.to.is_none() => {
             let GraphFrom::Slot(k) = from else { return Err("the input can't go straight to the output; pass from".into()) };
             change(s, "Connect to the output", &mut |fx| if flow::to_output(fx, k) { Ok(()) } else { Err("it plays at the output already".into()) })?;

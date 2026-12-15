@@ -110,6 +110,8 @@ The test runs at 44.1 kHz with 128, 256, 512 and 1,024 frames. To compare a ligh
 
 ### FX chains and plugin management
 
+- [x] Disconnect a single FX cable by hovering over its + control or move it to an existing Output route. Verify Undo and MCP rerouting. Show the node remove control on hover or keyboard focus.
+
 - [x] Verify serial insertion, closing a parallel lane, moving a connection, undo and live cable peaks across refresh rates.
 - [x] Verify CLAP and VST3 export the shared effect catalog, including Tuner and Tone Generator. Check signal generation on silent input, user impulse loading and empty Cab passthrough.
 

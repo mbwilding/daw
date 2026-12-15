@@ -70,7 +70,7 @@ fn move_cable(s: &mut State, owner: Option<TrackId>, MoveCable(from, old): MoveC
     let mut next = s.chain(owner).to_vec();
     if !flow::reroute(&mut next, from, old, to) {
         s.notice = Some(if to.is_none() {
-            "Output needs a unique connection at 0 dB."
+            "Set cable level to 0 dB before moving it to Output."
         } else {
             "Cannot connect here. Check for feedback or an existing connection."
         }.into());
@@ -513,6 +513,7 @@ fn block(s: &State, g: &Grid, owner: Option<TrackId>, k: usize, f: &FxSlot, focu
                     s.open_fx_picker(owner, tx);
                 }))
             .child(row().key(format!("block-remove-{k}")).size(18., 18.).center().radius(5.)
+                .group_opacity(0., 1.).group_focus_within(format!("block-{k}"))
                 .role("button").label(format!("Remove {}", f.name)).help("Remove effect")
                 .focusable(true).press_on_return().hover_fill(hex(0xD43C45).alpha(0.9))
                 .child(crate::kit::icon::CLOSE.el(12., TEXT_2()))
@@ -728,7 +729,7 @@ fn destinations(chain: &[FxSlot], from: From, old: Option<usize>, gain: f32) -> 
         menu = menu.item(PopupItem::new(format!("dest-{i}"), format!("{} · {}", i + 1, slot.name))
             .checked(current).enabled(valid));
     }
-    let allow_output = matches!(from, From::Slot(i) if gain == 0. && !flow::outputs(chain)[i]);
+    let allow_output = old.is_some() && matches!(from, From::Slot(i) if gain == 0. || flow::outputs(chain)[i]);
     menu.item(PopupItem::new("dest-output", "Output").checked(old.is_none()).enabled(allow_output))
 }
 
@@ -743,12 +744,14 @@ fn pick_destination(s: &mut State, owner: Option<TrackId>, cable: MoveCable, pic
 }
 
 /// One insert point per cable. Drag it to change the destination.
-fn plug(owner: Option<TrackId>, n: usize, wire: &Wire, playing: bool) -> El {
+fn plug(owner: Option<TrackId>, n: usize, wire: &Wire, playing: bool, removable: bool, board_width: f32) -> El {
     let Wire { from, to, gain, mapped, .. } = *wire;
     let [a, _, _, b] = wire.curves[wire.curves.len() / 2];
     let mid = [(a[0] + b[0]) * 0.5, (a[1] + b[1]) * 0.5];
-    let width = 30.0;
-    let x = width * 0.5;
+    let left = mid[0] + 32. > board_width;
+    let width = if removable { 46. } else { 30. };
+    let x = if left { width - 15. } else { 15. };
+    let group = format!("wire-actions-{n}");
     let key = format!("block-wire-{n}");
     let menu_anchor = key.clone();
     let insert = el()
@@ -762,6 +765,7 @@ fn plug(owner: Option<TrackId>, n: usize, wire: &Wire, playing: bool) -> El {
         .border(1.0, fg(0.18))
         .hover_fill(CYAN().alpha(0.3))
         .group_opacity(if gain != 0.0 || mapped { 1.0 } else if playing { 0.0 } else { 0.82 }, 1.0)
+        .group_focus_within(group.clone())
         .role("button")
         .label("Insert FX in series")
         .draggable(chain_drag(owner, MoveCable(from, to)))
@@ -775,38 +779,22 @@ fn plug(owner: Option<TrackId>, n: usize, wire: &Wire, playing: bool) -> El {
         })
         .on_secondary_press(move |s: &mut State, _, tx: &mut Tx| {
             let cable = MoveCable(from, to);
-            let menu = PopupMenu::new().submenu("Move connection to", destinations(s.chain(owner), from, to, gain));
-            let Some(to) = to else {
-                let From::Slot(k) = from else { return };
-                let menu = menu.item(PopupItem::new("chans", "Channels…")).item(PopupItem::new("cut", "Remove cable"));
-                tx.popup_menu(menu, &menu_anchor, move |s: &mut State, picked, _| {
-                    if let Some(id) = picked.filter(|id| id.starts_with("dest-")) {
-                        pick_destination(s, owner, cable, id);
-                    } else if picked == Some("chans") {
-                        s.routing = Some(super::pins::Routing::Cable(from, None));
-                    } else if picked == Some("cut") {
-                        let mut refused = false;
-                        s.rewire(owner, "Remove cable", |fx| {
-                            refused = !flow::cut_output(fx, k);
-                            None
-                        });
-                        if refused {
-                            s.notice = Some("Its only way out: it would go nowhere".into());
-                        }
-                    }
+            if from == From::Input && to.is_none() { return; }
+            let mut menu = PopupMenu::new()
+                .submenu("Move connection to", destinations(s.chain(owner), from, to, gain))
+                .item(PopupItem::new("cut", "Disconnect cable").enabled(removable))
+                .item(PopupItem::new("chans", "Channels…"));
+            if to.is_some() {
+                menu = [-12.0, -6.0, -3.0, 0.0, 3.0, 6.0].into_iter().fold(menu.separator(), |m, db: f32| {
+                    m.item(PopupItem::new(format!("{db}"), if db == 0.0 { "Level 0 dB".to_string() } else { format!("Level {db:+} dB") }))
                 });
-                return;
-            };
-            let menu = [-12.0, -6.0, -3.0, 0.0, 3.0, 6.0].into_iter().fold(menu.separator(), |m, db: f32| m.item(PopupItem::new(format!("{db}"), if db == 0.0 { "Level 0 dB".to_string() } else { format!("Level {db:+} dB") }))).separator().item(PopupItem::new("chans", "Channels…")).item(PopupItem::new("cut", "Remove cable"));
+            }
             tx.popup_menu(menu, &menu_anchor, move |s: &mut State, picked, _| match picked {
                 Some(id) if id.starts_with("dest-") => pick_destination(s, owner, cable, id),
-                Some("chans") => s.routing = Some(super::pins::Routing::Cable(from, Some(to))),
-                Some("cut") => s.rewire(owner, "Remove cable", |fx| {
-                    flow::disconnect(fx, from, to);
-                    None
-                }),
+                Some("chans") => s.routing = Some(super::pins::Routing::Cable(from, to)),
+                Some("cut") if removable => disconnect(s, owner, from, to),
                 Some(v) => {
-                    if let Ok(db) = v.parse::<f32>() {
+                    if let (Some(to), Ok(db)) = (to, v.parse::<f32>()) {
                         s.rewire(owner, "Cable level", |fx| {
                             flow::set_gain(fx, from, to, db);
                             None
@@ -818,7 +806,27 @@ fn plug(owner: Option<TrackId>, n: usize, wire: &Wire, playing: bool) -> El {
         })
         .accepts_payload(move |s: &State, p: &DragPayload| accepts_block(s, owner, p))
         .on_payload_drop(move |s: &mut State, p: &DragPayload, _, tx: &mut Tx| drop_block(s, owner, p, Place::Wire(from, to), tx));
-    el().absolute(mid[0] - x, mid[1] - 10.0).size(width, 20.0).hover_group().child(insert)
+    el().key(group.clone()).absolute(mid[0] - x, mid[1] - 10.0).size(width, 20.0).hover_group().child(insert)
+        .children(removable.then(|| row().key(format!("wire-disconnect-{n}"))
+            .absolute(if left { x - 29. } else { x + 11. }, 1.).size(18., 18.).center().radius(9.)
+            .group_opacity(0., 1.).group_focus_within(group)
+            .fill(PANEL()).hover_fill(hex(0xD43C45).alpha(0.9))
+            .role("button").label("Disconnect cable").help("Disconnect this cable and keep both effects")
+            .focusable(true).press_on_return()
+            .child(crate::kit::icon::CLOSE.el(12., TEXT_2()))
+            .on_press(move |s: &mut State| disconnect(s, owner, from, to))))
+}
+
+fn disconnect(s: &mut State, owner: Option<TrackId>, from: From, to: Option<usize>) {
+    s.routing = None;
+    s.rewire(owner, "Disconnect cable", |fx| {
+        match (from, to) {
+            (_, Some(k)) => flow::disconnect(fx, from, k),
+            (From::Slot(k), None) => { flow::cut_output(fx, k); }
+            (From::Input, None) => {}
+        }
+        None
+    });
 }
 
 fn io_node(key: &str, label: &str, x: f32, y: f32, w: f32) -> El {
@@ -845,14 +853,14 @@ pub fn view(s: &State, owner: Option<TrackId>, focus: Option<usize>, pane: f32, 
     // neither consume its waveforms nor overwrite the watched cable mapping.
     let watching = s.inactive_chain(owner).is_none();
     if watching { s.lives.cable_count.set(g.wires.len()); }
-    for (wire, wave) in g.wires.iter().zip(&s.lives.flow_waves).take(if watching { g.wires.len() } else { 0 }) {
+    for (n, (wire, wave)) in g.wires.iter().zip(&s.lives.flow_waves).take(if watching { g.wires.len() } else { 0 }).enumerate() {
         let f = wire.from;
         let mut offset = 0.0;
         let tap = match f { From::Input => 0, From::Slot(i) => i + 1 };
         let length = wire.curves.iter().copied().map(curve_length).sum::<f32>();
         let gain = 10.0f32.powf(wire.gain / 20.);
         wave.bind(owner, tap, wire.to.map_or(0, |k| k + 1), chain, gain);
-        for &[a, b, c, d] in &wire.curves {
+        for (segment, &[a, b, c, d]) in wire.curves.iter().enumerate() {
             let (lo, hi) = ([a[0].min(d[0]) - 22., a[1].min(d[1]) - 22.], [a[0].max(d[0]) + 22., a[1].max(d[1]) + 22.]);
             let (bw, bh) = (hi[0] - lo[0], hi[1] - lo[1]);
             let local = |p: [f32; 2]| [(p[0] - lo[0]) / bw, (p[1] - lo[1]) / bh];
@@ -866,7 +874,7 @@ pub fn view(s: &State, owner: Option<TrackId>, focus: Option<usize>, pane: f32, 
                 .uniform_vec4([bh, offset, length, 0.]);
             for v in &wave.samples { shader = shader.live_vec4(v); }
             shader = shader.live_vec4(&wave.phase).uniform_color(REC());
-            board = board.child(el().absolute(lo[0], lo[1]).size(hi[0] - lo[0], hi[1] - lo[1]).fill(fg(0.0).alpha(0.001)).shader(shader).live_opacity(&wave.level));
+            board = board.child(el().key(format!("wire-wave-{n}-{segment}")).absolute(lo[0], lo[1]).size(hi[0] - lo[0], hi[1] - lo[1]).fill(fg(0.0).alpha(0.001)).shader(shader).live_opacity(&wave.level));
             offset += curve_length([a, b, c, d]);
         }
     }
@@ -878,7 +886,7 @@ pub fn view(s: &State, owner: Option<TrackId>, focus: Option<usize>, pane: f32, 
         io_node("blocks-out", "Output", PAD, 0.0, strip)
             .child(el().key("blocks-out-port").absolute(strip * 0.5 - 7., -7.).size(14., 14.)
                 .radius(7.).fill(PANEL()).border(2., CYAN()))
-            .help("Drop a block's output here to play it at the output too")
+            .help("Drag a cable here to move it to Output. Drag a block pin here to add a send.")
             .accepts_payload(move |s: &State, p: &DragPayload| local::<MoveCable>(s, owner, p).is_some() || matches!(local::<WireDrag>(s, owner, p), Some(WireDrag(From::Slot(_)))))
             .on_payload_drop(move |s: &mut State, p: &DragPayload, _, _| {
                 if let Some(cable) = local::<MoveCable>(s, owner, p) {
@@ -921,7 +929,8 @@ pub fn view(s: &State, owner: Option<TrackId>, focus: Option<usize>, pane: f32, 
                 .on_payload_hover(move |s: &mut State, h: &rune_ui::PayloadHover, _| preview(s, owner, place, h))
                 .on_payload_drop(move |s: &mut State, p: &DragPayload, _, tx: &mut Tx| drop_block(s, owner, p, place, tx)));
         } else {
-            board = board.child(plug(owner, n, wire, s.playing || s.is_recording()));
+            let removable = to.is_some() || matches!(from, From::Slot(k) if chain[k].out);
+            board = board.child(plug(owner, n, wire, s.playing || s.is_recording(), removable, w));
             if let Some(k) = to && g.incoming[k] == 1 {
                 let [x, y] = wire.curves.last().unwrap()[3];
                 board = board.child(row().key(format!("receiver-{n}")).absolute(x - 7., y - 7.).size(14., 14.).center()
@@ -1109,6 +1118,49 @@ mod tests {
         assert!(flow::is_plain(rt.state.chain(owner)));
         rt.state.undo();
         assert_eq!(flow::columns(rt.state.chain(owner)), [0, 1, 1, 2]);
+    }
+
+    #[test]
+    fn disconnecting_the_saturation_send_keeps_its_direct_output_and_undo_restores_it() {
+        let mut s = State::new();
+        s.add_track();
+        let owner = s.selected;
+        for name in ["EQ", "Multiband", "EQ", "Transient"] { s.add_fx(owner, name); }
+        s.fx_place = Some(Place::Beside(1));
+        s.add_fx(owner, "Saturation");
+        s.rewire(owner, "Direct output", |chain| {
+            assert!(flow::to_output(chain, 2));
+            None
+        });
+        s.show_fx(owner, 2);
+        s.fx_expanded = true;
+        let mut rt = crate::cursor::window(s);
+        let mut clock = 0.5;
+        rt.frame(clock);
+        let original = rt.state.chain(owner).to_vec();
+        let wire = cables(&original).iter().position(|w| (w.0, w.1) == (From::Slot(2), Some(3))).unwrap();
+        let check = |s: &State| {
+            let chain = s.chain(owner);
+            assert_eq!(chain.len(), 5);
+            assert_eq!(flow::sources(chain, 3).map(|v| v.0).collect::<Vec<_>>(), [From::Slot(1)]);
+            assert_eq!(flow::outputs(chain), [false, false, true, false, true]);
+        };
+        let key = format!("block-wire-{wire}");
+        let (x, y) = crate::cursor::middle(&rt, &key);
+        rt.pointer_move(x, y);
+        clock += 0.1;
+        rt.frame(clock);
+        crate::cursor::click_with(&mut rt, format!("wire-disconnect-{wire}").as_str(), Default::default(), &mut clock);
+        check(&rt.state);
+        rt.update(|s, _| s.undo());
+        assert_eq!(rt.state.chain(owner), original);
+        clock += 0.1;
+        rt.frame(clock);
+        let (x, y) = crate::cursor::middle(&rt, &key);
+        let (a, b) = crate::cursor::middle(&rt, "blocks-out");
+        rt.pointer_move(x, y);
+        crate::cursor::drag_with(&mut rt, key.as_str(), (a-x, b-y), Default::default(), &mut clock);
+        check(&rt.state);
     }
 
     #[test]

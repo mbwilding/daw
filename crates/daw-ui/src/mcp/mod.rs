@@ -1189,6 +1189,24 @@ mod tests {
     }
 
     #[test]
+    fn rerouting_an_extra_send_to_output_over_mcp_is_one_edit() {
+        let mut s = State::new();
+        s.add_track();
+        let owner = s.selected;
+        let id = owner.unwrap().0;
+        for name in ["EQ", "Gate", "Saturation"] { s.add_fx(owner, name); }
+        let (err, text) = call(&mut s, "fx_graph", json!({"track": id, "action": "connect", "from": 0}));
+        assert!(!err, "{text}");
+        let before = s.chain(owner).to_vec();
+        let (err, text) = call(&mut s, "fx_graph", json!({"track": id, "action": "reroute", "from": 0, "to": 1}));
+        assert!(!err, "{text}");
+        assert_eq!(daw_core::flow::sources(s.chain(owner), 1).count(), 0);
+        assert_eq!(daw_core::flow::outputs(s.chain(owner)), [true, false, true]);
+        s.undo();
+        assert_eq!(s.chain(owner), before);
+    }
+
+    #[test]
     fn an_amp_rig_is_built_wired_and_given_a_capture_over_mcp() {
         let mut s = State::new();
         crate::demo::items(&mut s);

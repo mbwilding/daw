@@ -474,7 +474,9 @@ Audio flows from Input at the top to Output at the bottom. Click a block to edit
 | Insert on one connection | Click the cable's **+** |
 | Insert before a split | Click the output pin of the effect feeding the split |
 | Add a lane that rejoins the same destination | Hover over the effect or focus it with the keyboard, then choose **Add parallel effect** |
-| Close a lane | Remove its last effect with **×** |
+| Close a lane | Hover over the last effect in the lane and click its **×** |
+| Disconnect one cable | Hover over the cable’s **+** and click its **×**. Both effects stay in the chain |
+| Send a cable straight to Output | Drag its **+** to **Output**. An existing direct output is preserved |
 | Move an effect | Drag it onto a cable for series or another effect for parallel. Hold Ctrl to copy |
 | Add a connection | Drag an output pin to another block or Output |
 | Change the destination | Drag a cable's **+** to a different block or right-click it and choose **Move connection to** |
