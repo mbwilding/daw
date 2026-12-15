@@ -1,4 +1,4 @@
-//! Razor edits in the arrange view, as REAPER's: Alt drag (or Alt right drag) draws areas over
+//! Razor edits in the arrange view: Alt drag (or Alt right drag) draws areas over
 //! tracks or some of a track's fixed lanes, and what's under them moves, copies, deletes or
 //! splits as one step. The areas are this person's own; a group's media lead carries them to
 //! its followers.

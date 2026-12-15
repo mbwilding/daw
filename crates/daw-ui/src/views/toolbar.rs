@@ -96,12 +96,12 @@ fn transport(s: &State) -> El {
         .child(icon_button("metronome", icon::METRONOME, size, s.project.metronome.then_some(VIOLET()), "Metronome").help("Metronome: right click for its sound").radius(6.0).on_press(|s: &mut State| s.toggle_metronome()).on_secondary_press(|s: &mut State, _, _| s.metronome_open = !s.metronome_open))
 }
 
-/// The transport buttons' right click menu, as REAPER's: the Transport menu.
+/// The transport buttons' right click menu: the Transport menu.
 fn transport_context(s: &mut State, at: rune_ui::PointerPress, tx: &mut Tx) {
     menus::show(s, menus::transport_menu(s), at, tx);
 }
 
-/// Ripple editing, as REAPER's toolbar button: click to step off, per track and all tracks
+/// Click the toolbar button to cycle ripple editing through off, per track and all tracks
 /// (Alt+P), right click for what it moves.
 fn ripple_button(s: &State, size: [f32; 2]) -> El {
     use daw_core::ripple::Mode;
@@ -214,8 +214,7 @@ fn tempo_control(s: &State, bpm: f64) -> El {
     col().gap(1.0).child(speed).child(meter)
 }
 
-/// The transport's second clock, in the unit chosen by right clicking it, as REAPER's time
-/// display.
+/// The transport's second clock uses the unit chosen in its context menu.
 fn clock(s: &State) -> El {
     text("00:00.000")
         .key("clock")

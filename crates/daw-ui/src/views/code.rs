@@ -229,7 +229,7 @@ pub(super) fn layout(s: &State, narrow: bool, height: f32) -> El {
         if on { t.fill(fg(0.08)) } else { t }
     }));
     let save = if d.read_only {
-        text_button("code-save-copy", "Save a copy", Some(JS())).help("REAPER's own effects open read only: this writes yours into the app's Effects folder").on_press(|s: &mut State| s.save_code_copy())
+        text_button("code-save-copy", "Save a copy", Some(JS())).help("Installed effects open read only: this writes yours into the app's Effects folder").on_press(|s: &mut State| s.save_code_copy())
     } else {
         text_button("code-save", "Save", d.dirty().then(JS)).help("Ctrl+S: write the file; when it compiles, every slot running it hears the new code").on_press(|s: &mut State| s.save_code())
     };

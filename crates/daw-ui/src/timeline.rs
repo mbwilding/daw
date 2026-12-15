@@ -77,8 +77,8 @@ impl State {
         }
     }
 
-    /// REAPER's "Markers: Go to next marker/project end", or with false its previous marker or
-    /// the project's start.
+    /// Go to the next marker or project end. With `false`, go to the previous
+    /// marker or project start.
     pub fn step_marker(&mut self, next: bool) {
         let at = self.cursor;
         let marks = self.project.markers.iter().map(|m| m.position);
@@ -96,7 +96,7 @@ impl State {
         self.set_loop(Some((a + by, b + by)));
     }
 
-    /// Set the loop points, and the time selection with them, as in Reaper.
+    /// Set the loop points and update the time selection to match.
     pub fn set_loop(&mut self, range: Option<(f64, f64)>) {
         let range = range.map(|(a, b)| (a.min(b).max(0.0), a.max(b).max(0.0))).filter(|(a, b)| b - a > 1e-6);
         self.selection = range;
@@ -107,7 +107,7 @@ impl State {
         }
     }
 
-    /// Set the time selection. The loop follows it, as in Reaper.
+    /// Set the time selection and update the loop to match.
     pub fn set_selection(&mut self, range: Option<(f64, f64)>) {
         self.selection = range.filter(|(a, b)| b - a > 1e-6);
         if let Some(r) = self.selection

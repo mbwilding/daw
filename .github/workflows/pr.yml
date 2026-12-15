@@ -1,15 +1,52 @@
-name: PR
+name: Pull request
 
 on:
   pull_request:
 
-concurrency:
-  group: pr-${{ github.event.pull_request.number }}
-  cancel-in-progress: true
-
 permissions:
   contents: read
 
+concurrency:
+  group: checks-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
 jobs:
-  checks:
-    uses: ./.github/workflows/checks.yml
+  platforms:
+    name: Prepare build matrix
+    runs-on: ubuntu-24.04
+
+    outputs:
+      matrix: ${{ steps.targets.outputs.matrix }}
+
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v7
+
+      - name: Read build matrix
+        uses: ./.github/actions/platforms
+        id: targets
+
+  check:
+    name: ${{ matrix.name }}
+    needs: platforms
+    runs-on: ${{ matrix.os }}
+
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.platforms.outputs.matrix) }}
+
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v7
+
+      - name: Set up build environment
+        uses: ./.github/actions/setup
+        with:
+          cache-key: debug
+          save-cache: 'false'
+
+      - name: Run lint and tests
+        uses: ./.github/actions/checks

@@ -3,7 +3,7 @@
 //! capture time against the playback time of a known playhead position, which takes both
 //! device latencies into account.
 //!
-//! A track with input FX records what they give, as REAPER's record input does: the processor
+//! A track with input FX records what they give, as the record input does: the processor
 //! runs them on the monitoring ring's input and hands their output to the writer through a third
 //! ring, each piece marked with where its input came in on that ring, which the input callback
 //! also marks where recording starts. The writer puts each frame's processed sound in the place

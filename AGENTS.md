@@ -7,10 +7,52 @@
 - Search labels, groups, menu choices, and useful aliases. Never index secrets or typed field values.
 - Update the exhaustive settings coverage test and test the actual search interaction. Only exclude stored history, geometry, or user content that has no setting to adjust. Document new exclusions.
 
-## Windows releases
+## Development
 
-After every successful Windows release build, keep the verified executable in `target\release\daw.exe` and copy it to `Z:\Releases\daw.exe`, replacing the previous executable. Leave other files untouched. Verify that both copies have the same SHA-256 hash. If the share is unavailable or the copy fails, keep the local release and report the failure.
+- Build in Cargo's standard `target/` directory. Use debug builds for iteration and the `release-fast` profile for optimized checks.
+- Install `cargo-vcpkg` and run `cargo ffmpeg` before the first native build or after removing `target/vcpkg`. On Windows x64 this also installs the ASIO SDK. Run `cargo remote` after changing the embedded web client.
+- Keep the app self-contained. Implement helpers as subcommands or threads. Register every built-in effect in the shared Rust catalog in `crates/daw-core/src/fx.rs` so CLAP and VST3 export it automatically. Test both formats with `cargo test --locked -p daw-plugins`.
+- Use snake_case for modules and reuse shared UI components. Avoid repeated work in view builders. Keep blocking I/O off the UI thread. Preallocate audio buffers and never allocate, lock or format on the audio thread.
+- Make project changes through ID-based `daw_core::Edit` operations. Check `Edit::scope`, synchronization, undo and missing resources. Preserve local selection, monitoring and input choices during collaboration.
+- Expose edits and menu commands through the MCP schemas and typed tools. Run `cargo test --locked -p daw-core -p daw-ui -p daw` after changing project state, edits or MCP.
+- Record asset provenance in [the licensing review](docs/LICENSING.md). Follow [the capture guide](docs/CAPTURING.md) for gear captures.
 
-## Commits
+## Dependency updates
 
-Keep commit messages focused on the change. Preserve human credits. Omit assistant attribution, generated-by lines, assistant co-author trailers, and session identifiers or links.
+1. Check the root and crate manifests, the lockfile and the minimum Rust version. Review upstream changes for compatibility, new features, licensing and platform requirements.
+2. For a targeted update, run `cargo update -p PACKAGE` and inspect the resulting diff. For a workspace refresh, run `cargo update --dry-run` first, then `cargo update`. Check direct dependencies separately for newer versions outside the manifest constraints. Handle breaking upgrades individually and update affected callers.
+3. Review native dependencies and vendored code separately. Cargo does not refresh the vcpkg revision in `crates/daw/Cargo.toml` or the vendored sources. Check the platform ports in `daw-media` and `daw-engine`, rebuild with `cargo ffmpeg` after native changes and verify license notices.
+4. Review `git diff` and `cargo tree --locked -d`. Resolve unused patches and investigate unexpected duplicate versions. Commit manifest and lockfile changes together.
+
+### Rune
+
+- To update to the latest revision, run `git ls-remote --symref https://github.com/anomalyco/rune HEAD`. Pin the returned full commit hash in every Rune dependency and Rune-sourced patch in the root `Cargo.toml`.
+- Compare the upstream workspace's `[patch.crates-io]` at that commit with ours. Use the same Git revision for required vendored patches. Remove superseded patches and check feature flags for the app, plugin editors and web client.
+- Run `cargo check --workspace` to refresh the lockfile. If Cargo keeps a registry version instead of an intended patch, check version requirements and run `cargo update -p PACKAGE` for that package. Verify the resolved sources in `Cargo.lock`.
+- Smoke-test the debug app, a text editor and a plugin window. Rebuild the web client if its dependencies changed.
+
+## Verification
+
+Run these checks after dependency updates. Report any platform checks that could not run locally.
+
+```sh
+cargo build --locked -p daw -p daw-plugins
+cargo clippy --locked --workspace --all-targets -- -D warnings
+cargo test --locked --workspace
+```
+
+Keep commit messages focused on the change. Preserve human credits. Omit assistant attribution, generated-by lines, assistant co-author trailers and session identifiers or links.
+
+## Audio benchmarks
+
+Run benchmarks locally from the repository root. Keep the machine idle and use the same build profile and worker count for both revisions.
+
+```sh
+cargo run --locked --profile release-fast -p daw --bin daw -- bench --tracks 48 --synths 4 --rate 48000 --seconds 3 --block 128 --json target/bench.json
+```
+
+Use a separate output file for each run. Repeat each case three times, alternating revisions. Test 48 tracks at 32, 64, 128 and 256 frames and 128 tracks at 256 frames. For heavier sessions, try 250 or 500 tracks at 256 frames.
+
+Compare median p50 and p99 block times, fader and edit times, offline render times and blocks over budget. Investigate increases over 25%. For deterministic inputs, verify that performance-only changes preserve the render hash.
+
+Run the recording stability check with `cargo test --profile release-fast --locked -p daw-engine --lib sustained_recording_and_edits -- --ignored`.

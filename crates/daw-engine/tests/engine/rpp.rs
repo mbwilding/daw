@@ -1,4 +1,4 @@
-//! What REAPER projects bring that plays: take envelopes, looped items, fixed lanes, pre-FX
+//! What RPP projects bring that plays: take envelopes, looped items, fixed lanes, pre-FX
 //! VCA followers and sub-projects.
 
 use daw_core::group::{Group, GroupId, Membership, Vca};
@@ -46,7 +46,7 @@ fn fractional_edits_round_the_source_displacement_once() {
 }
 
 #[test]
-fn reaper_fades_keep_subsample_timing() {
+fn rpp_fades_keep_subsample_timing() {
     let mut item = Item::audio("dc.wav", 0.25 / RATE as f64, 0.45 + 0.38 / RATE as f64);
     item.exact_fades = true;
     item.fade_in = 9601.3 / RATE as f64;
@@ -62,7 +62,7 @@ fn reaper_fades_keep_subsample_timing() {
 }
 
 #[test]
-fn reaper_fade_out_reaches_zero_at_the_exclusive_end() {
+fn rpp_fade_out_reaches_zero_at_the_exclusive_end() {
     let mut item = Item::audio("dc.wav", 0.0, 0.1);
     item.exact_fades = true;
     item.fade_out = 4.0 / RATE as f64;
@@ -218,7 +218,7 @@ fn a_sub_project_without_its_render_is_rendered_from_its_project() {
     assert!(clips.unwrap().contains_key(&proxy), "rendering for playback or export makes it too");
 }
 
-/// One looped item as a REAPER project saves it, read straight from its text: its place, its
+/// One looped item as an RPP project saves it, read straight from its text: its place, its
 /// active take's offset and rate, and how many beats its MIDI source lasts.
 struct Saved {
     track: usize,
@@ -236,7 +236,7 @@ fn event(tag: &str, kind: char) -> bool {
     c.next().is_some_and(|k| k.eq_ignore_ascii_case(&kind)) && c.all(|f| f.is_ascii_lowercase())
 }
 
-/// A take of an item as a REAPER project saves it: its own lines, its MIDI source's ticks and
+/// A take of an item as an RPP project saves it: its own lines, its MIDI source's ticks and
 /// ticks a beat, and the pool it shares them through.
 #[derive(Default)]
 struct TakeText {
@@ -251,7 +251,7 @@ fn first(keys: &Keys, k: &str, n: usize) -> Option<f64> {
     keys.iter().find(|(key, _)| key == k).and_then(|(_, v)| v.get(n).copied())
 }
 
-/// Every looped item in a REAPER project's text, with its selected take's offset and source.
+/// Every looped item in an RPP project's text, with its selected take's offset and source.
 fn looped(text: &str) -> Vec<Saved> {
     let mut found = Vec::new();
     let mut stack: Vec<String> = Vec::new();
@@ -341,7 +341,7 @@ fn looped(text: &str) -> Vec<Saved> {
     found
 }
 
-/// Where a REAPER project copied away from its folder had its media: the copy's name and the
+/// Where an RPP project copied away from its folder had its media: the copy's name and the
 /// project it came from, a line each in `origins.txt`.
 fn origin(dir: &Path, copy: &Path) -> Option<std::path::PathBuf> {
     let list = std::fs::read_to_string(dir.join("origins.txt")).ok()?;
@@ -349,13 +349,13 @@ fn origin(dir: &Path, copy: &Path) -> Option<std::path::PathBuf> {
     list.lines().find_map(|l| l.split_once('\t').filter(|(c, _)| *c == name).map(|(_, o)| std::path::PathBuf::from(o)))
 }
 
-/// The REAPER projects in `DAW_LOOP_PROJECTS` (the first `DAW_LOOP_MAX`, 20 unless set, as
+/// The RPP projects in `DAW_LOOP_PROJECTS` (the first `DAW_LOOP_MAX`, 20 unless set, as
 /// rendering is slow) open with each looped item where it was, its offset and its MIDI
 /// source's own length as saved, still looped rather than flattened, and playing its source
 /// again past each notch. A directory of copies can say where each came from in `origins.txt`,
 /// so their media is found.
 #[test]
-#[ignore = "reads REAPER projects from DAW_LOOP_PROJECTS"]
+#[ignore = "reads RPP projects from DAW_LOOP_PROJECTS"]
 fn real_projects_with_looped_items_open_with_them_repeating() {
     use daw_core::{Instrument, Source};
     let Ok(dir) = std::env::var("DAW_LOOP_PROJECTS") else { return };

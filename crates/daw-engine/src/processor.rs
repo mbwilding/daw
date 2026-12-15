@@ -38,7 +38,7 @@ pub enum Command {
 }
 
 /// What plays before the transport rolls from where it is, in frames: the project from
-/// earlier, then the click alone, as Reaper's pre-roll and count-in do. Stopping comes back
+/// earlier, then the click alone, as the pre-roll and count-in do. Stopping comes back
 /// to where it was.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Lead {
@@ -255,7 +255,7 @@ pub(crate) struct Shared {
     /// Some track is armed, so input levels are worth waking the UI for.
     pub metering: AtomicBool,
     pub recording: AtomicBool,
-    /// How fast the project plays, as f32 bits, as Reaper's play rate: 1 is as written.
+    /// How fast the project plays, as f32 bits, as the play rate: 1 is as written.
     pub rate: AtomicU32,
     /// Playing faster or slower keeps the pitch rather than shifting it as tape would.
     pub keep_pitch: AtomicBool,
@@ -1200,7 +1200,7 @@ pub struct Processor {
     /// one more for where the next block starts. The graph runs in real time at any rate; only
     /// media, MIDI, automation and the tempo follow this.
     reads: [f64; MAX_BLOCK + 1],
-    /// The stopped transport following the mouse, as REAPER's scrub and looped jog.
+    /// The stopped transport following the mouse, as the scrub and looped jog.
     scrub: Scrub,
 }
 

@@ -114,7 +114,7 @@ pub const DEFAULTS: &[(&str, &[&str])] = &[
     ("toggle-tempo", &["alt+t"]),
     ("about", &["mod+f1"]),
     ("quit", &["mod+q"]),
-    // The number pad, by its own keys, as REAPER binds it.
+    // Default number pad bindings.
     ("item-nudge-up", &["num8"]),
     ("item-nudge-down", &["num2"]),
     ("item-nudge-left", &["num4"]),
@@ -164,8 +164,8 @@ pub fn shortcut(settings: &Settings, id: &str) -> Option<rune_ui::Shortcut> {
     bound(settings, id).into_iter().find_map(|k| k.parse().ok())
 }
 
-/// `menu` with each command's first key beside it, as REAPER's menus show them, read from the
-/// bindings as they are now so remapped keys show their new chord.
+/// Display the first shortcut beside each command using the current
+/// bindings so remapped shortcuts appear immediately.
 pub fn hint(settings: &Settings, menu: PopupMenu) -> PopupMenu {
     let mut out = menu.entries().iter().fold(PopupMenu::new(), |out, e| match e {
         PopupEntry::Item(i) if i.key_equivalent_shortcut().is_none() && crate::views::menus::Cmd::parse(i.id()).is_some() => match shortcut(settings, i.id()) {
@@ -222,7 +222,7 @@ pub fn find(settings: &Settings, e: &KeyEvent, tx: &Tx, midi: bool) -> Option<St
     })
 }
 
-/// Whether `id` belongs to the MIDI editor, whose keys REAPER keeps apart from the arrange's.
+/// Whether `id` uses the MIDI editor's separate keyboard bindings.
 pub fn midi_section(id: &str) -> bool {
     id.starts_with("notes-") || id.starts_with("midi-") || id.starts_with("pitch-cursor")
 }
@@ -290,8 +290,8 @@ fn is_pad(k: &str) -> bool {
     name.len() == 4 && name.starts_with("num")
 }
 
-/// The action a number pad key runs, the MIDI editor's own first while `midi`, falling back to
-/// the arrange's as REAPER passes unbound keys on.
+/// Look up a number pad shortcut in the active editor.
+/// Unbound MIDI editor keys fall back to the arranger.
 pub fn find_pad(settings: &Settings, key: &str, midi: bool) -> Option<String> {
     let hits: Vec<&str> = ids(settings).filter(|id| bound(settings, id).contains(&key)).collect();
     hits.iter().find(|id| midi_section(id) == midi).or(hits.first()).map(|id| id.to_string())
@@ -375,7 +375,7 @@ pub fn bind(settings: &mut Settings, id: &str, chord: Option<Chord>) -> Vec<Stri
 }
 
 /// [`bind`] for any key as written, number pad keys among them. Only actions in the same
-/// section as `id` lose it, as REAPER keeps the MIDI editor's keys apart.
+/// section as `id` lose the binding. MIDI bindings are separate.
 pub fn bind_key(settings: &mut Settings, id: &str, key: Option<String>) -> Vec<String> {
     assign(settings, id, key, false)
 }
@@ -495,7 +495,7 @@ mod tests {
     }
 
     #[test]
-    fn the_number_pad_follows_reaper_rebinds_and_keeps_its_sections_apart() {
+    fn the_number_pad_follows_rpp_rebinds_and_keeps_its_sections_apart() {
         use PhysicalKeyCode as K;
         let mut s = Settings::default();
         let none = Mods::default();

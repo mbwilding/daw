@@ -1,8 +1,0 @@
-{
-  "mcpServers": {
-    "daw": {
-      "command": "target/debug/daw",
-      "args": ["mcp"]
-    }
-  }
-}

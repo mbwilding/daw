@@ -1,4 +1,4 @@
-//! Preferences and Project settings: windows of pages, as REAPER's, each option a menu command
+//! Preferences and Project settings: windows of pages, each option a menu command
 //! so the action list, keys and MCP reach it as they reach the menus. Changes take effect as
 //! they're made; OK keeps them and Cancel puts back what was there when the window opened.
 
@@ -127,12 +127,12 @@ pub fn snake<T: serde::Serialize>(v: &T) -> String {
     serde_json::to_value(v).ok().and_then(|v| v.as_str().map(str::to_string)).unwrap_or_default()
 }
 
-/// REAPER's video window options, which it keeps per machine.
+/// Video window options, which it keeps per machine.
 fn video_window(s: &State) -> Vec<Row> {
     vec![Row::Group("Video window"), toggle("video-panel-aspect", "Preserve video aspect ratio", !s.settings.video_stretch), toggle("video-fit-window", "Resize video window to original video size", s.settings.video_fit_window)]
 }
 
-/// The Video panel's right click menu, as REAPER's video window's.
+/// Context menu for the Video panel.
 pub fn video_menu(s: &State) -> PopupMenu {
     menu(s, &PREFERENCES[PREFERENCES.len() - 1])
 }
@@ -814,7 +814,7 @@ fn matches(page: &Page, group: &str, row: &Row, query: &str) -> bool {
         Row::Button { id, .. } if id == "model-folder" => "nam guitar capture library path",
         Row::Choice { title, .. } if title == "Guitar timing after recording" => "auto edit takes lanes",
         Row::Toggle { id, .. } if id == "wheel-adjusts" => "scroll dial knob",
-        Row::Toggle { id, .. } if id == "wheel-scrolls-tracks" => "arrange arranger vertical scrolling horizontal time zoom reaper",
+        Row::Toggle { id, .. } if id == "wheel-scrolls-tracks" => "arrange arranger vertical scrolling horizontal time zoom",
         Row::Toggle { id, .. } if id.starts_with("toggle-parent-") => "folder children",
         _ => "",
     };

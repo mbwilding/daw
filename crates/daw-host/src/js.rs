@@ -1,4 +1,4 @@
-//! REAPER's JS effects, compiled and run in this process by `daw-jsfx`. Sliders are the
+//! the JS effects, compiled and run in this process by `daw-jsfx`. Sliders are the
 //! parameters, and the state keeps every slider's value with what `@serialize` writes.
 
 use crate::audio::{Audio, Event, Io, Transport};
@@ -16,7 +16,7 @@ pub fn set_folder(dir: PathBuf) {
     let _ = OWN.set(dir);
 }
 
-/// Every folder JS effects are found in: only the app's own, never REAPER's.
+/// Every folder JS effects are found in: only the app's own, never the host's.
 pub fn roots() -> Vec<PathBuf> {
     OWN.get().filter(|d| d.is_dir()).cloned().into_iter().collect()
 }
@@ -46,7 +46,7 @@ pub(crate) fn is_effect(path: &Path) -> bool {
     read.is_ok() && !head.contains(&0) && daw_jsfx::header(&String::from_utf8_lossy(&head)).is_some()
 }
 
-/// A file's id: its path under the root it's in, with forward slashes, as REAPER names it.
+/// A file's id: its path under the root it's in, with forward slashes, as the host names it.
 fn id_of(path: &Path, roots: &[PathBuf]) -> String {
     roots
         .iter()

@@ -88,8 +88,8 @@ impl State {
         self.project.rate_lane().and_then(|l| l.value_at(secs)).unwrap_or(self.play_rate as f64)
     }
 
-    /// REAPER's tap tempo: the tempo at the edit cursor follows the last few taps, a pause of
-    /// two seconds starting again, the whole run one undo step.
+    /// Set tempo at the edit cursor from recent taps. A pause of two seconds
+    /// starts a new run. Each run creates one undo step.
     pub fn tap_tempo(&mut self) {
         self.tap_tempo_at(std::time::Instant::now());
     }
@@ -120,7 +120,7 @@ impl State {
         self.taps.revision = self.history.revision();
     }
 
-    /// REAPER's Space: stop back at where playing began, or play.
+    /// Space starts playback or stops and returns to the starting position.
     pub fn play_stop(&mut self) {
         self.toggle_transport(true);
     }
@@ -192,8 +192,8 @@ impl State {
         self.lives.place_playhead(&self.project, self.clock_shown(), secs, self.bars);
     }
 
-    /// Follow the mouse to `secs` with the stopped transport as `mode` says, as REAPER's scrub
-    /// and looped jog; `None` lets go, leaving the edit cursor where it got to.
+    /// Scrub or jog the stopped transport to the pointer position.
+    /// Passing `None` stops scrubbing and leaves the edit cursor in place.
     pub fn scrub_to(&mut self, to: Option<(f64, daw_engine::ScrubMode)>) {
         let at = to.map_or(self.cursor, |(secs, _)| secs.max(0.0));
         let to = to.filter(|_| !self.project_io.loading());
@@ -221,7 +221,7 @@ impl State {
         (self.settings.clock, self.project.frame_rate, self.project.sample_rate.unwrap_or(self.media.rate()))
     }
 
-    /// Show the transport's second clock in `unit`, as REAPER's time units.
+    /// Display the secondary transport clock in `unit`.
     pub fn set_clock_unit(&mut self, unit: daw_core::timecode::TimeUnit) {
         self.settings.clock = unit;
         self.save_settings();

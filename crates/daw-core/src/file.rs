@@ -46,7 +46,7 @@ pub fn to_string(project: &Project) -> Result<String, FileError> {
 
 /// The project as its file at `path` holds it: media in the file's folder, or a folder inside
 /// it, is named from there with forward slashes, so the folder can move, or open on another
-/// system, and still find it. Media elsewhere keeps its absolute path, as REAPER does.
+/// system, and still find it. Media elsewhere keeps its absolute path.
 pub fn to_string_at(project: &Project, path: &Path) -> Result<String, FileError> {
     encode_at(project.clone(), path)
 }
@@ -118,7 +118,7 @@ pub fn save_new_snapshot(project: Project, path: &Path) -> Result<(), FileError>
 }
 
 /// Save a copy kept away from the project's folder, such as an autosave: every path stays
-/// absolute so it finds the media wherever it's kept, as REAPER's saved copies do.
+/// absolute so it finds the media wherever it's kept.
 pub fn save_copy(project: &Project, path: &Path) -> Result<(), FileError> {
     write(&to_string(project)?, path)
 }
@@ -191,7 +191,7 @@ fn native(path: &Path) -> Result<Loaded, FileError> {
 
 pub const FORMATS: &[Format] = &[
     Format { name: "daw", extension: EXTENSION, native: true, load: native },
-    Format { name: "REAPER", extension: crate::rpp::EXTENSION, native: false, load: |path| crate::rpp::load_report(path).map(|(project, warnings)| Loaded { project, found: Found::new(), warnings }) },
+    Format { name: "RPP", extension: crate::rpp::EXTENSION, native: false, load: |path| crate::rpp::load_report(path).map(|(project, warnings)| Loaded { project, found: Found::new(), warnings }) },
 ];
 
 pub fn format(path: &Path) -> Option<&'static Format> {

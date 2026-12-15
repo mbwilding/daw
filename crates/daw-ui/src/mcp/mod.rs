@@ -44,7 +44,7 @@ pub fn handle(s: &mut State, line: &str) -> Option<String> {
 
 /// `daw mcp`. Each call goes to the open window, found afresh when there isn't one yet, so
 /// changes show live. With no window the tools say so, and nothing runs headless unless asked:
-/// by `--headless`, or the headless tool, which Claude calls only when the user wants it.
+/// by `--headless`, or the headless tool, when explicitly requested.
 pub fn serve(project: Option<PathBuf>, headless: bool) -> ExitCode {
     let mut out = protocol_out();
     let (tx, rx) = mpsc::channel();
@@ -1137,7 +1137,7 @@ mod tests {
     }
 
     #[test]
-    fn a_reaper_project_opens_as_a_new_project_with_no_file() {
+    fn a_rpp_project_opens_as_a_new_project_with_no_file() {
         let dir = daw_core::scratch::path("daw-rpp");
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
@@ -1257,14 +1257,19 @@ mod tests {
         crate::demo::items(&mut s);
         let id = s.project.tracks[0].id.0;
         call(&mut s, "add_effect", json!({ "track": id, "kind": "Amp" }));
-        let (err, text) = call(&mut s, "models", json!({ "action": "list", "query": "plumes" }));
+        let folder = daw_core::scratch::path("mcp-models");
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(folder.join("Drive.nam"), crate::views::amp_model::tests::sample_model()).unwrap();
+        s.settings.model_folders = vec![folder.clone()];
+        let (err, text) = call(&mut s, "models", json!({ "action": "list", "query": "test drive" }));
         assert!(!err, "{text}");
         let v: Value = serde_json::from_str(&text).unwrap();
-        assert_eq!(v["groups"]["pedal"][0]["name"], "Plumes", "{text}");
+        assert_eq!(v["groups"]["pedal"][0]["name"], "Test drive", "{text}");
         assert!(v["groups"].get("amp").is_none(), "the search leaves the rest out");
-        let (err, text) = call(&mut s, "models", json!({ "action": "load", "model": "Granophyre", "track": id, "slot": 0 }));
+        let (err, text) = call(&mut s, "models", json!({ "action": "load", "model": "Test drive", "track": id, "slot": 0 }));
         assert!(!err, "{text}");
-        assert_eq!(s.chain(Some(daw_core::TrackId(id)))[0].name, "Granophyre");
+        assert_eq!(s.chain(Some(daw_core::TrackId(id)))[0].name, "Test drive");
+        let _ = std::fs::remove_dir_all(folder);
         let (err, text) = call(&mut s, "capture_hardware", json!({ "action": "check", "output": 2, "input": 0, "track": id, "slot": 0 }));
         assert!(err && text.contains("engine"), "no device in a test to play through: {text}");
         let (err, text) = call(&mut s, "capture_hardware", json!({ "action": "status" }));

@@ -1,4 +1,4 @@
-//! Markers, regions and tempo markers in the ruler, with REAPER's mouse modifiers: a click
+//! Markers, regions and tempo markers in the ruler, with the mouse modifiers: a click
 //! selects (Shift adds, Ctrl toggles, Alt deletes), a double click sets the loop to a region
 //! or edits a marker, and a drag moves (Shift ignoring snap, Ctrl copies). A region drags its
 //! contents with it, and a tempo marker drag can instead change the tempo before it.
@@ -109,7 +109,7 @@ impl State {
         self.lane_set(LaneId::Tempo, pts, Gesture::Step);
     }
 
-    /// Seek the playback alone, leaving the edit cursor, as REAPER's Alt click in the ruler.
+    /// Alt-click in the ruler to seek playback without moving the edit cursor.
     pub fn seek_playback(&mut self, secs: f64) {
         if !self.playing {
             return;
@@ -185,8 +185,8 @@ impl State {
     }
 
     /// Set the tempo marker at `qn` from text such as "140 3/4 ABC gradual": its tempo, the time
-    /// signature from its bar, the metronome pattern from there on (as REAPER's tempo marker
-    /// dialog sets one with its time signature: given a signature and no pattern, it has none),
+    /// signature from its bar, the metronome pattern from there on (a signature
+    /// without a pattern clears the pattern),
     /// and whether the tempo ramps to the next marker.
     pub fn set_tempo_marker(&mut self, qn: f64, text: &str) {
         let mut t = self.project.tempo.clone();
@@ -248,7 +248,7 @@ impl State {
     }
 
     /// What a click with `act` on `m` does. A marker click also takes the edit cursor there,
-    /// as REAPER's does.
+    /// by default.
     fn click_mark(&mut self, m: Mark, act: Act) {
         match act {
             Act::Delete => self.remove_mark(m),
@@ -561,7 +561,7 @@ mod tests {
     }
 
     #[test]
-    fn markers_move_between_ruler_lanes_as_reapers_and_the_ruler_grows_to_hold_them() {
+    fn markers_move_between_ruler_lanes_as_rpp_and_the_ruler_grows_to_hold_them() {
         let mut rt = setup();
         let mut clock = 1.0;
         let lane = super::super::arrange::RULER_LANE;
@@ -588,7 +588,7 @@ mod tests {
     }
 
     #[test]
-    fn markers_pick_move_copy_rename_and_delete_with_reapers_modifiers() {
+    fn markers_pick_move_copy_rename_and_delete_with_rpp_modifiers() {
         let mut rt = setup();
         let mut clock = 1.0;
         click_with(&mut rt, "marker-1", none(), &mut clock);
@@ -701,7 +701,7 @@ mod tests {
     }
 
     #[test]
-    fn the_ruler_clicks_and_drags_as_reapers() {
+    fn the_ruler_clicks_and_drags() {
         let mut rt = setup();
         let mut clock = 1.0;
         let y = rect(&rt, "ruler")[1] + 40.0;
@@ -774,8 +774,8 @@ mod tests {
         assert!(t.signatures.iter().any(|g| (g.at - qn).abs() < 1e-9 && (g.num, g.den) == (6, 8)));
     }
 
-    /// A tempo marker's editor sets the metronome pattern from it on, as REAPER's tempo marker
-    /// dialog does with its time signature, shows it when it's opened again, and clears it when
+    /// A tempo marker sets the metronome pattern from that point on. The
+    /// dialog shows the pattern when reopened and clears it when
     /// the signature is given without one. At the start it's the project's.
     #[test]
     fn a_tempo_markers_editor_sets_its_metronome_pattern() {

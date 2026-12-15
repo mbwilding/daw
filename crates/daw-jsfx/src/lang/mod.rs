@@ -466,7 +466,7 @@ fn is_ident(s: &str) -> bool {
 }
 
 /// Whether text reads as a number the way a slider line's numbers are read.
-/// Like C's `atof`, as REAPER reads them: a number at the start is enough.
+/// Like C's `atof`, as the host reads them: a number at the start is enough.
 fn numeric(s: &str) -> bool {
     let s = s.trim();
     if s.strip_prefix("0x").or_else(|| s.strip_prefix("0X")).is_some_and(|h| u64::from_str_radix(h, 16).is_ok()) {

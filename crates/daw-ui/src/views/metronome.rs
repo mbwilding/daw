@@ -53,7 +53,7 @@ impl State {
     }
 
     /// Change the project metronome's pattern or speed, which belong to the project's tempo map
-    /// as REAPER's do, so everyone in a session hears the same.
+    /// so everyone in a session hears the same.
     pub fn metronome_pattern(&mut self, change: impl FnOnce(&mut daw_core::Tempo)) {
         let mut t = self.project.tempo.clone();
         change(&mut t);

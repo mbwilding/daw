@@ -214,6 +214,7 @@ pub fn file_impulse(ir: &[f32], rate: f32) -> Vec<f32> {
 type Tail = (Convolver, Kernel, Vec<[f32; 2]>);
 
 pub struct CabFx {
+    pub(super) active: bool,
     head: Box<[f32; BLOCK]>,
     history: Box<[[f32; 2 * BLOCK]; 2]>,
     at: usize,
@@ -229,14 +230,15 @@ pub struct CabFx {
 
 impl CabFx {
     pub fn new(c: &Cab, rate: f32) -> CabFx {
-        let mut fx = CabFx { head: Box::new([0.0; BLOCK]), history: Box::new([[0.0; 2 * BLOCK]; 2]), at: 0, tail: None, low: Biquad::default(), high: Biquad::default(), cuts: (false, false), mix: 1.0, same: 0 };
-        fx.set_taps(&cab_impulse(c, rate));
+        let mut fx = CabFx { active: false, head: Box::new([0.0; BLOCK]), history: Box::new([[0.0; 2 * BLOCK]; 2]), at: 0, tail: None, low: Biquad::default(), high: Biquad::default(), cuts: (false, false), mix: 1.0, same: 0 };
+        if c.synthetic { fx.set_taps(&cab_impulse(c, rate)); }
         fx.configure(c, rate);
         fx
     }
 
     /// Play through `taps`, made off the audio thread.
     pub fn set_taps(&mut self, taps: &[f32]) {
+        self.active = !taps.is_empty();
         let n = taps.len().min(BLOCK);
         self.head.fill(0.0);
         for (k, t) in taps[..n].iter().enumerate() {
@@ -257,6 +259,7 @@ impl CabFx {
     }
 
     pub fn process(&mut self, buf: &mut [f32]) {
+        if !self.active { return; }
         for f in buf.as_chunks_mut::<2>().0 {
             let x = *f;
             for c in 0..2 {
@@ -306,7 +309,7 @@ mod tests {
 
     #[test]
     fn a_cab_rolls_off_the_fizz_and_the_mic_moving_out_darkens_it() {
-        let c = Cab::default();
+        let c = Cab { synthetic: true, ..Default::default() };
         assert!(level_at(&c, 2500.0) - level_at(&c, 10_000.0) > 20.0, "speakers fall away above about 5 kHz");
         let edge = Cab { position: 1.0, ..c };
         assert!(level_at(&edge, 4000.0) < level_at(&c, 4000.0) - 3.0);
@@ -318,8 +321,23 @@ mod tests {
     }
 
     #[test]
-    fn the_impulse_plays_its_response_with_no_latency() {
+    fn an_empty_cab_is_dry_until_an_impulse_arrives() {
         let c = Cab::default();
+        assert!(!c.synthetic);
+        assert_ne!(c.shaping(), Cab { synthetic: true, ..c }.shaping());
+        let mut fx = CabFx::new(&c, RATE);
+        let dry = [0.25, -0.5, 0.0, 1.0];
+        let mut audio = dry;
+        fx.process(&mut audio);
+        assert_eq!(audio, dry);
+        fx.set_taps(&[0.5]);
+        fx.process(&mut audio);
+        assert_eq!(audio, dry.map(|x| x * 0.5));
+    }
+
+    #[test]
+    fn the_impulse_plays_its_response_with_no_latency() {
+        let c = Cab { synthetic: true, ..Default::default() };
         let taps = cab_impulse(&c, RATE);
         let peak = taps.iter().enumerate().fold((0, 0.0f32), |m, (k, v)| if v.abs() > m.1 { (k, v.abs()) } else { m });
         assert!(peak.0 < 48, "minimum phase puts the energy up front: peak at {}", peak.0);

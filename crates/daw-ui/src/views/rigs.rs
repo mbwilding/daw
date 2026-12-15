@@ -149,7 +149,7 @@ mod tests {
     #[test]
     fn saved_chains_list_native_and_imported_files_without_opening_them() {
         let root = daw_core::scratch::path("saved-menu");
-        let sub = root.join("REAPER/Vocals");
+        let sub = root.join("Imported/Vocals");
         std::fs::create_dir_all(&sub).unwrap();
         let first = root.join("Bass.dawchain");
         let second = sub.join("Lead.rFXChain");

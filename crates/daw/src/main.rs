@@ -1,4 +1,4 @@
-// Release builds open no console window on Windows, as REAPER doesn't.
+// Release builds open no console window on Windows.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod bench;
@@ -308,17 +308,9 @@ mod tests {
         assert_eq!(cli.project, Some(PathBuf::from("song.daw")));
     }
 
-    /// Claude Code starts the MCP server from the repo's `.mcp.json`; keep it naming this
-    /// binary's own `mcp` subcommand.
     #[test]
-    fn the_repo_mcp_config_starts_this_server() {
-        let text = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../.mcp.json")).expect(".mcp.json at the repo root");
-        let config: serde_json::Value = serde_json::from_str(&text).unwrap();
-        let daw = &config["mcpServers"]["daw"];
-        let command = daw["command"].as_str().unwrap();
-        assert!(std::path::Path::new(command).file_stem().is_some_and(|s| s == env!("CARGO_BIN_NAME")), "{command}");
-        let args: Vec<&str> = daw["args"].as_array().unwrap().iter().map(|a| a.as_str().unwrap()).collect();
-        let cli = Cli::try_parse_from(std::iter::once("daw").chain(args)).unwrap();
-        assert!(matches!(cli.command, Some(Command::Mcp { .. })));
+    fn mcp_defaults_to_the_live_session() {
+        let cli = Cli::try_parse_from(["daw", "mcp"]).unwrap();
+        assert!(matches!(cli.command, Some(Command::Mcp { headless: false, .. })));
     }
 }

@@ -106,7 +106,7 @@ fn an_osc_surface_shows_the_bank_and_answers_touchosc_style_addresses() {
     assert_ne!(s.project.metronome, metronome, "an action address runs a command by its id");
     device(&s, id).say(&msg("/action", Some(Arg::Int(40364))));
     s.surfaces_tick(4.2, 0.0);
-    assert_eq!(s.project.metronome, metronome, "or by REAPER's number for it");
+    assert_eq!(s.project.metronome, metronome, "or by the number for it");
 
     device(&s, id).say(&msg("/master/volume/db", Some(Arg::Float(-3.0))));
     device(&s, id).say(&msg("/master/mute/toggle", Some(Arg::Float(1.0))));
@@ -154,7 +154,7 @@ fn banks_markers_and_the_focused_effect() {
 }
 
 #[test]
-fn a_pattern_of_our_own_or_read_from_reaper_decides_the_addresses() {
+fn a_pattern_of_our_own_or_read_from_pattern_decides_the_addresses() {
     let dir = daw_core::scratch::path("osc-pattern");
     std::fs::create_dir_all(&dir).unwrap();
     let file = dir.join("Phone.ReaperOSC");
@@ -269,7 +269,7 @@ fn any_tracks_effect_parameters_by_track_effect_and_parameter() {
 }
 
 #[test]
-fn rotary_values_turn_as_reapers_do() {
+fn rotary_values_turn() {
     assert_eq!(turn(Some(1.0), 0.0), Some(1.0));
     assert_eq!(turn(Some(-3.0), 0.0), Some(-3.0), "how far from a center of 0 is how far it turns");
     assert_eq!(turn(Some(0.0), 0.0), None, "at the center it doesn't turn");

@@ -100,7 +100,7 @@ pub struct Pending {
     pub position: f64,
 }
 
-/// How a MIDI file comes in, as REAPER asks when one is dropped.
+/// MIDI import options presented when dropping a file.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Deserialize, schemars::JsonSchema)]
 #[serde(default)]
 pub struct MidiOptions {
@@ -139,7 +139,7 @@ fn stem(path: &Path) -> String {
 
 impl State {
     /// Place audio, video, image and MIDI files at `position`: the first on `track` if given and
-    /// each next one on the track below, as Reaper does, with new tracks past the last. Images and MIDI go straight on; the others once their length is
+    /// each subsequent file on the next track, adding tracks as needed. Images and MIDI load immediately. Other files load once their length is
     /// known, from the file's header when it has one.
     /// Files dropped on the arrange view: a project among them opens, otherwise the media goes
     /// on `track` at `position`.
@@ -180,7 +180,7 @@ impl State {
         self.resolve_pending();
     }
 
-    /// REAPER's Insert media file: choose files to put at the edit cursor on the selected track.
+    /// Choose files to insert at the edit cursor on the selected track.
     pub fn insert_media(&mut self, tx: &mut rune_ui::Tx) {
         let all = daw_media::AUDIO_EXTENSIONS.iter().chain(&daw_media::IMAGE_EXTENSIONS).chain(&daw_midi::smf::EXTENSIONS);
         let options = rune_ui::FileDialogOptions {
@@ -350,7 +350,7 @@ impl State {
             let depth = self.history.depth();
             self.ripple_edit(if pooled { "Duplicate pooled" } else { "Duplicate item" }, edit, &[(r.track, Some(lane), Gap::Shift { at: end, by: length })], &[]);
             self.item = self.project.track(r.track).and_then(|t| t.items.iter().position(|i| (i.position - end).abs() < 1e-9)).map(|index| ItemRef { track: r.track, index });
-            // REAPER colors items that share pooled MIDI alike, so they're seen together.
+            // Give items sharing pooled MIDI the same color so they are easy to spot.
             if pooled && uncolored && self.settings.tint.pooled {
                 let pool = self.item(r).and_then(|i| i.pool());
                 let ids: Vec<daw_core::ItemId> = self.project.tracks.iter().flat_map(|t| t.items.iter()).filter(|i| pool.is_some() && i.pool() == pool).map(|i| i.id).collect();
@@ -376,8 +376,8 @@ impl State {
         self.change_item(if muted { "Mute item" } else { "Unmute item" }, r, |i| i.muted = muted);
     }
 
-    /// REAPER's "Item properties: Loop item source": each selected item, or `r` alone when it
-    /// isn't among them, plays its source over again to its end, or stops looping.
+    /// Toggle source looping for all selected items if `r` is selected.
+    /// Otherwise toggle only `r`.
     pub fn toggle_item_loop(&mut self, r: ItemRef) {
         let picked = self.selected_items();
         let refs = if picked.contains(&r) { picked } else { vec![r] };
@@ -385,8 +385,8 @@ impl State {
         self.change_items("Loop item source", &refs, |i| i.set_looped(!i.looped, &tempo));
     }
 
-    /// REAPER's "Item properties: Loop section of audio item source": what each selected audio
-    /// item plays becomes a section of its file, which looping then repeats.
+    /// Use the audible section of each selected audio file as the loop source.
+    /// Looping then repeats just that section.
     pub fn loop_item_sections(&mut self) {
         let refs: Vec<ItemRef> = self.selected_items().into_iter().filter(|&r| self.item(r).is_some_and(|i| i.audio_path().is_some())).collect();
         let secs: Vec<Option<f64>> = refs.iter().map(|&r| self.item(r).and_then(|i| i.source_key()).and_then(|k| self.media.get(&k)).map(|c| c.secs())).collect();
@@ -478,7 +478,7 @@ impl State {
         self.item(r).and_then(Item::audio_path).and_then(|p| self.media.get(p)).map_or(0, |c| c.source_channels)
     }
 
-    /// REAPER's explode: each channel of item `r`'s audio as a mono item on a new mono track in
+    /// Split each audio channel of item `r` onto a separate mono track in
     /// a folder under its own, with the item itself muted. Returns the new tracks.
     pub fn explode_channels(&mut self, r: ItemRef) -> Result<Vec<daw_core::TrackId>, String> {
         let item = self.item(r).ok_or("no item there")?.clone();
@@ -549,7 +549,7 @@ impl State {
     }
 
     /// Open item `r`'s audio in the external editor set in Preferences, or what the system
-    /// opens the file with when none is set, as REAPER's "Open media item in external editor".
+    /// opens the file with when none is set, as the "Open media item in external editor".
     pub fn open_external(&mut self, r: ItemRef, tx: &mut rune_ui::Tx) {
         let Some(path) = self.item(r).and_then(|i| i.audio_path()).map(std::path::Path::to_path_buf) else {
             self.notice = Some("Only audio items open in an external editor".into());
@@ -564,7 +564,7 @@ impl State {
         }
     }
 
-    /// Ask for the program audio items open in, as REAPER's external editor preference.
+    /// Ask for the program audio items open in, as the external editor preference.
     pub fn pick_external_editor(&mut self, tx: &mut rune_ui::Tx) {
         let options = rune_ui::FileDialogOptions { title: "Choose an external editor".into(), ..rune_ui::FileDialogOptions::default() };
         tx.open_file(options, |s: &mut State, r, _| {
@@ -786,7 +786,7 @@ impl State {
         self.ripple_edit("Trim item", edit, gap.as_slice(), &[id]);
     }
 
-    /// Item `r` dragged by an edge to become `item`, as REAPER's relative edge edit: the other
+    /// Item `r` dragged by an edge to become `item`, as the relative edge edit: the other
     /// selected items with an edge where the dragged one was move it as far, unless `act` ignores
     /// selection and grouping, when only `r` changes.
     pub fn trim_items(&mut self, r: ItemRef, act: crate::mouse::Act, start: bool, item: Item) {
@@ -819,7 +819,7 @@ impl State {
     }
 
     /// The other picked items' fades on the same side as item `r`'s, each changed by as much as
-    /// `item` changes `r`'s, as REAPER's relative edge edit of a fade.
+    /// `item` changes `r`'s, as the relative edge edit of a fade.
     pub fn fade_companions(&self, r: ItemRef, out: bool, item: &Item) -> Vec<(ItemRef, Item)> {
         let Some(old) = self.item(r) else { return Vec::new() };
         let fade = |i: &Item| if out { i.fade_out } else { i.fade_in };
@@ -971,8 +971,8 @@ impl State {
         true
     }
 
-    /// Start rendering each REAPER sub-project the project plays whose render isn't beside it,
-    /// on a thread, into the media cache, or take the one cached there before.
+    /// Reuse cached subproject renders when available. Render missing ones
+    /// on a background thread into the media cache.
     fn render_subprojects(&mut self) {
         let wanted: Vec<PathBuf> = self
             .project
@@ -1587,7 +1587,7 @@ fn for_secondary(audio: &[f32], channels: u16, rate: u32, spec: &daw_core::rende
     Ok((out, channels, to))
 }
 
-/// Run this thread at a low priority, for REAPER's idle render speeds.
+/// Run this thread at a low priority, for the idle render speeds.
 fn lower_priority() {
     #[cfg(windows)]
     unsafe {

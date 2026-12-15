@@ -1,4 +1,4 @@
-//! Click sources, as REAPER's Insert > Click source: an item whose source plays metronome
+//! Click sources: an item whose source plays metronome
 //! clicks along the tempo map, so they go through its track's effects, fader, sends and
 //! folders into the mix, renders and freezes like any other sound.
 
@@ -7,7 +7,7 @@ use crate::settings::ClickSound;
 use crate::tempo::TempoMap;
 use serde::{Deserialize, Serialize};
 
-/// What a click source's beats follow, as REAPER's click source properties.
+/// What a click source's beats follow.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum ClickFollow {
@@ -57,7 +57,7 @@ impl ClickShape {
     }
 
     /// The wave `p` of a cycle in, between -1 and 1. In the first half of its first cycle
-    /// (`rising`) a square climbs from nothing to its top, as REAPER's does.
+    /// (`rising`) a square climbs from nothing to its top.
     #[inline]
     pub fn value(self, p: f64, rising: bool) -> f64 {
         let sine = (p * std::f64::consts::TAU).sin();
@@ -71,7 +71,7 @@ impl ClickShape {
     }
 }
 
-/// A click pattern, as REAPER's metronome and click sources keep it: each click's sound, `A`
+/// A click pattern: each click's sound, `A`
 /// to `D`, or `.` for none, up to [`ClickPattern::MAX`] clicks. It's written as that text.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub struct ClickPattern {
@@ -107,7 +107,7 @@ impl ClickPattern {
         std::str::from_utf8(self.as_bytes()).unwrap_or_default()
     }
 
-    /// REAPER's `PATTERN` bits, two a click from the lowest: rest, A, B, C.
+    /// Packed `PATTERN` bits, two per click from the lowest: rest, A, B, C.
     pub fn from_bits(bits: u64, clicks: u32) -> ClickPattern {
         let text: String = (0..clicks.min(32)).map(|i| ['.', 'A', 'B', 'C'][(bits >> (2 * i) & 3) as usize]).collect();
         ClickPattern::new(&text)
@@ -147,7 +147,7 @@ impl schemars::JsonSchema for ClickPattern {
 }
 
 /// The letter of click `i` of a measure of `n` by `pattern`: it repeats when it fits the
-/// measure a whole number of times and plays `B` past its end otherwise, as REAPER's. With no
+/// measure a whole number of times and plays `B` past its end otherwise. With no
 /// pattern, A on the first click and B on the rest.
 pub fn letter(pattern: Option<&[u8]>, i: usize, n: usize) -> u8 {
     let Some(p) = pattern else { return if i == 0 { b'A' } else { b'B' } };
@@ -180,7 +180,7 @@ fn sound_of(pattern: Option<&[u8]>, i: usize, n: usize) -> Option<u8> {
 
 /// Call `f` with each click from `qa` to `qb` quarter notes, and its sound, of a pattern
 /// played along `tempo`'s bars at `speed`, the pattern at each quarter note from `pattern`.
-/// At half speed, as REAPER's, they fall every two beats from each time signature change on,
+/// At half speed, they fall every two beats from each time signature change on,
 /// across barlines, with a measure of half the beats (none for one beat).
 pub fn beats<'a>(tempo: &'a crate::Tempo, qa: f64, qb: f64, speed: ClickSpeed, pattern: impl Fn(f64) -> Option<&'a [u8]>, mut f: impl FnMut(f64, u8)) {
     const EPS: f64 = 1e-9;
@@ -246,7 +246,7 @@ pub fn metronome(tempo: &crate::Tempo, qa: f64, qb: f64, f: impl FnMut(f64, u8))
     beats(tempo, qa, qb, tempo.click_speed, |q| tempo.click_pattern_at(q).map(ClickPattern::as_bytes), f);
 }
 
-/// How many clicks a beat gets, as REAPER's click pattern multiplier.
+/// How many clicks a beat gets.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum ClickSpeed {
@@ -279,7 +279,7 @@ impl ClickSpeed {
         }
     }
 
-    /// REAPER's `MULT`: -1 for half speed.
+    /// The `MULT` value, with -1 for half speed.
     pub fn from_mult(m: i64) -> ClickSpeed {
         match m {
             -1 => ClickSpeed::Half,
@@ -346,7 +346,7 @@ pub struct Click {
     pub sound: u8,
 }
 
-/// The item's name REAPER gives a click source.
+/// Default item name for a click source.
 pub const NAME: &str = "Click source";
 
 impl ClickSource {
@@ -357,8 +357,7 @@ impl ClickSource {
     pub const VOLUME: (f32, f32) = (-120.0, 12.0);
     pub const LETTERS: [char; 4] = ['A', 'B', 'C', 'D'];
 
-    /// A click source sounding as the metronome does: its sounds, wave and level, as REAPER's
-    /// "use project metronome samples/frequencies".
+    /// Use the metronome's sounds, wave and level for this click source.
     pub fn from_metronome(m: &crate::settings::Metronome) -> Self {
         let d = ClickSource::default();
         let shape = match m.wave {
@@ -392,13 +391,13 @@ impl ClickSource {
         crate::mix::db_to_gain(if sound == 0 { self.volume_db } else { self.volume_db + self.others_db })
     }
 
-    /// Sound `sound`'s pitch: REAPER's tones are in whole hertz.
+    /// Pitch of `sound` in whole hertz.
     fn hz(&self, sound: usize) -> f64 {
         self.sounds[sound.min(3)].pitch_hz.round() as f64
     }
 
     /// How long sound `sound`'s tone lasts at `pitch` times its pitch, in seconds: its length
-    /// carried on to the next zero crossing, as REAPER's.
+    /// carried on to the next zero crossing.
     pub fn tone_secs(&self, sound: usize, pitch: f64) -> f64 {
         let f = self.hz(sound) * pitch;
         if f <= 0.0 {
@@ -408,7 +407,7 @@ impl ClickSource {
     }
 
     /// Sound `sound`'s tone at `pitch` times its pitch, `rate` frames a second, frame by frame
-    /// as REAPER's: the phase carried on from frame to frame and wrapped each cycle.
+    /// with the phase carried from frame to frame and wrapped each cycle.
     pub fn tone(&self, sound: usize, pitch: f64, rate: f64) -> Vec<f32> {
         let step = self.hz(sound) * pitch / rate.max(1.0);
         let frames = (self.tone_secs(sound, pitch) * rate).round() as usize;
@@ -458,10 +457,9 @@ impl ClickSource {
     /// from where its source starts, at the item's rate, a measure long unless the item loops.
     /// Following the project at a take play rate, it plays the project's clicks that many times
     /// as fast, as a recording of them laid from where its source starts would, so a split or
-    /// trim leaves them where they were; REAPER 7.86's own render of it is garbled. At half
+    /// trim leaves them where they were. At half
     /// speed with its own tempo they run every two beats across its measures, a measure of half
-    /// the beats counting the pattern, as following the tempo does; REAPER 7.86's are garbled
-    /// there too, starting again each measure (0, 2, 3, 5, 8, 11 and 14 in 3/4).
+    /// the beats counting the pattern, as following the tempo does.
     pub fn each(&self, item: &Item, tempo: &TempoMap, from: f64, to: f64, mut f: impl FnMut(Click)) {
         let (a, b) = (from.max(item.position), to.min(item.end()));
         if a >= b {
@@ -558,7 +556,7 @@ mod tests {
         let want = [1.0, 1.5, 2.0, 2.5, 3.0, 3.5, 4.0, 4.0 + 2.0 / 3.0, 4.0 + 4.0 / 3.0, 6.0, 6.0 + 2.0 / 3.0, 6.0 + 4.0 / 3.0, 8.0, 8.0 + 1.0 / 3.0, 8.0 + 2.0 / 3.0, 9.0, 9.0 + 1.0 / 3.0, 9.0 + 2.0 / 3.0, 10.0, 10.0 + 1.0 / 3.0, 10.0 + 2.0 / 3.0, 11.0, 11.0 + 1.0 / 3.0, 11.0 + 2.0 / 3.0];
         assert_eq!(at.len(), want.len(), "{at:?}");
         assert!(at.iter().zip(want).all(|(a, b)| near(*a, b)), "{at:?}");
-        assert_eq!(letters(&c), "BBABBBABBABBABBBBBABBBBB", "REAPER's accents, as a render of its click source gives");
+        assert_eq!(letters(&c), "BBABBBABBABBABBBBBABBBBB", "the accents, as a render of its click source gives");
     }
 
     #[test]
@@ -579,7 +577,7 @@ mod tests {
         let map = TempoMap::new(t);
         let src = ClickSource { follow: ClickFollow::Tempo, pattern: "A.C".into(), ..Default::default() };
         let c = src.clicks(&item(src.clone(), 0.0, 5.5), &map, 0.0, 10.0);
-        assert_eq!(letters(&c), "ACBACBACAC", "4/4 pads with B, 6/8 repeats, as REAPER's");
+        assert_eq!(letters(&c), "ACBACBACAC", "4/4 pads with B, 6/8 repeats");
         let src = ClickSource { follow: ClickFollow::Tempo, speed: ClickSpeed::Two, pattern: "ABCBDBCB".into(), ..Default::default() };
         let c = src.clicks(&item(src.clone(), 0.0, 2.0), &map, 0.0, 10.0);
         assert_eq!(letters(&c), "ABCBDBCB");
@@ -596,7 +594,7 @@ mod tests {
         let mut i = item(src.clone(), 1.1, 11.9);
         i.offset = 0.25;
         let c = src.clicks(&i, &map, 0.0, 20.0);
-        assert!(near(c[0].at, 1.85) && near(c[2].at, 3.85), "REAPER's custom tempo with an offset: {c:?}");
+        assert!(near(c[0].at, 1.85) && near(c[2].at, 3.85), "the custom tempo with an offset: {c:?}");
         assert_eq!(&letters(&c)[..4], "BBAB");
         i.looped = false;
         i.offset = 0.0;
@@ -654,15 +652,15 @@ mod tests {
     }
 
     #[test]
-    fn tones_end_on_a_zero_crossing_as_reapers_do() {
+    fn tones_end_on_a_zero_crossing() {
         let s = ClickSource::default();
         assert!(near(s.tone_secs(0, 1.0), 7.5 / 1760.0), "4 ms at 1760 Hz rings to 7.5 cycles");
         assert!(near(s.tone_secs(1, 1.0), 4.0 / 880.0));
         assert!(ClickShape::Triangle.value(0.25, true) > 0.999 && ClickShape::Triangle.value(0.75, false) < -0.999 && ClickShape::Triangle.value(0.0, true).abs() < 1e-6);
-        assert!((s.gain(0) - 0.5).abs() < 1e-4 && (s.gain(1) - 0.25).abs() < 1e-4, "REAPER's VOL 0.5 0.25");
+        assert!((s.gain(0) - 0.5).abs() < 1e-4 && (s.gain(1) - 0.25).abs() < 1e-4, "the VOL 0.5 0.25");
     }
 
-    /// What REAPER 7.86 rendered for each, in quarter notes at 120 bpm.
+    /// Reference render positions in quarter notes at 120 bpm.
     fn at_qn(c: &[Click]) -> Vec<(f64, char)> {
         c.iter().map(|c| ((c.at * 2.0 * 1000.0).round() / 1000.0, ClickSource::LETTERS[c.sound as usize])).collect()
     }
@@ -672,7 +670,7 @@ mod tests {
     }
 
     #[test]
-    fn half_speed_runs_across_barlines_from_each_signature_change_as_reapers_does() {
+    fn half_speed_runs_across_barlines_from_each_signature_change() {
         let in_sig = |num: u32, pattern: &str, len: f64| {
             let map = TempoMap::new(crate::Tempo::new(120.0, num, 4));
             let src = own(pattern, ClickSpeed::Half);
@@ -692,7 +690,7 @@ mod tests {
         assert_eq!(at_qn(&src.clicks(&item(src.clone(), 0.25, 2.0), &map, 0.0, 100.0)), [(2.0, 'A'), (4.0, 'C')], "an item's place doesn't move the count");
     }
 
-    /// Where REAPER 7.86 starts again each measure (and garbles it), half speed at its own tempo
+    /// At its own tempo, a half-speed click source
     /// carries on every two beats across measures, counting the pattern as following the tempo
     /// does.
     #[test]
@@ -738,7 +736,7 @@ mod tests {
     }
 
     #[test]
-    fn tones_are_reapers_frame_for_frame() {
+    fn tones_are_rpp_frame_for_frame() {
         let tone = |hz: f32, shape: ClickShape, ms: f32| {
             let mut s = ClickSource { shape, length_ms: ms, ..Default::default() };
             s.sounds[0].pitch_hz = hz;

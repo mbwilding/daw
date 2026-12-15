@@ -41,7 +41,7 @@ struct Want {
 
 /// The picture `frames` shows at `secs` as the Video panel draws it: at its own size, or, when
 /// the project resizes to its preferred size, in a black frame of that shape (up to
-/// [`MONITOR_MAX`]) placed as a render places it, as REAPER's video window shows it.
+/// [`MONITOR_MAX`]) placed as a render places it, as the video window shows it.
 fn monitor_image(frames: &mut Frames, secs: f64, look: Look) -> Option<daw_media::Image> {
     frames.smooth = look.smooth;
     let Some(((bw, bh), _)) = look.resize else { return frames.at(secs, largest(&frames.info)) };
@@ -224,8 +224,8 @@ fn strip(path: &Path) -> Option<Strip> {
 
 /// Write `audio`, rendered from `start` seconds into the project, as video with the timeline's
 /// pictures from there on, at `video`'s size and frame rate. Each picture goes into the frame
-/// as REAPER renders it: through the project's preferred size first when the project resizes to
-/// it, then fitted with black bars or stretched as `video` says.
+/// at the project's preferred size first when project resizing is enabled,
+/// then with letterboxing or stretching according to `video`.
 pub fn render(project: &Project, video: &VideoSpec, rate: u32, audio: &[f32], path: &Path, start: f64, progress: impl FnMut(f32)) -> Result<(), String> {
     let size = video.size();
     let (num, den) = video.fps_ratio();
@@ -276,12 +276,12 @@ pub fn render(project: &Project, video: &VideoSpec, rate: u32, audio: &[f32], pa
     .map_err(|e| e.to_string())
 }
 
-/// Where a render's video size and frame rate can be taken from, as REAPER's video settings
+/// Where a render's video size and frame rate can be taken from, as the video settings
 /// menu offers, and the timeline's largest as well.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum VideoFrom {
-    /// The picture showing at the edit cursor, as REAPER's "Get width/height/framerate from
+    /// The picture showing at the edit cursor, as the "Get width/height/framerate from
     /// current video item".
     Cursor,
     /// The project's preferred video size (0 × 0 when unset) and its frame rate.
@@ -355,7 +355,7 @@ mod tests {
     }
 
     #[test]
-    fn renders_take_reapers_size_rate_and_fitting_and_fill_from_where_its_menu_says() {
+    fn renders_take_rpp_size_rate_and_fitting_and_fill_from_where_its_menu_says() {
         let dir = daw_core::scratch::path("daw-ui-video-fit");
         std::fs::create_dir_all(&dir).unwrap();
         let (wide, square, out) = (dir.join("wide.mp4"), dir.join("square.mp4"), dir.join("out.mp4"));
@@ -368,7 +368,7 @@ mod tests {
         let mut t = p.new_track();
         t.items.push(Item::audio(&square, 2.0, 2.0));
         p.tracks.push(t);
-        assert_eq!(video_from(&p, 3.0, VideoFrom::Cursor), Some(((120, 90), Some(50.0))), "the picture at the edit cursor, as REAPER's current video item");
+        assert_eq!(video_from(&p, 3.0, VideoFrom::Cursor), Some(((120, 90), Some(50.0))), "the picture at the edit cursor,");
         assert_eq!(video_from(&p, 9.0, VideoFrom::Cursor), None, "nothing at the cursor leaves the settings alone");
         assert_eq!(video_from(&p, 0.0, VideoFrom::Project), Some(((0, 0), Some(30.0))), "no preferred size, and the project frame rate");
         assert_eq!(video_from(&p, 0.0, VideoFrom::Timeline), Some(((160, 90), Some(50.0))), "the largest picture and the highest rate, from different videos");
@@ -385,7 +385,7 @@ mod tests {
         p.video = daw_core::video::ProjectVideo { size: Some((64, 64)), resize_output: true, ..Default::default() };
         render(&p, &spec(128, 96, 25.0), 48_000, &audio, &out, 0.0, |_| {}).unwrap();
         let mut f = Frames::open(&out).unwrap();
-        assert!(black(at(&mut f, 1.0, 6, 48)) && black(at(&mut f, 1.0, 64, 12)) && reddish(at(&mut f, 1.0, 64, 48)), "through a square preferred size first, it windowboxes as REAPER's does");
+        assert!(black(at(&mut f, 1.0, 6, 48)) && black(at(&mut f, 1.0, 64, 12)) && reddish(at(&mut f, 1.0, 64, 48)), "through a square preferred size first, it windowboxes by default");
         p.video.top_covers = false;
         let mut t = p.new_track();
         t.items.push(Item::audio(&square, 0.0, 2.0));
@@ -422,7 +422,7 @@ mod tests {
         assert_eq!(m.pixels.size(), (160, 90));
         p.video = daw_core::video::ProjectVideo { size: Some((64, 64)), resize_output: true, ..Default::default() };
         m.show_now(&p, 2.0);
-        assert_eq!(m.pixels.size(), (64, 64), "the panel shows the frame at the preferred size, as REAPER's video window does");
+        assert_eq!(m.pixels.size(), (64, 64), "the panel shows the frame at the preferred size,");
         let px = |m: &Monitor, x: u32, y: u32| {
             let (w, _) = m.pixels.size();
             let rgba = m.pixels.rgba();

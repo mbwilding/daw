@@ -1,4 +1,4 @@
-//! REAPER's JS effects (JSFX), in pure Rust: the file format, the EEL2 language compiled once
+//! the JS effects (JSFX), in pure Rust: the file format, the EEL2 language compiled once
 //! into a tree of nodes, and a machine to run it that never allocates once made.
 
 mod compile;
@@ -48,10 +48,10 @@ pub fn header(text: &str) -> Option<Header> {
     (!h.desc.is_empty()).then_some(h)
 }
 
-/// REAPER's Effects folder, when it's installed: only tests look there, to check its effects
+/// the Effects folder, when it's installed: only tests look there, to check its effects
 /// run here.
 #[cfg(test)]
-pub(crate) fn reaper_effects() -> Option<std::path::PathBuf> {
+pub(crate) fn installed_jsfx() -> Option<std::path::PathBuf> {
     let env = |n: &str| std::env::var_os(n).filter(|v| !v.is_empty()).map(std::path::PathBuf::from);
     let dir = if cfg!(windows) {
         env("APPDATA").map(|a| a.join("REAPER"))

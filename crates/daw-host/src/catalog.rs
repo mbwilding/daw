@@ -129,7 +129,7 @@ impl Catalog {
     }
 
     /// The plugin a project refers to, by ID in the catalog or at its saved path.
-    /// JS effects match their path whatever its case, as REAPER on Windows and macOS does, and
+    /// JS effects match their path whatever its case, as the host on Windows and macOS does, and
     /// one missing from the catalog is looked for under each Effects folder.
     pub fn resolve(&self, format: Format, r: &daw_core::PluginRef) -> Option<PluginInfo> {
         // A project may still reference a library which crashed the isolated scanner.

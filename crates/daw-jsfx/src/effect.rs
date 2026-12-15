@@ -9,13 +9,13 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicU64;
 use std::sync::{Arc, Mutex, Weak};
 
-/// REAPER's memory size, in slots.
+/// the memory size, in slots.
 pub const MEMORY: usize = 8 << 20;
 const MEMORY_MAX: usize = 32 << 20;
 /// The size of `gmem[]`, the default one and a named one.
 const GMEM: usize = 1 << 20;
 const GMEM_NAMED: usize = 8 << 20;
-/// What REAPER adds to every input sample unless `ext_nodenorm` is set, so silence never
+/// What the host adds to every input sample unless `ext_nodenorm` is set, so silence never
 /// reaches a filter as an exact zero.
 const DENORMAL_LIFT: f64 = 1e-30;
 /// The most channels an effect has, `spl0` to `spl63`.
@@ -206,7 +206,7 @@ impl Program {
     }
 }
 
-/// The files in a folder, sorted as REAPER lists them for a file slider.
+/// The files in a folder, sorted as the host lists them for a file slider.
 fn list(dir: &Path) -> Vec<String> {
     let mut out: Vec<String> = std::fs::read_dir(dir).map(|r| r.flatten().filter(|e| e.path().is_file()).map(|e| e.file_name().to_string_lossy().into_owned()).collect()).unwrap_or_default();
     out.sort_by_key(|n| n.to_lowercase());

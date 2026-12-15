@@ -1,6 +1,6 @@
-//! Transients in audio items, as REAPER's transient detection settings and the kind of sound
-//! say: found at once for a short item and on a thread for a long one, kept by source span and
-//! settings, and used by stretch markers, Tab to transient and dynamic split.
+//! Transient detection runs immediately for short items and on a worker
+//! for long ones. Results are cached by source span and detection
+//! settings for stretch markers, transient navigation and dynamic splitting.
 
 use crate::app::State;
 use crate::media::ItemRef;
@@ -387,8 +387,8 @@ impl State {
         self.selected.and_then(|t| self.project.track(t)).map_or_else(Vec::new, |t| t.items.iter().filter(|i| i.audio_path().is_some()).map(|i| i.id).collect())
     }
 
-    /// Move the edit cursor to the next transient in the items, or the one before, as REAPER's
-    /// Tab and Shift+Tab do.
+    /// Move the edit cursor to the next or previous transient
+    /// with Tab or Shift+Tab.
     pub fn tab_transient(&mut self, forward: bool) {
         let ids = self.transient_items();
         if ids.is_empty() {
@@ -450,7 +450,7 @@ impl State {
     }
 
     /// Split the picked audio items at their transients and where a gate opens and closes, or
-    /// mark them there with stretch markers or transient guides, as REAPER's dynamic split does,
+    /// mark them there with stretch markers or transient guides, as the dynamic split does,
     /// and make a chromatic MIDI item of the slices, with a sampler playing them, when asked.
     /// Makes nothing while transients are still being found.
     pub fn dynamic_split(&mut self) -> Result<SplitDone, String> {
@@ -563,7 +563,7 @@ impl State {
     }
 
     /// A new track below `below` with a MIDI item holding a note for each of `slices`, going up
-    /// the chromatic scale as REAPER's "Create chromatic MIDI item from slices" does, and, when
+    /// the chromatic scale as the "Create chromatic MIDI item from slices" does, and, when
     /// `sampler` is set and they all play one file, a Synthesizer slicing that file so each note
     /// plays its slice. Gives the edits, the new track and whether it got the sampler.
     fn slice_track(&mut self, mut slices: Vec<Slice>, below: TrackId, sampler: bool) -> (Vec<Edit>, Option<TrackId>, bool) {
@@ -644,7 +644,7 @@ impl State {
         self.split_preview.as_ref()?.items.iter().find(|(i, _, _)| *i == id).map(|(_, at, spans)| (at.as_slice(), spans.as_slice()))
     }
 
-    /// Mark item `r` with a transient guide at each of its transients, as REAPER's "Calculate
+    /// Mark item `r` with a transient guide at each of its transients, as the "Calculate
     /// transient guides" does, or clear them.
     pub fn transient_guides(&mut self, r: ItemRef, add: bool) -> Result<(), String> {
         let id = self.item(r).ok_or("no item there")?.id;

@@ -1,4 +1,4 @@
-//! A channel strip's gain stage, as REAPER lays it out: volume, then pan by the track's pan
+//! A channel strip's gain stage: volume, then pan by the track's pan
 //! mode and law, then polarity, all folded into one matrix the engine multiplies by. Also the
 //! master's mono modes and how a strip's meter reads.
 
@@ -46,11 +46,11 @@ pub enum PanMode {
     Stereo,
     /// Each side has a pan of its own.
     Dual,
-    /// REAPER balance with width before the balance control.
+    /// Balance with width before the balance control.
     ModernBalance,
     /// Width precedes independently applied static and automated balances.
     LegacyBalance,
-    /// REAPER stereo pan moves the image towards mono at either extreme.
+    /// Stereo pan moves the image towards mono at either extreme.
     StereoPan,
 }
 

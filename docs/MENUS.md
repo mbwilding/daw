@@ -1,38 +1,44 @@
-# Menus
+# Menu and command reference
 
-Where every command, option and right click menu lives, laid out after REAPER 7's: the same menus in much the same order, Preferences pages for the app's own settings, and Project settings for what is saved with the project. Each row gives the command's id (its `Cmd`), which keys bind to, the action list finds, macros record and MCP's `command` tool runs. A test reads every id in this file's tables and fails when one isn't a command; ids marked (local) belong to the menu they're in. Ids written as `name-{n}` stand for a family of them, one per marker, port, take or file.
+Use **Options > Search settings** to find preferences and project settings. Preferences apply across projects. Project settings travel with the saved file. For commands and key bindings, open the action list.
 
-Conventions, everywhere:
+Tables pair menu labels with command IDs. The MCP `command` tool accepts these IDs. Entries marked **local** belong to the current menu. Replace `{n}` with the relevant marker, port, take or file number. The menu tests in `crates/daw-ui/src/views/menus.rs` check that documented command IDs parse.
 
-- An item that opens a window ends with an ellipsis (…).
-- A tick shows an option that is on, or the choice made in a list.
-- Separators split groups; no menu starts or ends with one or has two together, and no submenu is empty (a test checks).
-- Names are plain words in sentence case, the same word for the same thing everywhere: "Remove" for taking something out of the project, "Insert" for putting something new in, "Show" for a view toggle.
-- Shortcuts show beside each item as they are bound now.
+A check mark shows the active choice. An ellipsis indicates another step, such as choosing a file. Available items and shortcuts depend on the current selection and key bindings.
 
 ## Main menus
 
-The menu bar, left to right. In a narrow window they fold into one menu, so every id appears once across them.
+In narrow windows, open the menu button to find commands that no longer fit on the menu bar.
 
 ### File
 
 | Item | Cmd |
 | --- | --- |
 | New project | `new` |
+| New project tab | `new-project-tab` |
+| Close project tab | `close-project-tab` |
+| Next project tab | `next-project-tab` |
+| Previous project tab | `prev-project-tab` |
 | Open project… | `open` |
+| Open project in new tab… | `open-project-tab` |
+| Open previous save as copy… | `open-version` |
 | Open the example song | `example` |
 | Recent projects > Each recent project | `recent-{n}` |
 | Recent projects > Clear recent projects | `recent-clear` |
 | Find missing media… | `find-missing` |
 | Import report… | `import-report` |
 | Import settings… | `import-settings` |
-| Recover unsaved changes | `recover` |
-| Discard unsaved changes from last time | `discard-recovery` |
+| Plugin status… | `plugin-status` |
+| Recover projects > Latest copy | `recover` |
+| Recover projects > Other copies | `recover-copy-{n}` |
+| Recover projects > Discard latest copy | `discard-recovery` |
 | Save project | `save` |
 | Save project as… | `save-as` |
+| Save new version | `save-new-version` |
 | Project settings… | `project-settings` |
 | Project notes… | `project-notes` |
 | Render… | `render` |
+| Show render progress | `render-window` |
 | Queued renders (n) > Render all (n) | `render-queue` |
 | Queued renders (n) > Clear the queue | `render-queue-clear` |
 | Region render matrix… | `render-matrix` |
@@ -104,7 +110,7 @@ The menu bar, left to right. In a narrow window they fold into one menu, so ever
 | MIDI names, text and lyrics > Lyrics > Import lyrics from file… | `lyrics-load` |
 | MIDI names, text and lyrics > Lyrics > Copy lyrics | `lyrics-copy` |
 | MIDI names, text and lyrics > Lyrics > Export lyrics to file… | `lyrics-save` |
-| MIDI names, text and lyrics > Lyrics > Import track lyrics… (REAPER's track lyrics file) | `lyrics-import-track` |
+| MIDI names, text and lyrics > Lyrics > Import track lyrics… (the track lyrics file) | `lyrics-import-track` |
 | MIDI names, text and lyrics > Lyrics > Export track lyrics… | `lyrics-export-track` |
 | MIDI names, text and lyrics > Insert text event at edit cursor > Text | `midi-text-text` |
 | MIDI names, text and lyrics > Insert text event at edit cursor > Lyric | `midi-text-lyric` |
@@ -120,22 +126,30 @@ The menu bar, left to right. In a narrow window they fold into one menu, so ever
 
 ### View
 
+Use the star and Audition controls inside the Media browser (`favorite-folder` and `auto-audition`). Monitor FX apply to hardware outputs and stay out of offline renders.
+
 | Item | Cmd |
 | --- | --- |
 | Master track (Ctrl+Alt+M) | `toggle-master-track` |
+| Track previews > Master audio | `toggle-master-audio-preview` |
+| Track previews > Master MIDI | `toggle-master-midi-preview` |
+| Track previews > Parent audio | `toggle-parent-audio-preview` |
+| Track previews > Parent MIDI | `toggle-parent-midi-preview` |
 | Tempo track | `toggle-tempo` |
 | Track colors | `toggle-track-colors` |
 | Media browser | `toggle-browser` |
-| Media browser > Favorite current folder | `favorite-folder` |
-| Media browser > Audition | `auto-audition` |
-| Bottom panel | `toggle-dock` |
-| Bottom panel shows > Mixer | `dock-mixer` |
-| Bottom panel shows > Analyzer | `dock-analyzer` |
-| Bottom panel shows > Video | `dock-video` |
-| Bottom panel shows > Script panels | `dock-scripts` |
-| Bottom panel shows > Track groups | `dock-groups` |
-| Bottom panel shows > Routing matrix | `dock-matrix` |
-| Bottom panel shows > Console | `dock-console` |
+| Open tools in separate windows | `separate-panels` |
+| Bottom panel or Docked mixer | `toggle-dock` |
+| Panels > FX Chain | `dock-fx` |
+| Panels > MIDI editor | `dock-midi` |
+| Panels > Performance | `dock-performance` |
+| Panels > Mixer | `dock-mixer` |
+| Panels > Analyzer | `dock-analyzer` |
+| Panels > Video | `dock-video` |
+| Panels > Script panels | `dock-scripts` |
+| Panels > Track groups | `dock-groups` |
+| Panels > Routing matrix | `dock-matrix` |
+| Panels > Console (debug builds) | `dock-console` |
 | Panels in windows > Mixer | `float-mixer` |
 | Panels in windows > MIDI Editor | `float-midi` |
 | Panels in windows > FX Chain | `float-fx` |
@@ -350,7 +364,7 @@ The menu bar, left to right. In a narrow window they fold into one menu, so ever
 | FX > Chain oversampling > 4x | `fx-oversample-4x` |
 | FX > Chain oversampling > 8x | `fx-oversample-8x` |
 | FX > Chain oversampling > 16x | `fx-oversample-16x` |
-| FX > FX chain > (REAPER's FX chain menu, as the effect block's below) | |
+| FX > FX chain > (the FX chain menu, as the effect block's below) | |
 | Mute and solo > Mute | `mute` |
 | Mute and solo > Mute for me only | `listen-mute` |
 | Mute and solo > Solo | `solo` |
@@ -384,6 +398,7 @@ The menu bar, left to right. In a narrow window they fold into one menu, so ever
 | Master track > Master automation mode > Touch | `master-auto-mode-touch` |
 | Master track > Master automation mode > Latch | `master-auto-mode-latch` |
 | Master track > Master automation mode > Write | `master-auto-mode-write` |
+| Master track > Monitor FX… | `monitor-fx` |
 | Master track > Master outputs and levels… | `master-io` |
 | Master track > Master outputs > Each pair of device outputs | `master-out-{n}` |
 
@@ -678,7 +693,7 @@ Control surfaces, kept in this machine's settings. Each surface added gets its o
 | Device port (OSC), a field | `surface-{n}-send:{port}` |
 | Pattern > Default (built in) (OSC) | `surface-{n}-pattern-default` |
 | Pattern > each pattern in the `osc` folder (OSC) | `surface-{n}-pattern:{name}` |
-| Import a REAPER pattern (.ReaperOSC)… (OSC) | `surface-{n}-import` |
+| Import an OSC pattern (.ReaperOSC)… (OSC) | `surface-{n}-import` |
 | Open the OSC patterns folder (OSC) | `surfaces-osc-folder` |
 | Tracks and parameters at once (OSC) | `surface-{n}-size-{tracks}` |
 | Allow other machines on the network (web) | `surface-{n}-lan` |
@@ -708,7 +723,8 @@ Generate missing previews skips saved images. Right-click a plugin in the FX pic
 | Option | Cmd |
 | --- | --- |
 | VST2 / VST3 and CLAP paths | Preferences > Plug-ins, also available from FX search |
-| Rescan plugins | `rescan-plugins` |
+| Scan for new plugins | `scan-new-plugins` |
+| Rescan all plugins | `rescan-plugins` |
 | Retry failed | `retry-failed-plugins` |
 | Import settings from another DAW… | `import-settings` |
 | Generate missing previews | `plugin-pictures` |
@@ -718,7 +734,7 @@ Generate missing previews skips saved images. Right-click a plugin in the FX pic
 
 ### Video
 
-REAPER's video window options, which it keeps per machine; also the Video panel's right click menu, as REAPER's video window's.
+Video window preferences apply to this installation. Right-click the Video panel to change them.
 
 | Option | Cmd |
 | --- | --- |
@@ -800,9 +816,9 @@ File > Project settings… (`project-settings`, Alt+Enter). Saved with the proje
 | Gamut > BT.709 (HDTV) | `video-gamut-bt709` |
 | Gamut > BT.2020 (UHDTV) | `video-gamut-bt2020` |
 
-## Right click menus
+## Context menus
 
-What a right click offers, by where it lands. The track header's menu is the Track menu and the transport buttons' menu is the Transport menu, as in REAPER. Other right clicks:
+What a right click offers, by where it lands. The track header's menu is the Track menu and the transport buttons' menu is the Transport menu. Other right clicks:
 
 | Where | What it opens |
 | --- | --- |
@@ -818,12 +834,12 @@ What a right click offers, by where it lands. The track header's menu is the Tra
 | Pan knob | Pan mode and pan law |
 | Meter or peak readout | Pre or post fader, peak or RMS, reset peaks |
 | Fade handle | Fade shape |
-| Effect block | REAPER's FX chain menu, below |
+| Effect block | the FX chain menu, below |
 | Docked tab | Open in a window |
 | Video panel | The video window's options, as Preferences > Video |
 | Piano roll notes | MIDI notes, as Edit > MIDI notes |
 | Piano roll lane picker | The lane shown, below |
-| Piano roll CC lane | REAPER's CC lane menu, below |
+| Piano roll CC lane | the CC lane menu, below |
 | Automation item | Below |
 
 ### Track empty space
@@ -873,6 +889,7 @@ The Track menu, then:
 | Master automation mode > Touch | `master-auto-mode-touch` |
 | Master automation mode > Latch | `master-auto-mode-latch` |
 | Master automation mode > Write | `master-auto-mode-write` |
+| Monitor FX… | `monitor-fx` |
 | Master outputs and levels… | `master-io` |
 | Master outputs > Each pair of device outputs | `master-out-{n}` |
 | Show master track in track control panel | `toggle-master-track` |
@@ -887,6 +904,7 @@ The Track menu, then:
 | Master automation mode > Touch | `master-auto-mode-touch` |
 | Master automation mode > Latch | `master-auto-mode-latch` |
 | Master automation mode > Write | `master-auto-mode-write` |
+| Monitor FX… | `monitor-fx` |
 | Master outputs and levels… | `master-io` |
 | Master outputs > Each pair of device outputs | `master-out-{n}` |
 | Show master track in track control panel | `toggle-master-track` |
@@ -1145,7 +1163,7 @@ The Track menu, then:
 
 ### Effect block
 
-In the order of REAPER 7.86's FX chain menu, with what only a graph of blocks has beside it. The same commands, less the block's own, are under Track > FX > FX chain, acting on the effect the FX tab shows. On a picked block the keys REAPER's FX chain window gives them work too: Ctrl+R, Shift+A, Ctrl+S, Ctrl+Shift+C, Ctrl+C, Ctrl+X, Ctrl+V, Delete, Shift+Delete, Ctrl+B and Ctrl+Alt+B. Ctrl-dragging a block onto a cable copies it there; Enter or a double click on a container shows its effects.
+In the order of the FX chain menu, with what only a graph of blocks has beside it. The same commands, less the block's own, are under Track > FX > FX chain, acting on the effect the FX tab shows. On a picked block the keys the FX chain window gives them work too: Ctrl+R, Shift+A, Ctrl+S, Ctrl+Shift+C, Ctrl+C, Ctrl+X, Ctrl+V, Delete, Shift+Delete, Ctrl+B and Ctrl+Alt+B. Ctrl-dragging a block onto a cable copies it there; Enter or a double click on a container shows its effects.
 
 Hover over a cable to see its controls. The inline **+** inserts an effect in series. The violet **+** splits the signal at the cable's source and sends a new path to **Out**, leaving the original path intact. To mix back in before the next effect, right-click the block and choose **Add FX in parallel with this**.
 
@@ -1181,7 +1199,7 @@ Hover over a cable to see its controls. The inline **+** inserts an effect in se
 | Show embedded UI in TCP | `fx-embed-tcp` |
 | Show embedded UI in MCP | `fx-embed-mcp` |
 | Chain PDC mode > Per-chain compensation | `fx-pdc-chain` |
-| Chain PDC mode > Per-FX compensation (classic REAPER 1.0-6.19) | `fx-pdc-fx` |
+| Chain PDC mode > Per-FX compensation (classic versions 1.0-6.19) | `fx-pdc-fx` |
 | Chain PDC mode > Ignore plug-in delay | `fx-pdc-ignore` |
 | Chain PDC mode > Hardware output compensation (master track only) | `fx-pdc-hardware` |
 | Chain oversampling | `os-all` (local) |
@@ -1193,7 +1211,7 @@ Hover over a cable to see its controls. The inline **+** inserts an effect in se
 
 ### Piano roll CC lane
 
-As REAPER 7.86's CC lane menu.
+As the CC lane menu.
 
 | Item | Cmd |
 | --- | --- |
@@ -1272,24 +1290,3 @@ Every dialog is laid out the same way: a title, its controls, then a footer with
 | People | Collaborate > People… (`collab-people`) | Copy; Play for everyone, End session or Leave, Close |
 | Lyrics, note names and text | Edit > MIDI names, text and lyrics | Cancel, OK |
 | About daw | Help > About daw (`about`) | Copy build details; Close |
-
-## What moved, and why
-
-- **Item menu.** Item commands left Edit for their own Item menu, as REAPER's: Item settings (mute, loop source, lock, loop section, preserve pitch, reverse, timebase), then group, take, processing, stretch markers, pitch and lanes. The item's right click menu follows the same order.
-- **Preferences.** The app's own settings left the menus for a searchable Preferences window with REAPER's pages: General (file type, recent projects), Project (item loop defaults, which was its own dialog), Audio (device, driver, metronome), Recording (count in, pre-roll), Editing behavior (edge limits, transients, grouping matches), Mouse modifiers (was View > Mouse modifiers), Appearance (theme, colors, interface size, effects, was View), Plug-ins (rescan, pictures, the modulation flow's options) and Video (the video window's options, also its right click menu).
-- **Project settings.** Sample rate, frame rate, video, timebases, follow tempo, default pan law and solo behavior left Options for File > Project settings…, as REAPER keeps them.
-- **Options** keeps what REAPER's does: record mode, auto-crossfade, ripple, grouping, snap and grid, metronome, themes and Preferences.
-- **Track menu.** Track options gathered into submenus in REAPER's order: lanes and spacers, meters, pan, timebase, automation, routing, FX, mute and solo, where it shows, then the master track (its automation and outputs, which were in Options).
-- **Actions** holds scripts and JS effect code beside custom actions, as REAPER keeps ReaScripts there.
-- **View** holds the panels, layouts, the mixer's layout, the effect editor's options and zoom.
-- **Help** gains Copy build details.
-- **New right click menus**: an automation lane's head (insert an automation item, bypass, clear or remove the envelope), the mixer's empty space and master strip, and the transport buttons. The ruler gained the time selection, markers and regions, as REAPER's.
-
-## Where we differ from REAPER
-
-- **Changes apply as you make them.** Preferences, Project settings and Item properties have OK and Cancel but no Apply: every change is heard and seen at once, OK keeps it and Cancel takes it back (as one undo step for the project). REAPER's Apply exists because its dialogs don't apply live.
-- **The audio device keeps its own window.** Opening a device takes a moment and can fail, so its settings are a draft applied together with Apply, reached from Preferences > Audio, rather than a page that reopens the device on every change.
-- **A Transport menu.** REAPER keeps transport commands in the transport's right click menu only; the same menu is also in the menu bar here, so it can be found without knowing to right click.
-- **A Collaborate menu**, for sessions, which REAPER doesn't have.
-- **Fewer Preferences pages.** Pages appear only for settings the app has: there are no Media, MIDI or Rendering pages yet, as render settings live in the Render window and MIDI devices in the audio device window.
-- **Help > Copy build details** copies the version, commit, build date and profile, Rust version and target for a bug report, which REAPER's About only shows.

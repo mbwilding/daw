@@ -1,14 +1,14 @@
-//! Mackie Control Universal and its extender, behaving as REAPER's surfaces of those names.
+//! Mackie Control Universal and its extender.
 //!
 //! The protocol is Mackie's own, published with the MCU and spoken by many controllers: notes
 //! on channel 1 are buttons (velocity 127 pressed, 0 let go) and their LEDs, pitch bend on
 //! channels 1 to 9 the motor faders, CC 16 to 23 the V-pots (bit 6 the way, the rest how far)
 //! and CC 48 to 55 their LED rings, CC 60 the jog wheel, CC 64 to 75 the time and assignment
 //! displays, channel pressure the meters, and SysEx under `F0 00 00 66 14` (`15` for the
-//! extender) the two-line display and the meters' mode. What each button does follows REAPER's
-//! csurf_mcu, from its SDK (LGPL); the code is our own (docs/LICENSING.md says more).
+//! extender) the two-line display and the meters' mode. Button assignments follow
+//! the SDK's csurf_mcu (LGPL). The implementation is our own. See docs/LICENSING.md.
 //!
-//! Where REAPER leaves a button to its action list, ours does something useful instead: Send
+//! Some buttons also have default actions. Send
 //! steps the V-pots through each track's sends, Plug-in turns them over to the selected
 //! track's focused effect, and EQ to its first EQ. Any button can be mapped to a command.
 
@@ -72,7 +72,7 @@ const DIGITS: u8 = 0x40;
 
 const LCD: u8 = 0x12;
 const METER_MODE: u8 = 0x20;
-/// What REAPER sends to leave the device as it was.
+/// Messages that restore the device to its previous state.
 const RESET: u8 = 0x08;
 /// What the device sends when it starts or is reset.
 const WOKE: u8 = 0x01;
@@ -82,7 +82,7 @@ const BLINK: u8 = 0x01;
 /// A ring's LEDs filling from the left, rather than a single dot.
 const RING_WRAP: u8 = 0x20;
 
-/// How soon a second press counts as a double press, as REAPER's 250 ms.
+/// Maximum interval between presses for a double press.
 const DOUBLE: f64 = 0.25;
 /// How often a held arrow repeats.
 const REPEAT: f64 = 0.1;
@@ -91,7 +91,7 @@ const SAVE_LIT: f64 = 1.0;
 const UNDO_LIT: f64 = 0.15;
 /// How long after a fader is moved untouched it's put back.
 const REPOSITION: f64 = 0.25;
-/// The quietest level the meters show, in dB, and how fast REAPER reckons they fall.
+/// Meter floor in dB and decay rate.
 const VU_BOTTOM: f32 = 70.0;
 const VU_FALL: f32 = VU_BOTTOM / 1.4;
 /// How far a V-pot step moves a fader or send, and a parameter, of its travel.
@@ -405,8 +405,8 @@ impl Mackie {
         self.lcd = Some(lcd);
     }
 
-    /// The meters, as REAPER drives them: a level goes when it reaches the one the device is
-    /// showing as it falls, so the device's own fall carries it between.
+    /// Send a level when it catches up to the device's falling meter.
+    /// Between updates the device handles decay.
     fn show_meters(&mut self, view: &View, out: &mut Out) {
         let fall = if self.meters_at > 0.0 { VU_FALL * (self.now - self.meters_at) as f32 } else { 0.0 };
         self.meters_at = self.now;
@@ -478,7 +478,7 @@ impl Mackie {
     }
 }
 
-/// The time display's ten characters, left to right, as REAPER fills a Mackie's: bars, beats
+/// The ten-character time display, from left to right. Show bars, beats
 /// and thousandths of a beat, or the transport's second clock (hours, minutes, seconds and
 /// milliseconds; seconds; samples; timecode; or frames). Blanks are spaces.
 pub(super) fn clock(t: &Transport, at: &Position, beats: bool) -> [u8; 10] {
@@ -534,7 +534,7 @@ fn to14(at: f32) -> u16 {
     (at.clamp(0.0, 1.0) * 16383.0).round() as u16
 }
 
-/// A ring showing a single dot at `at` of the way round, as REAPER draws pans.
+/// Show pan as a single dot at position `at` around the ring.
 fn dot(at: f32) -> u8 {
     1 + (((at.clamp(0.0, 1.0) * 127.0).round() as u32 * 11) >> 7) as u8
 }

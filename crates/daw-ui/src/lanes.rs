@@ -6,7 +6,7 @@ use crate::media::ItemRef;
 use daw_core::project::{FixedLanes, LaneRecord};
 use daw_core::{Edit, TrackId};
 
-/// One of a fixed lane track's switches from REAPER's lane settings.
+/// One of a fixed lane track's switches from the lane settings.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LaneOption {
     AutoRemove,
@@ -229,7 +229,7 @@ mod tests {
     }
 
     #[test]
-    fn dropping_a_reaper_project_opens_it() {
+    fn dropping_a_rpp_project_opens_it() {
         let dir = daw_core::scratch::path("daw-drop");
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("song.rpp");

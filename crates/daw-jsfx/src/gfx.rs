@@ -1,4 +1,4 @@
-//! `@gfx` drawing: the `gfx_*` functions over RGBA images, rasterized here as REAPER's LICE
+//! `@gfx` drawing: the `gfx_*` functions over RGBA images, rasterized here as the LICE
 //! draws them. It runs on the UI thread, never the audio thread: a machine without a [`Gfx`]
 //! draws nothing.
 
@@ -593,7 +593,7 @@ pub fn menu_items(s: &str) -> Vec<MenuItem> {
     out
 }
 
-/// Pack a key's name as REAPER does, its bytes high to low: `'left'` and the rest.
+/// Pack a key's name as the host does, its bytes high to low: `'left'` and the rest.
 pub const fn key(name: &str) -> u32 {
     let b = name.as_bytes();
     let mut v = 0u32;

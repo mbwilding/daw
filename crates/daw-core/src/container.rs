@@ -1,5 +1,5 @@
-//! REAPER 7's FX containers: a slot holding a chain of its own, with its own channel count,
-//! pins into and out of it, wet and bypass, and the chain options REAPER keeps per chain.
+//! An FX container is a slot holding a chain of its own, with its own channel count,
+//! input and output pins, wet level, bypass and per-chain options.
 //! The engine plays a chain with containers as one routed graph, [`playable`] working it out:
 //! what's inside hears the container's input through its input pins, and what it plays goes
 //! back through its output pins, mixed with what it heard by its wet.
@@ -10,7 +10,7 @@ use crate::project::FxSlot;
 use serde::{Deserialize, Serialize};
 use std::borrow::Cow;
 
-/// How deep containers nest, as REAPER limits them.
+/// How deep containers nest.
 pub const MAX_DEPTH: usize = 16;
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
@@ -24,14 +24,14 @@ pub struct Container {
     pub channels: u8,
 }
 
-/// A chain's plugin delay compensation, as REAPER's "Chain PDC mode".
+/// A chain's plugin delay compensation.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum PdcMode {
-    /// The chain's whole latency is made up for at once, REAPER's default.
+    /// Compensate for the whole chain's latency at once (default).
     #[default]
     PerChain,
-    /// REAPER 1.0 to 6.19's way, each effect's latency made up for in turn. It sounds the same
+    /// Classic mode compensates for each effect's latency in turn. It sounds the same
     /// here, since latency is never rounded up to the block.
     PerFx,
     /// The chain's latency isn't made up for: it plays that much late.
@@ -47,7 +47,7 @@ impl PdcMode {
     pub fn label(self) -> &'static str {
         match self {
             PdcMode::PerChain => "Per-chain compensation",
-            PdcMode::PerFx => "Per-FX compensation (classic REAPER 1.0-6.19)",
+            PdcMode::PerFx => "Per-FX compensation (legacy)",
             PdcMode::Ignore => "Ignore plug-in delay",
             PdcMode::HardwareOutputs => "Hardware output compensation (master track only)",
         }
@@ -62,8 +62,8 @@ impl PdcMode {
         }
     }
 
-    /// REAPER's `PDC_OPTIONS` number: 0 classic, 1 per chain, 2 ignore, 3 hardware outputs.
-    pub fn reaper(self) -> i64 {
+    /// The `PDC_OPTIONS` number: 0 classic, 1 per chain, 2 ignore, 3 hardware outputs.
+    pub fn rpp_code(self) -> i64 {
         match self {
             PdcMode::PerFx => 0,
             PdcMode::PerChain => 1,
@@ -72,7 +72,7 @@ impl PdcMode {
         }
     }
 
-    pub fn from_reaper(n: i64) -> PdcMode {
+    pub fn from_rpp(n: i64) -> PdcMode {
         match n {
             0 => PdcMode::PerFx,
             2 => PdcMode::Ignore,
@@ -328,7 +328,7 @@ fn container(s: &FxSlot, c: &Container, heard: &[Link], at: Around, width: usize
 }
 
 /// Wrap the slots of `chain` at `picked` (indices, in order) in a new container where the
-/// first of them was, as REAPER's "Move FX to container". Returns the container's index.
+/// first of them was. Returns the container's index.
 pub fn wrap(chain: &mut Vec<FxSlot>, picked: &[usize]) -> Option<usize> {
     let first = *picked.iter().min()?;
     if picked.iter().any(|&k| k >= chain.len()) {

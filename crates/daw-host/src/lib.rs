@@ -79,7 +79,7 @@ pub struct ParamInfo {
 }
 
 impl ParamInfo {
-    /// Bind a REAPER lane once, including every repeat's underlying pattern.
+    /// Bind an imported lane once, including every repeat's underlying pattern.
     pub fn resolve_lane(&self, lane: &mut daw_core::Lane) {
         let daw_core::Target::Param { param, .. } = &mut lane.target else { return };
         if !lane.normalized { return }

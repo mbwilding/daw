@@ -874,7 +874,7 @@ impl Oversampling {
         }
     }
 
-    /// The setting for `shift` doublings, as REAPER saves its FX oversampling: 0 is off.
+    /// The setting for `shift` doublings: 0 is off.
     pub fn from_shift(shift: i64) -> Oversampling {
         Oversampling::ALL[shift.clamp(0, 5) as usize]
     }
@@ -3095,32 +3095,59 @@ const CONVOLUTION: [Param; 14] = [
     p("IR gain", -24.0, 24.0, 0.0, Unit::Db, false),
 ];
 
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
-#[allow(clippy::large_enum_variant)]
-pub enum Builtin {
-    Eq(Eq),
-    Multiband(Multiband),
-    Compressor(Compressor),
-    Gate(Gate),
-    Delay(Delay),
-    Reverb(Reverb),
-    Convolution(Convolution),
-    Limiter(Limiter),
-    Clipper(Clipper),
-    Transient(Transient),
-    Saturation(Saturation),
-    DeEsser(DeEsser),
-    Chorus(Chorus),
-    Flanger(Flanger),
-    Phaser(Phaser),
-    Shifter(Shifter),
-    Dimension(Dimension),
-    Filter(FilterFx),
-    Utility(Utility),
-    Amp(Amp),
-    Cab(Cab),
-    Tone(Tone),
-    Tuner,
+// One ordered catalog drives the app, CLAP and VST3. Keep names and order
+// stable because hosts persist plugin identifiers and projects store enum tags.
+macro_rules! builtins {
+    ($($variant:ident $(($settings:ty))? => $label:literal),+ $(,)?) => {
+        #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
+        #[allow(clippy::large_enum_variant)]
+        pub enum Builtin {
+            $($variant $(($settings))?),+
+        }
+
+        impl Builtin {
+            pub const KINDS: [&'static str; [$($label),+].len()] = [$($label),+];
+
+            pub fn new(kind: &str) -> Option<Self> {
+                match kind {
+                    $($label => Some(Self::$variant $((<$settings>::default()))?)),+,
+                    _ => None,
+                }
+            }
+
+            pub fn kind(&self) -> &'static str {
+                match self {
+                    $(Self::$variant { .. } => $label),+
+                }
+            }
+        }
+    };
+}
+
+builtins! {
+    Eq(Eq) => "EQ",
+    Multiband(Multiband) => "Multiband",
+    Compressor(Compressor) => "Compressor",
+    Gate(Gate) => "Gate",
+    Delay(Delay) => "Delay",
+    Reverb(Reverb) => "Reverb",
+    Convolution(Convolution) => "Convolution",
+    Limiter(Limiter) => "Limiter",
+    Clipper(Clipper) => "Clipper",
+    Transient(Transient) => "Transient",
+    Saturation(Saturation) => "Saturation",
+    DeEsser(DeEsser) => "De-esser",
+    Chorus(Chorus) => "Chorus",
+    Flanger(Flanger) => "Flanger",
+    Phaser(Phaser) => "Phaser",
+    Shifter(Shifter) => "Frequency shifter",
+    Dimension(Dimension) => "Dimension",
+    Filter(FilterFx) => "Filter",
+    Utility(Utility) => "Utility",
+    Amp(Amp) => "Amp",
+    Cab(Cab) => "Cab",
+    Tone(Tone) => "Tone generator",
+    Tuner => "Tuner",
 }
 
 const EQ_DYN: [Param; EQ_DYN_PARAMS] = [
@@ -3339,38 +3366,6 @@ const SAT_FILTER: [Param; 4] = [
 ];
 
 impl Builtin {
-    pub const KINDS: [&'static str; 23] = ["EQ", "Multiband", "Compressor", "Gate", "Delay", "Reverb", "Convolution", "Limiter", "Clipper", "Transient", "Saturation", "De-esser", "Chorus", "Flanger", "Phaser", "Frequency shifter", "Dimension", "Filter", "Utility", "Amp", "Cab", "Tone generator", "Tuner"];
-
-    /// A built-in by name from [`Builtin::KINDS`], at its defaults.
-    pub fn new(kind: &str) -> Option<Builtin> {
-        Some(match kind {
-            "EQ" => Builtin::Eq(Eq::default()),
-            "Multiband" => Builtin::Multiband(Multiband::default()),
-            "Compressor" => Builtin::Compressor(Compressor::default()),
-            "Gate" => Builtin::Gate(Gate::default()),
-            "Delay" => Builtin::Delay(Delay::default()),
-            "Reverb" => Builtin::Reverb(Reverb::default()),
-            "Convolution" => Builtin::Convolution(Convolution::default()),
-            "Limiter" => Builtin::Limiter(Limiter::default()),
-            "Clipper" => Builtin::Clipper(Clipper::default()),
-            "Transient" => Builtin::Transient(Transient::default()),
-            "Saturation" => Builtin::Saturation(Saturation::default()),
-            "De-esser" => Builtin::DeEsser(DeEsser::default()),
-            "Chorus" => Builtin::Chorus(Chorus::default()),
-            "Flanger" => Builtin::Flanger(Flanger::default()),
-            "Phaser" => Builtin::Phaser(Phaser::default()),
-            "Frequency shifter" => Builtin::Shifter(Shifter::default()),
-            "Dimension" => Builtin::Dimension(Dimension::default()),
-            "Filter" => Builtin::Filter(FilterFx::default()),
-            "Utility" => Builtin::Utility(Utility::default()),
-            "Tone generator" => Builtin::Tone(Tone::default()),
-            "Tuner" => Builtin::Tuner,
-            "Amp" => Builtin::Amp(Amp::default()),
-            "Cab" => Builtin::Cab(Cab::default()),
-            _ => return None,
-        })
-    }
-
     /// The gain in dB before the effect and the gain after it that the host applies, for the
     /// effects whose own processing doesn't.
     pub fn gains(&self) -> (f32, f32) {
@@ -3475,34 +3470,6 @@ impl Builtin {
             Builtin::Multiband(m) => m.lookahead_ms,
             Builtin::DeEsser(d) => d.lookahead_ms,
             _ => 0.0,
-        }
-    }
-
-    pub fn kind(&self) -> &'static str {
-        match self {
-            Builtin::Eq(_) => "EQ",
-            Builtin::Multiband(_) => "Multiband",
-            Builtin::Compressor(_) => "Compressor",
-            Builtin::Gate(_) => "Gate",
-            Builtin::Delay(_) => "Delay",
-            Builtin::Reverb(_) => "Reverb",
-            Builtin::Convolution(_) => "Convolution",
-            Builtin::Limiter(_) => "Limiter",
-            Builtin::Clipper(_) => "Clipper",
-            Builtin::Transient(_) => "Transient",
-            Builtin::Saturation(_) => "Saturation",
-            Builtin::DeEsser(_) => "De-esser",
-            Builtin::Chorus(_) => "Chorus",
-            Builtin::Flanger(_) => "Flanger",
-            Builtin::Phaser(_) => "Phaser",
-            Builtin::Shifter(_) => "Frequency shifter",
-            Builtin::Dimension(_) => "Dimension",
-            Builtin::Filter(_) => "Filter",
-            Builtin::Utility(_) => "Utility",
-            Builtin::Tone(_) => "Tone generator",
-            Builtin::Tuner => "Tuner",
-            Builtin::Amp(_) => "Amp",
-            Builtin::Cab(_) => "Cab",
         }
     }
 

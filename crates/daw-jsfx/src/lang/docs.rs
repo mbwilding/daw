@@ -147,7 +147,7 @@ pub const FUNCTIONS: &[Builtin] = &[
     f("sleep", "ms", 1, n(1), "v", "Wait a number of milliseconds, in @gfx only. This host doesn't wait."),
     f("time", "[var]", 0, n(1), "p", "The time of day in seconds. This host gives 0."),
     f("time_precise", "[var]", 0, n(1), "p", "A precise time in seconds for measuring. This host gives 0."),
-    f("extension_api", "name, ...", 1, ANY, "v*", "Call a function a REAPER extension provides. This host gives 0."),
+    f("extension_api", "name, ...", 1, ANY, "v*", "Call a function an external host extension provides. This host gives 0."),
     f("gfx_set", "r, [g], [b], [a], [mode], [dest], [a2]", 1, n(7), "vvvvvvv", "Set gfx_r, gfx_g, gfx_b, gfx_a, gfx_mode, gfx_dest and gfx_a2 at once. g and b default to r."),
     f("gfx_lineto", "x, y, [antialias]", 2, n(3), "vvv", "Draw a line from gfx_x, gfx_y to x, y and move there."),
     f("gfx_line", "x, y, x2, y2, [antialias]", 4, n(5), "vvvvv", "Draw a line from x, y to x2, y2."),

@@ -11,7 +11,7 @@ mod win32;
 mod x11;
 
 pub(crate) use crate::effect::ParamEdit;
-use crate::effect::{Kind, Watch, What};
+use crate::effect::{Audio, FileSource, Kind, Watch};
 use daw_core::TrackId;
 use daw_core::fx::Builtin;
 use daw_dsp::nam::About;
@@ -22,7 +22,7 @@ use daw_gui::kit::Gesture;
 use daw_gui::theme::{AMBER_TEXT, NAME, PANEL, SMALL, TEXT};
 use rune_plugin::{AppSpec, Cx, El, ScrollSpec, TextEdit, col, row, text};
 use std::cell::{Cell, RefCell};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::rc::Rc;
 
 #[cfg(target_os = "macos")]
@@ -43,6 +43,7 @@ const SMALLEST: (f32, f32) = (560.0, 400.0);
 /// Where an editor reads its effect's parameters, and where the changes made in it go.
 pub(crate) trait Params {
     fn kind(&self) -> &'static Kind;
+    fn processor(&self) -> Option<&crate::effect::Shared>;
     /// A count that moves whenever the values change.
     fn changes(&self) -> pace::Changes;
     /// Parameter `pos`'s plain value.
@@ -81,15 +82,15 @@ pub(crate) struct View {
     /// The parameters listening changed, with the values to put back.
     heard: Option<Vec<(usize, f64)>>,
     meters: meters::Meters,
+    tuner: daw_gui::tuner::Meter,
+    source: Option<daw_dsp::pitch::Listener>,
+    started: std::time::Instant,
     /// Something shown is still moving: draw again.
     pub(crate) busy: bool,
     popup: Option<rune_plugin::PopupMenuRequest>,
     /// When the values and meters were last brought up to date.
     ticked: Option<std::time::Instant>,
-    /// Where the capture or impulse to play is among the parameters, the built-in one played
-    /// by its key, and what a capture says about itself.
-    asset: Option<usize>,
-    file: Option<PathBuf>,
+    file: Option<std::sync::Arc<FileSource>>,
     capture: Option<Result<About, String>>,
 }
 
@@ -100,32 +101,41 @@ impl View {
         let builtin = kind.with_values(&params.template(), &values);
         let ui = FxUi::default();
         let meters = meters::Meters::new(params.rate(), ui.analyzer);
-        let asset = kind.params.iter().position(|p| matches!(p.what, What::Asset { .. }));
-        let mut v = View { params, kind, values, builtin, ui, spare: TextEdit::default(), notice: None, touched: Vec::new(), before: None, heard: None, meters, busy: false, popup: None, ticked: None, asset, file: None, capture: None };
+        let mut v = View { params, kind, values, builtin, ui, spare: TextEdit::default(), notice: None, touched: Vec::new(), before: None, heard: None, meters, tuner: Default::default(), source: None, started: std::time::Instant::now(), busy: false, popup: None, ticked: None, file: None, capture: None };
         v.follow_file();
         v
     }
 
-    /// The built-in file the asset parameter picks, by its key: none for its first choice.
-    fn file_now(&self) -> Option<PathBuf> {
-        let pos = self.asset?;
-        let v = self.values[pos];
-        let name = (v >= 0.5).then(|| self.kind.params[pos].text(v))?;
-        Some(match self.builtin {
-            Builtin::Amp(_) => daw_assets::models::key(&name),
-            _ => daw_assets::impulses::key(&name),
-        })
+    fn follow_tuner(&mut self) -> bool {
+        let tap = self.params.processor().and_then(|p| p.tuner.lock().ok()?.clone());
+        let Some(tap) = tap else { return false };
+        if !self.source.as_ref().is_some_and(|source| source.listens_to(&tap)) {
+            self.tuner.reset();
+            self.source = Some(tap.listen());
+        }
+        let source = self.source.as_ref().unwrap();
+        let t = self.started.elapsed().as_secs_f64();
+        let changed = self.tuner.analyze(440, t, source.end(), source.rate(), |from| source.samples(from));
+        self.tuner.calibrate(440, 1) || changed
     }
 
-    /// Keep the file played, and what its capture says, in step with the parameters.
     fn follow_file(&mut self) -> bool {
-        let file = self.file_now();
-        if file == self.file {
+        if !matches!(self.builtin, Builtin::Amp(_) | Builtin::Cab(_)) {
             return false;
         }
-        self.capture = file.as_deref().filter(|_| matches!(self.builtin, Builtin::Amp(_))).map(|p| {
-            let text = daw_assets::models::text(p).ok_or_else(|| format!("{} isn't built in", p.display()))?;
-            daw_dsp::nam::Model::parse(text).map(|m| About::of(&m)).map_err(|e| e.to_string())
+        let file = self.params.processor().and_then(|p| p.file());
+        match (&file, &self.file) {
+            (None, None) => return false,
+            (Some(a), Some(b)) if std::sync::Arc::ptr_eq(a, b) => return false,
+            _ => {}
+        }
+        self.capture = file.as_ref().and_then(|f| match &f.data {
+            Ok(Audio::Model(model)) => Some(Ok(About::of(model))),
+            Err(e) => {
+                self.notice = Some(format!("{}: {e}", f.path.display()));
+                Some(Err(e.clone()))
+            }
+            _ => None,
         });
         self.file = file;
         true
@@ -136,6 +146,9 @@ impl View {
     fn refresh(&mut self) -> bool {
         let params = self.params.clone();
         self.busy = params.watch().is_some_and(|w| self.meters.follow(w, self.ui.analyzer, params.rate(), &self.ui.fx_lives));
+        if self.builtin == Builtin::Tuner {
+            return self.follow_tuner();
+        }
         let mut changed = false;
         for (pos, v) in self.values.iter_mut().enumerate() {
             let now = self.params.get(pos);
@@ -146,8 +159,8 @@ impl View {
         }
         if changed {
             self.builtin = self.kind.with_values(&self.params.template(), &self.values);
-            self.follow_file();
         }
+        changed |= self.follow_file();
         let now = std::time::Instant::now();
         let dt = self.ticked.replace(now).map_or(0.0, |t| (now - t).as_secs_f32().min(0.25));
         let eq = matches!(self.builtin, Builtin::Eq(_));
@@ -285,27 +298,35 @@ impl FxHost for View {
         self.notice = Some(text);
     }
 
+    fn opens_files(&self) -> bool {
+        matches!(self.builtin, Builtin::Amp(_) | Builtin::Cab(_)) && self.params.processor().is_some()
+    }
+
+    fn pick_audio(&mut self, tx: &mut rune_plugin::Tx, title: &str, then: impl FnOnce(&mut Self, &Path) -> Result<(), String> + 'static) {
+        self.pick_fx_file(tx, title, "WAV impulse response", &["wav"], then);
+    }
+
     fn fx_file(&self, _: Option<TrackId>, _: usize) -> Option<&Path> {
-        self.file.as_deref()
+        self.file.as_ref().map(|f| f.path.as_path())
     }
 
     fn set_fx_file(&mut self, _: Option<TrackId>, _: usize, path: Option<&Path>) -> Result<(), String> {
-        let pos = self.asset.ok_or("this effect plays no file")?;
-        let What::Asset { names } = &self.kind.params[pos].what else { return Err("this effect plays no file".into()) };
-        let at = match path {
-            None => 0,
-            Some(p) => {
-                let name = daw_assets::models::name(p).or_else(|| daw_assets::impulses::name(p)).ok_or_else(|| format!("{} isn't built into the plugin", p.display()))?;
-                names.iter().position(|n| n == name).ok_or_else(|| format!("{name} isn't one this effect plays"))?
-            }
-        };
-        let v = at as f64;
-        if self.values[pos] != v {
-            for e in [ParamEdit::Begin(pos), ParamEdit::Set(pos, v), ParamEdit::End(pos)] {
-                self.params.edit(e);
-            }
-            self.values[pos] = v;
+        let processor = self.params.processor().ok_or("The plugin processor is not connected")?;
+        let source = if let Some(path) = path {
+            let path = std::path::absolute(path).map_err(|e| e.to_string())?;
+            let source = FileSource::read(&self.builtin, &path);
+            if let Err(e) = &source.data { return Err(format!("{}: {e}", path.display())); }
+            Some(std::sync::Arc::new(source))
+        } else { None };
+        processor.set_file(source);
+        // File selection changes host state even if no automatable parameter changes.
+        self.params.set_template(self.params.template());
+        if matches!(self.builtin, Builtin::Cab(c) if c.synthetic) {
+            self.change_builtin(None, 0, "Load impulse", Gesture::Step, |b| {
+                if let Builtin::Cab(c) = b { c.synthetic = false; }
+            });
         }
+        self.notice = None;
         self.follow_file();
         if let Some(Ok(about)) = &self.capture {
             let mut starts = [None; daw_core::fx::AMP_KNOBS];
@@ -325,7 +346,7 @@ impl FxHost for View {
 
     fn about_capture(&self, path: &Path) -> Result<About, String> {
         match &self.capture {
-            Some(about) if self.file.as_deref() == Some(path) => about.clone(),
+            Some(about) if self.fx_file(None, 0) == Some(path) => about.clone(),
             _ => Err(format!("{} isn't loaded", path.display())),
         }
     }
@@ -356,7 +377,14 @@ fn view(v: &View, cx: &mut Cx<View>) -> El {
         v.ui.fx_lives.room.set(size);
     }
     v.ui.fx_lives.graph.set([0.0, -60.0, 0.0]);
-    let body = daw_gui::editors::view(v, None, 0, &v.builtin);
+    let body = if v.builtin == Builtin::Tuner {
+        let (w, h) = cx.window_size();
+        col().key("fx-display").w_full().h((h - 30.).max(165.)).center()
+            .child(text("A4 440 Hz   ±1 ct").font(SMALL).color(TEXT()))
+            .child(daw_gui::tuner::display(440, &v.tuner, (w - 70.).max(120.), h - 50., true, "Waiting for signal"))
+    } else {
+        daw_gui::editors::view(v, None, 0, &v.builtin)
+    };
     let editor = daw_gui::kit::scroll_bar(col().key("fx-editor").w_full().h_full().padding(14.0).fill(PANEL()).scroll(ScrollSpec::default()).child(body));
     rune_plugin::el().w_full().h_full().child(editor).children(daw_gui::popup::layer(v))
 }
@@ -487,6 +515,7 @@ mod tests {
 
     /// Parameters kept here, with every change the editor sends.
     struct Fake {
+        processor: Arc<crate::effect::Shared>,
         kind: &'static Kind,
         values: RefCell<Vec<f64>>,
         sent: RefCell<Vec<ParamEdit>>,
@@ -495,6 +524,7 @@ mod tests {
     }
 
     impl Params for Fake {
+        fn processor(&self) -> Option<&crate::effect::Shared> { Some(&self.processor) }
         fn kind(&self) -> &'static Kind {
             self.kind
         }
@@ -520,7 +550,7 @@ mod tests {
 
     fn fake(name: &str) -> Rc<Fake> {
         let kind = kinds().iter().find(|k| k.name == name).unwrap();
-        Rc::new(Fake { kind, values: RefCell::new(kind.params.iter().map(|p| p.default).collect()), sent: RefCell::new(Vec::new()), changes: Default::default(), template: Cell::new(kind.default) })
+        Rc::new(Fake { processor: crate::effect::Shared::new(kind), kind, values: RefCell::new(kind.params.iter().map(|p| p.default).collect()), sent: RefCell::new(Vec::new()), changes: Default::default(), template: Cell::new(kind.default) })
     }
 
     #[test]
@@ -586,25 +616,54 @@ mod tests {
     }
 
     #[test]
-    fn picking_a_built_in_capture_or_impulse_sets_its_parameter() {
-        let p = fake("Amp");
-        let mut v = View::new(p.clone());
-        assert!(v.fx_file(None, 0).is_none(), "an amp starts with no capture");
-        let pos = p.kind.params.iter().position(|q| q.id == crate::effect::CAPTURE).unwrap();
-        v.set_fx_file(None, 0, Some(&daw_assets::models::key("Granophyre"))).unwrap();
-        assert!(p.sent.borrow().contains(&ParamEdit::End(pos)));
-        assert_eq!(p.kind.params[pos].text(p.get(pos)), "Granophyre");
-        let about = v.about_capture(&daw_assets::models::key("Granophyre")).unwrap();
-        assert_eq!(about.knobs.len(), 8, "its knobs show");
-        let Builtin::Amp(a) = v.builtin else { panic!() };
-        assert_eq!(a.knobs[0], about.knobs[0].start, "starting where the capture says");
+    fn tuner_tracks_the_plugin_input_without_changing_it() {
+        let p = fake("Tuner");
+        let mut runner = crate::effect::Runner::new(p.processor.clone(), 48_000.);
+        let mut v = View::new(p);
+        v.refresh();
+        // A stable note requires multiple observations on successive audio blocks.
+        let mut output = [0.; 480];
+        for block in 0..200 {
+            let input: [f32; 480] = std::array::from_fn(|i| {
+                let sample = block * 480 + i;
+                (std::f32::consts::TAU * 110. * sample as f32 / 48_000.).sin() * 0.2
+            });
+            runner.process(&[&input], &mut [&mut output], None, None);
+            assert_eq!(input, output);
+            v.refresh();
+            if v.tuner.pitch.is_some() { break; }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert_eq!(v.tuner.note, Some(45));
+        assert!(v.tuner.in_tune);
+    }
 
-        let cab = fake("Cab");
-        let mut c = View::new(cab.clone());
-        assert!(c.fx_file(None, 0).is_some(), "a cab starts on the app's impulse");
-        c.set_fx_file(None, 0, None).unwrap();
-        assert!(c.fx_file(None, 0).is_none(), "and can make its own");
-        assert!(c.set_fx_file(None, 0, Some(Path::new("elsewhere.wav"))).is_err(), "files from disk aren't played here");
+    #[test]
+    fn user_impulse_round_trips_and_a_missing_file_does_not_replace_it() {
+        let path = std::env::temp_dir().join(format!("daw-plugin-ir-{}.wav", std::process::id()));
+        let spec = hound::WavSpec { channels: 1, sample_rate: 48_000, bits_per_sample: 16, sample_format: hound::SampleFormat::Int };
+        let mut wav = hound::WavWriter::create(&path, spec).unwrap();
+        wav.write_sample(16_384_i16).unwrap();
+        wav.finalize().unwrap();
+        let p = fake("Cab");
+        let mut v = View::new(p.clone());
+        assert!(v.fx_file(None, 0).is_none());
+        v.set_fx_file(None, 0, Some(&path)).unwrap();
+        let state = p.processor.save();
+        v.set_fx_file(None, 0, None).unwrap();
+        assert!(v.fx_file(None, 0).is_none());
+        assert!(p.processor.load(&state));
+        v.refresh();
+        assert_eq!(v.fx_file(None, 0), Some(path.as_path()));
+        std::fs::remove_file(&path).unwrap();
+        assert!(v.set_fx_file(None, 0, Some(&path)).is_err());
+        let file = p.processor.file().unwrap();
+        let Ok(Audio::Impulse(samples, rate)) = &file.data else { panic!() };
+        assert_eq!(*rate, 48_000);
+        assert_eq!(samples, &[vec![0.5], vec![0.5]]);
+        let mut amp = View::new(fake("Amp"));
+        assert!(amp.fx_file(None, 0).is_none());
+        assert!(amp.set_fx_file(None, 0, Some(&path)).is_err());
     }
 
     #[test]

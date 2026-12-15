@@ -1,5 +1,5 @@
-//! Mackie's HUI, as Pro Tools surfaces speak it, behaving as REAPER's "HUI (partial)" surface
-//! and going a little further where it stops.
+//! Mackie HUI control surface support, including the partial HUI
+//! button mapping and additional controls.
 //!
 //! HUI's switches sit in zones of up to eight ports: the device sends `B0 0F zone` then
 //! `B0 2F port` (bit 6 set when pressed), and the host lights a switch's LED with `B0 0C zone`
@@ -8,7 +8,7 @@
 //! `B0 2k` low, V-pots `B0 4k` steps (bit 6 the way) with their rings at `B0 1k`, the meters
 //! polyphonic pressure, and the displays SysEx under `F0 00 00 66 05 00`: `10` a strip's four
 //! characters, `11` the time display and `12` the main display, ten characters a zone. The host
-//! pings with `90 00 00` each second. What each switch does follows REAPER's csurf_babyhui,
+//! pings with `90 00 00` each second. What each switch does follows the csurf_babyhui,
 //! from its SDK (LGPL); the code is our own (docs/LICENSING.md says more).
 
 use super::model::Position;
@@ -40,7 +40,7 @@ const REC: u8 = 7;
 /// The zone of the bank and channel switches: channel left, bank left, channel right and
 /// bank right.
 const BANKS: u8 = 0x0A;
-/// REAPER takes this zone's third switch for flip, as a Yamaha DM2000 has it.
+/// The third switch in this zone controls Flip, as on a Yamaha DM2000.
 const ASSIGN: u8 = 0x0B;
 const FLIP: u8 = 2;
 /// And this zone's fourth for following the mixer's tracks.

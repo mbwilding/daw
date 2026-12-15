@@ -102,7 +102,7 @@ pub struct ExprDrag {
     pub inline: bool,
 }
 
-/// What a drag in a CC lane does, from REAPER's CC mouse modifiers.
+/// What a drag in a CC lane does, from the CC mouse modifiers.
 #[derive(Clone, Debug)]
 pub enum CcMode {
     /// Values painted along the drag, a point each grid step, or each quarter step when free.
@@ -166,7 +166,7 @@ pub struct Paint {
     pub cells: Vec<(i64, u8)>,
 }
 
-/// Which note rows the MIDI editor shows, as REAPER's note row views.
+/// Which note rows the MIDI editor shows.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum RowView {
     #[default]
@@ -192,7 +192,7 @@ impl RowView {
     }
 }
 
-/// REAPER's MIDI event filter: notes outside it are shown faded and left alone.
+/// MIDI event filter: notes outside it are shown faded and left alone.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub struct NoteFilter {
     pub on: bool,
@@ -215,7 +215,7 @@ impl NoteFilter {
     }
 }
 
-/// How the MIDI editor shows notes, as REAPER's Mode menu.
+/// The note display mode in the MIDI editor.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub enum MidiMode {
     #[default]
@@ -238,7 +238,7 @@ pub struct Piano {
     /// left past the item's start.
     pub zoom: f64,
     pub scroll: f64,
-    /// Where notes inserted by key go, as REAPER's pitch cursor.
+    /// Pitch cursor for notes inserted with the keyboard.
     pub pitch_cursor: u8,
     /// The lowest pitch in view.
     pub low: u8,
@@ -279,8 +279,8 @@ pub struct Piano {
     /// Which note rows show, and the first in view when that isn't every row.
     pub rows: RowView,
     pub first: usize,
-    /// The channel new notes take and note names are shown and given for, as REAPER's channel
-    /// for new events. Clicking a note takes its channel.
+    /// The channel for new notes and displayed note names.
+    /// Clicking a note selects its channel.
     pub channel: u8,
     /// The controller points picked in the CC lane, by their index among the item's controllers.
     pub cc_selected: Vec<usize>,
@@ -842,7 +842,7 @@ fn insert_drag(s: &mut State, f: &Frame, r: ItemRef, list: Vec<Note>, x: f32, y:
     NoteDrag { item: r, lead: first, group, mode: NoteMode::Move, original: notes.clone(), notes, sounding: Vec::new(), label: if pitches.len() > 1 { "Add chord" } else { "Add note" }, act, click: None }
 }
 
-/// Notes painted from a press in empty space at `x`, `y`, as REAPER's paint actions.
+/// Paint notes from a press in empty space at `x`, `y`.
 fn paint_start(s: &mut State, f: &Frame, r: ItemRef, list: Vec<Note>, act: crate::mouse::Act, x: f32, y: f32) {
     let length = s.piano.length.unwrap_or_else(|| step(s));
     let beat = f.beat_at(x);
@@ -902,7 +902,7 @@ fn paint_at(s: &mut State, f: &Frame, x: f32, y: f32) {
     s.piano.paint = Some(p);
 }
 
-/// Select note `index` of `list` as REAPER's MIDI note left click `act` picks it.
+/// Select note `index` of `list` with left-click action `act`.
 fn note_pick(s: &mut State, list: &[Note], index: usize, act: crate::mouse::Act, mods: rune_ui::Mods) {
     use crate::mouse::Act;
     let plain = rune_ui::Mods::default();
@@ -915,7 +915,7 @@ fn note_pick(s: &mut State, list: &[Note], index: usize, act: crate::mouse::Act,
     pick_note(&mut s.piano.selected, list, index, m);
 }
 
-/// A click on note `lead` of `list` that didn't move it, as REAPER's MIDI note left click.
+/// A left click on note `lead` of `list` without dragging.
 fn note_click(s: &mut State, f: &Frame, r: ItemRef, list: &[Note], lead: usize, act: crate::mouse::Act, mods: rune_ui::Mods) {
     use crate::mouse::Act;
     let Some(n) = list.get(lead).copied() else { return };
@@ -940,7 +940,7 @@ fn note_click(s: &mut State, f: &Frame, r: ItemRef, list: &[Note], lead: usize, 
     let _ = r;
 }
 
-/// A click in empty space at `x`, `y` that didn't drag, as REAPER's piano roll left click.
+/// A left click in empty space at `x`, `y` without dragging.
 fn roll_click(s: &mut State, f: &Frame, r: ItemRef, list: Vec<Note>, x: f32, y: f32, act: crate::mouse::Act) {
     use crate::mouse::Act;
     match act {
@@ -1094,7 +1094,7 @@ impl State {
         f.period.map_or(beat, |len| beat.rem_euclid(len))
     }
 
-    /// REAPER's "Split notes": the chosen notes under the edit cursor, in two. False when
+    /// "Split notes": the chosen notes under the edit cursor, in two. False when
     /// there are none.
     pub fn split_notes(&mut self) -> bool {
         let Some((r, item)) = target(self) else { return false };
@@ -1115,7 +1115,7 @@ impl State {
         true
     }
 
-    /// REAPER's "Join notes": the chosen notes of each pitch and channel become one, from the
+    /// "Join notes": the chosen notes of each pitch and channel become one, from the
     /// first one's start to the last one's end. False when none of them share a pitch.
     pub fn join_notes(&mut self) -> bool {
         let Some((r, item)) = target(self) else { return false };
@@ -1143,7 +1143,7 @@ impl State {
         true
     }
 
-    /// REAPER's "Insert note at edit cursor": one grid step or the last length long, at the
+    /// "Insert note at edit cursor": one grid step or the last length long, at the
     /// pitch cursor, and the cursor moves to its end.
     pub fn insert_note(&mut self) {
         let Some((r, item)) = target(self) else { return };
@@ -1191,7 +1191,7 @@ impl State {
         self.paste_notes_how(false);
     }
 
-    /// REAPER's "Paste preserving position in measure": into the edit cursor's bar, each note
+    /// "Paste preserving position in measure": into the edit cursor's bar, each note
     /// where it was in its own bar.
     pub fn paste_notes_in_place(&mut self) {
         self.paste_notes_how(true);
@@ -1226,7 +1226,7 @@ impl State {
         self.seek(end);
     }
 
-    /// REAPER's "Double length of MIDI (repeating contents)": the item twice as long, a looped
+    /// "Double length of MIDI (repeating contents)": the item twice as long, a looped
     /// one repeating, otherwise its notes copied into the new half.
     pub fn double_midi_length(&mut self) {
         let Some((r, item)) = target(self).map(|(r, i)| (r, i.clone())) else { return };
@@ -1245,7 +1245,7 @@ impl State {
         self.set_item("Double length of MIDI", r, next);
     }
 
-    /// REAPER's "Activate next visible MIDI item", or the previous one: the next MIDI item in
+    /// "Activate next visible MIDI item", or the previous one: the next MIDI item in
     /// time, across the tracks.
     pub fn activate_midi_item(&mut self, forward: bool) {
         let mut all: Vec<(f64, usize, ItemRef)> = self.project.tracks.iter().enumerate().flat_map(|(k, t)| t.items.iter().enumerate().filter(|(_, i)| i.notes().is_some()).map(move |(index, i)| (i.position, k, ItemRef { track: t.id, index }))).collect();
@@ -1281,7 +1281,7 @@ impl State {
         }
     }
 
-    /// REAPER's "Duplicate events": the chosen notes again, straight after themselves.
+    /// Duplicate the selected notes immediately after the originals.
     pub fn duplicate_notes(&mut self) {
         let Some((r, item)) = target(self) else { return };
         let mut notes = item.notes().unwrap_or(&[]).to_vec();
@@ -1380,7 +1380,7 @@ impl State {
         self.piano.row_remainder = 0.0;
     }
 
-    /// REAPER's Shift+wheel: the picked notes' velocity, a step a notch.
+    /// Shift+wheel adjusts selected note velocities by one step per notch.
     fn wheel_velocity(&mut self, notches: f32) {
         if self.piano.selected.is_empty() {
             return;
@@ -1444,7 +1444,7 @@ impl State {
         self.follow_cursor();
     }
 
-    /// Move the edit cursor `steps` grid steps, as REAPER's MIDI editor arrows.
+    /// Move the edit cursor `steps` grid steps using the MIDI editor arrows.
     pub fn cursor_by_grid(&mut self, steps: f64) {
         self.cursor_to_qn(self.project.tempo.qn_at(self.cursor) + step(self) * steps);
     }
@@ -1464,7 +1464,7 @@ impl State {
     }
 }
 
-/// Keys the MIDI editor takes while it has focus, as REAPER's: they act on notes even when
+/// Keys the MIDI editor takes while it has focus: they act on notes even when
 /// there's nothing for them to do, so the arrange's items are left alone.
 pub fn on_key(s: &mut State, e: &KeyEvent) -> bool {
     let Some(open) = target(s).map(|(_, i)| i.id) else { return false };
@@ -1629,7 +1629,7 @@ fn sort_cc(cc: Vec<Cc>, picked: &mut [usize]) -> Vec<Cc> {
     order.into_iter().map(|i| cc[i]).collect()
 }
 
-/// A drag in a CC lane, as REAPER's CC mouse modifiers say: on a point (`midi-cc`), on the
+/// A drag in a CC lane uses mouse modifiers for a point (`midi-cc`), the
 /// line between two (`midi-cc-segment`) or on empty space (`midi-cc-lane`), a double click on
 /// each, and a right drag (`midi-right`) to pick points with a box.
 fn cc_drag(s: &mut State, d: &mut Drag, tx: &mut Tx, controller: u8) {
@@ -1937,7 +1937,7 @@ fn cc_move(s: &State, f: &Frame, controller: u8, drag: &mut CcDrag, [x, y, h]: [
     }
 }
 
-/// A double click in a CC lane, as REAPER's: on a point it goes back to its default or asks for
+/// A double click in a CC lane: on a point it goes back to its default or asks for
 /// its value, on a segment its curvature resets, on empty space a point goes in.
 #[allow(clippy::too_many_arguments)]
 fn cc_double(s: &mut State, r: ItemRef, f: &Frame, mut cc: Vec<Cc>, controller: u8, act: crate::mouse::Act, (point, segment): (Option<usize>, Option<(usize, Option<usize>)>), [x, y, h]: [f32; 3]) {
@@ -1993,7 +1993,7 @@ impl State {
         self.set_cc(r, "CC point value", cc);
     }
 
-    /// Ask for the value of the one picked CC point, as REAPER's Event properties.
+    /// Edit the value of the selected CC point.
     pub fn ask_cc_properties(&mut self) {
         let (Some((r, item)), &[index]) = (target(self), self.piano.cc_selected.as_slice()) else { return };
         let Some(value) = item.cc().get(index).map(|c| c.value) else { return };
@@ -2018,7 +2018,7 @@ impl State {
         self.set_cc(r, "Delete CC points", kept);
     }
 
-    /// Move the picked CC points `by` beats, as REAPER's CC nudges, keeping them picked. None
+    /// Nudge selected CC points by `by` beats, keeping them selected. None
     /// move when one would go before the item's source starts.
     pub fn nudge_cc(&mut self, by: f64) {
         let Some((r, item)) = target(self) else { return };
@@ -2040,8 +2040,7 @@ impl State {
         self.set_cc(r, "Nudge CC events", cc);
     }
 
-    /// Raise or lower the picked CC points' values by `by`, as REAPER's Increase and Decrease
-    /// value a little bit for CC events.
+    /// Raise or lower the selected CC values by `by`.
     pub fn nudge_cc_values(&mut self, by: i16) {
         let Some((r, item)) = target(self) else { return };
         if self.piano.cc_selected.is_empty() {
@@ -2063,8 +2062,7 @@ impl State {
         (f.beat_at(1.0) - f.beat_at(0.0)).abs()
     }
 
-    /// Ask for a name for the controller of the CC lane shown, on the track's every channel,
-    /// as REAPER's Rename last clicked CC lane.
+    /// Ask for a controller name for the visible CC lane across all track channels.
     pub fn ask_cc_lane_name(&mut self, tx: Option<&mut Tx>) {
         let (Some(track), Lane::Cc(number)) = (self.note_names_track(), self.piano.lane) else { return };
         if number >= 128 {
@@ -2264,7 +2262,7 @@ pub fn bend_text(v: f32) -> String {
 
 /// The furthest each visible note bends, written beside its curve; while one is being drawn,
 /// where the pointer has it.
-/// Each note's name or velocity, or both, as REAPER's View options draw them on notes wide and
+/// Each note's name or velocity, or both, as the View options draw them on notes wide and
 /// tall enough to hold them.
 fn note_labels(s: &State, item: &Item, notes: &[Note], selected: &[bool], [w, h]: [f32; 2]) -> Vec<El> {
     let v = s.settings.midi_view;
@@ -2692,7 +2690,7 @@ fn note_body(n: &Note, picked: bool) -> rune_ui::Color {
     if picked { body.mix(fg(1.0), 0.45) } else { body }
 }
 
-/// A note's color by its velocity, as REAPER colors them: cool and quiet to hot and loud.
+/// Note colors range from cool for low velocities to warm for high velocities.
 pub fn velocity_tone(v: u8) -> rune_ui::Color {
     const STOPS: [(f32, u32); 5] = [(1.0, 0x3b6fd8), (48.0, 0x2fb8a8), (80.0, 0x8cc63f), (104.0, 0xf2b134), (127.0, 0xe8483b)];
     let v = v as f32;
@@ -2908,7 +2906,7 @@ fn toolbar(s: &State, item: &Item, count: usize) -> El {
                 ),
         )
         .child(chords)
-        .child(text_button("piano-rows", rows, (s.piano.rows != RowView::All).then(CYAN)).help("Which note rows show, as REAPER's note row views").on_press(|s: &mut State, tx: &mut Tx| popup(tx, super::menus::rows_menu(s), "piano-rows")))
+        .child(text_button("piano-rows", rows, (s.piano.rows != RowView::All).then(CYAN)).help("Which note rows show").on_press(|s: &mut State, tx: &mut Tx| popup(tx, super::menus::rows_menu(s), "piano-rows")))
         .child(text_button("piano-channel", &format!("Ch {}", s.piano.channel + 1), None).help("The channel new notes take and names show for").on_press(|s: &mut State, tx: &mut Tx| popup(tx, super::menus::channel_menu(s), "piano-channel")))
         .child(text_button("midi-notes-menu", "Notes ▾", None).help("Quantize, humanize, transpose and the rest, on the picked notes or all of them").on_press(|s: &mut State, tx: &mut Tx| {
             let menu = crate::keys::hint(&s.settings, super::menus::notes_menu(s));
@@ -3042,7 +3040,7 @@ pub fn view(s: &State) -> El {
         .child(body)
 }
 
-/// REAPER's event list: every note that passes the filter as a row, picked with a click
+/// Event list: every note that passes the filter as a row, picked with a click
 /// (Ctrl adds), its velocity dragged.
 fn event_list(s: &State, item: &Item, anchor: f64) -> El {
     let t = &s.project.tempo;
@@ -3089,7 +3087,7 @@ fn event_list(s: &State, item: &Item, anchor: f64) -> El {
     col().key("event-list").grow(1.0).min_h(0.0).child(head).child(crate::kit::scroll_bar(col().grow(1.0).min_h(0.0).gap(1.0).scroll(rune_ui::ScrollSpec::default()).children(rows)))
 }
 
-/// REAPER's MIDI filter window (F): which notes show and can be edited.
+/// MIDI filter window (F): which notes show and can be edited.
 pub fn filter_view(s: &State) -> El {
     let f = s.piano.filter;
     let set = |key: &str, label: &str, change: fn(&mut NoteFilter)| crate::kit::text_button(key, label, None).on_press(move |s: &mut State| {
@@ -3135,7 +3133,7 @@ pub fn filter_view(s: &State) -> El {
     crate::kit::scrim("midi-filter-scrim", card, |s: &mut State| s.piano.filter_open = false)
 }
 
-/// REAPER's MIDI source loop end marker: a handle at the end of the first pass of a looped
+/// MIDI source loop end marker: a handle at the end of the first pass of a looped
 /// source in view, dragged to change how long the source is.
 fn loop_marker(f: &Frame) -> Option<El> {
     let len = f.period?;
@@ -3155,7 +3153,7 @@ fn loop_marker(f: &Frame) -> Option<El> {
 }
 
 /// Dragging the loop end marker of the first pass in view, which ends `passes` lengths into the
-/// source: as REAPER's mouse modifiers say, it edits the length (snapping unless asked not to)
+/// source. Drag to edit its length (snapping unless disabled)
 /// or stretches the source's events to fill it.
 fn loop_drag(s: &mut State, d: &mut Drag, tx: &mut Tx, passes: f64) {
     use crate::mouse::{self, Act};
@@ -3235,8 +3233,7 @@ pub fn inline_view(s: &State, r: ItemRef, item: &Item, w: f32, h: f32, color: ru
 }
 
 impl State {
-    /// Edit the selected MIDI item's notes inside it in the arrange view, as Reaper's inline
-    /// editor does, or close that editor.
+    /// Toggle inline note editing for the selected MIDI item in the arranger.
     pub fn toggle_inline(&mut self) {
         let Some((_, item)) = target(self) else {
             if self.piano.inline.take().is_none() {
@@ -3280,7 +3277,7 @@ impl State {
     }
 
     /// Make an empty MIDI item on the selected track and open it in the piano roll: filling the
-    /// time selection when there is one, as REAPER does, else two bars at the edit cursor.
+    /// time selection when there is one, else two bars at the edit cursor.
     pub fn new_midi_item(&mut self) {
         if self.project.tracks.is_empty() {
             self.add_track();
@@ -3327,7 +3324,7 @@ mod tests {
     use crate::cursor::{at, rect, window};
 
     #[test]
-    fn the_filter_paste_in_place_double_length_and_next_item_work_as_reapers() {
+    fn the_filter_paste_in_place_double_length_and_next_item_work() {
         let mut s = State::new();
         crate::demo::items(&mut s);
         s.new_midi_item();
@@ -3800,7 +3797,7 @@ mod tests {
     }
 
     #[test]
-    fn cc_lanes_take_reapers_mouse_modifiers() {
+    fn cc_lanes_take_rpp_mouse_modifiers() {
         use daw_core::curve::Shape as Curve;
         let point = |beat: f64, value: u8, shape: Curve| Cc { beat, controller: 1, value, shape, ..Cc::default() };
         let cc = vec![point(0.0, 20, Curve::Linear), point(2.0, 40, Curve::Square), point(4.0, 60, Curve::Slow), point(6.0, 80, Curve::FastEnd)];
@@ -3899,7 +3896,7 @@ mod tests {
     }
 
     #[test]
-    fn notes_paint_and_right_drags_take_reapers_mouse_modifiers() {
+    fn notes_paint_and_right_drags_take_rpp_mouse_modifiers() {
         let mut s = with_item(vec![note(0.0, 60, 0), note(2.0, 64, 0), note(4.0, 67, 0)], Vec::new());
         s.grid.div = 4;
         let mut rt = window(s);
@@ -4071,7 +4068,7 @@ wide world"), "it reads back as it was written");
     }
 
     #[test]
-    fn notes_and_the_roll_take_reapers_mouse_modifiers() {
+    fn notes_and_the_roll_take_rpp_mouse_modifiers() {
         let mut s = with_item(vec![note(0.0, 60, 0), note(2.0, 64, 0), note(4.0, 67, 0)], Vec::new());
         s.snap = false;
         crate::views::menus::run(&mut s, crate::views::menus::Cmd::NoteRows(RowView::Used));

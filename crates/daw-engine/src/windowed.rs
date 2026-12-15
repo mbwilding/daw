@@ -1,4 +1,4 @@
-//! REAPER's Simple windowed stretch, our own: the source cut into grains of a window's length,
+//! the Simple windowed stretch, our own: the source cut into grains of a window's length,
 //! each read from where the output's time maps into the source and resampled by the pitch
 //! shift, overlapped by a raised cosine fade. It takes input and gives output as Signalsmith
 //! Stretch does, so a voice plays either, and needs no allocating once made.

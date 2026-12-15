@@ -1,4 +1,4 @@
-//! Crossfades, as REAPER's: where an item's fade out crosses the fade in of the next item on
+//! Crossfades: where an item's fade out crosses the fade in of the next item on
 //! its lane. Fade edits made there change both fades, and the crossfade editor (a double click
 //! on a fade or the fade intersection, or Edit > Crossfade editor) sets the shape, length and
 //! curve of each, linked or apart. Every change is an item edit as it happens.
@@ -102,7 +102,7 @@ impl State {
         self.set_items("Crossfade length", vec![(x.left, nl), (x.right, nr)]);
     }
 
-    /// REAPER's default crossfade: both fades equal power, unbent, as long as the items
+    /// Default crossfade with equal power on both sides, unbent, as long as the items
     /// overlap (or a short fade where they don't).
     pub fn reset_crossfade(&mut self, r: ItemRef, out: bool) {
         let overlap = self.crossfade_of(r, out).and_then(|x| Some(self.item(x.left)?.end() - self.item(x.right)?.position)).unwrap_or(DEFAULT_FADE);

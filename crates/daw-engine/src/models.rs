@@ -14,8 +14,7 @@ type Cache = HashMap<PathBuf, (SystemTime, Result<(u64, Model), String>)>;
 static CACHE: Mutex<Option<Cache>> = Mutex::new(None);
 
 fn with<T>(path: &Path, f: impl FnOnce(&Result<(u64, Model), String>) -> T) -> T {
-    let built_in = daw_media::models::text(path);
-    let when = if built_in.is_some() { Some(SystemTime::UNIX_EPOCH) } else { std::fs::metadata(path).and_then(|m| m.modified()).ok() };
+    let when = std::fs::metadata(path).and_then(|m| m.modified()).ok();
     let mut cache = CACHE.lock().unwrap_or_else(|e| e.into_inner());
     let cache = cache.get_or_insert_with(HashMap::new);
     let Some(when) = when else {
@@ -27,7 +26,7 @@ fn with<T>(path: &Path, f: impl FnOnce(&Result<(u64, Model), String>) -> T) -> T
     {
         return f(m);
     }
-    let parsed = read(path, built_in).and_then(|s| {
+    let parsed = read(path).and_then(|s| {
         let m = Model::parse(&s).map_err(|e| e.to_string())?;
         use std::hash::{Hash, Hasher};
         let mut h = std::collections::hash_map::DefaultHasher::new();
@@ -41,12 +40,9 @@ fn with<T>(path: &Path, f: impl FnOnce(&Result<(u64, Model), String>) -> T) -> T
     f(&cache.entry(path.to_path_buf()).insert_entry((when, parsed)).get().1)
 }
 
-/// The text of the model at `path`, built in or in a file.
-pub fn read(path: &Path, built_in: Option<&'static str>) -> Result<std::borrow::Cow<'static, str>, String> {
-    match built_in.or_else(|| daw_media::models::text(path)) {
-        Some(t) => Ok(t.into()),
-        None => std::fs::read_to_string(path).map(Into::into).map_err(|e| format!("can't read {}: {e}", path.display())),
-    }
+/// Read a user-supplied model.
+pub fn read(path: &Path) -> Result<String, String> {
+    std::fs::read_to_string(path).map_err(|e| format!("can't read {}: {e}", path.display()))
 }
 
 /// Read `path` again next time, after it's been written.

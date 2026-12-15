@@ -1,4 +1,4 @@
-//! REAPER's clipboard and the item actions beside it: copy, cut and paste items or tracks, select all, split at the time selection, set the loop's ends and mute by focus.
+//! Clipboard and selection actions for items and tracks.
 
 use crate::app::State;
 use crate::media::ItemRef;
@@ -19,8 +19,8 @@ impl State {
         self.clipboard.publish(crate::clipboard::ARRANGE, (&self.item_clipboard, &self.track_clipboard), &mut self.notice);
     }
 
-    /// REAPER's copy, cut and paste: items while any are selected, the selected tracks while
-    /// none are.
+    /// Copy, cut and paste act on selected items first,
+    /// then on selected tracks if no items are selected.
     pub fn copy_focused(&mut self) {
         if self.automation_focus().is_some() {
             return self.copy_points(false);
@@ -176,8 +176,8 @@ impl State {
         }
     }
 
-    /// REAPER's "Split items at time selection": the selected items, or every item when none
-    /// is selected.
+    /// Split selected items at the time selection,
+    /// or split all items if none are selected.
     pub fn split_at_selection(&mut self) {
         let Some((a, b)) = self.selection else {
             self.notice = Some("Make a time selection to split at".into());
@@ -215,7 +215,7 @@ impl State {
         self.picked_items.clear();
     }
 
-    /// REAPER's "Loop points: Set start point" and "Set end point", at the playhead while
+    /// Set a loop boundary at the playhead while
     /// playing and the edit cursor otherwise. With no other end yet, the loop is a bar long.
     pub fn set_loop_end(&mut self, end: bool) {
         let at = match self.engine.as_mut().filter(|_| self.playing) {
@@ -231,7 +231,7 @@ impl State {
         self.set_loop(Some(range));
     }
 
-    /// REAPER's "Toggle items/tracks mute (depending on focus)".
+    /// Toggle mute for items or tracks according to focus.
     pub fn mute_focused(&mut self) {
         let items = self.selected_items();
         if let Some(muted) = items.first().and_then(|&r| self.item(r)).map(|i| !i.muted) {

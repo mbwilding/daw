@@ -55,7 +55,7 @@ impl Audio {
     }
 }
 
-pub fn reaper(text: &str) -> Vec<Audio> {
+pub fn read_profile(text: &str) -> Vec<Audio> {
     let mut sections = HashMap::<String, HashMap<String, &str>>::new();
     let mut section = String::new();
     for line in text.trim_start_matches('\u{feff}').lines().map(str::trim) {
@@ -123,14 +123,14 @@ mod tests {
         let text = "[audioconfig]\nmode=3\nasio_driver_name=\"Studio USB\"\nasio_srate_use=0\nasio_srate=44100\nasio_bsize_use=1\nasio_bsize=64\nasio_input0=0\nasio_input1=3\nasio_output0=0\nasio_output1=1\n[alias_in_Studio_USB]\nmap_size=2\nname0=Guitar\nch0=2\nname1=Skip\nch1=999\n[alias_out_Studio_USB]\nmap_size=1\nname0=Main L";
         let mut s = Settings::default();
         s.audio.sample_rate = Some(96000);
-        for entry in reaper(text) { entry.apply(&mut s, |_, _, _| Some(("out".into(), "in".into()))).unwrap(); }
+        for entry in read_profile(text) { entry.apply(&mut s, |_, _, _| Some(("out".into(), "in".into()))).unwrap(); }
         assert_eq!(s.audio.sample_rate, None);
         assert_eq!(s.audio.buffer, Some(64));
         assert_eq!(s.input_ports["ASIO/Studio USB"].count, Some(4));
         assert_eq!(s.input_ports["ASIO/Studio USB"].names, ["", "", "Guitar"]);
         assert_eq!(s.output_ports["ASIO/Studio USB"].names, ["Main L"]);
         let mut shifted = Settings::default();
-        for entry in reaper(&text.replace("input0=0", "input0=1")) { entry.apply(&mut shifted, |_, _, _| Some(("o".into(), "i".into()))).unwrap(); }
+        for entry in read_profile(&text.replace("input0=0", "input0=1")) { entry.apply(&mut shifted, |_, _, _| Some(("o".into(), "i".into()))).unwrap(); }
         let port = &shifted.input_ports["ASIO/Studio USB"];
         assert_eq!(port.range(8), 1..4);
         assert_eq!(port.name(3), Some("Guitar"));
@@ -138,9 +138,9 @@ mod tests {
 
     #[test]
     fn unknown_and_missing_devices_do_not_change_the_audio_setup() {
-        assert!(reaper("[audioconfig]\nmode=4\nasio_driver_name=Unused").is_empty());
+        assert!(read_profile("[audioconfig]\nmode=4\nasio_driver_name=Unused").is_empty());
         let mut s = Settings::default();
-        let choices = reaper("[audioconfig]\nmode=5\nwasapi_driver_in=Mic\nwasapi_driver_out=Phones\nwasapi_nch_out=2");
+        let choices = read_profile("[audioconfig]\nmode=5\nwasapi_driver_in=Mic\nwasapi_driver_out=Phones\nwasapi_nch_out=2");
         assert!(choices[0].apply(&mut s, |_,_,_| None).is_err());
         assert_eq!(s.audio, Default::default());
         assert_eq!(choices.len(), 2);

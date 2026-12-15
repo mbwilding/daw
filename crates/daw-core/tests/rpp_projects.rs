@@ -1,4 +1,4 @@
-//! REAPER compatibility checks. The local project check only reports counts.
+//! RPP compatibility checks. The local project check only reports counts.
 #[test]
 fn duplicating_imported_folders_keeps_automation_on_the_copied_send() {
     use daw_core::{Edit, Target};
@@ -38,9 +38,9 @@ fn duplicating_imported_folders_keeps_automation_on_the_copied_send() {
 }
 
 #[test]
-#[ignore = "set DAW_REAPER_PROJECTS to a platform-separated list of RPP paths"]
+#[ignore = "set DAW_RPP_PROJECTS to a platform-separated list of RPP paths"]
 fn recent_sessions_keep_their_structure_and_plugin_state() {
-    let paths = std::env::var_os("DAW_REAPER_PROJECTS").unwrap();
+    let paths = std::env::var_os("DAW_RPP_PROJECTS").unwrap();
     let (mut songs, mut tracks, mut sends, mut items, mut plugins) = (0, 0, 0, 0, 0);
     for path in std::env::split_paths(&paths) {
         let raw = std::fs::read(&path).unwrap();

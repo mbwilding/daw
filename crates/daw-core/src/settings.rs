@@ -51,7 +51,7 @@ impl Ports {
 pub const UI_SCALES: [u16; 9] = [75, 90, 100, 110, 125, 150, 175, 200, 250];
 
 /// Custom native plug-in roots supplement the platform defaults. VST2 and VST3 share
-/// REAPER's path list. Never treat these folders as JS effect roots.
+/// a path list. Never treat these folders as JS effect roots.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(default)]
 pub struct PluginFolders {
@@ -87,7 +87,7 @@ pub struct Settings {
     /// Your name and port for shared sessions.
     #[serde(default)]
     pub collab: CollabSettings,
-    /// The chain new tracks start with, as REAPER's default track FX chain.
+    /// The chain new tracks start with.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub default_track_fx: Vec<crate::FxSlot>,
     #[serde(default)]
@@ -238,7 +238,7 @@ pub struct Settings {
     /// Allow wheel and trackpad scrolling to edit mixer and effect controls.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub wheel_adjusts: bool,
-    /// Use REAPER's horizontal time zoom instead of scrolling the track list.
+    /// Use horizontal time zoom instead of scrolling the track list.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub wheel_zooms_time: bool,
     /// Leave cursor tracking enabled for absolute pointing devices.
@@ -264,13 +264,13 @@ pub struct Settings {
     /// The mixer draws its routing cables above the strips.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub mixer_routing: bool,
-    /// What the MIDI editor draws, as REAPER's View menu there.
+    /// What the MIDI editor draws.
     #[serde(default, skip_serializing_if = "crate::serde_util::is_default")]
     pub midi_view: MidiView,
     /// The browser's sections folded away, by name.
     #[serde(default, skip_serializing_if = "std::collections::BTreeSet::is_empty")]
     pub folded: std::collections::BTreeSet<String>,
-    /// Item groups and track media and razor edit grouping are off, as REAPER's toggle for them.
+    /// Item groups and track media and razor edit grouping are off.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub no_item_grouping: bool,
     /// Which of a following track's items a media edit on its lead reaches.
@@ -288,56 +288,52 @@ pub struct Settings {
     /// Which clicks move playback as well as the edit cursor while playing.
     #[serde(default, skip_serializing_if = "crate::serde_util::is_default")]
     pub seek_on_click: SeekOnClick,
-    /// Which new items loop their source, as REAPER's item loop defaults.
+    /// Which new items loop their source.
     #[serde(default, skip_serializing_if = "crate::serde_util::is_default")]
     pub loop_defaults: LoopDefaults,
-    /// Dragging an unlooped item's edges stops at its source's start and end, as REAPER's
-    /// "Limit media item edge edits to source media content for unlooped media items".
+    /// Limit unlooped item edge edits to the bounds of the source media.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub limit_edges: bool,
     /// The Video panel stretches pictures to fill it; off, it keeps their aspect ratio with
-    /// black bars, as REAPER's video window "Preserve video aspect ratio" (on by default).
+    /// black bars.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub video_stretch: bool,
-    /// A floating Video window takes the size of the picture it shows, as REAPER's video
-    /// window "Resize video window to original video size".
+    /// Resize the floating Video window to the original picture size.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub video_fit_window: bool,
-    /// The program audio items open in, as REAPER's primary external editor; the system's
+    /// The program audio items open in; the system's
     /// own choice for the file when none is set.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub external_editor: Option<std::path::PathBuf>,
-    /// The control surfaces this machine drives, as REAPER's Control/OSC/web preferences.
+    /// The control surfaces this machine drives.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub surfaces: Vec<crate::control_surface::ControlSurface>,
-    /// What color new tracks get: none, as REAPER, a random one or the palette's in turn.
+    /// What color new tracks get: none, a random one or the palette's in turn.
     #[serde(default, skip_serializing_if = "crate::serde_util::is_default")]
     pub new_track_color: crate::color::NewTrackColor,
-    /// Give the items each recording pass adds one random color, as REAPER's "Automatically
-    /// color any recording pass that adds takes or lanes".
+    /// Assign one random color per recording pass that adds takes or lanes.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub color_recording_pass: bool,
-    /// What custom colors tint, as REAPER's appearance preferences.
+    /// What custom colors tint.
     #[serde(default, skip_serializing_if = "crate::serde_util::is_default")]
     pub tint: Tint,
-    /// How far REAPER's number pad item moves go, in seconds: its 10 ms when unset.
+    /// Number pad item nudge distance in seconds, defaulting to 10 ms.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub nudge: Option<f64>,
-    /// Close the render window once a render finishes, as REAPER's "Automatically close when
-    /// finished".
+    /// Close the render window once a render finishes.
     #[serde(default, skip_serializing_if = "crate::serde_util::is_default")]
     pub close_render_window: bool,
     /// Colors picked lately, newest first.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub recent_colors: Vec<crate::Rgb>,
-    /// The color picker's own palette, as REAPER's custom colors.
+    /// The color picker's own palette.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub custom_colors: Vec<crate::Rgb>,
 }
 
 /// How many colors the picker keeps as recent.
 pub const RECENT_COLORS: usize = 10;
-/// How many colors the picker's own palette holds, as REAPER's 16 custom colors.
+/// How many colors the picker's own palette holds.
 pub const CUSTOM_COLORS: usize = 16;
 
 impl Settings {
@@ -370,8 +366,7 @@ impl Default for TintBy {
     }
 }
 
-/// REAPER's color tinting preferences, with its defaults, except the track label, which it
-/// has on and we leave as an option.
+/// Color tinting preferences. Track label tinting is optional.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(default)]
 pub struct Tint {
@@ -393,7 +388,7 @@ impl Default for Tint {
     }
 }
 
-/// REAPER's MIDI editor View options, with its defaults.
+/// MIDI editor view options and their defaults.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(default)]
 pub struct MidiView {
@@ -411,7 +406,7 @@ impl Default for MidiView {
     }
 }
 
-/// REAPER's "Seek playback when clicked" options, with its defaults: everywhere but items.
+/// Clicks seek playback everywhere but on items by default.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(default)]
 pub struct SeekOnClick {
@@ -463,8 +458,8 @@ impl SeekOnClick {
     }
 }
 
-/// REAPER's Preferences > Project > Item loop defaults: which new items get "Loop source", so
-/// dragging their right edge repeats them. REAPER's defaults loop all four kinds.
+/// Item loop defaults determine which new items get "Loop source", so
+/// dragging their right edge repeats them. All four kinds loop by default.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(default)]
 pub struct LoopDefaults {
@@ -531,8 +526,8 @@ impl Material {
     }
 }
 
-/// REAPER's transient detection settings, with the kind of sound to look for. Sensitivity 50% and
-/// threshold -24 dB are REAPER 7.86's own defaults, read from it.
+/// Transient detection settings, including the kind of sound to look for. Sensitivity 50% and
+/// threshold -24 dB are the defaults.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(default)]
 pub struct Transients {
@@ -576,7 +571,7 @@ pub enum SplitAction {
     TransientGuides,
 }
 
-/// REAPER's dynamic split settings: split items at transients and where a gate opens and closes.
+/// Dynamic split settings for splitting items at transients and where a gate opens and closes.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(default)]
 pub struct DynamicSplit {
@@ -716,7 +711,7 @@ impl Default for Backups {
     }
 }
 
-/// Save As's choices, remembered from the last time, as Reaper does.
+/// Save As's choices, remembered from the last time.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct SaveAsSettings {
     /// Put the project in a folder of its own, named after it.
@@ -738,7 +733,7 @@ pub struct ClickSound {
     pub sample: Option<std::path::PathBuf>,
 }
 
-/// The metronome, as Reaper sets it up: a sound for the first beat of each bar and one for
+/// The metronome: a sound for the first beat of each bar and one for
 /// the others, how loud, and when it plays. It goes straight to the output, past the master.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(default)]

@@ -10,6 +10,7 @@ use daw_core::fx::{Builtin, Unit};
 use daw_dsp::Fx;
 use serde_json::Value;
 use std::collections::HashMap;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::thread::{JoinHandle, Thread};
@@ -53,14 +54,10 @@ pub enum What {
     /// Listen to the sidechain input rather than the sound itself. Hosts feed an unrouted
     /// sidechain silence, so it starts off, as most plugins' does.
     External,
-    /// Which of the captures or impulses built into daw it plays, the first of `names` none.
-    Asset { names: Vec<String> },
 }
 
-/// The external sidechain switch's id, and the capture and impulse choices'.
+/// The external sidechain switch's id.
 pub const EXTERNAL: u32 = 0x3FFF_FF01;
-pub const CAPTURE: u32 = 0x3FFF_FF02;
-pub const IMPULSE: u32 = 0x3FFF_FF03;
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Seg {
@@ -79,13 +76,12 @@ impl Param {
             What::Number { def, .. } if matches!(def.unit, Unit::Switch | Unit::Count) => (self.max - self.min).round().max(1.0) as u32,
             What::Number { .. } => 0,
             What::External => 1,
-            What::Asset { names } => names.len().saturating_sub(1) as u32,
         }
     }
 
-    /// It's applied off the audio thread, as switches, choices and assets are.
+    /// It's applied off the audio thread, as switches and choices are.
     pub fn is_choice(&self) -> bool {
-        matches!(self.what, What::Choice { .. } | What::Asset { .. })
+        matches!(self.what, What::Choice { .. })
     }
 
     pub fn clamp(&self, v: f64) -> f64 {
@@ -116,7 +112,6 @@ impl Param {
             What::Number { def, .. } => def.format(v as f32),
             What::Choice { labels, .. } => labels.get(v.round().max(0.0) as usize).cloned().unwrap_or_default(),
             What::External => (if v >= 0.5 { "On" } else { "Off" }).into(),
-            What::Asset { names } => names.get(v.round().max(0.0) as usize).cloned().unwrap_or_default(),
         }
     }
 
@@ -125,7 +120,6 @@ impl Param {
             What::Number { def, .. } => def.parse(text).map(|v| self.clamp(v as f64)),
             What::Choice { labels, .. } => labels.iter().position(|l| l.eq_ignore_ascii_case(text.trim())).map(|i| i as f64),
             What::External => ["off", "on"].iter().position(|l| l.eq_ignore_ascii_case(text.trim())).map(|i| i as f64),
-            What::Asset { names } => names.iter().position(|l| l.eq_ignore_ascii_case(text.trim())).map(|i| i as f64),
         }
     }
 }
@@ -135,8 +129,10 @@ pub fn kinds() -> &'static [Kind] {
     static KINDS: OnceLock<Vec<Kind>> = OnceLock::new();
     KINDS.get_or_init(|| {
         let schema = serde_json::to_value(schemars::schema_for!(Builtin)).unwrap_or_default();
-        // Tuner uses the DAW's live insert taps and calibration, unavailable in external hosts.
-        Builtin::KINDS.iter().filter_map(|&name| Builtin::new(name).filter(|b| !matches!(b, Builtin::Tuner)).map(|b| kind(name, b, &schema))).collect()
+        Builtin::KINDS.iter().map(|&name| {
+            let builtin = Builtin::new(name).expect("every registered effect must have a constructor");
+            kind(name, builtin, &schema)
+        }).collect()
     })
 }
 
@@ -176,16 +172,6 @@ fn kind(name: &'static str, default: Builtin, schema: &Value) -> Kind {
     }
     if default.keyable() {
         params.push(Param { id: EXTERNAL, name: "External sidechain".into(), min: 0.0, max: 1.0, default: 0.0, what: What::External });
-    }
-    let asset = |id: u32, name: &str, none: &str, names: Vec<&str>, default: Option<&str>| {
-        let names: Vec<String> = std::iter::once(none).chain(names).map(String::from).collect();
-        let at = default.and_then(|d| names.iter().position(|n| n == d)).unwrap_or(0);
-        Param { id, name: name.into(), min: 0.0, max: (names.len() - 1) as f64, default: at as f64, what: What::Asset { names } }
-    };
-    match default {
-        Builtin::Amp(_) => params.push(asset(CAPTURE, "Capture", "None", daw_assets::models::names().collect(), None)),
-        Builtin::Cab(_) => params.push(asset(IMPULSE, "Impulse", "Speaker model", daw_assets::impulses::names().collect(), daw_assets::impulses::name(std::path::Path::new(daw_core::builtin::DEFAULT_CAB_IR)))),
-        _ => {}
     }
     let by_id = params.iter().enumerate().map(|(k, p)| (p.id, k)).collect();
     Kind { name, id: format!("rs.daw.{}", name.to_lowercase().replace([' ', '-'], "")), default, params, by_id, keyed: default.keyable(), bands }
@@ -346,8 +332,7 @@ impl Kind {
         out
     }
 
-    /// Set each value in `out` that `b` holds to its value there, leaving the sidechain switch
-    /// and the capture or impulse, which aren't in its settings.
+    /// Set each value in `out` that `b` holds to its value there, leaving the sidechain switch alone.
     pub fn fill_values(&self, b: &Builtin, out: &mut [f64]) {
         let json = serde_json::to_value(b).unwrap_or_default();
         let inner = json.as_object().and_then(|o| o.values().next()).cloned().unwrap_or_default();
@@ -356,7 +341,7 @@ impl Kind {
                 What::Number { index, .. } => b.get(*index).map_or(p.default, |v| v as f64),
                 What::Choice { path, .. } if matches!(path.last(), Some(Seg::Band(_))) => at_path(&inner, path).is_some() as u8 as f64,
                 What::Choice { path, options, .. } => at_path(&inner, path).and_then(|v| options.iter().position(|o| o == v)).map_or(p.default, |i| i as f64),
-                What::External | What::Asset { .. } => continue,
+                What::External => continue,
             };
         }
     }
@@ -440,6 +425,8 @@ pub struct Shared {
     choices: AtomicU32,
     /// Settings beyond the parameters, as the last state loaded had them.
     template: Mutex<Builtin>,
+    file: Mutex<Option<Arc<FileSource>>>,
+    file_revision: AtomicU32,
     worker: Mutex<Option<Thread>>,
     /// The audio thread found a number changed how the effect is built.
     rebuild: AtomicBool,
@@ -447,6 +434,7 @@ pub struct Shared {
     /// The sample rate it last ran at.
     pub rate: AtomicU64,
     pub watch: Watch,
+    pub tuner: Mutex<Option<Arc<daw_dsp::pitch::Tap>>>,
 }
 
 impl Shared {
@@ -457,11 +445,14 @@ impl Shared {
             numbers: AtomicU32::new(0),
             choices: AtomicU32::new(0),
             template: Mutex::new(kind.default),
+            file: Mutex::new(None),
+            file_revision: AtomicU32::new(0),
             worker: Mutex::new(None),
             rebuild: AtomicBool::new(false),
             bpm: AtomicU64::new(120f64.to_bits()),
             rate: AtomicU64::new(48_000f64.to_bits()),
             watch: Watch::default(),
+            tuner: Mutex::default(),
         })
     }
 
@@ -530,16 +521,19 @@ impl Shared {
         self.position(EXTERNAL).is_some_and(|pos| self.get(pos) >= 0.5)
     }
 
-    /// The capture or impulse it plays, when it has one: its name.
-    pub fn asset(&self) -> Option<String> {
-        let pos = self.kind.params.iter().position(|p| matches!(p.what, What::Asset { .. }))?;
-        let p = &self.kind.params[pos];
-        let v = self.get(pos);
-        (v >= 0.5).then(|| p.text(v))
+    pub(crate) fn file(&self) -> Option<Arc<FileSource>> {
+        self.file.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+
+    pub(crate) fn set_file(&self, file: Option<Arc<FileSource>>) {
+        *self.file.lock().unwrap_or_else(|e| e.into_inner()) = file;
+        self.file_revision.fetch_add(1, Ordering::Release);
+        self.choices.fetch_add(1, Ordering::Release);
+        self.wake();
     }
 
     pub fn save(&self) -> String {
-        serde_json::json!({ "version": 1, "settings": self.settings(), "external": self.external(), "asset": self.asset() }).to_string()
+        serde_json::json!({ "version": 1, "settings": self.settings(), "external": self.external(), "file": self.file().map(|f| f.path.clone()) }).to_string()
     }
 
     pub fn load(&self, text: &str) -> bool {
@@ -552,9 +546,13 @@ impl Shared {
         for (slot, v) in self.values.iter().zip(self.kind.values_of(&b)) {
             slot.store(v.to_bits(), Ordering::Relaxed);
         }
-        if let Some(pos) = self.kind.params.iter().position(|p| matches!(p.what, What::Asset { .. })) {
-            let v = state["asset"].as_str().and_then(|a| self.kind.params[pos].parse(a)).unwrap_or(0.0);
-            self.values[pos].store(v.to_bits(), Ordering::Relaxed);
+        if matches!(b, Builtin::Cab(_) | Builtin::Amp(_)) {
+            // Only file-backed effects need to reload their source. Rebuilding
+            // unrelated effects here would disconnect an active tuner listener.
+            let file = state["file"].as_str().map(Path::new).filter(|p| p.is_absolute())
+                .map(|path| Arc::new(FileSource::read(&b, path)));
+            *self.file.lock().unwrap_or_else(|e| e.into_inner()) = file;
+            self.file_revision.fetch_add(1, Ordering::Release);
         }
         if let Some(pos) = self.position(EXTERNAL) {
             self.values[pos].store(f64::from(u8::from(state["external"] == true)).to_bits(), Ordering::Relaxed);
@@ -573,22 +571,70 @@ impl Shared {
     /// The effect for `b` at `rate`, playing its capture or impulse. Not for the audio thread.
     pub fn build(&self, b: &Builtin, rate: f64) -> Fx {
         let mut fx = Fx::new(b, rate as f32, f64::from_bits(self.bpm.load(Ordering::Relaxed)) as f32);
-        let id = |name: &str| fnv(name) as u64;
-        match (b, self.asset()) {
-            (Builtin::Amp(_), Some(name)) => {
-                if let Some(model) = daw_assets::models::text(&daw_assets::models::key(&name)).and_then(|t| daw_dsp::nam::Model::parse(t).ok()) {
-                    fx.set_model(id(&name), model);
+        if let Some(source) = self.file() {
+            let id = self.file_revision.load(Ordering::Acquire) as u64;
+            match &source.data {
+                Ok(Audio::Model(m)) => fx.set_model(id, (**m).clone()),
+                Ok(Audio::Impulse(ir, from)) => {
+                    if *from == rate as u32 {
+                        fx.set_impulse(id, [&ir[0], &ir[1]]);
+                    } else if let Ok(out) = daw_assets::resample(ir, *from, rate as u32) {
+                        fx.set_impulse(id, [&out[0], &out[1]]);
+                    }
                 }
+                Err(_) => {}
             }
-            (Builtin::Cab(_), Some(name)) => {
-                if let Some(ir) = daw_assets::impulses::audio(&daw_assets::impulses::key(&name), rate as u32, daw_dsp::LONGEST_SECS) {
-                    fx.set_impulse(id(&name), [&ir[0], &ir[1]]);
-                }
-            }
-            _ => {}
         }
         fx
     }
+}
+
+/// Decode once on the state-loading or editor thread. Keep the path even
+/// when restoring a session with a missing file, so saving preserves it.
+pub(crate) struct FileSource {
+    pub path: PathBuf,
+    pub data: Result<Audio, String>,
+}
+
+pub(crate) enum Audio {
+    Model(Box<daw_dsp::nam::Model>),
+    Impulse([Vec<f32>; 2], u32),
+}
+
+impl FileSource {
+    pub fn read(b: &Builtin, path: &Path) -> Self {
+        let data = match b {
+            Builtin::Amp(_) => std::fs::read_to_string(path).map_err(|e| e.to_string())
+                .and_then(|text| daw_dsp::nam::Model::parse(&text).map_err(|e| e.to_string()))
+                .map(|model| Audio::Model(Box::new(model))),
+            Builtin::Cab(_) => read_ir(path)
+                .map(|(audio, rate)| Audio::Impulse(audio, rate)),
+            _ => Err("This effect does not use a file".into()),
+        };
+        Self { path: path.to_owned(), data }
+    }
+}
+
+fn read_ir(path: &Path) -> Result<([Vec<f32>; 2], u32), String> {
+    let mut wav = hound::WavReader::open(path).map_err(|e| e.to_string())?;
+    let spec = wav.spec();
+    if !(1..=2).contains(&spec.channels) || !(1..=32).contains(&spec.bits_per_sample)
+        || !(8_000..=768_000).contains(&spec.sample_rate) || wav.duration() == 0 {
+        return Err("Choose a nonempty mono or stereo WAV impulse".into());
+    }
+    let count = wav.duration().min((daw_dsp::LONGEST_SECS * spec.sample_rate as f32) as u32) as usize;
+    let mut samples = [Vec::with_capacity(count), Vec::with_capacity(count)];
+    let scale = 1.0 / (1u64 << (spec.bits_per_sample - 1)) as f32;
+    let mut next = || match spec.sample_format {
+        hound::SampleFormat::Float => wav.samples::<f32>().next().and_then(Result::ok),
+        hound::SampleFormat::Int => wav.samples::<i32>().next().and_then(Result::ok).map(|v| v as f32 * scale),
+    }.filter(|v| v.is_finite()).ok_or("Invalid WAV samples");
+    for _ in 0..count {
+        let left = next()?;
+        samples[0].push(left);
+        samples[1].push(if spec.channels == 1 { left } else { next()? });
+    }
+    Ok((samples, spec.sample_rate))
 }
 
 /// Settings go by value, so the audio thread never frees a box for them.
@@ -624,12 +670,15 @@ impl Runner {
         let base = shared.settings();
         let bpm = f64::from_bits(shared.bpm.load(Ordering::Relaxed));
         let fx = Box::new(shared.build(&base, rate));
+        if let Some(tap) = fx.tuner() {
+            *shared.tuner.lock().unwrap_or_else(|e| e.into_inner()) = Some(tap.clone());
+        }
         let latency = fx.latency() as u32;
         let (mut send, updates) = rtrb::RingBuffer::new(8);
         let (spent, mut trash) = rtrb::RingBuffer::<Box<Fx>>::new(8);
         let stop = Arc::new(AtomicBool::new(false));
         let (s, halt) = (shared.clone(), stop.clone());
-        let mut key = (std::mem::discriminant(&base), base.latency_key(), shared.asset());
+        let mut key = (std::mem::discriminant(&base), base.latency_key(), shared.file_revision.load(Ordering::Acquire));
         let mut seen = shared.choices.load(Ordering::Acquire);
         let worker = std::thread::Builder::new()
             .name("daw-plugin-settings".into())
@@ -643,7 +692,7 @@ impl Runner {
                     }
                     seen = now;
                     let b = s.settings();
-                    let k = (std::mem::discriminant(&b), b.latency_key(), s.asset());
+                    let k = (std::mem::discriminant(&b), b.latency_key(), s.file_revision.load(Ordering::Acquire));
                     let update = if k == key { Update::Settings(b) } else { Update::Rebuild(Box::new(s.build(&b, rate))) };
                     key = k;
                     let _ = send.push(update);
@@ -780,13 +829,20 @@ mod tests {
     use super::*;
 
     #[test]
+    fn all_builtins_are_exported() {
+        let mut ids = std::collections::HashSet::new();
+        assert_eq!(kinds().len(), Builtin::KINDS.len());
+        for (k, name) in kinds().iter().zip(Builtin::KINDS) {
+            assert_eq!(k.default.kind(), name);
+            assert!(ids.insert(&k.id), "duplicate plugin id {}", k.id);
+        }
+    }
+
+    #[test]
     fn every_kind_has_its_numbers_switches_and_choices_with_ids_of_their_own() {
-        assert_eq!(kinds().len(), Builtin::KINDS.len() - 1);
-        assert!(kinds().iter().all(|k| k.default != Builtin::Tuner));
         for k in kinds() {
             assert_eq!(k.by_id.len(), k.params.len(), "{}: two parameters share an id", k.name);
             assert!(k.params.iter().filter(|p| matches!(p.what, What::Number { .. })).count() == k.default.params().len());
-            assert_eq!(k.params.iter().any(|p| matches!(p.what, What::Asset { .. })), matches!(k.default, Builtin::Amp(_) | Builtin::Cab(_)));
             assert_eq!(k.keyed, k.params.iter().any(|p| p.id == EXTERNAL));
             for p in &k.params {
                 assert!(p.min <= p.default && p.default <= p.max, "{} {}: {} outside {}..{}", k.name, p.name, p.default, p.min, p.max);

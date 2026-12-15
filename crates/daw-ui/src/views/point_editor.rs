@@ -1,4 +1,4 @@
-//! The envelope point editor, as REAPER's "Set Envelope Point Value": a point's position,
+//! Edit an envelope point's position,
 //! value, shape and bezier tension, typed or dragged. Ctrl double click on a point opens it, as
 //! does "Edit point…" on its right click menu or Edit > Edit envelope point.
 

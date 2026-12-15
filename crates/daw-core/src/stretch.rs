@@ -11,26 +11,26 @@ pub struct StretchMarker {
     pub pos: f64,
     /// Seconds into the source that play there.
     pub source: f64,
-    /// How the rate changes on the way to the next marker, as REAPER's slope: from the
+    /// How the rate changes on the way to the next marker: from the
     /// stretch's average times `1 - slope` at this marker to times `1 + slope` at the next.
     #[serde(default, skip_serializing_if = "crate::serde_util::is_default")]
     pub slope: f64,
 }
 
-/// How an item's audio is stretched and pitch shifted, as REAPER's take pitch shift mode.
+/// How an item's audio is stretched and pitch shifted.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum StretchMode {
     /// Signalsmith Stretch, a phase vocoder: clean on most material.
     #[default]
     Signalsmith,
-    /// REAPER's Simple windowed: the source cut into grains `window_ms` long that crossfade
+    /// Simple windowed mode cuts the source into grains `window_ms` long that crossfade
     /// over `fade_ms`. Cheap, and clear on speech and drums; sustained notes can flutter.
     Windowed { window_ms: f32, fade_ms: f32 },
 }
 
 impl StretchMode {
-    /// REAPER's Simple windowed windows, in the order of its submodes.
+    /// Simple windowed sizes in submode order.
     pub const WINDOWS: [f32; 10] = [50.0, 75.0, 100.0, 150.0, 225.0, 300.0, 40.0, 30.0, 20.0, 10.0];
     /// Each window's fades, as fractions of it.
     pub const FADES: [f32; 4] = [2.0, 3.0, 5.0, 7.0];
@@ -43,7 +43,7 @@ impl StretchMode {
         StretchMode::Windowed { window_ms, fade_ms }
     }
 
-    /// REAPER's pitch shift mode number (mode << 16 | submode): its Simple windowed modes come
+    /// RPP pitch shift mode number (mode << 16 | submode): Simple windowed modes come
     /// in as ours; every other engine plays with Signalsmith. `None` for -1, the project's.
     pub fn from_rpp(v: i64) -> Option<Self> {
         if v < 0 {
@@ -237,7 +237,7 @@ pub fn quantize(markers: &[StretchMarker], snap: impl Fn(f64) -> f64) -> Vec<Str
     out
 }
 
-/// How dragging a marker's rate changes the markers, as Reaper's rate modifiers do.
+/// How dragging a marker's rate changes the markers.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct RateEdit {
     /// Change the stretch after the marker too.
@@ -339,7 +339,7 @@ mod tests {
     }
 
     #[test]
-    fn rate_edits_follow_reapers_modifiers() {
+    fn rate_edits_follow_rpp_modifiers() {
         let ms = [m(0.0, 0.0), m(1.0, 1.0), m(2.0, 2.0), m(3.0, 3.0)];
         let (ripple, moved) = edit_rate(&ms, 1, 2.0, RateEdit { ripple: true, ..Default::default() }).unwrap();
         assert_eq!(ripple, [m(0.0, 0.0), m(0.5, 1.0), m(1.5, 2.0), m(2.5, 3.0)]);

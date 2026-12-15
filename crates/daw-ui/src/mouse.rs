@@ -1,6 +1,6 @@
-//! Mouse modifiers, as REAPER's Preferences > Editing behavior > Mouse modifiers: what a
-//! click, drag or double click does with each set of keys held, per place, kept in the
-//! settings as "place:keys" to an action. The defaults are REAPER 7's.
+//! Mouse modifiers map clicks, drags and double-clicks to actions by context
+//! and modifier keys. Preferences > Editing behavior > Mouse modifiers
+//! stores these mappings under `place:keys`.
 
 use daw_core::Settings;
 use rune_ui::Mods;
@@ -320,7 +320,7 @@ impl Act {
     }
 }
 
-/// Where a mouse action starts and what it can do there, with REAPER's default for each of
+/// Where a mouse action starts and what it can do there, with the default for each of
 /// [`COMBOS`] in order.
 pub struct Place {
     pub id: &'static str,
@@ -397,7 +397,7 @@ mod table {
     ];
 }
 
-/// The sets of keys that can change a mouse action, by id, in REAPER's order.
+/// Modifier combinations in binding order, indexed by ID.
 pub const COMBOS: [&str; 8] = ["none", "shift", "mod", "alt", "mod+shift", "alt+shift", "mod+alt", "mod+alt+shift"];
 
 fn find(place: &str) -> Option<&'static Place> {
@@ -484,7 +484,7 @@ mod tests {
         let mut s = Settings::default();
         assert_eq!(act(&s, "item", "mod"), Act::Copy);
         assert_eq!(act(&s, "edge", "shift"), Act::TrimFree);
-        assert_eq!((act(&s, "edge", "mod"), act(&s, "edge", "alt"), act(&s, "edge", "alt+shift"), act(&s, "edge", "mod+alt")), (Act::TrimAlone, Act::Stretch, Act::StretchFree, Act::StretchAlone), "REAPER's media item edge defaults");
+        assert_eq!((act(&s, "edge", "mod"), act(&s, "edge", "alt"), act(&s, "edge", "alt+shift"), act(&s, "edge", "mod+alt")), (Act::TrimAlone, Act::Stretch, Act::StretchFree, Act::StretchAlone), "the media item edge defaults");
         set(&mut s, "item", "alt", Act::CopyFree);
         assert_eq!(act(&s, "item", "alt"), Act::CopyFree);
         set(&mut s, "item", "alt", Act::Slip);
@@ -501,9 +501,9 @@ mod tests {
         assert_eq!((act(&s, "empty", "alt"), act(&s, "empty", "alt+shift"), act(&s, "razor", "mod")), (Act::Razor, Act::RazorAdd, Act::Copy));
     }
 
-    /// REAPER 7.86's defaults, read from its generated list of mouse modifiers.
+    /// Check the default bindings against the generated mouse modifier list.
     #[test]
-    fn each_place_defaults_as_reaper_does() {
+    fn each_place_defaults() {
         let s = Settings::default();
         let row = |place: &str| COMBOS.map(|c| act(&s, place, c));
         assert_eq!(row("ruler"), [LoopEdit, LoopMove, LoopEditFree, LoopEdit, LoopMoveFree, LoopMove, LoopEditFree, LoopMoveFree]);

@@ -16,6 +16,7 @@ daw-assets.workspace = true
 daw-core.workspace = true
 daw-dsp.workspace = true
 daw-gui.workspace = true
+hound.workspace = true
 rtrb.workspace = true
 rune-plugin.workspace = true
 schemars.workspace = true

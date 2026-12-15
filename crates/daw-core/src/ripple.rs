@@ -1,4 +1,4 @@
-//! Ripple editing, as REAPER's: taking items out, moving, trimming or putting them in shifts
+//! Ripple editing: taking items out, moving, trimming or putting them in shifts
 //! what comes after on the same track, or on every track along with the markers, regions,
 //! tempo map and automation. The ripple is added to the edit that caused it, so the whole
 //! change is one undo step and collaborators get it as edits.
@@ -41,7 +41,7 @@ impl Mode {
         }
     }
 
-    /// The mode after this one, as REAPER's toolbar button and Alt+P cycle them.
+    /// The mode after this one.
     pub fn next(self) -> Mode {
         match self {
             Mode::Off => Mode::PerTrack,
@@ -51,7 +51,7 @@ impl Mode {
     }
 }
 
-/// Ripple editing's mode and what it moves, as REAPER's Options > Ripple editing.
+/// Ripple editing's mode and what it moves.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct Ripple {
     #[serde(default)]
@@ -211,7 +211,7 @@ pub fn cuts(p: &Project, ids: &[ItemId]) -> Vec<(TrackId, Option<u16>, Gap)> {
 
 /// A trim of `old` into `new` on `track` as ripple editing makes it, when it follows item
 /// edges: a trimmed start keeps the item where it was, its sound sliding under it, and what
-/// follows the old end moves by as much as the item got longer or shorter, as REAPER's.
+/// follows the old end moves by as much as the item got longer or shorter.
 /// Returns the gap for [`ripple`], if anything moves.
 pub fn trim(r: &Ripple, track: TrackId, old: &Item, new: &mut Item) -> Option<(TrackId, Option<u16>, Gap)> {
     if !r.is_on() || !r.edges {
@@ -478,7 +478,7 @@ mod tests {
     }
 
     #[test]
-    fn modes_cycle_as_reapers_button() {
+    fn modes_cycle_as_rpp_button() {
         assert_eq!(Mode::Off.next().next().next(), Mode::Off);
         assert_eq!(Mode::Off.next(), Mode::PerTrack);
     }

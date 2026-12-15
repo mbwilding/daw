@@ -1,4 +1,4 @@
-//! Effects run at a multiple of the project's rate, as REAPER's FX oversampling: what reaches
+//! Effects run at a multiple of the project's rate, as the FX oversampling: what reaches
 //! one is raised to the higher rate through the half band filters the Filter's High quality
 //! uses, it works there, and what it gives comes back down. A whole chain or container goes up
 //! once around all its effects ([`Span`]), each of them working on the raised sound. Everything
@@ -213,7 +213,7 @@ fn raise_rest<'a>((ko, key_high, ev, f): (&mut Oversampler, &'a mut [f32], &'a m
 }
 
 /// A run of a chain's stages raised once before the first and brought down once after the
-/// last, as REAPER oversamples a whole chain or container: every stage between works on the
+/// last, as the host oversamples a whole chain or container: every stage between works on the
 /// raised sound, through its own [`Over::inside`].
 pub struct Span {
     /// The first and last stage in it, by place in the chain.

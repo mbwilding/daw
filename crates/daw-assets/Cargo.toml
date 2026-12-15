@@ -4,9 +4,7 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
-description = "The neural captures and cab impulses built into daw, and the resampler that fits them to a rate."
+description = "Shared stereo sample rate conversion for the app and plugins."
 
 [dependencies]
-daw-core.workspace = true
-hound.workspace = true
 rubato = "5.1"

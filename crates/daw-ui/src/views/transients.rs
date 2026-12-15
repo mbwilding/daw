@@ -1,4 +1,4 @@
-//! REAPER's transient detection settings and dynamic split dialogs. Both are this person's own,
+//! Transient detection settings and dynamic split dialogs. Both are this person's own,
 //! kept between runs.
 
 use crate::app::State;

@@ -1,4 +1,4 @@
-//! The arranger's mouse modifiers against REAPER 7's defaults, context by context.
+//! Verify the default mouse modifiers for each arranger context.
 
 use crate::app::State;
 use crate::cursor::{click_with, double_with, drag_with, mods, rect, window};

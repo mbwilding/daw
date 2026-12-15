@@ -271,7 +271,7 @@ impl State {
         daw_session::recording::layered(&self.project, track, item)
     }
 
-    /// The name REAPER gives a new in-project MIDI take, recorded or drawn: its default
+    /// Default filename pattern for a new recorded or drawn MIDI take. Use
     /// wildcards `$tracknumber-$track-MIDI`, or `$tracknumber-MIDI` on a track with no name.
     pub(crate) fn midi_take_name(&self, track: TrackId) -> String {
         let number = self.project.tracks.iter().position(|t| t.id == track).map_or(0, |i| i + 1);
@@ -615,7 +615,7 @@ mod tests {
     }
 
     #[test]
-    fn recorded_midi_is_named_and_looped_as_reaper_does_and_items_rename() {
+    fn recorded_midi_is_named_and_looped_as_rpp_does_and_items_rename() {
         let (mut s, id) = one_track();
         s.edit("Name", Edit::Rename { id, name: "Keys".into() });
         s.edit("Input", Edit::SetInput { id, input: daw_core::Input::Midi { device: None, channel: 0 } });
@@ -626,8 +626,8 @@ mod tests {
         assert!(!edits.is_empty());
         s.edit("Record", Edit::Batch(edits));
         let item = &s.project.tracks[0].items[0];
-        assert_eq!(item.take().unwrap().name, "01-Keys-MIDI", "REAPER 7.86 names it $tracknumber-$track-MIDI");
-        assert!(!item.looped, "recorded MIDI follows the recorded items default, as REAPER's does");
+        assert_eq!(item.take().unwrap().name, "01-Keys-MIDI", "the host names it $tracknumber-$track-MIDI");
+        assert!(!item.looped, "recorded MIDI follows the recorded items default");
         s.edit("Name", Edit::Rename { id, name: String::new() });
         assert_eq!(s.midi_take_name(id), "01-MIDI");
         s.edit("Name", Edit::Rename { id, name: "Keys".into() });

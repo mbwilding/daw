@@ -1,6 +1,6 @@
-//! REAPER's OSC surface: an app such as TouchOSC sends OSC messages over UDP and is sent back
-//! what changed. Which address does what is a pattern ([`pattern`]), our own YAML, with the
-//! built-in one following REAPER's default addresses so layouts made for REAPER work.
+//! An OSC client such as TouchOSC sends commands over UDP and receives state updates.
+//! A YAML [`pattern`] maps addresses to actions. The built-in pattern uses
+//! the default addresses for compatibility with existing layouts.
 
 pub mod packet;
 pub mod pattern;
@@ -16,7 +16,7 @@ use std::collections::HashMap;
 const STEP: f32 = 1.0 / 127.0;
 /// Meters are sent in steps this fine, so a still level sends nothing.
 const VU_STEP: f32 = 1.0 / 200.0;
-/// How many sends and receives of each track are sent, as REAPER's `DEVICE_SEND_COUNT`.
+/// How many sends and receives of each track are sent, as the `DEVICE_SEND_COUNT`.
 const SENDS: usize = 4;
 
 /// What was last sent to each address, and the buffers to write the next into.
@@ -116,9 +116,9 @@ fn place(at: Option<&str>) -> Result<Option<usize>, ()> {
     }
 }
 
-/// How far a rotary message `v` turns, as REAPER reads one: up when above the pattern's center
-/// and down when below, by how far from a center of 0 (so a device can send several steps at
-/// once), or one step from a center of 0.5. At the center, or with no value, it doesn't turn.
+/// A rotary message `v` turns up above the pattern's center
+/// and down below it. The distance from zero gives the number of steps
+/// for a zero center. With a center of 0.5, move one step. No value or the center means no change.
 pub fn turn(v: Option<f32>, center: f32) -> Option<f32> {
     let d = v? - center;
     (d != 0.0 && d.is_finite()).then(|| if center == 0.0 { d } else { d.signum() })
@@ -204,12 +204,12 @@ fn act(b: &Binding, at: Ats, arg: Option<Arg>, view: &View, center: f32, acts: &
             let id = at.get(Role::Item).or(text);
             match id {
                 Some(id) if pressed || text.is_some() => match id.parse::<u32>() {
-                    Ok(n) => super::web::reaper_action(n, view, acts),
+                    Ok(n) => super::web::legacy_action(n, view, acts),
                     Err(_) => acts.push(Act::Run(id.to_string())),
                 },
                 None if b.kind == Kind::Number => {
                     if let Some(n) = v.filter(|v| *v >= 0.0) {
-                        super::web::reaper_action(n as u32, view, acts);
+                        super::web::legacy_action(n as u32, view, acts);
                     }
                 }
                 _ => {}
@@ -440,7 +440,7 @@ impl Surface for Osc {
                     act(b, at, m.first(), view, *center, acts);
                     continue;
                 }
-                // REAPER's lists: `/fx/1,2/fxparam/6,7/value 0.25 0.5` sets two at once.
+                // the lists: `/fx/1,2/fxparam/6,7/value 0.25 0.5` sets two at once.
                 'args: for (k, arg) in m.args().enumerate() {
                     let mut one = Ats::default();
                     for (o, p) in one.0.iter_mut().zip(at.0) {

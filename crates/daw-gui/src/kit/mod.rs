@@ -51,7 +51,7 @@ pub fn double(clicks: u32) -> bool {
     clicks >= 2 && clicks.is_multiple_of(2)
 }
 
-/// A click on `index` with `m` held, as Reaper takes one wherever things are picked: plain picks
+/// A click on `index` with `m` held: plain picks
 /// it alone unless it's picked already, Ctrl adds it or takes it away, Shift picks `between`
 /// it and the one clicked last, and Ctrl Shift adds those. The one clicked goes last. Returns
 /// false when it was taken away, so nothing drags.

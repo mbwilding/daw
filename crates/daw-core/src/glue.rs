@@ -1,4 +1,4 @@
-//! Gluing items, as Reaper's "Glue items": picked items on one track that touch or overlap
+//! Gluing items: picked items on one track that touch or overlap
 //! become one item spanning them. MIDI merges into one MIDI item here; audio is rendered to a
 //! new file by the caller, from the project [`audio_source`] gives it.
 

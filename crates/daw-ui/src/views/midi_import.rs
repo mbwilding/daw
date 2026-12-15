@@ -1,4 +1,4 @@
-//! What REAPER asks when a MIDI file comes in: whether to take its tempo map and markers, and
+//! MIDI import options include whether to use its tempo map and markers, and
 //! whether its tracks go on tracks of their own.
 
 use crate::app::State;

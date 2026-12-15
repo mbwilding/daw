@@ -1,5 +1,5 @@
-//! REAPER's number pad item editing: move items, their edges or their contents by its nudge
-//! amount (10 ms unless set in its nudge dialog), whether snapping is on or not.
+//! Number pad editing moves items, edges or contents by the nudge
+//! amount (10 ms by default), regardless of snapping.
 
 use crate::app::State;
 use daw_core::Item;
@@ -81,7 +81,7 @@ impl State {
     }
 }
 
-/// REAPER's nudge dialog (N): how far the number pad moves items, and buttons to move them.
+/// Nudge dialog (N). Configure the number pad step or nudge items directly.
 pub fn view(s: &State) -> El {
     let ms = s.settings.nudge() * 1000.0;
     let step = |key: &str, label: &str, by: f64| crate::kit::text_button(key, label, None).on_press(move |s: &mut State| {
@@ -116,7 +116,7 @@ mod tests {
     use crate::media::ItemRef;
 
     #[test]
-    fn items_move_and_trim_by_reapers_nudge() {
+    fn items_move_and_trim_by_rpp_nudge() {
         let mut s = State::new();
         crate::demo::items(&mut s);
         s.snap = true;

@@ -565,7 +565,7 @@ mod gui {
         false
     }
     unsafe extern "C" fn set_parent(p: *const clap_plugin, window: *const clap_window) -> bool {
-        let class: Vec<u16> = "STATIC ".encode_utf16().collect();
+        let class: Vec<u16> = "STATIC\0".encode_utf16().collect();
         let hwnd = unsafe { CreateWindowExW(0, class.as_ptr(), std::ptr::null(), WS_CHILD | WS_VISIBLE, 0, 0, SIZE.0 as i32, SIZE.1 as i32, (*window).specific.win32 as _, std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null()) };
         this(p).window.store(hwnd as isize, Ordering::Release);
         !hwnd.is_null()

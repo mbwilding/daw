@@ -1,4 +1,4 @@
-//! REAPER's FX chain menu: replacing, copying and pasting effects, containers, chain files and
+//! FX chain menu: replacing, copying and pasting effects, containers, chain files and
 //! the default chain for new tracks, offline, auto-bypass, embedding and the chain's PDC mode.
 //! Each is a command acting on the focused effect of the chain the FX tab shows.
 
@@ -102,12 +102,12 @@ impl FxCmd {
         }
     }
 
-    /// The command a key pressed on a picked block runs, as in REAPER's FX chain window.
+    /// The command a key pressed on a picked block runs, as in the FX chain window.
     pub fn keyed(e: &rune_ui::KeyEvent, tx: &Tx) -> Option<FxCmd> {
         IDS.iter().map(|(_, c)| *c).find(|c| *c != FxCmd::Remove && c.chord().and_then(|k| k.parse::<rune_ui::Chord>().ok()).is_some_and(|k| k.matches_tx(e, tx)))
     }
 
-    /// The keys REAPER's FX chain window gives it, which work on a picked block.
+    /// The keys the FX chain window gives it, which work on a picked block.
     pub fn chord(self) -> Option<&'static str> {
         Some(match self {
             FxCmd::Replace => "mod+r",
@@ -134,7 +134,7 @@ fn item(c: FxCmd, label: &str) -> PopupItem {
     }
 }
 
-/// The chain commands, in REAPER's FX chain menu order, for the focused effect `k` of the
+/// The chain commands, in the FX chain menu order, for the focused effect `k` of the
 /// chain shown. `extra` puts the block's own items in among them.
 pub fn menu(s: &State, owner: Option<TrackId>, k: Option<usize>, block: bool, extra: impl FnOnce(PopupMenu) -> PopupMenu) -> PopupMenu {
     let chain = s.chain(owner);
@@ -182,7 +182,7 @@ pub fn menu(s: &State, owner: Option<TrackId>, k: Option<usize>, block: bool, ex
         .submenu("Chain PDC mode", pdc_menu)
 }
 
-/// The rest of REAPER's FX chain menu, after the oversampling the block menu puts in.
+/// The rest of the FX chain menu, after the oversampling the block menu puts in.
 pub fn menu_tail(s: &State, owner: Option<TrackId>, k: Option<usize>, m: PopupMenu) -> PopupMenu {
     let f = k.and_then(|k| s.chain(owner).get(k));
     let m = m.item(item(FxCmd::AutoBypass, "Force auto-bypass on silence for selected FX").enabled(f.is_some()).checked(f.is_some_and(|f| f.auto_bypass)));
@@ -446,9 +446,9 @@ fn filter() -> Vec<(String, Vec<String>)> {
     vec![("FX chain".into(), vec![fx_chain_file::EXTENSION.into()])]
 }
 
-/// Ours or REAPER's, to load.
+/// Load native and imported FX chain files.
 fn load_filter() -> Vec<(String, Vec<String>)> {
-    vec![("FX chain".into(), vec![fx_chain_file::EXTENSION.into(), fx_chain_file::REAPER_EXTENSION.into()]), ("REAPER FX chain".into(), vec![fx_chain_file::REAPER_EXTENSION.into()])]
+    vec![("FX chain".into(), vec![fx_chain_file::EXTENSION.into(), fx_chain_file::RFXCHAIN_EXTENSION.into()]), ("RfxChain".into(), vec![fx_chain_file::RFXCHAIN_EXTENSION.into()])]
 }
 
 /// The chains folder, made if it isn't there, for a file dialog to start in.

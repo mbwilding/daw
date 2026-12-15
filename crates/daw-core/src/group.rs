@@ -1,4 +1,4 @@
-//! Track groups, as Reaper's: each track leads, follows or both in a group for each control, so
+//! Track groups: each track leads, follows or both in a group for each control, so
 //! moving one moves the others; and VCA groups, where a lead's fader scales its followers' gain
 //! without moving their faders.
 
@@ -128,8 +128,7 @@ pub struct Membership {
     pub reverse_pan: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub reverse_width: bool,
-    /// Moved by this group, it doesn't go on to lead this group's other tracks, as REAPER's
-    /// "do not lead when following".
+    /// While following this group, the track does not lead the group's other tracks.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub no_lead_when_following: bool,
     /// As a VCA follower, its leads scale its sound before its effects rather than at its fader.
@@ -207,7 +206,7 @@ fn live(groups: &[Group]) -> impl Fn(GroupId) -> bool + '_ {
 
 /// The tracks a change to `param` on `id` reaches through its groups, each with whether it
 /// moves the other way, `id` first. A track that follows and also leads in another group
-/// passes the change on, as in Reaper.
+/// passes the change on.
 pub fn linked(p: &Project, id: TrackId, param: Param) -> Vec<(TrackId, bool)> {
     let on = live(&p.groups);
     let mut out = vec![(id, false)];
@@ -230,7 +229,7 @@ pub fn linked(p: &Project, id: TrackId, param: Param) -> Vec<(TrackId, bool)> {
     out
 }
 
-/// Which of a following track's items a lead's item edit reaches, as REAPER's options for
+/// Which of a follower's items a lead's item edit reaches through
 /// track media and razor edit grouping.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "snake_case")]

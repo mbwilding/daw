@@ -1,4 +1,4 @@
-//! Gluing picked items, as Reaper's "Glue items": MIDI merges at once, audio renders to new
+//! Glue items in one undo step. MIDI merges immediately and audio renders to new
 //! files on a thread, then every glued item goes in as one step.
 
 use crate::app::State;
@@ -35,8 +35,8 @@ impl State {
         }
     }
 
-    /// Render item `r` to a new file as it sounds, without its track's effects or fader, as
-    /// REAPER's "Render item to new file", then put it where `to` says.
+    /// Render item `r` to a new file before track effects and the fader.
+    /// Place the result according to `to`.
     pub fn render_item(&mut self, r: crate::media::ItemRef, to: RenderTo) {
         let Some(item) = self.item(r) else { return };
         if item.audio_path().is_none() && item.click_source().is_none() {

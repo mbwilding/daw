@@ -1,4 +1,4 @@
-//! REAPER's zoom history: each zoom keeps the view it left, so "Restore previous zoom level"
+//! Zoom history stores the view before each change so "Restore previous zoom level"
 //! (also Ctrl middle click) and "Restore next zoom level" step back and forth through them,
 //! and the zoom/scroll versions bring the scroll back too. Zooms close together, as a wheel's
 //! notches or a pinch are, count as one.
@@ -72,7 +72,7 @@ impl State {
         self.zooms.ahead.clear();
     }
 
-    /// Go back (or forward) a zoom, as REAPER's "Restore previous/next zoom level", keeping the
+    /// Go back (or forward) a zoom, as the "Restore previous/next zoom level", keeping the
     /// middle of the view where it is; with `scroll`, as its "zoom/scroll position", where the
     /// view was too.
     pub fn restore_zoom(&mut self, back: bool, scroll: bool) -> Ran {

@@ -141,9 +141,9 @@ fn keys_wait_in_order_for_gfx_getchar() {
 
 /// Every stock effect with drawing draws a few frames without trouble.
 #[test]
-#[ignore = "needs REAPER installed"]
-fn reapers_drawing_effects_draw() {
-    let Some(root) = crate::reaper_effects() else { return };
+#[ignore = "needs an installed JSFX library"]
+fn rpp_drawing_effects_draw() {
+    let Some(root) = crate::installed_jsfx() else { return };
     let mut files = Vec::new();
     let mut stack = vec![root.clone()];
     while let Some(dir) = stack.pop() {

@@ -1,5 +1,5 @@
 //! A JSFX file's header lines and code sections, with `<? ?>` preprocessor blocks run and
-//! imports pulled in the way REAPER finds them.
+//! imports pulled in the way the host finds them.
 
 use crate::Error;
 use std::borrow::Cow;
@@ -304,7 +304,7 @@ pub fn preprocess(text: &str) -> Result<Cow<'_, str>, Error> {
     Ok(Cow::Owned(out))
 }
 
-/// Where REAPER finds an imported file: beside the file importing it, then under each root,
+/// Where the host finds an imported file: beside the file importing it, then under each root,
 /// then anywhere below a root by its file name.
 pub fn find_import(name: &str, beside: Option<&Path>, roots: &[PathBuf]) -> Option<PathBuf> {
     let name = name.trim().trim_matches('"');

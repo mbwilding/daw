@@ -1,5 +1,5 @@
 //! Plugin parameters moved on the audio thread: automation lanes stamped to the frame inside
-//! each block, and REAPER's parameter modulation once a block, both handed to the plugin as
+//! each block, and the parameter modulation once a block, both handed to the plugin as
 //! timed changes without allocating. Each parameter's range and how its value becomes what the
 //! plugin's audio half takes are worked out on the main thread when the graph is built.
 

@@ -56,12 +56,12 @@ fn model(s: &crate::app::State) -> Model {
 fn opening_sets_the_meters_up_and_closing_resets_the_device() {
     let (mut m, hello) = opened(false);
     assert_eq!(hello.len(), 16);
-    assert_eq!(hello[0], vec![0xF0, 0x00, 0x00, 0x66, 0x14, 0x20, 0x00, 0x03, 0xF7], "each strip's meter on, as REAPER sets it");
+    assert_eq!(hello[0], vec![0xF0, 0x00, 0x00, 0x66, 0x14, 0x20, 0x00, 0x03, 0xF7], "each strip's meter on");
     assert_eq!(hello[8], vec![0xD0, 0x0F], "and each meter's overload cleared");
     let mut out = Out::default();
     m.close(&mut out);
     let bye = sent(&out);
-    assert_eq!(bye.last(), Some(&vec![0xF0, 0x00, 0x00, 0x66, 0x14, 0x08, 0x00, 0xF7]), "REAPER's goodbye");
+    assert_eq!(bye.last(), Some(&vec![0xF0, 0x00, 0x00, 0x66, 0x14, 0x08, 0x00, 0xF7]), "the goodbye");
     assert!(bye.contains(&vec![0xE8, 0, 0]), "the master fader goes down");
     let (_, ext) = opened(true);
     assert_eq!(ext[0][4], 0x15, "the extender's SysEx id");
@@ -103,7 +103,7 @@ fn the_strips_show_the_bank_and_only_changes_go() {
     s.edit("Solo", Edit::Solo { id: b, on: true });
     md.build(&s, 0.0);
     let next = show(&mut m, &md);
-    assert!(next.contains(&vec![0x90, 0x09, 0x01]), "a solo blinks, as REAPER lights it: {next:02X?}");
+    assert!(next.contains(&vec![0x90, 0x09, 0x01]), "a solo blinks, as the host lights it: {next:02X?}");
     assert!(next.contains(&vec![0x90, 0x73, 0x01]) && next.contains(&vec![0x90, 0x5A, 0x7F]), "the rude solo light and the Solo button");
     s.edit("Rename", Edit::Rename { id: a, name: "Overheads".into() });
     md.build(&s, 0.0);
@@ -122,7 +122,7 @@ fn the_extender_shows_strips_only() {
 }
 
 #[test]
-fn buttons_do_what_reaper_has_them_do() {
+fn buttons_do_what_rpp_has_them_do() {
     let (mut m, _) = opened(false);
     let md = Model::default();
     let c = Act::Command;
@@ -143,7 +143,7 @@ fn buttons_do_what_reaper_has_them_do() {
     assert_eq!(press(&mut m, &md, 0x5E), [c("play-pause")]);
     assert_eq!(press(&mut m, &md, 0x5D), [c("stop")]);
     assert_eq!(press(&mut m, &md, 0x5F), [c("record")]);
-    assert_eq!(press(&mut m, &md, 0x5B), [c("marker-prev")], "rewind goes to the previous marker, as REAPER's");
+    assert_eq!(press(&mut m, &md, 0x5B), [c("marker-prev")], "rewind goes to the previous marker");
     assert_eq!(press(&mut m, &md, 0x5C), [c("marker-next")]);
     assert_eq!(press(&mut m, &md, 0x56), [c("loop")]);
     assert_eq!(press(&mut m, &md, 0x59), [c("metronome")]);
@@ -183,7 +183,7 @@ fn faders_and_v_pots_move_what_the_mode_says() {
     let (mut m, _) = opened(false);
     assert_eq!(acts(&mut m, &md, &[0xE1, 0x7F, 0x7F]), [Act::SetVolume(Some(1), fader_db(1.0))]);
     assert_eq!(acts(&mut m, &md, &[0xE8, 0x00, 0x40]), [Act::MasterVolume(fader_db(8192.0 / 16383.0))]);
-    assert_eq!(acts(&mut m, &md, &[0xB0, 0x10, 0x41]), [Act::Pan(Some(0), -1.0 / 31.0)], "a V-pot pans, a 31st of the way a step as REAPER's");
+    assert_eq!(acts(&mut m, &md, &[0xB0, 0x10, 0x41]), [Act::Pan(Some(0), -1.0 / 31.0)], "a V-pot pans, a 31st of the way a step as the");
     assert_eq!(acts(&mut m, &md, &[0xB0, 0x13, 0x05]), [Act::Pan(Some(3), 5.0 / 31.0)]);
     m.link(&Link { flip: true, ..Link::default() });
     assert_eq!(acts(&mut m, &md, &[0xE0, 0x00, 0x00]), [Act::SetPan(Some(0), -1.0)], "flipped, faders pan");
@@ -251,7 +251,7 @@ fn mapped_buttons_do_what_theyre_mapped_to_and_the_device_waking_resends_everyth
 }
 
 #[test]
-fn the_time_display_reads_as_reapers() {
+fn the_time_display_reads() {
     use daw_core::FrameRate;
     use crate::surfaces::model::Position;
     let mut t = Transport::default();

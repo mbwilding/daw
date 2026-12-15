@@ -8,7 +8,6 @@ mod lossy;
 pub mod video;
 mod write;
 mod encode;
-pub use daw_assets::{impulses, models};
 
 pub use clip::{Clip, PAGE, Page, Pinned};
 pub use decode::{Progress, STREAM_ABOVE_SECS, decode, load, load_with, prune_cache, resample_stereo, resample_stereo_with};
@@ -179,7 +178,7 @@ mod tests {
         assert!((faded.frame(2399).unwrap()[0] - 1199.0 / 4800.0).abs() < 2e-3, "it ends where the section's start carries on from");
         let mix = |k: usize, x: f32| plain.frame(k).unwrap()[0] * (1.0 - x) + (k as f32 - 1200.0) / 4800.0 * x;
         for (k, x) in [(1919, 0.0), (1920, 0.0), (1921, 1.0 / 480.0), (2160, 0.5), (2399, 479.0 / 480.0)] {
-            assert!((faded.frame(k).unwrap()[0] - mix(k, x)).abs() < 1e-4, "frame {k}: a straight line from the fade's first frame, as REAPER 7.86 renders OVERLAP");
+            assert!((faded.frame(k).unwrap()[0] - mix(k, x)).abs() < 1e-4, "frame {k}: a straight line from the fade's first frame, as the host renders OVERLAP");
         }
         let back = decode(&reverse_key(&section_key(&path, s), 0.05), 48_000).unwrap();
         assert_eq!(back.frames(), 2400);
@@ -251,25 +250,5 @@ mod tests {
         std::fs::write(&path, b"not audio").unwrap();
         assert!(decode(&path, 48_000).is_err());
         let _ = std::fs::remove_file(path);
-    }
-}
-
-#[cfg(test)]
-mod built_in_tests {
-    use std::path::Path;
-
-    #[test]
-    fn the_default_cab_impulse_is_built_in_and_plays() {
-        let path = Path::new(daw_core::builtin::DEFAULT_CAB_IR);
-        assert_eq!(crate::impulses::name(path), Some("Zilla Djent"));
-        assert_eq!(crate::impulses::key("Zilla Djent"), path);
-        let clip = crate::load(path, 48_000, Some(&daw_core::scratch::path("daw-cab-cache"))).unwrap();
-        assert!(clip.frames() > 1_000 && clip.frames() < 480_000, "{}", clip.frames());
-        let ir = crate::impulses::audio(path, 48_000, 10.0).unwrap();
-        let mut both = vec![0.0; clip.frames() * 2];
-        let _ = clip.ensure(0..clip.frames());
-        clip.read(0, &mut both);
-        assert_eq!(ir[0].len(), clip.frames());
-        assert!(ir[0].iter().zip(both.iter().step_by(2)).all(|(a, b)| (a - b).abs() < 1e-6), "read the same as the media code reads it");
     }
 }

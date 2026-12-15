@@ -1,4 +1,4 @@
-//! Razor edits, as REAPER's: areas of time on tracks, or on some of a track's fixed lanes,
+//! Razor edits: areas of time on tracks, or on some of a track's fixed lanes,
 //! whose items and automation move, copy, delete or split together. The areas are each
 //! person's own; what's done to what's under them is an ordinary shared edit.
 
@@ -20,7 +20,7 @@ pub struct Area {
     /// left out.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub lanes: Option<(u16, u16)>,
-    /// The one automation lane it sits on, as REAPER's razor area on an envelope lane: it
+    /// The one automation lane it sits on: it
     /// holds that lane's points and none of the track's items or other lanes.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub envelope: Option<Target>,
@@ -51,7 +51,7 @@ impl Area {
 }
 
 /// The areas, and the same times on every track a track with an area leads in media and razor
-/// edits, as REAPER's track media/razor edit grouping.
+/// edits.
 pub fn linked(p: &Project, areas: &[Area]) -> Vec<Area> {
     let mut out: Vec<Area> = areas.to_vec();
     for a in areas {

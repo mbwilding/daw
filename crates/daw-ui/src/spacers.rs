@@ -1,5 +1,5 @@
-//! Visual spacers between tracks, as REAPER 7's: put in before or after the selected tracks,
-//! taken out the same way, each kept on the track below it so it moves with that track.
+//! Insert or remove spacers before or after selected tracks.
+//! Each spacer moves with the track below it.
 
 use crate::app::State;
 use daw_core::project::SPACER_H;
@@ -47,8 +47,8 @@ impl State {
         self.spacer_tracks().1.filter(|&id| self.project.track(id).is_some_and(|t| t.spacer.is_some()))
     }
 
-    /// Move the spacer above `from` to above `to` on its own, as dragging one between other
-    /// tracks does in REAPER 7. A track holds one spacer, so it won't land on one that has one.
+    /// Move the spacer above `from` to the space above `to` without moving either track.
+    /// A track can have only one spacer, so skip occupied destinations.
     pub fn move_spacer(&mut self, from: TrackId, to: TrackId) {
         let Some(h) = self.project.track(from).and_then(|t| t.spacer) else { return };
         match self.project.track(to).map(|t| t.spacer) {

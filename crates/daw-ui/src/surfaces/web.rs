@@ -1,6 +1,6 @@
-//! REAPER's web browser interface: a page in a browser polls the app with REAPER's command
-//! scheme, `/_/` then commands split by `;`, and gets back tab separated lines. Following the
-//! scheme lets pages written for REAPER talk to us too; the page served at `/` is our own.
+//! The browser polls `/_/` with semicolon-separated commands and receives
+//! tab-separated lines. Existing clients can use the same protocol.
+//! The built-in page is served at `/`.
 //!
 //! What's understood: `TRANSPORT`, `BEATPOS`, `NTRACK`, `TRACK`, `TRACK/n`, `TRACK/a-b`,
 //! `MARKER`, `REGION`, `GET/n` (a command's state), `GET/REPEAT`,
@@ -8,7 +8,7 @@
 //! `SET/TRACK/n/SEND/m/VOL|PAN|MUTE/v` (hardware outputs from 0, then sends, receives from -1),
 //! `GET/EXTSTATE/section/key`, `SET/EXTSTATE/section/key/value` and `SET/EXTSTATEPERSIST/...`,
 //! undo points as `SET/UNDO/name`, `SET/UNDO_BEGIN` and `SET/UNDO_END/name`, `SET/POS/secs`,
-//! `SET/POS_STR/m:ss`, `SET/REPEAT/v`, REAPER's numbers for common actions, and of our own
+//! `SET/POS_STR/m:ss`, `SET/REPEAT/v`, the numbers for common actions, and of our own
 //! `ACTIONS` (every command, by id) and `_id` or a bare id to run one.
 //!
 //! Commands are split at `;` before their escapes are decoded, so an extended state's value
@@ -49,8 +49,8 @@ fn lan_address() -> Option<String> {
     Some(s.local_addr().ok()?.ip().to_string())
 }
 
-/// Run REAPER's action number `n` where we have the command it is.
-pub fn reaper_action(n: u32, view: &View, acts: &mut Vec<Act>) {
+/// Run the action number `n` where we have the command it is.
+pub fn legacy_action(n: u32, view: &View, acts: &mut Vec<Act>) {
     let id = match n {
         1007 if view.transport().playing => return,
         1007 | 1008 => "play-pause",
@@ -73,7 +73,7 @@ pub fn reaper_action(n: u32, view: &View, acts: &mut Vec<Act>) {
     acts.push(Act::Command(id));
 }
 
-/// REAPER's play state: 0 stopped, 1 playing, 5 recording.
+/// Playback state codes. Stopped is 0, playing is 1 and recording is 5.
 fn play_state(view: &View) -> u8 {
     let t = view.transport();
     if t.recording {
@@ -93,7 +93,7 @@ fn db_of(gain: f32) -> f32 {
     if gain <= 0.0 { daw_core::mix::MIN_DB } else { daw_core::mix::gain_to_db(gain) }
 }
 
-/// The track a REAPER track number means: 0 the master, then each track from 1.
+/// Resolve the track number. Zero means master and tracks start at one.
 fn track<'a>(view: &'a View, n: usize) -> Option<&'a Strip> {
     if n == 0 { Some(&view.model.master) } else { view.strip(n - 1) }
 }
@@ -103,18 +103,18 @@ fn decoded(cmd: &str) -> Cow<'_, str> {
     if cmd.contains('%') { Cow::Owned(super::http_port::percent_decode(cmd)) } else { Cow::Borrowed(cmd) }
 }
 
-/// REAPER's send number: from 0 the hardware outputs then the sends, from -1 the receives.
+/// Hardware outputs and sends start at zero. Receives count down from -1.
 fn route_of(y: &str) -> Option<Route> {
     let y: i64 = y.parse().ok()?;
     Some(if y >= 0 { Route::Send(y as usize) } else { Route::Receive((-y - 1) as usize) })
 }
 
-/// The send or receive REAPER's send number `y` means on track `s`.
+/// The send or receive the send number `y` means on track `s`.
 fn route_view(s: &Strip, y: i64) -> Option<&RouteView> {
     if y >= 0 { s.sends.get(y as usize) } else { s.receives.get((-y - 1) as usize) }
 }
 
-/// A `section/key/value` of REAPER's extended state, each part decoded.
+/// A `section/key/value` of the extended state, each part decoded.
 fn ext_parts(rest: &str) -> (String, String, String) {
     let mut parts = rest.splitn(3, '/');
     let mut next = || decoded(parts.next().unwrap_or("")).into_owned();
@@ -226,7 +226,7 @@ fn set(raw: &str, view: &View, acts: &mut Vec<Act>) {
             acts.push(Act::Tempo(bpm));
         }
     } else if let Ok(n) = cmd.parse::<u32>() {
-        reaper_action(n, view, acts);
+        legacy_action(n, view, acts);
     } else if !cmd.is_empty() && !is_query(cmd) && !cmd.starts_with("SET/") {
         acts.push(Act::Run(cmd.trim_start_matches('_').to_string()));
     }
@@ -242,7 +242,7 @@ fn clean(out: &mut String, name: &str) {
     out.extend(name.chars().map(|c| if c == '\t' || c == '\n' || c == '\r' { ' ' } else { c }));
 }
 
-/// REAPER's color: Windows' byte order with a flag saying it's set, or 0 for none.
+/// Colors use Windows byte order with a presence flag. Zero means unset.
 fn color(rgb: Option<u32>) -> u32 {
     rgb.map_or(0, |rgb| 0x0100_0000 | (rgb >> 16 & 0xFF) | (rgb & 0xFF00) | (rgb & 0xFF) << 16)
 }
@@ -263,7 +263,7 @@ fn track_line(out: &mut String, n: usize, s: &Strip) {
     let _ = writeln!(out, "\t{flags}\t{:.6}\t{:.6}\t{peak}\t{peak}\t1.000000\t0\t{sends}\t{receives}\t{hw}\t{}", gain(s.db), s.pan, color(s.color));
 }
 
-/// Write text with REAPER's escapes for tabs, line breaks and backslashes.
+/// Write text with the escapes for tabs, line breaks and backslashes.
 fn escaped(out: &mut String, text: &str) {
     for c in text.chars() {
         match c {

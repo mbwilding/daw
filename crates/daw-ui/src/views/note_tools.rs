@@ -1,4 +1,4 @@
-//! REAPER's quantize, humanize and transpose dialogs for notes, heard in place while open:
+//! Quantize, humanize and transpose dialogs for notes, heard in place while open:
 //! Enter or OK keeps the change as one step, Escape or Cancel puts the notes back.
 
 use crate::app::State;

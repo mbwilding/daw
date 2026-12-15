@@ -3,7 +3,7 @@
 //! Integration Agent running.
 //!
 //! NI doesn't document it. The facts here (the message numbers, the handshake, the SysEx layout
-//! and how each message behaves) were learnt from ReaKontrol, James Teh's REAPER extension, and
+//! and behavior of each message) come from ReaKontrol, James Teh's extension, and
 //! the meters' layout from DrivenByMoss; the code is our own (docs/LICENSING.md says more).
 //!
 //! Buttons and knobs are CCs on channel 16. The screens are SysEx: `F0 00 21 09 00 00 44 43 01

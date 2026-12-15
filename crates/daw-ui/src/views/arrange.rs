@@ -20,10 +20,10 @@ use rune_ui::{Color, Cursor, Drag, Spring, WheelEvent, MagnifyEvent, El, LineCap
 
 pub const PANEL_W: f32 = 272.0;
 const HEADER_H: f32 = 87.0;
-/// The ruler's lanes, as REAPER 7's: regions, markers, then tempo and time signature markers
+/// Ruler lanes show regions, markers, then tempo and time signature markers
 /// above the timeline, each this tall.
 pub(super) const RULER_LANE: f32 = 16.0;
-/// The most marker lanes the ruler has: REAPER 7's 48 ruler lanes less the one for regions.
+/// One of the 48 ruler lanes is reserved for regions.
 pub(super) const MARKER_LANES: u16 = 47;
 const MARKER_Y: f32 = RULER_LANE;
 const TEMPO_Y: f32 = 2.0 * RULER_LANE;
@@ -468,7 +468,7 @@ fn tempo_flag(s: &State, mark: super::marks::Mark, qn: f64, label: String) -> El
         })
 }
 
-/// A marker's right click menu, as REAPER's: going to it and removing it, then what keeps its time.
+/// A marker's right click menu: going to it and removing it, then what keeps its time.
 pub fn marker_menu(s: &State) -> PopupMenu {
     PopupMenu::new()
         .item(PopupItem::new("go", "Go to marker"))
@@ -481,7 +481,7 @@ pub fn marker_menu(s: &State) -> PopupMenu {
         .submenu("Marker timebase", super::menus::anchor_menu(s, "marker", s.project.marker_timebase))
 }
 
-/// The ruler's right click menu, as REAPER's: the loop points, the time selection, then
+/// The ruler's right click menu: the loop points, the time selection, then
 /// inserting markers and regions.
 pub fn ruler_menu(s: &State) -> PopupMenu {
     let has = s.project.has_loop();
@@ -677,8 +677,8 @@ fn ruler(s: &State, lane: f32) -> El {
 const LOOP_Y: f32 = TIMELINE_Y + 2.0;
 const LOOP_H: f32 = 5.0;
 
-/// What a drag in the ruler does, as REAPER's ruler left drag: edit a loop point (making new
-/// loop points away from them), or move the loop points. The loop's edges and bar drag too.
+/// Drag a loop point in the ruler to edit it. Drag elsewhere to set new
+/// loop points or move them together. The loop's edges and bar drag too.
 #[derive(Clone, Copy, Debug)]
 pub enum LoopDrag {
     Create { from: f64, free: bool },
@@ -687,7 +687,7 @@ pub enum LoopDrag {
     Move { range: (f64, f64), free: bool },
 }
 
-/// A region's right click menu, as REAPER's: its time as the selection or the loop, rendering
+/// A region's right click menu: its time as the selection or the loop, rendering
 /// it and removing it, then what keeps its time.
 pub fn region_context_menu(s: &State, name: &str) -> PopupMenu {
     PopupMenu::new()
@@ -807,7 +807,7 @@ fn ruler_drag(s: &mut State, d: &mut Drag, tx: &mut Tx) {
     }
 }
 
-/// A drag in the ruler's region and marker lanes, as REAPER's marker/region lanes left drag:
+/// A left drag in the ruler's region and marker lanes:
 /// scroll the view, zoom it, add a marker or draw a region. A click there is a ruler click.
 fn ruler_lanes_drag(s: &mut State, d: &mut Drag, tx: &mut Tx) {
     let x = d.x.clamp(0.0, d.w);
@@ -855,7 +855,7 @@ fn ruler_lanes_drag(s: &mut State, d: &mut Drag, tx: &mut Tx) {
 }
 
 /// A right or middle button drag in the arrange, or a drag in the ruler's marker and region
-/// lanes, as REAPER's mouse modifiers for them.
+/// lanes, according to the configured mouse modifiers.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum ButtonDrag {
     /// Not yet past the click slop: what it will do, the view when it began, and whether the
@@ -891,7 +891,7 @@ fn hand_scroll(s: &mut State, d: &Drag, tx: &mut Tx) {
     }
 }
 
-/// What a click `x` points into the ruler does with `act`, as REAPER's ruler left click.
+/// Run the left-click action `act` at offset `x` in the ruler.
 fn ruler_click(s: &mut State, x: f32, act: Act) {
     let at = if act.free() { secs_free(s, x) } else { secs_at(s, x) };
     match act {
@@ -910,7 +910,7 @@ fn ruler_click(s: &mut State, x: f32, act: Act) {
 const MIN_STEP: f32 = 12.0;
 
 /// The snap step: the grid, coarsened until its lines are at least [`MIN_STEP`] apart, so
-/// snapping follows the lines on screen, as in Reaper.
+/// snapping follows the lines on screen.
 pub fn step_of(p: &Project, grid: Grid, lane: f32, bars: f32, view: f64) -> Step {
     grid.step(&p.tempo, view, (lane / bars.max(0.01)) as f64, MIN_STEP as f64)
 }
@@ -1210,10 +1210,6 @@ fn header(s: &State, t: &Track, info: RowInfo, indent: f32) -> El {
             e.x = 0.0;
             magnify(s, e, tx)
         })
-        .children((depth > 6 && indent >= 24.).then(|| {
-            text(depth.to_string()).absolute(4., 4.).font(SMALL).color(DIM())
-                .help(format!("Nested {depth} levels deep"))
-        }))
         .child(row().key(format!("track-panel-{}", id.0)).w(panel).h_full()
         .fill(if selected { PANEL().mix(color, 0.14) } else if s.settings.tint.track_panel && t.color.is_some() { PANEL().mix(color, 0.035) } else { PANEL().alpha(0.55) })
         .children(selected.then(|| el().key(format!("track-picked-{}", id.0)).absolute(0.0, 0.0).w(panel).h_full().border(1.0, color.alpha(0.55))))
@@ -1235,7 +1231,7 @@ fn toggle(s: &mut State, id: daw_core::TrackId, what: &str) {
 }
 
 /// The effects on track `t` set to show their embedded UI in the track panel, side by side in
-/// the `h` by `w` points the panel has left under its controls, as REAPER draws them when the
+/// the `h` by `w` points left under the controls when the
 /// track is tall enough: the built-in EQ's curve, which edits it as the mixer's does. None
 /// when there's no room.
 fn embedded(t: &Track, h: f32, w: f32) -> Option<El> {
@@ -1258,7 +1254,7 @@ fn embedded(t: &Track, h: f32, w: f32) -> Option<El> {
 }
 
 /// Choose which input channels a track records, and whether to hear them.
-/// REAPER's record modes, as its record arm menu lists them.
+/// the record modes in menu order.
 const RECORD_MODES: [(daw_core::RecordMode, &str); 6] = [
     (daw_core::RecordMode::Input, "Record: input (audio or MIDI)"),
     (daw_core::RecordMode::MidiOverdub, "Record: MIDI overdub"),
@@ -1268,7 +1264,7 @@ const RECORD_MODES: [(daw_core::RecordMode, &str); 6] = [
     (daw_core::RecordMode::Disabled, "Record: disable (input monitoring only)"),
 ];
 
-/// The record arm button's menu, as REAPER's: the input (none, a mono or stereo device input,
+/// The record arm button's menu: the input (none, a mono or stereo device input,
 /// or MIDI from every port or one, on every channel or one), the record mode and monitoring.
 fn input_menu(s: &mut State, id: daw_core::TrackId, at: rune_ui::PointerPress, tx: &mut Tx) {
     use daw_core::Input;
@@ -1370,8 +1366,7 @@ fn select_time(s: &mut State, d: &Drag, x: f32, mods: rune_ui::Mods, on: Clicked
     }
 }
 
-/// What a click `x` points into a track's empty space does with `act`, as REAPER's track
-/// left click.
+/// Run the left-click action `act` at offset `x` in empty track space.
 fn empty_click(s: &mut State, x: f32, act: Act, on: Clicked) {
     let at = if act.free() { secs_free(s, x) } else { secs_at(s, x) };
     match act {
@@ -1390,7 +1385,7 @@ fn empty_click(s: &mut State, x: f32, act: Act, on: Clicked) {
 }
 
 /// Copies of `source` laid end to end over `a` to `b` on track `id`, at least one, pooled
-/// with it when `pooled`, as REAPER's draw a copy of the selected media item.
+/// with it when `pooled`.
 pub fn draw_copies(s: &mut State, id: TrackId, source: ItemRef, a: f64, b: f64, pooled: bool) {
     let Some(mut original) = s.item(source).cloned() else { return };
     let Some(t) = s.project.track(id) else { return };
@@ -1471,7 +1466,7 @@ fn x_of(s: &State, secs: f64) -> f32 {
 pub use crate::kit::strip;
 
 /// The waveform for the part of `item` between `from` and `to`, as fractions of its length.
-/// What each lane of an item's waveform draws, top to bottom, as REAPER does: a stereo file's
+/// What each lane of an item's waveform draws, top to bottom: a stereo file's
 /// left over its right, one lane for a mono file or an item playing one channel.
 fn wave_lanes(mode: daw_core::ChannelMode, channels: usize) -> Vec<fn(&daw_media::Column) -> [f32; 2]> {
     use daw_core::ChannelMode as M;
@@ -1964,7 +1959,7 @@ fn mini_roll(item: &Item, tempo: &daw_core::Tempo, w: f32, h: f32, color: Color,
     sh.view_box(width, h)
 }
 
-/// Where in an item `w` wide its looped source starts over, in view: REAPER's loop notches.
+/// Where in an item `w` wide its looped source starts over, in view: the loop notches.
 pub fn notch_xs(s: &State, item: &Item, w: f32) -> Vec<f32> {
     if !item.looped {
         return Vec::new();
@@ -1975,8 +1970,7 @@ pub fn notch_xs(s: &State, item: &Item, w: f32) -> Vec<f32> {
     item.loop_points(&s.project.tempo, secs).into_iter().map(|t| ((t - item.position) / span) as f32 * w).filter(|x| x0 + x >= -2.0 && x0 + x <= lane + 2.0).collect()
 }
 
-/// A notch at the top and bottom of the item wherever its looped source starts over, as
-/// REAPER draws them.
+/// Mark the top and bottom of the item wherever its looped source starts over.
 fn loop_notches(s: &State, item: &Item, w: f32, h: f32) -> Option<El> {
     let xs = notch_xs(s, item, w);
     if xs.is_empty() {
@@ -2023,7 +2017,7 @@ fn fades(item: &Item, (fi, fo): (f32, f32), w: f32, h: f32, color: Color) -> El 
     canvas(shape.view_box(w.max(1.0), h)).key("fades").absolute(0.0, BAR_H).size(w.max(1.0), h)
 }
 
-/// Where a fade takes the mouse, as REAPER's hit zones do: the handle at the waveform's top where
+/// Fade hit zones include the handle at the waveform's top where
 /// the fade meets full level (its top corner when there's no fade), shown while the item is
 /// hovered or the fade is dragged, and the fade's curve itself. Drag either to change the fade,
 /// right click for its shape.
@@ -2072,7 +2066,7 @@ pub struct Jog {
 }
 
 /// Start, follow or end what a drag moving the edit cursor to `at` does with `act`, as
-/// REAPER's jog and scrub: while playing a jog moves playback to where it's dragged; stopped or
+/// Jog and scrub behavior. During playback a jog moves playback to the drag position. Stopped or
 /// paused, a jog or scrub plays at the mouse's speed, either way, and stays put when the mouse
 /// does, and a looped jog or scrub repeats a short segment where the mouse is. Anything else
 /// just moves the cursor.
@@ -2102,7 +2096,7 @@ fn heard_drag(s: &mut State, act: Act, phase: Phase, at: f64) {
     }
 }
 
-/// Dragging the edit cursor handle, as REAPER's edit cursor handle modifiers: see [`heard_drag`].
+/// Drag the edit cursor handle using the modifiers in [`heard_drag`].
 fn cursor_handle_drag(s: &mut State, d: &mut Drag, tx: &mut Tx) {
     let act = mouse::act_for(&s.settings, "cursor-handle", tx.mods());
     match d.phase {
@@ -2126,8 +2120,8 @@ fn cursor_handle_drag(s: &mut State, d: &mut Drag, tx: &mut Tx) {
     }
 }
 
-/// A right or middle button drag in track `id`'s lane, as REAPER's arrange view right and
-/// middle drag modifiers: a marquee picking items or zooming, a time selection, a razor area, a
+/// A right or middle button drag in track `id`'s lane uses the configured
+/// mouse modifiers for a selection or zoom marquee, a time selection, a razor area, a
 /// hand scroll, or a jog or scrub. A middle click moves the edit cursor; a right click still
 /// opens the lane's menu.
 pub(crate) fn button_drag(s: &mut State, id: TrackId, rows: &[TrackId], d: &Drag, tx: &mut Tx) {
@@ -2233,8 +2227,8 @@ pub(crate) fn button_drag(s: &mut State, id: TrackId, rows: &[TrackId], d: &Drag
     }
 }
 
-/// Make the shown tracks from `a` to `b` share the arrange view's height between them, as
-/// REAPER's marquee zoom does, and return how far down the first of them then starts.
+/// Fit tracks `a` through `b` in the arrange view for a marquee zoom.
+/// Return the resulting vertical offset of the first track.
 fn fit_rows(s: &mut State, a: TrackId, b: TrackId) -> Option<f32> {
     let rows = crate::views::shown(&s.project);
     let (i, j) = (rows.iter().position(|&t| t == a)?, rows.iter().position(|&t| t == b)?);
@@ -2298,8 +2292,8 @@ fn marquee(s: &mut State, act: Act, from: (TrackId, f64), to: (TrackId, f64), tx
     }
 }
 
-/// REAPER's take list on a double click: the item's takes, the playing one ticked, to pick
-/// which plays.
+/// Double-click to list the item's takes and select
+/// which plays. The current take has a check mark.
 fn take_list(s: &mut State, r: ItemRef, tx: &mut Tx) {
     let Some(item) = s.item(r) else { return };
     let menu = PopupMenu::picker(item.takes.iter().enumerate().map(|(k, t)| (format!("take-{k}"), format!("{} {}", k + 1, t.name))), &format!("take-{}", item.active_take));
@@ -2311,8 +2305,8 @@ fn take_list(s: &mut State, r: ItemRef, tx: &mut Tx) {
     });
 }
 
-/// REAPER's take comps list on a Ctrl+Alt double click: the item's track's lanes, those
-/// playing ticked, the comp lane marked, to play one alone.
+/// Ctrl+Alt double-click to choose a single lane to play.
+/// The list marks the comp lane and checks currently playing lanes.
 fn comp_list(s: &mut State, r: ItemRef, tx: &mut Tx) {
     let Some(lanes) = s.project.track(r.track).and_then(|t| t.fixed_lanes.as_ref()) else {
         s.notice = Some("The track has no comps: turn on fixed item lanes to comp takes".into());
@@ -2335,7 +2329,7 @@ fn comp_list(s: &mut State, r: ItemRef, tx: &mut Tx) {
 /// Fade lengths the fade menu offers, in milliseconds.
 const FADE_PRESETS: [u32; 6] = [10, 50, 100, 250, 500, 1000];
 
-/// A fade's right click menu, as REAPER's: its shape, then lengths, the crossfade editor and
+/// A fade's right click menu: its shape, then lengths, the crossfade editor and
 /// removing it. On a crossfade each choice changes both fades.
 pub fn fade_menu_for(s: &State, r: ItemRef, out: bool) -> PopupMenu {
     let Some(item) = s.item(r) else { return PopupMenu::new() };
@@ -2377,7 +2371,7 @@ fn fade_menu(s: &mut State, r: ItemRef, out: bool, at: rune_ui::PointerPress, tx
 }
 
 /// The diamond where item `index`'s fade in crosses the fade out of the item before it, at
-/// the curves' intersection, as REAPER draws it: drag to move both fades (Ctrl to resize them
+/// the curves' intersection. Drag to move both fades (Ctrl to resize them
 /// around it, Alt to bend them), click with Ctrl for the next shape, double click for the
 /// crossfade editor.
 #[allow(clippy::too_many_arguments)]
@@ -2479,7 +2473,7 @@ fn crossfade_drag(s: &State, d: ItemDrag) -> Option<[(ItemRef, Item); 2]> {
     Some([(x.left, nl), (x.right, nr)])
 }
 
-/// A playback rate as Reaper shows one: up to three decimals, then ×.
+/// Playback rate with up to three decimal places followed by the multiplication sign.
 fn rate_text(rate: f64) -> String {
     let t = format!("{rate:.3}");
     format!("{}×", t.trim_end_matches('0').trim_end_matches('.'))
@@ -2488,8 +2482,8 @@ fn rate_text(rate: f64) -> String {
 /// How far a rate is from the source's own speed before it counts as stretched.
 const UNSTRETCHED: f64 = 0.0005;
 
-/// The color of a stretch played at `speed`: red faster than the source, blue slower, as in
-/// Reaper, or none when it plays as recorded.
+/// Stretch color for `speed` is red for faster playback, blue for slower,
+/// or none when the item plays as recorded.
 fn speed_color(speed: f64) -> Option<rune_ui::Color> {
     if (speed - 1.0).abs() < UNSTRETCHED {
         None
@@ -2528,7 +2522,7 @@ fn stretch_rates(s: &State, item: &Item, w: f32) -> Vec<El> {
         .collect()
 }
 
-/// The item's stretch markers, as Reaper draws them: a line through the waveform with a tab at
+/// Each stretch marker is a line through the waveform with a tab at
 /// its top, red or blue for the stretches beside it. Drag the line to move it and the top to
 /// change the rate before it, each as Preferences > Mouse modifiers sets for the keys held;
 /// Alt+click removes one and a double click plays the stretch before it at the source's speed
@@ -2587,7 +2581,7 @@ fn stretch_markers(s: &State, r: ItemRef, item: &Item, w: f32, h: f32, rows: &Rc
         .collect()
 }
 
-/// The playing take's markers, as REAPER draws them: a line through the item with its name in
+/// Each marker of the playing take is a line through the item with its name in
 /// a tab at the top. Drag one to move it, double click to rename it, right click for its menu.
 fn take_markers(s: &State, r: ItemRef, item: &Item, w: f32, h: f32, rows: &Rc<[TrackId]>) -> Vec<El> {
     let Some(take) = item.take().filter(|t| !t.markers.is_empty()) else { return Vec::new() };
@@ -2637,7 +2631,7 @@ fn take_marker_menu(_: &mut State, r: ItemRef, k: usize, at: rune_ui::PointerPre
     });
 }
 
-/// The item's transient guides as broken lines, as REAPER draws them, and while the dynamic split
+/// Draw transient guides as broken lines, and while the dynamic split
 /// dialog is open, where it would cut, with the closed gate dimmed when it removes silence.
 fn transient_marks(s: &State, item: &Item, w: f32, h: f32) -> Option<El> {
     let guides = item.take().map_or(&[][..], |t| t.guides.as_slice());
@@ -2703,7 +2697,7 @@ fn comp_source(s: &State, r: ItemRef) -> Option<u16> {
 }
 
 /// A drag across a fixed lane's media while its track comps: the span swept is comped onto the
-/// comp lane, as REAPER 7's swipe comping. A click picks the item as ever.
+/// comp lane. A click still selects the item.
 fn lane_swipe(s: &mut State, r: ItemRef, lane: u16, d: &Drag, tx: &mut Tx) {
     let x0 = s.item(r).map_or(0.0, |i| pos_x(s, i.position));
     let span = |s: &State| {
@@ -2861,7 +2855,7 @@ fn drag_handler(r: ItemRef, mode: DragMode, rows: Rc<[TrackId]>) -> impl Fn(&mut
     }
 }
 
-/// Select item `r` as REAPER's media item left click `act` does; on the press of a drag
+/// Select item `r` using the left-click action `act`. On the press of a drag
 /// (`fresh`) as well as a click.
 fn item_pick(s: &mut State, r: ItemRef, act: Act, fresh: bool) {
     let plain = rune_ui::Mods::default();
@@ -2879,7 +2873,7 @@ fn item_pick(s: &mut State, r: ItemRef, act: Act, fresh: bool) {
     }
 }
 
-/// A click on item `r` at `x` points into the lane, as REAPER's media item left click `act`:
+/// Apply left-click action `act` to item `r` at offset `x` in the lane:
 /// `fresh` when the press already picked it.
 fn item_click(s: &mut State, r: ItemRef, x: f32, act: Act, fresh: bool) {
     if !fresh {
@@ -3024,7 +3018,7 @@ fn drag_result(s: &State, d: ItemDrag, item: &Item, rows: &[TrackId], heights: &
     (rows.get(to).copied().unwrap_or(d.item.track), next)
 }
 
-/// Item `item` with its start (or its end) dragged to `to`, as REAPER's edge drag: trimmed,
+/// Item `item` with its start or end dragged to `to`: trimmed,
 /// looping or growing its source as it does, or stretched to fit by its rate. With "Limit
 /// item edge edits" on, an unlooped item stops at its source's start and end.
 pub fn edge_moved(s: &State, act: Act, start: bool, item: &Item, to: f64) -> Item {
@@ -3077,7 +3071,7 @@ pub fn stretch_menu(s: &State, item: &Item) -> PopupMenu {
         .submenu_enabled("Nudge rate", super::menus::rate_menu(), audio)
 }
 
-/// An item's right click menu, in REAPER's order: its settings and properties, takes, color,
+/// An item's context menu includes settings and properties, takes, color,
 /// processing and stretch markers, then duplicating and gluing, then splitting and removing.
 pub fn item_context_menu(s: &State, r: ItemRef, item: &Item) -> PopupMenu {
     let audio = item.audio_path().is_some();
@@ -3669,9 +3663,9 @@ fn razor_lane(s: &State, lane: super::curve::LaneId) -> Option<(TrackId, daw_cor
     Some((owner.unwrap_or(TrackId::MASTER), target))
 }
 
-/// A razor drag on automation lane `lane`: Alt drag (as the arrange's empty space has it)
-/// draws an area on that lane alone, as REAPER's razor edits on envelope lanes, the master's
-/// too. Returns whether it took the drag.
+/// Alt-drag on automation lane `lane` draws a razor area on that lane alone,
+/// including on the master.
+/// Return whether this handled the drag.
 pub(crate) fn razor_on_lane(s: &mut State, lane: super::curve::LaneId, d: &Drag, tx: &mut Tx) -> bool {
     match d.phase {
         Phase::Down => {
@@ -4706,7 +4700,7 @@ mod tests {
     fn new_midi_items_come_from_drawing_or_a_menu_in_empty_space() {
         let mut s = State::new();
         crate::demo::items(&mut s);
-        assert_eq!(mouse::act(&s.settings, "empty", "mod+alt"), Act::DrawCopyPooled, "Ctrl+Alt drag draws a pooled copy, as in REAPER");
+        assert_eq!(mouse::act(&s.settings, "empty", "mod+alt"), Act::DrawCopyPooled, "Ctrl+Alt drag draws a pooled copy");
         assert_eq!(mouse::act(&s.settings, "empty", "none"), Act::SelectTime);
         let id = s.project.tracks.last().unwrap().id;
         let before = s.project.track(id).unwrap().items.len();
@@ -4842,7 +4836,7 @@ mod tests {
     }
 
     #[test]
-    fn stretch_markers_drag_as_reapers_do() {
+    fn stretch_markers_drag() {
         let mut s = State::new();
         crate::demo::items(&mut s);
         s.lives.lane_width.set(1000.0);

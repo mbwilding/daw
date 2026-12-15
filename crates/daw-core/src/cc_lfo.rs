@@ -1,5 +1,5 @@
-//! REAPER's CC lane LFO: a wave drawn as controller points across the time selection or the
-//! whole item, with REAPER's controls (shape, baseline, amplitude, phase, frequency, pulse
+//! CC lane LFO, a wave drawn as controller points across the time selection or the
+//! whole item, with controls (shape, baseline, amplitude, phase, frequency, pulse
 //! width, and skews of the frequency, the amplitude and the baseline).
 
 use crate::Cc;

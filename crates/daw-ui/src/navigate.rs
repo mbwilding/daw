@@ -1,4 +1,4 @@
-//! Moving around the arranger from the keyboard, as REAPER 7's stock arrow keys do: Ctrl+Alt
+//! Keyboard navigation in the arranger. Ctrl+Alt
 //! Up and Down go to the track above or below, keeping it in view; Left and Right move the edit
 //! cursor a pixel, with Shift making a time selection as they go, with Ctrl a little further and
 //! with Ctrl+Shift to the next grid line; Alt and an arrow scrolls; Up and Down zoom across,
@@ -21,7 +21,7 @@ pub enum Nav {
     Volume(bool),
     /// Every track taller (or shorter).
     Taller(bool),
-    /// Waveforms drawn taller (or shorter), as REAPER's peaks display zoom.
+    /// Waveform display scale.
     Peaks(bool),
     /// The selected track as tall as the view, scrolled to.
     ZoomTrack,
@@ -32,7 +32,7 @@ pub enum Nav {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum By {
     Pixel,
-    /// A twentieth of the view, as REAPER's rewind and fast forward a little bit.
+    /// Short rewind and fast-forward steps cover one twentieth of the view.
     Little,
     Grid,
 }
@@ -162,8 +162,8 @@ impl State {
         Ran::Done
     }
 
-    /// Make track `id` as tall as the arrange view shows and scroll to it, as REAPER's "Zoom
-    /// view to track" from a double click on its mixer strip.
+    /// Double-clicking a mixer strip fits track `id` to the arranger height
+    /// and scrolls it into view.
     pub fn zoom_to_track(&mut self, id: TrackId) -> Ran {
         self.note_zoom();
         let height = (self.lives.rows_h.get() - 8.0).max(crate::views::arrange::ROW_H);
@@ -189,7 +189,7 @@ impl State {
 
     /// Select the track below (or above) the selected one among those shown, alone or added to
     /// the others selected, and keep it in view. From the master, down goes to the first track
-    /// and up stays, as REAPER 7.86's "Go to previous track" never goes back up to the master.
+    /// and up stays put. Moving up from the first track skips the master.
     fn step_track(&mut self, down: bool, add: bool) -> Ran {
         let rows = crate::views::shown(&self.project);
         let Some(&first) = rows.first() else { return Ran::Done };
@@ -262,7 +262,7 @@ mod tests {
     }
 
     #[test]
-    fn plain_arrows_zoom_and_move_the_cursor_as_reapers_do() {
+    fn plain_arrows_zoom_and_move_the_cursor() {
         let mut s = State::new();
         s.add_track();
         (s.snap, s.view, s.bars) = (false, 0.0, 8.0);

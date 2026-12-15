@@ -22,7 +22,7 @@ pub enum Shape {
     Bezier,
     /// Imported dB points connected in linear amplitude.
     LinearGain,
-    /// Imported dB points connected in REAPER fader position.
+    /// Imported dB points interpolated in fader position.
     LinearFader,
     SlowGain,
     SlowFader,
@@ -33,7 +33,8 @@ pub enum Shape {
     BezierGain,
     BezierFader,
     /// Imported parameter or pan curve with time handles and neighboring tangents.
-    ReaperBezier,
+    #[serde(alias = "reaper_bezier")]
+    ImportedBezier,
 }
 
 impl Shape {
@@ -60,7 +61,7 @@ impl Shape {
             SlowGain | SlowFader => Slow,
             FastStartGain | FastStartFader => FastStart,
             FastEndGain | FastEndFader => FastEnd,
-            BezierGain | BezierFader | ReaperBezier => Bezier,
+            BezierGain | BezierFader | ImportedBezier => Bezier,
             other => other,
         }
     }
@@ -71,8 +72,8 @@ impl Shape {
     }
 
     pub fn reshape(self, shape: Self) -> Self {
-        if self == Self::ReaperBezier && shape == Self::Bezier { return self }
-        if self == self.base() || self == Self::ReaperBezier { shape } else { shape.volume(self.fader()) }
+        if self == Self::ImportedBezier && shape == Self::Bezier { return self }
+        if self == self.base() || self == Self::ImportedBezier { shape } else { shape.volume(self.fader()) }
     }
 
     /// A straight ramp in multiplier space needs no intermediate gain evaluations.
@@ -94,7 +95,7 @@ impl Shape {
             Shape::Slow | Shape::SlowGain | Shape::SlowFader => "Slow start/end",
             Shape::FastStart | Shape::FastStartGain | Shape::FastStartFader => "Fast start",
             Shape::FastEnd | Shape::FastEndGain | Shape::FastEndFader => "Fast end",
-            Shape::Bezier | Shape::BezierGain | Shape::BezierFader | Shape::ReaperBezier => "Bezier",
+            Shape::Bezier | Shape::BezierGain | Shape::BezierFader | Shape::ImportedBezier => "Bezier",
             Shape::LinearGain => "Linear gain",
             Shape::LinearFader => "Linear fader",
         }
@@ -115,7 +116,7 @@ impl Shape {
             Shape::Slow | Shape::SlowGain | Shape::SlowFader => u * u * (3.0 - 2.0 * u),
             Shape::FastStart | Shape::FastStartGain | Shape::FastStartFader => 1.0 - (1.0 - u).powi(3),
             Shape::FastEnd | Shape::FastEndGain | Shape::FastEndFader => u.powi(3),
-            Shape::Bezier | Shape::BezierGain | Shape::BezierFader | Shape::ReaperBezier => {
+            Shape::Bezier | Shape::BezierGain | Shape::BezierFader | Shape::ImportedBezier => {
                 let t = tension.clamp(-1.0, 1.0);
                 if t >= 0.0 { u.powf(1.0 + 3.0 * t) } else { 1.0 - (1.0 - u).powf(1.0 - 3.0 * t) }
             }
@@ -136,17 +137,17 @@ pub struct Point {
     pub tension: f64,
 }
 
-/// REAPER's fader: gain is `FADER_K * x * (1 + x)` where `x` is the cube of the fader's place
+/// Fader gain is `FADER_K * x * (1 + x)` where `x` is the cube of the fader's place
 /// from 0 to 1, so the top is +12 dB and unity sits at 716.2 of 1000.
 const FADER_K: f64 = 1.990_535_852_767_486;
 
-/// The gain at a place on REAPER's fader, from 0 to 1000.
+/// Gain at a fader position from 0 to 1000.
 pub(crate) fn fader_gain(pos: f64) -> f64 {
     let x = (pos.max(0.0) / 1000.0).powi(3);
     FADER_K * x * (1.0 + x)
 }
 
-/// Where on REAPER's fader a gain sits, from 0 to 1000.
+/// Fader position from 0 to 1000 for a given gain.
 pub(crate) fn fader_pos(gain: f64) -> f64 {
     let x = ((1.0 + 4.0 * gain.max(0.0) / FADER_K).sqrt() - 1.0) / 2.0;
     1000.0 * x.cbrt()
@@ -181,7 +182,7 @@ impl Point {
     pub fn interpolate(points: &[Point], i: usize, u: f64) -> f64 {
         use Shape::*;
         let (p, q) = (points[i], points[i + 1]);
-        let plain = p.shape == ReaperBezier;
+        let plain = p.shape == ImportedBezier;
         if !plain && p.shape != LinearGain && !p.shape.curved_gain() {
             return p.value + (q.value - p.value) * p.shape.ease(p.tension, u);
         }
@@ -194,7 +195,7 @@ impl Point {
             if fader { fader_pos(gain) } else { gain }
         };
         let (a, b) = (position(p.value), position(q.value));
-        let pos = if matches!(p.shape, BezierGain | BezierFader | ReaperBezier) {
+        let pos = if matches!(p.shape, BezierGain | BezierFader | ImportedBezier) {
             let span = q.at - p.at;
             let slope = |l: Point, r: Point| {
                 if r.at <= l.at { return 0.0 }

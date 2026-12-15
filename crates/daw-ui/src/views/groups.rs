@@ -1,5 +1,5 @@
 //! The groups panel: make, name and color track groups, and set how each track takes part,
-//! as Reaper's grouping matrix does, one group at a time.
+//! one group at a time.
 
 use crate::app::State;
 use crate::kit::{self, empty_state, icon};
@@ -8,7 +8,7 @@ use daw_core::group::{Group, GroupId, Membership, Param, Role, Vca};
 use daw_core::{Edit, PALETTE, Track, TrackId};
 use rune_ui::{El, Tx, col, el, row, text};
 
-/// The next role a click on a grouping cell gives, round as Reaper's matrix does.
+/// Cycle a grouping matrix cell to its next role.
 pub fn next_role(r: Option<Role>) -> Option<Role> {
     match r {
         None => Some(Role::Both),

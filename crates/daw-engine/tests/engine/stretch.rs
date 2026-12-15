@@ -473,7 +473,7 @@ fn the_play_rate_reads_items_at_the_rate_without_allocating_or_clicking() {
 }
 
 #[test]
-fn reapers_simple_windowed_stretch_plays_live_on_time_and_in_tune() {
+fn rpp_simple_windowed_stretch_plays_live_on_time_and_in_tune() {
     let windowed = |mut i: Item| {
         i.stretch_mode = daw_core::StretchMode::windowed(50.0, 10.0);
         i

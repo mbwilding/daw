@@ -1,4 +1,4 @@
-//! Custom colors, set as REAPER sets them: from the Track and Item menus (custom, one random
+//! Custom colors from the Track and Item menus (custom, one random
 //! color, random colors, default) and through the color picker, which previews live on what
 //! it colors and keeps the change as one undo step.
 
@@ -22,7 +22,7 @@ pub enum Target {
 }
 
 impl Target {
-    /// The undo step's name, as REAPER words it.
+    /// Label for the undo step.
     pub fn undo(&self) -> &'static str {
         match self {
             Target::Tracks(_) => "Set track color",
@@ -69,7 +69,7 @@ impl Target {
     }
 }
 
-/// A color command from the Track and Item menus, as REAPER's.
+/// A color command from the Track and Item menus.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Action {
     TrackCustom,
@@ -132,7 +132,7 @@ impl Action {
         }
     }
 
-    /// Its menu item's name, in REAPER's words.
+    /// The menu label for this command.
     pub fn title(self) -> &'static str {
         match self {
             Action::TrackCustom => "Set tracks to custom color…",
@@ -188,8 +188,8 @@ fn file(t: &daw_core::Take) -> Option<&std::path::Path> {
 const NO_COLOR_HSV: [f32; 3] = [0.6, 0.21, 0.71];
 
 impl State {
-    /// A track made as new tracks are, colored as Preferences say: none by default, as
-    /// REAPER. `k` counts the tracks added before it in the same step.
+    /// Create a track using the configured default color, if any.
+    /// Count earlier tracks in this step with `k`.
     pub fn fresh_track(&mut self, k: usize) -> Track {
         let mut t = self.project.new_track();
         t.color = match self.settings.new_track_color {
@@ -212,7 +212,7 @@ impl State {
         Target::Tracks(self.selected_tracks())
     }
 
-    /// The selected items, as REAPER's item color actions take them.
+    /// Items targeted by color commands.
     pub fn item_target(&self) -> Vec<ItemId> {
         self.selected_items().into_iter().filter_map(|r| self.item(r).map(|i| i.id)).collect()
     }
@@ -315,7 +315,7 @@ impl State {
         self.set_colors(t, |_| c);
     }
 
-    /// REAPER's "Set to one random color".
+    /// Assign the same random color to the selection.
     pub fn one_random_color(&mut self, t: &Target) {
         let c = self.random_color();
         self.set_color(t, Some(c));
@@ -342,7 +342,7 @@ impl State {
         self.set_colors(&Target::Items(ids), |k| colors.get(k).copied().flatten());
     }
 
-    /// REAPER's "Set to random colors": each its own.
+    /// Assign each selected item its own random color.
     pub fn random_colors(&mut self, t: &Target) {
         let picks: Vec<Rgb> = (0..t.len()).map(|_| self.random_color()).collect();
         self.set_colors(t, |k| picks.get(k).copied());
@@ -417,9 +417,9 @@ impl State {
         }
     }
 
-    /// Every take playing the same file as a selected item's takes one random color, a color
-    /// for each file, as REAPER's "Set all media item takes that share the same source media to
-    /// the same random color".
+    /// Choose a random color for each selected source file.
+    /// Apply it to all takes using that file,
+    /// including takes outside the selection.
     fn color_same_source(&mut self) {
         let mut sources: Vec<std::path::PathBuf> = Vec::new();
         for id in self.item_target() {
@@ -555,7 +555,7 @@ impl State {
         self.keep_color();
     }
 
-    /// Save the picked color in the picker's own palette, as REAPER's custom colors.
+    /// Save the chosen color in the custom palette.
     pub fn save_custom_color(&mut self) {
         let Some(c) = self.color_picker.as_ref().and_then(|p| p.chosen) else { return };
         if self.settings.add_custom_color(c) {
@@ -639,7 +639,7 @@ mod tests {
     #[test]
     fn new_tracks_have_no_color_unless_preferences_say_otherwise() {
         let (mut s, _) = tracks(3);
-        assert_eq!(colors(&s), [None, None, None], "REAPER's default: the theme draws them");
+        assert_eq!(colors(&s), [None, None, None], "the default: the theme draws them");
         cmd(&mut s, "new-track-color-palette");
         s.add_track();
         s.add_track();

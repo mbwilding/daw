@@ -25,8 +25,8 @@ pub struct RenderSpec {
     /// How much of the mix each stem keeps.
     #[serde(default)]
     pub stem_sound: StemSound,
-    /// Write a stem whose track plays only mono audio as a mono file, as REAPER's "Tracks with
-    /// only mono media to mono files" does. Its plugins and pan aren't looked at.
+    /// Write a stem whose track plays only mono audio as a mono file.
+    /// This check ignores plugins and pan.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub mono_media: bool,
     /// Put the stems in one multichannel file (WAV, FLAC or AIFF) for each span, one or two
@@ -45,7 +45,7 @@ pub struct RenderSpec {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub mono: bool,
     /// Write every channel the master carries in the mix's file (WAV, FLAC to 8 channels, or
-    /// AIFF), as REAPER's render channel count past two. Off, the mix is the master's first
+    /// AIFF). Off, the mix is the master's first
     /// pair.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub all_channels: bool,
@@ -86,14 +86,13 @@ pub struct RenderSpec {
     /// The items `Items` bounds render, each to a file of its own.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub items: Vec<ItemId>,
-    /// How fast it renders, as REAPER's render speed.
+    /// How fast it renders.
     #[serde(default, skip_serializing_if = "crate::serde_util::is_default")]
     pub speed: RenderSpeed,
     /// How the sound is brought to the rate written when it isn't the project's.
     #[serde(default, skip_serializing_if = "crate::serde_util::is_default")]
     pub resample: Resample,
-    /// Cut what's quieter than this many dBFS from the start of each file, as REAPER's "trim
-    /// leading silence".
+    /// Cut audio quieter than this many dBFS from the start of each file.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub trim_start: Option<f32>,
     /// Cut what's quieter than this many dBFS from the end of each file.
@@ -105,7 +104,7 @@ pub struct RenderSpec {
     /// Seconds of silence put after each file.
     #[serde(default, skip_serializing_if = "crate::serde_util::is_default")]
     pub pad_end: f64,
-    /// Write each file a second time in another format, as REAPER's secondary output format.
+    /// Write each file a second time in another format.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub secondary: Option<Secondary>,
     /// The size, frame rate and aspect handling of a video render (MP4, MOV or MKV).
@@ -129,7 +128,7 @@ impl Secondary {
     }
 }
 
-/// How fast a render runs, as REAPER's render speed: offline as fast as it can or held to real
+/// How fast a render runs: offline as fast as it can or held to real
 /// time or twice it, online in real time, or any of the offline ones at a low priority, leaving
 /// the rest of the computer room.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
@@ -174,9 +173,9 @@ impl RenderSpeed {
         matches!(self, Self::IdleFull | Self::Idle1x | Self::Idle2x)
     }
 
-    /// From `RENDER_1X`'s two fields, as REAPER 7.86 writes and reads them: 0 offline at full
+    /// From `RENDER_1X`'s two fields: 0 offline at full
     /// speed, 1 offline limited, 2 online, 3 idle at full speed and 4 idle limited, the limit
-    /// being 2x when the second field is 2 or more and 1x otherwise. REAPER's dialog shows any
+    /// being 2x when the second field is 2 or more and 1x otherwise. The source dialog shows any
     /// other first field as online.
     pub fn from_rpp(k: i64, cap: i64) -> Self {
         match (k, cap >= 2) {
@@ -191,8 +190,8 @@ impl RenderSpeed {
     }
 }
 
-/// How a render is resampled to the rate written, as REAPER's render resample modes. `Best`
-/// stands for REAPER's r8brain free: a band limited FFT resampler, and the default.
+/// How a render is resampled to the rate written. `Best`
+/// stands for r8brain free, a band-limited FFT resampler and the default.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum Resample {
@@ -243,7 +242,7 @@ impl Resample {
         }
     }
 
-    /// From `RENDER_RESAMPLE`'s first field, REAPER's resample mode number.
+    /// Resample mode number from the first field of `RENDER_RESAMPLE`.
     pub fn from_rpp(k: i64) -> Self {
         match k {
             0 => Self::Sinc64,
@@ -465,10 +464,9 @@ pub enum Bounds {
     RegionsIn { start: f64, end: f64 },
     /// Between two times in seconds: the time selection.
     Range { start: f64, end: f64 },
-    /// Between two times in seconds typed in, as REAPER's custom time range.
+    /// Between two times in seconds typed in.
     Custom { start: f64, end: f64 },
-    /// From each marker to the next, the last to the end of the project, as REAPER's "all
-    /// project markers".
+    /// From each marker to the next, the last to the end of the project.
     Markers,
     /// Each of the spec's `items` as a file of its own, through its track's effects, sends
     /// and the master, with the track's other items muted. The mix and stems don't apply.
@@ -504,7 +502,7 @@ pub enum RenderFormat {
     Ts,
     /// Flash video: H.264 or FLV1 with MP3 or AAC sound.
     Flv,
-    /// An animated GIF of the timeline's pictures, without sound, as REAPER's GIF format.
+    /// An animated GIF of the timeline's pictures, without sound.
     Gif,
 }
 
@@ -675,12 +673,12 @@ pub struct Stamp {
 }
 
 impl Stamp {
-    /// As REAPER's `$date`, 2026-12-04.
+    /// Date wildcard `$date`, e.g. 2026-12-04.
     pub fn date(&self) -> String {
         format!("{:04}-{:02}-{:02}", self.year, self.month, self.day)
     }
 
-    /// As REAPER's `$time` with dashes for its colons, which can't go in a file name: 14-30-05.
+    /// Time wildcard `$time` with dashes replacing colons for file names, e.g. 14-30-05.
     pub fn time(&self) -> String {
         format!("{:02}-{:02}-{:02}", self.hour, self.minute, self.second)
     }
@@ -919,8 +917,7 @@ fn paths(pattern: &str, names: &Names, whole: &Whole, dir: &Path, used: &mut std
 }
 
 /// A file for each of the spec's items, named after its take, heard through its track and the
-/// master, or with a raw `stem_sound` alone, as REAPER's "selected media items" and "selected
-/// media items via master".
+/// master, or with a raw `stem_sound` alone.
 fn plan_items(project: &Project, spec: &RenderSpec, base: &Path, cx: &Context, rate: u32) -> Result<Vec<Job>, String> {
     if spec.items.is_empty() {
         return Err("select an item to render".into());
@@ -1030,7 +1027,7 @@ impl Job {
 }
 
 
-/// Whether all `track` plays is one channel, as REAPER's "only mono media" asks: it has items,
+/// Whether all `track` plays is one channel: it has items,
 /// none of them MIDI, and each is a mono file (`channels` gives a file's), plays one channel of
 /// its file, or is on a mono track. With `children`, the tracks in its folder count too; with
 /// `item`, only that item.
@@ -1141,11 +1138,11 @@ mod tests {
         p.whole_matrix.set_channels(RenderTarget::Track(p.tracks[1].id), Some(1));
         let jobs = plan(&p, &spec, Path::new("out/[$region][$track].wav"), &Stamp::default()).unwrap();
         let whole = &jobs[0];
-        assert_eq!((whole.path.file_name().unwrap().to_string_lossy().as_ref(), whole.start, whole.end, whole.solo, whole.channels), ("[][Vox_Lead].wav", 0.0, p.end(), Some(p.tracks[1].id), Some(1)), "the entire project row comes first, across the whole project, as REAPER's");
+        assert_eq!((whole.path.file_name().unwrap().to_string_lossy().as_ref(), whole.start, whole.end, whole.solo, whole.channels), ("[][Vox_Lead].wav", 0.0, p.end(), Some(p.tracks[1].id), Some(1)), "the entire project row comes first, across the whole project");
         assert_eq!(jobs.len(), 4);
         let within = RenderSpec { bounds: Bounds::RegionsIn { start: 0.0, end: 1.0 }, ..spec.clone() };
         let jobs = plan(&p, &within, Path::new("out/$region_$track.wav"), &Stamp::default()).unwrap();
-        assert_eq!(jobs.len(), 2, "rendering only the selected regions leaves the entire project row out, as REAPER does");
+        assert_eq!(jobs.len(), 2, "rendering only the selected regions leaves the entire project row out");
         p.regions.iter_mut().for_each(|r| r.matrix.render.clear());
         assert_eq!(plan(&p, &spec, Path::new("a.wav"), &Stamp::default()).unwrap().len(), 1, "the entire project row renders on its own");
         p.whole_matrix = Default::default();
@@ -1153,7 +1150,7 @@ mod tests {
     }
 
     #[test]
-    fn wildcards_take_reapers_case_padding_limits_and_drop_a_separator_when_empty() {
+    fn wildcards_take_rpp_case_padding_limits_and_drop_a_separator_when_empty() {
         let mut p = project();
         p.name = "night drive".into();
         let stamp = Stamp { year: 2026, month: 12, day: 6, hour: 9, minute: 5, second: 7 };

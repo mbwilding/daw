@@ -192,8 +192,8 @@ fn same(a: Component, b: Component) -> bool {
 }
 
 /// How a project file in `dir` names `path`: from `dir`, with forward slashes so it reads the
-/// same on every system, when it's in `dir` or a folder inside it, as REAPER does. `None`
-/// keeps it absolute, as REAPER keeps files above the folder and on other drives.
+/// same on every system, when it's in `dir` or a folder inside it. `None`
+/// keeps it absolute.
 pub fn relative(path: &Path, dir: &Path) -> Option<String> {
     if !path.is_absolute() || !dir.is_absolute() {
         return None;
@@ -240,7 +240,7 @@ const DEPTH: usize = 8;
 const MOST: usize = 100_000;
 
 /// Finds files a project names that aren't where it says, by name in the project's folder and
-/// the folders inside it. REAPER looks only in the folder itself; looking inside too finds
+/// the folders inside it. Searching subfolders also finds
 /// recordings in `Audio` and media sorted into folders. The folder is read once, the first
 /// time something is missing.
 pub struct Finder {
@@ -301,8 +301,8 @@ fn names(dir: &Path, canceled: impl Fn() -> bool) -> HashMap<String, Vec<PathBuf
     out
 }
 
-/// Point each file in `p` that isn't there at the one `finder` finds by its name, as REAPER
-/// does as it opens a project. Returns each that was found, as where it was and where it is.
+/// Relink missing files in `p` by name using `finder` when opening a project.
+/// Return the old and new paths of each file found.
 pub fn relink(p: &mut Project, finder: &Finder) -> Vec<(PathBuf, PathBuf)> {
     let mut found = Vec::new();
     let mut checked = HashMap::new();
@@ -348,10 +348,10 @@ pub(crate) mod tests {
         assert_eq!(relative(&dir.join("kick.wav"), &dir).as_deref(), Some("kick.wav"));
         assert_eq!(relative(&dir.join("Audio").join("Takes").join("gtr.wav"), &dir).as_deref(), Some("Audio/Takes/gtr.wav"));
         assert_eq!(relative(&dir.join("Audio").join("..").join("kick.wav"), &dir).as_deref(), Some("kick.wav"), "worked out before comparing");
-        assert_eq!(relative(&root().join("loop.wav"), &dir), None, "above the folder stays absolute, as REAPER keeps it");
+        assert_eq!(relative(&root().join("loop.wav"), &dir), None, "above the folder stays absolute, as the host keeps it");
         assert_eq!(relative(&root().join("Other").join("pad.wav"), &dir), None);
         assert_eq!(relative(&root().join("Songs").join("x.wav"), &dir), None, "a folder whose name only starts the same is elsewhere");
-        assert_eq!(relative(Path::new("daw:impulse/Zilla Djent.wav"), &dir), None);
+        assert_eq!(relative(Path::new("daw:impulse/legacy.wav"), &dir), None);
         assert_eq!(relative(&dir, &dir), None);
     }
 
@@ -370,12 +370,12 @@ pub(crate) mod tests {
         let dir = root().join("Song");
         let want = dir.join("Audio").join("Takes").join("gtr.wav");
         assert_eq!(absolute(Path::new("Audio/Takes/gtr.wav"), &dir), want);
-        assert_eq!(absolute(Path::new("Audio\\Takes\\gtr.wav"), &dir), want, "a project saved on Windows by hand, or by REAPER");
+        assert_eq!(absolute(Path::new("Audio\\Takes\\gtr.wav"), &dir), want, "a project saved on Windows");
         assert_eq!(absolute(Path::new("./Audio/x/../Takes/gtr.wav"), &dir), want);
-        assert_eq!(absolute(Path::new("../loop.wav"), &dir), root().join("loop.wav"), "REAPER reads names above the folder too");
+        assert_eq!(absolute(Path::new("../loop.wav"), &dir), root().join("loop.wav"), "the host reads names above the folder too");
         let abs = root().join("Other").join("pad.wav");
         assert_eq!(absolute(&abs, &dir), abs);
-        assert_eq!(absolute(Path::new("daw:impulse/Zilla Djent.wav"), &dir), PathBuf::from("daw:impulse/Zilla Djent.wav"));
+        assert_eq!(absolute(Path::new("daw:impulse/legacy.wav"), &dir), PathBuf::from("daw:impulse/legacy.wav"));
         assert_eq!(absolute(Path::new(""), &dir), PathBuf::new());
     }
 
@@ -476,11 +476,14 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn media_is_every_sound_and_files_leave_out_built_ins() {
+    fn old_cab_references_remain_identifiable_but_are_never_gathered() {
         let (mut p, _) = every_path(&root());
-        p.tracks[0].fx.push(FxSlot::builtin(crate::fx::Builtin::new("Cab").unwrap()));
+        let mut cab = FxSlot::builtin(crate::fx::Builtin::new("Cab").unwrap());
+        assert!(cab.impulse.is_none());
+        cab.impulse = Some("daw:impulse/legacy.wav".into());
+        p.tracks[0].fx.push(cab);
         let media: Vec<PathBuf> = p.media().map(Path::to_path_buf).collect();
-        assert!(media.iter().any(|m| is_builtin(m)), "the engine decodes built-in impulses");
+        assert!(media.iter().any(|m| is_builtin(m)), "old references remain visible for missing media reporting");
         assert!(!media.iter().any(|m| m.to_string_lossy().contains("picture") || m.to_string_lossy().contains("model")));
         let mut files = Vec::new();
         files_mut(&mut p, &mut |f| files.push(f.clone()));

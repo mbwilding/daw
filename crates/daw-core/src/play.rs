@@ -1,7 +1,7 @@
 //! The project as the engine plays it: frozen tracks play their renders, track playback
 //! offsets move their items, and take and input effects run as tracks of their own inside the
 //! track they belong to, so their sound joins it ahead of its effects. An armed track's input
-//! FX run whether it monitors or not, as REAPER's do, so a recording can take what they give;
+//! FX run whether it monitors or not, so a recording can take what they give;
 //! they're heard only while it monitors.
 
 use crate::project::{Project, Track};

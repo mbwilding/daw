@@ -193,7 +193,7 @@ mod tests {
         assert_eq!(missing_ir(Format::Vst3, CLASS, &r), Some(1));
         assert_eq!(missing_ir(Format::Vst3, "other", &r), None);
         let path = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../daw-assets/src/impulses/ZillaCabDjent.wav");
+            .join("../daw-engine/tests/golden/fades.wav");
         let fixed = relink(&r, 1, &path).unwrap();
         assert_ne!(fixed.instance, r.instance);
         assert_eq!(missing_ir(Format::Vst3, CLASS, &fixed), None);

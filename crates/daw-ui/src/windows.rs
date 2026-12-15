@@ -1,5 +1,5 @@
-//! Panels in windows of their own, so a mixer can sit on a second screen, and layouts that
-//! remember where everything is, as Reaper's screensets do.
+//! Floating panels let the mixer sit on a second screen.
+//! Layouts remember each panel's position.
 
 use crate::app::State;
 use crate::kit::{self, icon};
@@ -130,7 +130,7 @@ impl State {
         self.panel_shown(Panel::Video)
     }
 
-    /// Size a floating Video window to the picture it shows when the option is on, as REAPER's
+    /// Size a floating Video window to the picture it shows when the option is on, as the
     /// "Resize video window to original video size", each time the picture's size changes.
     pub fn fit_video_window(&mut self) {
         if !self.settings.video_fit_window || self.video.showing.is_none() {

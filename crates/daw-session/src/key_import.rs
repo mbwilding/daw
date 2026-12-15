@@ -1,6 +1,6 @@
-//! Only explicit keyboard assignments in REAPER's Main section. Never
+//! Only explicit keyboard assignments in the Main section. Never
 //! execute scripts or guess an action from its translated description.
-pub fn reaper(text: &str) -> Vec<(&'static str, String)> {
+pub fn read_profile(text: &str) -> Vec<(&'static str, String)> {
     let mut keys = std::collections::BTreeMap::new();
     for line in text.trim_start_matches('\u{feff}').lines() {
         let mut fields = line.split_whitespace();
@@ -58,6 +58,6 @@ fn chord(flags: u16, code: u16) -> Option<String> {
 
 #[test]
 fn imports_main_pad_shortcuts_and_respects_unassignments() {
-    let keys = reaper("KEY 1 100 40175 0\nKEY 1 100 40029 32060\nKEY 9 107 40295 0\nKEY 5 100 40605 0\nKEY 1 70 40687 0\nKEY 1 70 0 0");
+    let keys = read_profile("KEY 1 100 40175 0\nKEY 1 100 40029 32060\nKEY 9 107 40295 0\nKEY 5 100 40605 0\nKEY 1 70 40687 0\nKEY 1 70 0 0");
     assert_eq!(keys, [("zoom-fit", "mod+num+".to_string()), ("item-mute", "num4".to_string())]);
 }

@@ -1,4 +1,4 @@
-//! Picking several items, as Reaper does: Ctrl click adds or takes one away, Shift click takes
+//! Selecting multiple items. Ctrl-click toggles an item. Shift-click takes
 //! every item between the last one clicked and this one, across the tracks between. The picked
 //! items move, copy, delete and duplicate together. Item groups and the media edit leads of
 //! track groups pick and edit their items together, unless grouping is off.
@@ -116,7 +116,7 @@ impl State {
         self.picked_items = if now.len() > 1 { now } else { Vec::new() };
     }
 
-    /// Select every item on track `id` as REAPER's track control panel double click `act`
+    /// Select every item on track `id` as the track control panel double click `act`
     /// does: only them, adding them, or toggling them.
     pub fn track_items_double(&mut self, id: TrackId, act: crate::mouse::Act) {
         use crate::mouse::Act;

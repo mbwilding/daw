@@ -88,7 +88,7 @@ pub fn append(m: PopupMenu, more: &PopupMenu) -> PopupMenu {
 }
 
 /// The color themes, a colors file over them, and ways to make and find those files, as
-/// REAPER's Options > Themes.
+/// shown under Options > Themes.
 fn themes_menu(s: &State) -> PopupMenu {
     let theme = match s.settings.theme {
         daw_core::Theme::System => "theme-system",
@@ -151,7 +151,7 @@ fn collaborate_menu(s: &State) -> PopupMenu {
         .item(item("collab-leave", if host { "End session" } else { "Leave session" }).enabled(c.is_some()))
 }
 
-/// The Transport menu, which is also the transport's right click menu, as REAPER's: playing,
+/// The Transport menu, which is also the transport's right click menu: playing,
 /// moving, repeat, play rate and the second clock's unit.
 pub fn transport_menu(s: &State) -> PopupMenu {
     let markers = (1..=9).fold(PopupMenu::new(), |m, k| {
@@ -276,7 +276,7 @@ fn edit_menu(s: &State) -> PopupMenu {
         .submenu("MIDI names, text and lyrics", super::midi_extras::menu(s))
 }
 
-/// REAPER's MIDI editor View options.
+/// MIDI editor View options.
 pub fn midi_view_menu(s: &State) -> PopupMenu {
     let v = s.settings.midi_view;
     PopupMenu::new()
@@ -379,7 +379,7 @@ fn insert_menu(s: &State) -> PopupMenu {
         .item(item("add-track", "Track"))
 }
 
-/// The Item menu, as REAPER's: the selected item's settings, groups, takes, processing and
+/// The Item menu: the selected item's settings, groups, takes, processing and
 /// stretch markers, then editing, duplicating and gluing.
 fn item_menu(s: &State) -> PopupMenu {
     let chosen = s.item.and_then(|r| s.item(r));
@@ -454,7 +454,7 @@ fn item_menu(s: &State) -> PopupMenu {
         .item(item("item-external-editor", "Open item in external editor").enabled(audio))
 }
 
-/// The Track menu, which is also a track's right click menu, as REAPER's: making and removing
+/// The Track menu, which is also a track's right click menu: making and removing
 /// tracks, folders, lanes and spacers, then how it meters, pans and keeps time, its automation,
 /// routing and effects, its mute and solo, and where it shows.
 pub fn track_menu(s: &State) -> PopupMenu {
@@ -563,7 +563,7 @@ const ITEM_COLORS: [crate::color::Action; 9] = {
     [ItemCustom, ItemRandom, ItemOneRandom, ItemDefault, TakeCustom, TakeOneRandom, TakeDefault, AllTakesDefault, SameSource]
 };
 
-/// REAPER's Track color and Item and take colors submenus: a line before take colors
+/// Track color and Item and take colors submenus: a line before take colors
 /// and the extras.
 pub fn color_menu(actions: &[crate::color::Action], many: bool) -> PopupMenu {
     use crate::color::Action;
@@ -673,7 +673,7 @@ fn midi_out_menu(s: &State, track: Option<&daw_core::Track>) -> PopupMenu {
     PopupMenu::picker(options, &selected).separator().submenu_enabled("Channel", channels, current.is_some())
 }
 
-/// The units the transport's second clock can show, as REAPER's time units.
+/// Available units for the transport's second clock.
 pub fn clock_menu(s: &State) -> PopupMenu {
     let rate = s.project.frame_rate.label();
     PopupMenu::picker(
@@ -688,7 +688,7 @@ pub fn clock_menu(s: &State) -> PopupMenu {
     )
 }
 
-/// A semitone's step in play rate, as Reaper's "about 6%".
+/// One semitone of play rate change (about 6%).
 const SEMITONE: f32 = 1.059_463_1;
 
 /// A menu command, parsed from its item id.
@@ -791,9 +791,9 @@ pub enum Cmd {
     EditInline,
     /// A stretch command for the selected item, as `State::stretch_command` takes it.
     Stretch(String),
-    /// REAPER's transient detection settings.
+    /// Transient detection settings.
     TransientSettings,
-    /// REAPER's item loop defaults: which new items loop their source, on the Preferences
+    /// Item loop defaults: which new items loop their source, on the Preferences
     /// window's Project page.
     LoopDefaults,
     SeekClick(daw_core::settings::Clicked),
@@ -807,7 +807,7 @@ pub enum Cmd {
     /// Stop unlooped items' edges at their source's start and end, or let them pass.
     LimitEdges,
     Tint(&'static &'static str),
-    /// REAPER's "Loop section of audio item source" for the selected items.
+    /// Loop the source section of the selected audio items.
     ItemLoopSection,
     /// The dynamic split dialog.
     DynamicSplit,
@@ -829,7 +829,7 @@ pub enum Cmd {
     /// One size larger, or smaller when false.
     UiScaleStep(bool),
     Rename,
-    /// REAPER's File > Project notes window.
+    /// File > Project notes window.
     ProjectNotes,
     /// The selected track's notes window, as SWS has it.
     TrackNotes,
@@ -920,16 +920,16 @@ pub enum Cmd {
     DuplicateItem(bool),
     /// Duplicate the selected tracks.
     DuplicateTracks,
-    /// Glue the picked items that touch or overlap on each track into one, as Reaper's "Glue
-    /// items": audio renders to a new file, MIDI merges.
+    /// Glue selected items that touch or overlap on each track into one.
+    /// Audio renders to a new file and MIDI merges.
     GlueItems,
     /// Bypass every effect on the selected tracks, or bring them back.
     FxBypassAll,
     /// Take every effect off the selected tracks.
     FxClear,
-    /// Oversample the selected tracks' whole FX chains, as REAPER 7's chain oversampling.
+    /// Oversample each selected track's entire FX chain.
     ChainOversample(daw_core::fx::Oversampling),
-    /// One of REAPER's FX chain menu commands, on the focused effect of the chain shown.
+    /// One of the FX chain menu commands, on the focused effect of the chain shown.
     Fx(super::fx_chain::FxCmd),
     /// Delete the selected MIDI notes.
     NotesDelete,
@@ -980,7 +980,7 @@ pub enum Cmd {
     NotesTranspose(i32),
     NotesSelectAll,
     NotesSelectNone,
-    /// Load the track's note names from a REAPER note name file.
+    /// Load the track's note names from a MIDI note name file.
     NoteNamesLoad,
     NoteNamesSave,
     NoteNamesClear,
@@ -1001,32 +1001,31 @@ pub enum Cmd {
     /// The shape of CC points drawn, given to the picked points, those in the time selection,
     /// or every point in the lane.
     CcShape(daw_core::Shape),
-    /// The shape of CC points drawn from now on, as REAPER's Default CC curve shape.
+    /// Default shape for new CC points.
     CcDefaultShape(daw_core::Shape),
-    /// REAPER's Event properties for the one picked CC point: its value.
+    /// Edit the value of the selected CC point.
     CcProperties,
     CcDelete,
     CcSelectNone,
-    /// REAPER's Apply LFO to last touched CC lane…: a wave drawn across the time selection or
+    /// Apply an LFO to the last touched CC lane across the time selection or
     /// the item.
     CcLfo,
-    /// REAPER's Rename last clicked CC lane…: the controller's name on the track.
+    /// Rename the controller on this track for the last clicked CC lane.
     CcRenameLane,
-    /// Move the picked CC points a pixel left (-1) or right, as REAPER's Nudge events.
+    /// Nudge selected CC points one pixel left (-1) or right.
     CcNudge(i8),
     /// Move the picked CC points a grid step left (-1) or right.
     CcMoveGrid(i8),
-    /// Raise (1) or lower (-1) the picked CC points' values a little, as REAPER's Increase and
-    /// Decrease value a little bit for CC events.
+    /// Raise (1) or lower (-1) the selected CC values slightly.
     CcValue(i8),
-    /// Edit the track's lyrics a measure a line, as REAPER's lyrics window.
+    /// Edit track lyrics with a line for each measure.
     LyricsEdit,
     /// Put the lyrics on the clipboard on the open item's notes.
     LyricsPaste,
     LyricsLoad,
     LyricsCopy,
     LyricsSave,
-    /// REAPER's Import track lyrics, or with false its Export track lyrics.
+    /// Import track lyrics when true, export them when false.
     TrackLyrics(bool),
     /// Add a text event of this kind at the edit cursor in the open item.
     MidiText(daw_core::midi_text::TextKind),
@@ -1067,7 +1066,7 @@ pub enum Cmd {
     /// Show the selected track's input effects in the FX tab.
     InputFx,
     AutoCrossfade,
-    /// Ripple editing's mode, or the next one with `None`, as REAPER's Alt+P.
+    /// Select a ripple editing mode, or cycle with Alt+P when `None`.
     Ripple(Option<daw_core::ripple::Mode>),
     RippleOption(crate::ripple::Opt),
     /// Add the master's play rate lane, or take it away.
@@ -1087,7 +1086,7 @@ pub enum Cmd {
     VideoResizeSources,
     VideoResizeOutput,
     VideoLetterbox,
-    /// Smooth (bicubic) filtering when pictures are resized, as REAPER's high quality filtering.
+    /// Use bicubic filtering to resize pictures.
     VideoSmooth,
     /// Whether another track's solo hides a track's pictures.
     VideoSoloHides,
@@ -1111,7 +1110,7 @@ pub enum Cmd {
     EnvelopePointEdit,
     /// Open the selected item's audio in the external editor.
     ItemExternalEditor,
-    /// Render the selected item to a new take, as REAPER's "Apply track/take FX to items".
+    /// Apply track and take FX to the selected item and render it to a new take.
     ItemRender,
     /// Pick the program audio items open in, or go back to the system's choice.
     ExternalEditor(bool),
@@ -1214,13 +1213,13 @@ pub enum Cmd {
     JsEdit,
     /// Save the open code; when it compiles, every slot running it swaps to the new code.
     JsSave,
-    /// Save the open code, one of REAPER's own effects, as a copy in the app's Effects folder.
+    /// Save the open code, one of Installed effects, as a copy in the app's Effects folder.
     JsSaveCopy,
     /// Close the open file in the code editor.
     JsClose,
     /// Add, change or remove a control surface, from the Control/OSC/web preferences.
     Surface(crate::surfaces::SurfaceCmd),
-    /// REAPER's "Markers: Go to next marker/project end", or with false the previous one or the start.
+    /// Jump to the next marker or project end, or when false, the previous marker or start.
     MarkerStep(bool),
     /// Move the loop points a grid line right, or left with false.
     LoopShift(bool),
@@ -1819,7 +1818,7 @@ pub enum Ui {
     OpenExternal(crate::media::ItemRef),
     /// Ask for the program to open audio items in.
     PickExternalEditor,
-    /// Ask for a REAPER OSC pattern to read in for this control surface.
+    /// Ask for an OSC pattern file for this control surface.
     ImportOscPattern(u32),
     /// Open the folder of OSC patterns.
     OscFolder,
@@ -2984,14 +2983,14 @@ pub fn master_context(s: &mut State, at: rune_ui::PointerPress, tx: &mut Tx) {
     show(s, master_context_menu(s, false), at, tx);
 }
 
-/// A track's right click menu on its header: the Track menu, as REAPER's.
+/// A track's right click menu on its header: the Track menu.
 pub fn track_context(s: &mut State, id: daw_core::TrackId, at: rune_ui::PointerPress, tx: &mut Tx) {
     s.context_at = None;
     s.selected = Some(id);
     show(s, track_menu(s), at, tx);
 }
 
-/// A mixer strip's right click menu: the Track menu, then how the mixer lays out, as REAPER's.
+/// A mixer strip's right click menu: the Track menu, then how the mixer lays out.
 pub fn mixer_track_menu(s: &State) -> PopupMenu {
     track_menu(s).separator().submenu("Mixer", mixer_menu(s))
 }
@@ -3002,7 +3001,7 @@ pub fn mixer_context(s: &mut State, id: daw_core::TrackId, at: rune_ui::PointerP
     show(s, mixer_track_menu(s), at, tx);
 }
 
-/// The right click menu in a track's empty space, as REAPER's arrange context: the time
+/// Context menu for empty space in a track. It includes the time
 /// selection, inserting items and markers there, splitting, then the track's own menu.
 pub fn arrange_menu(s: &State) -> PopupMenu {
     let has = s.selected.is_some();
@@ -3028,7 +3027,7 @@ pub fn arrange_menu(s: &State) -> PopupMenu {
         .submenu_enabled("Track", track_menu(s), has)
 }
 
-/// The mixer's right click menu in its empty space, as REAPER's: adding a track, then how the
+/// The mixer's right click menu in its empty space: adding a track, then how the
 /// mixer lays out and the master.
 pub fn mixer_empty_menu(s: &State) -> PopupMenu {
     append(PopupMenu::new().item(PopupItem::new("track-add", "Insert new track")).separator(), &mixer_menu(s))
@@ -3074,7 +3073,7 @@ pub fn pitch_menu() -> PopupMenu {
         .item(item("item-pitch-reset", "Reset pitch"))
 }
 
-/// REAPER's rate nudges: a semitone (about 6%) or 10 cents, clearing preserve pitch.
+/// Rate nudges: a semitone (about 6%) or 10 cents, clearing preserve pitch.
 pub fn rate_menu() -> PopupMenu {
     PopupMenu::new()
         .item(item("item-rate-up", "Increase rate by a semitone"))
@@ -3152,7 +3151,7 @@ pub fn notes_menu(s: &State) -> PopupMenu {
         .submenu("CC points", cc_menu(s))
 }
 
-/// The MIDI editor's channel, as REAPER's channel for new events.
+/// MIDI channel for new events.
 pub fn channel_menu(s: &State) -> PopupMenu {
     PopupMenu::picker((1..=16).map(|c| (format!("note-channel-{c}"), format!("Channel {c}"))), &format!("note-channel-{}", s.piano.channel + 1))
 }
@@ -3205,7 +3204,7 @@ pub fn drop_down(s: &State, menu: PopupMenu, anchor: &str, tx: &mut Tx) {
     tx.popup_menu(crate::keys::hint(&s.settings, menu), anchor, run_picked);
 }
 
-/// Which note rows the MIDI editor shows, as REAPER's View menu has them.
+/// Which note rows the MIDI editor shows.
 pub fn rows_menu(s: &State) -> PopupMenu {
     let custom = s.note_names_track().and_then(|id| s.project.track(id)).is_some_and(|t| !t.note_order.is_empty());
     crate::views::piano::RowView::ALL
@@ -3376,7 +3375,7 @@ mod tests {
         s.undo();
         run(&mut s, Cmd::parse("timebase-beats-stretch").unwrap());
         faster(&mut s);
-        assert!((at(&s).0 - before.0 / 2.0).abs() < 1e-9 && (at(&s).1 - 2.0).abs() < 1e-9, "Reaper's default stretches to keep the beats");
+        assert!((at(&s).0 - before.0 / 2.0).abs() < 1e-9 && (at(&s).1 - 2.0).abs() < 1e-9, "the default stretches to keep the beats");
         s.undo();
         assert!((at(&s).0 - before.0).abs() < 1e-9 && (at(&s).1 - 1.0).abs() < 1e-9);
         run(&mut s, Cmd::parse("timebase-time").unwrap());

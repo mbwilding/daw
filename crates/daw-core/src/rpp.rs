@@ -1,4 +1,4 @@
-//! REAPER projects (.rpp), read into a project of our own. They're never written back: saving
+//! Read `.rpp` projects into the native project model. Never write them back: saving
 //! one makes a .daw.
 
 use crate::automation::{AutoItem, Lane, Mode, Target, VOLUME_MIN};
@@ -22,17 +22,17 @@ pub const EXTENSION: &str = "rpp";
 /// Deeper than any real project nests its chunks.
 const MAX_DEPTH: usize = 64;
 
-/// The suffix REAPER gives the render of a sub-project it keeps beside it.
+/// Suffix for the rendered proxy next to a sub-project.
 pub const PROXY_SUFFIX: &str = "-PROX";
 
-/// The sub-project a REAPER proxy path stands for, `x.rpp` for `x.rpp-PROX`.
+/// The sub-project a proxy path stands for, `x.rpp` for `x.rpp-PROX`.
 pub fn proxy_of(path: &Path) -> Option<PathBuf> {
     let s = path.to_str()?.strip_suffix(PROXY_SUFFIX)?;
     let rpp = PathBuf::from(s);
     is_rpp(&rpp).then_some(rpp)
 }
 
-/// The span REAPER renders of a sub-project: from its `=START` marker to its `=END` one, or
+/// The rendered span of a sub-project, from its `=START` marker to its `=END` one, or
 /// from the start to the end of its last item.
 pub fn proxy_span(p: &Project) -> (f64, f64) {
     let at = |name: &str| p.markers.iter().find(|m| m.name == name).map(|m| m.position);
@@ -41,7 +41,7 @@ pub fn proxy_span(p: &Project) -> (f64, f64) {
     (start, end)
 }
 
-/// How many fields REAPER's `GROUP_FLAGS` line has, one per thing a group links.
+/// How many fields the `GROUP_FLAGS` line has, one per thing a group links.
 const GROUP_FIELDS: usize = 25;
 
 /// A track's group flags: for each field, the groups it's set for, groups 33 to 64 above 32.
@@ -51,7 +51,7 @@ pub fn is_rpp(path: &Path) -> bool {
     path.extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case(EXTENSION))
 }
 
-/// Read the REAPER project at `path`, named after it, with its media found from its folder.
+/// Read the RPP project at `path`, named after it, with its media found from its folder.
 pub fn load(path: &Path) -> Result<Project, FileError> {
     load_report(path).map(|(project, _)| project)
 }
@@ -67,7 +67,7 @@ pub(crate) fn load_report(path: &Path) -> Result<(Project, Vec<String>), FileErr
     Ok((p, warnings))
 }
 
-/// Convert a REAPER project's text, with relative media paths found from `dir`. Anything it
+/// Convert an RPP project's text, with relative media paths found from `dir`. Anything it
 /// doesn't know is left out.
 pub fn read(text: &str, dir: &Path) -> Result<Project, String> {
     convert(text, dir, &mut Vec::new())
@@ -75,7 +75,7 @@ pub fn read(text: &str, dir: &Path) -> Result<Project, String> {
 
 fn convert(text: &str, dir: &Path, warnings: &mut Vec<String>) -> Result<Project, String> {
     let root = parse(text)?;
-    let proj = root.chunks("REAPER_PROJECT").next().ok_or("not a REAPER project")?;
+    let proj = root.chunks("REAPER_PROJECT").next().ok_or("not an RPP project")?;
     let bgr = !proj.arg(1).is_some_and(|v| {
         let v = v.to_ascii_lowercase();
         ["osx", "macos", "linux"].iter().any(|k| v.contains(k))
@@ -276,7 +276,7 @@ fn convert(text: &str, dir: &Path, warnings: &mut Vec<String>) -> Result<Project
     Ok(p)
 }
 
-/// Each pooled MIDI source REAPER saved with its events, by its `POOLEDEVTS` id, so copies
+/// Each pooled MIDI source saved with its events, by its `POOLEDEVTS` id, so copies
 /// saved without them can be given them.
 fn pooled_events<'d>(c: &'d Chunk<'d>, out: &mut HashMap<&'d str, &'d Chunk<'d>>, depth: usize) {
     for n in &c.nodes {
@@ -330,7 +330,7 @@ fn mask(v: &[&str], i: usize) -> u64 {
     int(v, i).map_or(0, |n| n as u32 as u64)
 }
 
-/// REAPER's groups, from the flags each track carries: every group a track is in for anything
+/// Groups from the flags each track carries: every group a track is in for anything
 /// becomes one of ours, named as the project names it.
 fn groups(p: &mut Project, flags: &[GroupFlags], names: &BTreeMap<usize, String>, disabled: u64) {
     let used = flags.iter().flatten().fold(0u64, |a, f| a | f);
@@ -347,7 +347,7 @@ fn groups(p: &mut Project, flags: &[GroupFlags], names: &BTreeMap<usize, String>
     }
 }
 
-/// Items come in with REAPER's item group numbers: give each number an id of ours.
+/// Assign a native group ID to each imported item group number.
 fn item_groups(p: &mut Project) {
     let mut ids: BTreeMap<u64, u64> = BTreeMap::new();
     let mut next = p.next_id;
@@ -360,7 +360,7 @@ fn item_groups(p: &mut Project) {
     p.next_id = next;
 }
 
-/// How a track takes part in group `g`, from REAPER's fields: lead then follow for volume, pan,
+/// How a track takes part in group `g`, from the flags: lead then follow for volume, pan,
 /// mute, solo, record arm, polarity and automation mode, the reversals, "do not lead when
 /// following", width, the VCA's lead, follow and pre-FX follow, and media and razor editing.
 fn membership(f: &GroupFlags, g: usize, id: GroupId) -> Membership {
@@ -580,7 +580,7 @@ fn pan(v: Option<f64>) -> f32 {
     crate::mix::clamp_pan(v.unwrap_or(0.0) as f32)
 }
 
-/// A REAPER color: it counts only with its 0x1000000 flag set, and Windows keeps it blue first.
+/// An RPP color counts only with its 0x1000000 flag set. Windows keeps it blue first.
 fn parse_color(v: Option<&str>, bgr: bool) -> Option<Rgb> {
     let n: i64 = v?.parse().ok()?;
     if n & 0x100_0000 == 0 {
@@ -611,7 +611,7 @@ fn shape(v: Option<f64>) -> Shape {
     }
 }
 
-/// A click pattern REAPER saved as its text, or as `PATTERN`'s bits for `clicks` clicks.
+/// A click pattern saved as text or as `PATTERN` bits for `clicks` clicks.
 fn click_pattern(text: Option<&str>, bits: Option<i64>, clicks: u32) -> Option<crate::click::ClickPattern> {
     use crate::click::ClickPattern;
     text.filter(|t| !t.is_empty()).map(ClickPattern::new).or_else(|| bits.filter(|b| *b != 0).map(|b| ClickPattern::from_bits(b as u64, clicks)))
@@ -719,7 +719,7 @@ fn marker<'a>(v: &[&'a str], cx: &Cx, p: &mut Project, open: &mut Vec<(&'a str, 
 /// it renders by GUID with the channel count each file is forced to (0 for the render's own),
 /// the master by its `MASTER_TRACKID` GUID, and the master mix (4) or every track (2) in its
 /// marker flags. The entire project row is `ENTPROJREGION` with the same flags and its
-/// `ENTPROJRENDER` block of tracks, as REAPER 7 writes them.
+/// `ENTPROJRENDER` block of tracks.
 fn region_matrix(proj: &Chunk, p: &mut Project) {
     use crate::project::{RenderRow, RenderTarget};
     let mut guids: HashMap<&str, RenderTarget> = proj
@@ -1061,7 +1061,7 @@ fn hw_out(v: &[&str]) -> Option<crate::project::HwOut> {
     Some(crate::project::HwOut { pair, level_db: db(num(v, 3).unwrap_or(1.0)), pan: pan(num(v, 4)), mute: flag(v, 5), polarity: flag(v, 6), from: ((from & 1023) / 2).min(crate::chans::MAX_PAIRS as i64 - 1) as u8 })
 }
 
-/// Where a MIDI port REAPER names by its place in this machine's list is kept until the window
+/// Where a MIDI port named by its place in the source machine's list is kept until the window
 /// opening the project puts a name to it: this, then the place counted from 0.
 pub const PORT_BY_INDEX: &str = "#reaper-midi-out-";
 
@@ -1074,7 +1074,7 @@ fn midi_out(v: &[&str]) -> Option<crate::project::MidiOut> {
 
 /// A `REC` line's input: a device input from 0, a stereo pair from 1024, MIDI from 4096 (the
 /// channel in the low five bits, 0 for all, and the device above, 63 for all; other devices
-/// are numbered on REAPER's machine, so they come in as all), or none at -1.
+/// are numbered on the source machine, so they come in as all), or none at -1.
 fn rec_input(n: i64) -> Option<crate::project::Input> {
     use crate::project::Input;
     match n {
@@ -1086,7 +1086,7 @@ fn rec_input(n: i64) -> Option<crate::project::Input> {
     }
 }
 
-/// A `REC` line's record mode, as REAPER numbers them; output recording comes in as input.
+/// A `REC` line's record mode; output recording comes in as input.
 fn rec_mode(n: i64) -> crate::project::RecordMode {
     use crate::project::RecordMode;
     match n {
@@ -1151,7 +1151,7 @@ fn lane(e: &Chunk, scale: Scale, pools: &AutoPools, lane: Lane) -> Option<Lane> 
 /// loops. A pattern's `PPT` points and its `SRCLEN` are in quarter notes, taken here at the
 /// tempo where the item starts, and its values run from 0 to 1 over the envelope's range:
 /// along the fader up to +6 dB for a volume envelope with `VOLTYPE 1`, from -1 to 1 for pan
-/// and width (checked against REAPER 7.86).
+/// and width (verified with version 7.86).
 fn auto_items(e: &Chunk, scale: Scale, pools: &AutoPools) -> Vec<AutoItem> {
     let fader = e.lines().any(|l| l.trim() == "VOLTYPE 1");
     let mut out = Vec::new();
@@ -1184,7 +1184,7 @@ fn auto_items(e: &Chunk, scale: Scale, pools: &AutoPools) -> Vec<AutoItem> {
     out
 }
 
-/// A note's length from REAPER's grid, in whole notes: 4 for quarters, and whether it's a
+/// A note's length from the grid, in whole notes: 4 for quarters, and whether it's a
 /// triplet or dotted one.
 fn grid(whole: f64) -> Option<(u32, Option<bool>)> {
     let note = |n: f64| (n.round() as u32).is_power_of_two().then_some(n.round() as u32).filter(|r| (n - *r as f64).abs() < 1e-3 && (1..=128).contains(r));
@@ -1194,7 +1194,7 @@ fn grid(whole: f64) -> Option<(u32, Option<bool>)> {
     note(1.0 / whole).map(|n| (n, None)).or_else(|| note(2.0 / (3.0 * whole)).map(|n| (n, Some(true)))).or_else(|| note(1.5 / whole).map(|n| (n, Some(false))))
 }
 
-/// A project's render lines, as REAPER saves its render dialog.
+/// A project's render lines.
 #[derive(Default)]
 struct RenderLines {
     /// `RENDER_RANGE`: the bounds, custom start and end, which bounds get the tail (a bit for
@@ -1218,7 +1218,7 @@ struct RenderLines {
     speed: Option<(i64, i64)>,
     /// `RENDER_RESAMPLE`: the render resample mode, then Project settings' playback resample
     /// mode and the render dialog's "Mix/process FX at project or hardware sample rate" (as
-    /// REAPER 7.86 lays them out, `3 0 1` by default). We always mix at the project's rate
+    /// laid out in version 7.86, `3 0 1` by default). We always mix at the project's rate
     /// and resample media for playback our own way, so only the first is used.
     resample: Option<i64>,
     /// `RENDER_TRIM`: the start and end trim thresholds as gains and the start and end pads in
@@ -1368,7 +1368,7 @@ fn render_format(c: &[u8]) -> Option<(crate::render::RenderFormat, Option<u32>, 
 
 /// The video settings of a video `RENDER_CFG`: FFmpeg's (`PMFF`: container, video codec, video
 /// kbps, audio codec, audio kbps, width, height, the frame rate as a float, keep source aspect
-/// ratio, quality), macOS's (`FVAX`) and Windows Media's (` FMW`) alike, as REAPER 7.86 saves
+/// ratio, quality), macOS's (`FVAX`) and Windows Media's (` FMW`) alike, as version 7.86 saves
 /// them, and its GIF's (` FIG`: width, height, the most frames a second as a float, then a
 /// byte for keeping the aspect ratio and one holding encode transparency in its lowest bit and
 /// the low bits of color to ignore in the three above). The container is 0 AVI, 1 MPEG-1,
@@ -1454,15 +1454,15 @@ fn notes(c: &Chunk) -> String {
 enum Scale {
     /// Linear gain, to dB.
     Gain,
-    /// Upside down: REAPER's pans have 1 at the left.
+    /// Inverted pan, with 1 at the left.
     Flip,
-    /// REAPER's mute envelopes are 1 where it plays and 0 where it's muted.
+    /// Mute envelopes are 1 where it plays and 0 where it's muted.
     Unmute,
     /// A play rate, kept to the rates a lane plays.
     Rate,
     /// From -1 to 1, as a track's width.
     Width,
-    /// A take's pitch in semitones; an automation item's 0 to 1 spans REAPER's ±3.
+    /// A take's pitch in semitones; an automation item's 0 to 1 spans ±3.
     Pitch,
     Plain,
 }
@@ -1498,8 +1498,8 @@ fn envelope(c: &Chunk, scale: Scale) -> (Option<Curve>, bool) {
     (scaled(raw, scale, fader), off)
 }
 
-/// The semitones either side a take pitch envelope's automation items span, REAPER's default
-/// (checked against REAPER 7.86: 2 semitones is saved as 0.8333).
+/// Default range in semitones on either side of zero for take pitch automation
+/// (in version 7.86, 2 semitones is saved as 0.8333).
 const PITCH_RANGE: f64 = 3.0;
 
 /// A take envelope with its automation items played into its line, as a take's envelope here
@@ -1544,7 +1544,7 @@ fn scaled(mut raw: Vec<Point>, scale: Scale, fader: bool) -> Option<Curve> {
     if !matches!(scale, Scale::Gain) {
         let segments = raw.len() - 1;
         for p in &mut raw[..segments] {
-            if p.shape == Shape::Bezier { p.shape = Shape::ReaperBezier; }
+            if p.shape == Shape::Bezier { p.shape = Shape::ImportedBezier; }
         }
     }
     let points = match scale {
@@ -1585,7 +1585,7 @@ struct Chain {
 
 /// A chain's plugins in order, each bypassed as the `BYPASS` line before it says,
 /// with the lanes of their parameter envelopes, on a track of
-/// `channels`. Effects REAPER runs in parallel hear what the one before heard and play beside
+/// `channels`. Parallel effects hear what the one before heard and play beside
 /// it; containers become slots holding chains of their own.
 fn fx_chain(c: &Chunk, channels: usize, pools: &AutoPools) -> Chain {
     let width = container_width(c, 0).max(channels).min(crate::chans::MAX_CHANNELS as usize);
@@ -1602,7 +1602,7 @@ fn fx_chain(c: &Chunk, channels: usize, pools: &AutoPools) -> Chain {
     chain
 }
 
-/// The effects of an `.RfxChain` file, from REAPER's chunks
+/// The effects of an `.RfxChain` file, from its chunks
 /// read as a project's chain is.
 pub fn fx_chain_file(text: &str) -> Result<Vec<FxSlot>, String> {
     let root = parse(text)?;
@@ -1619,7 +1619,7 @@ fn learned(p: &mut Project, owner: Option<TrackId>, learned: Vec<(u32, u16, crat
 
 /// A `PARMLEARN` line: the parameter (then `:` and its name), then the MIDI message as its
 /// status byte with its first data byte above it and the learn mode above that, then flags
-/// (checked against REAPER 7.86). Only continuous controls are kept.
+/// (verified with version 7.86). Only continuous controls are kept.
 fn parm_learn(v: &[&str]) -> Option<(u16, crate::midi_map::Control)> {
     let param: u16 = v.get(1)?.split(':').next()?.parse().ok()?;
     let msg = int(v, 2)?;
@@ -1631,7 +1631,7 @@ fn parm_learn(v: &[&str]) -> Option<(u16, crate::midi_map::Control)> {
 /// A `PROGRAMENV` chunk: a parameter's modulation, from its base value, LFO, audio control
 /// signal and link to another parameter. A `PLINK` line holds the scale, the effect by its place
 /// in the chain (one less than the id the slot is given, then `:` and -1), the parameter (then
-/// `:` and its name) and the offset, as REAPER 7.86 saves it.
+/// `:` and its name) and the offset.
 fn program_env(c: &Chunk) -> Option<crate::param_mod::ParamMod> {
     use crate::param_mod::{Direction, LfoShape, ModAudio, ModLfo, ModLink, ParamMod};
     let param: u32 = c.arg(0)?.split(':').next()?.parse().ok()?;
@@ -1644,15 +1644,15 @@ fn program_env(c: &Chunk) -> Option<crate::param_mod::ParamMod> {
     each_line(c, |v| match v[0] {
         "PARAMBASE" => m.base = num(v, 1).unwrap_or(0.0).clamp(0.0, 1.0),
         "LFO" => lfo_on = flag(v, 1),
-        "LFOWT" => (lfo.strength, lfo.direction) = (num(v, 1).unwrap_or(1.0), Direction::from_reaper(num(v, 2).unwrap_or(0.0))),
-        "LFOSHAPE" => lfo.shape = LfoShape::from_reaper(int(v, 1).unwrap_or(0)),
+        "LFOWT" => (lfo.strength, lfo.direction) = (num(v, 1).unwrap_or(1.0), Direction::from_rpp(num(v, 2).unwrap_or(0.0))),
+        "LFOSHAPE" => lfo.shape = LfoShape::from_rpp(int(v, 1).unwrap_or(0)),
         "LFOSYNC" => lfo.sync = flag(v, 1),
         "LFOSPEED" => {
             lfo.speed = num(v, 1).filter(|x| *x > 0.0).unwrap_or(1.0);
             lfo.phase = num(v, 2).unwrap_or(0.0).rem_euclid(1.0);
         }
         "AUDIOCTL" => audio_on = flag(v, 1),
-        "AUDIOCTLWT" => (audio.strength, audio.direction) = (num(v, 1).unwrap_or(1.0), Direction::from_reaper(num(v, 2).unwrap_or(1.0))),
+        "AUDIOCTLWT" => (audio.strength, audio.direction) = (num(v, 1).unwrap_or(1.0), Direction::from_rpp(num(v, 2).unwrap_or(1.0))),
         "CHAN" => audio.pair = (int(v, 1).unwrap_or(0).max(0) / 2).min(crate::chans::MAX_PAIRS as i64 - 1) as u8,
         "RMS" => (audio.attack_ms, audio.release_ms) = (num(v, 1).unwrap_or(300.0).max(0.0), num(v, 2).unwrap_or(300.0).max(0.0)),
         "DBLO" => audio.min_db = num(v, 1).unwrap_or(-24.0),
@@ -1711,11 +1711,11 @@ fn hear(list: &mut Vec<Link>, link: Link, width: usize) {
 }
 
 /// Read the effects of `c`, a chain or a container, onto `out`. Each effect hears what the one
-/// before it plays, unless REAPER's `PARALLEL` line before it puts it beside that one, hearing
+/// before it plays, unless a `PARALLEL` line before it puts it beside that one, hearing
 /// what it hears and adding to what it plays. Returns the oversampling `FX_OVERSAMPLE` gives
 /// it.
 ///
-/// REAPER 7 saves an effect's instance oversampling as `NEXT_FX_OVERSAMPLE` before it, a
+/// Version 7 saves an effect's instance oversampling as `NEXT_FX_OVERSAMPLE` before it, a
 /// doubling count, and the oversampling of a whole chain as `FX_OVERSAMPLE` ahead of its
 /// effects. A container's (`NEXT_FX_OVERSAMPLE` before it, or `FX_OVERSAMPLE` inside) is the
 /// container slot's, which its effects run at together.
@@ -1734,7 +1734,7 @@ fn chain_into(c: &Chunk, chain: &mut Chain, out: &mut Vec<FxSlot>, at: Reach) ->
                     Some(&"BYPASS") => (bypass, offline) = (flag(&v, 1), flag(&v, 2)),
                     Some(&"AUTOBYPASS") => auto = flag(&v, 1),
                     Some(&"PARALLEL") => parallel = flag(&v, 1),
-                    Some(&"PDC_OPTIONS") if at.depth == 0 => chain.pdc = crate::container::PdcMode::from_reaper(int(&v, 1).unwrap_or(1)),
+                    Some(&"PDC_OPTIONS") if at.depth == 0 => chain.pdc = crate::container::PdcMode::from_rpp(int(&v, 1).unwrap_or(1)),
                     Some(&"FX_OVERSAMPLE") => {
                         let os = Oversampling::from_shift(int(&v, 1).unwrap_or(0)).min(Oversampling::X16);
                         match at.depth {
@@ -1858,7 +1858,7 @@ fn container(x: &Chunk, chain: &mut Chain, at: Reach) -> FxSlot {
     slot
 }
 
-/// A pin map REAPER keeps as text, as a container's `IN_PINS` and `OUT_PINS`: `pins` pins, pin
+/// A text pin map, as in a container's `IN_PINS` and `OUT_PINS`: `pins` pins, pin
 /// `i` on channel `i` unless a `PIN i` line lists its channels (counted from 0), none when it
 /// lists none.
 fn text_pins(c: Option<&Chunk>, pins: usize) -> ChanMap {
@@ -1876,7 +1876,7 @@ fn text_pins(c: Option<&Chunk>, pins: usize) -> ChanMap {
     m
 }
 
-/// A pin connector from REAPER's masks, each pin's channels as 128 bits, or none when each pin
+/// A pin connector from channel masks, each pin's channels as 128 bits, or none when each pin
 /// is on its own channel, as with no pin connector.
 fn pins_of(ins: &[u128], outs: &[u128]) -> Option<Pins> {
     let straight = |m: &[u128]| m.iter().enumerate().all(|(i, &b)| i < 128 && b == 1u128 << i);
@@ -1899,7 +1899,7 @@ fn word_at(data: &[u8], at: usize, k: usize) -> Option<u64> {
 }
 
 /// Pin masks at `at` in `data`: a count of 64 bit words, then each pin's channels. Also returns
-/// where they end. While a pin reaches past channel 64, REAPER 7.86 writes each pin's first 64
+/// where they end. While a pin reaches past channel 64, version 7.86 writes each pin's first 64
 /// channels, then each pin's next 64, padded with nothing to 12 words, then a word holding 2
 /// (words a pin) and the count of pins, and three it leaves as they were in memory.
 fn masks(data: &[u8], at: usize) -> Option<(Vec<u128>, usize)> {
@@ -1917,7 +1917,7 @@ fn masks(data: &[u8], at: usize) -> Option<(Vec<u128>, usize)> {
     Some((list, end))
 }
 
-/// The pin maps at the head of REAPER's wrapping of a VST, VST3 or AU, after its id and magic
+/// The pin maps at the head of a VST, VST3 or AU wrapper, after its id and magic
 /// number: its input pins' masks, then its outputs'.
 fn header_pins(data: &[u8]) -> Option<Pins> {
     let (ins, at) = masks(data, 8)?;
@@ -1927,7 +1927,7 @@ fn header_pins(data: &[u8]) -> Option<Pins> {
 
 /// A JS effect's pin connector from its `JS_PINMAP`: a version, then for its inputs and for its
 /// outputs a record's size, a version, the track's channels, the count of pins and their masks:
-/// past 64 channels, each pin's first 64, then each pin's next 64 (REAPER 7.86).
+/// past 64 channels, each pin's first 64, then each pin's next 64 (version 7.86).
 fn js_pins(data: &[u8]) -> Option<Pins> {
     let record = |at: usize| -> Option<(Vec<u128>, usize)> {
         let len = u32_at(data, at)? as usize;
@@ -1943,7 +1943,7 @@ fn js_pins(data: &[u8]) -> Option<Pins> {
     pins_of(&ins, &outs)
 }
 
-/// A `PARMENV` envelope of a plugin as a lane. REAPER names the parameter by its place in the
+/// A `PARMENV` envelope of a plugin as a lane. The file names the parameter by its place in the
 /// plugin's list, with values from 0 to 1: for a VST2 plugin that's its id and its value, and
 /// for the others the lane waits for the plugin to load to name them.
 fn param_lane(c: &Chunk, slot: &FxSlot, pools: &AutoPools) -> Option<Lane> {
@@ -1953,7 +1953,7 @@ fn param_lane(c: &Chunk, slot: &FxSlot, pools: &AutoPools) -> Option<Lane> {
 }
 
 /// A VST, VST3, CLAP, AU or JS plugin, found by its id as the scanner records it, with its
-/// saved state where REAPER's form of it can be unwrapped. Other kinds are left out.
+/// saved state when its wrapper can be decoded. Other kinds are left out.
 fn plugin(c: &Chunk) -> Option<FxSlot> {
     if c.name() == "JS" {
         return js(c);
@@ -2036,7 +2036,7 @@ fn plugin(c: &Chunk) -> Option<FxSlot> {
     Some(slot)
 }
 
-/// The name an effect was given in REAPER, when it has one. One that reads like a plugin's
+/// The name an effect was given in the project, when it has one. One that reads like a plugin's
 /// own, "VST: Name (Vendor)", is cut to the name.
 fn renamed(shown: Option<&str>) -> Option<&str> {
     let s = shown?.trim();
@@ -2049,10 +2049,10 @@ fn preset(c: &Chunk) -> String {
     c.lines().find_map(|l| l.strip_prefix("PRESETNAME ")).and_then(|l| tokens(l).next()).filter(|n| !n.is_empty() && *n != "-").unwrap_or("").to_string()
 }
 
-/// A CLAP plugin's pin connector. A CLAP's state has no wrapping to hold masks, so REAPER keeps
+/// A CLAP plugin's pin connector. A CLAP's state has no wrapping to hold masks, so the file keeps
 /// it as a container's, in `IN_PINS` and `OUT_PINS` chunks inside its own: a `PIN` line for each
 /// pin moved off its own channel (counted from 0, any of the 128), none after it when the pin
-/// plays nowhere, and a pin left unlisted on its own channel (checked against REAPER 7.86).
+/// plays nowhere, and a pin left unlisted on its own channel (verified with version 7.86).
 fn clap_pins(c: &Chunk) -> Option<Pins> {
     let (ins, outs) = (c.chunk("IN_PINS"), c.chunk("OUT_PINS"));
     let all = crate::chans::PIN_CHANNELS;
@@ -2060,9 +2060,9 @@ fn clap_pins(c: &Chunk) -> Option<Pins> {
     (pins != Pins::straight(all, all)).then_some(pins)
 }
 
-/// A JS effect, by its path under REAPER's Effects folder. The first line holds each slider's
+/// A JS effect, by its path under the Effects folder. The first line holds each slider's
 /// value, `-` for numbers it has no slider for; base64 lines after it hold what `@serialize`
-/// wrote, which REAPER 7.86 saves in a `JS_SER` chunk after this one instead. The slot is named
+/// wrote, which version 7.86 saves in a `JS_SER` chunk after this one instead. The slot is named
 /// after the file.
 fn js(c: &Chunk) -> Option<FxSlot> {
     let path = c.arg(0)?.replace('\\', "/");
@@ -2091,18 +2091,18 @@ fn js(c: &Chunk) -> Option<FxSlot> {
     Some(slot)
 }
 
-/// The marker REAPER puts before a VST2 plugin's parameter values when it saves them in place
+/// The marker before a VST2 plugin's parameter values when they are stored in place
 /// of a chunk.
 pub(crate) const PARAM_MARKER: [u8; 8] = [0xEF, 0xBE, 0xAD, 0xDE, 0x0D, 0xF0, 0xAD, 0xDE];
 
-/// A VST2 plugin's parameter values as REAPER saves them: the marker, then one value from 0 to
+/// A VST2 plugin's saved parameter values: the marker, then one value from 0 to
 /// 1 per parameter in order. They're named by index, which the host matches to the plugin's ids.
 fn vst2_params(body: &[u8]) -> Params {
     let Some(values) = body.strip_prefix(&PARAM_MARKER[..]) else { return Params::default() };
     Params(values.as_chunks::<4>().0.iter().map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]])).enumerate().filter(|(_, v)| v.is_finite()).map(|(k, v)| (format!("#{k}"), v as f64)).collect())
 }
 
-/// A plugin's name and vendor from REAPER's "Name (Vendor)", leaving off a channel count after.
+/// A plugin's name and vendor from "Name (Vendor)", leaving off a channel count after.
 fn name_vendor(s: &str) -> (&str, &str) {
     fn trailing_group(s: &str) -> Option<usize> {
         if !s.ends_with(')') {
@@ -2153,7 +2153,7 @@ fn u32_at(b: &[u8], at: usize) -> Option<u32> {
     Some(u32::from_le_bytes(b.get(at..at.checked_add(4)?)?.try_into().ok()?))
 }
 
-/// The plugin's own bytes inside REAPER's wrapping of a VST, VST3 or AU: an id and a magic
+/// The plugin's own bytes inside the wrapper of a VST, VST3 or AU: an id and a magic
 /// number (for an AU, 1001 and 0, so only a VST's is checked), the pin maps, the size, a flag,
 /// then the bytes. True when the flag says they're its saved chunk; false when they're its
 /// parameter values.
@@ -2173,7 +2173,7 @@ fn unwrap_vst(data: &[u8], vst: bool) -> Option<(&[u8], bool)> {
     Some((&body[..size.min(body.len())], chunk))
 }
 
-/// A VST3's processor and controller state. REAPER writes the processor's size, a 1, its
+/// A VST3's processor and controller state. The file stores the processor's size, a 1, its
 /// bytes, then the controller's size in eight bytes and its bytes; anything else is taken as
 /// the processor's alone.
 fn split_vst3(body: &[u8]) -> (&[u8], &[u8]) {
@@ -2205,13 +2205,13 @@ struct Midi {
     text: Vec<crate::midi_text::TextEvent>,
     len: f64,
     fixed: Option<crate::SourceTempo>,
-    /// Its REAPER pool, as [`pool_key`] gives it.
+    /// Its source pool, as [`pool_key`] gives it.
     pool: Option<u64>,
     /// The channels it plays and the one it sends on, which pooled copies keep each their own.
     channel: crate::MidiChannel,
 }
 
-/// One take of an item, as REAPER keeps it.
+/// One take of an item.
 struct TakeInfo {
     name: Option<String>,
     source: Option<(Src, f64)>,
@@ -2263,7 +2263,7 @@ fn fade(v: &[&str]) -> (f64, FadeShape) {
     let direction = num(v, if auto > 0.0 { 7 } else { 6 }).unwrap_or(0.0)
         * if v[0] == "FADEOUT" { -1.0 } else { 1.0 };
     let shape = match (num(v, 1), direction) {
-        (Some(1.1), 0.0) => FadeShape::ReaperPower,
+        (Some(1.1), 0.0) => FadeShape::ImportedPower,
         (Some(1.0), 0.0) if v.len() >= 8 => FadeShape::QuadraticOut,
         (Some(2.0), 1.0) => FadeShape::QuadraticIn,
         (Some(2.0), -1.0) => FadeShape::QuadraticOut,
@@ -2279,13 +2279,13 @@ fn fade(v: &[&str]) -> (f64, FadeShape) {
     (len.max(0.0), shape)
 }
 
-/// Stretch markers: a place in the item, the source time there and, from REAPER 6, the slope
+/// Stretch markers: a place in the item, the source time there and, from version 6, the slope
 /// of the rate on to the next marker, `+` between.
 fn stretch_markers(v: &[&str]) -> Vec<StretchMarker> {
     v.split(|t| *t == "+").filter_map(|g| Some(StretchMarker { pos: num(g, 0)?, source: num(g, 1)?, slope: num(g, 2).unwrap_or(0.0) })).collect()
 }
 
-/// An item and its takes. Takes without a source REAPER can play are left out, and so is an
+/// An item and its takes. Takes without a playable source are left out, and so is an
 /// item with none. The playing take's offset, rate and stretch markers become the item's.
 fn item(c: &Chunk, cx: &Cx) -> Option<Item> {
     let mut takes = vec![TakeInfo::new(false)];
@@ -2462,7 +2462,7 @@ fn item(c: &Chunk, cx: &Cx) -> Option<Item> {
 }
 
 /// A take's source: a file, MIDI, or a section of either, with how far into it the section
-/// starts. Sources that play nothing REAPER would hear here are `None`.
+/// starts. Sources that play nothing here are `None`.
 fn source(c: &Chunk, cx: &Cx) -> Option<(Src, f64)> {
     match c.arg(0)? {
         "SECTION" => {
@@ -2490,7 +2490,7 @@ fn source(c: &Chunk, cx: &Cx) -> Option<(Src, f64)> {
     }
 }
 
-/// A click source's settings, from REAPER's `<SOURCE CLICK`: `AUTO` follows the project (1),
+/// A click source's settings, from `<SOURCE CLICK`: `AUTO` follows the project (1),
 /// its tempo with an own pattern (2) or nothing (0), then preserve pitch; `VOL` is sound A's
 /// gain then B, C and D's; `FREQ` A and B's pitches then the tone's shape; `SAMPLES` A to D,
 /// with `SPLIGNORE` saying A and B play their tones anyway and `SPLDEF` giving C and D's pitch,
@@ -2633,7 +2633,7 @@ fn split_render_file(file: &str) -> Option<(&str, &str)> {
 }
 
 /// A media path: absolute, or from the project's folder. One that's gone is looked for by
-/// name in the project's folder and those inside it, as REAPER looks in the folder.
+/// name in the project's folder and those inside it.
 fn media_path(file: &str, cx: &Cx) -> PathBuf {
     let path = crate::paths::absolute(Path::new(file), cx.dir);
     if path.exists() { path } else { cx.finder.find(&path).unwrap_or(path) }
@@ -2742,7 +2742,7 @@ fn midi(c: &Chunk, cx: &Cx) -> Option<Midi> {
     Some(Midi { notes, cc, text, len: tick as f64 / per_qn, fixed, pool: pool.map(pool_key), channel })
 }
 
-/// A controller with the shape REAPER saved on the `ENV` line after it: 0 square, 1 linear,
+/// A controller with the shape saved on the `ENV` line after it: 0 square, 1 linear,
 /// 2 slow start and end, 3 fast start, 4 fast end, 5 bezier with its tension.
 fn cc_shape(c: Cc, shape: Option<i64>, tension: Option<f64>) -> Cc {
     use crate::curve::Shape as S;
@@ -2790,7 +2790,7 @@ fn midi_file(path: &Path, fixed: Option<crate::SourceTempo>) -> Option<Midi> {
     Some(Midi { notes, cc, text, len: smf.length, fixed, pool: None, channel: crate::MidiChannel::ALL })
 }
 
-/// A MIDI source placed in its item: its beats from `origin_secs`, where REAPER starts it,
+/// A MIDI source placed in its item: its beats from `origin_secs`, where playback starts,
 /// moved to beats from `origin`, where the item's offset starts it here (at `start_secs`). It
 /// keeps its length, which a looped item repeats, and a source with its own tempo keeps it.
 fn midi_source(m: Midi, origin_secs: f64, origin: f64, start_secs: f64, tempo: &TempoMap) -> Source {
@@ -2820,7 +2820,7 @@ mod tests {
         read(&format!("<REAPER_PROJECT 0.1 \"7.0/win64\" 0\n{body}\n>\n"), Path::new("proj")).unwrap()
     }
 
-    /// REAPER 7.86 saved this: a take pitch envelope whose automation item has points at -12,
+    /// Version 7.86 fixture: a take pitch envelope whose automation item has points at -12,
     /// 0, 3 and 12 semitones, stored over its ±3 semitone range.
         #[test]
     fn a_take_pitch_envelopes_automation_item_plays_into_its_line() {
@@ -2863,12 +2863,12 @@ mod tests {
         assert!(at(0.5).abs() < 1e-6 && at(3.5).abs() < 1e-6, "the line either side");
     }
 
-    /// A JS effect's chain as REAPER 7.86 saved it, its `@serialize` writing numbers and
+    /// A JS effect's chain saved in version 7.86, its `@serialize` writing numbers and
     /// strings into a `JS_SER` chunk after the effect's own (its `WAK` set to show the TCP
     /// embed here, to check what follows the state still reaches the effect).
 
     #[test]
-    fn js_state_comes_from_reapers_js_ser_chunk() {
+    fn js_state_comes_from_rpps_js_ser_chunk() {
         let p = project(
             "<TRACK
               FX 1
@@ -2908,7 +2908,7 @@ mod tests {
         base64::engine::general_purpose::STANDARD.encode(bytes)
     }
 
-    /// REAPER's wrapping of a VST's bytes, as `magic` says, with two inputs and two outputs:
+    /// The wrapper of a VST's bytes, as `magic` says, with two inputs and two outputs:
     /// its chunk, or with `chunk` false, its parameter values.
     fn wrapped(id: u32, magic: u32, chunk: bool, body: &[u8]) -> Vec<u8> {
         let mut b = Vec::new();
@@ -2971,7 +2971,7 @@ mod tests {
 
     #[test]
     fn a_real_partial_measure_comes_in_mid_bar() {
-        // Keyan.rpp (REAPER 6.04): 7/8 at 107 from 152.18 s, in bar 96 of 4/4 at 150.
+        // Keyan.rpp (version 6.04): 7/8 at 107 from 152.18 s, in bar 96 of 4/4 at 150.
         let p = project(
             "TEMPO 107 4 4
             <TEMPOENVEX
@@ -3056,7 +3056,7 @@ mod tests {
         assert_eq!(parse_color(Some("16576"), true), None, "no flag, no color");
     }
 
-    /// REAPER 7.86 saves a new track's PEAKCOL as 16576 with no flag, and keeps item and take
+    /// Version 7.86 saves a new track's PEAKCOL as 16576 with no flag, and keeps item and take
     /// colors apart, the take's drawn over the item's.
     #[test]
     fn default_colors_stay_default_and_takes_keep_their_own() {
@@ -3087,7 +3087,7 @@ mod tests {
     }
 
     #[test]
-    fn hiron_fades_match_reaper_float_renders_at_quarter_half_and_three_quarters() {
+    fn hiron_fades_match_rpp_float_renders_at_quarter_half_and_three_quarters() {
         for (line, expected) in [
             ("FADEIN 1.1 0 0.017799 1 1 0 0", [0.384688, 0.709762, 0.924926]),
             ("FADEOUT 1 0.011383 0 1 0 0 0", [0.4375, 0.75, 0.9375]),
@@ -3241,7 +3241,7 @@ mod tests {
     }
 
     #[test]
-    fn reapers_simple_windowed_pitch_modes_come_in_and_others_play_with_signalsmith() {
+    fn rpp_simple_windowed_pitch_modes_come_in_and_others_play_with_signalsmith() {
         use crate::StretchMode;
         let mode = |head: &str, playrate: &str| {
             let p = project(&format!("{head}\n<TRACK\n<ITEM\nPOSITION 0\nLENGTH 1\nPLAYRATE {playrate}\n<SOURCE WAVE\nFILE \"a.wav\"\n>\n>\n>"));
@@ -3263,7 +3263,7 @@ mod tests {
         };
         use crate::MidiChannel;
         assert_eq!(item(""), MidiChannel::ALL);
-        assert_eq!(item("FILTER 32773"), MidiChannel { only: 0x8005, send: None }, "REAPER 7.86 saved channels 1, 3 and 16 as 32773");
+        assert_eq!(item("FILTER 32773"), MidiChannel { only: 0x8005, send: None }, "the host saved channels 1, 3 and 16 as 32773");
         assert_eq!(item("OUTCH 5"), MidiChannel::force(4), "OUTCH counts from 1");
         let both = item("TRANSPOSE 3\nFILTER 2\nOUTCH 10");
         assert_eq!(both, MidiChannel { only: 2, send: Some(9) });
@@ -3335,7 +3335,7 @@ mod tests {
     }
 
     #[test]
-    fn video_settings_come_in_as_reaper_7_86_saves_them() {
+    fn video_settings_come_in_as_rpp_7_86_saves_them() {
         use crate::render::RenderFormat;
         use crate::video::{ProjectVideo, VideoSpec};
         let video = |cfg: &str, config: &str| {
@@ -3356,7 +3356,7 @@ mod tests {
         };
         let (format, v, _) = video(&cfg(4, 1280, 720, 25.0, 1), "0 0 65792");
         assert_eq!((format, v.width, v.height, v.fps, v.keep_aspect, v.kbps), (RenderFormat::Mkv, 1280, 720, 25.0, true, None), "MKV, and no kbps for its MJPEG");
-        assert_eq!((v.codec, v.quality), (crate::video::VideoCodec::Mjpeg, Some(95)), "MKV's fifth codec at REAPER's quality");
+        assert_eq!((v.codec, v.quality), (crate::video::VideoCodec::Mjpeg, Some(95)), "MKV's fifth codec at the quality");
         let (format, v, _) = video(&cfg(8, 640, 0, 29.97, 0), "0 0 65792");
         assert_eq!(v.codec, crate::video::VideoCodec::Mjpeg, "MOV's fifth codec");
         assert_eq!((format, v.width, v.height, v.fps, v.keep_aspect), (RenderFormat::Mov, 640, 0, 29.97, false), "MOV, stretching, a 0 height kept for the render to fill in");
@@ -3372,11 +3372,11 @@ mod tests {
             (format, v.codec, v.kbps, v.quality)
         };
         use crate::video::VideoCodec as C;
-        assert_eq!(codec(6, 0), (RenderFormat::Webm, C::Vp8, Some(3000), None), "WebM's VP8, rendered by REAPER 7.86 from this, at its kbps");
+        assert_eq!(codec(6, 0), (RenderFormat::Webm, C::Vp8, Some(3000), None), "WebM's VP8, rendered by the host from this, at its kbps");
         assert_eq!(codec(6, 1), (RenderFormat::Webm, C::Vp9, Some(3000), None));
-        assert_eq!(codec(0, 4), (RenderFormat::Avi, C::Ffv1, None, None), "AVI's FFV1, as REAPER 7.86 renders it");
+        assert_eq!(codec(0, 4), (RenderFormat::Avi, C::Ffv1, None, None), "AVI's FFV1, as the host renders it");
         assert_eq!(codec(0, 3), (RenderFormat::Avi, C::Mjpeg, None, Some(80)), "AVI's MJPEG");
-        assert_eq!(codec(4, 2).1, C::Ffv1, "MKV's FFV1, as REAPER 7.86 renders it");
+        assert_eq!(codec(4, 2).1, C::Ffv1, "MKV's FFV1, as the host renders it");
         assert_eq!(codec(7, 0), (RenderFormat::Mp4, C::H264, None, Some(80)), "MP4's H.264 at its quality");
         assert_eq!(codec(0, 0), (RenderFormat::Avi, C::Mpeg4, Some(3000), None), "AVI's XviD, as the MPEG-4 Part 2 it writes");
         assert_eq!(codec(1, 0), (RenderFormat::Mpg, C::Mpeg1, Some(3000), None), "MPEG-1");
@@ -3406,7 +3406,7 @@ mod tests {
         gif.extend(12.5f32.to_le_bytes());
         gif.extend([0, 0]);
         let (format, v, _) = video(&b64(&gif), "0 0 65792");
-        assert_eq!((format, v.width, v.height, v.fps, v.keep_aspect, v.codec), (RenderFormat::Gif, 320, 180, 12.5, false, C::Gif), "REAPER's own GIF format");
+        assert_eq!((format, v.width, v.height, v.fps, v.keep_aspect, v.codec), (RenderFormat::Gif, 320, 180, 12.5, false, C::Gif), "the original GIF format");
         assert_eq!((v.gif_low_bits, v.gif_transparency), (0, false));
         let gif = |flags: [u8; 2]| {
             let mut b = b" FIG".to_vec();
@@ -3417,7 +3417,7 @@ mod tests {
             let v = video(&b64(&b), "0 0 65792").1;
             (v.keep_aspect, v.gif_low_bits, v.gif_transparency)
         };
-        assert_eq!(gif([0, 0x0B]), (false, 5, true), "REAPER 7.86 saved transparency and 5 low bits as 0x0B");
+        assert_eq!(gif([0, 0x0B]), (false, 5, true), "the host saved transparency and 5 low bits as 0x0B");
         assert_eq!(gif([0, 0x0E]), (false, 7, false), "7 low bits without transparency");
         assert_eq!(gif([1, 0x02]), (true, 1, false), "preserving the aspect ratio, 1 low bit");
         let wmf = "IEZNVwAAAAAAAAAAAAgAAAAAAACAAAAAgAcAADgEAAAAAPBBAQAAAF8AAAAAAA==";
@@ -3431,7 +3431,7 @@ mod tests {
     }
 
     #[test]
-    fn render_speed_comes_in_as_reaper_7_86_reads_it() {
+    fn render_speed_comes_in_as_rpp_7_86_reads_it() {
         use crate::render::RenderSpeed::*;
         let table = [("0 0", Full), ("1 0", Limit1x), ("1 1", Limit1x), ("1 2", Limit2x), ("1 3", Limit2x), ("2 0", Online), ("3 0", IdleFull), ("3 2", IdleFull), ("4 0", Idle1x), ("4 2", Idle2x), ("5 0", Online), ("9 0", Online), ("1", Limit1x)];
         for (fields, want) in table {
@@ -3479,7 +3479,7 @@ RENDER_1X {fields}"));
 <TRACK {T2}
 >");
         assert_eq!(all.whole_matrix.render, [RenderTarget::Track(all.tracks[0].id), RenderTarget::Track(all.tracks[1].id)], "flag 2 is every track");
-        assert!(project("ENTPROJREGION 1 0").whole_matrix.render.is_empty(), "REAPER's default row renders nothing");
+        assert!(project("ENTPROJREGION 1 0").whole_matrix.render.is_empty(), "the default row renders nothing");
     }
 
     #[test]
@@ -3715,7 +3715,7 @@ RENDER_1X {fields}"));
             ",
         );
         let lanes: Vec<(&str, u16)> = p.markers.iter().map(|m| (m.name.as_str(), m.lane)).collect();
-        assert_eq!(lanes, [("A", 0), ("B", 1), ("C", 0)], "REAPER 7.86 writes a marker's ruler lane last; empty lanes close up");
+        assert_eq!(lanes, [("A", 0), ("B", 1), ("C", 0)], "the host writes a marker's ruler lane last; empty lanes close up");
     }
 
     #[test]
@@ -3774,14 +3774,14 @@ RENDER_1X {fields}"));
         let last = pts.last().unwrap();
         assert!((last.value + 6.0206).abs() < 1e-3 && last.shape == Shape::Square);
         assert!(lanes[1].off && lanes[1].target == Target::Pan);
-        assert_eq!(lanes[1].curve.points[0].value, -1.0, "REAPER's 1 is left");
+        assert_eq!(lanes[1].curve.points[0].value, -1.0, "the 1 is left");
         assert!((p.master.volume_db + 6.0206).abs() < 1e-3);
         let m = &p.master.automation[0];
         assert!(m.target == Target::Volume && (m.curve.points[0].value - 20.0 * 0.7f64.log10()).abs() < 1e-3, "a fader scaled envelope's points are still gains");
     }
 
     #[test]
-    fn reapers_fader_puts_unity_at_716_and_twelve_db_at_the_top() {
+    fn rpp_fader_puts_unity_at_716_and_twelve_db_at_the_top() {
         assert!((fader_pos(1.0) - 716.217_850_312_61).abs() < 1e-6);
         assert!((fader_pos(0.5) - 592.4487).abs() < 1e-3);
         assert!((fader_pos(2.0) - 852.7745).abs() < 1e-3);
@@ -3837,7 +3837,7 @@ RENDER_1X {fields}"));
         let lane = |t: Target| src.automation.iter().find(|l| l.target == t).unwrap_or_else(|| panic!("no {t:?}"));
         assert!((lane(Target::SendVolume { send: a }).curve.points[0].value + 6.0206).abs() < 1e-3);
         assert_eq!(lane(Target::SendPan { send: a }).curve.points[0].value, -1.0);
-        assert_eq!(lane(Target::SendMute { send: b }).curve.points[0].value, 1.0, "REAPER's 0 is muted");
+        assert_eq!(lane(Target::SendMute { send: b }).curve.points[0].value, 1.0, "the 0 is muted");
         assert_eq!(src.automation.len(), 3);
     }
 
@@ -4007,7 +4007,7 @@ RENDER_1X {fields}"));
     }
 
     #[test]
-    fn reaper_7s_oversampling_comes_in_on_each_effect() {
+    fn rpp_7s_oversampling_comes_in_on_each_effect() {
         let chunk = b64(&wrapped(1, 0xFEED_5EEE, true, b"x"));
         let vst = |name: &str| format!("<VST \"VST: {name} (Co)\" {name}.dll 0 \"\" 1<00> \"\"
 {chunk}
@@ -4076,7 +4076,7 @@ RENDER_1X {fields}"));
         assert_eq!(p.tracks[1].parent_chans.to, 0);
         let r = p.opened.as_deref().unwrap().render.as_ref().unwrap();
         assert!(r.all_channels && !r.mono, "six channels to render renders every one");
-        assert_eq!(project("MASTER_NCH 64 2").master.channels, 64, "every channel REAPER's master carries");
+        assert_eq!(project("MASTER_NCH 64 2").master.channels, 64, "every channel the master carries");
         assert_eq!(project("MASTER_NCH 128 2").master.channels, 128);
     }
 
@@ -4091,7 +4091,7 @@ RENDER_1X {fields}"));
     }
 
     #[test]
-    fn a_plugins_pin_maps_come_in_from_reapers_wrapping() {
+    fn a_plugins_pin_maps_come_in_from_rpps_wrapping() {
         let mut head = Vec::new();
         for w in [1u32, 0xFEED_5EEE, 2] {
             head.extend(w.to_le_bytes());
@@ -4114,13 +4114,13 @@ RENDER_1X {fields}"));
         assert!(fx.iter().all(|s| s.inputs.is_empty()), "pins don't make a chain a graph");
     }
 
-    /// Masks past channel 64 in the layout REAPER 7.86 saves (checked by setting pins with
+    /// Masks past channel 64 in the version 7.86 layout (checked by setting pins with
     /// `TrackFX_SetPinMappings` on a 128 channel track and reading its state back): each pin's
     /// first 64 channels, then each pin's next 64, padded to 12 words, a word of 2 and the count
     /// of pins, and three words of whatever was in memory. A JS effect's `JS_PINMAP` gives the
     /// track's channels, and past 64 each pin's two halves the same way, with no padding.
     #[test]
-    fn pin_maps_past_channel_64_come_in_as_reaper_writes_them() {
+    fn pin_maps_past_channel_64_come_in() {
         let wide = |lows: &[u64], highs: &[u64]| {
             let n = lows.len();
             let mut words: Vec<u64> = lows.iter().chain(highs).copied().collect();
@@ -4167,7 +4167,7 @@ RENDER_1X {fields}"));
 
     #[test]
     fn a_containers_documented_pin_maps_route_its_channels_and_pass_the_rest() {
-        // The layout the REAPER chunk reference documents: four channels, inputs 2 and 4 from
+        // The documented chunk layout: four channels, inputs 2 and 4 from
         // the track's 1 and 3, 1 and 3 off; outputs 1 and 2 to the track's 3 and 4.
         let vst = |name: &str| format!("<VST \"VST: {name} (Co)\" {name}.dll 0 \"\" 1<00> \"\"\n{}\n>", b64(&wrapped(1, 0xFEED_5EEE, true, b"x")));
         let p = project(&format!(
@@ -4213,7 +4213,7 @@ RENDER_1X {fields}"));
 
     #[test]
     fn a_real_container_runs_its_plugins_on_its_own_channels() {
-        // From a REAPER 7.14 project: a four channel container of two analyzers whose pins take
+        // From a version 7.14 project: a four channel container of two analyzers whose pins take
         // channels 3 and 4, on a four channel track.
         let p = project(
             "<TRACK
@@ -4275,7 +4275,7 @@ RENDER_1X {fields}"));
     }
 
     /// The metronome's pattern and speed, and a time signature marker setting its own (flag 8),
-    /// as REAPER 7.86 saves them; a marker that only keeps one (no flag 8) leaves it.
+    /// saved in version 7.86. A marker that only keeps one (no flag 8) leaves it.
     #[test]
     fn the_metronomes_patterns_come_in_with_its_speed() {
         let p = project(
@@ -4322,14 +4322,14 @@ RENDER_1X {fields}"));
         assert_eq!(fx[1].pins, None, "empty lists are no pin connector");
     }
 
-    /// As REAPER 7.86 saves a CLAP on a 128 channel track after `TrackFX_SetPinMappings` moved
+    /// A CLAP saved in version 7.86 on a 128 channel track after `TrackFX_SetPinMappings` moved
     /// input 1 to channel 69, input 2 to channel 6, cleared output 1 and moved output 2 to 35.
     #[test]
-    fn a_claps_pins_come_in_as_reaper_saves_them() {
+    fn a_claps_pins_come_in() {
         let p = project(
             "<TRACK\nNCHAN 128\n<FXCHAIN\nBYPASS 0 0 0\n<CLAP \"CLAP: Test Gain Stereo (daw)\" rs.daw.test-gain-stereo \"\"\nCFG 4 0 0 \"\"\n<IN_PINS\nPIN 0 68\nPIN 1 5\n>\n<OUT_PINS\nPIN 0\nPIN 1 34\n>\n<STATE\nZ2Fpbj0wCm1vZGU9MAo=\n>\n>\n>\n>",
         );
-        let pins = p.tracks[0].fx[0].pins.clone().expect("the pins REAPER moved");
+        let pins = p.tracks[0].fx[0].pins.clone().expect("the pins the host moved");
         assert_eq!((pins.ins.get(0), pins.ins.get(1), pins.ins.get(2), pins.ins.get(3)), (1 << 68, 1 << 5, 1 << 2, 1 << 3), "the sidechain pins it didn't list stay put");
         assert_eq!((pins.outs.get(0), pins.outs.get(1), pins.outs.get(2)), (0, 1 << 34, 1 << 2), "a listed pin with no channels plays nowhere");
     }
@@ -4500,7 +4500,7 @@ GROUP_FLAGS {}
         let g = p.groups[0].id;
         assert_eq!((p.tracks[0].membership(g).unwrap().media, p.tracks[1].membership(g).unwrap().media), (Some(Role::Lead), Some(Role::Follow)));
         let (a, b) = (&p.tracks[0].items, &p.tracks[1].items);
-        assert!(a[0].group != 0 && a[0].group == b[0].group, "items in REAPER's group 7 share a group");
+        assert!(a[0].group != 0 && a[0].group == b[0].group, "items in the group 7 share a group");
         assert!(a[1].group != 0 && a[1].group != a[0].group && b[1].group == 0);
         assert!(p.next_id > a[0].group.max(a[1].group), "fresh ids stay clear of the groups");
     }
@@ -4551,7 +4551,7 @@ GROUP_FLAGS {}
     }
 
     #[test]
-    fn reapers_other_lane_settings_come_in() {
+    fn rpp_other_lane_settings_come_in() {
         let p = project(
             "<TRACK
               FREEMODE 2
@@ -4579,13 +4579,13 @@ GROUP_FLAGS {}
         );
         let f = p.tracks[0].fixed_lanes.as_ref().unwrap();
         assert!(f.mask && f.at_bottom);
-        assert!(f.auto_remove && f.auto_comp && f.big && !f.hide_buttons, "REAPER's lane settings 25: auto remove, big lanes, at the bottom");
+        assert!(f.auto_remove && f.auto_comp && f.big && !f.hide_buttons, "the lane settings 25: auto remove, big lanes, at the bottom");
         assert_eq!(f.record, crate::project::LaneRecord::Layers, "without 4, new lanes play along");
         assert_eq!((f.record_into, f.comp_lane), (Some(2), Some(0)));
         assert_eq!(f.comp.iter().map(|c| (c.start, c.end, c.lane)).collect::<Vec<_>>(), [(0.0, 1.5, 1), (1.5, 3.0, 2)]);
     }
 
-    /// Two click sources as REAPER 7.86 saved them (Insert > Click source, then their settings
+    /// Two click sources saved in version 7.86 (Insert > Click source, then their settings
     /// changed): one following the project with fades and item volume, one muted with its own
     /// tempo, pattern, tone, levels and an offset, not looped.
     pub(crate) const CLICKS: &str = r#"<REAPER_PROJECT 0.1 "7.86/win64" 1796532842 0
@@ -4675,7 +4675,7 @@ GROUP_FLAGS {}
 "#;
 
     #[test]
-    fn click_sources_come_in_with_their_settings_as_reaper_saved_them() {
+    fn click_sources_come_in_with_their_settings() {
         use crate::click::{ClickFollow, ClickShape};
         let p = read(CLICKS, Path::new(".")).unwrap();
         let t = &p.tracks[0];
@@ -4701,11 +4701,11 @@ GROUP_FLAGS {}
         assert!(close(own[0].at, 8.0 + 4.0 / 3.0 - 0.3));
     }
 
-    /// A click source as REAPER 4 to 6 saved it, the way every one in a real project library
+    /// A click source saved in versions 4 to 6, the way every one in a real project library
     /// was: a single beats field, both sounds at full level, tones at 800 and 1600 Hz, samples
     /// from another machine and the old two word pattern.
     #[test]
-    fn click_sources_saved_by_older_reapers_come_in_following_the_project() {
+    fn click_sources_saved_by_older_rpp_come_in_following_the_project() {
         let p = project(
             r#"TEMPO 141 4 4
             <TRACK
@@ -4777,7 +4777,7 @@ GROUP_FLAGS {}
         let vol = take.volume.as_ref().unwrap();
         assert!(close(vol.points[0].at, 0.5) && (vol.points[0].value + 6.0206).abs() < 1e-3, "{vol:?}");
         let pan = take.pan.as_ref().unwrap();
-        assert!(close(pan.points[0].at, 1.5) && pan.points[0].value == -1.0, "in the take's time, and REAPER's 1 is left: {pan:?}");
+        assert!(close(pan.points[0].at, 1.5) && pan.points[0].value == -1.0, "in the take's time, and the 1 is left: {pan:?}");
         assert_eq!(take.mute.as_ref().unwrap().points[0].value, 1.0);
         assert!(close(take.pitch.as_ref().unwrap().points[0].at, 2.5));
         let on_timeline = i.envelope(TakeEnv::Pan).unwrap();
@@ -4962,7 +4962,7 @@ GROUP_FLAGS {}
     }
 
     #[test]
-    fn stretch_markers_keep_reapers_slopes() {
+    fn stretch_markers_keep_rpp_slopes() {
         let p = project(
             "<TRACK
               <ITEM
@@ -5039,7 +5039,7 @@ GROUP_FLAGS {}
         let m = &t.fx[0].mods[0];
         assert_eq!((m.param, m.base), (2, 0.25));
         let lfo = m.lfo.unwrap();
-        assert_eq!((lfo.speed, lfo.phase, lfo.strength, lfo.shape), (2.0, 0.5, 0.5, crate::param_mod::LfoShape::from_reaper(3)));
+        assert_eq!((lfo.speed, lfo.phase, lfo.strength, lfo.shape), (2.0, 0.5, 0.5, crate::param_mod::LfoShape::from_rpp(3)));
         let link = m.link.unwrap();
         assert_eq!((link.fx, link.param, link.offset, link.scale), (t.fx[1].id, 4, 0.1, 1.0));
         let map = p.midi_maps[0];
@@ -5104,10 +5104,10 @@ GROUP_FLAGS {}
     }
 
     #[test]
-    fn where_the_master_shows_comes_in_from_reaper_7_86s_lines() {
+    fn where_the_master_shows_comes_in_from_rpp_7_86s_lines() {
         let p = project("MIXERUIFLAGS 11 48 0
             MASTERTRACKVIEW 0 0.6667 0.5 0.5 0 0 0 0 0 0 0 0 0 0 1");
-        assert!(p.master.hide_in_arrange && !p.master.hide_in_mixer, "REAPER's own default: the mixer only");
+        assert!(p.master.hide_in_arrange && !p.master.hide_in_mixer, "the original default: the mixer only");
         let p = project("MIXERUIFLAGS 11 304 0
             MASTERTRACKVIEW 1 0.6667 0.5 0.5 0 0 0 0 0 0 0 0 0 0 1");
         assert!(!p.master.hide_in_arrange && p.master.hide_in_mixer);
@@ -5156,7 +5156,7 @@ GROUP_FLAGS {}
               PT 0 1 0
             >",
         );
-        assert!(p.master.automation.is_empty(), "REAPER's unused playrate envelope stays out");
+        assert!(p.master.automation.is_empty(), "the unused playrate envelope stays out");
         assert!(p.preserve_pitch && p.opened.is_none());
         assert_eq!(p.ripple.mode, crate::ripple::Mode::PerTrack);
     }
@@ -5172,10 +5172,10 @@ GROUP_FLAGS {}
             >",
         );
         let pt = p.tracks[0].automation[0].curve.points[0];
-        assert_eq!((pt.shape, pt.tension), (crate::curve::Shape::ReaperBezier, 0.6));
+        assert_eq!((pt.shape, pt.tension), (crate::curve::Shape::ImportedBezier, 0.6));
     }
 
-    /// Automation items as REAPER 7.86 saved them at 60 bpm: on a volume envelope with fader
+    /// Automation items saved in version 7.86 at 60 bpm: on a volume envelope with fader
     /// scaling, -6 dB then +6 dB a second apart; on pan and width, 0.5 then -0.5. Then the
     /// second item of a pool placed with an offset, rate, baseline and amplitude and not
     /// looping.
@@ -5282,7 +5282,7 @@ GROUP_FLAGS {}
         assert!((v0 + 6.02).abs() < 0.01 && (v1 - 6.02).abs() < 0.01, "{v0} {v1}: along the fader to +6 dB");
         assert_eq!((b.position, b.length, b.offset, b.rate, b.baseline, b.amplitude, b.once), (5.0, 3.0, 0.5, 2.0, 0.25, -0.5, true));
         let (_, pan0, _, pan1) = ends(&lane(Target::Pan).items[0].pattern);
-        assert_eq!((pan0, pan1), (-0.5, 0.5), "REAPER's 0.5 is half left, flipped as the lane's points are");
+        assert_eq!((pan0, pan1), (-0.5, 0.5), "the 0.5 is half left, flipped as the lane's points are");
         let (_, w0, _, w1) = ends(&lane(Target::Width).items[0].pattern);
         assert_eq!((w0, w1), (0.5, -0.5));
         let p = project(
@@ -5303,11 +5303,11 @@ GROUP_FLAGS {}
         assert_eq!((a.span, a.pattern.points[0].at), (2.0, 1.0), "at 120 bpm a quarter note is half a second");
     }
 
-    /// A parameter link and two MIDI learns as REAPER 7.86 saved them: ReaComp's ratio
+    /// A parameter link and two MIDI learns saved in version 7.86: ReaComp's ratio
     /// following half of ReaEQ's third parameter plus 0.1, and ReaEQ's first two parameters on
     /// CC 7 of channel 2 and note 60 of channel 1.
     #[test]
-    fn reapers_parameter_links_and_learned_controls_come_in() {
+    fn rpp_parameter_links_and_learned_controls_come_in() {
         let p = project(
             "<TRACK
               <FXCHAIN
@@ -5358,10 +5358,10 @@ GROUP_FLAGS {}
         assert_eq!(maps, [(Some(t.id), t.fx[0].id, 0, crate::midi_map::Control::Cc { channel: 1, number: 7 })], "a learned note isn't a continuous control");
     }
 
-    /// Take markers on a MIDI take as REAPER 7.86 saved them: one colored, one with a name of
+    /// Take markers on a MIDI take saved in version 7.86: one colored, one with a name of
     /// two words.
     #[test]
-    fn reapers_take_markers_come_in() {
+    fn rpp_take_markers_come_in() {
         let p = project(
             "<TRACK
               <ITEM
@@ -5385,7 +5385,7 @@ GROUP_FLAGS {}
         assert_eq!((m[0].color, m[1].color), (Some(crate::project::Rgb(0xFF0000)), None), "red, as ColorToNative(255, 0, 0) gave it");
     }
 
-    /// A track frozen to stereo as REAPER 7.86 saved it: the empty chain and the render in the
+    /// A track frozen to stereo in version 7.86: the empty chain and the render in the
     /// track, the chain and the original item kept in `FREEZE`.
     #[test]
     fn a_frozen_track_keeps_its_render_and_plays_it() {
@@ -5437,19 +5437,19 @@ GROUP_FLAGS {}
                 LOCK 1
                 NAME \"Freeze 1\"
                 <SOURCE WAVE
-                  FILE \"C:\\Media\\reaper_freeze.wav\"
+                  FILE \"C:\\Media\\frozen_audio.wav\"
                 >
               >
             >",
         );
         let t = &p.tracks[0];
         let f = t.frozen.as_ref().unwrap();
-        assert_eq!((f.path.as_path(), f.start, f.length), (Path::new("C:\\Media\\reaper_freeze.wav"), 0.0, 5.0));
+        assert_eq!((f.path.as_path(), f.start, f.length), (Path::new("C:\\Media\\frozen_audio.wav"), 0.0, 5.0));
         assert_eq!((t.items.len(), t.items[0].notes().map(<[Note]>::len), t.items[0].length), (1, Some(1), 4.0));
         assert_eq!((t.fx.len(), t.fx[0].name.as_str()), (1, "ReaSynth"));
     }
 
-    /// Opens the REAPER projects in `DAW_RPP` (paths separated as in PATH) and prints what came
+    /// Opens the RPP projects in `DAW_RPP` (paths separated as in PATH) and prints what came
     /// in. `cargo test -p daw-core rpp -- --ignored --nocapture`
     #[test]
     #[ignore]

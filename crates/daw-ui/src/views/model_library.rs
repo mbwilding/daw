@@ -1,4 +1,4 @@
-//! The model library beside an Amp: the captures built into the app, this person's own and the
+//! The model library beside an Amp: the user's captures and the
 //! NAM files in the folders they name, grouped by what the gear is and searched by name. The
 //! folders are read on a thread of their own, each file's metadata only, and kept until the
 //! library is opened again.
@@ -86,7 +86,6 @@ pub struct Model {
     pub group: Group,
     /// The gear's maker and model, when the file names them.
     pub gear: String,
-    pub built_in: bool,
 }
 
 /// The library's state: what it found, what it's still reading, the search, and the Amp it's
@@ -112,10 +111,10 @@ fn read_head(path: &Path) -> Option<daw_dsp::nam::Metadata> {
     Some(daw_dsp::nam::Metadata::parse(head.metadata.as_ref()))
 }
 
-fn entry(path: PathBuf, meta: &daw_dsp::nam::Metadata, built_in: Option<&str>) -> Model {
-    let name = built_in.map(str::to_string).or_else(|| meta.name.clone().filter(|n| !n.trim().is_empty())).unwrap_or_else(|| path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default());
+fn entry(path: PathBuf, meta: &daw_dsp::nam::Metadata) -> Model {
+    let name = meta.name.clone().filter(|n| !n.trim().is_empty()).unwrap_or_else(|| path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default());
     let gear = [meta.gear_make.as_deref(), meta.gear_model.as_deref()].into_iter().flatten().collect::<Vec<_>>().join(" ");
-    Model { name, group: Group::of(meta.gear_type.as_deref(), &path), gear, built_in: built_in.is_some(), path }
+    Model { name, group: Group::of(meta.gear_type.as_deref(), &path), gear, path }
 }
 
 /// The `.nam` files in `dirs` and their folders, each once.
@@ -146,21 +145,9 @@ fn files(dirs: &[PathBuf]) -> Vec<PathBuf> {
 
 /// Every model in `dirs`, read now.
 pub fn scan(dirs: &[PathBuf]) -> Vec<Model> {
-    let mut found: Vec<Model> = files(dirs).into_iter().filter_map(|p| read_head(&p).map(|m| entry(p, &m, None))).collect();
+    let mut found: Vec<Model> = files(dirs).into_iter().filter_map(|p| read_head(&p).map(|m| entry(p, &m))).collect();
     found.sort_by(|a, b| a.group.cmp(&b.group).then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase())));
     found
-}
-
-/// The models built into the app.
-pub fn built_ins() -> Vec<Model> {
-    daw_media::models::names()
-        .filter_map(|n| {
-            let key = daw_media::models::key(n);
-            let text = daw_media::models::text(&key)?;
-            let head: Head = serde_json::from_str(text).ok()?;
-            Some(entry(key, &daw_dsp::nam::Metadata::parse(head.metadata.as_ref()), Some(n)))
-        })
-        .collect()
 }
 
 /// Whether `m` matches every word of the search `words`, in its name, gear or file.
@@ -191,15 +178,15 @@ impl State {
     pub fn models_poll(&mut self) -> bool {
         let Some(found) = self.models.scan.as_ref().and_then(|rx| rx.try_recv().ok()) else { return false };
         self.models.scan = None;
-        self.models.models = built_ins().into_iter().chain(found).collect();
+        self.models.models = found;
         true
     }
 
-    /// Every model the library has, built-in ones first, matching `query` when given. Reads the
+    /// Every model the library has, matching `query` when given. Reads the
     /// folders now when they haven't been read.
     pub fn library_models(&mut self, query: &str) -> Vec<Model> {
         if self.models.models.is_empty() {
-            self.models.models = built_ins().into_iter().chain(scan(&self.model_folders())).collect();
+            self.models.models = scan(&self.model_folders());
         }
         let words = super::browser::words(query);
         self.models.models.iter().filter(|m| matches(m, &words)).cloned().collect()
@@ -212,20 +199,13 @@ impl State {
             return;
         }
         self.models.open = Some((owner, slot));
-        if self.models.models.is_empty() {
-            self.models.models = built_ins();
-        }
         self.rescan_models();
     }
 }
 
 fn model_row(m: &Model, owner: Option<TrackId>, slot: usize, current: bool) -> El {
     let path = m.path.clone();
-    let sub = match (m.built_in, m.gear.is_empty()) {
-        (true, _) => "Built in".to_string(),
-        (false, false) => m.gear.clone(),
-        (false, true) => m.path.parent().map(kit::shown).unwrap_or_default(),
-    };
+    let sub = if m.gear.is_empty() { m.path.parent().map(kit::shown).unwrap_or_default() } else { m.gear.clone() };
     row()
         .key(format!("model-{}", m.path.display()))
         .h(40.0)
@@ -244,7 +224,7 @@ fn model_row(m: &Model, owner: Option<TrackId>, slot: usize, current: bool) -> E
                 Err(e) => s.notice = Some(e),
             }
         })
-        .child(icon::WAVE.el(16.0, if m.built_in { AMBER() } else { TEAL() }))
+        .child(icon::WAVE.el(16.0, TEAL()))
         .child(col().gap(2.0).grow(1.0).min_w(0.0).child(text(m.name.clone()).font(BODY).color(TEXT()).truncate()).child(text(sub).font(SUB).color(FAINT()).truncate()))
 }
 
@@ -306,7 +286,7 @@ mod tests {
     fn models_group_by_their_gear_or_their_folder_and_are_found_by_search() {
         let root = daw_core::scratch::path("daw-lib");
         let _ = std::fs::remove_dir_all(&root);
-        let text = daw_engine::models::read(&daw_media::models::key("Plumes"), None).unwrap();
+        let text = crate::views::amp_model::tests::sample_model();
         let put = |rel: &str, gear: Option<&str>, name: &str| {
             let p = root.join(rel);
             std::fs::create_dir_all(p.parent().unwrap()).unwrap();
@@ -328,12 +308,9 @@ mod tests {
         assert_eq!(group("Tube Screamer"), Some(Group::Pedal), "a folder of drives holds pedals");
         assert_eq!(group("Whole rig"), Some(Group::Rig));
         assert_eq!(group("Mystery"), Some(Group::Other));
-        assert!(found.iter().all(|m| m.gear.starts_with("Acme") && !m.built_in));
+        assert!(found.iter().all(|m| m.gear.starts_with("Acme")));
         let words = super::super::browser::words("tube acme");
         assert_eq!(found.iter().filter(|m| matches(m, &words)).count(), 1);
-        let built = built_ins();
-        assert!(built.iter().any(|m| m.name == "Granophyre" && m.built_in && m.group == Group::Amp));
-
         let mut s = State::new();
         crate::demo::items(&mut s);
         s.settings.model_folders = vec![root.clone()];

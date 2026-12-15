@@ -133,7 +133,7 @@ pub struct TrackDrag {
     pub size: f32,
     pub pitch: f32,
     /// How many levels deeper than it would go by itself, from dragging sideways in the
-    /// arrange view, as REAPER's folders.
+    /// arrange view to nest tracks in folders.
     pub levels: i32,
 }
 
@@ -291,8 +291,8 @@ impl State {
             || self.notes_editor.is_some()
     }
 
-    /// Enter in a dialog presses its default button, as REAPER's dialogs do: the topmost
-    /// dialog's OK, Split or Close. False when the topmost dialog has none.
+    /// Enter activates the topmost dialog's default button,
+    /// OK, Split or Close. False when that dialog has none.
     pub fn dialog_enter(&mut self) -> bool {
         if self.plugin_status.open { self.plugin_status.open = false; return true; }
         if self.metronome_open {

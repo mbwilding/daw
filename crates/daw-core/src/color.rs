@@ -1,5 +1,5 @@
-//! Custom colors for tracks, items, takes, markers and regions: picking random ones as REAPER's
-//! "Set to one random color" does, gradients, and the hue, saturation and value a picker shows.
+//! Custom colors for tracks, items, takes, markers and regions, including
+//! random colors, gradients and the hue, saturation and value a picker shows.
 
 use crate::project::Rgb;
 use serde::{Deserialize, Serialize};
@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum NewTrackColor {
-    /// None of its own, drawn in the theme's track color, as REAPER.
+    /// None of its own, drawn in the theme's track color.
     #[default]
     Default,
     /// A random color each.

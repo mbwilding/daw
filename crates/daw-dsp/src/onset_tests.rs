@@ -375,7 +375,7 @@ fn the_gate_opens_on_sound_and_closes_after_silence() {
 
 
 #[test]
-#[ignore = "benchmark; run with --profile fast"]
+#[ignore = "benchmark; run with --profile release-fast"]
 fn speed() {
     for (name, x) in [("drums", drums().0), ("guitar", guitar().0), ("bass", bass().0)] {
         let long: Vec<f32> = x.iter().copied().cycle().take(RATE as usize * 60).collect();

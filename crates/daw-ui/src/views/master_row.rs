@@ -1,6 +1,6 @@
-//! The master as a row at the top of the arrange view, as REAPER shows it in its track panel:
+//! The master occupies a fixed row at the top of the arrange view:
 //! a header with what applies to the master, then its automation lanes. It stays put above
-//! the tracks as they scroll, as REAPER 7 pins it by default; clicking it selects it, and
+//! the tracks as they scroll. Clicking it selects it, and
 //! media dropped on it goes on a new track, as nothing but envelopes can go on the master.
 
 use super::arrange::{FADER_ROW_H, READOUT_W};
@@ -244,7 +244,7 @@ mod tests {
         click(&mut rt, [r[0] + r[2] / 2.0, r[1] + r[3] / 2.0], 1.1);
         rt.update(|s, _| {
             let m = &s.project.master;
-            assert_eq!(m.automation[0].curve.points.len(), 1, "a Shift click on the lane adds a point, as REAPER's");
+            assert_eq!(m.automation[0].curve.points.len(), 1, "a Shift click on the lane adds a point");
             assert!(m.volume_db < -1.0, "{}", m.volume_db);
             assert!(!m.show_automation, "the chip hides the lanes");
         });
@@ -282,7 +282,7 @@ mod tests {
         assert!(has(&rt, "master-row") && has(&rt, "dock-strip-master"), "both shown by default");
         let ctrl_alt = rune_ui::Mods { cmd: true, ctrl: true, alt: true, ..Default::default() };
         press(&mut rt, rune_ui::Key::Command('m'), ctrl_alt, &mut clock);
-        assert!(rt.state.project.master.hide_in_arrange, "Ctrl+Alt+M, as REAPER's View > Master track");
+        assert!(rt.state.project.master.hide_in_arrange, "Ctrl+Alt+M, as the View > Master track");
         assert_eq!(rt.state.history.undo_label(), Some("Hide master track"));
         assert!(!has(&rt, "master-row") && has(&rt, "dock-strip-master"));
         rt.update(|s, _| {
@@ -360,7 +360,7 @@ mod tests {
         assert_eq!((rt.state.selected, rt.state.master_selected()), (Some(ids[0]), false));
         assert!(!has(&rt, "master-picked"));
         press(&mut rt, rune_ui::Key::Up, ctrl_alt, &mut clock);
-        assert_eq!(rt.state.selected, Some(ids[0]), "REAPER 7.86's previous track stays on track 1");
+        assert_eq!(rt.state.selected, Some(ids[0]), "the previous track stays on track 1");
     }
 
     #[test]

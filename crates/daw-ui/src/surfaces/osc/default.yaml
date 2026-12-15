@@ -1,7 +1,7 @@
 # The built-in OSC pattern: which addresses do what, as `kind /address`.
 #
 # Kinds: norm (0 to 1), value (dB, pan from -1 to 1, BPM, seconds), switch (1 on, 0 off),
-# press (any value above 0 presses; its state goes back), text, step (REAPER's rotary: above
+# press (any value above 0 presses; its state goes back), text, step (the rotary: above
 # `rotary_center` turns up and below turns down, by how far from a center of 0, a step at a
 # time from 0.5; nothing goes back) and number (a whole number).
 #
@@ -10,7 +10,7 @@
 # effect after `/fx/@`), a send's (hardware outputs first, then sends to tracks), a receive's,
 # a marker's or region's number, or a command's id. Track addresses without a track's place are
 # the selected track. A place can be a list, such as `/fx/1,2/fxparam/3,4/value 0.2 0.8`, to
-# set several at once. The addresses follow REAPER's default pattern, so layouts made for it
+# set several at once. The addresses follow the default pattern, so layouts made for it
 # work here.
 rotary_center: 0
 play: [press /play]

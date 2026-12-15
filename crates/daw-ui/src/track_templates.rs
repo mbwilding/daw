@@ -62,7 +62,6 @@ impl State {
         amp.name = "Guitar amp".into();
         let mut capture = daw_core::FxSlot::builtin(daw_core::Builtin::new("Amp").unwrap());
         capture.id = 1;
-        capture.model = Some("daw:model/Granophyre.nam".into());
         let mut cab = daw_core::FxSlot::builtin(daw_core::Builtin::new("Cab").unwrap());
         cab.id = 2;
         amp.fx = vec![capture, cab];
@@ -73,7 +72,7 @@ impl State {
             Edit::InsertTrack { index: index + 1, track: Box::new(amp) },
         ]));
         self.select_tracks(&[id]);
-        self.notice = Some("DI armed on input 1. Check input and level before enabling monitoring. Auto Edit uses your recording settings.".into());
+        self.notice = Some("DI armed on input 1. Load a NAM model in Amp and check levels before enabling monitoring.".into());
     }
 
     pub fn insert_template(&mut self, name: &str) -> Result<(), String> {
@@ -104,6 +103,7 @@ mod tests {
         assert_eq!(di.sends[0].to, amp.id);
         assert!(!di.sends[0].mute && di.sends[0].level_db == 0.0);
         assert!(amp.parent_send && !amp.armed && amp.fx.len() == 2);
+        assert!(amp.fx[0].model.is_none() && amp.fx[1].impulse.is_none());
         s.undo();
         assert_eq!(s.project.tracks.len(), n);
     }

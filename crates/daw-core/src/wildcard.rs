@@ -1,12 +1,12 @@
-//! REAPER's render wildcards: a file name pattern such as `$project - $region` filled in for
+//! Render wildcards let a file name pattern such as `$project - $region` be filled in for
 //! each file a render makes.
 
 use crate::project::{Item, Project, Region, Track, TrackId};
 use crate::render::{RenderFormat, RenderSpec, Stamp};
 use std::path::{Path, PathBuf};
 
-/// The wildcards a render's name can hold, as REAPER's, and what each becomes. A `/` in a name
-/// makes folders. As in REAPER, a capital first letter (`$Track`) capitalizes the first letter,
+/// The wildcards a render's name can hold, and what each becomes. A `/` in a name
+/// makes folders. A capital first letter (`$Track`) capitalizes the first letter,
 /// the first two (`$TRack`) each word's, all of them every letter, and a small first and capital
 /// second letter (`$tRack`) none. After a wildcard, `[01]` pads a number to that many digits
 /// (counters start at the number given), `[<N]` keeps the first N characters and `<XY>` puts Y
@@ -122,7 +122,7 @@ pub const WILDCARDS: &[(&str, &str)] = &[
     ("$computer", "the computer's name"),
 ];
 
-/// Names REAPER also takes, and what each stands for.
+/// Alternate names and what each stands for.
 const ALIASES: &[(&str, &str)] = &[
     ("$projectname", "$project"),
     ("$notes", "$projectnotes"),
@@ -223,14 +223,14 @@ fn note_number(name: &str) -> Option<i64> {
     Some(octave * 12 + base + shift)
 }
 
-/// A time as REAPER's render wildcards give it: minutes and seconds with milliseconds, made
+/// A render time wildcard in minutes and seconds with milliseconds, made
 /// safe for a file name.
 fn mmss(secs: f64) -> String {
     let ms = (secs.max(0.0) * 1000.0).round() as u64;
     format!("{}-{:02}.{:03}", ms / 60_000, ms / 1000 % 60, ms % 1000)
 }
 
-/// The value part of `text` for `key`, as REAPER's `$marker(key)`: with no separator the text
+/// The value part of `text` for `key`: with no separator the text
 /// must start `key=` and the rest is the value; with one, the part that does.
 fn keyed(text: &str, key: &str, sep: Option<&str>) -> String {
     let find = |part: &str| part.trim_start().strip_prefix(key).and_then(|r| r.trim_start().strip_prefix('=')).map(str::to_string);
@@ -290,7 +290,7 @@ fn enclosed(rest: &str, open: char, close: char) -> Option<(&str, &str)> {
     Some((&r[..end], &r[end + 1..]))
 }
 
-/// The item the file is about: the one rendered, or as REAPER does otherwise, an item on the
+/// The item the file is about: the one rendered, or otherwise an item on the
 /// stem's track (any track for the master) exactly spanning the file, or the longest one
 /// inside it.
 fn item_of<'a>(n: &Names<'a>, p: &'a Project) -> Option<(&'a Item, &'a str, usize)> {
@@ -529,7 +529,7 @@ fn value(call: &Call, n: &Names, w: &Whole) -> Option<String> {
     })
 }
 
-/// `secs` in one of REAPER's custom time formats: time (min:sec.ms), min:sec, beats
+/// `secs` in a custom time format: time (min:sec.ms), min:sec, beats
 /// (meas.beat.dec), meas.beat/len, meas.beat, meas, beat, totbeat.dec, totbeat, hmsf or frames.
 fn formatted(p: &Project, secs: f64, format: &str) -> String {
     let qn = p.tempo.qn_at(secs);
@@ -711,7 +711,7 @@ fn join(mut parts: Vec<Part>) -> String {
     name
 }
 
-/// A wildcard's value cased as REAPER cases it from how the wildcard's `name` is written.
+/// Case a wildcard's value according to how its `name` is written.
 fn cased(name: &str, v: String) -> String {
     let mut c = name.chars();
     let (a, b) = (c.next().is_some_and(|c| c.is_ascii_uppercase()), c.next().is_some_and(|c| c.is_ascii_uppercase()));
@@ -827,7 +827,7 @@ mod tests {
     }
 
     #[test]
-    fn project_and_time_wildcards_expand_as_reapers() {
+    fn project_and_time_wildcards_expand() {
         let p = project();
         let whole = RenderSpec { format: RenderFormat::Flac24, rate: Some(44_100), ..Default::default() };
         check(&p, &whole, &[
@@ -864,7 +864,7 @@ mod tests {
     }
 
     #[test]
-    fn track_region_marker_and_counter_wildcards_expand_as_reapers() {
+    fn track_region_marker_and_counter_wildcards_expand() {
         let p = project();
         let spec = RenderSpec { bounds: Bounds::Regions, stems: vec![p.tracks[1].id], format: RenderFormat::Flac24, ..Default::default() };
         check(&p, &spec, &[
@@ -897,7 +897,7 @@ mod tests {
     }
 
     #[test]
-    fn frame_wildcards_follow_the_project_frame_rate_as_reapers() {
+    fn frame_wildcards_follow_the_project_frame_rate() {
         let mut p = project();
         let color = p.tracks[0].color;
         p.regions = vec![Region { name: "Two".into(), start: 0.99, end: 2.3, color, matrix: Default::default() }, Region { name: "One".into(), start: 61.5, end: 3661.5, color, matrix: Default::default() }];
@@ -914,7 +914,7 @@ mod tests {
         ];
         for ((base, drop), want) in table {
             p.frame_rate = crate::FrameRate::from_rpp(base, drop);
-            assert_eq!(names(&p, &spec, pattern), want, "as REAPER 7.86 names them at {}", p.frame_rate.label());
+            assert_eq!(names(&p, &spec, pattern), want, "as the host names them at {}", p.frame_rate.label());
         }
     }
 

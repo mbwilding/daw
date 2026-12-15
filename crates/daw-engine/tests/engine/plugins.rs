@@ -825,7 +825,7 @@ fn parameter_modulation_runs_a_block_at_a_time_on_track_and_take_chains() {
     }
 }
 
-/// A render tells plugins it's offline, as REAPER does, so a sampler streaming from disk
+/// A render tells plugins it's offline, so a sampler streaming from disk
 /// waits for its samples rather than rendering the silence it plays live while they load.
 #[test]
 fn a_render_waits_for_a_plugin_streaming_from_disk() {

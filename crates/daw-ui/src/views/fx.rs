@@ -1206,7 +1206,7 @@ mod tests {
     }
 
     #[test]
-    fn a_reaper_projects_view_grid_and_render_settings_are_taken_on() {
+    fn a_rpp_projects_view_grid_and_render_settings_are_taken_on() {
         let mut p = daw_core::Project::default();
         let mut t = p.new_track();
         t.midi_out = Some(daw_core::MidiOut { port: format!("{}999", daw_core::rpp::PORT_BY_INDEX), channel: 0 });

@@ -232,7 +232,7 @@ fn a_click_sample_plays_in_place_of_the_tone_and_a_missing_one_falls_back_to_it(
     assert!((peak - 1.0).abs() < 0.01, "a collaborator without the sample hears sound A's tone: {peak}");
 }
 
-/// One click source item as a REAPER project file has it, read straight from its text.
+/// One click source item as a RPP project file has it, read straight from its text.
 struct Saved {
     track: usize,
     position: f64,
@@ -247,7 +247,7 @@ struct Saved {
     follows: bool,
 }
 
-/// The click source items of a REAPER project, and how many plugins are in each track's chain.
+/// The click source items of a RPP project, and how many plugins are in each track's chain.
 fn saved(text: &str) -> (Vec<Saved>, Vec<usize>) {
     let mut chains = Vec::new();
     let mut found = Vec::new();
@@ -304,10 +304,10 @@ fn saved(text: &str) -> (Vec<Saved>, Vec<usize>) {
     (found, chains)
 }
 
-/// Every REAPER project in `DAW_CLICK_PROJECTS` with a click source opens with its click items
+/// Every RPP project in `DAW_CLICK_PROJECTS` with a click source opens with its click items
 /// as saved, each playing on the project's beats with A and B at their saved levels.
 #[test]
-#[ignore = "reads REAPER projects from DAW_CLICK_PROJECTS"]
+#[ignore = "reads RPP projects from DAW_CLICK_PROJECTS"]
 fn real_projects_with_click_sources_open_with_them_playing() {
     let Ok(dir) = std::env::var("DAW_CLICK_PROJECTS") else { return };
     let (mut projects, mut items, mut heard_items, mut chained, mut mastered) = (0, 0, 0, 0, 0);

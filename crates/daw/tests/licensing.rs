@@ -26,7 +26,7 @@ fn every_asset_is_listed_in_the_licensing_notes() {
     let listed: Vec<&str> = notes.lines().filter(|l| l.starts_with("- ")).flat_map(|l| l.split('`').skip(1).step_by(2)).filter(|e| e.starts_with("crates/") && *e != "crates/").collect();
     let mut found = Vec::new();
     assets(&root.join("crates"), &root, &mut found);
-    assert!(found.iter().any(|p| p.ends_with("Granophyre.nam")), "the scan finds assets: {found:?}");
+    assert!(found.iter().any(|p| p.ends_with("golden/fades.wav")), "the scan finds assets: {found:?}");
     let missing: Vec<&String> = found.iter().filter(|p| !listed.iter().any(|l| *l == p.as_str() || (l.ends_with('/') && p.starts_with(l)))).collect();
     assert!(missing.is_empty(), "add these to docs/LICENSING.md, under whether they block open sourcing: {missing:?}");
 }

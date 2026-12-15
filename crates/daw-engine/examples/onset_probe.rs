@@ -1,4 +1,4 @@
-//! Measure agreement with visible REAPER stretch markers, not a ground-truth score.
+//! Measure agreement with visible stretch markers, not a ground-truth score.
 //! Usage: onset_probe guitar|bass track-name file.rpp [threshold-db] [sensitivity-percent]
 use daw_core::settings::Material;
 use daw_dsp::onset::{Params, detect};

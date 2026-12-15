@@ -1,6 +1,6 @@
 //! `fft`, `ifft`, their real forms, `convolve_c` and the MDCT, over the effect's memory. The
 //! transforms are a port of WDL's `fft.c` (Cockos, after D. J. Bernstein's djbfft), so bins
-//! come out in the same permuted order as in REAPER, and `fft_permute` and `fft_ipermute`
+//! come out in the same permuted order as in the host, and `fft_permute` and `fft_ipermute`
 //! convert to and from natural order as they do there. Neither direction scales: a complex
 //! round trip multiplies by the size, and `fft_real` doubles every bin.
 

@@ -43,7 +43,7 @@ pub fn clamp_pan(pan: f32) -> f32 {
     pan.clamp(-1.0, 1.0)
 }
 
-/// Reaper semantics: mute is inherited from folders and VCA leads; a soloed track keeps its
+/// Mute is inherited from folders and VCA leads. A soloed track keeps its
 /// children, everything its sound reaches and everything that sends to it audible.
 pub fn audible(project: &Project, id: TrackId) -> bool {
     let r = project.routing();
@@ -66,7 +66,7 @@ pub enum Hear {
     Feeding { folder: bool },
 }
 
-/// How every track, by index, is heard, as Reaper does it:
+/// How every track, by index, is heard:
 /// - a muted track or folder, or VCA lead, silences the track;
 /// - with any track soloed, the rest are silent except: a soloed track's children; for solo in
 ///   place (the default), everything its sound reaches and the tracks sending to it, which are
@@ -151,7 +151,7 @@ mod tests {
         assert_eq!(p.pictures(video).count(), 3);
     }
 
-    /// REAPER's "Video is affected by the solo state of other tracks" and "by muted parent
+    /// The "Video is affected by the solo state of other tracks" and "by muted parent
     /// tracks", both off by default.
     #[test]
     fn solo_and_muted_folders_hide_video_only_when_the_project_says() {

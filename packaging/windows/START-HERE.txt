@@ -6,7 +6,7 @@ close daw, extract the next build into a fresh folder and copy your data
 folder across. Keep the old folder until you have tested the new build.
 
 Start with a copy of a project. Keep the original RPP and recordings.
-On first launch, review the REAPER selections or skip. File > Import
+On first launch, review the import selections or skip. File > Import
 settings lets you return later. Allow the background plug-in scan to finish.
 Confirm the driver, input and output. Lower monitor volume before choosing
 Test active output. It plays left then right using the running device.
@@ -14,7 +14,8 @@ Apply any device changes and reopen audio settings to test the new device.
 
 For guitar, use Track templates > Guitar DI + amp. The mono DI records
 input 1 dry. Check other armed tracks and enable monitoring on the DI
-only when ready. The amp channel plays the processed sound. Try Auto Edit
+only when ready. Load your own .nam model in Amp and an impulse response
+in Cab. Empty Cab passes audio through. Try Auto Edit
 on a short loop first. Listen to rapid runs, slides and sustained notes.
 Keep a dry copy and use Undo if the timing changes the performance.
 

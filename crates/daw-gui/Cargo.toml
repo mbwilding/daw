@@ -8,12 +8,15 @@ description = "What the app and the plugins draw alike: the kit of components, t
 publish = false
 
 [dependencies]
-daw-assets.workspace = true
 daw-core.workspace = true
 daw-dsp.workspace = true
 rune-kit.workspace = true
 rune-plugin.workspace = true
 serde.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+# Rune uses PROPVARIANT for jump lists even in a standalone plugin build.
+windows = { version = "0.62", features = ["Win32_System_Variant"] }
 
 [build-dependencies]
 roxmltree = "0.21"

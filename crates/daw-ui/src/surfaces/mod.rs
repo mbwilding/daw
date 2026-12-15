@@ -1,5 +1,5 @@
-//! Control surfaces: hardware that drives the app and shows what it's doing, set up as REAPER's
-//! Preferences > Control/OSC/web sets them up, and kept in this machine's settings.
+//! Control surfaces drive the app and display its state. Preferences > Control/OSC/web
+//! stores the configuration on this machine.
 //!
 //! Each surface's MIDI ports run on a thread of their own ([`midi_port`]), so a busy or missing
 //! port is a notice, never a hang. What a device sends becomes [`Act`]s, which run as the menu
@@ -68,7 +68,7 @@ pub trait Surface {
     }
 }
 
-/// What surfaces that bank together share, as REAPER's Mackie units share one bank and flip.
+/// What surfaces that bank together share, as the Mackie units share one bank and flip.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Link {
     /// Where the shared bank starts; each surface adds its own offset.
@@ -189,8 +189,8 @@ pub enum Act {
     UndoBegin,
     /// End an undo block, naming its step.
     UndoEnd(String),
-    /// Keep a value for a page by section and key, as REAPER's `SetExtState`, across restarts
-    /// when `persist`.
+    /// Store a page value by section and key. Keep it across restarts
+    /// when `persist` is set.
     ExtState { section: String, key: String, value: String, persist: bool },
 }
 
@@ -203,7 +203,7 @@ pub enum Whose {
 }
 
 /// A send or receive by its place, from 0. Sends count the hardware outputs first, then the
-/// sends to tracks, as REAPER does; the master's are its outputs.
+/// sends to tracks; the master's are its outputs.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Route {
     Send(usize),
@@ -986,7 +986,7 @@ impl State {
         self.settings.surfaces.len() != before
     }
 
-    /// REAPER's "Control surface: refresh all surfaces": open each again and send it everything.
+    /// Reopen each control surface and send a full state refresh.
     pub fn refresh_surfaces(&mut self) {
         self.surfaces.refresh = true;
         *self.surfaces.ports.borrow_mut() = None;
@@ -1045,7 +1045,7 @@ fn link_of(links: &mut Vec<(u8, Link)>, family: u8) -> &mut Link {
     &mut links[k].1
 }
 
-/// Move each family's shared bank to show the selected track, as REAPER's Mackie units do
+/// Move each family's shared bank to show the selected track, as the Mackie units do
 /// together, and start each surface in the family that far along, past its own offset.
 fn follow_links(running: &mut [Running], links: &mut Vec<(u8, Link)>, model: &Model) {
     for family in [0u8, 1] {
@@ -1138,7 +1138,7 @@ pub enum SurfaceCmd {
     Send(u32, u16),
     /// The OSC pattern, by name, or none for the built-in one.
     Pattern(u32, Option<String>),
-    /// Ask for a REAPER `.ReaperOSC` file to read into a pattern of ours for this surface.
+    /// Choose an OSC pattern file to import for this surface.
     Import(u32),
     /// Open the folder of OSC patterns.
     PatternFolder,
@@ -1440,7 +1440,7 @@ fn net_rows(s: &State, c: &ControlSurface, rows: &mut Vec<Row>) {
                 field("host", "Device address (empty: whoever last sent)", c.net.host.clone().unwrap_or_default()),
                 field("send", "Device port", c.send().to_string()),
                 Row::Choice { title: "Pattern".into(), menu: patterns, enabled: true },
-                Row::Button { id: format!("surface-{id}-import"), title: "Import a REAPER pattern (.ReaperOSC)…".into(), enabled: true },
+                Row::Button { id: format!("surface-{id}-import"), title: "Import an OSC pattern (.ReaperOSC)…".into(), enabled: true },
                 Row::Button { id: "surfaces-osc-folder".into(), title: "Open the OSC patterns folder".into(), enabled: true },
                 Row::Choice { title: "Tracks".into(), menu: tracks, enabled: true },
                 Row::Choice { title: "Tracks and parameters at once".into(), menu: sizes, enabled: true },
@@ -1455,10 +1455,10 @@ fn net_rows(s: &State, c: &ControlSurface, rows: &mut Vec<Row>) {
 }
 
 impl State {
-    /// Ask for a REAPER `.ReaperOSC` file and use it, read into a pattern of ours, on surface
+    /// Choose a pattern file and import it for OSC surface
     /// `id`.
     pub fn pick_osc_pattern(&mut self, id: u32, tx: &mut rune_ui::Tx) {
-        let options = rune_ui::FileDialogOptions { title: "Import a REAPER OSC pattern".into(), filters: vec![("REAPER OSC pattern".into(), vec!["ReaperOSC".into()])], ..rune_ui::FileDialogOptions::default() };
+        let options = rune_ui::FileDialogOptions { title: "Import an OSC pattern".into(), filters: vec![("OSC pattern".into(), vec!["ReaperOSC".into()])], ..rune_ui::FileDialogOptions::default() };
         tx.open_file(options, move |s: &mut State, r, _| {
             if let Some(p) = s.chosen(r) {
                 s.import_osc_pattern(id, &p);
@@ -1466,9 +1466,9 @@ impl State {
         });
     }
 
-    /// Read a REAPER `.ReaperOSC` file into a pattern of ours and use it on surface `id`.
+    /// Import an OSC pattern file and apply it to surface `id`.
     pub fn import_osc_pattern(&mut self, id: u32, path: &std::path::Path) -> Option<String> {
-        match osc::pattern::import_reaper(path) {
+        match osc::pattern::import_pattern(path) {
             Ok(name) => {
                 self.change_surface(id, |c| c.net.pattern = Some(name.clone()));
                 self.notice = Some(format!("Read {} into the OSC pattern {name}", path.display()));

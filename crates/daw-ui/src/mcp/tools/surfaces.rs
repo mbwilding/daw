@@ -1,4 +1,4 @@
-//! The control surfaces tool: what REAPER's Preferences > Control/OSC/web sets up.
+//! Manage control surfaces and web remotes configured in Preferences.
 
 use super::{Ctx, tool};
 use crate::app::State;
@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 pub fn tools() -> [super::Tool; 1] {
     [tool(
         "surfaces",
-        "This machine's control surfaces, as REAPER's Preferences > Control/OSC/web: list them (each with its id, kind, MIDI ports, options and how it's connected, the MIDI ports there are and the OSC patterns), add one of a kind (on the ports that look like its device's unless given), set one's options by id, remove one, or refresh them all (open each again and send it everything). OSC surfaces listen on a UDP port and send feedback to a device's host and port, their addresses set by a pattern (import reads a REAPER .ReaperOSC file into one of ours); the web interface serves a page on a port, on this machine or the network, with an optional user:password login. Kinds: Komplete Kontrol, Mackie Control Universal and its extender (which banks after the main unit by its offset), HUI, and a generic MIDI controller. A generic controller does what its mappings say: map a control (CC, note, pitch bend or channel pressure) to a slot's or the selected track's volume, pan, mute, solo or arm, a track's selection, the master volume, a parameter of the selected track's focused effect, any menu command, or bank, track, parameter page and effect steps; mappings can send values back for motor faders and LED rings. A Mackie's buttons take mappings too, in place of their own job. Learn starts learning the next control moved on a surface's device for a target (no target stops). They're this machine's settings, not the project's. A surface's MIDI input is kept from tracks. Changes take effect on the next frame: list again to see a surface connect.",
+        "This machine's control surfaces: list them (each with its id, kind, MIDI ports, options and how it's connected, the MIDI ports there are and the OSC patterns), add one of a kind (on the ports that look like its device's unless given), set one's options by id, remove one, or refresh them all (open each again and send it everything). OSC surfaces listen on a UDP port and send feedback to a device's host and port, their addresses set by a pattern (import reads a .ReaperOSC file into one of ours); the web interface serves a page on a port, on this machine or the network, with an optional user:password login. Kinds: Komplete Kontrol, Mackie Control Universal and its extender (which banks after the main unit by its offset), HUI, and a generic MIDI controller. A generic controller does what its mappings say: map a control (CC, note, pitch bend or channel pressure) to a slot's or the selected track's volume, pan, mute, solo or arm, a track's selection, the master volume, a parameter of the selected track's focused effect, any menu command, or bank, track, parameter page and effect steps; mappings can send values back for motor faders and LED rings. A Mackie's buttons take mappings too, in place of their own job. Learn starts learning the next control moved on a surface's device for a target (no target stops). They're this machine's settings, not the project's. A surface's MIDI input is kept from tracks. Changes take effect on the next frame: list again to see a surface connect.",
         surfaces,
     )]
 }
@@ -91,7 +91,7 @@ pub struct SurfacesArgs {
     /// The OSC pattern, by the name list gives; empty for the built-in one.
     #[serde(default)]
     pattern: Option<String>,
-    /// A REAPER .ReaperOSC file to read into a pattern of ours and use on this OSC surface.
+    /// OSC pattern file to import and use on this surface.
     #[serde(default)]
     import: Option<std::path::PathBuf>,
     /// The web interface answers other machines on the network, not only this one.

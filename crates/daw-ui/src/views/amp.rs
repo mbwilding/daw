@@ -82,17 +82,18 @@ impl State {
         self.try_edit("Load capture", Edit::SetFx { owner, fx }).map_err(|e| e.to_string())
     }
 
-    /// Play the cab in `slot` through the impulse response in `path`, or make its own with `None`.
+    /// Play the cab in `slot` through the impulse response in `path`, or clear the response with `None`.
     pub fn set_cab_impulse(&mut self, owner: Option<TrackId>, slot: usize, path: Option<&FsPath>) -> Result<(), String> {
         if read::<Cab>(self, owner, slot).is_none() {
             return Err("that slot isn't a cab".into());
         }
-        if let Some(p) = path.filter(|p| !p.is_file() && daw_media::impulses::name(p).is_none()) {
+        if let Some(p) = path.filter(|p| daw_core::builtin::is_builtin(p) || !p.is_file()) {
             return Err(format!("{} isn't a file", p.display()));
         }
         let mut fx = self.chain(owner).to_vec();
         fx[slot].impulse = path.map(FsPath::to_path_buf);
-        self.try_edit(if path.is_some() { "Load cab IR" } else { "Built-in cab" }, Edit::SetFx { owner, fx }).map_err(|e| e.to_string())
+        if let Some(Builtin::Cab(c)) = &mut fx[slot].builtin { c.synthetic = false; }
+        self.try_edit(if path.is_some() { "Load cab IR" } else { "Clear cab IR" }, Edit::SetFx { owner, fx }).map_err(|e| e.to_string())
     }
 }
 
@@ -107,12 +108,12 @@ fn pick_model(s: &mut State, tx: &mut Tx, owner: Option<TrackId>, slot: usize) {
     });
 }
 
-/// The amp's tools for captures beyond those built in: its library, loading a file, naming the
+/// The amp's capture tools: its library, loading a file, naming the
 /// capture and capturing gear.
 pub fn capture_tools(s: &State, owner: Option<TrackId>, slot: usize, h: f32) -> CaptureTools {
     let library = super::model_library::view(s, owner, slot, h);
     let open = s.models.open == Some((owner, slot));
-    let browse = toggle(&format!("amp-library-{slot}"), "Library", open, AMBER(), "Browse the captures built in, your own and the NAM files in your folders, by gear, with search", move |s: &mut State| s.toggle_library(owner, slot));
+    let browse = toggle(&format!("amp-library-{slot}"), "Library", open, AMBER(), "Search your captures and NAM folders by gear or name", move |s: &mut State| s.toggle_library(owner, slot));
     let load = fx_kit::action(&format!("amp-load-{slot}"), "Load capture…", "Choose a NAM model (.nam) to play", 120.0).on_press(move |s: &mut State, tx: &mut Tx| pick_model(s, tx, owner, slot));
     let name = s.chain(owner).get(slot).is_some_and(|f| f.model.is_some()).then(|| {
         let key = format!("amp-name-{slot}");
@@ -135,14 +136,20 @@ mod tests {
         s.add_fx(id, "Amp");
         s.add_fx(id, "Cab");
         assert!(s.set_amp_model(id, 1, FsPath::new("nope.nam")).is_err(), "only an amp takes a model");
+        assert!(!read::<Cab>(&s, id, 1).unwrap().synthetic);
+        fx_kit::change::<Cab>(&mut s, id, 1, "Synthetic cab", crate::kit::Gesture::Step, |c| c.synthetic = true);
         let ir = daw_core::scratch::path("daw-cab.wav");
         daw_media::write_wav(&ir, 48_000, &[1.0, 1.0, 0.5, 0.5, 0.25, 0.25], daw_media::WavFormat::Float32).unwrap();
         s.set_cab_impulse(id, 1, Some(&ir)).unwrap();
         assert_eq!(s.chain(id)[1].impulse.as_deref(), Some(ir.as_path()));
+        assert!(!read::<Cab>(&s, id, 1).unwrap().synthetic);
         s.set_cab_impulse(id, 1, None).unwrap();
         assert!(s.chain(id)[1].impulse.is_none());
         s.undo();
         assert!(s.chain(id)[1].impulse.is_some());
+        s.undo();
+        assert!(s.chain(id)[1].impulse.is_none());
+        assert!(read::<Cab>(&s, id, 1).unwrap().synthetic);
         let _ = std::fs::remove_file(ir);
     }
 
@@ -150,7 +157,9 @@ mod tests {
     fn a_full_rig_capture_bypasses_the_cab_after_its_amp() {
         let dir = daw_core::scratch::path("daw-rig");
         std::fs::create_dir_all(&dir).unwrap();
-        let text = daw_engine::models::read(&daw_media::models::key("Plumes"), None).unwrap();
+        let text = crate::views::amp_model::tests::sample_model();
+        let pedal = dir.join("Pedal.nam");
+        std::fs::write(&pedal, &text).unwrap();
         let rig = dir.join("Rig.nam");
         std::fs::write(&rig, daw_dsp::nam::rewrite_metadata(&text, |m| m.gear_type = Some("amp_cab".into())).unwrap()).unwrap();
         let mut s = State::new();
@@ -158,7 +167,7 @@ mod tests {
         let id = Some(s.project.tracks[0].id);
         s.add_fx(id, "Amp");
         s.add_fx(id, "Cab");
-        s.set_amp_model(id, 0, &daw_media::models::key("Plumes")).unwrap();
+        s.set_amp_model(id, 0, &pedal).unwrap();
         assert!(!s.chain(id)[1].bypass, "a pedal's capture leaves the cab playing");
         s.set_amp_model(id, 0, &rig).unwrap();
         assert!(about_slot(&s, id, 0).unwrap().cab);
@@ -172,7 +181,7 @@ mod tests {
     fn a_capture_knob_reads_in_its_units_in_the_amp_and_its_automation() {
         let dir = daw_core::scratch::path("daw-units");
         std::fs::create_dir_all(&dir).unwrap();
-        let text = daw_engine::models::read(&daw_media::models::key("Plumes"), None).unwrap();
+        let text = crate::views::amp_model::tests::sample_model();
         let path = dir.join("Units.nam");
         std::fs::write(&path, daw_dsp::nam::rewrite_metadata(&text, |m| {
             m.knobs[0].unit = Some("dB".into());
@@ -197,20 +206,15 @@ mod tests {
     }
 
     #[test]
-    fn a_built_in_capture_plays_with_its_knobs_and_is_never_sent_as_a_file() {
+    fn old_capture_and_cab_references_cannot_be_loaded_as_files() {
         let mut s = State::new();
         crate::demo::items(&mut s);
         let id = Some(s.project.tracks[0].id);
         s.add_fx(id, "Amp");
-        let key = daw_media::models::key("Granophyre");
-        s.set_amp_model(id, 0, &key).unwrap();
-        let info = about_slot(&s, id, 0).unwrap();
-        assert_eq!(info.knobs.len(), 8);
-        assert_eq!(s.chain(id)[0].name, "Granophyre");
-        assert!(daw_engine::models::load(&key).is_some());
-        let mut slot = s.chain(id)[0].clone();
-        let mut seen = 0;
-        daw_core::paths::slot_files_mut(&mut slot, &mut |_| seen += 1);
-        assert_eq!(seen, 0, "every copy of the app has it");
+        s.add_fx(id, "Cab");
+        assert!(s.set_amp_model(id, 0, FsPath::new("daw:model/obsolete.nam")).is_err());
+        assert!(s.set_cab_impulse(id, 1, Some(FsPath::new("daw:impulse/obsolete.wav"))).is_err());
+        assert!(s.chain(id)[0].model.is_none());
+        assert!(s.chain(id)[1].impulse.is_none());
     }
 }

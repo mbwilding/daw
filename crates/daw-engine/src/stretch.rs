@@ -1,4 +1,4 @@
-//! Audio items played at a rate, stretched or pitch shifted live, as REAPER plays them:
+//! Audio items played at a rate, stretched or pitch shifted live, as the host plays them:
 //! Signalsmith Stretch (or our own windowed stretch, as the item's mode asks) follows an item's
 //! [`Warp`] and the project's play rate block by block, and a rate that lets the pitch follow
 //! it is resampled. Stretchers are made off the audio thread and lent to items as they play.

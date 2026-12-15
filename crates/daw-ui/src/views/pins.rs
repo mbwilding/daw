@@ -1,4 +1,4 @@
-//! Channel routing under the blocks: a block's pin connector, as REAPER's, a grid of the
+//! Channel routing under the blocks: a block's pin connector, a grid of the
 //! channels it sits on against its input pins and its output pins, and the channels a cable
 //! carries from one block into another, a grid of the channels it hears against the ones it
 //! feeds. A wide track shows 16 channels and 16 pins at a time, paged.

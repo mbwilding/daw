@@ -1,4 +1,4 @@
-//! Selecting several tracks, as REAPER does: Ctrl (⌘ on macOS) adds or removes one, Shift
+//! Selecting several tracks: Ctrl (⌘ on macOS) adds or removes one, Shift
 //! takes the run from the last one clicked. Muting, soloing, arming or monitoring one of them
 //! does all of them, and moving one's fader or pan moves the rest by as much. Track groups
 //! reach further: what one lead does, its followers do too.
@@ -57,7 +57,7 @@ impl State {
         self.edit("Automation mode", one_or_batch(edits));
     }
 
-    /// REAPER's track buttons use Ctrl to clear, Ctrl+Alt for exclusive,
+    /// Track buttons use Ctrl to clear, Ctrl+Alt for exclusive mode,
     /// and Shift to bypass the selection and linked tracks.
     pub fn mute_click(&mut self, id: TrackId, mods: Mods) {
         let ctrl = mods.cmd || mods.ctrl;
@@ -189,8 +189,8 @@ impl State {
         self.selected = Some(id);
     }
 
-    /// Copy track `from`'s FX chain onto the end of `to`'s, or move it there, as dragging the FX
-    /// button onto another track does in Reaper.
+    /// Dragging the FX button copies or moves the chain from `from`
+    /// to the end of the chain on `to`.
     pub fn copy_chain(&mut self, from: TrackId, to: TrackId, moving: bool) {
         let (Some(a), Some(b)) = (self.project.track(from), self.project.track(to)) else { return };
         if from == to || a.fx.is_empty() {
@@ -213,8 +213,8 @@ impl State {
         }
     }
 
-    /// Oversample the chain of `owner` as a whole, as REAPER 7's chain oversampling; for a
-    /// track, every selected track with it too.
+    /// Oversample the whole chain of `owner`. For a track, apply the same
+    /// oversampling to all selected tracks.
     pub fn set_chain_oversample(&mut self, owner: Option<TrackId>, oversample: daw_core::fx::Oversampling) {
         let owners: Vec<Option<TrackId>> = match owner.filter(|&id| self.project.track(id).is_some()) {
             Some(id) => self.group_of(id).into_iter().map(Some).collect(),
@@ -507,7 +507,7 @@ mod tests {
     }
 
     #[test]
-    fn clicking_headers_with_ctrl_and_shift_selects_as_reaper_does() {
+    fn clicking_headers_with_ctrl_and_shift_selects() {
         let mut s = State::new();
         crate::demo::items(&mut s);
         let ids: Vec<TrackId> = s.project.tracks.iter().map(|t| t.id).collect();
@@ -556,7 +556,7 @@ mod tests {
     }
 
     #[test]
-    fn fx_chains_copy_move_bypass_and_clear_as_reapers_fx_button() {
+    fn fx_chains_copy_move_bypass_and_clear_as_rpp_fx_button() {
         let mut s = State::new();
         crate::demo::items(&mut s);
         let ids: Vec<TrackId> = s.project.tracks.iter().map(|t| t.id).collect();

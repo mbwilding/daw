@@ -29,7 +29,7 @@ pub enum Target {
     SendPan { send: crate::project::SendId },
     /// The track's send with this id is muted at 0.5 and above.
     SendMute { send: crate::project::SendId },
-    /// How fast the whole project plays, from 0.1 to 4 times, as REAPER's master playrate
+    /// How fast the whole project plays, from 0.1 to 4 times. This is a master playrate
     /// envelope: only the master has it, and while it plays it sets the transport's rate.
     PlayRate,
 }
@@ -75,7 +75,7 @@ impl Mode {
 /// The lowest volume a lane draws, which plays as silence.
 pub const VOLUME_MIN: f64 = -60.0;
 
-/// The slowest and fastest a play rate lane plays the project, as REAPER's playrate envelope.
+/// The slowest and fastest a play rate lane plays the project.
 pub const RATE_MIN: f64 = 0.1;
 pub const RATE_MAX: f64 = 4.0;
 
@@ -121,7 +121,7 @@ pub struct Lane {
     /// Use imported trim, width scaling and track mute fades.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub trim: bool,
-    /// A plugin parameter lane as REAPER keeps it, waiting for its plugin to load: the target's
+    /// An imported plugin parameter lane waiting for its plugin to load. It stores the target's
     /// `param` is the parameter's place in the plugin's list and the values run from 0 to 1.
     /// It doesn't play until the plugin names the parameter's id and range.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -153,11 +153,11 @@ pub struct AutoItem {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub once: bool,
     /// Moves the pattern within the lane's range: 0.5 leaves it, 0 and 1 put its middle at the
-    /// bottom and the top, as REAPER's baseline.
+    /// bottom and the top.
     #[serde(default = "half", skip_serializing_if = "is_half")]
     pub baseline: f64,
     /// Scales the pattern about the middle of the lane's range: 1 leaves it, below 0 turns it
-    /// over, as REAPER's amplitude.
+    /// over.
     #[serde(default = "crate::serde_util::one::<f64>", skip_serializing_if = "crate::serde_util::is_one")]
     pub amplitude: f64,
 }
@@ -258,7 +258,7 @@ impl Lane {
         Lane { target, curve: Curve::default(), off: false, items: Vec::new(), trim: false, normalized: false }
     }
 
-    /// REAPER's default track mute transition starts one sample after the point.
+    /// The default track mute transition starts one sample after the point.
     /// Keep this independent of block size and transport history, including on seek.
     pub fn mute_transition(&self, secs: f64, rate: f64) -> Option<f32> {
         if !self.trim || self.target != Target::Mute || self.off || !self.items.is_empty() { return None }

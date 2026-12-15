@@ -1,4 +1,4 @@
-//! Projects of any number of tracks, as REAPER's: every one plays, meters, renders and stems.
+//! Projects of any number of tracks: every one plays, meters, renders and stems.
 
 use daw_core::{Item, Project, TrackId};
 use daw_media::Clip;

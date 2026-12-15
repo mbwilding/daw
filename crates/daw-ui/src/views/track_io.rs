@@ -1,4 +1,4 @@
-//! The routing window, as Reaper's: where a track plays, its sends, the sends it receives and
+//! The routing window: where a track plays, its sends, the sends it receives and
 //! its outputs straight to the device, each with its controls; or the master's outputs. The
 //! routing matrix shows every track's at once.
 
@@ -72,7 +72,7 @@ pub fn body(s: &State, owner: Option<TrackId>, base: &str) -> El {
         .children(plugin_out(s, t, base))
 }
 
-/// Track `t`'s playback offset in milliseconds, as REAPER's routing window has it: its items
+/// Track `t`'s playback offset in milliseconds. Its items
 /// and MIDI play early or late by it.
 fn play_offset(t: &Track, base: &str) -> El {
     let id = t.id;
@@ -205,7 +205,7 @@ fn signal_id(v: SendSignal) -> &'static str {
     }
 }
 
-/// Everything a send can be set to, for a right click on it, as REAPER's send menu: muting it
+/// The send context menu includes muting it
 /// first and removing it last.
 pub fn send_menu(snd: &TrackSend) -> PopupMenu {
     let m = PopupMenu::new().item(PopupItem::new("mute", "Mute send").checked(snd.mute)).separator();

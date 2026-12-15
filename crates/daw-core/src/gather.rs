@@ -1,5 +1,5 @@
 //! Saving a project somewhere new with its media: copied or moved into the project's own
-//! folder, as Reaper's Save As does.
+//! folder.
 
 use crate::project::Project;
 use serde::{Deserialize, Serialize};

@@ -34,7 +34,7 @@ fn ask(s: &mut State, id: u32, n: u64, commands: &str, t: f64) -> String {
 }
 
 #[test]
-fn the_web_interface_answers_reaper_style_requests() {
+fn the_web_interface_answers_rpp_style_requests() {
     let (mut s, id) = serving(3);
     assert_eq!(s.surfaces.status(&s.settings.surfaces[0]), "Open http://localhost:8080/ in a browser");
     let a = ask(&mut s, id, 1, "TRANSPORT;NTRACK;TRACK", 0.1);
@@ -64,7 +64,7 @@ fn the_web_interface_answers_reaper_style_requests() {
 
     let metronome = s.project.metronome;
     ask(&mut s, id, 6, "40364", 3.1);
-    assert_ne!(s.project.metronome, metronome, "REAPER's number for the metronome");
+    assert_ne!(s.project.metronome, metronome, "the number for the metronome");
     let a = ask(&mut s, id, 7, "_metronome;GET/40364", 3.2);
     assert_eq!(s.project.metronome, metronome, "and our own command by id");
     assert_eq!(a, format!("CMDSTATE\t40364\t{}\n", metronome as u8));
@@ -124,7 +124,7 @@ fn the_login_has_a_password_field_that_hides_it() {
 }
 
 #[test]
-fn sends_and_receives_as_reapers_web_interface_has_them() {
+fn sends_and_receives_as_rpp_web_interface_has_them() {
     let (mut s, id) = serving(3);
     let (a, c) = (s.project.tracks[0].id, s.project.tracks[2].id);
     s.edit("Send", daw_core::Edit::PutSend { id: a, index: None, send: Box::new(daw_core::TrackSend::new(c)) });
@@ -150,7 +150,7 @@ fn sends_and_receives_as_reapers_web_interface_has_them() {
 fn extended_state_is_kept_by_section_and_key() {
     let (mut s, id) = serving(1);
     let a = ask(&mut s, id, 1, "SET/EXTSTATE/web%20test/k/a%3Bb%2Fc%09d;GET/EXTSTATE/web%20test/k;GET/EXTSTATE/web%20test/none", 0.1);
-    assert_eq!(a, "EXTSTATE\tweb test\tk\ta;b/c\\td\nEXTSTATE\tweb test\tnone\t\n", "escaped parts decoded, and tabs escaped as REAPER's are");
+    assert_eq!(a, "EXTSTATE\tweb test\tk\ta;b/c\\td\nEXTSTATE\tweb test\tnone\t\n", "escaped parts decoded, and tabs escaped as the are");
     ask(&mut s, id, 2, "SET/EXTSTATEPERSIST/web%20test/kept/yes;SET/EXTSTATE/web%20test/k/b", 0.2);
     s.surfaces.model.ext.restart();
     let a = ask(&mut s, id, 3, "GET/EXTSTATE/web%20test/kept;GET/EXTSTATE/web%20test/k", 0.3);
@@ -175,7 +175,7 @@ fn undo_points_and_blocks_make_one_step() {
 }
 
 #[test]
-fn a_track_with_no_color_sends_reapers_zero() {
+fn a_track_with_no_color_sends_rpp_zero() {
     let (mut s, id) = serving(2);
     s.project.tracks[0].color = None;
     s.project.tracks[1].color = Some(daw_core::Rgb(0xFF0000));
@@ -183,5 +183,5 @@ fn a_track_with_no_color_sends_reapers_zero() {
     let color = |line: &str| line.split('\t').nth(13).unwrap().to_string();
     let lines: Vec<&str> = a.lines().collect();
     assert_eq!(color(lines[0]), "0", "{a}");
-    assert_eq!(color(lines[1]), (0x0100_0000u32 | 0xFF).to_string(), "REAPER's 0x01BBGGRR: {a}");
+    assert_eq!(color(lines[1]), (0x0100_0000u32 | 0xFF).to_string(), "the 0x01BBGGRR: {a}");
 }

@@ -19,7 +19,7 @@ fn master_window(chunk: &[f32], channels: usize, from: usize, lead: usize, frame
 }
 
 /// Every audio file `p` plays, decoded at `rate`. A missing
-/// REAPER sub-project render is made from its project, with plugins from `catalog`. `failed`
+/// the host sub-project render is made from its project, with plugins from `catalog`. `failed`
 /// hears each file that won't decode, and gives up by returning an error.
 pub fn clips(p: &Project, rate: u32, catalog: &daw_host::Catalog, failed: impl FnMut(&Path, MediaError) -> Result<(), String>) -> Result<HashMap<PathBuf, Arc<Clip>>, String> {
     clips_nested(p, rate, catalog, 0, failed)
@@ -51,12 +51,12 @@ fn clips_nested(p: &Project, rate: u32, catalog: &daw_host::Catalog, depth: usiz
 /// The deepest sub-projects inside sub-projects are rendered.
 const MAX_NESTING: usize = 4;
 
-/// Whether `path` is a REAPER sub-project render that isn't there, but whose project is.
+/// Whether `path` is a sub-project render that isn't there, but whose project is.
 pub fn needs_render(path: &Path) -> bool {
     !path.exists() && daw_core::rpp::proxy_of(path).is_some_and(|p| p.is_file())
 }
 
-/// Render the REAPER project that the sub-project render `proxy` stands for, as REAPER makes
+/// Render the RPP project that the sub-project render `proxy` stands for, as the host makes
 /// it: from its `=START` marker to its `=END` one, or from the start to the end of its last
 /// item. It's interleaved stereo.
 pub fn subproject(proxy: &Path, rate: u32, catalog: &daw_host::Catalog) -> Result<Vec<f32>, String> {
@@ -319,7 +319,7 @@ mod tests {
     }
 
     #[test]
-    fn reaper_gain_ramps_follow_the_authored_scale_after_reopening() {
+    fn rpp_gain_ramps_follow_the_authored_scale_after_reopening() {
         for fader in [0, 1] {
             let text = format!("<REAPER_PROJECT
               <TRACK
@@ -359,7 +359,7 @@ mod tests {
     }
 
     #[test]
-    fn reaper_envelopes_follow_the_static_track_send_and_master_controls() {
+    fn rpp_envelopes_follow_the_static_track_send_and_master_controls() {
         let text = "<REAPER_PROJECT
           MASTER_VOLUME 0.5 0.25 -1 -1 1
           <MASTERVOLENV2

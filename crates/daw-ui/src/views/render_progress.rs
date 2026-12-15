@@ -1,6 +1,6 @@
 //! The render window: the file's wave drawn as it renders, red where it goes over 0 dB, with
 //! how long it has taken and has left, its speed and peak, and Pause, Stop and Hide; once done,
-//! each file's levels. REAPER's render progress window, drawn as the rest of the app is.
+//! each file's levels.
 
 use crate::app::State;
 use crate::kit;

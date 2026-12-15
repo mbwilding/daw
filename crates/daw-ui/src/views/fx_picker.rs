@@ -1,5 +1,5 @@
-//! Add FX: every effect and plugin the chain can take, searched as you type, as REAPER's FX
-//! browser opens with its filter ready.
+//! Add FX searches compatible effects and plugins as you type.
+//! The browser opens with the search field focused.
 
 use super::devices::{self, Device, Kind};
 use crate::app::State;

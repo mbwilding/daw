@@ -31,7 +31,7 @@ pub struct Strip {
     pub meter: [f32; 2],
     /// How its automation plays.
     pub auto: daw_core::Mode,
-    /// Its hardware outputs, then its sends to tracks, as REAPER numbers them.
+    /// Hardware outputs followed by sends to other tracks.
     pub sends: Vec<RouteView>,
     /// How many of `sends` are hardware outputs.
     pub hw: usize,
@@ -129,7 +129,7 @@ pub struct Position {
 }
 
 impl Position {
-    /// The bar and beat, from 1, and thousandths of the beat, as REAPER's displays count.
+    /// The bar and beat, from 1, and thousandths of the beat, as the displays count.
     pub fn bbt(&self) -> [u64; 3] {
         let beat = self.beat.max(0.0);
         [self.bar as u64 + 1, beat.floor() as u64 + 1, ((beat.fract() * 1000.0).round() as u64).min(999)]
@@ -170,7 +170,7 @@ pub struct Model {
     /// filled the first time one asks.
     pub actions: Vec<(String, String)>,
     pub wants_actions: bool,
-    /// Values pages keep by section and key, as REAPER's extended state.
+    /// Values pages keep by section and key, as the extended state.
     pub ext: super::ext_state::ExtState,
     marks_of: Option<u64>,
     orders: [Vec<usize>; 3],
@@ -478,7 +478,7 @@ impl FxView {
     }
 }
 
-/// How many effects of each track a surface reaches by number, as REAPER's `DEVICE_FX_COUNT`.
+/// How many effects of each track a surface reaches by number, as the `DEVICE_FX_COUNT`.
 pub const FX_COUNT: usize = 8;
 
 /// A track's effects as a surface reaches them by number.

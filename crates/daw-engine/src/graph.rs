@@ -143,7 +143,7 @@ fn mpe(item: &daw_core::Item, tempo: &daw_core::TempoMap, frames: &dyn Fn(f64) -
 }
 
 /// An item's controllers on the channels it plays, each glide between points that aren't
-/// square sent as the value changes along its shape, as REAPER plays CC shapes. A looped
+/// square sent as the value changes along its shape, as the host plays CC shapes. A looped
 /// source's play every pass.
 fn controllers<T: daw_core::Timing>(item: &daw_core::Item, tempo: &T, frames: &dyn Fn(f64) -> i64, midi: &mut Vec<MidiEvent>) {
     let clock = item.note_clock(tempo);
@@ -1474,7 +1474,7 @@ impl Edges<'_> {
 /// tempo map when the graph is built, so a tempo change is heard as soon as it's made, and
 /// how each of its sounds plays. Its sound depends only on where the timeline is, so seeks,
 /// loops and play rates need no state, and outside the item it does nothing. Its edges get no
-/// fade beyond its own, as REAPER's, so a click on its first frame is heard whole.
+/// fade beyond its own, so a click on its first frame is heard whole.
 #[derive(Debug)]
 pub struct ClickRegion {
     pub start: i64,
@@ -1973,7 +1973,7 @@ pub fn compile(project: &Project, sample_rate: f64, generation: u64, clips: &dyn
                     let period = i.looped.then(|| warp.as_ref().map_or(clip.frames() as f64, |w| w.pos_at(clip.secs()) * sample_rate));
                     let live = crate::stretch::Live::new(i.id, warp, sample_rate, period, (start, offset), &clip);
                     let end = frames(i.end());
-                    // REAPER starts the fade-in at the fractional item position and
+                    // RPP playback starts the fade-in at the fractional item position and
                     // measures the fade-out from the rounded start and rounded duration.
                     let fade_bounds = if i.exact_fades {
                         let fade_end = start as f64 + frames(i.length) as f64 + (fo * sample_rate - frames(fo) as f64);

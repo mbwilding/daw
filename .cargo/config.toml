@@ -1,5 +1,5 @@
 [alias]
-# Build FFmpeg into target/vcpkg, once per checkout (see CLAUDE.md).
+# Build FFmpeg into target/vcpkg, once per checkout (see AGENTS.md).
 ffmpeg = "vcpkg build --manifest-path crates/daw/Cargo.toml"
 # Build the web remote into target/remote for daw-ui to embed (docs/README.md, Web remote).
 remote = "run -q -p xtask -- remote"

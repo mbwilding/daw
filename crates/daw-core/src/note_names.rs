@@ -1,5 +1,5 @@
-//! Names for a track's MIDI notes and controllers, as REAPER's MIDI editor keeps them: shown on
-//! the piano roll's keys and lanes, loaded from and saved to REAPER's note name files.
+//! Names for a track's MIDI notes and controllers: shown on
+//! the piano roll's keys and lanes, loaded from and saved to note name files.
 
 use serde::{Deserialize, Serialize};
 
@@ -112,7 +112,7 @@ pub fn set_cc(names: &mut Vec<NoteName>, channel: Option<u8>, number: u8, name: 
     tidy(names);
 }
 
-/// Names read from a REAPER note name file: `# comments`, then a line for each name, a note
+/// Names read from a note name file: `# comments`, then a line for each name, a note
 /// number or `CC` and a controller number, a space and the name. Anything else is skipped.
 pub fn parse(text: &str) -> Vec<NoteName> {
     let mut out = Vec::new();
@@ -135,8 +135,8 @@ pub fn parse(text: &str) -> Vec<NoteName> {
     out
 }
 
-/// Names as a REAPER note name file, notes from the top down then controllers, every
-/// channel's names: those of `channel` when given override them, as REAPER saves the names
+/// Names as a note name file, notes from the top down then controllers, every
+/// channel's names: those of `channel` when given override them, matching the names
 /// the MIDI editor shows.
 pub fn write(names: &[NoteName], channel: Option<u8>) -> String {
     let mut out = String::from("# MIDI note/CC name map\n");
@@ -170,7 +170,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_reaper_note_name_file_reads_and_writes_back() {
+    fn a_rpp_note_name_file_reads_and_writes_back() {
         let file = "# MIDI note name map.\n#\n# examples:\n# 60 Middle C\n36 Kick\n38   Snare  \nCC7 Loudness\n42 \"HH Closed\"\nnonsense\n200 Too high\n60 Middle\n";
         let names = parse(file);
         assert_eq!(names, [NoteName::note(None, 36, "Kick"), NoteName::note(None, 38, "Snare"), NoteName::note(None, 42, "HH Closed"), NoteName::note(None, 60, "Middle"), NoteName::cc(None, 7, "Loudness")]);

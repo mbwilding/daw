@@ -1,6 +1,6 @@
-//! The render window's view of a render as it runs: progress, the file's wave drawn as it's
-//! made with where it goes over 0 dB, and pausing and stopping it, as REAPER's render progress
-//! window has.
+//! Render progress and controls. The waveform updates as the file is written
+//! and marks peaks above 0 dB. The user can pause or stop the render
+//! from this window.
 
 use crate::media::RenderMsg;
 use rune_ui::Waker;
@@ -321,7 +321,7 @@ impl Watcher {
     }
 }
 
-/// Holds a render to a multiple of real time, as REAPER's limited render speeds.
+/// Limit rendering speed to a multiple of real time.
 pub struct Pace {
     limit: Option<f64>,
     began: std::time::Instant,

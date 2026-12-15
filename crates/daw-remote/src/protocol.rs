@@ -1,4 +1,4 @@
-//! REAPER's web interface scheme as daw answers it: tab separated `TRANSPORT`, `NTRACK` and
+//! the web interface scheme as daw answers it: tab separated `TRANSPORT`, `NTRACK` and
 //! `TRACK` lines, and the commands the remote sends back.
 
 /// The lowest level a fader goes to before it's off.
@@ -31,7 +31,7 @@ pub struct Track {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Session {
     pub transport: Transport,
-    /// By REAPER's numbers: the master first, then each track from 1.
+    /// By the numbers: the master first, then each track from 1.
     pub tracks: Vec<Track>,
 }
 
@@ -92,7 +92,7 @@ pub fn toggle(n: usize, what: &str) -> String {
     format!("SET/TRACK/{n}/{what}/-1")
 }
 
-/// REAPER's action numbers for the transport.
+/// the action numbers for the transport.
 pub const TO_START: &str = "40042";
 pub const PLAY: &str = "1007";
 pub const PAUSE: &str = "1008";
@@ -119,7 +119,7 @@ mod tests {
         let bass = &s.tracks[1];
         assert!(bass.selected && bass.mute && bass.solo && bass.name == "Bass");
         assert!((bass.db + 6.0206).abs() < 0.01 && (bass.peak + 12.0).abs() < 1e-6);
-        assert_eq!(crate::theme::reaper_color(bass.color), Some(crate::theme::hex(0xFF0000)));
+        assert_eq!(crate::theme::packed_color(bass.color), Some(crate::theme::hex(0xFF0000)));
         assert_eq!(s.tracks[2].db, MIN_DB);
         assert!(s.apply("NTRACK\t1\n"));
         assert_eq!(s.tracks.len(), 2, "a removed track goes");

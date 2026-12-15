@@ -31,7 +31,6 @@ pub mod oversample;
 mod saturate;
 mod saturation_voice;
 pub mod resample;
-pub mod speakers;
 mod reverb;
 mod spectral;
 mod sweep;
@@ -334,7 +333,7 @@ impl Fx {
 
     /// [`Fx::run_block`] on a track wider than stereo: pair 1/2 in `buf` and the pairs after it
     /// in `pairs`, each run by its own instance (see [`Fx::widen`]) with the same settings. The
-    /// dynamics link their detectors as REAPER's stock effects do: the limiter hears the loudest
+    /// dynamics link their detectors as the stock effects do: the limiter hears the loudest
     /// channel on each side of every pair, so no channel gets past it, and the rest hear pair
     /// 1/2 (or the key), so every pair moves together.
     pub fn run_wide<P: AsMut<[f32]>, E: IntoIterator<Item = (u32, [u8; 3])> + Clone>(&mut self, buf: &mut [f32], pairs: &mut [P], key: Option<&[f32]>, events: E, ctx: modulate::Ctx) {
@@ -569,6 +568,8 @@ fn note(kind: &mut Kind, key: u8) {
 /// Run one instance over `buf` with the host's gains around it as `running` sets them,
 /// `key` driving its detector when it takes one.
 fn process(kind: &mut Kind, (input, output): (&mut [f32; 2], &mut [f32; 2]), running: &Builtin, buf: &mut [f32], key: Option<&[f32]>) {
+    // Clearing a cab IR must also bypass its output trim.
+    if matches!(kind, Kind::Cab(c) if !c.active) { return; }
     // Fall back to internal detection for the whole block if a send is incomplete.
     let key = key.and_then(|k| k.get(..buf.len()));
     let (to_in, to_out) = host_gains(running);
@@ -737,6 +738,15 @@ mod tests {
         assert_ne!(Builtin::Convolution(c).layout(), before, "reshaping makes the response again");
         c.mix = 0.5;
         assert_eq!(Builtin::Convolution(c).layout(), Builtin::Convolution(daw_core::fx::Convolution { mix: 1.0, ..c }).layout(), "the mix doesn't");
+    }
+
+    #[test]
+    fn empty_cab_bypasses_its_saved_output_gain() {
+        let c = daw_core::fx::Cab { output_db: -12.0, ..Default::default() };
+        let mut fx = Fx::new(&Builtin::Cab(c), RATE, 120.0);
+        let mut buf = [0.5; 64];
+        fx.process(&mut buf);
+        assert_eq!(buf, [0.5; 64]);
     }
 
     #[test]

@@ -1,4 +1,4 @@
-//! Optional, read-only integration check using an edited REAPER project.
+//! Optional, read-only integration check using an edited RPP project.
 use super::*;
 use daw_core::tempo::TempoMap;
 use std::{collections::BTreeMap, path::Path, sync::Arc};

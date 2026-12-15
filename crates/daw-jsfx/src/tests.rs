@@ -133,7 +133,7 @@ fn arithmetic_and_bit_operators() {
 }
 
 #[test]
-fn comparisons_have_reapers_tolerance() {
+fn comparisons_have_rpp_tolerance() {
     assert_eq!(eval("1 == 1.000001"), 1.0);
     assert_eq!(eval("1 == 1.0001"), 0.0);
     assert_eq!(eval("1 != 1.000001"), 0.0);
@@ -380,7 +380,7 @@ fn a_gain_with_a_slider() {
     let (l, r) = block(&mut i, &[1.0, -0.5], &[0.25, 0.0], &[]);
     assert_eq!(l, [1.0, -0.5]);
     assert_eq!(r[0], 0.25);
-    assert!(r[1] > 0.0 && r[1] < 1e-20, "silence is lifted a hair off zero, as REAPER does");
+    assert!(r[1] > 0.0 && r[1] < 1e-20, "silence is lifted a hair off zero");
     i.set_slider(1, -20.0);
     let (l, _) = block(&mut i, &[1.0, 0.5], &[0.0, 0.0], &[]);
     assert!((l[0] - 0.1).abs() < 1e-6 && (l[1] - 0.05).abs() < 1e-6, "{l:?}");
@@ -568,7 +568,7 @@ file_var(0, after);
     let mut want = floats(&[2.0, 1.5, 2.5, 3.5]);
     want.extend_from_slice(b"\x04\0\0\0Lead");
     want.extend(floats(&[9.0]));
-    assert_eq!(data, want, "REAPER's bytes: 32-bit floats, and a string after its length");
+    assert_eq!(data, want, "the bytes: 32-bit floats, and a string after its length");
     assert_eq!((a.var("wrote"), a.var("read")), (Some(1.0), Some(0.0)));
     let mut b = Instance::new(p, 48000.0);
     let mut saved = floats(&[7.0, 1.0, 2.0, 3.0]);
@@ -584,12 +584,12 @@ file_var(0, after);
     assert_eq!(small, floats(&[2.0, 1.5]), "what doesn't fit is dropped rather than grown");
 }
 
-/// What REAPER 7.86 saved in `<JS_SER` (`AACgPwUAAABIZWxsbwAAAAAAYEAAAAAABwAAAGEgYixjImQAAADgQA==`
+/// What the host saved in `<JS_SER` (`AACgPwUAAABIZWxsbwAAAAAAYEAAAAAABwAAAGEgYixjImQAAADgQA==`
 /// and `BAAAAGFiY2QAAIA/AQAAAHgAAAAAAABACAAAAGFiY2RlZmdoAABAQA==`) for effects writing numbers
 /// and strings: each string is its length as 32 bits, its bytes, then zeros to the next 4 bytes.
 #[test]
-fn serialized_strings_match_reapers_bytes() {
-    let reaper: &[u8] = b"\x00\x00\xa0?\x05\x00\x00\x00Hello\x00\x00\x00\x00\x00`@\x00\x00\x00\x00\x07\x00\x00\x00a b,c\x22d\x00\x00\x00\xe0@";
+fn serialized_strings_match_rpp_bytes() {
+    let fixture: &[u8] = b"\x00\x00\xa0?\x05\x00\x00\x00Hello\x00\x00\x00\x00\x00`@\x00\x00\x00\x00\x07\x00\x00\x00a b,c\x22d\x00\x00\x00\xe0@";
     let src = r#"desc:t
 @init
 x = 1.25; strcpy(#s, "Hello"); y = 3.5; strcpy(#e, ""); strcpy(#l, "a b,c\"d");
@@ -600,17 +600,17 @@ file_var(0, x); file_string(0, #s); file_var(0, y); file_string(0, #e); file_str
     a.start(None);
     let mut data = Vec::with_capacity(crate::SERIAL_ROOM);
     a.save_state(&mut data);
-    assert_eq!(data, reaper);
+    assert_eq!(data, fixture);
     let back = program("desc:t
 @serialize
 file_var(0, x); file_string(0, #s); file_var(0, y); file_string(0, #e); file_string(0, #l); file_var(0, z);
 hs = #s; hl = #l;
 ");
     let mut b = Instance::new(back, 48000.0);
-    b.start(Some(reaper));
+    b.start(Some(fixture));
     assert_eq!((b.var("x"), b.var("y"), b.var("z")), (Some(1.25), Some(3.5), Some(7.0)));
     assert_eq!((b.string(b.var("hs").unwrap()).as_str(), b.string(b.var("hl").unwrap()).as_str()), ("Hello", "a b,c\"d"));
-    let reaper: &[u8] = b"\x04\0\0\0abcd\0\0\x80?\x01\0\0\0x\0\0\0\0\0\0@\x08\0\0\0abcdefgh\0\0@@";
+    let fixture: &[u8] = b"\x04\0\0\0abcd\0\0\x80?\x01\0\0\0x\0\0\0\0\0\0@\x08\0\0\0abcdefgh\0\0@@";
     let src = r#"desc:t
 @init
 strcpy(#a, "abcd"); strcpy(#b, "x"); strcpy(#c, "abcdefgh");
@@ -621,10 +621,10 @@ file_string(0, #a); file_var(0, 1); file_string(0, #b); file_var(0, 2); file_str
     a.start(None);
     let mut data = Vec::with_capacity(crate::SERIAL_ROOM);
     a.save_state(&mut data);
-    assert_eq!(data, reaper, "no padding after 4 or 8 bytes");
+    assert_eq!(data, fixture, "no padding after 4 or 8 bytes");
     let back = program("desc:t\n@serialize\nfile_string(0, #a); file_var(0, x); file_string(0, #b); file_var(0, y); file_string(0, #c); file_var(0, z);\nhb = #b; hc = #c;\n");
     let mut b = Instance::new(back, 48000.0);
-    b.start(Some(reaper));
+    b.start(Some(fixture));
     assert_eq!((b.var("x"), b.var("y"), b.var("z")), (Some(1.0), Some(2.0), Some(3.0)));
     assert_eq!((b.string(b.var("hb").unwrap()).as_str(), b.string(b.var("hc").unwrap()).as_str()), ("x", "abcdefgh"));
 }
@@ -673,11 +673,11 @@ fn gfx_compiles_and_the_audio_side_never_draws() {
     assert!(p.gfx_error.is_some());
 }
 
-/// Compile every effect REAPER installed, to find what the language still lacks.
+/// Compile every effect an installed JSFX library, to find what the language still lacks.
 #[test]
 #[ignore]
-fn reapers_own_effects_compile() {
-    let Some(root) = crate::reaper_effects() else { return };
+fn rpp_own_effects_compile() {
+    let Some(root) = crate::installed_jsfx() else { return };
     let mut files = Vec::new();
     let mut stack = vec![root.clone()];
     while let Some(dir) = stack.pop() {

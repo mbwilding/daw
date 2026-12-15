@@ -1,9 +1,4 @@
-//! Files built into daw, its neural captures and cab impulses, apart from the media code so
-//! the plugins can carry them without FFmpeg.
-
-mod builtin;
-pub mod impulses;
-pub mod models;
+//! Stereo sample rate conversion shared with external plugin hosts.
 
 use rubato::audioadapter_buffers::direct::SequentialSliceOfVecs;
 use rubato::{Fft, FixedSync, Resampler};

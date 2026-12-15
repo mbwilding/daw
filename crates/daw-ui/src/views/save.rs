@@ -1,5 +1,5 @@
 //! Save As: the project's name and folder, whether it gets a folder of its own, and what
-//! happens to its media, as in Reaper.
+//! happens to its media.
 
 use crate::app::State;
 use crate::kit::{self, label};

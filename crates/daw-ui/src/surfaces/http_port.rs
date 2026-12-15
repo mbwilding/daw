@@ -1,5 +1,5 @@
 //! The web interface's HTTP server, on threads of its own and hand-rolled over `std::net`: one
-//! accepts connections, each connection gets a short-lived thread, and REAPER-style command
+//! accepts connections, each connection gets a short-lived thread, and command
 //! requests (`/_/TRANSPORT;TRACK`) go to the UI thread as messages, numbered so each answer
 //! finds its way back. The page, and any of the user's own in the `www` folder, are served
 //! without the UI thread.
@@ -201,7 +201,7 @@ pub(super) fn content_type(file: &str) -> &'static str {
     }
 }
 
-/// `%XX` escapes decoded; a `+` stays a plus, as REAPER's relative values need it.
+/// `%XX` escapes decoded; a `+` stays a plus, as the relative values need it.
 pub fn percent_decode(s: &str) -> String {
     let b = s.as_bytes();
     let mut out = Vec::with_capacity(b.len());

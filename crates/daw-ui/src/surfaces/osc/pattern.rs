@@ -1,6 +1,6 @@
-//! OSC patterns: which addresses do what, kept as YAML files of our own in the app's `osc`
-//! folder, as REAPER keeps its `.ReaperOSC` files. REAPER's files can be read into ours; ours
-//! are the only ones written.
+//! OSC patterns map addresses to controls. The app reads and writes YAML files
+//! in its `osc` folder. Importing another format creates a YAML copy and
+//! leaves the original file untouched.
 
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -27,7 +27,7 @@ pub enum Control {
     /// Where the playhead is, in bars and beats.
     Beat,
     Tempo,
-    /// Run a command, by its id or REAPER's number for it.
+    /// Run a command, by its id or the number for it.
     Action,
     /// Go to a marker, by its number from 1.
     Marker,
@@ -62,8 +62,8 @@ pub enum Control {
     FxPagePrev,
     FxParamName,
     FxParamValue,
-    /// A send's name, level or pan: the hardware outputs first, then the sends to tracks, as
-    /// REAPER numbers them.
+    /// A send's name, level or pan. Hardware outputs come first,
+    /// followed by sends to other tracks.
     TrackSendName,
     TrackSendVolume,
     TrackSendPan,
@@ -92,8 +92,8 @@ pub enum Kind {
     Press,
     /// Text, sent only.
     Text,
-    /// REAPER's rotary: above the pattern's rotary center goes up, below goes down, by how
-    /// far; nothing is sent back.
+    /// A rotary value above the center increases the control, and one below decreases it.
+    /// The distance determines the step size. This input sends no feedback.
     Step,
     /// A whole number.
     Number,
@@ -110,8 +110,8 @@ impl Kind {
         Self::ALL.iter().find(|(k, _)| *k == self).map_or("", |(_, w)| w)
     }
 
-    /// REAPER's letter for a kind in its pattern files.
-    fn from_reaper(letter: char) -> Option<Kind> {
+    /// Single-letter code for a value type in a pattern file.
+    fn from_pattern(letter: char) -> Option<Kind> {
         Some(match letter {
             'n' => Kind::Norm,
             'f' => Kind::Value,
@@ -129,7 +129,7 @@ impl Kind {
 /// its step addresses read.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Pattern {
-    /// REAPER's `DEVICE_ROTARY_CENTER`: the value a step address sends for no change, 0 or 0.5.
+    /// the `DEVICE_ROTARY_CENTER`: the value a step address sends for no change, 0 or 0.5.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub rotary_center: f32,
     #[serde(flatten)]
@@ -263,9 +263,9 @@ impl Pattern {
         self.controls.iter().flat_map(|(&c, lines)| lines.iter().filter_map(move |l| Binding::parse(c, l))).collect()
     }
 
-    /// A REAPER `.ReaperOSC` file as a pattern of ours: the actions we have, with their
-    /// addresses, and its rotary center. Actions we don't have are left out.
-    pub fn from_reaper(text: &str) -> Pattern {
+    /// Import supported OSC actions with their addresses and rotary center.
+    /// Skip unsupported actions.
+    pub fn from_pattern(text: &str) -> Pattern {
         let mut map: BTreeMap<Control, Vec<String>> = BTreeMap::new();
         let mut rotary_center = 0.0;
         for line in text.lines() {
@@ -276,11 +276,11 @@ impl Pattern {
                 rotary_center = words.next().and_then(|v| v.parse::<f32>().ok()).filter(|v| *v == 0.5).unwrap_or(0.0);
                 continue;
             }
-            let Some(control) = reaper_control(name) else { continue };
+            let Some(control) = pattern_control(name) else { continue };
             for w in words {
                 let mut chars = w.chars();
                 let (Some(letter), Some('/')) = (chars.next(), chars.next()) else { continue };
-                let Some(kind) = Kind::from_reaper(letter) else { continue };
+                let Some(kind) = Kind::from_pattern(letter) else { continue };
                 let line = format!("{} {}", kind.word(), &w[1..]);
                 if Binding::parse(control, &line).is_some() {
                     let list = map.entry(control).or_default();
@@ -294,8 +294,8 @@ impl Pattern {
     }
 }
 
-/// Which of our controls a REAPER pattern action is.
-fn reaper_control(name: &str) -> Option<Control> {
+/// Which of our controls an OSC pattern action is.
+fn pattern_control(name: &str) -> Option<Control> {
     use Control::*;
     Some(match name {
         "PLAY" => Play,
@@ -381,11 +381,11 @@ pub fn load(name: Option<&str>) -> Result<Pattern, String> {
     Pattern::parse(&text).map_err(|e| format!("the OSC pattern {name} doesn't read: {e}"))
 }
 
-/// Read a REAPER `.ReaperOSC` file into a pattern of ours in the patterns folder, giving the
-/// name it's kept under.
-pub fn import_reaper(path: &std::path::Path) -> Result<String, String> {
+/// Import an OSC file into the patterns folder and return
+/// the name of the saved pattern.
+pub fn import_pattern(path: &std::path::Path) -> Result<String, String> {
     let text = std::fs::read_to_string(path).map_err(|e| format!("couldn't read {}: {e}", path.display()))?;
-    let pattern = Pattern::from_reaper(&text);
+    let pattern = Pattern::from_pattern(&text);
     if pattern.controls.is_empty() {
         return Err(format!("{} has no OSC addresses we know", path.display()));
     }
@@ -394,7 +394,7 @@ pub fn import_reaper(path: &std::path::Path) -> Result<String, String> {
     let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or("Imported");
     let name = crate::dirs::free_name(&dir, stem, ".yaml", |n| format!("{stem} {n}"));
     let body = daw_core::yaml::to_string(&pattern).map_err(|e| e.to_string())?;
-    let text = format!("# OSC pattern read from {}\n{body}", path.file_name().and_then(|n| n.to_str()).unwrap_or("a REAPER pattern"));
+    let text = format!("# OSC pattern read from {}\n{body}", path.file_name().and_then(|n| n.to_str()).unwrap_or("an OSC pattern"));
     std::fs::write(dir.join(format!("{name}.yaml")), text).map_err(|e| e.to_string())?;
     Ok(name)
 }
@@ -433,9 +433,9 @@ mod tests {
     }
 
     #[test]
-    fn reaper_patterns_come_in_as_ours() {
-        let reaper = "# a comment\nDEVICE_TRACK_COUNT 8\nDEVICE_ROTARY_CENTER 0.5\nPLAY t/play\nTRACK_VOLUME n/track/volume n/track/@/volume f/track/@/volume/db\nTRACK_VOLUME_STR s/track/@/volume/str\nFX_PARAM_VALUE n/track/@/fx/@/fxparam/@/value n/fxparam/@/value\nSCROLL_X+ r/scroll/x\nTRACK_SEND_VOLUME n/track/@/send/@/volume\n";
-        let p = Pattern::from_reaper(reaper);
+    fn rpp_patterns_come_in_as_ours() {
+        let fixture = "# a comment\nDEVICE_TRACK_COUNT 8\nDEVICE_ROTARY_CENTER 0.5\nPLAY t/play\nTRACK_VOLUME n/track/volume n/track/@/volume f/track/@/volume/db\nTRACK_VOLUME_STR s/track/@/volume/str\nFX_PARAM_VALUE n/track/@/fx/@/fxparam/@/value n/fxparam/@/value\nSCROLL_X+ r/scroll/x\nTRACK_SEND_VOLUME n/track/@/send/@/volume\n";
+        let p = Pattern::from_pattern(fixture);
         assert_eq!(p.controls[&Control::Play], ["press /play"]);
         assert_eq!(p.controls[&Control::TrackVolume], ["norm /track/volume", "norm /track/@/volume", "value /track/@/volume/db", "text /track/@/volume/str"]);
         assert_eq!(p.controls[&Control::FxParamValue], ["norm /track/@/fx/@/fxparam/@/value", "norm /fxparam/@/value"], "addresses with several wildcards come in");
@@ -453,11 +453,11 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let src = dir.join("Phone.ReaperOSC");
         std::fs::write(&src, "STOP t/stop\n").unwrap();
-        let name = import_reaper(&src).unwrap();
+        let name = import_pattern(&src).unwrap();
         assert!(name.starts_with("Phone"));
         assert_eq!(load(Some(&name)).unwrap().controls[&Control::Stop], ["press /stop"]);
         assert!(names().contains(&name));
         std::fs::write(&src, "NOTHING here\n").unwrap();
-        assert!(import_reaper(&src).is_err());
+        assert!(import_pattern(&src).is_err());
     }
 }

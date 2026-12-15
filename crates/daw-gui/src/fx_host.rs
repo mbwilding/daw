@@ -12,9 +12,7 @@ use daw_core::preset::Part;
 use rune_ui::{El, PointerEvent, PopupMenu, TextEdit, Tx, WheelEvent};
 use std::path::Path;
 
-/// The amp's tools for captures beyond the built-in ones: browsing a library of them, loading
-/// one from a file, and more such as naming it and capturing gear; and the library, shown in
-/// place of the display while it's open.
+/// Amp capture controls and the optional library that replaces the display while open.
 pub struct CaptureTools {
     pub library: Option<El>,
     pub browse: El,
@@ -62,7 +60,15 @@ pub trait FxHost: Sized + 'static {
     /// Ask for an audio file titled `title`, then hand its path to `then`, telling the user
     /// what went wrong if that fails.
     fn pick_audio(&mut self, tx: &mut Tx, title: &str, then: impl FnOnce(&mut Self, &Path) -> Result<(), String> + 'static) {
-        let _ = (tx, title, then);
+        self.pick_fx_file(tx, title, "Audio", &["wav", "aif", "aiff", "flac"], then);
+    }
+    fn pick_fx_file(&mut self, tx: &mut Tx, title: &str, kind: &str, extensions: &[&str], then: impl FnOnce(&mut Self, &Path) -> Result<(), String> + 'static) {
+        let options = rune_ui::FileDialogOptions { title: title.into(), ..Default::default() }.filter(kind, extensions);
+        tx.open_file(options, move |s: &mut Self, result, _| match result {
+            Ok(Some(path)) => if let Err(err) = then(s, &path) { s.notice(err); },
+            Ok(None) => (),
+            Err(err) => s.notice(format!("Couldn't show the file dialog: {err}")),
+        });
     }
     /// The first `secs` of the audio in `path` at `rate`, as interleaved stereo frames.
     fn decode(&self, path: &Path, rate: u32, secs: f32) -> Result<Vec<f32>, String> {
@@ -70,7 +76,7 @@ pub trait FxHost: Sized + 'static {
         Err(format!("Couldn't read {}: files can't be opened here", path.display()))
     }
     /// The file the effect plays: an amp's capture or a cab's or convolution's impulse
-    /// response, the built-in ones by their keys.
+    /// response.
     fn fx_file(&self, owner: Option<TrackId>, slot: usize) -> Option<&Path> {
         let _ = (owner, slot);
         None
@@ -104,7 +110,7 @@ pub trait FxHost: Sized + 'static {
         let _ = (path, secs, cols);
         Vec::new()
     }
-    /// The amp's tools for captures beyond the built-in ones, where the host has them, its
+    /// The amp's capture tools, where the host has them, its
     /// library `h` tall.
     fn capture_tools(&self, owner: Option<TrackId>, slot: usize, h: f32) -> Option<CaptureTools> {
         let _ = (owner, slot, h);

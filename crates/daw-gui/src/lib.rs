@@ -15,3 +15,4 @@ pub mod popup;
 pub mod shaders;
 pub mod theme;
 pub mod typing;
+pub mod tuner;

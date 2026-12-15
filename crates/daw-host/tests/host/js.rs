@@ -170,8 +170,8 @@ fn the_catalog_finds_js_effects_in_its_folders() {
 }
 
 #[test]
-#[ignore = "needs REAPER installed"]
-fn reapers_effects_are_listed_and_load() {
+#[ignore = "needs an installed JSFX library"]
+fn rpp_effects_are_listed_and_load() {
     let plugins = daw_host::candidates(Format::Js, &daw_host::search_paths(Format::Js)).iter().flat_map(|p| daw_host::describe(Format::Js, p).unwrap()).collect();
     let catalog = daw_host::Catalog { plugins, ..Default::default() };
     let js: Vec<_> = catalog.plugins.iter().collect();

@@ -1,4 +1,4 @@
-//! REAPER's File > Project notes, and track notes as SWS keeps them: free text saved with the
+//! File > Project notes, and track notes as SWS keeps them: free text saved with the
 //! project or the track, shared with everyone in a session.
 
 use crate::app::State;

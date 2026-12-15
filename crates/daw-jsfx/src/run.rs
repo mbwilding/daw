@@ -16,7 +16,7 @@ pub fn truthy(v: f64) -> bool {
     v.abs() >= CLOSE
 }
 
-/// A summed memory address as a slot, rounded as REAPER does: plus 0.00001, then truncated.
+/// A summed memory address as a slot, rounded as the host does: plus 0.00001, then truncated.
 /// Negative and unordered addresses give `usize::MAX`, which no buffer reaches.
 pub fn slot(v: f64) -> usize {
     let v = v + CLOSE;

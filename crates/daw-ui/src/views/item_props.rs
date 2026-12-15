@@ -1,4 +1,4 @@
-//! Item properties, as REAPER's Item Properties window: F2, the item menu, or a double click on
+//! Open item properties with F2, the item menu, or a double click on
 //! an audio item opens it. Its place, fades, level and loop, and its take's rate, pitch,
 //! channels, name, offset and source. Every change is an edit as it happens, so a pitch drag is
 //! heard at once, and a drag is one undo step.
@@ -17,8 +17,8 @@ use std::rc::Rc;
 /// as it's typed.
 pub struct ItemProps {
     pub id: ItemId,
-    /// A rate change scales the item's length to keep the same audio in it, as REAPER's item
-    /// properties do; otherwise the length stays and the item plays more or less of its source.
+    /// Scale the item's length with rate changes to keep the same audio.
+    /// Otherwise the length stays fixed and the item plays more or less of its source.
     pub rate_sets_length: bool,
     pub name: TextEdit,
     /// The undo history's depth when the window opened, so OK keeps its changes as one step
@@ -85,10 +85,9 @@ impl State {
         }
     }
 
-    /// Move the pitch of the selected audio items by `semitones`, as REAPER's "Item properties:
-    /// Pitch item up one semitone" and its kin.
-    /// REAPER's "Increase/Decrease item rate": by `cents` of a semitone's ratio, the items
-    /// growing or shrinking to keep the same stretch of their source, preserve pitch cleared.
+    /// Shift the pitch of selected audio items by `semitones`.
+    /// Adjust item rate by `cents` and disable pitch preservation.
+    /// Resize items to keep the same stretch of their source.
     pub fn nudge_item_rate(&mut self, cents: i32) {
         let k = 2f64.powf(cents as f64 / 1200.0);
         let edits: Vec<Edit> = self

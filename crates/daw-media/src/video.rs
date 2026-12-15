@@ -247,7 +247,7 @@ pub struct Frames {
     /// The container seeks by guessing a time's place in the file (FFmpeg's discontinuous
     /// timestamp formats, MPEG program and transport streams).
     guessed: bool,
-    /// Scale pictures smoothly (bicubic) rather than quickly (bilinear), as REAPER's high
+    /// Scale pictures smoothly (bicubic) rather than quickly (bilinear), as the high
     /// quality filtering when resizing.
     pub smooth: bool,
     pub info: Info,
@@ -432,7 +432,7 @@ pub struct VideoOut {
     pub fps: Rational,
     /// The video's kbit/s; none picks one from the size and frame rate.
     pub kbps: Option<u32>,
-    /// REAPER's quality factor, 1 to 100 %, which H.264, AV1 and Motion JPEG encode at instead
+    /// the quality factor, 1 to 100 %, which H.264, AV1 and Motion JPEG encode at instead
     /// of `kbps`.
     pub quality: Option<u8>,
     pub codec: VideoCodec,
@@ -525,19 +525,19 @@ fn color_tags(g: Gamut) -> (ff::color::Space, ff::color::Primaries, ff::color::T
     }
 }
 
-/// The H.264 quantizer for REAPER's quality factor: 100 % the finest (0), 0 % the coarsest
+/// The H.264 quantizer for the quality factor: 100 % the finest (0), 0 % the coarsest
 /// (51), in even steps.
 pub fn h264_qp(quality: u8) -> i32 {
     ((100 - quality.min(100) as i32) * 51 + 50) / 100
 }
 
-/// SVT-AV1's constant rate factor for REAPER's quality factor: 100 % the finest (1), 0 % the
+/// SVT-AV1's constant rate factor for the quality factor: 100 % the finest (1), 0 % the
 /// coarsest (63).
 pub fn av1_crf(quality: u8) -> i32 {
     1 + ((100 - quality.min(100) as i32) * 62 + 50) / 100
 }
 
-/// The Motion JPEG quantizer scale for REAPER's quality factor: 100 % the finest (2), 0 % the
+/// The Motion JPEG quantizer scale for the quality factor: 100 % the finest (2), 0 % the
 /// coarsest (31).
 pub fn mjpeg_qscale(quality: u8) -> i32 {
     2 + ((100 - quality.min(100) as i32) * 29 + 50) / 100
@@ -584,7 +584,7 @@ fn mp3_frames(data: &[u8]) -> (Vec<(usize, usize)>, usize) {
     (frames, per)
 }
 
-/// Keep `prev`'s pixel wherever `buf` changes it only in each channel's low `bits`, as REAPER's
+/// Keep `prev`'s pixel wherever `buf` changes it only in each channel's low `bits`
 /// GIF does, and remember what's kept.
 fn steady(buf: &mut [u8], prev: &mut Vec<u8>, bits: u8) {
     if prev.len() != buf.len() {
@@ -1045,7 +1045,7 @@ mod tests {
         assert!(matches!(dv, Err(MediaError::Unsupported(_))), "DV is standard definition only");
     }
 
-    /// Every sound REAPER's lists offer in each file, read back, resampled to a rate it takes:
+    /// Every sound the lists offer in each file, read back, resampled to a rate it takes:
     /// Opus only at 48 kHz, MP2 and AC3 at 48 kHz at most.
     #[test]
     fn each_sound_writes_and_reads_back_in_the_files_that_hold_it() {
@@ -1074,7 +1074,7 @@ mod tests {
         }
     }
 
-    /// REAPER's quality factor: finer for H.264, AV1 and Motion JPEG as it rises, and their
+    /// the quality factor: finer for H.264, AV1 and Motion JPEG as it rises, and their
     /// files grow with it.
     #[test]
     fn the_quality_factor_sets_h264_av1_and_mjpeg_fineness() {
@@ -1109,7 +1109,7 @@ mod tests {
         }
     }
 
-    /// REAPER's GIF options: transparency leaves what no picture covers see-through from frame
+    /// the GIF options: transparency leaves what no picture covers see-through from frame
     /// to frame, and ignoring low bits of color keeps frames that only flicker in them from
     /// being written again.
     #[test]
@@ -1159,7 +1159,7 @@ mod tests {
         let (all, steady) = (size(0), size(3));
         assert!(steady * 2 < all, "{steady} bytes ignoring 3 low bits, {all} keeping them");
     }
-    /// REAPER's gamut and colorspace: pictures are converted with the standard's matrix and
+    /// the gamut and colorspace: pictures are converted with the standard's matrix and
     /// tagged with it, so they read back in their own colors, and FFV1 and Motion JPEG store
     /// the pixels the colorspace asks for.
     #[test]

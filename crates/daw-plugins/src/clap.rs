@@ -405,6 +405,7 @@ mod gui {
     }
 
     impl Params for Link {
+        fn processor(&self) -> Option<&Shared> { Some(&self.shared) }
         fn kind(&self) -> &'static Kind {
             self.shared.kind
         }

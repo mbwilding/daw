@@ -1,4 +1,4 @@
-//! REAPER's Preferences > Project > Media item defaults: which new items loop their source.
+//! Choose which new items loop their source by default.
 //! This person's own, kept between runs, and set on the Preferences window's Project page.
 
 use crate::app::State;
@@ -60,9 +60,9 @@ mod tests {
     }
 
     #[test]
-    fn new_items_loop_as_reapers_item_loop_defaults_say() {
+    fn new_items_loop_as_rpp_item_loop_defaults_say() {
         let mut s = State::new();
-        assert_eq!(s.settings.loop_defaults, LoopDefaults { imported: true, midi: true, recorded: true, glued: true, punch_section: false }, "REAPER's defaults");
+        assert_eq!(s.settings.loop_defaults, LoopDefaults { imported: true, midi: true, recorded: true, glued: true, punch_section: false }, "the defaults");
         assert!(!s.settings.limit_edges);
         s.add_track();
         s.new_midi_item();
@@ -147,7 +147,7 @@ mod tests {
         assert!((grown.end() - end).abs() < 1e-9, "it stops at its source's end");
         s.settings.limit_edges = false;
         let grown = super::super::arrange::edge_moved(&s, Act::Trim, false, &item, end + 4.0);
-        assert!((grown.end() - end - 4.0).abs() < 1e-9, "REAPER's default lets it grow");
+        assert!((grown.end() - end - 4.0).abs() < 1e-9, "the default lets it grow");
     }
 
     #[test]

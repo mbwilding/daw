@@ -45,7 +45,7 @@ impl Surface {
     }
 }
 
-/// The pointer `gfx_setcursor` names by its Windows cursor resource, as REAPER takes it.
+/// Map the Windows cursor resource passed to `gfx_setcursor` to a pointer.
 fn pointer(id: i32) -> Cursor {
     match id {
         32513 => Cursor::Text,
@@ -102,7 +102,7 @@ fn mods_cap(m: Mods) -> u32 {
         .sum()
 }
 
-/// The code `gfx_getchar` gives for a key, as REAPER does.
+/// The code `gfx_getchar` gives for a key.
 fn code(k: &KeyEvent) -> Option<u32> {
     Some(match &k.key {
         Key::Text(t) => t.chars().next()? as u32,
@@ -337,7 +337,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn keys_reach_gfx_getchar_as_reaper_codes_them() {
+    fn keys_reach_gfx_getchar_as_rpp_codes_them() {
         let k = |key: Key, ctrl: bool| code(&KeyEvent { key, mods: Mods { ctrl, cmd: ctrl, ..Mods::default() } });
         assert_eq!(k(Key::Text("a".into()), false), Some(97));
         assert_eq!(k(Key::Left, false), Some(0x6C656674));
@@ -348,7 +348,7 @@ mod tests {
     }
 
     /// The drawing fills the room the page gives it, at the screen's own pixels when it sets
-    /// `gfx_ext_retina`, and shows the pointer `gfx_setcursor` names by REAPER's resource ids.
+    /// `gfx_ext_retina`, and shows the pointer `gfx_setcursor` names by the resource ids.
     #[test]
     fn the_drawing_follows_the_page_and_shows_the_pointer_it_asks_for() {
         let mut s = State::new();

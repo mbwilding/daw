@@ -1,7 +1,7 @@
 //! Talking to daw with the browser's `fetch`, polling as the HTML page does.
 
 use crate::State;
-use crate::reaper::POLL;
+use crate::protocol::POLL;
 use rune::AppHandle;
 use wasm_bindgen::JsCast;
 use wasm_bindgen_futures::{JsFuture, spawn_local};

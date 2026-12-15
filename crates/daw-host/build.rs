@@ -21,15 +21,15 @@ fn main() {
     let out = PathBuf::from(env::var_os("OUT_DIR").unwrap());
     let dir = out.ancestors().nth(4).unwrap().join("plugin-worker");
     let status = Command::new(env::var_os("CARGO").unwrap())
-        .args(["build", "--locked", "--profile", "fast", "--target", "i686-pc-windows-msvc",
+        .args(["build", "--locked", "--profile", "release-fast", "--target", "i686-pc-windows-msvc",
                "-p", "daw-host", "--bin", "daw-plugin-x86", "--no-default-features",
                "--features", "bridge-worker", "--target-dir"])
         .arg(&dir)
         .env_remove("CARGO_ENCODED_RUSTFLAGS")
         .env_remove("RUSTC_WORKSPACE_WRAPPER")
-        .env("CARGO_PROFILE_FAST_STRIP", "symbols")
+        .env("CARGO_PROFILE_RELEASE_FAST_STRIP", "symbols")
         .status().expect("could not launch Cargo for the x86 plugin worker");
     assert!(status.success(), "Windows x64 requires the x86 MSVC tools and rustup target add i686-pc-windows-msvc");
-    let exe = dir.join("i686-pc-windows-msvc/fast/daw-plugin-x86.exe");
+    let exe = dir.join("i686-pc-windows-msvc/release-fast/daw-plugin-x86.exe");
     println!("cargo:rustc-env=DAW_X86_WORKER={}", exe.display());
 }

@@ -8,7 +8,7 @@ use std::sync::Arc;
 
 const HANDLES: usize = 16;
 
-/// The saved state as `@serialize` reads or writes it, in REAPER's bytes: a value is a
+/// The saved state as `@serialize` reads or writes it, in the bytes: a value is a
 /// little endian 32-bit float and a string its bytes and a zero.
 #[derive(Default)]
 pub struct Serial {
@@ -31,7 +31,7 @@ impl Serial {
         Some(f32::from_le_bytes([b[0], b[1], b[2], b[3]]) as f64)
     }
 
-    /// A string as REAPER writes one: its length in 32 bits, its bytes, then zeros to the next
+    /// A string as the host writes one: its length in 32 bits, its bytes, then zeros to the next
     /// 4 bytes.
     fn put_str(&mut self, bytes: &[u8]) {
         let pad = bytes.len().wrapping_neg() % 4;

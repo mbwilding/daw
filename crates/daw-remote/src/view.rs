@@ -1,7 +1,7 @@
 //! The remote's one screen: the transport above one track's strip, drawn as the app draws them.
 
 use crate::icon::{self, Icon};
-use crate::reaper::{self, MIN_DB};
+use crate::protocol::{self, MIN_DB};
 use crate::theme::*;
 use crate::State;
 use rune::{Color, Cursor, Cx, Drag, El, Phase, col, el, row, text};
@@ -80,15 +80,15 @@ fn transport(s: &State) -> El {
     let t = &s.session.transport;
     let buttons = row()
         .gap(6.0)
-        .child(button("to-start", icon::TO_START, 44.0, None, "Go to start").on_press(|s: &mut State| s.send(reaper::TO_START.into())))
-        .child(button("stop", icon::STOP, 44.0, None, "Stop").on_press(|s: &mut State| s.send(reaper::STOP.into())))
+        .child(button("to-start", icon::TO_START, 44.0, None, "Go to start").on_press(|s: &mut State| s.send(protocol::TO_START.into())))
+        .child(button("stop", icon::STOP, 44.0, None, "Stop").on_press(|s: &mut State| s.send(protocol::STOP.into())))
         .child(if t.playing {
-            button("play", icon::PAUSE, 58.0, Some(CYAN), "Pause").on_press(|s: &mut State| s.send(reaper::PAUSE.into()))
+            button("play", icon::PAUSE, 58.0, Some(CYAN), "Pause").on_press(|s: &mut State| s.send(protocol::PAUSE.into()))
         } else {
-            button("play", icon::PLAY, 58.0, None, "Play").on_press(|s: &mut State| s.send(reaper::PLAY.into()))
+            button("play", icon::PLAY, 58.0, None, "Play").on_press(|s: &mut State| s.send(protocol::PLAY.into()))
         })
-        .child(button("record", icon::RECORD, 44.0, t.recording.then_some(REC), "Record").on_press(|s: &mut State| s.send(reaper::RECORD.into())))
-        .child(button("loop", icon::LOOP, 44.0, t.looping.then_some(AMBER), "Loop").on_press(|s: &mut State| s.send(reaper::LOOP.into())));
+        .child(button("record", icon::RECORD, 44.0, t.recording.then_some(REC), "Record").on_press(|s: &mut State| s.send(protocol::RECORD.into())))
+        .child(button("loop", icon::LOOP, 44.0, t.looping.then_some(AMBER), "Loop").on_press(|s: &mut State| s.send(protocol::LOOP.into())));
     let beats = if t.beats.is_empty() { "1.1.000" } else { t.beats.as_str() };
     let status = row().gap(6.0).center_y().child(el().size(7.0, 7.0).radius(3.5).fill(if s.online { TEAL } else { REC })).child(text(if s.online { "LIVE" } else { "OFFLINE" }).font(TINY).color(FAINT));
     let time = row()
@@ -126,7 +126,7 @@ fn fader(n: usize, db: f32, h: f32, color: Color) -> El {
                 row().size(44.0, 22.0).radius(5.0).gradient(THUMB_TOP, KNOB).border(1.0, fg(0.25)).shadow(4.0, 10.0, SHADOW).center().child(el().w(28.0).h(2.0).fill(color).box_shadow(glow(color, 6.0, 1.0))),
             ),
         )
-        .on_double_press(move |s: &mut State| s.send(reaper::volume(n, 0.0)))
+        .on_double_press(move |s: &mut State| s.send(protocol::volume(n, 0.0)))
         .on_drag(move |s: &mut State, d: &mut Drag, _| {
             let to = top_to_db((d.data + d.dy / d.h.max(1.0)).clamp(0.0, 1.0));
             match d.phase {
@@ -137,12 +137,12 @@ fn fader(n: usize, db: f32, h: f32, color: Color) -> El {
                 Phase::Move => {
                     let db = to;
                     s.held = Some(db);
-                    s.send(reaper::volume(n, db));
+                    s.send(protocol::volume(n, db));
                 }
                 Phase::Up => {
                     let db = if d.cancelled() { db } else { to };
                     s.held = None;
-                    s.send(reaper::volume(n, db));
+                    s.send(protocol::volume(n, db));
                 }
             }
         })
@@ -170,7 +170,7 @@ fn strip(s: &State, h: f32) -> El {
         return card(col().center().h(h).child(text(if s.online { "No tracks" } else { "Waiting for daw" }).font(NAME).color(FAINT)), false);
     };
     let master = n == 0;
-    let color = reaper_color(t.color).unwrap_or(if master { CYAN } else { GHOST });
+    let color = packed_color(t.color).unwrap_or(if master { CYAN } else { GHOST });
     let db = s.held.unwrap_or(t.db);
     let step = |key: &str, icon: Icon, to: Option<usize>, label: &'static str| {
         let b = row().key(key).size(36.0, 36.0).center().radius(8.0).role("button").label_static(label).fill(fg(0.04)).border(1.0, fg(0.08)).hover_fill(fg(0.09)).child(icon.el(16.0, TEXT_2));
@@ -193,8 +193,8 @@ fn strip(s: &State, h: f32) -> El {
         .border(1.0, fg(0.05))
         .child(row().pin(Some(8.0), Some(8.0), Some(8.0), Some(8.0)).gap(6.0).child(scale(h)).child(fader(n, db, h, color)).child(meter(t.peak, h, if master { TEAL } else { color })));
     let readout = row().justify_between().child(text(db_text(db)).key("db").font(READOUT).color(TEXT)).child(text(db_text(t.peak)).font(MONO).color(FAINT));
-    let mute = chip("mute", "M", t.mute, MUTE).on_press(move |s: &mut State| s.send(reaper::toggle(n, "MUTE")));
-    let buttons = if master { row().child(mute) } else { row().gap(6.0).child(mute).child(chip("solo", "S", t.solo, TEAL).on_press(move |s: &mut State| s.send(reaper::toggle(n, "SOLO")))) };
+    let mute = chip("mute", "M", t.mute, MUTE).on_press(move |s: &mut State| s.send(protocol::toggle(n, "MUTE")));
+    let buttons = if master { row().child(mute) } else { row().gap(6.0).child(mute).child(chip("solo", "S", t.solo, TEAL).on_press(move |s: &mut State| s.send(protocol::toggle(n, "SOLO")))) };
     card(col().gap(12.0).child(el().w_full().h(4.0).radius(2.0).fill(color).box_shadow(glow(color, 14.0, 0.9))).child(head).child(well).child(readout).child(buttons.w_full()), master)
 }
 

@@ -1,75 +1,90 @@
 name: Set up the build
-description: The pinned Rust toolchain, the system libraries, the Rust cache, FFmpeg and, on Windows, the ASIO SDK.
+description: Prepare Rust, platform dependencies, build caches, FFmpeg and the Windows ASIO SDK.
 
 inputs:
   cache-key:
     description: Keeps debug and release caches apart.
     required: true
+
   save-cache:
     description: Whether this run saves the Rust cache.
-    default: "true"
+    default: 'true'
 
 runs:
   using: composite
   steps:
-    - name: Rust toolchain
+    - name: Install pinned Rust toolchain
       shell: bash
       run: |
         rustup toolchain install --profile minimal
-        if [[ "$RUNNER_OS" == "Windows" ]]; then rustup target add i686-pc-windows-msvc; fi
+        if [[ "$RUNNER_OS" == "Windows" ]]; then
+          rustup target add i686-pc-windows-msvc
+        fi
         rustc --version
 
-    - name: Linux libraries
+    - name: Install Linux dependencies
       if: runner.os == 'Linux'
       shell: bash
       run: |
         sudo apt-get update
-        sudo apt-get install -y --no-install-recommends nasm pkg-config cmake ninja-build autoconf autoconf-archive automake libtool libclang-dev libasound2-dev libjack-jackd2-dev libwayland-dev libxkbcommon-dev
-        # vcpkg has no tools of its own for arm64 Linux.
-        if [ "$RUNNER_ARCH" = ARM64 ]; then echo VCPKG_FORCE_SYSTEM_BINARIES=1 >> "$GITHUB_ENV"; fi
+        sudo apt-get install -y --no-install-recommends \
+          nasm pkg-config cmake ninja-build autoconf autoconf-archive automake libtool \
+          libclang-dev libasound2-dev libjack-jackd2-dev libwayland-dev libxkbcommon-dev
 
-    - name: macOS tools
+        # vcpkg has no tools of its own for arm64 Linux.
+        if [[ "$RUNNER_ARCH" == ARM64 ]]; then
+          echo VCPKG_FORCE_SYSTEM_BINARIES=1 >> "$GITHUB_ENV"
+        fi
+
+    - name: Install macOS tools
       if: runner.os == 'macOS'
       shell: bash
       run: brew install nasm pkgconf cmake ninja autoconf autoconf-archive automake libtool
 
-    - name: libclang
+    - name: Locate libclang on Windows
       if: runner.os == 'Windows'
-      shell: pwsh
+      shell: bash
       run: |
-        $llvm = "C:\Program Files\LLVM\bin"
-        if (-not (Test-Path "$llvm\libclang.dll")) { throw "libclang.dll isn't in $llvm" }
-        "LIBCLANG_PATH=$llvm" >> $env:GITHUB_ENV
+        llvm='C:/Program Files/LLVM/bin'
+        test -f "$llvm/libclang.dll" || { echo "libclang.dll missing in $llvm"; exit 1; }
+        echo "LIBCLANG_PATH=$llvm" >> "$GITHUB_ENV"
 
-    - uses: Swatinem/rust-cache@v2
+    - name: Cache Rust dependencies
+      uses: Swatinem/rust-cache@v2
       with:
         key: ${{ inputs.cache-key }}
         save-if: ${{ inputs.save-cache }}
 
-    - name: vcpkg binary cache
+    - name: Cache vcpkg binaries
       uses: actions/cache@v6
       with:
         path: ${{ runner.temp }}/vcpkg-archives
-        key: vcpkg-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('crates/daw/Cargo.toml', 'crates/daw-media/Cargo.toml', 'crates/daw-engine/Cargo.toml') }}
+        key: >-
+          vcpkg-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles(
+            'crates/daw/Cargo.toml',
+            'crates/daw-media/Cargo.toml',
+            'crates/daw-engine/Cargo.toml'
+          ) }}
 
-    - name: FFmpeg
-      shell: pwsh
+    - name: Build FFmpeg
       env:
         VCPKG_DEFAULT_BINARY_CACHE: ${{ runner.temp }}/vcpkg-archives
+      shell: bash
       run: |
-        $PSNativeCommandUseErrorActionPreference = $true
-        New-Item -ItemType Directory -Force $env:VCPKG_DEFAULT_BINARY_CACHE | Out-Null
-        if (-not (Get-Command cargo-vcpkg -ErrorAction SilentlyContinue)) {
-          # cargo install builds from the crate's own lock, which pins winapi 0.3.5 (no arm64),
-          # a serde_derive that today's rustc warns about, and yanked crossbeam crates.
-          $src = "$env:RUNNER_TEMP/cargo-vcpkg"
-          New-Item -ItemType Directory -Force $src | Out-Null
-          Invoke-WebRequest https://static.crates.io/crates/cargo-vcpkg/cargo-vcpkg-0.1.7.crate -OutFile "$src/crate.tar.gz"
-          tar -xzf "$src/crate.tar.gz" -C $src
-          cargo update --manifest-path "$src/cargo-vcpkg-0.1.7/Cargo.toml" -p winapi -p serde -p serde_derive -p crossbeam-deque -p crossbeam-epoch -p crossbeam-utils
+        mkdir -p "$VCPKG_DEFAULT_BINARY_CACHE"
+        if ! command -v cargo-vcpkg >/dev/null; then
+          # Refresh dependencies pinned before Windows arm64 support.
+          src=$(mktemp -d)
+          curl -fsSL --retry 3 https://static.crates.io/crates/cargo-vcpkg/cargo-vcpkg-0.1.7.crate |
+            tar -xz -C "$src"
+          cargo update --manifest-path "$src/cargo-vcpkg-0.1.7/Cargo.toml" \
+            -p winapi -p serde -p serde_derive \
+            -p crossbeam-deque -p crossbeam-epoch -p crossbeam-utils
           cargo install --locked --path "$src/cargo-vcpkg-0.1.7"
-        }
-        # The Rust cache keeps part of target/vcpkg but not the clone (its .vcpkg-root), which stops cargo-vcpkg cloning.
-        if ((Test-Path target/vcpkg) -and -not (Test-Path target/vcpkg/.vcpkg-root)) { Remove-Item -Recurse -Force target/vcpkg }
+        fi
+        # Rust cache can restore a partial checkout without the vcpkg root.
+        if [[ -d target/vcpkg && ! -f target/vcpkg/.vcpkg-root ]]; then
+          rm -rf target/vcpkg
+        fi
         cargo ffmpeg
-        Remove-Item -Recurse -Force -ErrorAction SilentlyContinue target/vcpkg/buildtrees, target/vcpkg/packages
+        rm -rf target/vcpkg/buildtrees target/vcpkg/packages

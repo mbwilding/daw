@@ -1,11 +1,12 @@
-daw's built-in effects as plugins
+DAW effects for CLAP and VST3
 
-daw.vst3 and daw.clap each hold every built-in effect: EQ, Multiband, Compressor, Gate,
-Delay, Reverb, Convolution, Limiter, Clipper, Transient, Saturation, De-esser, Chorus,
-Flanger, Phaser, Frequency shifter, Dimension, Filter, Utility, Amp and Cab. They sound
-exactly as they do inside daw.
+Each bundle contains the full set of built-in effects, including the tone
+generator and tuner. Install one or both formats, then rescan in your host.
 
-Copy them where your host looks for plugins:
+Load a .nam model in Amp and a WAV impulse response in Cab. No models or
+impulses are bundled. An empty Cab passes the input through unchanged.
+
+Typical installation locations
 
   Windows  daw.vst3 to C:\Program Files\Common Files\VST3\
            daw.clap to C:\Program Files\Common Files\CLAP\

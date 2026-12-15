@@ -732,7 +732,7 @@ fn drag(s: &mut State, lane: LaneId, d: &mut Drag, tx: &mut Tx) {
     }
 }
 
-/// A right or middle drag on an envelope lane, as REAPER's arrange view right drag there: the
+/// With a right or middle drag on an envelope lane,
 /// marquees pick the lane's points in a box (Shift adds, a toggle flips them), a razor area is
 /// drawn on the lane alone, and the rest (time selection, marquee zoom, hand scroll, jog and
 /// scrub) does what it does over the track. A right click without moving still opens the menu.
@@ -780,7 +780,7 @@ fn button_drag(s: &mut State, lane: LaneId, d: &mut Drag, tx: &mut Tx) {
     }
 }
 
-/// A point's shape, editing and removing it, as REAPER's envelope point menu starts.
+/// Shape, edit and delete actions for an envelope point.
 pub fn shape_menu(current: Option<Point>, can_delete: bool, count: usize) -> PopupMenu {
     let shapes = Ease::ALL.into_iter().fold(PopupMenu::new(), |m, shape| m.item(PopupItem::new(format!("shape-{shape:?}"), shape.label()).checked(current.is_some_and(|p| p.shape.base() == shape))));
     PopupMenu::new()
@@ -1268,7 +1268,7 @@ mod tests {
     }
 
     #[test]
-    fn envelope_points_segments_and_lanes_take_reapers_mouse_modifiers() {
+    fn envelope_points_segments_and_lanes_take_rpp_mouse_modifiers() {
         use crate::cursor::{click_with, double_with, drag_with, mods};
         let mut s = State::new();
         s.add_lane(None, daw_core::Target::Volume);

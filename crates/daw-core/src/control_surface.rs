@@ -1,4 +1,4 @@
-//! Control surfaces this machine drives, as REAPER's Preferences > Control/OSC/web lists them:
+//! Control surfaces this machine drives:
 //! each a kind of device with its MIDI ports and how it follows the project's tracks. They're
 //! this machine's own settings, as audio and MIDI devices are, never part of the project.
 
@@ -23,10 +23,10 @@ pub enum SurfaceKind {
     Hui,
     /// Any MIDI controller, its knobs, faders and buttons mapped by learning them.
     GenericMidi,
-    /// REAPER's OSC (Open Sound Control): messages over UDP to and from an app such as
+    /// OSC (Open Sound Control) messages over UDP to and from an app such as
     /// TouchOSC, which addresses do what set by a pattern file.
     Osc,
-    /// REAPER's web browser interface: a page a browser opens to drive the transport, the
+    /// Web browser interface, a page a browser opens to drive the transport, the
     /// mixer, markers and actions, from this machine or the network.
     Web,
 }
@@ -97,7 +97,7 @@ impl SurfaceKind {
     }
 
     /// The port it listens on unless told otherwise: TouchOSC's usual 8000 for OSC, and
-    /// REAPER's 8080 for the web interface.
+    /// 8080 for the web interface.
     pub fn default_listen(self) -> u16 {
         match self {
             SurfaceKind::Web => 8080,
@@ -105,7 +105,7 @@ impl SurfaceKind {
         }
     }
 
-    /// Whether it banks with the others of its family, as REAPER's Mackie units share a bank.
+    /// Whether it banks with the others of its family.
     pub fn links(self) -> bool {
         matches!(self, SurfaceKind::MackieControl | SurfaceKind::MackieExtender | SurfaceKind::Hui)
     }
@@ -140,12 +140,12 @@ pub struct NetSurface {
     /// The web interface answers other machines on the network, not only this one.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub lan: bool,
-    /// The web interface asks for this `user:password`, as REAPER's access control does.
+    /// The web interface asks for this `user:password`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub login: Option<String>,
 }
 
-/// Which tracks a surface steps through, as REAPER's surfaces follow the track or mixer view.
+/// Which tracks a surface steps through.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum SurfaceTracks {
@@ -197,7 +197,7 @@ pub struct ControlSurface {
     /// Its bank moves to show the selected track, as ReaKontrol's does.
     #[serde(default = "crate::serde_util::yes", skip_serializing_if = "crate::serde_util::is_yes")]
     pub follow: bool,
-    /// The first track it shows when it starts, counted from 0, as REAPER's surface offset.
+    /// The first track it shows when it starts, counted from 0.
     #[serde(default, skip_serializing_if = "crate::serde_util::is_default")]
     pub offset: u16,
     /// How many tracks it shows at once, for kinds where that isn't fixed; `None` is the kind's own.
@@ -209,14 +209,13 @@ pub struct ControlSurface {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub off: bool,
     /// Mackie: a fader moves its track only while it's touched, and goes back to where the
-    /// track is when it's moved untouched, as REAPER's fader touch option.
+    /// track is when it's moved untouched.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub touch_only: bool,
-    /// Mackie: F1 to F8 go to markers 1 to 8, as REAPER's option for them.
+    /// Mackie: F1 to F8 go to markers 1 to 8.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub marker_keys: bool,
-    /// Mackie and HUI: bank on its own rather than with the others of its family, as REAPER's
-    /// "no bank offset" option.
+    /// Mackie and HUI units can bank independently of others in their family.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub own_bank: bool,
     /// What the controller's controls do: everything a generic controller does, and on other
@@ -322,7 +321,7 @@ impl SurfaceControl {
     }
 }
 
-/// How a control's values move what it's mapped to, as REAPER's MIDI CC modes.
+/// How a control's values move what it's mapped to.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum ControlMode {

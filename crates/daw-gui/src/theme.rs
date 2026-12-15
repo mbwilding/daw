@@ -251,7 +251,7 @@ pub const fn rgb(c: Rgb) -> Color {
     hex(c.0)
 }
 
-/// A track's color: its own, or the theme's for a track with none, as REAPER draws them.
+/// A track's color: its own, or the theme's for a track with none, as the host draws them.
 pub fn track_rgb(c: Option<Rgb>) -> Color {
     c.map_or_else(TRACK, rgb)
 }

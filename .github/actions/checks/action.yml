@@ -1,0 +1,28 @@
+name: Check workspace or plugin exports
+description: Lint and test pull requests or verify all built-in effects before packaging.
+
+inputs:
+  exports-only:
+    description: Run only the plugin export contract for release builds.
+    default: 'false'
+
+runs:
+  using: composite
+  steps:
+    - name: Lint workspace with Clippy
+      if: inputs.exports-only != 'true'
+      shell: bash
+      run: cargo clippy --workspace --all-targets --locked -- -D warnings
+
+    - name: Test workspace
+      if: inputs.exports-only != 'true'
+      shell: bash
+      run: cargo test --workspace --locked
+
+    - name: Verify all built-in plugin exports
+      if: inputs.exports-only == 'true'
+      shell: bash
+      run: |
+        cargo test --locked -p daw-plugins --lib all_builtins_are_exported -- --color never |
+          tee "$RUNNER_TEMP/exports.log"
+        grep -Eq 'test result: ok\. [1-9][0-9]* passed' "$RUNNER_TEMP/exports.log"

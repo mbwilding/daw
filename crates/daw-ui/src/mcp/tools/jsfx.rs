@@ -13,7 +13,7 @@ use std::path::PathBuf;
 pub fn tools() -> [super::Tool; 1] {
     [tool(
         "jsfx",
-        "JS effect code (.jsfx and .jsfx-inc, REAPER's EEL2): its errors and warnings with line, column and byte range, and at a byte offset the completions there and the documentation for the word. Reads `text`, else the file at `path`, else the code editor's open file. `open` opens a file in the code editor first; `replace` types new text over the open file, as the user would, so the menu command js-save (Ctrl+S) writes it and swaps every slot running it to the new code when it compiles. js-new makes a new effect from a template, js-edit opens the focused slot's code.",
+        "JS effect code (.jsfx and .jsfx-inc, EEL2): its errors and warnings with line, column and byte range, and at a byte offset the completions there and the documentation for the word. Reads `text`, else the file at `path`, else the code editor's open file. `open` opens a file in the code editor first; `replace` types new text over the open file, as the user would, so the menu command js-save (Ctrl+S) writes it and swaps every slot running it to the new code when it compiles. js-new makes a new effect from a template, js-edit opens the focused slot's code.",
         jsfx,
     )]
 }
@@ -47,7 +47,7 @@ fn jsfx(s: &mut State, a: JsfxArgs, _: &mut Ctx) -> Result<Value, String> {
     if let Some(t) = a.replace {
         let d = s.code.doc_mut().ok_or("nothing is open in the code editor")?;
         if d.read_only {
-            return Err(format!("{} is one of REAPER's own and opens read only: run js-save-copy first", d.name()));
+            return Err(format!("{} is an installed effect and opens read only: run js-save-copy first", d.name()));
         }
         let all = d.edit.text.len();
         d.edit.set_selection(0, all);

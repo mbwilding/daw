@@ -1,5 +1,7 @@
 * text=auto eol=lf
+*.rs text eol=lf
 
+*.f32 binary
 *.wav binary
 *.png binary
 *.ico binary

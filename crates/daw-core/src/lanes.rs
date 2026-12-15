@@ -94,7 +94,7 @@ impl Track {
         out
     }
 
-    /// Track's items and lanes once `recorded` lands, as REAPER records onto fixed lanes: each
+    /// Track's items and lanes once `recorded` lands: each
     /// take of it (a pass of a loop) becomes an item of its own, in the lane `record_into`
     /// names, or when it would sound over items already playing, in the first lane with room
     /// (or a new one at the bottom), which then plays alone or with the others as `record`
@@ -118,7 +118,7 @@ impl Track {
 impl Track {
     /// Its items and lanes once the span `a..b` of lane `from` is comped onto the comp lane
     /// (the top one unless it has another), over what was there, which then plays alone: how
-    /// a swipe across a lane's media comps it, as REAPER 7's. `None` when `from` is the comp
+    /// a swipe across a lane's media comps it. `None` when `from` is the comp
     /// lane or the span is empty.
     pub fn comp_area(&self, from: u16, (a, b): (f64, f64)) -> Option<(Vec<Item>, FixedLanes)> {
         let f = self.fixed_lanes.as_ref()?;
@@ -137,7 +137,7 @@ impl Track {
 
     /// Its items and lanes once comp area `k` becomes `to`: the comp lane gives up what the area
     /// gave it and takes `to`'s span from `to`'s lane instead, over any other area there, as
-    /// dragging a comp area or its edges in REAPER 7 recomps. A span too short to hold anything
+    /// dragging a comp area or its edges recomps. A span too short to hold anything
     /// takes the area away.
     pub fn recomp(&self, k: usize, to: CompArea) -> Option<(Vec<Item>, FixedLanes)> {
         let f = self.fixed_lanes.as_ref()?;

@@ -48,7 +48,7 @@ impl State {
     /// first unless it's there already. Returns where it's kept now.
     pub fn edit_model(&mut self, owner: Option<TrackId>, slot: usize, f: impl FnOnce(&mut Metadata)) -> Result<PathBuf, String> {
         let path = self.chain(owner).get(slot).and_then(|s| s.model.clone()).ok_or("that amp plays no model")?;
-        let text = daw_engine::models::read(&path, None)?;
+        let text = daw_engine::models::read(&path)?;
         let text = daw_dsp::nam::rewrite_metadata(&text, f).map_err(|e| e.to_string())?;
         let lib = library().ok_or("there's nowhere to keep models")?;
         let inside = path.parent().is_some_and(|p| p == lib);
@@ -142,6 +142,16 @@ pub(crate) mod tests {
 
     thread_local! {
         pub static LIB: std::cell::RefCell<Option<PathBuf>> = const { std::cell::RefCell::new(None) };
+    }
+
+    /// A single-tap filter with one control input, generated for file-loading tests.
+    pub(crate) fn sample_model() -> String {
+        serde_json::json!({
+            "version": "0.5.0", "architecture": "Linear", "sample_rate": 48000,
+            "config": { "in_channels": 2, "receptive_field": 1, "bias": false },
+            "metadata": { "name": "Test drive", "gear_type": "pedal", "knobs": [{"name": "Drive"}] },
+            "weights": [1.0, 0.0]
+        }).to_string()
     }
 
     fn knobbed_model() -> String {

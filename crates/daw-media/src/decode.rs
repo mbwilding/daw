@@ -95,7 +95,7 @@ pub fn load(path: &Path, rate: u32, cache: Option<&Path>) -> Result<Clip, MediaE
 
 /// `load`, telling `progress` how far decoding has got as it goes.
 pub fn load_with(path: &Path, rate: u32, cache: Option<&Path>, progress: &dyn Fn(Progress)) -> Result<Clip, MediaError> {
-    let Some(dir) = cache.filter(|_| crate::impulses::bytes(path).is_none()) else {
+    let Some(dir) = cache else {
         return Ok(decode_planes(path, rate, progress)?.into_clip(path, rate));
     };
     let (pcm, meta) = cache_files(dir, path, rate)?;
@@ -244,8 +244,8 @@ fn decode_planes(key: &Path, rate: u32, progress: &dyn Fn(Progress)) -> Result<D
 }
 
 /// Just `s` of `planes`, its last `s.fade` crossfading into what comes before its start, so
-/// repeating it carries on without a jump, as REAPER's section overlap: a straight line from
-/// all of the section at the fade's first frame, frame for frame as REAPER 7.86 renders it.
+/// repeating it carries on without a jump, as the section overlap: a straight line from
+/// all of the section at the fade's first frame, frame for frame as the host renders it.
 fn section(planes: &mut [Vec<f32>; 2], rate: u32, s: daw_core::project::Section) {
     let frames = |secs: f64| (secs.max(0.0) * rate as f64).round() as usize;
     let (start, n) = (frames(s.start), frames(s.length).max(1));
@@ -305,14 +305,9 @@ impl symphonia::core::io::MediaSource for Counted {
 
 fn symphonia_planes(path: &Path, rate: u32, picks: [usize; 2], progress: &dyn Fn(Progress)) -> Result<Decoded, MediaError> {
     let at = std::sync::Arc::new(AtomicU64::new(0));
-    let (source, len): (Box<dyn symphonia::core::io::MediaSource>, u64) = match crate::impulses::bytes(path) {
-        Some(b) => (Box::new(std::io::Cursor::new(b)), b.len() as u64),
-        None => {
-            let file = std::fs::File::open(path)?;
-            let len = file.metadata()?.len().max(1);
-            (Box::new(Counted { file, len, at: at.clone() }), len)
-        }
-    };
+    let file = std::fs::File::open(path)?;
+    let len = file.metadata()?.len().max(1);
+    let source = Box::new(Counted { file, len, at: at.clone() });
     let mss = MediaSourceStream::new(source, MediaSourceStreamOptions::default());
     let mut hint = Hint::new();
     if let Some(ext) = path.extension().and_then(|e| e.to_str()) {
@@ -440,7 +435,7 @@ fn best_stereo(audio: &[f32], from: u32, to: u32) -> Result<Vec<f32>, MediaError
     Ok(out)
 }
 
-/// [`resample_stereo`] in one of REAPER's render resample modes: point sampling, linear (with
+/// [`resample_stereo`] in one of the render resample modes: point sampling, linear (with
 /// an IIR filter against aliasing once or twice), a windowed sinc of a given length, or the
 /// band limited FFT resampler for `Best`.
 pub fn resample_stereo_with(audio: &[f32], from: u32, to: u32, quality: daw_core::render::Resample) -> Result<Vec<f32>, MediaError> {

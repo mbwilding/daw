@@ -4,12 +4,11 @@
 static ALLOC: assert_no_alloc::AllocDisabler = assert_no_alloc::AllocDisabler;
 
 mod builtins;
-mod cab_irs;
 mod channels;
 mod golden;
 mod lanes;
 mod plugins;
-mod reaper;
+mod rpp;
 mod sends;
 mod stretch;
 mod tracks;

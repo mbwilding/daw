@@ -45,7 +45,7 @@ pub struct Doc {
     pub edit: TextEdit,
     /// What the file held when it was opened or last saved.
     pub saved: String,
-    /// One of REAPER's own: saving writes a copy into the app's folder instead.
+    /// Saving a read-only effect writes a copy into the app's folder.
     pub read_only: bool,
     /// Counts changes to the text.
     pub rev: u64,
@@ -379,7 +379,7 @@ impl State {
     }
 
     /// Whether Ctrl+S saves the open code rather than the project: the code tab is showing
-    /// with a file in it, as the focused editor owns its save in REAPER.
+    /// with a file in it. The focused editor handles Save.
     pub fn code_owns_save(&self) -> bool {
         !self.code.docs.is_empty() && self.panel_shown(Dock::Code)
     }
@@ -421,7 +421,7 @@ impl State {
     pub fn save_code(&mut self) {
         let Some(d) = self.code.doc() else { return };
         if d.read_only {
-            self.notice = Some(format!("{} is one of REAPER's own, so it opens read only: save a copy to change it", d.name()));
+            self.notice = Some(format!("{} is an installed effect and opens read only: save a copy to change it", d.name()));
             return;
         }
         let (path, text) = (d.path.clone(), d.edit.text.clone());
@@ -469,7 +469,7 @@ impl State {
             .collect()
     }
 
-    /// Write one of REAPER's effects, as edited, into the app's own folder and carry on there.
+    /// Write one of the effects, as edited, into the app's own folder and carry on there.
     pub fn save_code_copy(&mut self) {
         let Some(d) = self.code.doc() else { return };
         let Some(to) = copy_target(&d.path) else {

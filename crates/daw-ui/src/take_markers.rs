@@ -1,4 +1,4 @@
-//! Take markers, as REAPER's: marks inside a take, at moments of its source, so they move with
+//! Take markers: marks inside a take, at moments of its source, so they move with
 //! its sound. Added at the edit cursor (or play position) on the selected items, dragged along
 //! the item, renamed with a double click and deleted from their right click menu.
 
@@ -8,7 +8,7 @@ use daw_core::project::TakeMarker;
 
 impl State {
     /// Add a take marker at the play position or edit cursor to the playing take of each
-    /// selected item it falls in, as REAPER's "Take markers: Add take marker at play position
+    /// selected item it falls in, as the "Take markers: Add take marker at play position
     /// or edit cursor".
     pub fn add_take_marker(&mut self) {
         let at = self.now();

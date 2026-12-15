@@ -42,7 +42,7 @@ impl Link {
     }
 }
 
-/// Put a copy of `chain` after the slots of `to`, as Reaper does when an FX chain is dragged onto
+/// Put a copy of `chain` after the slots of `to`, as when dragging a chain onto
 /// another track: its slots take ids `to` hasn't used, keeping their links to each other, and
 /// what heard the chain's input hears the end of `to` instead.
 pub fn append(to: &mut Vec<FxSlot>, chain: &[FxSlot]) {

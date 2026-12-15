@@ -1,9 +1,9 @@
-//! Track channel counts and the channel pairs routes take from and land on, as Reaper's
+//! Track channel counts and the channel pairs routes take from and land on, encoded by
 //! `I_NCHAN`, `I_SRCCHAN` and `I_DSTCHAN`. Pairs count from 0: pair 0 is channels 1 and 2.
 
 use serde::{Deserialize, Serialize};
 
-/// The most channels a track carries, as REAPER's 128.
+/// The most channels a track carries.
 pub const MAX_CHANNELS: u8 = 128;
 
 /// The most channel pairs a track carries.
@@ -212,7 +212,7 @@ impl schemars::JsonSchema for ChanMap {
     }
 }
 
-/// An effect's pin connector, as Reaper's: which of the channels it sits on feed each of its
+/// An effect's pin connector: which of the channels it sits on feed each of its
 /// input pins, and which channels each output pin plays to. A channel no output pin plays to
 /// passes it by.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize, schemars::JsonSchema)]

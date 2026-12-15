@@ -1,4 +1,4 @@
-//! A plugin's own editor inside the FX panel, as REAPER's FX chain shows it: a native window the
+//! A plugin's own editor inside the FX panel, as the FX chain shows it: a native window the
 //! plugin draws in, kept over the panel's place for it and hidden whenever that isn't showing.
 //! Double-clicking moves the editor to its own window. Closing it brings it back.
 

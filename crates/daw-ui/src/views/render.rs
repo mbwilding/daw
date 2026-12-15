@@ -17,7 +17,7 @@ pub enum Stems {
     All,
 }
 
-/// What a render takes its sound from, as REAPER's render source.
+/// Audio source for a render.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Source {
     Master,
@@ -106,7 +106,7 @@ impl State {
         tx.focus("render-name", true);
     }
 
-    /// Fill the dialog's video size and frame rate from `from`, as REAPER's menu does.
+    /// Set the dialog's video size and frame rate from `from`.
     fn video_from(&mut self, from: crate::video::VideoFrom) {
         let Some((size, fps)) = crate::video::video_from(&self.project, self.cursor, from) else {
             self.notice = Some(match from {
@@ -254,10 +254,10 @@ fn video_fields(v: &VideoSpec) -> [rune_ui::TextEdit; 3] {
 /// The video kbit/s the dialog offers besides picking one from the size.
 const VIDEO_KBPS: [u32; 7] = [1000, 2000, 4000, 8000, 12_000, 20_000, 40_000];
 
-/// The quality factors the dialog offers for H.264, AV1 and Motion JPEG, REAPER's 95 % among them.
+/// The quality factors the dialog offers for H.264, AV1 and Motion JPEG, the 95 % among them.
 const VIDEO_QUALITY: [u8; 9] = [100, 95, 90, 85, 80, 70, 60, 50, 30];
 
-/// The video section: size and frame rate fields, REAPER's menu of sizes, rates and where to
+/// The video section: size and frame rate fields, the menu of sizes, rates and where to
 /// take them from, the aspect ratio, codec and bit rate, the sound's codec and bit rate, and a
 /// GIF's transparency and low bits.
 fn video_section(s: &State, spec: &RenderSpec) -> El {
@@ -670,7 +670,7 @@ fn bounds_column(s: &State, d: &RenderDialog) -> El {
         }, !p.markers.is_empty()))
 }
 
-/// The channel counts a matrix cell can force, as REAPER's matrix offers them.
+/// Channel counts a render matrix cell can force.
 const MATRIX_CHANNELS: [(u16, &str); 6] = [(1, "Mono"), (2, "Stereo"), (4, "4 channels"), (6, "6 channels"), (8, "8 channels"), (16, "16 channels")];
 
 /// Thresholds silence is trimmed below, in dBFS.
@@ -1011,7 +1011,7 @@ mod tests {
         rt.update(|s, tx| s.open_render_dialog(tx));
         rt.frame(0.1);
         assert!(!rt.elements().iter().any(|e| e.key.as_deref() == Some("render-video-width")), "no video settings for WAV");
-        assert_eq!(rt.state.render_video.each_ref().map(|t| t.text.clone()), ["1920", "1080", "30"], "REAPER's defaults");
+        assert_eq!(rt.state.render_video.each_ref().map(|t| t.text.clone()), ["1920", "1080", "30"], "the defaults");
         rt.update(|s, _| s.render_dialog.as_mut().unwrap().spec.format = RenderFormat::Mkv);
         rt.frame(0.2);
         crate::cursor::rect(&rt, "render-video-width");
@@ -1021,7 +1021,7 @@ mod tests {
             s.render_dialog.as_mut().unwrap().spec.video.keep_aspect = false;
         });
         let (spec, path) = rt.state.render_choice().unwrap();
-        assert_eq!((spec.video.width, spec.video.height, spec.video.fps, spec.video.keep_aspect), (1280, 720, 29.97, false), "a comma reads as a decimal point, as in REAPER");
+        assert_eq!((spec.video.width, spec.video.height, spec.video.fps, spec.video.keep_aspect), (1280, 720, 29.97, false), "a comma reads as a decimal point");
         assert_eq!(path.extension().and_then(|e| e.to_str()), Some("mkv"));
         rt.update(|s, _| {
             s.project.video.size = Some((800, 600));
@@ -1075,7 +1075,7 @@ mod tests {
         crate::cursor::rect(&rt, "render-video-kbps");
         rt.update(|s, _| s.render_dialog.as_mut().unwrap().spec.video.quality = Some(95));
         rt.frame(0.3);
-        assert!(!rt.elements().iter().any(|e| e.key.as_deref() == Some("render-video-kbps")), "REAPER's quality factor takes the place of the bit rate");
+        assert!(!rt.elements().iter().any(|e| e.key.as_deref() == Some("render-video-kbps")), "the quality factor takes the place of the bit rate");
         let (spec, path) = rt.state.render_choice().unwrap();
         assert_eq!((spec.format, spec.video.quality, path.extension().and_then(|e| e.to_str())), (RenderFormat::Avi, Some(95), Some("avi")));
     }

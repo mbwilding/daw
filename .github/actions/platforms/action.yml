@@ -1,0 +1,26 @@
+name: Supported platforms
+description: Produce the same native runner and artifact matrix for checks and releases.
+
+outputs:
+  matrix:
+    description: Platforms to build, as a JSON matrix.
+    value: ${{ steps.targets.outputs.matrix }}
+
+runs:
+  using: composite
+  steps:
+    - name: Define supported runners and artifacts
+      id: targets
+      shell: bash
+      run: |
+        jq -r '"matrix=" + tojson' <<'JSON' >> "$GITHUB_OUTPUT"
+        {
+          "include": [
+            { "name": "Windows x64",   "os": "windows-latest",   "asset": "windows-x64" },
+            { "name": "Windows arm64", "os": "windows-11-arm",   "asset": "windows-arm64" },
+            { "name": "macOS arm64",   "os": "macos-latest",     "asset": "macos-arm64" },
+            { "name": "Linux x64",     "os": "ubuntu-24.04",     "asset": "linux-x64" },
+            { "name": "Linux arm64",   "os": "ubuntu-24.04-arm", "asset": "linux-arm64" }
+          ]
+        }
+        JSON

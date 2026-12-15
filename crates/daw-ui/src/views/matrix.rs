@@ -1,4 +1,4 @@
-//! The routing matrix, as Reaper's: every track down the side sending to every track across the
+//! The routing matrix: every track down the side sending to every track across the
 //! top, then its folder or the master and the device outputs. A click adds or takes away a send,
 //! the parent send or an output.
 

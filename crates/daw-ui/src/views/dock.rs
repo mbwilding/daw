@@ -310,7 +310,7 @@ pub fn body(s: &State, panel: Dock, mixer_geo: mixer::Geo) -> El {
 }
 
 /// The Video panel: the picture at the playhead, keeping its aspect ratio or stretched as
-/// REAPER's video window's options say, which its right click menu holds.
+/// the video window's context menu specifies.
 pub(crate) fn video(s: &State, floating: bool, full: bool) -> El {
     let picture = match &s.video.showing {
         Some(_) if s.settings.video_stretch => el().w_full().h_full().pixels(&s.video.pixels),

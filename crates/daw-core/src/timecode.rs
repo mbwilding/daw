@@ -1,9 +1,9 @@
-//! The project's frame rate and timecode, as REAPER's: a whole number of frames a second, or
+//! The project's frame rate and timecode: a whole number of frames a second, or
 //! that number slowed by 1000/1001 counted with drop frames or without.
 
 use serde::{Deserialize, Serialize};
 
-/// The video frame rate timecode and frame counts use, as REAPER's project frame rate
+/// The video frame rate used for timecode and frame counts
 /// (`TIMEMODE`'s fourth and fifth fields).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct FrameRate {
@@ -34,7 +34,7 @@ impl Default for FrameRate {
     }
 }
 
-/// The rates REAPER's project settings offer, in its order.
+/// Project frame rates in menu order.
 pub const RATES: [FrameRate; 10] = [
     FrameRate { base: 24, pulldown: Pulldown::NonDrop },
     FrameRate { base: 24, pulldown: Pulldown::None },
@@ -48,7 +48,7 @@ pub const RATES: [FrameRate; 10] = [
     FrameRate { base: 75, pulldown: Pulldown::None },
 ];
 
-/// Frame numbers skipped at each minute in drop frame timecode, which REAPER keeps at two
+/// Frame numbers skipped at each minute in drop frame timecode, fixed at two
 /// whatever the rate, though it skips them as often as the rate's drift calls for.
 const DROPPED: u64 = 2;
 
@@ -74,7 +74,7 @@ impl FrameRate {
         if self.pulldown == Pulldown::None { base } else { base * 1000.0 / 1001.0 }
     }
 
-    /// As REAPER names it: 30, 29.97DF, 29.97ND, 23.976.
+    /// Frame rate label, e.g. 30, 29.97DF, 29.97ND, 23.976.
     pub fn label(self) -> String {
         let fps = self.fps();
         let short = |digits: usize| {
@@ -118,7 +118,7 @@ impl FrameRate {
         Some(FrameRate { base: base.clamp(1.0, Self::MAX as f64) as u16, pulldown })
     }
 
-    /// The frame `secs` falls in, counted from zero, as REAPER's absolute frames.
+    /// The frame `secs` falls in, counted from zero.
     pub fn frames(self, secs: f64) -> i64 {
         (secs * self.fps() + 1e-6).floor() as i64
     }
@@ -139,7 +139,7 @@ impl FrameRate {
         (f / (base * 3600), f / (base * 60) % 60, f / base % 60, f % base)
     }
 
-    /// Timecode at `secs` with `sep` between its parts, as REAPER writes it: hours to two
+    /// Timecode at `secs` with `sep` between its parts: hours to two
     /// digits, or as many as they take in drop frame.
     pub fn timecode(self, secs: f64, sep: char) -> String {
         let (h, m, s, f) = self.hmsf(secs);
@@ -147,7 +147,7 @@ impl FrameRate {
     }
 }
 
-/// How a time is shown, as REAPER's time units past measures and beats.
+/// How a time is shown.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum TimeUnit {
@@ -210,7 +210,7 @@ mod tests {
     }
 
     #[test]
-    fn timecode_and_frames_match_what_reaper_shows() {
+    fn timecode_and_frames_match_what_rpp_shows() {
         let cases = [
             (rate(30, Pulldown::None), ["01:01:01:15", "00:10:00:00", "00:01:00:00", "00:00:59:29"], 30),
             (rate(30, Pulldown::Drop), ["1:01:01:15", "0:10:00:00", "0:00:59:28", "0:00:59:27"], 29),
@@ -228,11 +228,11 @@ mod tests {
             assert_eq!(r.frames(1.0), second, "{}", r.label());
         }
         let r = rate(30, Pulldown::None);
-        assert_eq!((r.frames(0.99), r.frames(2.3), r.frames(1.31)), (29, 69, 39), "floored, as REAPER counts them");
+        assert_eq!((r.frames(0.99), r.frames(2.3), r.frames(1.31)), (29, 69, 39), "floored, as the host counts them");
     }
 
     #[test]
-    fn names_follow_reapers_list_and_parse_back() {
+    fn names_follow_rpp_list_and_parse_back() {
         let names: Vec<String> = RATES.iter().map(|r| r.label()).collect();
         assert_eq!(names, ["23.976", "24", "25", "29.97DF", "29.97ND", "30", "48", "50", "60", "75"]);
         for r in RATES {

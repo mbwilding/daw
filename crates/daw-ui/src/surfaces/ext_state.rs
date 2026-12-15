@@ -1,6 +1,6 @@
-//! REAPER's extended state: values a page or script keeps by section and key, for as long as
-//! the app runs, and across restarts when asked (REAPER's `reaper-extstate.ini`, ours
-//! `extstate.yaml` in the app's data folder).
+//! Pages and scripts store values by section and key during a session.
+//! Persistent values survive restarts in `extstate.yaml` in the
+//! application data directory.
 
 use std::collections::BTreeMap;
 

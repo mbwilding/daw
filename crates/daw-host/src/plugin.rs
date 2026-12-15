@@ -428,7 +428,7 @@ impl Plugin {
     /// Start processing at a sample rate, for blocks of up to `max_frames`, with a main bus
     /// as wide as a track of `channels` where the plugin takes it, and narrower, down to
     /// stereo, where it doesn't. The channels it leaves pass through.
-    /// Tell the plugin it's rendering offline rather than playing live, as REAPER does, so it
+    /// Tell the plugin it's rendering offline rather than playing live, so it
     /// waits for what it reads from disk. Takes effect when it next starts processing.
     pub fn set_offline(&mut self, on: bool) {
         if self.offline != on {

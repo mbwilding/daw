@@ -1,4 +1,4 @@
-//! REAPER's CC lane LFO window (the CC lane menu's LFO…, Apply LFO to last touched CC lane):
+//! CC lane LFO window, opened from the lane menu or the last touched lane:
 //! a wave drawn as controller points across the time selection or the whole item, redrawn as
 //! each control moves, kept as one undo step by OK and taken back by Cancel.
 

@@ -141,6 +141,8 @@ impl Mic {
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(default)]
 pub struct Cab {
+    /// Generate a response from the speaker and mic when no IR file is loaded.
+    pub synthetic: bool,
     pub speaker: Speaker,
     pub mic: Mic,
     /// A closed back: tighter lows with a resonant thump; open, looser and airier.
@@ -164,7 +166,7 @@ pub struct Cab {
 
 impl Default for Cab {
     fn default() -> Self {
-        Cab { speaker: Speaker::British25, mic: Mic::Dynamic, closed: true, position: 0.3, distance: 2.0, angle: 0.0, room: 0.0, thump_db: 0.0, low_cut: 20.0, high_cut: 20_000.0, output_db: 0.0, mix: 1.0 }
+        Cab { synthetic: false, speaker: Speaker::British25, mic: Mic::Dynamic, closed: true, position: 0.3, distance: 2.0, angle: 0.0, room: 0.0, thump_db: 0.0, low_cut: 20.0, high_cut: 20_000.0, output_db: 0.0, mix: 1.0 }
     }
 }
 
@@ -180,7 +182,7 @@ impl Cab {
     pub fn shaping(&self) -> u32 {
         use std::hash::{Hash, Hasher};
         let mut h = std::collections::hash_map::DefaultHasher::new();
-        (self.speaker, self.mic, self.closed).hash(&mut h);
+        (self.synthetic, self.speaker, self.mic, self.closed).hash(&mut h);
         for v in [self.position, self.distance, self.angle, self.room, self.thump_db] {
             v.to_bits().hash(&mut h);
         }

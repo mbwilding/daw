@@ -22,10 +22,10 @@ pub enum Edit {
     Lanes { id: TrackId, on: bool },
     SetMidiOut { id: TrackId, out: Option<crate::project::MidiOut> },
     SetInput { id: TrackId, input: Input },
-    /// How an armed track records, as REAPER's record modes.
+    /// How an armed track records.
     SetRecordMode { id: TrackId, mode: crate::project::RecordMode },
     Rename { id: TrackId, name: String },
-    /// A track's custom color, or none to draw it in the theme's, as REAPER's track color.
+    /// A track's custom color, or none to use the theme color.
     Color { id: TrackId, color: Option<Rgb>, #[serde(default)] independent: bool },
     Parent { id: TrackId, parent: Option<TrackId> },
     Collapse { id: TrackId, on: bool },
@@ -50,11 +50,11 @@ pub enum Edit {
     /// track's input effects (`TrackId::input_chain`, the track's id with bit 61 set), here and
     /// wherever an edit takes a chain's owner.
     SetFx { owner: Option<TrackId>, fx: Vec<crate::project::FxSlot> },
-    /// Oversample a whole chain as one, as REAPER 7's chain oversampling: its sound goes up
+    /// Oversample a whole chain as one: its sound goes up
     /// once before the first effect, every effect runs at the higher rate, and it comes down
     /// once after the last. The owner is as [`Edit::SetFx`] names it.
     ChainOversample { owner: Option<TrackId>, oversample: crate::fx::Oversampling },
-    /// How a chain's plugin delay is made up for, as REAPER's "Chain PDC mode". The owner is
+    /// How a chain's plugin delay is made up for. The owner is
     /// as [`Edit::SetFx`] names it.
     ChainPdc { owner: Option<TrackId>, mode: crate::container::PdcMode },
     /// Bypass a track or master chain while retaining the individual insert switches.
@@ -177,8 +177,7 @@ pub enum Edit {
     MasterAutoMode { mode: crate::automation::Mode },
     /// Show or hide the master's automation lanes under its row in the arrange view.
     MasterShowAutomation { on: bool },
-    /// Show or hide the master in the arrange view's track panel, as REAPER's View > Master
-    /// track.
+    /// Show or hide the master in the arrange view's track panel.
     MasterShowInArrange { on: bool },
     /// Show or hide the master's strip in the mixer.
     MasterShowInMixer { on: bool },
@@ -188,7 +187,7 @@ pub enum Edit {
     /// master's, for a track with no folder). Either past what its track carries raises that
     /// track's channels, or the master's.
     ParentChannels { id: TrackId, chans: crate::chans::Chans },
-    /// How many channels the master carries: even, from 2 to 128, as REAPER's `MASTER_NCH`.
+    /// How many channels the master carries: even, from 2 to 128.
     MasterChannels { channels: u8 },
     /// Seconds a track's items and MIDI play early (below 0) or late.
     PlayOffset { id: TrackId, secs: f64 },
@@ -197,7 +196,7 @@ pub enum Edit {
     /// Replace the names a track gives its MIDI notes.
     NoteNames { id: TrackId, names: Vec<crate::note_names::NoteName> },
     /// The rows of a track's custom note row view in the MIDI editor, note numbers bottom up,
-    /// as REAPER's custom note order. Empty shows every row.
+    /// in custom order. Empty shows every row.
     NoteOrder { id: TrackId, order: Vec<u8> },
     /// The notes kept with the project.
     ProjectNotes { notes: String },
@@ -205,7 +204,7 @@ pub enum Edit {
     ProjectRate { rate: Option<u32> },
     /// Whether overlapping items crossfade over their overlap.
     AutoCrossfade { on: bool },
-    /// Put items, by id, in item group `group`, as REAPER's Group items, so they pick, move and
+    /// Put items, by id, in item group `group`, so they pick, move and
     /// trim together; 0 takes them out of their groups. A new group's number is any unused one
     /// (get_state's next_id).
     GroupItems { ids: Vec<ItemId>, group: u64 },
@@ -220,7 +219,7 @@ pub enum Edit {
     /// second, with `pulldown` "drop" for drop frame or "non_drop" for non drop at 1000/1001
     /// (29.97DF, 29.97ND, 23.976).
     FrameRate { rate: crate::FrameRate },
-    /// The project's video settings, as REAPER's: the preferred video size (width and
+    /// The project's video settings: the preferred video size (width and
     /// height, none unset), whether higher tracks' pictures cover lower ones, and whether
     /// pictures and the output are resized to the preferred size, letterboxed or stretched.
     ProjectVideo { video: crate::video::ProjectVideo },
@@ -559,7 +558,7 @@ impl Edit {
     }
 
     /// How deep track `id` dropped at `gap` among the shown tracks can sit: the least, where it
-    /// goes by itself, and the most, as REAPER lets a drag sideways choose. Going one deeper
+    /// goes by itself, and the most. Going one deeper
     /// than the track above puts it in that track, making it a folder.
     pub fn nest_range(project: &Project, id: TrackId, gap: usize) -> (usize, usize, usize) {
         let (above, below) = Self::neighbors(project, id, gap);
@@ -769,7 +768,7 @@ impl Edit {
         Some(Edit::Batch(edits))
     }
 
-    /// Copy tracks `ids` to right after the last of them, as Reaper's Duplicate tracks: each
+    /// Copy tracks `ids` to right after the last of them: each
     /// copy keeps its items, effects and sends, and a copy whose folder was copied too goes in
     /// that folder's copy. Returns the edit and the copies' ids, in order.
     pub fn duplicate_tracks(p: &Project, ids: &[TrackId]) -> Option<(Edit, Vec<TrackId>)> {
@@ -1679,7 +1678,7 @@ mod tests {
     }
 
     #[test]
-    fn an_instrument_turns_a_track_on_the_default_input_to_midi_as_reaper_does() {
+    fn an_instrument_turns_a_track_on_the_default_input_to_midi() {
         use crate::project::{FxSlot, Input};
         let mut p = with_tracks(2);
         let (a, b) = (p.tracks[0].id, p.tracks[1].id);

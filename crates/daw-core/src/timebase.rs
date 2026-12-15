@@ -1,4 +1,4 @@
-//! What a tempo change does to what sits on the timeline, as Reaper's timebase: items,
+//! What a tempo change does to what sits on the timeline: items,
 //! automation, markers, regions, later tempo points and the edit cursor keep their time, or
 //! keep their beats.
 
@@ -10,13 +10,12 @@ use serde::{Deserialize, Serialize};
 #[serde(rename_all = "snake_case")]
 pub enum Timebase {
     /// Stays at its time in seconds: audio never stretches when the tempo changes. The default,
-    /// where Reaper's is [`Timebase::BeatsStretch`].
+    /// unlike [`Timebase::BeatsStretch`].
     #[default]
     Time,
     /// Its start stays on its beat; how long it lasts in seconds and how it sounds don't change.
     Beats,
-    /// Stays on its beats from start to end, its rate changed to fit, as Reaper's "Beats
-    /// (position, length, rate)".
+    /// Stays on its beats from start to end, its rate changed to fit.
     BeatsStretch,
     /// As [`Timebase::BeatsStretch`], with stretch markers where the tempo changes inside it, so
     /// each part keeps its own beats.
@@ -99,7 +98,7 @@ impl Project {
     }
 
     /// Whether the edit cursor, the stopped play position and the time selection keep their
-    /// beats when the tempo changes, as Reaper's "playback position follows project timebase":
+    /// beats when the tempo changes:
     /// the project's choice, or on when its timebase is a beats one.
     pub fn follows_tempo(&self) -> bool {
         self.follow_tempo.unwrap_or(self.timebase != Timebase::Time)

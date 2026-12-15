@@ -9,7 +9,7 @@ pub struct Source {
     pub read: fn(&Path) -> Result<Vec<Choice>, String>,
 }
 
-pub const SOURCES: &[Source] = &[Source { name: "REAPER", detect: reaper_path, read: reaper }];
+pub const SOURCES: &[Source] = &[Source { name: "INI profile", detect: settings_path, read: read_profile }];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
@@ -68,7 +68,7 @@ impl Choice {
     }
 }
 
-fn reaper_path() -> Option<PathBuf> {
+fn settings_path() -> Option<PathBuf> {
     let env = |k| std::env::var_os(k).filter(|s| !s.is_empty()).map(PathBuf::from);
     let base = if cfg!(windows) {
         env("APPDATA")?
@@ -92,7 +92,7 @@ fn expand(value: &str) -> String {
     result
 }
 
-fn reaper(path: &Path) -> Result<Vec<Choice>, String> {
+fn read_profile(path: &Path) -> Result<Vec<Choice>, String> {
     let text = std::fs::read_to_string(path).map_err(|e| format!("Could not read {}: {e}", path.display()))?;
     let mut section = String::new();
     let mut folders = Vec::new();
@@ -141,10 +141,10 @@ fn reaper(path: &Path) -> Result<Vec<Choice>, String> {
         }
     }
     if cfg!(windows) {
-        choices.extend(crate::audio_import::reaper(&text).into_iter().map(|a| Choice { kind: Kind::Audio, value: Value::Audio(a), selected: true }));
+        choices.extend(crate::audio_import::read_profile(&text).into_iter().map(|a| Choice { kind: Kind::Audio, value: Value::Audio(a), selected: true }));
     }
     if let Ok(data) = std::fs::read(path.with_file_name("reaper-kb.ini")) {
-        choices.extend(crate::key_import::reaper(&String::from_utf8_lossy(&data)).into_iter().map(|(id, key)| Choice {
+        choices.extend(crate::key_import::read_profile(&String::from_utf8_lossy(&data)).into_iter().map(|(id, key)| Choice {
             kind: Kind::Shortcut, value: Value::Shortcut(id, key), selected: true,
         }));
     }
@@ -167,7 +167,7 @@ fn saved_chains(root: &Path) -> Vec<PathBuf> {
             let path = entry.path();
             if kind.is_dir() {
                 dirs.push(path);
-            } else if kind.is_file() && path.extension().is_some_and(|e| e.eq_ignore_ascii_case(daw_core::fx_chain_file::REAPER_EXTENSION)) {
+            } else if kind.is_file() && path.extension().is_some_and(|e| e.eq_ignore_ascii_case(daw_core::fx_chain_file::RFXCHAIN_EXTENSION)) {
                 files.push(path);
             }
         }
@@ -203,12 +203,12 @@ fn copy_chain(source: &Path, file: &Path, target: &Path) -> Result<bool, String>
     use std::{fs, io::{ErrorKind, Write}, path::Component};
     let relative = file.strip_prefix(source).map_err(|e| e.to_string())?;
     if !relative.components().all(|c| matches!(c, Component::Normal(_)))
-        || !file.extension().is_some_and(|e| e.eq_ignore_ascii_case(daw_core::fx_chain_file::REAPER_EXTENSION))
+        || !file.extension().is_some_and(|e| e.eq_ignore_ascii_case(daw_core::fx_chain_file::RFXCHAIN_EXTENSION))
         || file.is_symlink() || !file.is_file() {
         return Err("Invalid saved chain path".into());
     }
     let text = fs::read_to_string(file).map_err(|e| e.to_string())?;
-    if daw_core::fx_chain_file::read_reaper(&text)?.is_empty() {
+    if daw_core::fx_chain_file::read_rfxchain(&text)?.is_empty() {
         return Err("No supported effects".into());
     }
     let dest = target.join(relative);
@@ -254,7 +254,7 @@ mod tests {
         }
         fs::write(src.join("broken.RfxChain"), "no effects").unwrap();
         fs::write(src.join("readme.txt"), chain).unwrap();
-        let mut choices = reaper(&ini).unwrap();
+        let mut choices = read_profile(&ini).unwrap();
         assert_eq!(choices.len(), 4);
         assert!(choices.iter().all(|c| c.selected && c.kind == Kind::FxChain));
         assert!(!target.exists());
@@ -281,7 +281,7 @@ mod tests {
         let root = d.path().display();
         let ini = format!("\u{feff}[REAPER]\nvstpath64={root}/One;{root}/Two;{root}/One;relative\nclap_path_win64={root}/Clap\n[Recent]\nrecent02={root}/old.rpp\nrecent01={root}/new.RPP\nrecent03={root}/ignored.txt\n");
         std::fs::write(&file, &ini).unwrap();
-        let mut choices = reaper(&file).unwrap();
+        let mut choices = read_profile(&file).unwrap();
         assert_eq!(choices.len(), 5);
         assert!(choices.iter().all(|c| c.selected));
         choices[1].selected = false;

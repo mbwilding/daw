@@ -1,7 +1,7 @@
-//! Click sources, as REAPER's Insert > Click source: an item of metronome clicks along the
-//! tempo map that plays through its track into the mix, unlike the metronome, which goes
-//! straight to the output. Its settings are REAPER's click source properties, in the item's
-//! properties window.
+//! Click sources follow the tempo map and play through their track into the mix.
+//! The transport metronome goes directly to the output.
+//! Change a click source's settings in its item properties
+//! window.
 
 use crate::app::State;
 use crate::kit::{self, Gesture};
@@ -15,13 +15,13 @@ use daw_core::{Edit, Item, Source};
 use rune_ui::{Color, El, PopupMenu, Shape, Tx, col, row, text};
 use std::hash::{Hash, Hasher};
 
-/// How long a click source lasts when there's no time selection, as REAPER's.
+/// How long a click source lasts when there's no time selection.
 pub const DEFAULT_SECS: f64 = 10.0;
 
 impl State {
     /// Insert a click source on the selected track across the time selection, or ten seconds
     /// from the edit cursor without one, sounding as the metronome does, then move the cursor
-    /// to its end, as REAPER does.
+    /// to its end.
     pub fn insert_click_source(&mut self) {
         if self.project.tracks.is_empty() {
             self.add_track();
@@ -75,7 +75,7 @@ pub fn key(c: &ClickSource) -> u64 {
 }
 
 /// A tick for each click of `item` within `visible` of its `w` points, the sound A clicks
-/// full height and the rest half, as REAPER draws a click source.
+/// full height and the rest at half height.
 pub fn ticks(item: &Item, c: &ClickSource, tempo: &daw_core::Tempo, (w, h): (f32, f32), (a, b): (f32, f32), color: Color) -> Shape {
     let mut sh = Shape::new();
     let map = daw_core::TempoMap::new(tempo.clone());
@@ -161,7 +161,7 @@ fn picker<T: Copy + PartialEq + 'static>(key: &str, all: &'static [T], now: T, n
     })
 }
 
-/// REAPER's click source properties for `item`'s click source `c`.
+/// Click source properties for source `c` in `item`.
 pub fn properties(s: &State, item: &Item, c: &ClickSource) -> El {
     let follow = picker("click-follow", &ClickFollow::ALL, c.follow, ClickFollow::label, 330.0, |c, f| c.follow = f);
     let own = (c.follow == ClickFollow::Own).then(|| {
@@ -215,7 +215,7 @@ pub fn properties(s: &State, item: &Item, c: &ClickSource) -> El {
         };
         row().w_full().gap(8.0).center_y().child(text(letter.to_string()).font(BODY).color(TEXT_2()).w(14.0)).child(pitch).child(sample)
     }));
-    let metronome = kit::text_button("click-from-metronome", "Use the metronome's sounds", None).help("Take the metronome's pitches, samples, tone and volume, as REAPER's \"use project metronome samples/frequencies\"").on_press(|s: &mut State| {
+    let metronome = kit::text_button("click-from-metronome", "Use the metronome's sounds", None).help("Take the metronome's pitches, samples, tone and volume, as the \"use project metronome samples/frequencies\"").on_press(|s: &mut State| {
         let m = ClickSource::from_metronome(&s.settings.metronome);
         s.change_click("Click sounds", Gesture::Step, |c| {
             c.sounds[..2].clone_from_slice(&m.sounds[..2]);
@@ -254,7 +254,7 @@ mod tests {
         assert!((item.position - 2.0).abs() < 1e-9 && (item.length - 4.0).abs() < 1e-9 && item.looped);
         assert_eq!(item.take().unwrap().name, "Click source");
         assert_eq!(s.history.undo_label(), Some("Insert click source"));
-        assert!((s.cursor - 6.0).abs() < 1e-9, "the cursor moves to its end, as REAPER's");
+        assert!((s.cursor - 6.0).abs() < 1e-9, "the cursor moves to its end");
         let c = item.click_source().unwrap();
         assert_eq!((c.sounds[0].pitch_hz, c.sounds[1].pitch_hz), (s.settings.metronome.accent.pitch_hz, s.settings.metronome.beat.pitch_hz), "it sounds as the metronome does");
         s.selection = None;

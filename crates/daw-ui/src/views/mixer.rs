@@ -1213,7 +1213,7 @@ mod tests {
     }
 
     #[test]
-    fn mixer_switches_follow_reaper_slots_without_opening_or_removing_them() {
+    fn mixer_switches_follow_rpp_slots_without_opening_or_removing_them() {
         let mut s = State::new();
         s.project = daw_core::rpp::read(r#"<REAPER_PROJECT
 <MASTERFXLIST

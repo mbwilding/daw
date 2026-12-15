@@ -127,7 +127,7 @@ impl State {
     }
 }
 
-/// Put `new` in `old`'s place, as REAPER's "Replace FX": it keeps the slot's id, where it sits
+/// Replace `old` with `new`, keeping the slot's ID, where it sits
 /// in the chain, its bypass, pins and wet.
 pub fn replace(old: &mut FxSlot, new: FxSlot) {
     let keep = std::mem::replace(old, new);
@@ -390,6 +390,9 @@ fn subtitle(s: &State, f: &FxSlot) -> Option<String> {
     }
     let stem = |p: &std::path::Path| p.file_stem().map(|n| n.to_string_lossy().into_owned());
     match &f.builtin {
+        Some(Builtin::Amp(_)) if f.model.as_deref().is_some_and(daw_core::builtin::is_builtin) => Some("Missing model".into()),
+        Some(Builtin::Cab(_)) if f.impulse.as_deref().is_some_and(daw_core::builtin::is_builtin) => Some("Missing IR".into()),
+        Some(Builtin::Cab(c)) if f.impulse.is_none() && !c.synthetic => Some("No IR".into()),
         Some(Builtin::Amp(_)) => Some(f.model.as_deref().and_then(stem).unwrap_or_else(|| "No model".into())),
         Some(Builtin::Cab(c)) => Some(f.impulse.as_deref().and_then(stem).unwrap_or_else(|| format!("{} · {}", c.speaker.name(), c.mic.name()))),
         _ if f.plugin.is_some() => Some(f.format.label().into()),
@@ -503,7 +506,7 @@ fn block(s: &State, g: &Grid, owner: Option<TrackId>, k: usize, f: &FxSlot, focu
         .children((g.tall && s.inactive_chain(owner).is_none()).then_some(meter))
         .on_press(move |s: &mut State| { s.routing = None; s.fx_focus = Some(k); })
         .focusable(true)
-        // Delete on a picked block removes it, as in REAPER's FX chain, not the arrange's items.
+        // Delete removes the selected block and leaves arranger items alone.
         .on_key(move |s: &mut State, e: &rune_ui::KeyEvent, tx: &mut Tx| {
             let plain = !e.mods.cmd && !e.mods.alt && !e.mods.ctrl && !e.mods.shift;
             if plain && matches!(e.key, rune_ui::Key::Delete | rune_ui::Key::Backspace) {
@@ -580,7 +583,7 @@ fn port(key: &str, color: Color, from: From, owner: Option<TrackId>) -> El {
         })
 }
 
-/// A block's right click menu, in the order of REAPER 7.86's FX chain menu, with what only a
+/// A block's right click menu, in the order of the FX chain menu, with what only a
 /// graph of blocks has beside it.
 fn block_menu(s: &mut State, owner: Option<TrackId>, k: usize, tx: &mut Tx) {
     if k >= s.chain(owner).len() {
@@ -1161,10 +1164,10 @@ mod tests {
     }
 
     #[test]
-    fn a_blocks_right_click_menu_follows_reapers_fx_chain_menu_and_renames_it() {
+    fn a_blocks_right_click_menu_follows_rpp_fx_chain_menu_and_renames_it() {
         let (mut rt, id) = right_click_cab();
         let items: Vec<String> = rt.elements().iter().filter_map(|e| e.key.as_deref()?.strip_prefix("popup-item-").map(str::to_owned)).collect();
-        assert_eq!(items[..5], ["add", "fx-replace", "fx-add-container", "fx-move-to-container", "duplicate"], "REAPER's order: {items:?}");
+        assert_eq!(items[..5], ["add", "fx-replace", "fx-add-container", "fx-move-to-container", "duplicate"], "the order: {items:?}");
         let at = |id: &str| items.iter().position(|i| i == id).unwrap();
         assert!(at("fx-copy") < at("fx-paste") && at("fx-paste") < at("fx-remove") && at("fx-bypass") < at("fx-offline") && at("fx-offline") < at("fx-rename"));
         let (x, y) = crate::cursor::middle(&rt, "popup-item-fx-rename");

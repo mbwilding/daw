@@ -62,7 +62,7 @@ impl Opt {
 }
 
 impl State {
-    /// Set the ripple editing mode, or step to the next with `None` as REAPER's Alt+P does.
+    /// Set the ripple editing mode or pass `None` to cycle modes like Alt+P.
     pub fn set_ripple(&mut self, mode: Option<Mode>) {
         let mode = mode.unwrap_or(self.project.ripple.mode.next());
         let ripple = Ripple { mode, ..self.project.ripple };
@@ -119,7 +119,7 @@ mod tests {
     }
 
     #[test]
-    fn the_toggle_cycles_like_reapers_and_each_mode_ripples_deletes_moves_and_trims() {
+    fn the_toggle_cycles_like_rpp_and_each_mode_ripples_deletes_moves_and_trims() {
         let mut rt = crate::cursor::window(State::new());
         rt.frame(0.0);
         let (a, b) = two_tracks(&mut rt.state);
@@ -130,7 +130,7 @@ mod tests {
         assert_eq!(rt.state.project.ripple.mode, Mode::AllTracks);
         let alt_p = rune_ui::KeyEvent { key: rune_ui::Key::Text("p".into()), mods: rune_ui::Mods { alt: true, ..Default::default() } };
         assert!(crate::app::on_key(&mut rt.state, &alt_p, &mut rune_ui::Tx::default()));
-        assert_eq!(rt.state.project.ripple.mode, Mode::Off, "Alt+P cycles, as REAPER's");
+        assert_eq!(rt.state.project.ripple.mode, Mode::Off, "Alt+P cycles");
         let s = &mut rt.state;
 
         run(s, Cmd::parse("ripple-per-track").unwrap());

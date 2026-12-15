@@ -1,5 +1,5 @@
 //! Where the app's panels are: the docked panel, the panels in windows of their own
-//! and where those windows sit, saved as named layouts as Reaper's screensets are.
+//! and where those windows sit, saved as named layouts.
 
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;

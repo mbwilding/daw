@@ -1,4 +1,4 @@
-//! Parameter modulation for any effect's parameters, plugins included, as REAPER's: a base
+//! Parameter modulation for any effect's parameters, plugins included: a base
 //! value moved by an LFO, by the level of the track's sound, and by another parameter it's
 //! linked to. Values run from 0 to 1 across the parameter's range.
 
@@ -35,8 +35,8 @@ pub enum Direction {
 }
 
 impl Direction {
-    /// REAPER's -1, 0 or 1.
-    pub fn from_reaper(v: f64) -> Direction {
+    /// Encoded as -1, 0 or 1.
+    pub fn from_rpp(v: f64) -> Direction {
         if v < -0.5 {
             Direction::Down
         } else if v > 0.5 {
@@ -72,8 +72,8 @@ pub enum LfoShape {
 impl LfoShape {
     pub const ALL: [LfoShape; 6] = [LfoShape::Sine, LfoShape::Square, LfoShape::SawDown, LfoShape::SawUp, LfoShape::Triangle, LfoShape::Random];
 
-    /// REAPER's shape number.
-    pub fn from_reaper(n: i64) -> LfoShape {
+    /// Shape number in the RPP file.
+    pub fn from_rpp(n: i64) -> LfoShape {
         LfoShape::ALL.get(n.clamp(0, 5) as usize).copied().unwrap_or_default()
     }
 

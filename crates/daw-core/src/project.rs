@@ -61,7 +61,7 @@ pub enum PluginFormat {
     Vst3,
     Au,
     Vst2,
-    /// A REAPER JS effect, by its path under an Effects folder.
+    /// A JS effect, by its path under an Effects folder.
     Js,
 }
 
@@ -126,8 +126,7 @@ pub struct FxSlot {
     /// The name of the preset it was last set from, shown beside its name.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub preset: String,
-    /// Its parameters moved by LFOs, the track's level and other parameters, as REAPER's
-    /// parameter modulation.
+    /// Parameter modulation by LFOs, the track's level and other parameters.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub mods: Vec<crate::param_mod::ParamMod>,
     /// When it plays at the output, the channels of its own feeding each of the output's. With
@@ -139,28 +138,27 @@ pub struct FxSlot {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pins: Option<crate::chans::Pins>,
     /// How many times the project's rate it runs at, its sound raised before it and brought
-    /// back down after, as REAPER's FX instance oversampling: off, or 2x to 16x.
+    /// back down after: off, or 2x to 16x.
     #[serde(default, skip_serializing_if = "crate::serde_util::is_default")]
     pub oversample: crate::fx::Oversampling,
-    /// The oversampling of the container it sits in, as REAPER 7's container oversampling: the
+    /// The oversampling of the container it sits in: the
     /// sound is raised once before the first effect of the container and brought down after
     /// the last, every effect between running at the higher rate. Slots side by side with the
     /// same value run as one container.
     #[serde(default, skip_serializing_if = "crate::serde_util::is_default")]
     pub container_oversample: crate::fx::Oversampling,
-    /// A chain of its own, as REAPER 7's FX containers: its effects run inside it, through its
+    /// A chain of its own: its effects run inside it, through its
     /// pins, wet and bypass.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub container: Option<Box<crate::container::Container>>,
-    /// Unloaded, keeping its settings, its sound passed by, as REAPER's "FX offline".
+    /// Unloaded, keeping its settings, its sound passed by.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub offline: bool,
     /// Stops running once what it hears and plays has been silent a while, and starts again
-    /// with the next sound, as REAPER's "Force auto-bypass on silence".
+    /// with the next sound.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub auto_bypass: bool,
-    /// Its editor shows in the track's row and in its mixer strip, as REAPER's "Show embedded
-    /// UI in TCP" and "in MCP".
+    /// Show the embedded editor in the track row and mixer strip.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub embed_tcp: bool,
     /// Controls exposed under the track header. External effects use host IDs.
@@ -180,8 +178,7 @@ impl FxSlot {
     }
 
     pub fn builtin(b: crate::fx::Builtin) -> Self {
-        let impulse = matches!(b, crate::fx::Builtin::Cab(_)).then(|| crate::builtin::DEFAULT_CAB_IR.into());
-        FxSlot { builtin: Some(b), impulse, ..Self::empty(b.kind().into(), PluginFormat::Builtin) }
+        FxSlot { builtin: Some(b), ..Self::empty(b.kind().into(), PluginFormat::Builtin) }
     }
 
     pub fn instrument(i: crate::instrument::Instrument) -> Self {
@@ -481,7 +478,7 @@ pub struct Cc {
     /// Its MIDI channel, 0 to 15.
     #[serde(default, skip_serializing_if = "crate::serde_util::is_default")]
     pub channel: u8,
-    /// How the value gets to the next one of its lane, as REAPER's CC shapes: square holds
+    /// How the value gets to the next one of its lane: square holds
     /// it, the others glide there.
     #[serde(default = "Cc::square", skip_serializing_if = "Cc::is_square")]
     pub shape: crate::curve::Shape,
@@ -565,7 +562,7 @@ impl Cc {
     }
 
     /// The values `cc[k]` sends on its way to the next event in its lane when its shape isn't
-    /// square, each beat a value changes, as REAPER plays and exports CC shapes.
+    /// square, each beat a value changes.
     pub fn glide(cc: &[Cc], k: usize) -> impl Iterator<Item = (f64, u8)> + '_ {
         let c = &cc[k];
         let next = (c.shape != crate::curve::Shape::Square).then(|| cc[k + 1..].iter().find(|n| n.same_lane(c))).flatten();
@@ -599,7 +596,7 @@ fn four() -> u32 {
     4
 }
 
-/// Which MIDI channels an item plays and where, as REAPER's MIDI item properties: only the
+/// Which MIDI channels an item plays and where: only the
 /// channels it lets through ("Only play channels"), each as it is or all moved onto one
 /// ("Send as channel").
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, schemars::JsonSchema)]
@@ -639,7 +636,7 @@ impl MidiChannel {
         MidiChannel { only: u16::MAX, send: Some(c & 0x0F) }
     }
 
-    /// From REAPER's `FILTER` (the channels played, a bit each) and `OUTCH` (the channel
+    /// From `FILTER` (the channels played, a bit each) and `OUTCH` (the channel
     /// sent on, from 1) lines of a MIDI source.
     pub fn from_rpp(filter: Option<i64>, send: Option<i64>) -> Self {
         MidiChannel { only: filter.map_or(u16::MAX, |f| (f & 0xFFFF) as u16), send: send.filter(|c| (1..=16).contains(c)).map(|c| (c - 1) as u8) }
@@ -673,7 +670,7 @@ impl MidiChannel {
     }
 }
 
-/// Channels as REAPER's MIDI item properties write them, counted from 1: `1,3-5,16`.
+/// MIDI item channels, counted from 1: `1,3-5,16`.
 pub fn channel_list(mask: u16) -> String {
     let mut out = String::new();
     let mut c = 0;
@@ -726,7 +723,7 @@ pub fn is_image(path: &Path) -> bool {
 pub enum Source {
     Audio {
         path: PathBuf,
-        /// Plays only this stretch of the file, as REAPER's section source: looping repeats
+        /// Plays only this stretch of the file: looping repeats
         /// just this, and the item's offset counts from its start.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         section: Option<Section>,
@@ -744,11 +741,11 @@ pub enum Source {
         /// Lyrics, markers, cue points and other text events, in time order.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         text: Vec<crate::midi_text::TextEvent>,
-        /// Its own tempo and time signature when it ignores the project's, as REAPER's "ignore
-        /// project tempo": its beats then pass at this tempo wherever it's placed.
+        /// Its own tempo and time signature when it ignores the project's tempo.
+        /// Its beats then pass at this tempo wherever it's placed.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         tempo: Option<SourceTempo>,
-        /// How many beats long the source is, as REAPER's MIDI source length: a looped item
+        /// How many beats long the source is: a looped item
         /// repeats it this often. 0 until set, when it reaches the item's end.
         #[serde(default, skip_serializing_if = "crate::serde_util::is_default")]
         length: f64,
@@ -757,7 +754,7 @@ pub enum Source {
     Image {
         path: PathBuf,
     },
-    /// Metronome clicks along the tempo map, as REAPER's click source.
+    /// Metronome clicks along the tempo map.
     Click(crate::click::ClickSource),
 }
 
@@ -799,34 +796,34 @@ pub struct Take {
     /// take's notes.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub fx: Vec<FxSlot>,
-    /// The oversampling of its whole effect chain, as REAPER 7's chain oversampling.
+    /// The oversampling of its whole effect chain.
     #[serde(default, skip_serializing_if = "crate::serde_util::is_default")]
     pub fx_oversample: crate::fx::Oversampling,
-    /// How the chain's plugin delay is made up for, as REAPER's "Chain PDC mode".
+    /// How the chain's plugin delay is made up for.
     #[serde(default, skip_serializing_if = "crate::serde_util::is_default")]
     pub fx_pdc: crate::container::PdcMode,
     /// Marks inside the take, at seconds of its source, so they stay with its sound.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub markers: Vec<TakeMarker>,
-    /// The take's own volume in dB, on top of the item's, as REAPER's take volume.
+    /// The take's own volume in dB, on top of the item's.
     #[serde(default, skip_serializing_if = "crate::serde_util::is_default")]
     pub gain_db: f32,
-    /// The take's pan, from -1 (left) to 1 (right), as REAPER's take pan.
+    /// The take's pan, from -1 (left) to 1 (right).
     #[serde(default, skip_serializing_if = "crate::serde_util::is_default")]
     pub balance: f32,
     /// Plays with its polarity flipped.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub polarity: bool,
-    /// REAPER's transient guides: where its hits are, in seconds of its source, sorted, drawn
+    /// Transient guides: where its hits are, in seconds of its source, sorted, drawn
     /// over the item without splitting or stretching it.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub guides: Vec<f64>,
-    /// Its custom color, over its item's and track's, as REAPER's take color.
+    /// Its custom color, over its item's and track's.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub color: Option<Rgb>,
 }
 
-/// A mark inside a take, as REAPER's take markers.
+/// A mark inside a take.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct TakeMarker {
     /// Seconds into the take's source.
@@ -910,7 +907,7 @@ impl Take {
         Self::named(path.into(), |path| Source::Image { path })
     }
 
-    /// A click source take, named as REAPER names one.
+    /// A click source take with the default name.
     pub fn click(source: crate::click::ClickSource) -> Self {
         Take { name: crate::click::NAME.into(), source: Source::Click(source), ..Take::midi(Vec::new()) }
     }
@@ -945,7 +942,7 @@ pub struct Item {
     pub fade_in_shape: FadeShape,
     #[serde(default, skip_serializing_if = "crate::serde_util::is_default")]
     pub fade_out_shape: FadeShape,
-    /// How far the fade in is bent from its shape, as REAPER's fade curvature: -1 to 1.
+    /// How far the fade in is bent from its shape: -1 to 1.
     #[serde(default, skip_serializing_if = "crate::serde_util::is_default")]
     pub fade_in_curve: f32,
     #[serde(default, skip_serializing_if = "crate::serde_util::is_default")]
@@ -968,7 +965,7 @@ pub struct Item {
     /// Whether the pitch stays put when the rate changes; otherwise it moves with it, as on tape.
     #[serde(default = "crate::serde_util::yes", skip_serializing_if = "crate::serde_util::is_yes")]
     pub preserve_pitch: bool,
-    /// What stretches and pitch shifts it, as REAPER's take pitch shift mode.
+    /// What stretches and pitch shifts it.
     #[serde(default, skip_serializing_if = "crate::serde_util::is_default")]
     pub stretch_mode: crate::StretchMode,
     /// Moments of the source pinned to places along the stretched take, in order.
@@ -1000,7 +997,7 @@ pub struct Item {
     /// Notes kept with the item.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub notes: String,
-    /// The item group it's in, as REAPER's: items sharing a group pick, move and trim
+    /// The item group it's in: items sharing a group pick, move and trim
     /// together. 0 is none.
     #[serde(default, skip_serializing_if = "crate::serde_util::is_default")]
     pub group: u64,
@@ -1011,7 +1008,7 @@ pub fn channel_key(path: &std::path::Path, [a, b]: [usize; 2]) -> PathBuf {
     PathBuf::from(format!("{}#ch-{a}-{b}", path.display()))
 }
 
-/// A stretch of an audio file an item plays in place of all of it, as REAPER's section source.
+/// A stretch of an audio file an item plays in place of all of it.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct Section {
     /// Seconds into the file where it starts.
@@ -1025,7 +1022,7 @@ pub struct Section {
 }
 
 impl Section {
-    /// The crossfade REAPER gives a new section, 10 ms.
+    /// The default crossfade for a new section, 10 ms.
     pub const FADE: f64 = 0.01;
 }
 
@@ -1165,11 +1162,12 @@ pub enum FadeShape {
     SCurve,
     QuadraticIn,
     QuadraticOut,
-    ReaperPower,
+    #[serde(alias = "ReaperPower")]
+    ImportedPower,
 }
 
 impl FadeShape {
-    pub const ALL: [FadeShape; 8] = [FadeShape::Linear, FadeShape::EqualPower, FadeShape::Fast, FadeShape::Slow, FadeShape::SCurve, FadeShape::QuadraticIn, FadeShape::QuadraticOut, FadeShape::ReaperPower];
+    pub const ALL: [FadeShape; 8] = [FadeShape::Linear, FadeShape::EqualPower, FadeShape::Fast, FadeShape::Slow, FadeShape::SCurve, FadeShape::QuadraticIn, FadeShape::QuadraticOut, FadeShape::ImportedPower];
 
     /// The level `x` of the way from the silent end, both from 0 to 1.
     pub fn gain(self, x: f32) -> f32 {
@@ -1177,9 +1175,9 @@ impl FadeShape {
         match self {
             FadeShape::QuadraticIn => x * x,
             FadeShape::QuadraticOut => x * (2.0 - x),
-            // REAPER's 1.1 curve. The fourth-degree polynomial has slope pi/2
+            // Version 1.1 curve. The fourth-degree polynomial has slope pi/2
             // at the silent end and levels off at unity.
-            FadeShape::ReaperPower => {
+            FadeShape::ImportedPower => {
                 let k = 1.0 - std::f32::consts::FRAC_PI_4;
                 let y = 1.0 - x;
                 1.0 - y * y * (1.0 + k * (1.0 - y * y))
@@ -1196,7 +1194,7 @@ impl FadeShape {
         match self {
             FadeShape::QuadraticIn => "Quadratic slow",
             FadeShape::QuadraticOut => "Quadratic fast",
-            FadeShape::ReaperPower => "REAPER power",
+            FadeShape::ImportedPower => "Imported power",
             FadeShape::Linear => "Linear",
             FadeShape::EqualPower => "Equal power",
             FadeShape::Fast => "Fast",
@@ -1215,7 +1213,7 @@ impl FadeShape {
         match self {
             FadeShape::QuadraticIn => "quadratic-slow",
             FadeShape::QuadraticOut => "quadratic-fast",
-            FadeShape::ReaperPower => "reaper-power",
+            FadeShape::ImportedPower => "reaper-power",
             FadeShape::Linear => "linear",
             FadeShape::EqualPower => "equal-power",
             FadeShape::Fast => "fast",
@@ -1389,7 +1387,7 @@ impl Item {
         Self { takes: vec![Take::image(path)], ..Self::audio("", position, length) }
     }
 
-    /// A click source item, looped as REAPER inserts one.
+    /// A looped click source item.
     pub fn click(position: f64, length: f64, source: crate::click::ClickSource) -> Self {
         Self { takes: vec![Take::click(source)], looped: true, ..Self::audio("", position, length) }
     }
@@ -1541,7 +1539,7 @@ impl Item {
     }
 
     /// Loop its source, or stop. A MIDI source without a length of its own takes the beats out
-    /// to the item's end, so drawing the item longer repeats what it has, as in REAPER.
+    /// to the item's end, so drawing the item longer repeats what it has.
     pub fn set_looped<T: crate::Timing>(&mut self, on: bool, tempo: &T) {
         self.looped = on;
         self.settle_midi_length(tempo);
@@ -1584,7 +1582,7 @@ impl Item {
     }
 
     /// Its notes as they sound: a looped source's in every pass, each ended where its pass
-    /// ends, as REAPER plays a looped MIDI item.
+    /// ends.
     pub fn played_notes<T: crate::Timing>(&self, tempo: &T) -> Cow<'_, [Note]> {
         self.passes_of(tempo, self.notes().unwrap_or(&[]), |n| n.start, |n, shift, len| Note { start: n.start + shift, length: n.length.min(len - n.start), ..*n })
     }
@@ -1599,7 +1597,7 @@ impl Item {
         self.passes_of(tempo, self.text(), |e| e.beat, |e, shift, _| crate::midi_text::TextEvent { beat: e.beat + shift, ..e.clone() })
     }
 
-    /// Where on the timeline each repeat of its looped source starts inside it, where REAPER
+    /// Where on the timeline each repeat of its looped source starts inside it. The editor
     /// draws a notch: every `source_secs` along an audio take, every pass of MIDI.
     pub fn loop_points<T: crate::Timing>(&self, tempo: &T, source_secs: Option<f64>) -> Vec<f64> {
         let inside = |t: &f64| *t > self.position + 1e-6 && *t < self.end() - 1e-6;
@@ -1626,7 +1624,7 @@ impl Item {
         source_secs.map(|s| (start, start + self.take_secs(s)))
     }
 
-    /// Move its start to `at`, keeping its end, as REAPER's edge drag does: a looped source's
+    /// Move its start to `at`, keeping its end: a looped source's
     /// offset wraps back into its first pass, unlooped MIDI grows its source at the start to
     /// reach it (a pooled one starts later instead), and unlooped audio is silent before its
     /// source starts. `source_secs` is how long an audio source is.
@@ -1660,7 +1658,7 @@ impl Item {
         }
     }
 
-    /// Move its end to `at`, as REAPER's edge drag does: unlooped MIDI grows its source to
+    /// Move its end to `at`: unlooped MIDI grows its source to
     /// reach it, and never shrinks it.
     pub fn trim_end<T: crate::Timing>(&mut self, at: f64, tempo: &T) {
         self.settle_midi_length(tempo);
@@ -1673,7 +1671,7 @@ impl Item {
     }
 
     /// Stretch it so the same stretch of its source fills it to `at`, from its start (or from
-    /// its end, with `start`), by changing its rate: REAPER's stretch item edge drag.
+    /// its end, with `start`), by changing its rate during a stretch drag.
     pub fn stretch_to(&mut self, start: bool, at: f64) {
         let end = self.end();
         let span = if start { end - at } else { at - self.position };
@@ -1687,7 +1685,7 @@ impl Item {
     }
 
     /// Move an edge of a MIDI item to `at`, keeping the other, with its events stretched to
-    /// fill it as REAPER's Alt edge drag does: notes, controllers, text and a looped source's
+    /// fill it during an Alt edge drag: notes, controllers, text and a looped source's
     /// length all scale by as much, so every pass stays as it was against the item.
     pub fn stretch_midi_to<T: crate::Timing>(&mut self, start: bool, at: f64, tempo: &T) {
         let clock = self.note_clock(tempo);
@@ -1786,7 +1784,7 @@ impl Item {
     }
 
     /// The custom color it's drawn in: its playing take's, its own, then its track's `track`,
-    /// as REAPER's take colors override item colors, which override track colors.
+    /// as take colors override item colors, which override track colors.
     /// [`Item::shown_color`] from only the colors `by` allows.
     pub fn tinted(&self, track: Option<Rgb>, by: crate::settings::TintBy) -> Option<Rgb> {
         self.take().and_then(|t| t.color).filter(|_| by.take).or(self.color.filter(|_| by.item)).or(track.filter(|_| by.track))
@@ -1826,10 +1824,10 @@ impl Item {
         }
     }
 
-    /// REAPER's "Loop section of audio item source": what it plays of its audio, `source_secs`
-    /// long, becomes a section with REAPER's 10 ms crossfade, which its offset then starts at
-    /// the beginning of; a reversed item reads its section back from the end, as REAPER's
-    /// section reverse. A stretched item is left as it is.
+    /// Loop the audible section of the source. The audio, `source_secs`
+    /// long, becomes a section with a 10 ms crossfade, which its offset then starts at
+    /// the beginning of. A reversed item reads its section back from the end.
+    /// A stretched item is left as it is.
     pub fn loop_section(&mut self, source_secs: f64) -> bool {
         if self.audio_path().is_none() || self.warp().is_some() {
             return false;
@@ -1985,7 +1983,7 @@ pub struct MidiOut {
     pub channel: u8,
 }
 
-/// What a track records and monitors, as REAPER's record input: device audio input `channel`
+/// What a track records and monitors: device audio input `channel`
 /// alone or with the next as a pair, MIDI, or nothing. The default is audio input 1 alone.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(tag = "kind", rename_all = "snake_case")]
@@ -2008,7 +2006,7 @@ impl Default for Input {
     }
 }
 
-/// How an armed track records, as REAPER's record modes: what comes in as new items, MIDI into
+/// How an armed track records: what comes in as new items, MIDI into
 /// the MIDI items already there (added, or replacing what's there across the take, while notes
 /// are held, or from the first note on), or nothing, only monitoring.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize, schemars::JsonSchema)]
@@ -2095,7 +2093,7 @@ pub fn hears((port, channel): (u32, u8), key: u32, status: u8) -> bool {
 pub struct Track {
     pub id: TrackId,
     pub name: String,
-    /// Its custom color, or none to draw in the theme's, as REAPER's.
+    /// No custom color uses the theme color.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub color: Option<Rgb>,
     /// A direct color choice on a nested track survives folder recoloring.
@@ -2199,20 +2197,20 @@ pub struct Track {
     /// What a tempo change does to its items and automation, or the project's choice.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub timebase: Option<crate::Timebase>,
-    /// Its items sit in fixed lanes, as REAPER 7's, and only the lanes that play are heard.
+    /// Its items sit in fixed lanes, and only the lanes that play are heard.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fixed_lanes: Option<FixedLanes>,
-    /// Seconds its items and MIDI play early (below 0) or late, as REAPER's track playback
-    /// offset. Automation stays where it is.
+    /// Track playback offset in seconds. Negative values play items and MIDI early.
+    /// Automation stays where it is.
     #[serde(default, skip_serializing_if = "crate::serde_util::is_default")]
     pub play_offset: f64,
     /// Notes kept with the track.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub notes: String,
-    /// Effects on what it records and monitors, ahead of everything else, as REAPER's input FX.
+    /// Effects on what it records and monitors, ahead of everything else.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub input_fx: Vec<FxSlot>,
-    /// The oversampling of its whole effect chain, as REAPER 7's chain oversampling: the sound
+    /// The oversampling of its whole effect chain: the sound
     /// goes up once before the first effect and comes down once after the last.
     #[serde(default, skip_serializing_if = "crate::serde_util::is_default")]
     pub fx_oversample: crate::fx::Oversampling,
@@ -2222,25 +2220,25 @@ pub struct Track {
     /// Bypass the whole chain independently of each insert's bypass switch.
     #[serde(default, skip_serializing_if = "crate::serde_util::is_default")]
     pub fx_bypass: bool,
-    /// How the chain's plugin delay is made up for, as REAPER's "Chain PDC mode".
+    /// How the chain's plugin delay is made up for.
     #[serde(default, skip_serializing_if = "crate::serde_util::is_default")]
     pub fx_pdc: crate::container::PdcMode,
     #[serde(default, skip_serializing_if = "crate::serde_util::is_default")]
     pub input_fx_pdc: crate::container::PdcMode,
     /// A gap this many points tall above the track in the arrange view, and a narrow one
-    /// before it in the mixer, as REAPER 7's visual spacers. It moves with the track.
+    /// before it in the mixer. It moves with the track.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub spacer: Option<f32>,
-    /// Names for its MIDI notes, shown on the piano roll's keys, as REAPER's note names.
+    /// Names for its MIDI notes, shown on the piano roll's keys.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub note_names: Vec<crate::note_names::NoteName>,
-    /// The MIDI editor's rows in its custom note row view, bottom up, as REAPER's
+    /// The MIDI editor's rows in its custom note row view, bottom up, from
     /// `CUSTOM_NOTE_ORDER`. Empty, the view shows every row.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub note_order: Vec<u8>,
 }
 
-/// A spacer's height when it's put in, as REAPER's 16 pixels.
+/// A spacer's height when it's put in.
 pub const SPACER_H: f32 = 16.0;
 /// The least and most a spacer is tall.
 pub const MIN_SPACER_H: f32 = 4.0;
@@ -2252,8 +2250,7 @@ pub const MAX_SPACER_H: f32 = 200.0;
 pub struct FixedLanes {
     pub lanes: Vec<FixedLane>,
     /// While several lanes play, an item on a later lane silences what earlier lanes hold
-    /// under it, crossfading through its fades, as REAPER's "media items in higher numbered
-    /// lanes mask playback of lower lanes".
+    /// under it, crossfading through its fades.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub mask: bool,
     /// What recording over items already on the track does.
@@ -2272,15 +2269,13 @@ pub struct FixedLanes {
     /// The comp lane's areas, in time order: which lane each span of it came from.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub comp: Vec<CompArea>,
-    /// Lanes at the bottom left empty by an edit go, as REAPER's "auto-remove empty lanes at
-    /// bottom".
+    /// Remove empty lanes at the bottom after an edit.
     #[serde(default = "crate::serde_util::yes", skip_serializing_if = "crate::serde_util::is_yes")]
     pub auto_remove: bool,
-    /// A new recording is comped onto the comp lane while there is one, unless REAPER's "do
-    /// not auto-comp new recording" turns this off.
+    /// Automatically comp a new recording onto the comp lane when one exists.
     #[serde(default = "crate::serde_util::yes", skip_serializing_if = "crate::serde_util::is_yes")]
     pub auto_comp: bool,
-    /// Each lane is as tall as the track would be (REAPER's big lanes), rather than the lanes
+    /// Each lane is as tall as the track would be, rather than the lanes
     /// sharing its height.
     #[serde(default = "crate::serde_util::yes", skip_serializing_if = "crate::serde_util::is_yes")]
     pub big: bool,
@@ -2295,8 +2290,7 @@ impl Default for FixedLanes {
     }
 }
 
-/// What recording over items already on a fixed lane track does, as REAPER's "new recording
-/// that overlaps existing media items".
+/// What happens when recording over items already on a fixed lane track.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum LaneRecord {
@@ -2666,25 +2660,25 @@ pub struct Master {
     /// This person sees the master's automation lanes under its row.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub show_automation: bool,
-    /// This person keeps the master out of the arrange view's track panel, as REAPER's
+    /// Hide the master in the arrange view's track panel, corresponding to
     /// `MASTERTRACKVIEW` with its first field 0.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub hide_in_arrange: bool,
-    /// This person keeps the master's strip out of the mixer, as REAPER's `MIXERUIFLAGS` 256.
+    /// This person keeps the master's strip out of the mixer.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub hide_in_mixer: bool,
-    /// How many channels it carries, as REAPER's `MASTER_NCH`: even, from 2 to
+    /// How many channels it carries: even, from 2 to
     /// [`crate::chans::MAX_CHANNELS`]. Tracks with no folder land on its pairs by their
     /// `parent_chans`, and its plugins, meters, outputs and renders take every one.
     #[serde(default = "crate::chans::stereo", skip_serializing_if = "crate::chans::is_stereo")]
     pub channels: u8,
-    /// The oversampling of its whole effect chain, as REAPER 7's chain oversampling.
+    /// The oversampling of its whole effect chain.
     #[serde(default, skip_serializing_if = "crate::serde_util::is_default")]
     pub fx_oversample: crate::fx::Oversampling,
     /// Bypass the whole chain independently of each insert's bypass switch.
     #[serde(default, skip_serializing_if = "crate::serde_util::is_default")]
     pub fx_bypass: bool,
-    /// How the chain's plugin delay is made up for, as REAPER's "Chain PDC mode".
+    /// How the chain's plugin delay is made up for.
     #[serde(default, skip_serializing_if = "crate::serde_util::is_default")]
     pub fx_pdc: crate::container::PdcMode,
 }
@@ -2732,7 +2726,7 @@ pub struct RenderRow {
     /// What it renders: the master mix, tracks, or both.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub render: Vec<RenderTarget>,
-    /// The channel count a matrix cell forces its file to, as REAPER's number in a cell: 1 for
+    /// The channel count a matrix cell forces its file to: 1 for
     /// mono, 2, 4, 6 and so on. What isn't listed takes the render's own.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub render_channels: Vec<(RenderTarget, u16)>,
@@ -2789,7 +2783,7 @@ pub struct Marker {
     pub position: f64,
     #[serde(default)]
     pub name: String,
-    /// Which of the ruler's marker lanes it sits in, from the top, as REAPER 7's ruler lanes.
+    /// Which of the ruler's marker lanes it sits in, from the top.
     #[serde(default, skip_serializing_if = "crate::serde_util::is_default")]
     pub lane: u16,
     /// Its custom color, or none for the theme's.
@@ -2878,18 +2872,17 @@ pub struct Project {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sample_rate: Option<u32>,
     /// Overlapping items on a track crossfade over their overlap; off, they play over each
-    /// other with only their own fades, as REAPER without auto crossfade.
+    /// other with only their own fades.
     #[serde(default = "crate::serde_util::yes", skip_serializing_if = "crate::serde_util::is_yes")]
     pub auto_crossfade: bool,
     /// The play rate keeps the pitch, or changes it as tape would: for the transport's rate
     /// and the master's play rate lane, in playback and renders.
     #[serde(default = "crate::serde_util::yes", skip_serializing_if = "crate::serde_util::is_yes")]
     pub preserve_pitch: bool,
-    /// The video frame rate timecode and frame counts use, as REAPER's project frame rate.
+    /// The video frame rate timecode and frame counts use.
     #[serde(default, skip_serializing_if = "crate::serde_util::is_default")]
     pub frame_rate: crate::FrameRate,
-    /// The preferred video size and how pictures are resized to it, as REAPER's project
-    /// video settings.
+    /// Preferred video size and how pictures are resized to it.
     #[serde(default, skip_serializing_if = "crate::serde_util::is_default")]
     pub video: crate::video::ProjectVideo,
     /// The region render matrix's entire project row: what renders across the whole project
@@ -3209,7 +3202,7 @@ impl Project {
         self.loop_range.1 - self.loop_range.0 > 1e-6
     }
 
-    /// What repeat plays over, as in Reaper: the loop points, or with none the whole project.
+    /// What repeat plays over: the loop points, or with none the whole project.
     /// The flag is true for the whole project.
     pub fn repeat_range(&self) -> Option<((f64, f64), bool)> {
         if !self.looping {
@@ -3284,7 +3277,7 @@ impl Project {
     }
 
     /// The picture showing at `secs`: an image, or a video file (by `is_video`), of the highest
-    /// unmuted track with an unmuted item there, and how far into the file. Like REAPER, higher
+    /// unmuted track with an unmuted item there, and how far into the file. Higher
     /// tracks cover lower ones, or the other way round when the project's video settings say,
     /// and a muted folder or another track's solo hides a track's pictures only when they say.
     pub fn picture_at(&self, secs: f64, is_video: impl Fn(&std::path::Path) -> bool) -> Option<(&std::path::Path, f64)> {
@@ -3312,7 +3305,7 @@ impl Project {
     }
 
     /// Every file the engine decodes: audio, video, samples, impulse responses and renders,
-    /// built-in impulses included.
+    /// including impulse response files.
     pub fn media(&self) -> impl Iterator<Item = &std::path::Path> {
         let mut out = Vec::new();
         crate::paths::each(self, &mut |kind, path| {
@@ -3554,7 +3547,7 @@ mod loop_tests {
         Note { start, length, pitch: 60, velocity: 100, id: 0, muted: false, channel: 0 }
     }
 
-    /// A two second file at one second, as dragged in REAPER 7.86.
+    /// A two-second file placed at one second.
     fn wav(looped: bool) -> Item {
         Item { looped, ..Item::audio("a.wav", 1.0, 2.0) }
     }
@@ -3575,7 +3568,7 @@ mod loop_tests {
         assert!(close(i.length, 5.0));
         assert_eq!(i.loop_points(&t, Some(2.0)), vec![3.0, 5.0]);
         i.trim_start(0.28, &t, Some(2.0));
-        assert!(close(i.position, 0.28) && close(i.offset, 1.28) && close(i.end(), 6.0), "REAPER wraps the offset to 1.28: {i:?}");
+        assert!(close(i.position, 0.28) && close(i.offset, 1.28) && close(i.end(), 6.0), "the host wraps the offset to 1.28: {i:?}");
         assert!(close(i.loop_points(&t, Some(2.0))[0], 1.0));
     }
 
@@ -3585,7 +3578,7 @@ mod loop_tests {
         let mut i = wav(false);
         i.trim_end(6.0, &t);
         i.trim_start(0.28, &t, Some(2.0));
-        assert!(close(i.length, 5.72) && close(i.offset, -0.72), "REAPER leaves a negative offset: {i:?}");
+        assert!(close(i.length, 5.72) && close(i.offset, -0.72), "the host leaves a negative offset: {i:?}");
         assert!(i.loop_points(&t, Some(2.0)).is_empty());
         assert_eq!(i.source_span(&t, Some(2.0)), Some((1.0, 3.0)));
     }
@@ -3601,7 +3594,7 @@ mod loop_tests {
         let starts: Vec<(f64, f64)> = played.iter().map(|n| (n.start, n.length)).collect();
         assert_eq!(starts, vec![(0.0, 1.0), (3.5, 0.5), (4.0, 1.0), (7.5, 0.5), (8.0, 1.0), (11.5, 0.5)], "each pass's notes end where it does");
         i.trim_start(0.38, &t, None);
-        assert!(close(i.offset, 1.38) && i.midi_length() == Some(4.0), "REAPER wraps the offset to 1.38: {i:?}");
+        assert!(close(i.offset, 1.38) && i.midi_length() == Some(4.0), "the host wraps the offset to 1.38: {i:?}");
         assert!(close(i.loop_points(&t, None)[0], 1.0));
     }
 
@@ -3628,12 +3621,12 @@ mod loop_tests {
         let t = Tempo::default();
         let mut i = clip(false);
         i.trim_end(6.02, &t);
-        assert!(close(i.midi_length().unwrap(), 10.04), "REAPER grows the source to 10.04 beats");
+        assert!(close(i.midi_length().unwrap(), 10.04), "the host grows the source to 10.04 beats");
         i.trim_end(2.0, &t);
         assert!(close(i.midi_length().unwrap(), 10.04));
         let mut i = clip(false);
         i.trim_start(0.38, &t, None);
-        assert!(close(i.offset, 0.0) && close(i.midi_length().unwrap(), 5.24), "REAPER grows the source at its start to 5.24 beats: {i:?}");
+        assert!(close(i.offset, 0.0) && close(i.midi_length().unwrap(), 5.24), "the host grows the source at its start to 5.24 beats: {i:?}");
         let clock = i.note_clock(&t);
         assert!(close(clock.secs(i.notes().unwrap()[0].start), 1.0), "the notes keep their places");
         assert!(i.loop_points(&t, None).is_empty());
@@ -3662,7 +3655,7 @@ mod loop_tests {
     }
 
     #[test]
-    fn looping_a_section_starts_it_at_the_offset_with_reapers_crossfade() {
+    fn looping_a_section_starts_it_at_the_offset_with_rpp_crossfade() {
         let t = Tempo::default();
         let mut i = Item { offset: 0.5, length: 1.0, ..wav(false) };
         assert!(i.loop_section(2.0));
@@ -3674,7 +3667,7 @@ mod loop_tests {
         assert_eq!(i.loop_points(&t, Some(1.0)), vec![2.0, 3.0]);
     }
 
-    /// REAPER's take reverse on a trimmed item: the same stretch of the file plays backwards
+    /// Reversing a trimmed take plays the same stretch of the file backwards
     /// between the same edges, and the edges can still be dragged out over the rest of it.
     #[test]
     fn reversing_a_trimmed_item_plays_the_same_audio_backwards_and_still_extends() {
@@ -3699,7 +3692,7 @@ mod loop_tests {
     }
 
     #[test]
-    fn a_reversed_items_section_plays_back_from_its_end_as_reapers_section_reverse() {
+    fn a_reversed_items_section_plays_back_from_its_end_as_rpp_section_reverse() {
         let mut i = Item { offset: 0.5, length: 1.0, ..wav(false) };
         i.reverse(4.0);
         assert!(close(i.offset, 2.5));

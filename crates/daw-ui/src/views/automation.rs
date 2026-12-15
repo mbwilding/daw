@@ -426,7 +426,7 @@ fn lanes(s: &State, owner: Owner, lanes: &[Lane], color: rune_ui::Color, panel: 
         .collect()
 }
 
-/// What can be done to a whole automation lane, as REAPER's envelope menus end: an automation
+/// Actions for an entire automation lane include an automation
 /// item, then bypassing, clearing and removing it. `head` adds selecting its points, for the
 /// lane's head, where no point is under the pointer.
 pub fn lane_menu(l: &Lane, head: bool, selection: bool) -> PopupMenu {

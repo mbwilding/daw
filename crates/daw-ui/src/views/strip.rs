@@ -10,7 +10,7 @@ use daw_core::strip::{Metering, MonoMode, PanLaw, PanMode};
 use daw_core::{Edit, Track, TrackId};
 use rune_ui::{El, PointerPress, PopupItem, PopupMenu, Tx, WheelEvent, el, row};
 
-/// Notches the wheel turned over a fader or knob in `place`, as REAPER's fader mouse wheel
+/// Wheel movement over a fader or knob in `place` according to the wheel
 /// modifiers have it: whole notches to adjust, tenths of them to adjust finely, or `None` when
 /// the keys held leave the wheel to scroll.
 pub fn wheel_notches(s: &State, place: &str, e: &WheelEvent) -> Option<f32> {

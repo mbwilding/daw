@@ -1,4 +1,4 @@
-//! The MIDI editor's extras, as REAPER's: note names loaded, saved and shown on the keys,
+//! The MIDI editor's extras: note names loaded, saved and shown on the keys,
 //! lyrics and other text events, CC shapes, and MIDI files exported from the project or an item.
 
 use crate::app::State;
@@ -28,9 +28,9 @@ pub enum AskFor {
     RulerSignature(f64),
     /// A MIDI CC point's value, by its item and place among the item's controllers.
     CcValue { item: ItemRef, index: usize },
-    /// An effect's name in its chain, as REAPER's Rename FX instance.
+    /// Rename an effect instance in its chain.
     FxName { owner: Option<TrackId>, slot: usize },
-    /// A controller's name on a track, for every channel, as REAPER's Rename CC lane.
+    /// Rename a controller across all channels of a track.
     CcName { track: TrackId, number: u8 },
 }
 
@@ -52,15 +52,15 @@ pub struct MidiExportDialog {
     pub selection: bool,
 }
 
-/// REAPER's lyrics window: a track's lyrics edited a measure a line.
+/// Edit track lyrics with one line per measure.
 #[derive(Clone, Debug)]
 pub struct LyricsEditor {
     pub track: TrackId,
     pub edit: rune_ui::TextEdit,
 }
 
-/// REAPER's Import and Export track lyrics: a file of a measure a line, its choices shown
-/// before the file is picked, as REAPER shows them in its file dialog.
+/// Import or export track lyrics with one line per measure. Show the options
+/// before choosing the file.
 #[derive(Clone, Debug, PartialEq)]
 pub struct TrackLyricsDialog {
     pub track: TrackId,
@@ -129,7 +129,7 @@ impl State {
         self.edit(label, Edit::NoteNames { id, names });
     }
 
-    /// Replace a track's note names with those in a REAPER note name file. Answers how many.
+    /// Replace a track's note names with those in a MIDI note name file. Answers how many.
     pub fn load_note_names(&mut self, id: TrackId, path: &Path) -> Result<usize, String> {
         let text = std::fs::read_to_string(path).map_err(|e| format!("Couldn't read {}: {e}", path.display()))?;
         let names = note_names::parse(&text);
@@ -152,7 +152,7 @@ impl State {
     }
 
     /// Name a note on one channel of a track (every channel with none), or take that name
-    /// away with an empty one, as REAPER keeps names per channel.
+    /// away with an empty one. Names are stored per channel.
     pub fn rename_note_on(&mut self, id: TrackId, pitch: u8, channel: Option<u8>, name: &str) {
         let Some(t) = self.project.track(id) else { return };
         let mut names = t.note_names.clone();
@@ -185,7 +185,7 @@ impl State {
         self.item(r).map(|i| daw_core::midi_text::lyrics_text(i.text())).filter(|t| !t.is_empty())
     }
 
-    /// A track's lyrics a measure a line from the first, as REAPER's lyrics window shows them.
+    /// Track lyrics with one line per measure, starting at the first measure.
     pub fn measure_lyrics(&self, id: TrackId) -> Option<String> {
         self.project.track(id).map(|t| daw_core::midi_text::measure_lyrics(&t.items, &self.project.tempo))
     }
@@ -207,13 +207,13 @@ impl State {
         Ok(placed)
     }
 
-    /// A track's lyrics as REAPER's Export track lyrics writes them, with a tab between slots
+    /// Export track lyrics with a tab between slots
     /// `tabs` beats long or spaces between lyrics.
     pub fn track_lyrics(&self, id: TrackId, tabs: Option<f64>) -> Option<String> {
         self.project.track(id).map(|t| daw_core::midi_text::track_lyrics(&t.items, &self.project.tempo, tabs))
     }
 
-    /// Put lyrics from a REAPER track lyrics file on a track, as its Import track lyrics does:
+    /// Import a track lyrics file:
     /// the track's lyrics replaced, each landing on its measure's slot in the MIDI item there,
     /// a new MIDI item made for those no item shows. One undo step.
     pub fn import_track_lyrics(&mut self, id: TrackId, text: &str, split: daw_core::midi_text::LyricSplit, beats: f64) -> Result<daw_core::midi_text::TrackLyrics, String> {
@@ -235,7 +235,7 @@ impl State {
         Ok(done)
     }
 
-    /// Open REAPER's Import or Export track lyrics on the open MIDI item's track, or the
+    /// Open the Import or Export track lyrics on the open MIDI item's track, or the
     /// selected one, with its defaults: import splits at any whitespace, export puts a tab
     /// between beats.
     pub fn open_track_lyrics(&mut self, import: bool) {
@@ -529,7 +529,7 @@ pub fn lyrics_view(s: &State, d: &LyricsEditor) -> El {
     kit::scrim("lyrics-scrim", card, close)
 }
 
-/// REAPER's Import or Export track lyrics choices, then the file.
+/// import or export options, then the file.
 pub fn track_lyrics_view(s: &State, d: &TrackLyricsDialog) -> El {
     use daw_core::midi_text::{LYRIC_BEATS, LyricSplit};
     let close = |s: &mut State| s.track_lyrics = None;

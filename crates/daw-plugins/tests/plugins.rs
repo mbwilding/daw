@@ -17,7 +17,7 @@ fn library() -> PathBuf {
     let release = !cfg!(debug_assertions);
     let target = std::env::var_os("CARGO_TARGET_DIR").map(PathBuf::from).unwrap_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target"));
     let mut cmd = std::process::Command::new(env!("CARGO"));
-    cmd.args(["build", "-p", "daw-plugins"]).current_dir(env!("CARGO_MANIFEST_DIR"));
+    cmd.args(["build", "--locked", "-p", "daw-plugins"]).current_dir(env!("CARGO_MANIFEST_DIR"));
     if release {
         cmd.arg("--release");
     }
@@ -31,24 +31,25 @@ fn library() -> PathBuf {
 /// The library installed as `format` would be.
 fn installed(format: Format) -> PathBuf {
     let dir = daw_core::scratch::path(&format!("daw-plugins-{format:?}"));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
     let lib = library();
-    match format {
-        Format::Vst3 => {
-            let bundle = dir.join("daw.vst3");
-            let arch = if cfg!(windows) { "x86_64-win" } else { "x86_64-linux" };
-            let inner = bundle.join("Contents").join(arch);
-            std::fs::create_dir_all(&inner).unwrap();
-            std::fs::copy(&lib, inner.join(if cfg!(windows) { "daw.vst3" } else { "daw.so" })).unwrap();
-            bundle
-        }
-        _ => {
-            let path = dir.join("daw.clap");
-            std::fs::copy(&lib, &path).unwrap();
-            path
-        }
-    }
+    let path = dir.join(if format == Format::Vst3 { "daw.vst3" } else { "daw.clap" });
+    let binary = if cfg!(target_os = "macos") {
+        path.join("Contents/MacOS/daw")
+    } else if format == Format::Vst3 {
+        let arch = match (std::env::consts::OS, std::env::consts::ARCH) {
+            ("windows", "aarch64") => "arm64-win/daw.vst3",
+            ("windows", "x86") => "x86-win/daw.vst3",
+            ("windows", _) => "x86_64-win/daw.vst3",
+            (_, "aarch64") => "aarch64-linux/daw.so",
+            _ => "x86_64-linux/daw.so",
+        };
+        path.join("Contents").join(arch)
+    } else {
+        path.clone()
+    };
+    std::fs::create_dir_all(binary.parent().unwrap()).unwrap();
+    std::fs::copy(lib, binary).unwrap();
+    path
 }
 
 fn load(format: Format, kind: &Kind) -> Plugin {
@@ -116,7 +117,11 @@ fn sounds_as_built_in(format: Format, id: &str, set: &[(&str, f64)]) {
     }
     let worst = heard.iter().zip(&want).map(|(a, b)| (a - b).abs()).fold(0.0f32, f32::max);
     assert!(worst < 1e-5, "{format:?} {id}: as the built-in, but out by {worst}");
-    assert!(heard.iter().zip(&tone()).any(|(a, b)| (a - b).abs() > 1e-3), "{format:?} {id}: and it does something");
+    if matches!(id, "rs.daw.cab" | "rs.daw.tuner") {
+        assert_eq!(heard, tone(), "{id} passes audio through");
+    } else {
+        assert!(heard.iter().zip(&tone()).any(|(a, b)| (a - b).abs() > 1e-3), "{format:?} {id}: and it does something");
+    }
     audio.stop();
     drop(audio);
     plugin.deactivate().unwrap();
@@ -143,13 +148,35 @@ fn listed(format: Format) {
     assert_eq!(names, kinds().iter().map(|k| k.name).collect::<Vec<_>>(), "{format:?}");
 }
 
+#[test]
+fn tone_generator_runs_on_silent_input_in_both_formats() {
+    let kind = kind_by_id("rs.daw.tonegenerator").unwrap();
+    for format in [Format::Clap, Format::Vst3] {
+        let mut plugin = load(format, kind);
+        let frequency = plugin.names().iter().position(|name| name == "Freq").unwrap();
+        plugin.set(frequency, 440.0);
+        let mut audio = plugin.activate(48_000.0, 256, 2).unwrap();
+        settle(&mut audio);
+        let output = run(&mut audio, &vec![0.0; 48_000 * 2]);
+        let left: Vec<_> = output.iter().step_by(2).copied().collect();
+        let cycles = left.windows(2).filter(|pair| pair[0] <= 0.0 && pair[1] > 0.0).count();
+        assert!((439..=441).contains(&cycles), "{format:?} generated {cycles} Hz");
+        let peak = left.iter().copied().map(f32::abs).fold(0.0, f32::max);
+        assert!((peak - 10_f32.powf(-18.0 / 20.0)).abs() < 0.001, "{format:?} peak {peak}");
+        audio.stop();
+        drop(audio);
+        plugin.deactivate().unwrap();
+    }
+}
+
 fn sound(format: Format) {
     sounds_as_built_in(format, "rs.daw.limiter", &[("Gain", 9.0), ("Style", 2.0), ("Ceiling", -1.0)]);
     sounds_as_built_in(format, "rs.daw.compressor", &[("Threshold", -30.0), ("Ratio", 6.0)]);
     sounds_as_built_in(format, "rs.daw.eq", &[("Band 2", 1.0), ("Band 2 Gain", 9.0), ("Band 2 Freq", 3_000.0)]);
     sounds_as_built_in(format, "rs.daw.clipper", &[("Input", 9.0), ("Oversampling", 2.0)]);
-    sounds_as_built_in(format, "rs.daw.amp", &[("Capture", 1.0)]);
+    sounds_as_built_in(format, "rs.daw.amp", &[("Output", -6.0)]);
     sounds_as_built_in(format, "rs.daw.cab", &[]);
+    sounds_as_built_in(format, "rs.daw.tuner", &[]);
 }
 
 /// A compressor keyed from its sidechain only once External sidechain is on.

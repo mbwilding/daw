@@ -38,7 +38,7 @@ thread_local! {
     static FINE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
-/// How much less a control moves under Ctrl (⌘), as REAPER's fine adjustment.
+/// How much less a control moves under Ctrl (⌘), as the fine adjustment.
 const FINE_BY: f32 = 0.1;
 
 // Rune chooses a single pointer-lock target for the window. Arm only the

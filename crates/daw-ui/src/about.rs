@@ -22,7 +22,7 @@ pub struct Build {
     pub dirty: bool,
     /// The day it was built, as YYYY-MM-DD in UTC.
     pub date: &'static str,
-    /// The cargo profile: debug, fast or release.
+    /// The cargo profile: debug, release-fast or release.
     pub profile: &'static str,
     /// The compiler's own `rustc --version`.
     pub rustc: &'static str,

@@ -857,7 +857,7 @@ impl Engine {
     }
 
     /// Follow the mouse to `secs` with the stopped transport as `mode` says: at the mouse's
-    /// speed and either way, as REAPER's scrub, or round a short segment there, as its looped
+    /// speed and either way, as the scrub, or round a short segment there, as its looped
     /// jog and scrub. `None` stops following it, leaving the transport where it got to.
     pub fn scrub(&mut self, to: Option<(f64, ScrubMode)>) {
         let Some((secs, mode)) = to else {
@@ -1541,7 +1541,7 @@ impl Engine {
     }
 
     /// Play the project `rate` times as fast, keeping its pitch or letting it follow as tape
-    /// does, as Reaper's play rate. The master's play rate lane takes over from `rate` while
+    /// does, as the play rate. The master's play rate lane takes over from `rate` while
     /// it plays. Only media follows the rate: the effects, routing and live input run in real
     /// time. Keeping the pitch, every item needs a stretcher, which the running graph is given
     /// the first time.
@@ -2016,13 +2016,15 @@ mod tests {
         eprintln!("Unavailable plug-ins: {}", engine.failed_plugin_count());
         engine.play();
         run(&mut proc, 48_000);
-        let cab = daw_core::FxSlot::builtin(daw_core::Builtin::new("Cab").unwrap());
-        let path = cab.impulse.clone().unwrap();
+        let mut cab = daw_core::FxSlot::builtin(daw_core::Builtin::new("Cab").unwrap());
+        let path = std::path::Path::new("test-cab.wav");
+        cab.impulse = Some(path.to_path_buf());
         p.tracks[0].fx.push(cab);
         engine.sync(&p, dry);
         let before = run(&mut proc, 48_000);
         let builds = engine.builds();
-        let ir = Arc::new(daw_media::load(&path, 48_000, None).unwrap());
+        let taps = vec![0.75, 0.25, -0.5];
+        let ir = Arc::new(Clip::from_planes(path, 48_000, [taps.clone(), taps]));
         let loaded = |key: &std::path::Path| dry(key).or_else(|| (key == path).then(|| ir.clone()));
         engine.sync(&p, loaded);
         let after = run(&mut proc, 48_000);

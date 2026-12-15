@@ -21,7 +21,7 @@ fn is_square(s: &Shape) -> bool {
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct Signature {
     /// Where it starts, in quarter notes. A new bar starts here: one it lands part way through
-    /// is cut short, as REAPER's partial measures.
+    /// is cut short.
     pub at: f64,
     pub num: u32,
     pub den: u32,
@@ -46,7 +46,7 @@ pub struct Tempo {
     /// Time signature changes after the start, in order.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub signatures: Vec<Signature>,
-    /// The metronome's click pattern from the start, as REAPER's; with none it clicks A on
+    /// The metronome's click pattern from the start; with none it clicks A on
     /// each bar's first beat and B on the rest. Click sources following the project follow it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pattern: Option<ClickPattern>,

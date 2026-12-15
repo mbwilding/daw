@@ -97,7 +97,7 @@ impl State {
         }
         let has_chains = dialog.choices.iter().any(|c| c.selected && c.kind == Kind::FxChain);
         let chains = if has_chains {
-            let ini = dialog.path.as_deref().ok_or("Missing REAPER settings path")?;
+            let ini = dialog.path.as_deref().ok_or("Missing settings path")?;
             let folder = super::fx_chain::folder().ok_or("No saved FX chain folder available")?;
             daw_session::import_settings::import_chains(ini, &dialog.choices, &folder)
         } else { Default::default() };
@@ -141,7 +141,7 @@ fn dismiss(s: &mut State) {
 }
 
 fn browse(_: &mut State, tx: &mut Tx) {
-    let options = FileDialogOptions { title: "Choose settings file".into(), filters: vec![("REAPER settings".into(), vec!["ini".into()])], ..Default::default() };
+    let options = FileDialogOptions { title: "Choose settings file".into(), filters: vec![("INI settings".into(), vec!["ini".into()])], ..Default::default() };
     tx.open_file(options, |s: &mut State, r, _| {
         if let Some(path) = s.chosen(r) {
             let mut dialog = Dialog::load(Some(path));
@@ -160,8 +160,8 @@ fn select(s: &mut State, selected: bool) {
 }
 
 pub fn view(s: &State, d: &Dialog) -> El {
-    let title = if d.first_launch { format!("{} detected", d.source.name) }
-        else { format!("Import settings from {}", d.source.name) };
+    let title = if d.first_launch { String::from("Settings detected") }
+        else { String::from("Import settings") };
     let selected = d.choices.iter().filter(|c| c.selected).count();
     let mut card = kit::dialog::<State>("import-settings-dialog", &title, 620.0, 20.0)
         .gap(12.0)
@@ -191,7 +191,7 @@ pub fn view(s: &State, d: &Dialog) -> El {
                         }
                     })));
             if kind == Kind::FxChain {
-                list = list.child(text("Copies go in Load FX chain > REAPER. Existing files are kept.").font(SMALL).color(DIM()));
+                list = list.child(text("Open imported chains from Load FX chain. Existing files are kept.").font(SMALL).color(DIM()));
             }
             for (i, choice) in d.choices.iter().enumerate().filter(|(_, c)| c.kind == kind) {
                 let path = match (kind, d.path.as_ref(), choice.path()) {
@@ -233,7 +233,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn first_launch_offers_detected_reaper_once_and_does_not_change_settings_on_skip() {
+    fn first_launch_offers_detected_profile_once_and_does_not_change_settings_on_skip() {
         let root = daw_core::scratch::path("first-launch-import");
         std::fs::create_dir_all(&root).unwrap();
         let settings = root.join("settings.yaml");
@@ -301,7 +301,7 @@ mod tests {
     }
 
     #[test]
-    fn no_detected_reaper_skips_startup_and_unreadable_ini_offers_browse() {
+    fn no_detected_profile_skips_startup_and_unreadable_ini_offers_browse() {
         let settings = daw_core::scratch::path("unused-settings.yaml");
         let missing = || Dialog::load(Some(settings.with_extension("ini")));
         assert!(Dialog::startup(&settings, || Dialog { path: None, ..missing() }).is_none());

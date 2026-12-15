@@ -472,6 +472,7 @@ impl IEditControllerTrait for Controller {
 }
 
 impl crate::editor::Params for Ctl {
+    fn processor(&self) -> Option<&Shared> { self.link.get().map(Arc::as_ref) }
     fn kind(&self) -> &'static Kind {
         self.kind
     }

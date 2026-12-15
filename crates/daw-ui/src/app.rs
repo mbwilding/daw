@@ -60,12 +60,12 @@ pub struct State {
     pub fx_drop: Option<(Option<TrackId>, crate::views::blocks::Place)>,
     /// The containers the FX tab shows the inside of, by id, and whose chain they're in.
     pub fx_inside: Option<(Option<TrackId>, Vec<u32>)>,
-    /// The views zoomed away from and back from, as REAPER's zoom history.
+    /// Previous and next views in the zoom history.
     pub zooms: crate::zoom_history::Zooms,
     /// Effects copied from a chain, to paste into any other.
     pub(crate) clipboard: crate::clipboard::Clipboard,
     pub fx_clipboard: Vec<daw_core::FxSlot>,
-    /// The slot the next effect added takes the place of, as REAPER's "Replace FX".
+    /// Slot to replace when adding the next effect.
     pub fx_replace: Option<usize>,
     /// The pin connector or cable whose channels show under the blocks.
     pub routing: Option<crate::views::pins::Routing>,
@@ -87,7 +87,7 @@ pub struct State {
     pub track_clipboard: Vec<daw_core::Track>,
     /// Notes copied in the MIDI editor, starting from beat 0.
     pub note_clipboard: Vec<daw_core::project::Note>,
-    /// The MIDI editor was clicked last, so its keys act on notes, as a REAPER window's do.
+    /// When the MIDI editor has focus, keyboard actions apply to notes.
     pub midi_focus: bool,
     pub note_tool: Option<crate::views::note_tools::NoteTool>,
     pub quantize_options: Option<crate::views::note_tools::Options>,
@@ -105,8 +105,8 @@ pub struct State {
     /// A MIDI item being drawn in a track's empty space: its track, and where the drag began
     /// and is now, in seconds.
     pub midi_draw: Option<(daw_core::TrackId, f64, f64)>,
-    /// What the drawn span gets instead of a new MIDI item: copies of this item, pooled when
-    /// set, as REAPER's Ctrl drag in empty space.
+    /// Ctrl-drag in empty space draws copies of this item instead of a new MIDI item.
+    /// The flag selects pooled copies.
     pub draw_copy: Option<(ItemRef, bool)>,
     /// The track whose name the pointer is over, so a double click there renames it.
     pub name_hover: Option<TrackId>,
@@ -203,8 +203,8 @@ pub struct State {
     pub render_watch: Option<crate::render_watch::Watch>,
     /// The render settings used last, to start the dialog from.
     pub render_spec: daw_core::render::RenderSpec,
-    /// The folder renders went to last, and the file name pattern, as REAPER keeps its render
-    /// path and pattern with the project.
+    /// The last render folder and filename pattern
+    /// saved with this project.
     pub render_folder: Option<std::path::PathBuf>,
     pub render_pattern: Option<String>,
     /// A one line question open, such as a note's new name.
@@ -319,8 +319,8 @@ pub struct State {
     /// The recent taps of tap tempo, and how deep the undo history was when they began.
     taps: transport::TapTempo,
     pub(crate) tempo_input: Option<views::toolbar::TempoInput>,
-    /// How fast this machine plays the project, as Reaper's play rate, and whether it keeps
-    /// the pitch. Each listener's own, so it isn't shared.
+    /// Local playback speed and pitch preservation.
+    /// Each listener can change these independently.
     pub play_rate: f32,
     /// Where a dragged effect or instrument would land.
     pub device_hover: Option<views::devices::Target>,
@@ -362,7 +362,7 @@ pub struct State {
     pub gluing: Option<crate::glue::Gluing>,
     /// Items' transients, kept and being found.
     pub transients: crate::transients::Transients,
-    /// REAPER sub-projects rendering, by the path of the render they stand for.
+    /// RPP sub-projects rendering, by the path of the render they stand for.
     pub subprojects: std::collections::HashMap<PathBuf, std::sync::mpsc::Receiver<Result<std::sync::Arc<daw_media::Clip>, String>>>,
     pub matching: Option<crate::eq_match::Matching>,
     pub settings: Settings,
@@ -396,7 +396,7 @@ pub struct State {
     pub xfade_editor: Option<views::crossfade::XfadeEditor>,
     /// The envelope point editor, while open.
     pub point_editor: Option<views::point_editor::PointEditor>,
-    /// How much taller than full scale waveforms are drawn, as REAPER's peaks display zoom.
+    /// Waveform display scale relative to full scale.
     pub peaks_zoom: f32,
     /// The edit cursor handle being dragged: where it was grabbed in the lane, what the drag
     /// does and whether it started playback.
@@ -525,10 +525,10 @@ impl Wheel {
         Self::of(e.dx, dy, e.mods, trackpad, ruler)
     }
 
-    /// REAPER's defaults: the wheel zooms across, Ctrl (Cmd) makes the tracks taller, Alt
-    /// scrolls across and Ctrl+Alt scrolls up and down. Shift and sideways wheels scroll across. A
-    /// trackpad's two finger swipe scrolls the way it moves (over the ruler it zooms), so there
-    /// Ctrl zooms across as a pinch does and Ctrl+Alt makes the tracks taller.
+    /// Wheel defaults. Ctrl (Cmd) changes track height, Alt or Shift scrolls
+    /// horizontally, and Ctrl+Alt scrolls vertically. A horizontal wheel also
+    /// scrolls horizontally. Precise input scrolls except over the ruler, where
+    /// it zooms. Ctrl zooms and Ctrl+Alt adjusts track height on a trackpad.
     pub fn of(dx: f32, dy: f32, mods: rune_ui::Mods, precise: bool, ruler: bool) -> Wheel {
         let ctrl = mods.cmd || mods.ctrl;
         if ctrl && mods.alt && precise {
@@ -583,7 +583,7 @@ mod wheel_tests {
     }
 
     #[test]
-    fn the_wheel_does_what_reapers_does() {
+    fn the_wheel_does_what_rpp_does() {
         let none = Mods::default();
         let ctrl = Mods { ctrl: true, cmd: true, ..none };
         let alt = Mods { alt: true, ..none };
@@ -982,7 +982,7 @@ impl State {
         Ok(())
     }
 
-    /// Name the parameters of plugin lanes read from REAPER by their place in the plugin's
+    /// Resolve imported automation parameters by index in the plugin's
     /// list, once each plugin has loaded and listed them, scaling their values to the
     /// parameter's range. Returns whether any changed.
     pub fn resolve_param_lanes(&mut self) -> bool {
@@ -1320,8 +1320,8 @@ impl State {
         self.save_settings();
     }
 
-    /// Show the master at the top of the arrange view's track panel, or hide it, as REAPER's
-    /// View > Master track.
+    /// Show or hide the master row above the tracks.
+    /// Controlled by View > Master track.
     pub fn toggle_master_row(&mut self) {
         let on = self.project.master.hide_in_arrange;
         self.edit(if on { "Show master track" } else { "Hide master track" }, Edit::MasterShowInArrange { on });
@@ -1466,8 +1466,8 @@ impl State {
         self.after_view();
     }
 
-    /// Move the edit cursor to `secs`, scrolling the view to it when it's off screen, as
-    /// REAPER's go to start, end and marker actions do.
+    /// Move the edit cursor to `secs` and scroll it into view if necessary.
+    /// Used by the start, end and marker actions.
     pub fn seek_into_view(&mut self, secs: f64) {
         self.seek(secs);
         let bar = self.project.tempo.to_bars(self.cursor);
@@ -1549,8 +1549,8 @@ impl State {
         counts.iter().rev().max_by_key(|(_, n)| *n).and_then(|&(h, _)| h)
     }
 
-    /// Zoom every track to one height, `by` times the one most of them share, as REAPER's
-    /// vertical zoom does to tracks sized on their own: a view, so not undone.
+    /// Set every track height to `by` times the most common height.
+    /// This view change stays out of undo history.
     pub fn zoom_tracks(&mut self, by: f32) {
         use daw_core::project::{MAX_TRACK_H, MIN_TRACK_H};
         self.note_zoom();
@@ -1727,8 +1727,8 @@ impl State {
         self.zooms.clear();
     }
 
-    /// Put names to MIDI outputs a REAPER project named by their number, the `n`th output
-    /// here, or send nowhere when there's no such output.
+    /// Resolve numbered MIDI outputs in an RPP project to local device names.
+    /// Leave the destination unassigned if the device is missing.
     fn ports_by_index(&mut self) {
         let mut ports = None;
         for t in &mut self.project.tracks {
@@ -1801,9 +1801,9 @@ impl State {
         }
     }
 
-    /// Open a project: one of ours, or a REAPER project read into a new one that has no file
-    /// yet, so saving asks where to keep it. Files that had moved and were found by name in
-    /// the project's folder leave the project changed, so saving keeps where they were found.
+    /// Open a native project or import an RPP into a new unsaved project.
+    /// Prompt for a location on first save. When media moved but was found by name
+    /// in the project folder, mark the project dirty so the new paths can be saved.
     pub fn try_open(&mut self, path: &Path) -> Result<(), String> {
         self.project_io.ready()?;
         let opened = daw_session::open(path)?;
@@ -2371,7 +2371,7 @@ fn copy_feed(to: &mut daw_engine::Feed, from: &daw_engine::Feed) {
 
 /// Space plays and stops, and Enter pauses or presses the open dialog's default button, wherever focus is, ahead of a focused button that would otherwise
 /// take it as a press. Text fields keep it for typing. Tab runs its binding, moving to the next
-/// transient as REAPER's does, except in a dialog, where it walks the dialog's controls.
+/// transient by default, except in a dialog, where it walks the dialog's controls.
 pub(crate) fn on_key_capture(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
     if s.popup.is_some() {
         return false;
@@ -3080,7 +3080,7 @@ pub fn run(options: Options) {
                 s.settings.tuner_enabled = true;
                 s.tuner.demo_note();
             }),
-            ("reaper-import", |s| {
+            ("settings-import", |s| {
                 s.settings_import = views::import_settings::Dialog::first_launch();
             }),
             ("auto-edit", |s| {
@@ -3326,7 +3326,7 @@ pub fn run(options: Options) {
                 rig_scene(s);
                 s.fx_focus = Some(1);
             }),
-            ("fx-cab", |s| {
+            ("fx-rig-cab", |s| {
                 rig_scene(s);
                 s.fx_focus = Some(2);
             }),

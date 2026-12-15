@@ -42,24 +42,6 @@ fn curve(db: impl Fn(f32) -> f32, [w, h]: [f32; 2], range: f32, color: rune_ui::
     sh.fill(fill, color.alpha(0.08)).stroke_path(&path, 2.0, LineCap::Round, color)
 }
 
-/// Files built into the app: their names, and the key that plays each.
-struct Library {
-    names: fn() -> Vec<&'static str>,
-    key: fn(&str) -> std::path::PathBuf,
-}
-
-const CAPTURES: Library = Library { names: || daw_assets::models::names().collect(), key: daw_assets::models::key };
-const IMPULSES: Library = Library { names: || daw_assets::impulses::names().collect(), key: daw_assets::impulses::key };
-
-/// A menu of `library`, showing `label`, ticking `chosen` and playing the one picked.
-fn built_ins<S: FxHost>(key: &str, label: &'static str, chosen: Option<&'static str>, color: rune_ui::Color, library: Library, owner: Option<TrackId>, slot: usize) -> El {
-    fx_kit::dropdown(key, label, Some(color), move |_: &S| rune_ui::PopupMenu::picker((library.names)().into_iter().map(|n| (n.to_string(), n.to_string())), chosen.unwrap_or("")), move |s: &mut S, name| {
-        if let Err(e) = s.set_fx_file(owner, slot, Some(&(library.key)(name))) {
-            s.notice(e);
-        }
-    })
-}
-
 fn hit_amp(_: &Builtin, _: [f32; 2], _: [f32; 2]) -> Option<u8> {
     Some(0)
 }
@@ -80,8 +62,8 @@ pub fn amp_view<S: FxHost>(s: &S, owner: Option<TrackId>, slot: usize, a: &Amp) 
     let shape = memo("amp-curve", (w as i32, h as i32, a.depth_db.to_bits(), a.bass_db.to_bits(), a.mid_db.to_bits(), a.treble_db.to_bits(), a.presence_db.to_bits()), || canvas(curve(|f| daw_dsp::amp_tone(a, f), [w, h], 15.0, AMBER())).absolute(0.0, 0.0).size(w, h));
     let tools = s.capture_tools(owner, slot, h);
     let lines: Vec<(String, rune_ui::Color)> = match (path, &info) {
-        (None, _) if tools.is_some() => vec![("No capture loaded".into(), TEXT_2()), ("Load a NAM model of an amp or pedal: your own captures, or any from the NAM community".into(), FAINT())],
-        (None, _) => vec![("No capture loaded".into(), TEXT_2()), ("Pick one of the captures built in".into(), FAINT())],
+        (None, _) if tools.is_some() || s.opens_files() => vec![("No capture loaded".into(), TEXT_2()), ("Load a NAM model of an amp or pedal".into(), FAINT())],
+        (None, _) => vec![("No capture loaded".into(), TEXT_2()), ("This host cannot open model files".into(), FAINT())],
         (Some(p), Some(Err(e))) => vec![(file_name(p), TEXT_2()), (e.clone(), AMBER_TEXT())],
         (Some(p), Some(Ok(i))) => {
             let mut v = vec![(i.name.clone().unwrap_or_else(|| file_name(p)), TEXT())];
@@ -135,12 +117,16 @@ pub fn amp_view<S: FxHost>(s: &S, owner: Option<TrackId>, slot: usize, a: &Amp) 
         cards.push(knob_group::<S>("Model", owner, slot, &b, [8]));
     }
     cards.push(knob_group::<S>("Output", owner, slot, &b, [1]));
-    let chosen = path.and_then(daw_assets::models::name);
-    let label = chosen.unwrap_or(if path.is_some() { "Your capture" } else { "Built-in captures" });
-    let models = built_ins::<S>(&format!("amp-model-{slot}"), label, chosen, AMBER(), CAPTURES, owner, slot).help("Play one of the captures built into the app");
     let (shown, left): (El, Vec<El>) = match tools {
-        Some(CaptureTools { library, browse, load, more }) => (library.unwrap_or(shown), [models, browse, load, norm].into_iter().chain(more).collect()),
-        None => (shown, vec![models, norm]),
+        Some(CaptureTools { library, browse, load, more }) => (library.unwrap_or(shown), [browse, load, norm].into_iter().chain(more).collect()),
+        None if s.opens_files() => {
+            let load = fx_kit::action(&format!("amp-load-{slot}"), "Load capture…", "Choose a NAM model (.nam) to play", 120.0)
+                .on_press(move |s: &mut S, tx: &mut Tx| {
+                    s.pick_fx_file(tx, "Neural capture", "NAM model", &["nam"], move |s, path| s.set_fx_file(owner, slot, Some(path)));
+                });
+            (shown, vec![load, norm])
+        }
+        None => (shown, vec![norm]),
     };
     editor(s, owner, slot, shown, bar(left, []), controls(cards))
 }
@@ -206,7 +192,7 @@ pub fn cab_view<S: FxHost>(s: &S, owner: Option<TrackId>, slot: usize, c: &Cab) 
     let [w, _] = s.ui().fx_lives.size.get();
     let h = fx_kit::display_h(s);
     let file = s.fx_file(owner, slot);
-    let made = file.is_none();
+    let made = file.is_none() && c.synthetic;
     let side = h;
     let plot = (w - side).max(1.0);
     let shape = made.then(|| {
@@ -230,7 +216,9 @@ pub fn cab_view<S: FxHost>(s: &S, owner: Option<TrackId>, slot: usize, c: &Cab) 
             })
     });
     let caption = match file {
-        Some(p) => daw_assets::impulses::name(p).map_or_else(|| file_name(p), str::to_string),
+        Some(p) if daw_core::builtin::is_builtin(p) => format!("Missing IR · {}", file_name(p)),
+        Some(p) => file_name(p),
+        None if !made => "No IR loaded · Load an IR or enable Synthetic".into(),
         None => format!("{} · {} · {} back", c.speaker.name(), c.mic.name(), if c.closed { "closed" } else { "open" }),
     };
     let shown = well("fx-display", h)
@@ -244,11 +232,11 @@ pub fn cab_view<S: FxHost>(s: &S, owner: Option<TrackId>, slot: usize, c: &Cab) 
     let mic_pick = picker(&format!("cab-mic-{slot}"), &Mic::ALL, Mic::name, c.mic, None, move |s: &mut S, v| change::<Cab>(s, owner, slot, "Mic", Gesture::Step, |c| c.mic = v));
     let closed = toggle(&format!("cab-closed-{slot}"), "Closed back", c.closed, TEAL(), "A closed back: tighter lows with a thump; open, looser and airier", move |s: &mut S| change::<Cab>(s, owner, slot, "Closed back", Gesture::Step, |c| c.closed = !c.closed));
     let load = s.opens_files().then(|| fx_kit::action(&format!("cab-load-{slot}"), "Load IR…", "Play an impulse response file in place of the cab made here", 96.0).on_press(move |s: &mut S, tx: &mut Tx| pick_ir(s, tx, owner, slot)));
-    let ir = file.and_then(daw_assets::impulses::name);
-    let label = ir.unwrap_or(if file.is_some() { "Your IR" } else { "Built-in IRs" });
-    let irs = built_ins::<S>(&format!("cab-ir-{slot}"), label, ir, TEAL(), IMPULSES, owner, slot).help("Play one of the impulse responses built into the app");
-    let built_in = (!made).then(|| {
-        fx_kit::action(&format!("cab-made-{slot}"), "Make it here", "Drop the file and make the cab from its speaker, back and mic", 110.0).on_press(move |s: &mut S| {
+    let synthetic = toggle(&format!("cab-synthetic-{slot}"), "Synthetic", made, TEAL(), "Generate a cabinet response from speaker and microphone settings", move |s: &mut S| {
+        change::<Cab>(s, owner, slot, "Synthetic cab", Gesture::Step, |c| c.synthetic = !c.synthetic)
+    });
+    let clear = file.is_some().then(|| {
+        fx_kit::action(&format!("cab-clear-{slot}"), "Clear IR", "Remove the impulse response file", 110.0).on_press(move |s: &mut S| {
             if let Err(e) = s.set_fx_file(owner, slot, None) {
                 s.notice(e);
             }
@@ -257,9 +245,13 @@ pub fn cab_view<S: FxHost>(s: &S, owner: Option<TrackId>, slot: usize, c: &Cab) 
     let b = Builtin::Cab(*c);
     let cards = if made {
         controls([knob_group::<S>("Mic", owner, slot, &b, [0, 1, 2]), knob_group::<S>("Cab", owner, slot, &b, [4, 3]), knob_group::<S>("Cuts", owner, slot, &b, [5, 6]), knob_group::<S>("Output", owner, slot, &b, [7, 8])])
-    } else {
+    } else if file.is_some() {
         controls([knob_group::<S>("Cuts", owner, slot, &b, [5, 6]), knob_group::<S>("Output", owner, slot, &b, [7, 8])])
+    } else {
+        el()
     };
-    let left: Vec<El> = if made { [speaker, mic_pick, closed, irs].into_iter().chain(load).collect() } else { [irs].into_iter().chain(load).chain(built_in).collect() };
+    let mut left: Vec<_> = load.into_iter().chain(clear).collect();
+    if file.is_none() { left.push(synthetic); }
+    if made { left.extend([speaker, mic_pick, closed]); }
     editor(s, owner, slot, shown, bar(left, []), cards)
 }

@@ -135,7 +135,7 @@ pub fn read(bytes: &[u8], stem: &str) -> Result<Smf, String> {
     Ok(Smf { parts, length: (end as f64 / per_qn).max(last), tempo, markers })
 }
 
-/// `project`'s tempo map up to `at` quarter notes, then `file`'s from there on, as REAPER
+/// `project`'s tempo map up to `at` quarter notes, then `file`'s from there on. This
 /// merges a MIDI file's tempo map where the file goes. The file's bars start at `at`, so a file
 /// dropped part way through a bar cuts that bar short.
 pub fn splice_tempo(project: &Tempo, at: f64, file: &Tempo) -> Tempo {
@@ -183,7 +183,7 @@ fn tempo_map(mut tempos: Vec<(u64, f64)>, mut sigs: Vec<(u64, u32, u32)>, per_qn
 /// Ticks a quarter note in the files written.
 pub const PPQ: u16 = 960;
 
-/// What a MIDI file export takes from the project, as REAPER's "Export project MIDI".
+/// What a MIDI file export takes from the project.
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize, schemars::JsonSchema)]
 pub struct Export {
     /// The tracks written, in project order; none writes every track with MIDI.
@@ -202,7 +202,7 @@ pub struct Export {
     /// Write the project's regions as cue points at their starts, named after them.
     #[serde(default = "crate::serde_util::yes")]
     pub regions: bool,
-    /// Write each track's note names as text events at its start, as REAPER does.
+    /// Write each track's note names as text events at its start.
     #[serde(default = "crate::serde_util::yes")]
     pub note_names: bool,
     /// Only what's between two times in seconds, such as the time selection, moved to the start.

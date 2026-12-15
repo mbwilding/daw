@@ -1,5 +1,5 @@
 //! daw's web remote: a rune app built for WebAssembly that daw's web interface serves (`/?rune`),
-//! talking to daw over REAPER's `/_/` command scheme as the HTML page does. `cargo remote`
+//! talking to daw over the `/_/` command scheme as the HTML page does. `cargo remote`
 //! builds it into `target/remote`, where `daw-ui` embeds it.
 
 extern crate rune_web as rune;
@@ -7,15 +7,15 @@ extern crate rune_web as rune;
 mod icon;
 #[cfg(target_arch = "wasm32")]
 mod link;
-pub mod reaper;
+pub mod protocol;
 mod theme;
 mod view;
 
-use reaper::Session;
+use protocol::Session;
 
 pub struct State {
     pub session: Session,
-    /// The REAPER number of the track shown: 0 the master.
+    /// Track number in the remote protocol. Zero selects the master.
     pub shown: usize,
     /// The fader's level while a finger or the mouse holds it.
     pub held: Option<f32>,
@@ -101,7 +101,7 @@ mod tests {
     }
 
     #[test]
-    fn the_transport_and_the_strip_send_reapers_commands() {
+    fn the_transport_and_the_strip_send_rpp_commands() {
         let mut rt = window();
         let mut t = 0.1;
         for key in ["play", "stop", "record", "loop", "mute", "solo"] {

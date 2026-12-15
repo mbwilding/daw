@@ -2,61 +2,82 @@ name: Release
 
 on:
   workflow_dispatch:
+    inputs:
+      package:
+        description: Build to produce
+        type: choice
+        required: true
+        default: release
+        options:
+          - release
+          - private-alpha
 
 concurrency:
-  group: release
+  group: release-${{ inputs.package }}
   cancel-in-progress: false
 
 permissions:
-  contents: write
+  contents: read
 
 env:
   CARGO_TERM_COLOR: always
 
 jobs:
   version:
-    if: github.ref == 'refs/heads/main'
+    name: Prepare release
+    if: inputs.package == 'release' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
-    outputs:
-      version: ${{ steps.next.outputs.version }}
-    steps:
-      - uses: actions/checkout@v7
 
-      - name: Next version
+    outputs:
+      matrix: ${{ steps.targets.outputs.matrix }}
+      version: ${{ steps.next.outputs.version }}
+
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v7
+
+      - name: Read build matrix
+        uses: ./.github/actions/platforms
+        id: targets
+
+      - name: Calculate release version
         id: next
         run: |
           base=$(sed -n 's/^version = "\([0-9]*\.[0-9]*\)\.[0-9]*"/\1/p' Cargo.toml | head -1)
           [ -n "$base" ] || { echo "No version in Cargo.toml"; exit 1; }
-          last=$(git ls-remote --tags --refs origin "v$base.*" | sed 's|.*refs/tags/v||' | sort -V | tail -1)
-          if [ -n "$last" ]; then version="$base.$(( ${last##*.} + 1 ))"; else version="$base.0"; fi
+          last=$(
+            git ls-remote --tags --refs origin "v$base.*" |
+              sed 's|.*refs/tags/v||' | sort -V | tail -1
+          )
+          if [[ -n "$last" && ! "$last" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "Invalid release tag"
+            exit 1
+          fi
+          version="$base.0"
+          if [[ -n "$last" ]]; then
+            version="$base.$(( ${last##*.} + 1 ))"
+          fi
           echo "version=$version" >> "$GITHUB_OUTPUT"
           echo "### v$version" >> "$GITHUB_STEP_SUMMARY"
-
-  # checks:
-  #   uses: ./.github/workflows/checks.yml
 
   build:
     name: ${{ matrix.name }}
     needs: version
     runs-on: ${{ matrix.os }}
-    # A cold build takes about two hours on the slowest runner; a hung one shouldn't run for six.
     timeout-minutes: 180
     env:
+      ASSET: ${{ matrix.asset }}
       DAW_VERSION: ${{ needs.version.outputs.version }}
+
     strategy:
       fail-fast: false
-      matrix:
-        include:
-          - { name: Windows x64, os: windows-latest, asset: windows-x64 }
-          - { name: Windows arm64, os: windows-11-arm, asset: windows-arm64 }
-          - { name: macOS arm64, os: macos-latest, asset: macos-arm64 }
-          - { name: Linux x64, os: ubuntu-24.04, asset: linux-x64 }
-          - { name: Linux arm64, os: ubuntu-24.04-arm, asset: linux-arm64 }
-    steps:
-      - uses: actions/checkout@v7
+      matrix: ${{ fromJSON(needs.version.outputs.matrix) }}
 
-      # Swap before FFmpeg builds as well as for the fat LTO link: the hosted Linux runners are short of memory for both.
-      - name: Swap (Linux)
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v7
+
+      - name: Configure swap on Linux
         if: runner.os == 'Linux'
         run: |
           sudo swapoff -a
@@ -66,27 +87,45 @@ jobs:
           sudo swapon /swapfile-build
           free -h
 
-      - uses: ./.github/actions/setup
+      - name: Set up build environment
+        uses: ./.github/actions/setup
         with:
           cache-key: release
 
-      - name: Build
+      - name: Verify plugin exports
+        uses: ./.github/actions/checks
+        with:
+          exports-only: 'true'
+
+      - name: Build app and plugins
+        shell: bash
         run: cargo build --release --locked -p daw -p daw-plugins
 
-      - name: Sign (Windows)
+      - name: Sign Windows app and plugin DLL
+        shell: bash
         if: runner.os == 'Windows'
-        shell: pwsh
         env:
           WINDOWS_CERTIFICATE: ${{ secrets.WINDOWS_CERTIFICATE }}
           WINDOWS_CERTIFICATE_PASSWORD: ${{ secrets.WINDOWS_CERTIFICATE_PASSWORD }}
-        run: ./packaging/windows/sign.ps1 target/release/daw.exe
+        run: |
+          if [[ -n "$WINDOWS_CERTIFICATE" ]]; then
+            pfx=$(mktemp)
+            trap 'rm -f "$pfx"' EXIT
+            printf '%s' "$WINDOWS_CERTIFICATE" | base64 -d > "$pfx"
+            kits='/c/Program Files (x86)/Windows Kits/10/bin'
+            tool=$(find "$kits" -ipath '*/x64/signtool.exe' | sort -V | tail -1)
+            test -n "$tool" || { echo "signtool.exe not found"; exit 1; }
+            # Prevent MSYS from treating signtool switches as Unix paths.
+            MSYS2_ARG_CONV_EXCL='*' "$tool" sign /f "$(cygpath -w "$pfx")" \
+              /p "$WINDOWS_CERTIFICATE_PASSWORD" /fd sha256 \
+              /tr http://timestamp.digicert.com /td sha256 \
+              target/release/daw.exe target/release/daw_plugins.dll
+          else
+            echo "No certificate configured, leaving Windows builds unsigned."
+          fi
+          cp target/release/daw.exe "daw-v$DAW_VERSION-$ASSET.exe"
 
-      - name: Executable (Windows)
-        if: runner.os == 'Windows'
-        shell: pwsh
-        run: Copy-Item target/release/daw.exe "daw-v$env:DAW_VERSION-${{ matrix.asset }}.exe"
-
-      - name: App and disk image (macOS)
+      - name: Create macOS app and disk image
         if: runner.os == 'macOS'
         env:
           MACOS_CERTIFICATE: ${{ secrets.MACOS_CERTIFICATE }}
@@ -95,13 +134,91 @@ jobs:
           APPLE_ID: ${{ secrets.APPLE_ID }}
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
           APPLE_APP_PASSWORD: ${{ secrets.APPLE_APP_PASSWORD }}
-        run: packaging/macos/bundle.sh "$DAW_VERSION" ${{ matrix.asset }}
+        run: |
+          set -euo pipefail
+          version=$DAW_VERSION
+          asset=$ASSET
+          stage=dist/dmg
+          app=$stage/daw.app
+          rm -rf dist
+          mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
+          cp target/release/daw "$app/Contents/MacOS/daw"
+          sed "s/@VERSION@/$version/g" packaging/macos/Info.plist > "$app/Contents/Info.plist"
+          icon=$(ls -t target/release/build/daw/*/out/icon-1024.png | head -1)
+          set=dist/daw.iconset
+          mkdir -p "$set"
+          for s in 16 32 128 256 512; do
+            sips -z $s $s "$icon" --out "$set/icon_${s}x${s}.png" > /dev/null
+            sips -z $((s * 2)) $((s * 2)) "$icon" \
+              --out "$set/icon_${s}x${s}@2x.png" > /dev/null
+          done
+          iconutil -c icns "$set" -o "$app/Contents/Resources/daw.icns"
+          rm -rf "$set"
 
-      - name: AppImage (Linux)
+          if [ -n "${MACOS_CERTIFICATE:-}" ]; then
+            keychain="$RUNNER_TEMP/daw.keychain-db"
+            pass=$(uuidgen)
+            security create-keychain -p "$pass" "$keychain"
+            security set-keychain-settings -lut 21600 "$keychain"
+            security unlock-keychain -p "$pass" "$keychain"
+            echo "$MACOS_CERTIFICATE" | base64 --decode > "$RUNNER_TEMP/daw.p12"
+            security import "$RUNNER_TEMP/daw.p12" -k "$keychain" \
+              -P "$MACOS_CERTIFICATE_PASSWORD" -T /usr/bin/codesign
+            rm "$RUNNER_TEMP/daw.p12"
+            security set-key-partition-list -S apple-tool:,apple:,codesign: -s \
+              -k "$pass" "$keychain" > /dev/null
+            security list-keychains -d user -s "$keychain" \
+              $(security list-keychains -d user | tr -d '"')
+            codesign --force --options runtime --timestamp \
+              --entitlements packaging/macos/entitlements.plist \
+              --sign "$MACOS_SIGNING_IDENTITY" "$app"
+          else
+            echo "No MACOS_CERTIFICATE secret: signing ad hoc"
+            codesign --force --sign - --entitlements packaging/macos/entitlements.plist "$app"
+          fi
+
+          ln -s /Applications "$stage/Applications"
+          dmg="daw-v$version-$asset.dmg"
+          hdiutil create -volname daw -srcfolder "$stage" -ov -format UDZO "$dmg"
+
+          if [ -n "${MACOS_CERTIFICATE:-}" ]; then
+            codesign --force --timestamp --sign "$MACOS_SIGNING_IDENTITY" "$dmg"
+            if [ -n "${APPLE_ID:-}" ]; then
+              xcrun notarytool submit "$dmg" \
+                --apple-id "$APPLE_ID" \
+                --team-id "$APPLE_TEAM_ID" --password "$APPLE_APP_PASSWORD" --wait
+              xcrun stapler staple "$dmg"
+            else
+              echo "No APPLE_ID secret: not notarizing"
+            fi
+          fi
+
+      - name: Package Linux AppImage
         if: runner.os == 'Linux'
-        run: packaging/linux/appimage.sh "$DAW_VERSION" ${{ matrix.asset }}
+        run: |
+          set -euo pipefail
+          version=$DAW_VERSION
+          asset=$ASSET
+          arch=$(uname -m)
+          rm -rf dist/appimage
+          mkdir -p dist/appimage/tools dist/appimage/icon
+          deploy=dist/appimage/tools/linuxdeploy
+          url=https://github.com/linuxdeploy/linuxdeploy/releases/download/continuous
+          curl -fsSL -o "$deploy" "$url/linuxdeploy-$arch.AppImage"
+          chmod +x "$deploy"
+          # Clear the AppImage marker to run linuxdeploy without a binfmt handler.
+          printf '\0\0\0' | dd of="$deploy" bs=1 seek=8 count=3 conv=notrunc 2> /dev/null
+          icon=$(ls -t target/release/build/daw/*/out/icon.png | head -1)
+          cp "$icon" dist/appimage/icon/daw.png
+          export APPIMAGE_EXTRACT_AND_RUN=1 LDAI_OUTPUT="daw-v$version-$asset.AppImage"
+          "$deploy" --appdir dist/appimage/AppDir \
+            --executable target/release/daw \
+            --desktop-file packaging/linux/daw.desktop \
+            --icon-file dist/appimage/icon/daw.png \
+            --output appimage
+          test -f "$LDAI_OUTPUT"
 
-      - name: Plugins
+      - name: Package VST3 and CLAP plugins
         shell: bash
         env:
           MACOS_CERTIFICATE: ${{ secrets.MACOS_CERTIFICATE }}
@@ -109,11 +226,73 @@ jobs:
           APPLE_ID: ${{ secrets.APPLE_ID }}
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
           APPLE_APP_PASSWORD: ${{ secrets.APPLE_APP_PASSWORD }}
-          WINDOWS_CERTIFICATE: ${{ secrets.WINDOWS_CERTIFICATE }}
-          WINDOWS_CERTIFICATE_PASSWORD: ${{ secrets.WINDOWS_CERTIFICATE_PASSWORD }}
-        run: packaging/plugins.sh "$DAW_VERSION" ${{ matrix.asset }}
+        run: |
+          set -euo pipefail
+          version=$DAW_VERSION
+          asset=$ASSET
+          stage=dist-plugins
+          rm -rf "$stage"
+          mkdir -p "$stage"
+          case "$asset" in
+            *arm64*) cpu=arm64 ;;
+            *) cpu=x86_64 ;;
+          esac
+          zip_name="daw-plugins-v$version-$asset.zip"
 
-      - uses: actions/upload-artifact@v7
+          pack() {
+            rm -f "$zip_name"
+            if command -v zip > /dev/null; then
+              (cd "$stage" && zip -qry "../$zip_name" .)
+            else
+              7z a -tzip "$zip_name" "./$stage/*" > /dev/null
+            fi
+          }
+
+          case "$(uname -s)" in
+            Darwin)
+              for f in vst3 clap; do
+                mkdir -p "$stage/daw.$f/Contents/MacOS"
+                cp target/release/libdaw_plugins.dylib "$stage/daw.$f/Contents/MacOS/daw"
+                sed -e "s/@VERSION@/$version/g" -e "s/@FORMAT@/$f/g" \
+                  packaging/plugins/Info.plist > "$stage/daw.$f/Contents/Info.plist"
+                printf 'BNDL????' > "$stage/daw.$f/Contents/PkgInfo"
+                if [ -n "${MACOS_CERTIFICATE:-}" ]; then
+                  codesign --force --options runtime --timestamp \
+                    --sign "$MACOS_SIGNING_IDENTITY" "$stage/daw.$f"
+                else
+                  codesign --force --sign - "$stage/daw.$f"
+                fi
+              done
+              ;;
+            MINGW* | MSYS* | CYGWIN*)
+              inner="$stage/daw.vst3/Contents/$cpu-win"
+              mkdir -p "$inner"
+              cp target/release/daw_plugins.dll "$inner/daw.vst3"
+              cp target/release/daw_plugins.dll "$stage/daw.clap"
+              ;;
+            *)
+              linux=$([ "$cpu" = arm64 ] && echo aarch64 || echo x86_64)
+              inner="$stage/daw.vst3/Contents/$linux-linux"
+              mkdir -p "$inner"
+              cp target/release/libdaw_plugins.so "$inner/daw.so"
+              cp target/release/libdaw_plugins.so "$stage/daw.clap"
+              ;;
+          esac
+          cp packaging/plugins/README.txt "$stage/"
+          pack
+          if [ "$RUNNER_OS" = macOS ] && [ -n "${MACOS_CERTIFICATE:-}" ] \
+            && [ -n "${APPLE_ID:-}" ]; then
+            xcrun notarytool submit "$zip_name" \
+              --apple-id "$APPLE_ID" \
+              --team-id "$APPLE_TEAM_ID" --password "$APPLE_APP_PASSWORD" --wait
+            xcrun stapler staple "$stage/daw.vst3"
+            xcrun stapler staple "$stage/daw.clap"
+            pack
+          fi
+          echo "Made $zip_name"
+
+      - name: Upload release artifacts
+        uses: actions/upload-artifact@v7
         with:
           name: ${{ matrix.asset }}
           path: |
@@ -124,21 +303,80 @@ jobs:
           if-no-files-found: error
 
   publish:
+    name: Publish release
+    permissions:
+      contents: write
     needs: [version, build]
     runs-on: ubuntu-24.04
     env:
       TAG: v${{ needs.version.outputs.version }}
+
     steps:
-      - uses: actions/download-artifact@v8
+      - name: Download release artifacts
+        uses: actions/download-artifact@v8
         with:
           path: dist
           merge-multiple: true
 
-      - name: Checksums
+      - name: Generate SHA-256 checksums
         working-directory: dist
         run: sha256sum daw-* > SHA256SUMS
 
-      - name: Release
+      - name: Publish GitHub release
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create "$TAG" dist/* --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "$TAG" --generate-notes
+        run: |
+          gh release create "$TAG" dist/* \
+            --repo "$GITHUB_REPOSITORY" \
+            --target "$GITHUB_SHA" \
+            --title "$TAG" \
+            --generate-notes
+
+  portable:
+    name: Build private Windows alpha
+    if: inputs.package == 'private-alpha' && github.event.repository.private
+    runs-on: windows-latest
+    timeout-minutes: 180
+
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v7
+
+      - name: Set up build environment
+        uses: ./.github/actions/setup
+        with:
+          cache-key: private-alpha
+
+      - name: Build and verify portable ZIP
+        shell: bash
+        id: portable
+        run: |
+          revision=$(git rev-parse --short=10 HEAD)
+          test -z "$(git status --porcelain)" || { echo "Checkout contains changes"; exit 1; }
+          DAW_VERSION="private-$revision" cargo build --locked --profile release-fast -p daw
+          exe="target/release-fast/daw.exe"
+          grep -aFq "private-$revision" "$exe" || { echo "Build ID missing"; exit 1; }
+          name="daw-private-$revision"
+          stage=$(mktemp -d)
+          cp "$exe" LICENSE docs/LICENSING.md packaging/windows/START-HERE.txt "$stage/"
+          touch "$stage/portable"
+          echo "$revision" > "$stage/build.txt"
+          (
+            cd "$stage"
+            7z a -tzip "$GITHUB_WORKSPACE/$name.zip" \
+              daw.exe LICENSE LICENSING.md START-HERE.txt portable build.txt
+          )
+          7z t "$name.zip"
+          sha256sum "$name.zip" > "$name.zip.sha256"
+          echo "archive=$name.zip" >> "$GITHUB_OUTPUT"
+          echo "revision=$revision" >> "$GITHUB_OUTPUT"
+
+      - name: Upload private alpha and checksum
+        uses: actions/upload-artifact@v7
+        with:
+          name: daw-private-${{ steps.portable.outputs.revision }}
+          path: |
+            ${{ steps.portable.outputs.archive }}
+            ${{ steps.portable.outputs.archive }}.sha256
+          if-no-files-found: error
+          compression-level: 0
