@@ -382,7 +382,18 @@ pub fn view(s: &State, total: f32, chrome: rune_ui::ChromeInsets, menu_width: Op
         .children((name < 48.0 && dirty).then(|| crate::kit::dot(AMBER(), 6.0)));
     // Only the first row shares the system caption. Interactive children keep their presses.
     let pad = if compact { 8.0 } else { 12.0 };
-    let head = row().key("toolbar-head").w_full().window_drag()
+    let head = row().key("toolbar-head").w_full();
+    // Native HTCAPTION gaps send WM_MOUSELEAVE as the preview appears under the
+    // pointer. Keep this row in the client area until a real drag starts.
+    let head = if cfg!(windows) && s.settings.hide_toolbar {
+        head.on_drag(|_: &mut State, d: &mut rune_ui::Drag, tx: &mut Tx| {
+            if d.phase == rune_ui::Phase::Down {
+                if kit::double(d.clicks) { tx.toggle_maximized(); }
+                else { tx.drag_window(); }
+            }
+        })
+    } else { head.window_drag() };
+    let head = head
         .pl(pad + chrome.leading).pr(pad + chrome.trailing).py(5.0)
         .center_y().gap(if compact { 8.0 } else { 12.0 })
         .child(brand.key("project-title")).child(menu_bar(full, padding)).child(el().grow(1.0))

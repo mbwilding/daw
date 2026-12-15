@@ -5,7 +5,8 @@ Captured December 14, 2026. Check items off after verifying the behavior. Start 
 - [x] Toggle the focused DAW window with F11 and close a floating tuner, analyzer or FX window from its original control.
 - [x] Resize arranger track headers, remember their width, and support double-click reset.
 - [x] Improve light theme contrast across panels and editors and adapt the toolbar logo.
-- [x] Use plain draggable headings for single tools and shorten hover panel delays to 125 ms to open and 180 ms to hide.
+- [x] Use plain draggable headings for single tools. Open edge previews after 125 ms and hide them after 180 ms, allowing 320 ms for the top toolbar.
+- [x] Keep the unpinned toolbar visible across title bar gaps, small pointer overshoots, and dropdown menus.
 - [x] Stabilize far-right scrolling, restore top-edge hover without a gap, support closing and undocking tabs, and fix Panels when multiple tools share an edge.
 - [x] Reveal arranger scrollbars independently near their edges and keep a four-pixel gap from panel triggers.
 - [x] Overlay inset scrollbars without shrinking the arranger and resolve tab drops using the highlighted zone at pointer release.

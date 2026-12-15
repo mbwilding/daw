@@ -18,6 +18,8 @@ pub(super) fn scroll_inset(s: &State, edge: Edge) -> f32 {
 }
 const OPEN: Duration = Duration::from_millis(125);
 const CLOSE: Duration = Duration::from_millis(180);
+const TOP_CLOSE: Duration = Duration::from_millis(320);
+const TOP_HOT: f32 = 24.;
 
 impl State {
     pub(crate) fn edge_visible(&self, edge: Edge) -> bool {
@@ -63,6 +65,13 @@ pub(crate) struct Preview {
 }
 
 impl Preview {
+    fn leave_top(&mut self, tx: &mut Tx) {
+        if self.top && self.leave.is_none() {
+            self.leave = Some(Instant::now() + TOP_CLOSE);
+            tx.wake_after(TOP_CLOSE);
+        }
+    }
+
     pub(crate) fn showing(&self, p: Dock) -> bool { self.panel == Some(p) }
 
     fn hover(&mut self, edge: Edge, inside: bool, tx: &mut Tx) {
@@ -105,7 +114,10 @@ pub(crate) fn poll(s: &mut State, tx: &mut Tx) -> bool {
         // Focus in the browser or another panel must not hold the toolbar open.
         let editing = if s.edges.top { s.tempo_input.is_some() } else { tx.text_focused() };
         if due > now { tx.wake_after(due - now); }
-        else if busy || editing { tx.wake_after(CLOSE); }
+        else if busy || editing {
+            if s.edges.top { s.edges.leave = Some(now + TOP_CLOSE); }
+            tx.wake_after(CLOSE);
+        }
         else {
             s.edges.top = false;
             s.edges.open = None;
@@ -126,27 +138,30 @@ pub(super) fn workspace(s: &State, z: &Sizes, body: El) -> El {
     // border can claim the first few pixels of an unmaximized Windows window.
     area.child(body)
         .on_pointer_move_local(|s: &mut State, p: rune_ui::PointerEvent, tx: &mut Tx| {
-            if !s.edges.top {
-                if p.y <= 18. && !p.pressing && !tx.is_app_dragging() {
-                    if s.edges.top_pending.is_none() {
-                        s.edges.pending = None;
-                        s.edges.top_pending = Some(Instant::now() + OPEN);
-                        tx.wake_after(OPEN);
-                    }
-                } else { s.edges.top_pending = None; }
-            }
+            if s.edges.top {
+                // Allow a small overshoot without blocking clicks in the arranger.
+                if p.y <= s.lives.toolbar_height.get().max(TOP_HOT) + 12. {
+                    s.edges.leave = None;
+                    s.edges.pending = None;
+                } else { s.edges.leave_top(tx); }
+            } else if p.y <= TOP_HOT && !p.pressing && !tx.is_app_dragging() {
+                s.edges.pending = None;
+                if s.edges.top_pending.is_none() {
+                    s.edges.top_pending = Some(Instant::now() + OPEN);
+                    tx.wake_after(OPEN);
+                }
+            } else { s.edges.top_pending = None; }
             tx.live_only();
         })
         .on_hover_change(|s: &mut State, inside, tx| {
-            if !inside { s.edges.top_pending = None; }
+            if !inside {
+                s.edges.top_pending = None;
+                s.edges.leave_top(tx);
+            }
             tx.live_only();
         })
         .children(s.edges.top.then(|| top().key("toolbar-show").absolute(0., 0.).raise()
-            .shadow(6., 24., SHADOW())
-            .on_hover_change(|s: &mut State, inside, tx: &mut Tx| {
-                s.edges.leave = (!inside).then(|| Instant::now() + CLOSE);
-                if !inside { tx.wake_after(CLOSE); }
-            })))
+            .shadow(6., 24., SHADOW())))
 }
 
 pub(super) fn triggers(s: &State) -> Vec<El> {
@@ -406,6 +421,35 @@ mod tests {
     }
 
     #[test]
+    fn unpinned_toolbar_keeps_the_menu_open_beyond_the_preview() {
+        let spec = rune_ui::AppSpec::new("daw", (1600., 960.), State::new, crate::app::view);
+        let mut rt = rune_ui::App::new(spec).in_window_popup_menus(true).on_popup_menu(crate::popup::open)
+            .headless_runtime((1600., 960.), rune_ui::Env::new(true, 1.));
+        rt.frame(0.);
+        let mut t = 0.2;
+        click_with(&mut rt, "toolbar-pin", Default::default(), &mut t);
+        rt.pointer_move(100., 12.);
+        t += 0.1;
+        rt.frame(t);
+        rt.update(|s, tx| {
+            *s.edges.top_pending.as_mut().unwrap() = Instant::now();
+            assert!(poll(s, tx));
+        });
+        t += 0.1;
+        rt.frame(t);
+        let key = if rt.find("menu-all").is_some() { "menu-all" } else { "menu-File" };
+        click_with(&mut rt, key, Default::default(), &mut t);
+        assert_eq!(crate::popup::anchor(&rt.state), Some(key));
+        rt.pointer_move(100., 150.);
+        rt.frame(t + 0.1);
+        rt.update(|s, tx| {
+            s.edges.leave = Some(Instant::now());
+            poll(s, tx);
+            assert!(s.edges.top && s.popup.is_some());
+        });
+    }
+
+    #[test]
     fn toolbar_previews_without_moving_the_arranger_and_repinning_restores_it() {
         let mut rt = crate::cursor::window(State::new());
         let mut t = 0.2;
@@ -416,7 +460,7 @@ mod tests {
         assert!(full[3] > original[3]);
         assert_eq!(full[1], 0.);
         for pin in [false, true] {
-            let (x,y) = (full[0] + full[2] / 2., 12.);
+            let (x,y) = (full[0] + full[2] / 2., 21.);
             rt.pointer_move(x, y);
             t += 0.1;
             rt.frame(t);
@@ -427,6 +471,17 @@ mod tests {
             t += 0.1;
             rt.frame(t);
             assert_eq!(rect(&rt, "arrange-screen"), full);
+            let [_, _, _, height] = rect(&rt, "toolbar-show");
+            for (a,b) in [(x+1., y), middle(&rt, "project-title"), (x, height-2.), (x, height+8.)] {
+                rt.pointer_move(a,b);
+                t += 0.1;
+                rt.frame(t);
+                assert!(rt.state.edges.top && rt.state.edges.leave.is_none(), "at {a}, {b}, height {height}");
+            }
+            rt.pointer_move(x, height + 40.);
+            t += 0.1;
+            rt.frame(t);
+            assert!(rt.state.edges.leave.is_some());
             let (px,py) = middle(&rt, "toolbar-pin");
             rt.pointer_move(px, py);
             t += 0.1;
