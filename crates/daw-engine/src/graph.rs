@@ -1624,8 +1624,73 @@ pub struct Graph {
     pub room: Vec<crate::processor::Levels>,
 }
 
+/// A short branch can wait behind unrelated effects on a deeper branch.
+/// Try starting its intermediate chains one FX level earlier. Keep this plan
+/// only when it reduces the sum of the longest chains at the barriers.
+fn overlap_chains(nodes: &[Node], levels: &[usize], tracks: &[daw_core::Track]) -> Option<Vec<usize>> {
+    if levels.len() < 2 { return None; }
+    let count = tracks.len();
+    let mut earliest = vec![0; count];
+    let mut fixed = vec![false; count];
+    let mut original = vec![0; count];
+    let mut at = vec![0; count];
+    let mut widths = vec![0; levels.len()];
+    let mut from = 0;
+    for (level, &end) in levels.iter().enumerate() {
+        for n in &nodes[from..end] {
+            original[n.slot] = level;
+            // Pre-FX sends are summed before the level's other contributions.
+            // Keep every contributor to those destinations in its original level.
+            for send in &n.sends {
+                if send.audio && send.mode == SendMode::PreFx {
+                    fixed[send.slot] = true;
+                }
+            }
+        }
+        from = end;
+    }
+    let mut previous = None;
+    let mut before = 0;
+    from = 0;
+    for (level, &end) in levels.iter().enumerate() {
+        let group = &nodes[from..end];
+        let longest = group.iter().map(|n| n.fx.len()).max().unwrap_or(0);
+        before += longest;
+        for n in group {
+            let targets = n.parent.into_iter().chain(n.sends.iter().map(|s| s.slot))
+                .chain(n.outs.iter().map(|o| o.to));
+            // Leave feedback graphs alone. Sidechain taps have to be ready too.
+            if targets.clone().any(|to| original[to] <= level) {
+                return None;
+            }
+            let mut ready = earliest[n.slot];
+            for key in &n.keys {
+                if key.from != n.slot {
+                    if original[key.from] >= level { return None; }
+                    ready = ready.max(at[key.from] + 1);
+                }
+            }
+            // Stable sorting preserves the order of contributors in a level.
+            // Never cross an earlier contribution to a shared destination.
+            // Shared device outputs also need stable audio and same-frame MIDI order.
+            let external = n.to_master || !n.hw.is_empty() || tracks[n.slot].midi_out.is_some();
+            let chosen = previous.filter(|&prev| !n.fx.is_empty() && !external && ready <= prev
+                && targets.clone().all(|to| !fixed[to] && earliest[to] <= prev + 1)).unwrap_or(level);
+            at[n.slot] = chosen;
+            widths[chosen] = widths[chosen].max(n.fx.len());
+            for to in targets {
+                earliest[to] = earliest[to].max(chosen + 1);
+            }
+        }
+        if longest > 0 { previous = Some(level); }
+        from = end;
+    }
+    (widths.iter().sum::<usize>() < before).then_some(at)
+}
+
 /// Sort nodes, given in an order where each comes after what it hears, into levels.
-fn leveled(nodes: Vec<Node>, count: usize) -> (Vec<Node>, Vec<usize>) {
+fn leveled(nodes: Vec<Node>, tracks: &[daw_core::Track]) -> (Vec<Node>, Vec<usize>) {
+    let count = tracks.len();
     // Work back from the output. Independent final chains share one dispatch,
     // even when one sits above several levels of folders. Leave plain routing
     // between DSP levels so a wire doesn't make a whole extra FX barrier.
@@ -1652,7 +1717,18 @@ fn leveled(nodes: Vec<Node>, count: usize) -> (Vec<Node>, Vec<usize>) {
         }
     }
     levels.push(paired.len());
-    (paired.into_iter().map(|(_, n)| n).collect(), levels)
+    let mut nodes: Vec<_> = paired.into_iter().map(|(_, n)| n).collect();
+    if let Some(at) = overlap_chains(&nodes, &levels, tracks) {
+        nodes.sort_by_key(|n| at[n.slot]);
+        levels.clear();
+        for (k, pair) in nodes.windows(2).enumerate() {
+            if at[pair[0].slot] != at[pair[1].slot] {
+                levels.push(k + 1);
+            }
+        }
+        levels.push(nodes.len());
+    }
+    (nodes, levels)
 }
 
 /// One metronome sound: a sample when it's loaded, else a tone.
@@ -1862,7 +1938,7 @@ pub fn compile(project: &Project, sample_rate: f64, generation: u64, clips: &dyn
         })
         .collect();
     nodes.sort_by_key(|n| n.0);
-    let (mut nodes, levels) = leveled(nodes.into_iter().map(|(_, n)| n).collect(), count);
+    let (mut nodes, levels) = leveled(nodes.into_iter().map(|(_, n)| n).collect(), &project.tracks);
     let mut place = vec![0; count];
     for (k, n) in nodes.iter().enumerate() {
         place[n.slot] = k;

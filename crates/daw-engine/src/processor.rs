@@ -1472,6 +1472,21 @@ impl Processor {
         (spans, samples)
     }
 
+    #[cfg(test)]
+    pub(crate) fn log_routing_levels(&self, project: &daw_core::Project) {
+        let mut from = 0;
+        for (level, &end) in self.graph.levels.iter().enumerate() {
+            let tracks: Vec<_> = self.graph.nodes[from..end].iter()
+                .filter(|n| !n.fx.is_empty())
+                .filter_map(|n| project.track(n.track).map(|t| t.name.trim()))
+                .collect();
+            if !tracks.is_empty() {
+                eprintln!("Routing level {level}: {tracks:?}");
+            }
+            from = end;
+        }
+    }
+
     /// Have `n` threads help this one.
     pub(crate) fn set_workers(&mut self, n: usize) {
         if n != self.pool.workers() {
@@ -2919,6 +2934,59 @@ fn paused_tracks_rest_independently_and_clear_their_performance_and_peak_meters(
     assert_no_alloc::assert_no_alloc(|| proc.process(&mut out, 2));
     assert!(engine.feed().tracks[0][0] > 0.0);
     assert!(engine.performance().tracks[0].fx[0].cpu > 0.0);
+}
+
+#[test]
+fn overlapping_folder_chains_preserve_the_monitored_mix() {
+    use daw_core::{Builtin, FxSlot, Input, Project, SendMode, TrackSend};
+    let mut p = Project { metronome: false, ..Default::default() };
+    for count in [3, 1, 2, 3, 2, 0] {
+        let mut t = p.new_track();
+        for _ in 0..count {
+            t.fx.push(FxSlot::builtin(Builtin::new("Compressor").unwrap()));
+        }
+        p.tracks.push(t);
+    }
+    for (child, parent) in [(0, 1), (1, 2), (3, 4)] {
+        p.tracks[child].parent = Some(p.tracks[parent].id);
+    }
+    for i in [0, 3] {
+        let track = &mut p.tracks[i];
+        track.armed = true;
+        track.monitor = true;
+        track.input = Input::Audio { channel: 0, stereo: false };
+    }
+    // A silent pre-FX send pins the short branch to its original level.
+    let send = TrackSend::new(p.tracks[4].id);
+    p.tracks[5].sends.push(send);
+    let render = |mut p: Project, mode| {
+        p.tracks[5].sends[0].mode = mode;
+        let (mut engine, mut proc) = crate::Engine::offline(&p, 48_000);
+        proc.set_workers(3);
+        engine.sync(&p, |_| None);
+        engine.play();
+        let mut out = vec![0.0; 256 * 160];
+        for (k, audio) in out.as_chunks_mut::<256>().0.iter_mut().enumerate() {
+            let input: [f32; 128] = std::array::from_fn(|i| ((k * 128 + i) as f32 * 0.05).sin() * 0.15);
+            engine.offline_input(&input, 1, None);
+            assert_no_alloc::assert_no_alloc(|| proc.process(audio, 2));
+        }
+        let level = |slot| {
+            let index = proc.graph.nodes.iter().position(|n| n.slot == slot).unwrap();
+            proc.graph.levels.partition_point(|&end| end <= index)
+        };
+        let packed = mode == SendMode::PostFader && p.tracks[3].midi_out.is_none();
+        assert_eq!(level(0) == level(3), packed);
+        assert!(level(0) < level(1) && level(1) < level(2) && level(3) < level(4));
+        out
+    };
+    let reference = render(p.clone(), SendMode::PreFx);
+    let packed = render(p.clone(), SendMode::PostFader);
+    p.tracks[3].midi_out = Some(daw_core::MidiOut { port: "out".into(), channel: 0 });
+    let external = render(p, SendMode::PostFader);
+    assert!(reference.iter().any(|x| x.abs() > 0.01));
+    assert!(reference.iter().zip(packed).all(|(a, b)| a.to_bits() == b.to_bits()));
+    assert!(reference.iter().zip(external).all(|(a, b)| a.to_bits() == b.to_bits()));
 }
 
 #[test]

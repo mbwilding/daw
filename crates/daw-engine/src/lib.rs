@@ -2197,6 +2197,7 @@ mod tests {
         }
         if monitor.is_some() {
             assert_eq!(engine.input_channels(), 1);
+            processor.log_routing_levels(&p);
             // Let inactive chains sleep while monitoring stays live. Measure
             // the first scheduling window separately from steady playback.
             let mut audio = [0.0; 1024];
