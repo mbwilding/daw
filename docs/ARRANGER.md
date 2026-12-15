@@ -2,7 +2,7 @@
 
 [Master and folder previews](#master-and-folder-previews) · [Track colors and templates](#track-colors-and-templates) · [Timeline and transport](#timeline-and-transport) · [Timebase](#timebase) · [Item names](#item-names) · [Edit item properties](#edit-item-properties) · [Picking and gluing items](#picking-and-gluing-items) · [Groups and razor edits](#groups-and-razor-edits) · [Ripple editing, spacers and the play rate lane](#ripple-editing-spacers-and-the-play-rate-lane) · [Mouse and keyboard shortcuts](#mouse-and-keyboard-shortcuts)
 
-![Arranger in DAW](images/nightfall.png)
+![Arranger in DAW](images/daw.png)
 
 Drag the divider between the track controls and the timeline to widen the track headers. Nested tracks share the available indentation space. Widen the headers to spread the levels apart. Double-click the divider to reset it. DAW remembers the width across projects. You can also search settings for **Track header width**.
 

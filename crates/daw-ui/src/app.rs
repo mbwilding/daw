@@ -2881,7 +2881,7 @@ pub fn run(options: Options) {
     let spec = AppSpec::<State> {
         scenes: &[
             #[cfg(debug_assertions)]
-            ("nightfall", crate::demo::nightfall),
+            ("daw", crate::demo::daw),
             #[cfg(debug_assertions)]
             ("tuner-display", |s| s.tuner.demo_note()),
             ("tracks", demo_tracks),

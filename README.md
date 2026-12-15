@@ -2,7 +2,7 @@
 
 Record audio, edit MIDI, build parallel effects chains and master a mix in one cross-platform workstation written in Rust.
 
-[![Nightfall arranged across nested drum, bass and instrument tracks](docs/images/nightfall.png)](demo/README.md)
+[![DAW demo arranged across nested drum, bass and instrument tracks](docs/images/daw.png)](demo/README.md)
 
 | [FX Chain](docs/FX.md) | [Analyzer](docs/ANALYZER.md) | [Performance](docs/PERFORMANCE.md) |
 | --- | --- | --- |
@@ -10,9 +10,9 @@ Record audio, edit MIDI, build parallel effects chains and master a mix in one c
 
 [All screenshots](docs/GALLERY.md) · [User guides](docs/README.md) · [Build instructions](docs/DEVELOPMENT.md) · [Project plan](docs/PLAN.md)
 
-## Try Nightfall
+## Try the demo
 
-Open [demo/Nightfall.daw](demo/Nightfall.daw) from this checkout and press **Space**. The [32-second tour](demo/README.md) takes you from the first drum loop to the last delay tail. It uses the included audio and built-in instruments and effects.
+Open [demo/daw.daw](demo/daw.daw) from this checkout and press **Space**. The [32-second tour](demo/README.md) takes you from the first drum loop to the last delay tail. It uses the included audio and built-in instruments and effects.
 
 ## Explore the workstation
 

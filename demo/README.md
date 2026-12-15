@@ -1,6 +1,6 @@
-# Nightfall
+# DAW
 
-Open [Nightfall.daw](Nightfall.daw) and press **Space** to play. Keep the [Audio](Audio/) folder beside the project when copying it. All instruments and effects are built into DAW.
+Open [daw.daw](daw.daw) and press **Space** to play. Keep the [Audio](Audio/) folder beside the project when copying it. All instruments and effects are built into DAW.
 
 The song runs for 32 seconds in D minor at 120 BPM. Each region spans four bars.
 

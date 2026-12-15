@@ -4,11 +4,11 @@ use std::{env, fs, path::Path, process::Command};
 // Image ID, scene, panel, guide, caption.
 #[rustfmt::skip]
 const VIEWS: &[(&str, &str, &str, &str, &str)] = &[
-    ("nightfall", "nightfall", "workspace", "ARRANGER", "Arranger"),
-    ("nightfall-light", "nightfall", "workspace", "SETTINGS", "Light theme"),
-    ("performance", "nightfall", "performance", "PERFORMANCE", "Performance"),
-    ("mixer", "nightfall", "mixer", "MIXER", "Mixer"),
-    ("media", "nightfall", "media", "MEDIA", "Media browser"),
+    ("daw", "daw", "workspace", "ARRANGER", "Arranger"),
+    ("daw-light", "daw", "workspace", "SETTINGS", "Light theme"),
+    ("performance", "daw", "performance", "PERFORMANCE", "Performance"),
+    ("mixer", "daw", "mixer", "MIXER", "Mixer"),
+    ("media", "daw", "media", "MEDIA", "Media browser"),
     ("analyzer", "analyzer", "analyzer", "ANALYZER", "Analyzer"),
     ("tuner", "tuner-display", "workspace", "TUNER", "Tuner"),
     ("fx-parallel-window", "fx-parallel-window", "fx", "FX", "Parallel FX"),
@@ -79,7 +79,7 @@ pub fn run(args: Vec<String>) -> Result<(), String> {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     env::set_current_dir(root).map_err(|e| e.to_string())?;
     let mut gallery = String::from(
-        "# Screenshot gallery\n\n[Overview](../README.md) · [Guides](README.md) · [Capture instructions](SCREENSHOTS.md)\n\nOpen an image at 2560 × 1440 or follow its guide. The Nightfall arrangement uses the [demo project](../demo/README.md). Meter and profiler readings illustrate the controls and do not measure a real session.\n\n| Full resolution | Guide |\n| --- | --- |\n",
+        "# Screenshot gallery\n\n[Overview](../README.md) · [Guides](README.md) · [Capture instructions](SCREENSHOTS.md)\n\nOpen an image at 2560 × 1440 or follow its guide. The arrangement uses the [demo project](../demo/README.md). Meter and profiler readings illustrate the controls and do not measure a real session.\n\n| Full resolution | Guide |\n| --- | --- |\n",
     );
     let mut seen = std::collections::HashSet::new();
     for &(id, _, _, page, title) in VIEWS {

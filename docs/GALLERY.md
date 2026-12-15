@@ -2,12 +2,12 @@
 
 [Overview](../README.md) · [Guides](README.md) · [Capture instructions](SCREENSHOTS.md)
 
-Open an image at 2560 × 1440 or follow its guide. The Nightfall arrangement uses the [demo project](../demo/README.md). Meter and profiler readings illustrate the controls and do not measure a real session.
+Open an image at 2560 × 1440 or follow its guide. The arrangement uses the [demo project](../demo/README.md). Meter and profiler readings illustrate the controls and do not measure a real session.
 
 | Full resolution | Guide |
 | --- | --- |
-| [Arranger](images/nightfall.png) | [Arranger](ARRANGER.md) |
-| [Light theme](images/nightfall-light.png) | [Settings and actions](SETTINGS.md) |
+| [Arranger](images/daw.png) | [Arranger](ARRANGER.md) |
+| [Light theme](images/daw-light.png) | [Settings and actions](SETTINGS.md) |
 | [Performance](images/performance.png) | [Performance](PERFORMANCE.md) |
 | [Mixer](images/mixer.png) | [Mixer and routing](MIXER.md) |
 | [Media browser](images/media.png) | [Media browser](MEDIA.md) |

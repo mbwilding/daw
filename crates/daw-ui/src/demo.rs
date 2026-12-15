@@ -356,11 +356,11 @@ pub fn midi(s: &mut State) {
 /// Load the same portable session readers can open. Headless captures have
 /// no media worker, so populate waveforms before drawing the first frame.
 #[cfg(debug_assertions)]
-pub(crate) fn nightfall(s: &mut State) {
+pub(crate) fn daw(s: &mut State) {
     let folder = PathBuf::from("demo");
-    let path = folder.join("Nightfall.daw");
+    let path = folder.join("daw.daw");
     s.project =
-        daw_core::file::load(&path).expect("open demo/Nightfall.daw from the repository root");
+        daw_core::file::load(&path).expect("open demo/daw.daw from the repository root");
     s.path = Some(path);
     s.browser.project_dir = Some(folder.clone());
     s.browser.dir = Some(folder.join("Audio"));
@@ -370,7 +370,7 @@ pub(crate) fn nightfall(s: &mut State) {
             if s.media.get(path).is_some() {
                 continue;
             }
-            let clip = daw_media::decode(path, s.media.rate()).expect("decode Nightfall media");
+            let clip = daw_media::decode(path, s.media.rate()).expect("decode DAW media");
             s.media.insert(Arc::new(clip));
             s.browser.entries.push(crate::views::browser::Entry {
                 name: path.file_name().unwrap().to_string_lossy().into_owned(),

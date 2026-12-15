@@ -4,7 +4,7 @@ Open **Panels → Performance** or click **DSP** in the toolbar. Drag the inside
 
 ![Performance in DAW](images/performance.png)
 
-The [Nightfall demo](../demo/README.md) supplies the tracks. The CPU, latency and dropout readings in this screenshot are simulated.
+The [DAW demo](../demo/README.md) supplies the tracks. The CPU, latency and dropout readings in this screenshot are simulated.
 
 ## Find expensive effects
 

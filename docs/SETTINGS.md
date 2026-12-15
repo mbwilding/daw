@@ -14,7 +14,7 @@
 <details>
 <summary>View Light theme</summary>
 
-![Light theme in DAW](images/nightfall-light.png)
+![Light theme in DAW](images/daw-light.png)
 
 </details>
 
