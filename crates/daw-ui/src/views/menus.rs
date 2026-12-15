@@ -756,6 +756,7 @@ pub enum Cmd {
     FxChainWidth(Option<u16>),
     BrowserWidth(Option<u16>),
     EdgePin(Edge),
+    CloseDockTab(Dock),
     ToolbarPin,
     PerformanceWidth(Option<u16>),
     CloseAfterRender,
@@ -1269,7 +1270,12 @@ impl Cmd {
             id if id.starts_with("edge-pin-") => Cmd::EdgePin(Edge::parse(id.strip_prefix("edge-pin-")?)?),
             id if id.starts_with("place-") => {
                 let (panel, pos) = id.strip_prefix("place-")?.rsplit_once('-')?;
-                Cmd::Place(Dock::parse(panel)?, if pos == "float" { None } else { Some(Edge::parse(pos)?) })
+                let panel = Dock::parse(panel)?;
+                match pos {
+                    "close" => Cmd::CloseDockTab(panel),
+                    "float" => Cmd::Place(panel, None),
+                    _ => Cmd::Place(panel, Some(Edge::parse(pos)?)),
+                }
             }
             id if id.starts_with("perf-width-") => {
                 let width = id.strip_prefix("perf-width-")?;
@@ -1920,6 +1926,7 @@ pub fn run(s: &mut State, cmd: Cmd) -> Ran {
             s.save_settings();
         }
         Cmd::EdgePin(edge) => s.set_edge_pinned(edge, !s.edge_pinned(edge)),
+        Cmd::CloseDockTab(panel) => s.close_docked_tab(panel),
         Cmd::ToolbarPin => {
             s.settings.hide_toolbar = !s.settings.hide_toolbar;
             s.edges = Default::default();

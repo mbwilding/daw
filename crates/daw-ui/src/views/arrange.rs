@@ -3954,10 +3954,8 @@ pub(crate) fn move_viewport(s: &State) -> bool {
     if dx <= 0. && -dx < s.lives.follow_pad.get() && s.lives.timeline.is_mounted() {
         s.lives.follow_offset.set([dx, 0.]);
         let width = across_width(s, s.lives.lane_width.get());
-        let span = span_bars(s);
-        let w = ((s.bars as f64 / span) as f32 * width).clamp(24., width.max(24.));
-        let thumb = |bar: f64| ((bar / span) as f32 * width).min(width - w);
-        s.lives.follow_thumb.set([thumb(s.view) - thumb(s.lives.follow_origin.get()), 0.]);
+        let scale = ScrollScale::new(width, span_bars(s), s.bars);
+        s.lives.follow_thumb.set([scale.x(s.view) - scale.x(s.lives.follow_origin.get()), 0.]);
         true
     } else {
         s.lives.timeline.invalidate()
@@ -4204,10 +4202,35 @@ pub fn view(s: &State, height: f32) -> El {
         .child(across_bar(s, across_width(s, width)).pin(Some(PANEL_W), None, Some(right + 16.), Some(bottom)))
 }
 
-/// How long the timeline's scroll range is in bars: the project with room after it, or what's shown.
+/// Keep previously visited empty space reachable when scrolling back toward the project.
 fn span_bars(s: &State) -> f64 {
-    let end = *s.timeline_cache().end.get_or_insert_with(|| s.project.tempo.to_bars(s.project.end()) * 1.1 + 4.0);
-    end.max(s.view + s.bars as f64)
+    if let Some((_, span)) = s.across_drag { return span; }
+    let mut cache = s.timeline_cache();
+    let end = cache.end.get_or_insert_with(|| s.project.tempo.to_bars(s.project.end()) * 1.1 + 4.0);
+    *end = end.max(s.view + f64::from(s.bars));
+    *end
+}
+
+// Map the scrollable range to the thumb's actual travel, including its minimum width.
+struct ScrollScale {
+    thumb: f32,
+    travel: f32,
+    range: f64,
+}
+
+impl ScrollScale {
+    fn new(width: f32, span: f64, visible: f32) -> Self {
+        let thumb = ((f64::from(visible) / span) as f32 * width).max(24.).min(width);
+        Self { thumb, travel: width - thumb, range: (span - f64::from(visible)).max(0.) }
+    }
+    fn x(&self, view: f64) -> f32 {
+        if self.range == 0. { return 0.; }
+        (view / self.range).clamp(0., 1.) as f32 * self.travel
+    }
+    fn shifted(&self, start: f64, dx: f32) -> f64 {
+        if self.travel <= 0. { return start; }
+        (start + f64::from(dx) / f64::from(self.travel) * self.range).clamp(0., self.range)
+    }
 }
 
 /// The scroll bar along the bottom of the timeline: drag the thumb, or press beside it to jump.
@@ -4217,10 +4240,10 @@ fn across_width(s: &State, width: f32) -> f32 {
 }
 
 fn across_bar(s: &State, width: f32) -> El {
-    let span = span_bars(s);
     let width = width.max(0.0);
-    let w = ((s.bars as f64 / span) as f32 * width).max(24.0).min(width);
-    let x = ((s.view / span) as f32 * width).clamp(0.0, width - w);
+    let scale = ScrollScale::new(width, span_bars(s), s.bars);
+    let w = scale.thumb;
+    let x = scale.x(s.view);
     let held = s.across_drag.is_some();
     let bar = row().key("across-bar").h(ACROSS_H);
     let bar = if held { bar } else { bar.live_opacity(&s.lives.across_visibility) };
@@ -4232,20 +4255,19 @@ fn across_bar(s: &State, width: f32) -> El {
             .label("Scroll the timeline")
             .on_drag(move |s: &mut State, d: &mut Drag, tx: &mut Tx| {
                 let span = span_bars(s);
-                let per_point = span / width.max(1.0) as f64;
+                let scale = ScrollScale::new(width, span, s.bars);
                 match d.phase {
                     Phase::Down => {
-                        let thumb = (s.view / span) as f32 * width;
-                        let w = (s.bars as f64 / span) as f32 * width;
-                        if !(thumb..=thumb + w.max(24.0)).contains(&d.x) {
-                            s.view = (d.x as f64 * per_point - s.bars as f64 / 2.0).max(0.0);
+                        let thumb = scale.x(s.view);
+                        if !(thumb..=thumb + scale.thumb).contains(&d.x) {
+                            s.view = scale.shifted(0., d.x - scale.thumb / 2.);
                             s.scroll(0.0);
                         }
-                        s.across_drag = Some(s.view);
+                        s.across_drag = Some((s.view, span));
                     }
                     Phase::Move => {
-                        if let Some(from) = s.across_drag {
-                            s.view = (from + d.dx as f64 * per_point).max(0.0);
+                        if let Some((from, _)) = s.across_drag {
+                            s.view = scale.shifted(from, d.dx);
                             s.scroll(0.0);
                         }
                     }
@@ -5103,6 +5125,31 @@ mod tests {
         assert!(s.selected_items().len() >= 2 && s.picked_items.contains(&hat), "an item group picks together");
         crate::views::menus::run(&mut s, crate::views::menus::Cmd::Split);
         assert!(s.project.track(lead).unwrap().items.len() == 1, "the cursor at 0 splits nothing");
+    }
+
+    #[test]
+    fn minimum_scroll_thumb_can_be_grabbed_at_the_far_right_without_jumping() {
+        let mut s = State::new();
+        s.view = 100_000.;
+        s.bars = 4.;
+        let mut rt = crate::cursor::window(s);
+        rt.frame(0.2);
+        rt.frame(0.4);
+        let [x,y,w,h] = crate::cursor::rect(&rt, "across-thumb");
+        let track = crate::cursor::rect(&rt, "across-track");
+        assert_eq!(w, 24.);
+        rt.pointer_move(x+2.,y+h/2.);
+        rt.frame(0.5);
+        rt.pointer_down(x+2.,y+h/2.);
+        assert_eq!(rt.state.view, 100_000.);
+        let dx = (track[2]-w)/2.;
+        rt.pointer_move(x+2.-dx,y+h/2.);
+        rt.frame(0.6);
+        assert!((rt.state.view-50_000.).abs() < 1.);
+        rt.pointer_up(x+2.-dx,y+h/2.);
+        rt.frame(0.7);
+        let after = crate::cursor::rect(&rt, "across-thumb");
+        assert!((after[0] - x + dx).abs() < 1.);
     }
 
     #[test]

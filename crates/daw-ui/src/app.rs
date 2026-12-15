@@ -314,7 +314,7 @@ pub struct State {
     /// The file being dragged from the browser, for its ghost on the timeline.
     pub drop_file: Option<std::path::PathBuf>,
     /// Where the timeline was scrolled to when its scroll bar's drag began, in bars.
-    pub across_drag: Option<f64>,
+    pub across_drag: Option<(f64, f64)>,
     pub time_drag: Option<TimeDrag>,
     /// The recent taps of tap tempo, and how deep the undo history was when they began.
     taps: transport::TapTempo,
@@ -1362,6 +1362,10 @@ impl State {
 
     /// Show a panel under the arrange view, unfolding it if it was folded away.
     pub fn show_dock(&mut self, dock: Dock) {
+        if self.separate_panels() && self.settings.docking.closed.contains(&dock) {
+            self.dock_at(dock, self.settings.docking.home(dock).unwrap_or(daw_core::layout::Edge::Bottom));
+            return;
+        }
         self.midi_focus = dock == Dock::Midi;
         if self.separate_panels() && self.dock_edge(dock).is_some() {
             self.select_tab(dock);
@@ -4081,7 +4085,7 @@ mod timebase_tests {
         assert!(!s.follow_playhead(early));
         assert!(s.follow_playhead(middle));
         assert!(close(s.view, 2.0));
-        s.across_drag = Some(s.view);
+        s.across_drag = Some((s.view, s.view + f64::from(s.bars)));
         assert!(!s.follow_playhead(late));
         s.across_drag = None;
         assert!(s.follow_playhead(late));

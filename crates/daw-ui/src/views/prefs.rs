@@ -294,10 +294,15 @@ fn pane_width(prefix: &str, current: Option<f32>, mut widths: Vec<u16>) -> Popup
 fn placement(s: &State, panel: Panel) -> Row {
     let selected = s.preferred_edge(panel);
     let suffix = if panel == Panel::Fx && s.chains.windows.len() > 1 { " and close other FX chains" } else { "" };
-    let items = Edge::ALL.into_iter().map(|edge| (edge.id(), format!("{}{suffix}", edge.name())))
+    let mut items: Vec<_> = Edge::ALL.into_iter().map(|edge| (edge.id(), format!("{}{suffix}", edge.name())))
         .chain([("float", "Floating window".to_owned())])
-        .map(|(id, name)| (format!("place-{}-{id}", panel.id()), name));
-    let now = format!("place-{}-{}", panel.id(), selected.map_or("float", Edge::id));
+        .map(|(id, name)| (format!("place-{}-{id}", panel.id()), name)).collect();
+    let closed = s.separate_panels() && s.settings.docking.closed.contains(&panel);
+    let close = format!("place-{}-close", panel.id());
+    if s.separate_panels() && (closed || selected.is_some()) {
+        items.push((close.clone(), "Close tab".to_owned()));
+    }
+    let now = if closed { close } else { format!("place-{}-{}", panel.id(), selected.map_or("float", Edge::id)) };
     choice(&format!("Dock {}", panel.name()), PopupMenu::picker(items, &now))
 }
 
@@ -1429,6 +1434,11 @@ mod tests {
             rt.frame(t + 0.05);
             crate::cursor::click_with(&mut rt, format!("popup-item-place-{}-{}", panel.id(), edge.id()).as_str(), Default::default(), &mut t);
             assert_eq!(rt.state.edge_active(edge), Some(panel));
+            rt.frame(t + 0.05);
+            crate::cursor::click_with(&mut rt, format!("pref-place-{}", panel.id()).as_str(), Default::default(), &mut t);
+            rt.frame(t + 0.05);
+            crate::cursor::click_with(&mut rt, format!("popup-item-place-{}-close", panel.id()).as_str(), Default::default(), &mut t);
+            assert!(rt.state.settings.docking.closed.contains(&panel));
             assert!(rt.state.settings_search.is_some() && !rt.state.history.dirty());
         }
     }

@@ -210,6 +210,7 @@ impl State {
 
     /// Float a panel or bring its window forward.
     pub fn float_panel(&mut self, p: Panel, tx: Option<&mut Tx>) {
+        self.settings.docking.closed.remove(&p);
         if let Some((_, h)) = self.windows.iter().find(|(q, _)| *q == p) {
             h.focus();
             return;

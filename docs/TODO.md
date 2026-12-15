@@ -2,6 +2,7 @@
 
 Captured December 14, 2026. Check items off after verifying the behavior. Start with the render crash and recording inputs.
 
+- [x] Stabilize far-right scrolling, restore top-edge hover without a gap, support closing and undocking tabs, and fix Panels when multiple tools share an edge.
 - [x] Reveal arranger scrollbars independently near their edges and keep a four-pixel gap from panel triggers.
 - [x] Overlay inset scrollbars without shrinking the arranger and resolve tab drops using the highlighted zone at pointer release.
 - [x] Keep menus above hover panels, clear scrollbars around wider triggers and drag tool tabs between docks.
@@ -11,7 +12,7 @@ Captured December 14, 2026. Check items off after verifying the behavior. Start 
 - [x] Dock tools independently on the left, right or bottom, including Media. Consolidate toolbar access under Panels.
 - [x] Use invisible hover targets for hidden panels and default panels to pinned.
 - [x] Add optional master pinning to both mixers and verify scrolling on both sides.
-- [x] Default the mixer to master first and left alignment. Offer centering when all strips fit. Reclaim the single mixer tab bar and preview collapsed panels on edge hover.
+- [x] Default the mixer to master first and left alignment. Offer centering when all strips fit. Keep the Mixer tab draggable even when alone and preview collapsed panels on edge hover.
 
 ## Project backups and recovery
 

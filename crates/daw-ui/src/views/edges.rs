@@ -53,7 +53,7 @@ fn pin(s: &mut State, edge: Edge) {
 
 #[derive(Default)]
 pub(crate) struct Preview {
-    drag: Option<(Dock, Option<Edge>)>,
+    drag: Option<(Dock, Option<Destination>)>,
     pub(crate) top: bool,
     top_pending: Option<Instant>,
     open: Option<Edge>,
@@ -122,24 +122,31 @@ pub(super) fn workspace(s: &State, z: &Sizes, body: El) -> El {
         .children(crate::project_tabs::strip(s)).child(super::hairline());
     let area = col().w_full().h_full();
     if !s.settings.hide_toolbar { return area.child(top()).child(body); }
-    // Keep the ruler usable right up to its first row, even when the preview is hidden.
-    let area = area.pt(HOT).child(body);
-    let overlay = if s.edges.top {
-        top().key("toolbar-show").shadow(6., 24., SHADOW())
-    } else {
-        el().key("toolbar-show").w_full().h(HOT).role("button").label("Show toolbar")
-            .on_press(|s: &mut State| { super::menus::run(s, super::menus::Cmd::ToolbarPin); })
-    };
-    area.child(overlay.absolute(0., 0.).raise().on_hover_change(|s: &mut State, inside, tx: &mut Tx| {
-        if s.edges.top {
-            s.edges.leave = (!inside).then(|| Instant::now() + CLOSE);
-            if !inside { tx.wake_after(CLOSE); }
-        } else if inside && !tx.is_app_dragging() {
-            s.edges.pending = None;
-            s.edges.top_pending = Some(Instant::now() + OPEN);
-            tx.wake_after(OPEN);
-        } else { s.edges.top_pending = None; }
-    }))
+    // Observe the whole workspace so the top of the ruler stays clickable. A resize
+    // border can claim the first few pixels of an unmaximized Windows window.
+    area.child(body)
+        .on_pointer_move_local(|s: &mut State, p: rune_ui::PointerEvent, tx: &mut Tx| {
+            if !s.edges.top {
+                if p.y <= 18. && !p.pressing && !tx.is_app_dragging() {
+                    if s.edges.top_pending.is_none() {
+                        s.edges.pending = None;
+                        s.edges.top_pending = Some(Instant::now() + OPEN);
+                        tx.wake_after(OPEN);
+                    }
+                } else { s.edges.top_pending = None; }
+            }
+            tx.live_only();
+        })
+        .on_hover_change(|s: &mut State, inside, tx| {
+            if !inside { s.edges.top_pending = None; }
+            tx.live_only();
+        })
+        .children(s.edges.top.then(|| top().key("toolbar-show").absolute(0., 0.).raise()
+            .shadow(6., 24., SHADOW())
+            .on_hover_change(|s: &mut State, inside, tx: &mut Tx| {
+                s.edges.leave = (!inside).then(|| Instant::now() + CLOSE);
+                if !inside { tx.wake_after(CLOSE); }
+            })))
 }
 
 pub(super) fn triggers(s: &State) -> Vec<El> {
@@ -161,10 +168,10 @@ pub(super) fn menu() -> El {
         .on_press(|s: &mut State, tx: &mut Tx| {
             let mut menu = PopupMenu::new();
             for p in Dock::ALL.into_iter().filter(|&p| s.panel_offered(p)) {
-                let place = s.dock_edge(p).map_or("Window", |e| e.name());
+                let place = if s.settings.docking.closed.contains(&p) { "Closed" } else { s.dock_edge(p).map_or("Window", |e| e.name()) };
                 let mut choices = PopupMenu::new().item(PopupItem::new(format!("show-{}", p.id()), "Show panel"));
                 if let Some(edge) = s.dock_edge(p) {
-                    choices = choices.item(PopupItem::new(format!("edge-pin-{}", edge.id()), format!("Pin {} panel", edge.id())).checked(s.edge_pinned(edge)));
+                    choices = choices.item(PopupItem::new(format!("pin-panel-{}", p.id()), format!("Pin {} panel", edge.id())).checked(s.edge_pinned(edge)));
                 }
                 choices = choices.separator();
                 let suffix = if p == Dock::Fx && s.chains.windows.len() > 1 { " and close other FX chains" } else { "" };
@@ -179,24 +186,29 @@ pub(super) fn menu() -> El {
                 |s: &mut State, id: Option<&str>, tx| {
                     let Some(id) = id else { return };
                     if let Some(p) = id.strip_prefix("show-").and_then(Dock::parse) { s.show_dock(p); }
+                    else if let Some(edge) = id.strip_prefix("pin-panel-").and_then(Dock::parse).and_then(|p| s.dock_edge(p)) { s.set_edge_pinned(edge, !s.edge_pinned(edge)); }
                     else { super::menus::pick(s, id, tx); }
                 });
         })
 }
 
 // Use the same rectangles for painting and release, even over a raised preview or a child control.
-fn zones([_, _, w, h]: [f32; 4]) -> [(Edge, [f32; 4]); 3] {
+#[derive(Clone, Copy, PartialEq)]
+enum Destination { Dock(Edge), Window }
+
+fn zones([_, _, w, h]: [f32; 4]) -> [(Destination, [f32; 4]); 4] {
     let side = (w * 0.24).min(330.);
     let top = h * 0.75;
     [
-        (Edge::Left, [0., 0., side, top]),
-        (Edge::Right, [w - side, 0., side, top]),
-        (Edge::Bottom, [0., top, w, h - top]),
+        (Destination::Dock(Edge::Left), [0., 0., side, top]),
+        (Destination::Dock(Edge::Right), [w - side, 0., side, top]),
+        (Destination::Dock(Edge::Bottom), [0., top, w, h - top]),
+        (Destination::Window, [side, 0., w - 2. * side, (h * 0.22).min(128.)]),
     ]
 }
 
 fn draggable(tab: El, panel: Dock) -> El {
-    tab.on_drag(move |s: &mut State, d: &mut rune_ui::Drag, _| {
+    tab.on_drag(move |s: &mut State, d: &mut rune_ui::Drag, tx| {
         use rune_ui::Phase;
         if d.cancelled() {
             s.edges.drag = None;
@@ -211,9 +223,13 @@ fn draggable(tab: El, panel: Dock) -> El {
             (x >= l && x < l+w && y >= t && y < t+h).then_some(edge));
         if d.phase == Phase::Up {
             s.edges.drag = None;
-            if let Some(edge) = to && s.preferred_edge(panel) != Some(edge) {
-                s.edges = Preview::default();
-                s.dock_at(panel, edge);
+            match to {
+                Some(Destination::Dock(edge)) if s.preferred_edge(panel) != Some(edge) => {
+                    s.edges = Preview::default();
+                    s.dock_at(panel, edge);
+                }
+                Some(Destination::Window) => { s.dock_pick(panel, "dock-float", tx); }
+                _ => {}
             }
         } else {
             s.edges.drag = Some((panel, to));
@@ -226,15 +242,19 @@ pub(super) fn targets(s: &State) -> Option<El> {
     Some(el().absolute(0., 0.).w_full().h_full().raise()
         .children(zones(s.lives.dock_bounds.get()).map(|(edge, [x,y,w,h])| {
             let active = over == Some(edge);
-            el().key(format!("dock-target-{}", edge.id())).absolute(x,y).size(w,h).center()
+            let (id, label) = match edge {
+                Destination::Dock(e) => (e.id(), format!("{} · Dock {}", p.name(), e.id())),
+                Destination::Window => ("window", format!("Undock {}", p.name())),
+            };
+            el().key(format!("dock-target-{id}")).absolute(x,y).size(w,h).center()
                 .fill(CYAN().alpha(if active { 0.28 } else { 0.1 }))
                 .child(row().center().px(12.).h(32.).radius(7.).fill(PANEL())
-                    .child(rune_ui::text(format!("{} · Dock {}", p.name(), edge.id())).font(NAME)
+                    .child(rune_ui::text(label).font(NAME)
                         .color(if active { CYAN() } else { TEXT() })))
         })))
 }
 
-fn controls(edge: Edge, p: Dock, preview: bool, vertical: bool) -> El {
+fn controls(edge: Edge, p: Dock, preview: bool) -> El {
     let key = if preview { "edge-keep" } else { match edge {
         Edge::Left => "browser-hide", Edge::Right => "perf-hide", Edge::Bottom => "dock-toggle",
     }};
@@ -248,13 +268,12 @@ fn controls(edge: Edge, p: Dock, preview: bool, vertical: bool) -> El {
                 if let Some(id) = id { s.dock_pick(p, id, tx); }
             });
         });
-    let button = if vertical { draggable(button, p).help("Drag to dock or click for panel options") } else { button };
-    (if vertical { col() } else { row() }).gap(2.).child(pin_button).child(button)
+    row().gap(2.).child(pin_button).child(button)
 }
 
 fn header(s: &State, edge: Edge, active: Dock, preview: bool) -> El {
     let tabs = if s.separate_panels() { s.edge_tabs(edge) } else { vec![active] };
-    if tabs.len() == 1 {
+    if tabs.len() == 1 && active != Dock::Mixer {
         return row().h(34.).w_full().pl(12.).pr(6.).center_y().fill(PANEL())
             .child(draggable(rune_ui::text(active.name()).font(NAME).color(TEXT_2()).grow(1.).min_w(0.).truncate()
                 .key(format!("panel-tab-{}", active.id())), active).help("Drag to dock or right-click for panel options")
@@ -263,7 +282,7 @@ fn header(s: &State, edge: Edge, active: Dock, preview: bool) -> El {
                         if let Some(id) = picked { s.dock_pick(active, id, tx); }
                     });
                 }))
-            .child(controls(edge, active, preview, false));
+            .child(controls(edge, active, preview));
     }
     let tabs = tabs.into_iter().map(|p| {
         draggable(kit::text_button(&format!("panel-tab-{}", p.id()), p.name(), (p == active).then_some(CYAN())).h(24.), p).help("Drag to dock or right-click for panel options")
@@ -282,12 +301,11 @@ fn header(s: &State, edge: Edge, active: Dock, preview: bool) -> El {
     });
     row().h(34.).w_full().px(6.).center_y().gap(6.).fill(PANEL())
         .child(kit::scroll_bar_x(row().key(format!("edge-tabs-{}", edge.id())).gap(4.).grow(1.).min_w(0.).scroll_x().children(tabs)))
-        .child(controls(edge, active, preview, false))
+        .child(controls(edge, active, preview))
 }
 
 fn group(s: &State, z: &Sizes, edge: Edge, p: Dock, w: f32, h: f32, preview: bool) -> El {
-    let slim = edge == Edge::Bottom && p == Dock::Mixer && s.edge_tabs(edge).len() == 1;
-    let (width, height) = if slim { (w - 30., h) } else { (w, h - 34.) };
+    let (width, height) = (w, h - 34.);
     let body = match p {
         Dock::Media => browser::content(s, height, false, width),
         Dock::Performance => performance::content(s, width < 340.),
@@ -295,11 +313,7 @@ fn group(s: &State, z: &Sizes, edge: Edge, p: Dock, w: f32, h: f32, preview: boo
         _ => dock_content::content(s, p, width.max(1.), height.max(1.)),
     };
     let frame = el().grow(1.).min_w(0.).min_h(0.).clip_rounded(0.).child(body);
-    if slim {
-        row().grow(1.).min_h(0.).w_full().child(frame).child(controls(edge, p, preview, true).pt(8.).w(30.))
-    } else {
-        col().grow(1.).min_h(0.).w_full().child(header(s, edge, p, preview)).child(frame)
-    }
+    col().grow(1.).min_h(0.).w_full().child(header(s, edge, p, preview)).child(frame)
 }
 
 fn right_size(s: &State, z: &Sizes) -> (f32, f32) {
@@ -355,6 +369,40 @@ mod tests {
     use crate::cursor::{click_with, middle, rect};
 
     #[test]
+    fn shared_edge_menu_and_single_mixer_tab_can_close_reopen_and_move() {
+        let spec = rune_ui::AppSpec::new("daw", (1280., 960.), State::new, crate::app::view);
+        let mut rt = rune_ui::App::new(spec).in_window_popup_menus(true).on_popup_menu(crate::popup::open)
+            .headless_runtime((1280., 960.), rune_ui::Env::new(true, 1.));
+        rt.state.dock_at(Dock::Video, Edge::Right);
+        rt.state.dock_at(Dock::Performance, Edge::Right);
+        rt.state.set_edge_pinned(Edge::Right, false);
+        let mut t = 0.1;
+        rt.frame(t);
+        click_with(&mut rt, "panels-menu", Default::default(), &mut t);
+        assert_eq!(crate::popup::anchor(&rt.state), Some("panels-menu"));
+        click_with(&mut rt, "panels-menu", Default::default(), &mut t);
+        assert!(rt.state.popup.is_none());
+        let (x,y) = middle(&rt, "panel-tab-mixer");
+        rt.secondary_down(x,y);
+        rt.secondary_up(x,y);
+        rt.frame(1.4);
+        rt.frame(1.5);
+        t = 1.5;
+        click_with(&mut rt, "popup-item-dock-close", Default::default(), &mut t);
+        assert!(!rt.state.bottom_visible());
+        rt.update(|s, _| s.show_dock(Dock::Mixer));
+        t += 0.1;
+        rt.frame(t);
+        let (a,b) = middle(&rt, "panel-tab-mixer");
+        crate::cursor::drag_with(&mut rt, "panel-tab-mixer", (50.-a, 300.-b), Default::default(), &mut t);
+        assert_eq!(rt.state.dock_edge(Dock::Mixer), Some(Edge::Left));
+        let [x,y,w,_] = rect(&rt, "arrange-screen");
+        let (a,b) = middle(&rt, "panel-tab-mixer");
+        crate::cursor::drag_with(&mut rt, "panel-tab-mixer", (x+w/2.-a, y+55.-b), Default::default(), &mut t);
+        assert!(rt.state.is_floating(Dock::Mixer));
+    }
+
+    #[test]
     fn toolbar_previews_without_moving_the_arranger_and_repinning_restores_it() {
         let mut rt = crate::cursor::window(State::new());
         let mut t = 0.2;
@@ -363,8 +411,9 @@ mod tests {
         click_with(&mut rt, "toolbar-pin", Default::default(), &mut t);
         let full = rect(&rt, "arrange-screen");
         assert!(full[3] > original[3]);
+        assert_eq!(full[1], 0.);
         for pin in [false, true] {
-            let (x,y) = middle(&rt, "toolbar-show");
+            let (x,y) = (full[0] + full[2] / 2., 12.);
             rt.pointer_move(x, y);
             t += 0.1;
             rt.frame(t);

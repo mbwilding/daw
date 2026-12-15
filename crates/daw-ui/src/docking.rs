@@ -6,7 +6,7 @@ use rune_ui::{PopupItem, PopupMenu, Tx};
 
 impl State {
     pub fn dock_edge(&self, panel: Panel) -> Option<Edge> {
-        if self.is_floating(panel) { return None; }
+        if self.is_floating(panel) || self.settings.docking.closed.contains(&panel) { return None; }
         self.settings.docking.home(panel)
     }
 
@@ -67,11 +67,24 @@ impl State {
         self.detach_panel_window(panel);
         self.settings.panels_in_windows = Some(true);
         let docking = &mut self.settings.docking;
+        docking.closed.remove(&panel);
         docking.active.retain(|_, p| *p != panel);
         docking.placements.insert(panel, edge);
         docking.active.insert(edge, panel);
         self.pending_panel = self.pending_panel.filter(|&p| p != panel);
         self.set_edge_pinned(edge, true);
+    }
+
+    pub fn close_docked_tab(&mut self, panel: Panel) {
+        let Some(edge) = self.dock_edge(panel) else { return };
+        self.settings.docking.closed.insert(panel);
+        self.settings.docking.active.retain(|_, p| *p != panel);
+        self.edges = Default::default();
+        if self.dock == panel {
+            if let Some(next) = self.edge_active(edge) { self.dock = next; }
+            self.midi_focus = self.edge_active(edge) == Some(Panel::Midi);
+        }
+        self.save_settings();
     }
 
     pub fn dock_menu(&self, panel: Panel) -> PopupMenu {
@@ -82,13 +95,17 @@ impl State {
                 .checked(self.preferred_edge(panel) == Some(edge)));
         }
         if !self.is_floating(panel) {
-            menu = menu.separator().item(PopupItem::new("dock-float", "Open in a window"));
+            menu = menu.separator().item(PopupItem::new("dock-float", "Undock into window"));
+            if self.separate_panels() && self.dock_edge(panel).is_some() {
+                menu = menu.item(PopupItem::new("dock-close", "Close tab"));
+            }
         }
         menu
     }
 
     pub fn dock_pick(&mut self, panel: Panel, id: &str, tx: &mut Tx) -> bool {
-        if id == "dock-float" { self.float_panel(panel, Some(tx)); }
+        if id == "dock-close" { self.close_docked_tab(panel); }
+        else if id == "dock-float" { self.edges = Default::default(); self.float_panel(panel, Some(tx)); }
         else if let Some(edge) = id.strip_prefix("dock-").and_then(Edge::parse) { self.dock_at(panel, edge); }
         else { return false; }
         true

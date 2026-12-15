@@ -119,6 +119,8 @@ impl Edge {
 /// A panel has one home. Floating it temporarily leaves its home intact.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct Docking {
+    #[serde(default, skip_serializing_if = "std::collections::BTreeSet::is_empty")]
+    pub closed: std::collections::BTreeSet<Panel>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub placements: BTreeMap<Panel, Edge>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -127,7 +129,7 @@ pub struct Docking {
 
 impl Docking {
     pub fn is_empty(&self) -> bool {
-        self.placements.is_empty() && self.active.is_empty()
+        self.placements.is_empty() && self.active.is_empty() && self.closed.is_empty()
     }
 
     pub fn home(&self, panel: Panel) -> Option<Edge> {
