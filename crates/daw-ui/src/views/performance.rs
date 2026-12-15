@@ -270,19 +270,24 @@ fn track_row(s: &State, t: &TrackCost, top: f32, rate: f64) -> El {
                 s.perf.open.insert(id);
             }
         });
-    let effects = open.then(|| {
-        col().w_full().gap(1.0).children(t.fx.iter().map(|f| {
+    let effects = (open && !t.fx.is_empty()).then(|| {
+        let rows = col().w(0.0).grow(1.0).min_w(0.0).gap(1.0).children(t.fx.iter().map(|f| {
             let effect = chain.get(f.slot).filter(|s| s.id == f.id)
                 .or_else(|| daw_core::container::find(chain, f.id));
             let fx = effect.map_or("Effect", |c| c.name.as_str());
-            let name = row().center_y().child(el().w(32.0)).child(text(fx).font(SMALL).color(TEXT_2()).truncate().min_w(0.0));
+            let name = row().center_y().child(text(fx).font(SMALL).color(TEXT_2()).truncate().min_w(0.0));
             let line = cells(name, against(f.cpu, top).key(format!("perf-fx-{}-{}", id.map_or(0, |id| id.0), f.slot)), percent(f.cpu), ms(f.latency, rate), String::new()).py(4.0);
             if effect.is_some_and(|c| !c.is_container()) {
                 let fx_id = f.id;
                 line.hover_fill(fg(0.05)).role("button").label(format!("Open {fx} in a window"))
                     .on_press(move |s: &mut State, tx: &mut rune_ui::Tx| s.open_perf_instance(id, fx_id, tx))
             } else { line }
-        }))
+        }));
+        // Continue the track color down the group and inset the entire effect,
+        // keeping the percentages and the right edges of the meters aligned.
+        row().w_full().pl(29.0).gap(13.0)
+            .child(el().w(2.0).self_stretch().radius(1.0).fill(color.alpha(0.52)))
+            .child(rows)
     });
     col().w_full().child(line).children(effects)
 }
@@ -624,7 +629,7 @@ mod tests {
     }
 
     #[test]
-    fn performance_meters_share_the_available_width() {
+    fn effect_meters_are_indented_and_align_with_the_right_edge_of_the_track() {
         use crate::cursor::rect;
         let mut last = 0.0;
         for width in [1100.0, 1600.0, 2400.0] {
@@ -643,9 +648,10 @@ mod tests {
             let meter = rect(&rt, &format!("perf-track-{id}-meter"));
             let effect = rect(&rt, &format!("perf-fx-{id}-0"));
             for r in [meter, effect] {
-                assert!(r[0] >= scale[0] && r[2] >= scale[2] - 66.0 && r[0] + r[2] <= width, "{width}: {scale:?} vs {r:?}");
+                assert!(r[0] >= scale[0] && r[2] >= scale[2] - 110.0 && r[0] + r[2] <= width, "{width}: {scale:?} vs {r:?}");
             }
-            assert!((meter[2] - effect[2]).abs() < 1.0);
+            assert!(effect[0] >= meter[0] + 40.0);
+            assert!((meter[0] + meter[2] - effect[0] - effect[2]).abs() < 1.0);
         }
     }
 
