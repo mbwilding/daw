@@ -207,7 +207,7 @@ pub fn switch(key: &str, label: &str, on: bool, color: Color, help: &str, w: f32
         .border(1.0, if on { color.alpha(0.45) } else { fg(0.08) })
         .hover_fill(if on { color.alpha(0.22) } else { fg(0.09) })
         .child(light)
-        .child(text(label.to_string()).font(SMALL).color(if on { color.mix(TEXT(), 0.6) } else { TEXT_2() }))
+        .child(text(label.to_string()).font(SMALL).color(if on { accent_text(color.mix(TEXT(), 0.6)) } else { TEXT_2() }))
 }
 
 /// A plain button the size and type of a picker.
@@ -277,7 +277,7 @@ pub fn param_named(b: &Builtin, name: &str) -> Option<usize> {
 
 /// A label laid over a graph, on a backing so the trace under it doesn't hide it.
 pub fn tag(label: impl Into<String>, color: Color, x: f32, y: f32) -> El {
-    row().absolute(x, y).px(4.0).py(1.0).radius(4.0).fill(WELL().alpha(0.82)).child(text(label.into()).font(SCALE).color(color))
+    row().absolute(x, y).px(4.0).py(1.0).radius(4.0).fill(WELL().alpha(0.82)).child(text(label.into()).font(SCALE).color(accent_text(color)))
 }
 
 /// The dot in a dial `w` wide's corner saying a controller moves it, or that it's learning one.
@@ -532,12 +532,13 @@ pub fn snap(f: f32, on: bool) -> f32 {
 /// A keyboard along the bottom of the display, a key per semitone from A0 to C8.
 pub fn piano(mut sh: Shape, v: FreqView, [w, h]: [f32; 2]) -> Shape {
     let top = h - PIANO_H;
+    let black_key = if is_light() { TEXT_2() } else { WELL() };
     sh = sh.rect([0.0, top, w, PIANO_H], fg(0.08));
     for note in 21..=108 {
         let f = |n: f32| 440.0 * ((n - 69.0) / 12.0).exp2();
         let (x0, x1) = (v.x(f(note as f32 - 0.5), w), v.x(f(note as f32 + 0.5), w));
         let black = matches!(note % 12, 1 | 3 | 6 | 8 | 10);
-        sh = if black { sh.rect([x0, top, (x1 - x0).max(1.0), PIANO_H * 0.6], WELL()) } else { sh.rect([x1, top, 1.0, PIANO_H], fg(0.12)) };
+        sh = if black { sh.rect([x0, top, (x1 - x0).max(1.0), PIANO_H * 0.6], black_key) } else { sh.rect([x1, top, 1.0, PIANO_H], fg(0.12)) };
         if note % 12 == 0 {
             sh = sh.rect([x0, top + PIANO_H - 3.0, (x1 - x0).max(1.0), 3.0], fg(0.3));
         }
@@ -770,7 +771,7 @@ pub fn dropdown<S: FxHost>(key: &str, current: &'static str, color: Option<Color
 
 /// A [`dropdown`] at least `w` points wide, its name cut short to fit.
 pub fn dropdown_w<S: FxHost>(key: &str, w: f32, current: &'static str, color: Option<Color>, menu: impl Fn(&S) -> PopupMenu + 'static, pick: impl Fn(&mut S, &str) + 'static) -> El {
-    let ink = color.map(|c| c.mix(TEXT(), 0.5)).unwrap_or(TEXT_2());
+    let ink = color.map(|c| accent_text(c.mix(TEXT(), 0.5))).unwrap_or(TEXT_2());
     let face = row()
         .key(key)
         .min_w(w)
@@ -1111,7 +1112,7 @@ pub fn band_head<B: Banded, S: FxHost>(prefix: &str, i: usize, band: B, act: imp
         .gap(4.0)
         .center_y()
         .child(crate::kit::dot(if on { c } else { GHOST() }, 7.0))
-        .child(text(format!("BAND {}", i + 1)).font(TINY).color(if on { c } else { FAINT() }).px(2.0))
+        .child(text(format!("BAND {}", i + 1)).font(TINY).color(if on { accent_text(c) } else { FAINT() }).px(2.0))
         .child(el().grow(1.0))
         .children(drawn().and_then(|(owner, slot)| S::part_button(owner, slot, B::PART, i)))
         .child(small(switch(&format!("{prefix}-band-on"), if on { "On" } else { "Off" }, on, c, "Enable band (E)", 50.0)).on_press(move |s: &mut S| a(s, "toggle")))
@@ -1126,7 +1127,7 @@ pub fn band_head<B: Banded, S: FxHost>(prefix: &str, i: usize, band: B, act: imp
 
 
 pub fn band_color(i: usize) -> Color {
-    hsl(((i * 47) as f32 + 165.0) % 360.0, 0.85, 0.64)
+    graph_accent(hsl(((i * 47) as f32 + 165.0) % 360.0, 0.85, 0.64))
 }
 
 

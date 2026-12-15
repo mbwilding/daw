@@ -38,7 +38,7 @@ pub fn layers(s: &State, v: FreqView, size: [f32; 2]) -> Vec<El> {
 }
 
 fn ref_color(k: usize) -> rune_ui::Color {
-    super::dock::hsl(((k * 67) as f32 + 40.0) % 360.0, 0.7, 0.7)
+    crate::theme::accent_text(super::dock::hsl(((k * 67) as f32 + 40.0) % 360.0, 0.7, 0.7))
 }
 
 fn ext_id(e: External) -> String {

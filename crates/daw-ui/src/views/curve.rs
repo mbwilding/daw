@@ -1034,7 +1034,7 @@ fn item_box(s: &State, id: Owner, i: usize, k: usize, w: f32, h: f32) -> Option<
                 .cursor(if grabbed { Cursor::Grabbing } else { Cursor::Grab })
                 .role("button")
                 .label("Drag to move this automation item, right click for its options")
-                .child(text(name).font(TINY).color(INK()).truncate())
+                .child(text(name).font(TINY).color(on_accent(spec.color.mix(BG(), 0.2))).truncate())
                 .on_drag(move |s: &mut State, d: &mut Drag, _| grab(s, me, false, d))
                 .on_secondary_press(move |s: &mut State, at, tx| item_menu(s, me, at, tx)),
         )

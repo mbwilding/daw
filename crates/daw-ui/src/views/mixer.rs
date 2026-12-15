@@ -285,7 +285,7 @@ fn mono_switch(t: &Track, name: &str, key: String) -> El {
         .role("switch")
         .label(format!("{name} mono"))
         .help(if mono { "Mono: the items and input are mixed to one channel, and pan places them. Click for stereo" } else { "Stereo: pan balances the two sides. Click to make the track mono" })
-        .child(text(if mono { "MONO" } else { "ST" }).font(SCALE).color(if mono { CYAN() } else { DIM() }))
+        .child(text(if mono { "MONO" } else { "ST" }).font(SCALE).color(if mono { accent_text(CYAN()) } else { DIM() }))
         .on_press(move |s: &mut State| s.toggle_track(id, "Mono"))
 }
 

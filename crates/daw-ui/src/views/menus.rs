@@ -755,6 +755,7 @@ pub enum Cmd {
     HeightPerTab,
     FxChainWidth(Option<u16>),
     BrowserWidth(Option<u16>),
+    TrackHeaderWidth(Option<u16>),
     EdgePin(Edge),
     CloseDockTab(Dock),
     ToolbarPin,
@@ -1266,6 +1267,10 @@ impl Cmd {
             id if id.starts_with("browser-width-") => {
                 let width = id.strip_prefix("browser-width-")?;
                 Cmd::BrowserWidth(if width == "auto" { None } else { Some(width.parse().ok()?) })
+            }
+            id if id.starts_with("track-header-width-") => {
+                let width = id.strip_prefix("track-header-width-")?;
+                Cmd::TrackHeaderWidth(if width == "auto" { None } else { Some(width.parse().ok()?) })
             }
             id if id.starts_with("edge-pin-") => Cmd::EdgePin(Edge::parse(id.strip_prefix("edge-pin-")?)?),
             id if id.starts_with("place-") => {
@@ -1925,6 +1930,7 @@ pub fn run(s: &mut State, cmd: Cmd) -> Ran {
             s.settings.sizes.browser = width.map(|w| f32::from(w).max(daw_core::layout::BROWSER_MIN));
             s.save_settings();
         }
+        Cmd::TrackHeaderWidth(width) => s.set_track_panel_width(width.map(f32::from)),
         Cmd::EdgePin(edge) => s.set_edge_pinned(edge, !s.edge_pinned(edge)),
         Cmd::CloseDockTab(panel) => s.close_docked_tab(panel),
         Cmd::ToolbarPin => {

@@ -2266,7 +2266,7 @@ pub fn bend_text(v: f32) -> String {
 /// where the pointer has it.
 /// Each note's name or velocity, or both, as REAPER's View options draw them on notes wide and
 /// tall enough to hold them.
-fn note_labels(s: &State, item: &Item, notes: &[Note], [w, h]: [f32; 2]) -> Vec<El> {
+fn note_labels(s: &State, item: &Item, notes: &[Note], selected: &[bool], [w, h]: [f32; 2]) -> Vec<El> {
     let v = s.settings.midi_view;
     if !v.note_names && !v.velocity_numbers {
         return Vec::new();
@@ -2276,8 +2276,8 @@ fn note_labels(s: &State, item: &Item, notes: &[Note], [w, h]: [f32; 2]) -> Vec<
         return Vec::new();
     }
     let mut out = Vec::new();
-    for (_, shift) in f.shifts() {
-        for n in notes.iter().filter(|n| f.row_of(n.pitch).is_some()) {
+    for (pass, shift) in f.shifts() {
+        for (i, n) in notes.iter().enumerate().filter(|(_, n)| f.row_of(n.pitch).is_some()) {
             let Some((a, b)) = f.span(n) else { continue };
             let (x0, x1) = (f.x(a + shift).max(0.0), f.x(b + shift).min(w));
             let label = match (v.note_names, v.velocity_numbers) {
@@ -2288,7 +2288,15 @@ fn note_labels(s: &State, item: &Item, notes: &[Note], [w, h]: [f32; 2]) -> Vec<
             if x1 - x0 < label.len() as f32 * 5.5 + 6.0 {
                 continue;
             }
-            out.push(text(label).font(TINY).color(INK()).absolute(x0 + 5.0, f.y(n.pitch) + (f.row - 11.0) / 2.0));
+            let picked = selected.get(i).copied().unwrap_or(false);
+            let ink = if picked {
+                on_accent(note_body(n, true))
+            } else if n.muted || pass != 0 || !f.filter.passes(n) {
+                TEXT()
+            } else {
+                on_accent(note_body(n, false).mix(WELL(), 0.1))
+            };
+            out.push(text(label).font(TINY).color(ink).absolute(x0 + 5.0, f.y(n.pitch) + (f.row - 11.0) / 2.0));
             if out.len() >= 256 {
                 return out;
             }
@@ -2633,8 +2641,8 @@ fn roll(s: &State, item: &Item, notes: &[Note], ghosts: &[Note], selected: &[boo
         if picked {
             sh = sh.rounded_rect([rect[0] - 1.0, rect[1] - 1.0, rect[2] + 2.0, rect[3] + 2.0], 4.0, fg(0.9));
         }
-        let body = if n.muted { fg(0.35) } else { velocity_tone(n.velocity) };
-        sh = sh.rounded_rect(rect, 3.0, if picked { body.mix(fg(1.0), 0.45) } else { body.alpha(a) });
+        let body = note_body(n, picked);
+        sh = sh.rounded_rect(rect, 3.0, if picked { body } else { body.alpha(a) });
         sh = sh.rect([x0 + 0.5, y + 1.0, 2.0, row - 2.0], fg(if n.muted { 0.25 } else { 0.6 }));
         if s.settings.midi_view.velocity_handles && view == Roll::Dock && row >= 6.0 && rect[2] > 6.0 {
             sh = sh.rect([rect[0] + 3.0, y + 2.0, ((rect[2] - 4.0) * n.velocity as f32 / 127.0).max(1.0), 1.5], fg(if n.muted { 0.2 } else { 0.55 }));
@@ -2677,6 +2685,11 @@ fn roll_canvas(s: &State, id: String, r: ItemRef, item: &Item, notes: &[Note], s
     let live = s.piano.expr_drag.as_ref().filter(|d| d.inline && d.item == r);
     live.map(|d| (d.note, d.points.iter().map(|p| (p.at.to_bits(), p.value.to_bits())).collect::<Vec<_>>())).hash(&mut k);
     memo(id, k.finish(), || canvas(roll(s, item, notes, &ghosts, selected, color, [w, h], view, live)).absolute(0.0, 0.0).size(w, h))
+}
+
+fn note_body(n: &Note, picked: bool) -> rune_ui::Color {
+    let body = if n.muted { fg(0.35) } else { velocity_tone(n.velocity) };
+    if picked { body.mix(fg(1.0), 0.45) } else { body }
 }
 
 /// A note's color by its velocity, as REAPER colors them: cool and quiet to hot and loud.
@@ -2783,7 +2796,11 @@ fn keyboard(f: &Frame, h: f32, held: Option<u8>, key: Option<MusicKey>, names: &
             sh = sh.rounded_rect([KEYS_W - 6.0, y + f.row / 2.0 - 2.0, 4.0, 4.0], 2.0, VIOLET());
         }
         match names.iter().find(|(row, _)| *row == k) {
-            Some((_, name)) => labels.push(text(name.clone()).font(TINY).color(if black(p) { fg(0.9) } else { INK() }).truncate().max_w(KEYS_W - 4.0).absolute(2.0, y - 1.0)),
+            Some((_, name)) => {
+                let ink = if held == Some(p) { on_accent(CYAN()) } else if black(p) { white(0.95) } else { INK() };
+                let width = if black(p) { KEYS_W * 0.6 } else { KEYS_W };
+                labels.push(text(name.clone()).font(TINY).color(ink).truncate().max_w(width - 4.0).absolute(2.0, y - 1.0));
+            }
             None if key_names && p.is_multiple_of(12) && f.row >= 8.0 => labels.push(text(note_name(p)).font(TINY).color(INK()).absolute(KEYS_W - 28.0, y - 1.0)),
             None => {}
         }
@@ -2932,7 +2949,7 @@ pub fn view(s: &State) -> El {
         .cursor(drag_cursor(s, r).or(s.fx_ui.hovered("piano-grid")).unwrap_or(Cursor::Crosshair))
         .child(roll_canvas(s, "piano-roll".into(), r, item, shown, selected, color, [w, h], Roll::Dock))
         .children(bend_labels(s, r, item, shown, [w, h], Roll::Dock))
-        .children(note_labels(s, item, shown, [w, h]))
+        .children(note_labels(s, item, shown, selected, [w, h]))
         .children(loop_marker(&f))
         .pointer_buttons([rune_ui::PointerButton::Primary, rune_ui::PointerButton::Secondary])
         .on_drag(grid_drag)

@@ -99,6 +99,8 @@ Each project has its own recovery file. After an unexpected exit, DAW offers the
 
 ## Tool windows and scrolling
 
+Drag the divider between the track controls and the timeline to widen the track headers. Double-click the divider to reset it. DAW remembers the width across projects. You can also search settings for **Track header width**.
+
 Use **Panels** on the editing toolbar or **View → Panels** to open a tool or bring its window forward. Press F11 to toggle full screen for the focused DAW window. On Windows, popouts stay above the main editor. Press Escape to close the focused popout. Performance opens on the right so you can see the track list and the timeline together. Drag the left edge of Performance to resize it or double-click to reset it. DAW remembers the width across projects. Click a track to expand its effects, then click an effect to open that instance.
 
 The **DSP** percentage measures how much of the time available for each audio block the engine used. **Process CPU** measures DAW across all logical processors and excludes separate plugin hosts. Track and effect timings can overlap on different threads, so their percentages can add up to more than 100%. After pausing, tracks rest individually as their tails fade. Monitored inputs remain available.

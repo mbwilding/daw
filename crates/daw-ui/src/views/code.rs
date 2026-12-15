@@ -110,19 +110,19 @@ struct Palette {
 impl Palette {
     fn now() -> Palette {
         Palette {
-            section: VIOLET(),
-            keyword: VIOLET(),
+            section: accent_text(VIOLET()),
+            keyword: accent_text(VIOLET()),
             header: TEXT_2(),
             comment: GHOST(),
-            builtin: CYAN(),
-            builtin_var: TEAL(),
+            builtin: accent_text(CYAN()),
+            builtin_var: accent_text(TEAL()),
             function: AMBER_TEXT(),
             parameter: CYAN_TEXT(),
-            slider: JS(),
-            number: ORANGE(),
-            string: AMBER(),
+            slider: accent_text(JS()),
+            number: accent_text(ORANGE()),
+            string: accent_text(AMBER()),
             operator: DIM(),
-            preprocessor: MUTE(),
+            preprocessor: accent_text(MUTE()),
         }
     }
 
@@ -244,7 +244,7 @@ pub(super) fn layout(s: &State, narrow: bool, height: f32) -> El {
         .child(text_button("code-new", "New", None).help("A new JS effect from a template in the app's Effects folder").on_press(|s: &mut State| report(s, State::new_js_effect)))
         .child(save)
         .child(text_button("code-close", "Close", None).on_press(|s: &mut State| s.close_code()));
-    let failed = d.failed.as_ref().map(|e| text(format!("The last save didn't compile, so its slots still run the code before it: {e}")).key("code-failed").font(SMALL).color(REC()).wrap().w_full().px(10.0).py(4.0));
+    let failed = d.failed.as_ref().map(|e| text(format!("The last save didn't compile, so its slots still run the code before it: {e}")).key("code-failed").font(SMALL).color(accent_text(REC())).wrap().w_full().px(10.0).py(4.0));
     let code = crate::kit::scroll_bars_xy(col().key(SCROLL).grow(1.0).min_w(0.0).h_full().scroll_xy().child(editor(s, d)));
     let bar = if narrow { kit::scroll_bar_x(bar.key("code-tabs").w_full().scroll_x()) } else { bar };
     let detail = if narrow {

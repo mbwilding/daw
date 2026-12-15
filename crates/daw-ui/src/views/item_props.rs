@@ -321,7 +321,7 @@ pub fn view(s: &State, props: &ItemProps) -> El {
         let missing = !p.exists();
         col()
             .gap(6.0)
-            .child(text(if missing { format!("{shown} (missing)") } else { shown }).font(SMALL).color(if missing { AMBER() } else { TEXT_2() }).truncate().max_w(440.0))
+            .child(text(if missing { format!("{shown} (missing)") } else { shown }).font(SMALL).color(if missing { accent_text(AMBER()) } else { TEXT_2() }).truncate().max_w(440.0))
             .child(
                 row()
                     .gap(8.0)

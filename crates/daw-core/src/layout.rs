@@ -179,6 +179,9 @@ pub const DOCK_H: f32 = 440.0;
 /// Panel sizes dragged away from their defaults.
 #[derive(Clone, PartialEq, Debug, Default, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct Sizes {
+    /// Preferred width of the arranger's track headers, independent of the media dock.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub track_headers: Option<f32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub browser: Option<f32>,
     /// Preferred Performance sidebar width in logical pixels. None fits the window.
@@ -200,7 +203,7 @@ pub struct Sizes {
 
 impl Sizes {
     pub fn is_empty(&self) -> bool {
-        !self.per_tab && self.performance.is_none() && self.fx_chain.is_none() && self.browser.is_none() && self.dock.is_none() && self.docks.is_empty()
+        !self.per_tab && self.track_headers.is_none() && self.performance.is_none() && self.fx_chain.is_none() && self.browser.is_none() && self.dock.is_none() && self.docks.is_empty()
     }
 
     pub fn browser(&self) -> f32 {

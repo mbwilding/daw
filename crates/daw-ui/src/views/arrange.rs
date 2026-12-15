@@ -38,6 +38,55 @@ pub(super) const READOUT_W: f32 = 36.0;
 pub const LEAST_H: f32 = HEADER_H + ROW_H;
 /// The arrange's narrowest when the browser is dragged wide: its track panel and some lanes.
 pub const LEAST_W: f32 = PANEL_W + 160.0;
+
+impl State {
+    fn header_limit(&self) -> f32 {
+        (self.lives.arrange_width.get() - 160.).clamp(PANEL_W, 960.)
+    }
+
+    pub(crate) fn track_panel_width(&self) -> f32 {
+        self.settings.sizes.track_headers.unwrap_or(PANEL_W).clamp(PANEL_W, self.header_limit())
+    }
+
+    pub(super) fn set_track_panel_width(&mut self, width: Option<f32>) {
+        self.settings.sizes.track_headers = width.map(|w| w.clamp(PANEL_W, 960.));
+        self.lives.timeline.invalidate();
+        self.save_settings();
+    }
+}
+
+fn header_divider(s: &State) -> El {
+    el().key("track-header-divider").absolute(s.track_panel_width() - 4., 0.).w(4.).h_full()
+        .cursor(Cursor::ResizeEw).role("separator").label("Resize track headers")
+        .help("Drag to resize track headers. Double-click to reset.")
+        .hover_fill(CYAN().alpha(0.35))
+        .on_drag(|s: &mut State, d: &mut Drag, tx: &mut Tx| {
+            tx.instant();
+            match d.phase {
+                Phase::Down => {
+                    d.data = s.track_panel_width();
+                    s.resize_from = Some(d.data);
+                    d.set_data_xy([s.settings.sizes.track_headers.unwrap_or(0.), 0.]);
+                }
+                Phase::Move => {
+                    s.settings.sizes.track_headers = Some((d.data + d.dx).round().clamp(PANEL_W, s.header_limit()));
+                    s.lives.timeline.invalidate();
+                }
+                Phase::Up => {
+                    s.resize_from = None;
+                    if d.cancelled() {
+                        let old = d.data_xy()[0];
+                        s.settings.sizes.track_headers = (old > 0.).then_some(old);
+                        s.lives.timeline.invalidate();
+                    } else if kit::double(d.clicks) && d.dx.abs() < 3. {
+                        s.set_track_panel_width(None);
+                    } else if d.dx != 0. {
+                        s.set_track_panel_width(Some((d.data + d.dx).round().min(s.header_limit())));
+                    }
+                }
+            }
+        })
+}
 /// Each take's lane under a track that shows its takes.
 const TAKE_H: f32 = 30.0;
 /// The least a fixed item lane is tall.
@@ -227,13 +276,13 @@ fn panel_wheel(s: &mut State, mut e: WheelEvent, tx: &mut Tx) -> bool {
 /// timeline coordinates and forward vertical swipes to the track list.
 pub(super) fn pinned_navigation(panel: El) -> El {
     panel.on_wheel(|s: &mut State, mut e: WheelEvent, tx: &mut Tx| {
-        if e.x < PANEL_W { return panel_wheel(s, e, tx); }
-        e.x -= PANEL_W;
+        if e.x < s.track_panel_width() { return panel_wheel(s, e, tx); }
+        e.x -= s.track_panel_width();
         let dy = e.dy;
         wheel(s, e, tx, false) || s.wheel(0., crate::app::Wheel::Down(-dy), tx)
     })
     .on_magnify(|s: &mut State, mut e: MagnifyEvent, tx: &mut Tx| {
-        e.x = (e.x - PANEL_W).max(0.);
+        e.x = (e.x - s.track_panel_width()).max(0.);
         magnify(s, e, tx)
     })
     .on_smart_magnify(|s: &mut State, _, _, tx: &mut Tx| fit(s, tx))
@@ -1024,7 +1073,7 @@ fn header(s: &State, t: &Track, info: RowInfo) -> El {
     };
 
     let indent = folder_indent(depth);
-    let panel = PANEL_W - indent;
+    let panel = s.track_panel_width() - indent;
     let gap = if depth == 0 { 2.5 } else { 2. };
     let button = ((panel - 22. - 8. * gap - 16. - 24. - 26.) / 6.).min(24.);
     let toggles = row()
@@ -1151,7 +1200,7 @@ fn header(s: &State, t: &Track, info: RowInfo) -> El {
     };
 
     row()
-        .w(PANEL_W)
+        .w(s.track_panel_width())
         .h_full()
         .pl(indent)
         .fill(SIDE())
@@ -3130,11 +3179,13 @@ fn item_menu(s: &mut State, r: ItemRef, at: rune_ui::PointerPress, tx: &mut Tx) 
 /// dropped on it: media goes on a new track at the drop's time, as below the last track or on
 /// the master's lane, and devices go to `device`.
 pub(crate) fn new_track_drops(e: El, device: Target) -> El {
+    // The master drop area starts at its lane. The empty rows below tracks include the header.
+    let offset = move |s: &State| if device == Target::Master { 0. } else { s.track_panel_width() };
     e.on_payload_drop(move |s: &mut State, p: &rune_ui::DragPayload, pt: PointerEvent, _| {
         s.drop_hover = None;
         s.device_hover = None;
         if let Some(m) = p.downcast_ref::<MediaDrag>() {
-            let at = secs_at(s, pt.x - PANEL_W);
+            let at = secs_at(s, pt.x - offset(s));
             s.add_media(&m.0, None, at);
         } else if let Some(d) = p.downcast_ref::<DeviceDrag>() {
             s.drop_device(device, &d.0);
@@ -3144,11 +3195,11 @@ pub(crate) fn new_track_drops(e: El, device: Target) -> El {
         if h.downcast_ref::<DeviceDrag>().is_some() {
             super::devices::hover(s, device, h);
         } else {
-            drop_hover(s, None, h, PANEL_W);
+            drop_hover(s, None, h, offset(s));
         }
     })
-    .on_drop_files(|s: &mut State, files, tx| {
-        let at = tx.drop_point().map_or(s.cursor, |pt| secs_at(s, pt.x - PANEL_W));
+    .on_drop_files(move |s: &mut State, files, tx| {
+        let at = tx.drop_point().map_or(s.cursor, |pt| secs_at(s, pt.x - offset(s)));
         s.drop_files(files, None, at);
     })
     .accepts_files(crate::media::droppable)
@@ -3815,7 +3866,7 @@ fn track_row(s: &State, t: &Track, rows: &Rc<[TrackId]>, info: &RowInfo, dragged
         .children((s.device_hover == Some(Target::Track(id))).then(|| exact(el().key("device-hover").absolute(0.0, 0.0).w_full().h(row_h).fill(CYAN().alpha(0.06)).border(1.5, CYAN().alpha(0.6)))));
     let row = super::devices::target(row, Target::Track(id));
     let indent = folder_indent(info.depth);
-    let autos = super::automation::rows(s, t, PANEL_W - indent, s.lives.lane_width.get());
+    let autos = super::automation::rows(s, t, s.track_panel_width() - indent, s.lives.lane_width.get());
     let autos = if indent == 0. { autos } else { autos.into_iter().map(|lane| lane.pl(indent)).collect() };
     let row = if autos.is_empty() && t.spacer.is_none() { row } else { col().key(format!("track-box-{}", id.0)).w_full().children(t.spacer.map(|h| spacer(s, t, h, rows))).child(row).children(autos) };
     super::hide(s, row, id, super::DragFrom::Arrange)
@@ -3841,7 +3892,7 @@ fn spacer(s: &State, t: &Track, h: f32, rows: &Rc<[TrackId]>) -> El {
     let handle = el()
         .key(format!("spacer-resize-{}", id.0))
         .absolute(0.0, h - 4.0)
-        .w(PANEL_W)
+        .w(s.track_panel_width())
         .h(7.0)
         .fill(if active { CYAN().alpha(0.5) } else { fg(0.0) })
         .hover_fill(fg(0.12))
@@ -3902,7 +3953,7 @@ fn resize_handle(s: &State, t: &Track, bottom: f32) -> El {
     let active = s.track_resize.is_some_and(|(r, _)| r == id);
     el().key(format!("track-resize-{}", id.0))
         .absolute(0.0, bottom - 2.0)
-        .w(PANEL_W)
+        .w(s.track_panel_width())
         .h(4.0)
         .fill(if active { CYAN().alpha(0.5) } else { fg(0.0) })
         .hover_fill(fg(0.12))
@@ -3932,7 +3983,7 @@ fn resize_handle(s: &State, t: &Track, bottom: f32) -> El {
 /// The tempo track under the ruler: its name and the tempo at the playhead, then its line.
 fn tempo_track(s: &State, width: f32) -> El {
     let head = row()
-        .w(PANEL_W)
+        .w(s.track_panel_width())
         .h_full()
         .px(16.0)
         .center_y()
@@ -3981,7 +4032,7 @@ pub fn view(s: &State, height: f32) -> El {
         .h(header_h(s))
         .child(
             row()
-                .w(PANEL_W)
+                .w(s.track_panel_width())
                 .h_full()
                 .px(6.0)
                 .center_y()
@@ -4043,19 +4094,19 @@ pub fn view(s: &State, height: f32) -> El {
                 s.selected = None;
                 s.master_picked = false;
             }
-            if d.start_x >= PANEL_W {
-                select_time(s, d, d.x - PANEL_W, tx.mods(), Clicked::Below);
+            if d.start_x >= s.track_panel_width() {
+                select_time(s, d, d.x - s.track_panel_width(), tx.mods(), Clicked::Below);
             }
         })
         .on_wheel(|s: &mut State, e: WheelEvent, tx: &mut Tx| {
-            if e.x < PANEL_W { return panel_wheel(s, e, tx); }
+            if e.x < s.track_panel_width() { return panel_wheel(s, e, tx); }
             let mut e = e;
-            e.x -= PANEL_W;
+            e.x -= s.track_panel_width();
             wheel(s, e, tx, false)
         })
         .on_magnify(|s: &mut State, e: MagnifyEvent, tx: &mut Tx| {
             let mut e = e;
-            e.x -= PANEL_W;
+            e.x -= s.track_panel_width();
             magnify(s, e, tx)
         });
     let tail = new_track_drops(tail, Target::NewTrack);
@@ -4063,7 +4114,7 @@ pub fn view(s: &State, height: f32) -> El {
     let device_new = s.device_hover == Some(Target::NewTrack);
     let tail = if p.tracks.is_empty() {
         tail.child(
-            row().w_full().h_full().child(el().w(PANEL_W)).child(
+            row().w_full().h_full().child(el().w(s.track_panel_width())).child(
                 kit::empty_state(icon::WAVE, "No tracks yet", "Double click here or press Ctrl+T to add one.").child(kit::text_button("first-track", "Add track", Some(CYAN())).on_press(|s: &mut State| s.add_track())),
             ),
         )
@@ -4072,9 +4123,9 @@ pub fn view(s: &State, height: f32) -> El {
     };
     let below = 12.0;
     let tail = tail
-        .children(new_track.then(|| s.drop_hover.zip(s.drop_file.as_ref()).map(|((_, at), path)| drop_ghost(s, "drop-ghost", path, at, PANEL_W, below, ROW_H))).flatten())
-        .children(device_new.then(|| exact(el().key("device-new-track").absolute(PANEL_W, below).w_full().h(ROW_H - 10.0).radius(7.0).fill(CYAN().alpha(0.08)).border(1.0, CYAN().alpha(0.5)))));
-    let tail = tail.children(s.pending.iter().filter(|p| p.track.is_none()).enumerate().map(|(k, p)| drop_ghost(s, &format!("pending-new-{k}"), &p.path, p.position, PANEL_W, below + k as f32 * ROW_H, ROW_H)));
+        .children(new_track.then(|| s.drop_hover.zip(s.drop_file.as_ref()).map(|((_, at), path)| drop_ghost(s, "drop-ghost", path, at, s.track_panel_width(), below, ROW_H))).flatten())
+        .children(device_new.then(|| exact(el().key("device-new-track").absolute(s.track_panel_width(), below).w_full().h(ROW_H - 10.0).radius(7.0).fill(CYAN().alpha(0.08)).border(1.0, CYAN().alpha(0.5)))));
+    let tail = tail.children(s.pending.iter().filter(|p| p.track.is_none()).enumerate().map(|(k, p)| drop_ghost(s, &format!("pending-new-{k}"), &p.path, p.position, s.track_panel_width(), below + k as f32 * ROW_H, ROW_H)));
     let ghost = s.float().filter(|f| f.from == super::DragFrom::Arrange).and_then(|f| {
         let t = routing.track(f.id)?;
         let info = info(f.id);
@@ -4086,13 +4137,13 @@ pub fn view(s: &State, height: f32) -> El {
         }, |d| d.top).clamp(0.0, (rows_h - info.layout.row_h).max(0.0));
         let destination = s.track_drag.map(|_| {
             let label = parent.and_then(|id| routing.track(id)).map_or_else(|| "Top level".to_owned(), |p| format!("Inside {}", p.name));
-            row().key("track-drop-folder").absolute(PANEL_W + 6.0, 2.0).h(24.0).px(8.0).radius(5.0).center_y().fill(PANEL()).border(1.0, CYAN())
+            row().key("track-drop-folder").absolute(s.track_panel_width() + 6.0, 2.0).h(24.0).px(8.0).radius(5.0).center_y().fill(PANEL()).border(1.0, CYAN())
                 .child(text(label).font(SMALL).color(CYAN()).truncate().max_w(240.0))
         });
         Some(exact(
             el().key("track-ghost")
                 .absolute(0.0, at)
-                .size(PANEL_W, info.layout.row_h)
+                .size(s.track_panel_width(), info.layout.row_h)
                 .fill(PANEL())
                 .border(1.0, CYAN().alpha(0.35))
                 .shadow(0.0, 18.0, SHADOW())
@@ -4144,7 +4195,7 @@ pub fn view(s: &State, height: f32) -> El {
     let head = Shape::new().fill(vec![[0.0, 0.0], [14.0, 0.0], [7.0, 12.0]], play_color).view_box(14.0, 12.0);
     let playhead = el()
         .key("playhead")
-        .pin(Some(PANEL_W - 140.0), Some(0.0), None, Some(0.0))
+        .pin(Some(s.track_panel_width() - 140.0), Some(0.0), None, Some(0.0))
         .w(154.0)
         .live_offset(&s.lives.playhead)
         .child(el().pin(Some(139.0), Some(30.0 + lanes_extra(s)), None, Some(0.0)).w(2.0).fill(play_color))
@@ -4162,7 +4213,7 @@ pub fn view(s: &State, height: f32) -> El {
 
     el().key("arrange")
         .on_pointer_move_local(move |s: &mut State, p: PointerEvent, tx: &mut Tx| {
-            let near = p.x >= PANEL_W && p.x < p.w - right - 16. && p.h - p.y <= bottom + SCROLL_REVEAL;
+            let near = p.x >= s.track_panel_width() && p.x < p.w - right - 16. && p.h - p.y <= bottom + SCROLL_REVEAL;
             s.lives.across_visibility.set(if near { 1. } else { 0. });
             tx.live_only();
         })
@@ -4175,12 +4226,12 @@ pub fn view(s: &State, height: f32) -> El {
         .h_full()
         .clip_rounded(0.0)
         .children((s.settings.ambient && !crate::theme::low_effects()).then(|| {
-            el().key("ambient").absolute(PANEL_W, header_h(s)).size(width, grid_h).fill(fg(0.0)).shader(crate::shaders::background(&s.lives.pulse, [CYAN(), VIOLET()], s.playing))
+            el().key("ambient").absolute(s.track_panel_width(), header_h(s)).size(width, grid_h).fill(fg(0.0)).shader(crate::shaders::background(&s.lives.pulse, [CYAN(), VIOLET()], s.playing))
         }))
-        .child(exact(el().absolute(PANEL_W, header_h(s)).size(width, visible_h).clip_rounded(0.))
+        .child(exact(el().absolute(s.track_panel_width(), header_h(s)).size(width, visible_h).clip_rounded(0.))
             .child(exact(el().absolute(grid_x, 0.).live_offset(&s.lives.follow_offset).size(width * 1.5, visible_h))
                 .child(memo("grid", grid_key, || exact(canvas(grid(p, width * 1.5, visible_h, origin, bars * 1.5, step)).cache().size(width * 1.5, visible_h))))))
-        .child(exact(el().absolute(PANEL_W, header_h(s)).size(width, visible_h).clip_rounded(0.))
+        .child(exact(el().absolute(s.track_panel_width(), header_h(s)).size(width, visible_h).clip_rounded(0.))
         .children(selection_x(s).map(|(x0, x1)| {
             el().key("selection")
                 .motion(Spring::NONE)
@@ -4191,15 +4242,16 @@ pub fn view(s: &State, height: f32) -> El {
                 .child(el().absolute(x1 - x0 - 1.0, 0.0).size(1.0, grid_h).fill(CYAN().alpha(0.5)))
         })))
         .child(col().w_full().h_full().child(header_row).child(el().w_full().h(1.0).fill(fg(0.07))).children(tempo_lane).children(master_row).child(rows))
-        .child(exact(el().absolute(PANEL_W, header_h(s)).size(width, visible_h).clip_rounded(0.))
+        .child(exact(el().absolute(s.track_panel_width(), header_h(s)).size(width, visible_h).clip_rounded(0.))
         .children((0..p.markers.len()).filter_map(|i| {
             let x = pos_x(s, p.markers[i].position);
             (0.0..=width + s.lives.follow_pad.get()).contains(&x).then(|| exact(el().key(format!("marker-line-{i}")).absolute(x, 0.).live_offset(&s.lives.follow_offset).size(1.0, grid_h).fill(REC().alpha(0.4))))
         }))
         .children((cursor_x >= 0.).then(|| exact(el().key("edit-cursor").absolute(cursor_x, 0.).live_offset(&s.lives.follow_offset).size(1.0, grid_h).fill(fg(0.22))))))
         .children(others(s, width, grid_h))
+        .child(header_divider(s))
         .child(playhead)
-        .child(across_bar(s, across_width(s, width)).pin(Some(PANEL_W), None, Some(right + 16.), Some(bottom)))
+        .child(across_bar(s, across_width(s, width)).pin(Some(s.track_panel_width()), None, Some(right + 16.), Some(bottom)))
 }
 
 /// Keep previously visited empty space reachable when scrolling back toward the project.
@@ -4291,10 +4343,10 @@ fn others(s: &State, width: f32, grid_h: f32) -> Vec<El> {
             (0.0..=width).contains(&at).then(|| {
                 let color = rgb(p.color);
                 [
-                    exact(el().key(format!("playhead-{peer}")).absolute(PANEL_W + at, header_h(s)).size(1.5, grid_h).fill(color.alpha(if x.playing { 0.85 } else { 0.45 }))),
+                    exact(el().key(format!("playhead-{peer}")).absolute(s.track_panel_width() + at, header_h(s)).size(1.5, grid_h).fill(color.alpha(if x.playing { 0.85 } else { 0.45 }))),
                     exact(
                         el().key(format!("playhead-name-{peer}"))
-                            .absolute(PANEL_W + at + 1.5, header_h(s))
+                            .absolute(s.track_panel_width() + at + 1.5, header_h(s))
                             .px(5.0)
                             .py(1.0)
                             .radius(3.0)
@@ -5125,6 +5177,30 @@ mod tests {
         assert!(s.selected_items().len() >= 2 && s.picked_items.contains(&hat), "an item group picks together");
         crate::views::menus::run(&mut s, crate::views::menus::Cmd::Split);
         assert!(s.project.track(lead).unwrap().items.len() == 1, "the cursor at 0 splits nothing");
+    }
+
+    #[test]
+    fn dragging_the_header_divider_keeps_the_ruler_and_tracks_aligned_and_resets() {
+        use crate::cursor::{double_with, drag_with, rect};
+        let mut s = State::new();
+        s.add_track();
+        s.project.master.hide_in_arrange = false;
+        let id = s.project.tracks[0].id;
+        let mut rt = crate::cursor::window(s);
+        let mut time = 0.4;
+        rt.frame(time);
+        drag_with(&mut rt, "track-header-divider", (88., 0.), Default::default(), &mut time);
+        rt.frame(time + 0.1);
+        assert_eq!(rt.state.settings.sizes.track_headers, Some(PANEL_W + 88.));
+        let [x,_,w,_] = rect(&rt, &format!("track-panel-{}", id.0));
+        assert_eq!(w, PANEL_W + 88.);
+        for key in ["ruler", "master-lane", "across-track"] {
+            assert!((rect(&rt, key)[0] - x - w).abs() < 1., "{key}");
+        }
+        time += 1.;
+        double_with(&mut rt, "track-header-divider", Default::default(), &mut time);
+        assert_eq!(rt.state.settings.sizes.track_headers, None);
+        assert_eq!(rect(&rt, &format!("track-panel-{}", id.0))[2], PANEL_W);
     }
 
     #[test]

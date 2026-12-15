@@ -821,7 +821,7 @@ pub fn panel(s: &State, e: &WtEditor, c: Color) -> El {
         .child(crate::kit::field::plain("wt-formula", &s.wt_formula, "sin(2*pi*x)", |s: &mut State| &mut s.wt_formula).w(300.0).on_submit(|s: &mut State, _| run_formula(s, false)))
         .child(text_button("wt-formula-one", "This frame", None).on_press(|s: &mut State| run_formula(s, false)))
         .child(text_button("wt-formula-all", "Every frame", None).on_press(|s: &mut State| run_formula(s, true)));
-    let error = e.error.as_ref().map(|m| text(m.clone()).font(SMALL).color(REC()));
+    let error = e.error.as_ref().map(|m| text(m.clone()).font(SMALL).color(accent_text(REC())));
     let done = row()
         .gap(6.0)
         .child(text_button("wt-save", "Use this table", Some(c)).on_press(|s: &mut State| {

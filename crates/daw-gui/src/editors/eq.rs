@@ -490,7 +490,7 @@ fn node_labels(e: &Eq, v: FreqView, w: f32, h: f32, range: f32) -> Vec<El> {
                 p => format!("{}{}", i + 1, &p.name()[..1]),
             };
             let x = v.x(b.freq, w) - if label.len() > 1 { 6.0 } else { 3.0 };
-            text(label).font(SCALE).color(INK()).absolute(x, node_y(b, h, range) - 5.5)
+            text(label).font(SCALE).color(if b.on { on_accent(band_color(i)) } else { INK() }).absolute(x, node_y(b, h, range) - 5.5)
         })
         .collect()
 }

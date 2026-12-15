@@ -371,7 +371,7 @@ pub fn controls(s: &State) -> Option<El> {
             .child(text_button("timing-cancel", "Cancel", None).on_press(|s: &mut State| s.cancel_timing())));
     }
     let n: usize = p.passes.iter().map(|v| v.points.iter().filter(|a| a.movement(p.amount(v)) != 0.0).count()).sum();
-    let width = s.lives.lane_width.get() + crate::views::arrange::PANEL_W;
+    let width = s.lives.lane_width.get() + s.track_panel_width();
     let compact = width < 880.0;
     let title = match p.style {
         Style::Custom(_, _) => {

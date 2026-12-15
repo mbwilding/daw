@@ -387,7 +387,7 @@ fn entry_row(e: &Entry, selected: bool, playing: bool, show_dir: bool) -> El {
     let image = daw_media::is_image(&path);
     let midi = daw_midi::smf::is_midi(&path);
     let (glyph, color) = if dir {
-        (icon::FOLDER, hex(0x5B8CFF))
+        (icon::FOLDER, accent_text(hex(0x5B8CFF)))
     } else if image {
         (icon::IMAGE, TEAL())
     } else if midi {
@@ -545,7 +545,7 @@ pub(super) fn content(s: &State, window_h: f32, legacy: bool, width: f32) -> El 
                     .help(format!("Open project folder · {}", dir.display()))
                     .on_press(move |s: &mut State| s.browse_media(dir.clone()))
             }))
-            .child(kit::icon_button("auto-audition", icon::PLAY, [26.; 2], s.settings.auto_audition.then(|| hex(0x39D980)),
+            .child(kit::icon_button("auto-audition", icon::PLAY, [26.; 2], s.settings.auto_audition.then(|| accent_text(hex(0x39D980))),
                 if s.settings.auto_audition { "Audition on · Stop automatically previewing selections" } else { "Audition off · Automatically preview selected audio" })
                 .on_press(|s: &mut State, tx: &mut Tx| super::menus::pick(s, "auto-audition", tx))));
     let panel = col().key("browser").w_full().h_full().gap(14.0).padding(14.0).fill(SIDE().alpha(0.72)).child(top);
@@ -557,7 +557,7 @@ pub(super) fn content(s: &State, window_h: f32, legacy: bool, width: f32) -> El 
     let places = foldable(s, "Places", || {
         places().into_iter().zip(colors).map(|((name, path), c)| {
             let on = current.as_ref() == Some(&path);
-            place_row(name, path, on, icon::FOLDER, c)
+            place_row(name, path, on, icon::FOLDER, accent_text(c))
         }).collect()
     });
     let drives = foldable(s, "Drives", || {
@@ -591,7 +591,7 @@ pub(super) fn content(s: &State, window_h: f32, legacy: bool, width: f32) -> El 
             .role("button")
             .label("Up one folder")
             .help("Up one folder")
-            .child(icon::FOLDER.el(16.0, hex(0x5B8CFF)))
+            .child(icon::FOLDER.el(16.0, accent_text(hex(0x5B8CFF))))
             .child(text("..").font(BODY).color(TEXT()))
             .on_press(move |s: &mut State| s.browse_media(p.clone()))
     });

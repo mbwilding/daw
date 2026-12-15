@@ -329,6 +329,7 @@ fn workspace(s: &State) -> Vec<Row> {
         toggle("separate-panels", "Open tools in separate windows", s.separate_panels()),
         toggle("height-per-tab", "Remember height per tab", settings.sizes.per_tab),
         choice("Left sidebar width", pane_width("browser-width", settings.sizes.browser, vec![264, 288, 320, 360, 420, 480, 560, 640])),
+        choice("Track header width", pane_width("track-header-width", settings.sizes.track_headers, vec![272, 320, 360, 420, 480, 560, 640, 800, 960])),
         choice("Right sidebar width", pane_width("perf-width", settings.sizes.performance, vec![320, 360, 420, 480, 560, 640])),
     ];
     if !s.separate_panels() {
@@ -803,6 +804,7 @@ fn matches(page: &Page, group: &str, row: &Row, query: &str) -> bool {
         Row::Toggle { id, .. } if id == "master-pin" => "sticky keep visible fixed lock mixer unpin",
         Row::Toggle { id, .. } if id == "toolbar-pin" => "auto hide top panel transport project tabs unpin hover full arranger",
         Row::Choice { title, .. } if title == "Left sidebar width" => "browser media left panel resize splitter divider horizontal automatic",
+        Row::Choice { title, .. } if title == "Track header width" => "arranger track controls left panel resize splitter divider TCP automatic",
         Row::Choice { title, .. } if title == "Right sidebar width" => "performance right panel resize splitter divider horizontal automatic cpu dsp",
         Row::Choice { title, .. } if title == "Dock Media" => "media browser location placement sidebar move tabs pop out undock",
         Row::Choice { title, .. } if title.starts_with("Dock ") => "location placement sidebar move tabs pop out undock",
@@ -974,6 +976,7 @@ fn row_el(s: &State, fields: &[(String, TextEdit)], r: Row, n: usize) -> Option<
                 "Master outputs" => "pref-project-master".to_owned(),
                 "FX chain width" => "pref-fx-width".to_owned(),
                 "Left sidebar width" => "pref-browser-width".to_owned(),
+                "Track header width" => "pref-track-header-width".to_owned(),
                 "Right sidebar width" => "pref-perf-width".to_owned(),
                 _ if title.starts_with("Dock ") => format!("pref-place-{}", title[5..].to_lowercase().replace(' ', "-")),
                 _ => format!("pref-choice-{n}"),
@@ -1218,7 +1221,7 @@ mod tests {
             show_tempo => "tempo track", center_playhead => "center playhead", hide_mod_flow => "modulation flow",
             keep_mod_open => "modulation source time", hide_mod_sources => "hide modulation",
             backups => "project backups", clean_recovery_copies => "clean up recovery",
-            save_as => "save as defaults", sizes => "height per tab", leave_daw_files => "open .daw",
+            save_as => "save as defaults", sizes => "track header width", leave_daw_files => "open .daw",
             metronome => "metronome", model_folders => "amp model folder", recent_max => "recent projects",
             macros => "macros", keys => "keys", triggers => "bindings", mouse => "mouse modifiers",
             wheel_adjusts => "mouse wheel", show_adjust_cursor => "hide pointer", fx_locks => "preset output",
@@ -1236,7 +1239,7 @@ mod tests {
         for query in ["snap to grid", "grid division", "grid triplet", "grid dotted"] {
             assert!(Window::Project.pages().iter().any(|p| !search_rows(&s, p, query).is_empty()), "missing {query}");
         }
-        for query in ["fx chain width", "performance sidebar width", "resize right panel", "show docked mixer", "monitor fx", "headphone eq", "room correction", "browser width", "unpin performance", "auto hide media", "mixer hover"] {
+        for query in ["height per tab", "fx chain width", "performance sidebar width", "resize right panel", "show docked mixer", "monitor fx", "headphone eq", "room correction", "browser width", "unpin performance", "auto hide media", "mixer hover"] {
             assert!(Window::Preferences.pages().iter().any(|p| !search_rows(&s, p, query).is_empty()), "missing {query}");
         }
         for panel in Panel::ALL.into_iter().filter(|&p| s.panel_offered(p)) {
@@ -1474,7 +1477,7 @@ mod tests {
 
     #[test]
     fn search_changes_and_resets_sidebar_widths() {
-        for (query, prefix) in [("performance sidebar width", "perf"), ("browser width", "browser")] {
+        for (query, prefix) in [("performance sidebar width", "perf"), ("browser width", "browser"), ("arranger track header width", "track-header")] {
             let spec = rune_ui::AppSpec::new("daw", (1600., 960.), State::new, crate::app::view);
             let mut rt = rune_ui::App::new(spec).in_window_popup_menus(true).on_popup_menu(crate::popup::open)
                 .headless_runtime((1600., 960.), rune_ui::Env::new(true, 1.));
@@ -1487,7 +1490,7 @@ mod tests {
                 rt.frame(t + 0.05);
                 crate::cursor::click_with(&mut rt, format!("popup-item-{prefix}-width-{id}").as_str(), Default::default(), &mut t);
                 let sizes = &rt.state.settings.sizes;
-                assert_eq!(if prefix == "perf" { sizes.performance } else { sizes.browser }, width);
+                assert_eq!(match prefix { "perf" => sizes.performance, "track-header" => sizes.track_headers, _ => sizes.browser }, width);
             }
         }
     }

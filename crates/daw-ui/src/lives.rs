@@ -58,6 +58,7 @@ pub struct Lives {
     pub(crate) arrange_cache: RefCell<crate::views::arrange::ArrangeCache>,
     /// The height the arrange view and the dock share.
     pub work_h: Cell<f32>,
+    pub arrange_width: Cell<f32>,
     pub dock_bounds: Cell<[f32; 4]>,
     pub screen_w: Cell<f32>,
     /// The height of the arrange view's track rows as shown.
@@ -143,6 +144,7 @@ impl Lives {
             rows_y: Live::new(0.0),
             across_visibility: Live::new(0.),
             work_h: Cell::new(f32::MAX),
+            arrange_width: Cell::new(f32::MAX),
             dock_bounds: Cell::default(),
             screen_w: Cell::new(f32::MAX),
             rows_h: Cell::new(400.0),

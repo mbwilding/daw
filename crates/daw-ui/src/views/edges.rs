@@ -16,7 +16,7 @@ pub(super) fn scroll_inset(s: &State, edge: Edge) -> f32 {
     };
     if adjacent { 0. } else { HOT + 4. }
 }
-const OPEN: Duration = Duration::from_millis(150);
+const OPEN: Duration = Duration::from_millis(125);
 const CLOSE: Duration = Duration::from_millis(180);
 
 impl State {

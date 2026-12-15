@@ -30,7 +30,7 @@ pub(super) fn color_toggle(s: &State, wave: bool) -> El {
     row().key(if wave { "wave-color" } else { "image-color" }).size(26.0, 24.0).radius(6.0).center().gap(2.0)
         .fill(fg(if plain { 0.04 } else { 0.09 })).hover_fill(fg(0.14))
         .role("button").label("Frequency colors").focusable(true)
-        .children([hex(0xFF9B42), hex(0x24E4D9), hex(0xB27EFF)].into_iter().map(|c| el().size(4.0, 12.0).radius(2.0).fill(if plain { DIM() } else { c })))
+        .children([hex(0xFF9B42), hex(0x24E4D9), hex(0xB27EFF)].into_iter().map(|c| el().size(4.0, 12.0).radius(2.0).fill(if plain { DIM() } else { accent_text(c) })))
         .help("Toggle frequency colors. Orange shows lows, teal mids and violet highs.")
         .on_press(move |s: &mut State| {
             let value = if wave { &mut s.settings.plain_waveform } else { &mut s.settings.plain_stereo_image };
@@ -55,8 +55,8 @@ pub(super) fn waveform(s: &State, width: f32) -> El {
         }
         el().grow(1.0).h_full().fill(fg(0.001)).shader(ElementShader::new(shader.clone()).uniforms(uniforms))
     });
-    let labels = if mono { col().w(16.0).center().child(text("M").font(MONO).color(CYAN())) } else { col().w(16.0).children([("L", CYAN()), ("R", VIOLET())].map(|(name, color)| {
-        el().grow(1.0).center().child(text(name).font(MONO).color(color))
+    let labels = if mono { col().w(16.0).center().child(text("M").font(MONO).color(accent_text(CYAN()))) } else { col().w(16.0).children([("L", CYAN()), ("R", VIOLET())].map(|(name, color)| {
+        el().grow(1.0).center().child(text(name).font(MONO).color(accent_text(color)))
     })) };
     let plot = row().key("master-wave").grow(1.0).min_h(50.0).child(labels)
         .child(row().grow(1.0).min_w(0.0).items_stretch().radius(5.0).fill(fg(0.025)).children(tiles));
@@ -74,7 +74,7 @@ pub(super) fn waveform(s: &State, width: f32) -> El {
         let selected = seconds == n;
         el().key(format!("wave-{n}")).role("button").label(format!("{n} seconds")).focusable(true)
             .grow(1.0).h(24.0).center().radius(6.0).fill(if selected { CYAN().alpha(0.14) } else { fg(0.04) })
-            .hover_fill(fg(0.1)).child(text(format!("{n} s")).font(MONO).color(if selected { CYAN() } else { DIM() }))
+            .hover_fill(fg(0.1)).child(text(format!("{n} s")).font(MONO).color(if selected { accent_text(CYAN()) } else { DIM() }))
             .on_press(move |s: &mut State| {
                 s.settings.master_wave_seconds = (n != WAVE_DEFAULT).then_some(n);
                 s.wave_hold = false;

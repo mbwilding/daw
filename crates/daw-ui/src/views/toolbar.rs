@@ -9,9 +9,18 @@ pub(crate) const READOUT_H: f32 = 46.0;
 use crate::windows::CONTROL;
 
 fn logo() -> El {
-    row().size(CONTROL, CONTROL).center().gap(2.0).radius(7.0).gradient(hex(0x1A2030), hex(0x0E1118)).border(1.0, fg(0.1)).children(
-        [(CYAN(), 10.0), (VIOLET(), 18.0), (TEAL(), 13.0), (hex(0xFF5C8A), 7.0)].into_iter().map(|(c, h)| el().size(3.0, h).radius(1.5).fill(c).box_shadow(glow(c, 6.0, 0.8))),
-    )
+    let light = is_light();
+    let (top, bottom, cyan, teal, pink) = if light {
+        (PANEL(), SIDE(), CYAN_TEXT(), TEAL().mix(INK(), 0.25), hex(0xC22A61))
+    } else {
+        (hex(0x1A2030), hex(0x0E1118), CYAN(), TEAL(), hex(0xFF5C8A))
+    };
+    let bars = [(cyan, 10.0), (VIOLET(), 18.0), (teal, 13.0), (pink, 7.0)];
+    row().size(CONTROL, CONTROL).center().gap(2.0).radius(7.0).gradient(top, bottom).border(1.0, fg(0.1))
+        .children(bars.into_iter().map(|(c, h)| {
+            let bar = el().size(3.0, h).radius(1.5).fill(c);
+            if light { bar } else { bar.box_shadow(glow(c, 6.0, 0.8)) }
+        }))
 }
 
 const MENU_PAD: f32 = 5.0;

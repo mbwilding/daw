@@ -443,8 +443,8 @@ pub fn view<S: FxHost>(s: &S, owner: Option<TrackId>, slot: usize, b: &Builtin) 
     let main = match b {
         Builtin::Chorus(c) => {
             layers.push(canvas(chorus_shape(c, &n, [w, h]).view_box(w, h)).absolute(0.0, 0.0).size(w, h));
-            layers.push(text("L").font(SCALE).color(CYAN()).absolute(w - 16.0, chorus_y(-1.0, h) - 8.0));
-            layers.push(text("R").font(SCALE).color(VIOLET()).absolute(w - 16.0, chorus_y(1.0, h) - 8.0));
+            layers.push(text("L").font(SCALE).color(accent_text(CYAN())).absolute(w - 16.0, chorus_y(-1.0, h) - 8.0));
+            layers.push(text("R").font(SCALE).color(accent_text(VIOLET())).absolute(w - 16.0, chorus_y(1.0, h) - 8.0));
             for ms in (10..MAX_MS as usize).step_by(10) {
                 layers.push(text(format!("{ms} ms")).font(SCALE).color(GHOST()).absolute(chorus_x(ms as f32, w) + 3.0, h - 16.0));
             }

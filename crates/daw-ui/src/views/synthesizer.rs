@@ -1199,7 +1199,7 @@ fn record_row(s: &State, id: Inst, k: usize, c: Color) -> El {
     .child(text_button("syn-seq-rec-stop", "■ Done", Some(REC())).help("Keep everything recorded and stop recording; the clip plays on").on_press(|s: &mut State| {
         s.stop_clip_record();
     }))
-    .child(text(format!("{waiting} waiting")).font(SMALL).color(if waiting > 0 { REC() } else { FAINT() }))
+    .child(text(format!("{waiting} waiting")).font(SMALL).color(if waiting > 0 { accent_text(REC()) } else { FAINT() }))
 }
 
 const ARP_RATES: [f32; 12] = [0.0625, 0.125, 1.0 / 6.0, 0.25, 0.375, 1.0 / 3.0, 0.5, 0.75, 2.0 / 3.0, 1.0, 2.0, 4.0];

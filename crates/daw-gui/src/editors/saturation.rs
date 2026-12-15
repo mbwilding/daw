@@ -255,7 +255,7 @@ pub fn labels(m: &Saturation, w: f32, h: f32) -> Vec<El> {
         .map(|(k, &(i, lo, _))| {
             let x0 = if k == 0 { 0.0 } else { fx_kit::freq_x(lo, w) };
             let b = m.bands[i];
-            text(b.style.name().to_uppercase()).font(TINY).color(if b.on { band_color(i) } else { GHOST() }).absolute(x0 + 8.0, 8.0)
+            text(b.style.name().to_uppercase()).font(TINY).color(if b.on { accent_text(band_color(i)) } else { GHOST() }).absolute(x0 + 8.0, 8.0)
         }))
         .collect()
 }

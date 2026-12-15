@@ -24,6 +24,7 @@ fn freq_at(t: f32) -> f32 {
 
 /// A curve of `db(f)` across the display, ±`range` dB about the middle.
 fn curve(db: impl Fn(f32) -> f32, [w, h]: [f32; 2], range: f32, color: rune_ui::Color) -> Shape {
+    let color = graph_accent(color);
     let points: Vec<[f32; 2]> = (0..POINTS)
         .map(|i| {
             let t = i as f32 / (POINTS - 1) as f32;
@@ -109,7 +110,7 @@ pub fn amp_view<S: FxHost>(s: &S, owner: Option<TrackId>, slot: usize, a: &Amp) 
         }
         (Some(p), None) => vec![(file_name(p), TEXT_2())],
     };
-    let face = col().absolute(16.0, 14.0).gap(3.0).children(lines.into_iter().enumerate().map(|(k, (t, c))| text(t).font(if k == 0 { NAME } else { SMALL }).color(c)));
+    let face = col().absolute(16.0, 14.0).gap(3.0).children(lines.into_iter().enumerate().map(|(k, (t, c))| text(t).font(if k == 0 { NAME } else { SMALL }).color(accent_text(c))));
     let drive_tag = fx_kit::tag(format!("Drive {:+.0} dB", a.input_db), AMBER_TEXT(), w - 120.0, 8.0);
     let shown = well("fx-display", h)
         .grow(1.0)

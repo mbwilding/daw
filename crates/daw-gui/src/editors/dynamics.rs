@@ -296,7 +296,7 @@ pub fn compressor_controls<S: FxHost>(s: &S, b: &Builtin, c: &Compressor, owner:
     let after = on.then(|| toggle("comp-after", "After", c.character_after, CYAN(), "Color after compressing rather than before", set("Character after", |c| c.character_after = !c.character_after)));
     let pickers = rune_ui::col().gap(6.0).w(170.0).child(character).child(oversampling).children(after);
     let color = group("Character", std::iter::once(pickers).chain(on.then(|| crate::fx_kit::knobs::<S>(owner, slot, b, [14])).into_iter().flatten()));
-    let limit = c.limits().then(|| rune_ui::text("LIMIT").font(TINY).color(AMBER()).help("The ratio at its top limits: nothing passes the threshold"));
+    let limit = c.limits().then(|| rune_ui::text("LIMIT").font(TINY).color(accent_text(AMBER())).help("The ratio at its top limits: nothing passes the threshold"));
     let curve = group("Curve", crate::fx_kit::knobs::<S>(owner, slot, b, [0, 1, 4, 6]).into_iter().chain(limit));
     let max = (c.style == CompressorStyle::ToTheMax).then(|| {
         [
@@ -364,7 +364,7 @@ pub fn side_bands<S: FxHost>(b: &Builtin, owner: Option<TrackId>, slot: usize) -
                 .gap(6.0)
                 .center_y()
                 .child(crate::kit::dot(if band.on { c } else { GHOST() }, 7.0))
-                .child(text(format!("SIDE BAND {}", k + 1)).font(TINY).color(if band.on { c } else { FAINT() }))
+                .child(text(format!("SIDE BAND {}", k + 1)).font(TINY).color(if band.on { accent_text(c) } else { FAINT() }))
                 .child(el().grow(1.0))
                 .child(text(if band.on { "On" } else { "Off" }).key(format!("comp-side-on-{k}")).font(TINY).color(if band.on { CYAN_TEXT() } else { FAINT() }).role("button").focusable(true).help("Bypass the band or bring it back").on_press(move |s: &mut S| {
                     side_change(s, owner, slot, "Side chain band on", move |c| c.eq[k].on = !c.eq[k].on)

@@ -51,7 +51,7 @@ fn switch(syn: &Synthesizer, id: Inst, strip: usize, which: usize) -> El {
 
 /// A note under a route the engine had to settle because it points back where it came from.
 fn looped(lit: bool) -> Option<El> {
-    lit.then(|| text("Loops back, so it plays to Main").font(TINY).color(REC()))
+    lit.then(|| text("Loops back, so it plays to Main").font(TINY).color(accent_text(REC())))
 }
 
 fn route(syn: &Synthesizer, id: Inst, k: usize) -> El {

@@ -127,13 +127,13 @@ tokens! {
     INK = 0x0B0D12, 0x0B0D12;
     TEXT = 0xE8EAF0, 0x13161D;
     TEXT_2 = 0xC9D0DC, 0x2B313D;
-    DIM = 0x9AA3B5, 0x535D6E;
-    FAINT = 0x8C95A8, 0x657083;
-    GHOST = 0x6B7385, 0x8B94A5;
+    DIM = 0x9AA3B5, 0x465164;
+    FAINT = 0x8C95A8, 0x535D6E;
+    GHOST = 0x6B7385, 0x5C6575;
     CYAN = 0x3DD8FF, 0x0AA5D4;
-    CYAN_TEXT = 0x7FE3FF, 0x067DA6;
+    CYAN_TEXT = 0x7FE3FF, 0x006387;
     AMBER = 0xFFC23D, 0xE8A200;
-    AMBER_TEXT = 0xFFD37A, 0x8F6200;
+    AMBER_TEXT = 0xFFD37A, 0x805600;
     MUTE = 0xFFB547, 0xE08A00;
     REC = 0xFF4D5E, 0xE5263A;
     TEAL = 0x2FD6B4, 0x12A487;
@@ -150,6 +150,35 @@ tokens! {
     STRETCH_SLOW = 0x5C9DFF, 0x2466D6;
     TRACK = 0x8E9BB4, 0x66748C;
     REGION = 0x8C9EC8, 0x5A6E9C;
+}
+
+// Rune colors already use linear-light RGB.
+fn luminance(c: Color) -> f32 {
+    0.2126 * c.r + 0.7152 * c.g + 0.0722 * c.b
+}
+
+fn limit_luminance(c: Color, max: f32) -> Color {
+    let y = luminance(c);
+    if y <= max { return c; }
+    let scale = max / y;
+    Color { r: c.r * scale, g: c.g * scale, b: c.b * scale, ..c }
+}
+
+/// Use the accent's hue for small labels without losing it on a light surface.
+pub fn accent_text(c: Color) -> Color {
+    if is_light() { limit_luminance(c, 0.10) } else { c }
+}
+
+/// Keep a graph line distinct from the light plot background.
+pub(crate) fn graph_accent(c: Color) -> Color {
+    if is_light() { limit_luminance(c, 0.21) } else { c }
+}
+
+/// Choose the higher contrast foreground on a solid accent, including user colors.
+pub fn on_accent(fill: Color) -> Color {
+    let dark = INK();
+    let y = luminance(fill) + 0.05;
+    if y * y >= (luminance(dark) + 0.05) * 1.05 { dark } else { white(1.) }
 }
 
 #[allow(non_snake_case)]
@@ -225,4 +254,23 @@ pub const fn rgb(c: Rgb) -> Color {
 /// A track's color: its own, or the theme's for a track with none, as REAPER draws them.
 pub fn track_rgb(c: Option<Rgb>) -> Color {
     c.map_or_else(TRACK, rgb)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn small_labels_have_contrast_on_the_light_plot_surface() {
+        let light = |name| hex(TOKENS.iter().find(|t| t.0 == name).unwrap().2);
+        let contrast = |c| (luminance(light("WELL")) + 0.05) / (luminance(c) + 0.05);
+        for token in ["TEXT", "TEXT_2", "DIM", "FAINT", "GHOST", "CYAN_TEXT", "AMBER_TEXT"] {
+            assert!(contrast(light(token)) >= 4.5, "{token}");
+        }
+        for hue in 0..360 {
+            let c = hsl(hue as f32, 0.85, 0.64);
+            assert!(contrast(limit_luminance(c, 0.21)) >= 3.);
+            assert!(contrast(limit_luminance(c, 0.10)) >= 4.5);
+        }
+    }
 }

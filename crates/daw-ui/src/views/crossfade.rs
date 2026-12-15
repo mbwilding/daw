@@ -258,7 +258,7 @@ fn fade_row(item: &Item, out: bool) -> El {
     let name = item.take().map_or("", |t| t.name.as_str()).to_string();
     col()
         .gap(6.0)
-        .child(row().gap(8.0).center_y().child(text(if out { "Fade out" } else { "Fade in" }).font(BODY).color(if out { CYAN() } else { VIOLET() })).child(text(name).font(SMALL).color(DIM()).truncate().max_w(300.0)))
+        .child(row().gap(8.0).center_y().child(text(if out { "Fade out" } else { "Fade in" }).font(BODY).color(accent_text(if out { CYAN() } else { VIOLET() }))).child(text(name).font(SMALL).color(DIM()).truncate().max_w(300.0)))
         .child(row().gap(8.0).center_y().child(length).child(shape_picker(&format!("xfade-{side}-shape"), shape, out)).child(bend))
 }
 

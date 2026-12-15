@@ -3,7 +3,7 @@
 //! the tracks as they scroll, as REAPER 7 pins it by default; clicking it selects it, and
 //! media dropped on it goes on a new track, as nothing but envelopes can go on the master.
 
-use super::arrange::{FADER_ROW_H, PANEL_W, READOUT_W};
+use super::arrange::{FADER_ROW_H, READOUT_W};
 use super::automation::{master_color, master_height, master_rows};
 use super::devices::Target;
 use crate::app::State;
@@ -40,7 +40,7 @@ pub fn view(s: &State, row_h: f32, width: f32, overview: El) -> El {
         .key("master-box")
         .w_full()
         .child(super::devices::target(head, Target::Master))
-        .children(master_rows(s, PANEL_W, width))
+        .children(master_rows(s, s.track_panel_width(), width))
         .child(el().w_full().h(SEP_H).fill(fg(0.08))))
 }
 
@@ -80,7 +80,7 @@ fn header(s: &State) -> El {
         .role("button")
         .label("Master peak: click to reset")
         .on_press(|s: &mut State| s.lives.master.reset());
-    let width = PANEL_W - 4.0 - 6.0 - 10.0 - 24.0 - 6.0 - READOUT_W;
+    let width = s.track_panel_width() - 4.0 - 6.0 - 10.0 - 24.0 - 6.0 - READOUT_W;
     let fader = kit::hfader("hfader-master", m.volume_db, FADER_ROW_H, color, "Master volume", |s: &mut State, db, g| s.gesture("Volume", Edit::MasterVolume { db }, g))
         .on_wheel(|s: &mut State, e: rune_ui::WheelEvent, _| super::strip::fader_wheel(s, "fader-wheel-tcp", None, &e));
     let level = row()
@@ -95,10 +95,10 @@ fn header(s: &State) -> El {
         .child(row().center_y().child(toggles))
         .child(row().pl(24.0).gap(6.0).center_y().child(level).child(readout));
     row()
-        .w(PANEL_W)
+        .w(s.track_panel_width())
         .h_full()
         .fill(if selected { STRIP_MASTER().mix(color, 0.14) } else { STRIP_MASTER().alpha(0.55) })
-        .children(selected.then(|| el().key("master-picked").absolute(0.0, 0.0).w(PANEL_W).h_full().border(1.0, color.alpha(0.55))))
+        .children(selected.then(|| el().key("master-picked").absolute(0.0, 0.0).w(s.track_panel_width()).h_full().border(1.0, color.alpha(0.55))))
         .child(el().w(4.0).h_full().fill(color).opacity(if m.mute { 0.35 } else { 1.0 }).box_shadow(glow(color, if selected { 18.0 } else { 10.0 }, 0.8)))
         .child(col().grow(1.0).min_w(0.0).pl(6.0).pr(10.0).py(6.0).justify_center().child(body))
 }

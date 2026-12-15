@@ -94,7 +94,7 @@ pub fn marks(s: &State, t: &Track) -> Option<El> {
         };
         let help = format!("In {}{}: {}{vca}", g.name, if g.on { "" } else { " (off)" }, if linked.is_empty() { "nothing linked".to_string() } else { linked.join(", ").to_lowercase() });
         let mark = match m.vca {
-            Some(v) => row().h(12.0).px(3.0).center().radius(3.0).fill(c.alpha(0.2)).border(1.0, c).child(text(if v == Vca::Lead { "V" } else { "v" }).font(SCALE).color(c)),
+            Some(v) => row().h(12.0).px(3.0).center().radius(3.0).fill(c.alpha(0.2)).border(1.0, c).child(text(if v == Vca::Lead { "V" } else { "v" }).font(SCALE).color(accent_text(c))),
             None => el().size(6.0, 12.0).radius(2.0).fill(c),
         };
         Some(mark.opacity(if g.on { 1.0 } else { 0.4 }).help(help))
@@ -217,7 +217,7 @@ pub(super) fn layout(s: &State, narrow: bool, height: f32) -> El {
     let grid = match s.shown_group() {
         None => empty_state(icon::GRID, "No groups yet", "A group links its tracks' faders, pans, mutes, solos, arming and automation mode, or makes a VCA."),
         Some(g) => {
-            let head = row().gap(6.0).h(22.0).center_y().child(text(g.name.clone()).font(NAME).color(rgb(g.color)).w(NAME_W).truncate()).children(HEADS.iter().map(|h| text(*h).font(SMALL).color(DIM()).w(CELL_W - 6.0).align(rune_ui::Align::Center)));
+            let head = row().gap(6.0).h(22.0).center_y().child(text(g.name.clone()).font(NAME).color(accent_text(rgb(g.color))).w(NAME_W).truncate()).children(HEADS.iter().map(|h| text(*h).font(SMALL).color(DIM()).w(CELL_W - 6.0).align(rune_ui::Align::Center)));
             let rows = col().gap(2.0).children(s.project.tracks.iter().map(|t| member_row(t, g)));
             col()
                 .key("groups-grid")

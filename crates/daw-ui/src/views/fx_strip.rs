@@ -38,7 +38,7 @@ pub(super) fn controls(s: &State, owner: Option<TrackId>, slot: usize) -> El {
 pub(super) fn node_mix(owner: Option<TrackId>, slot: usize, wet: f32) -> El {
     let percent = 100. * f64::from(wet);
     let face = row().center().h(15.).px(4.).radius(4.).fill(TEAL().alpha(0.1)).hover_fill(TEAL().alpha(0.22))
-        .child(text(format!("Mix {percent:.0}%")).font(TINY).color(TEAL()));
+        .child(text(format!("Mix {percent:.0}%")).font(TINY).color(accent_text(TEAL())));
     mix_control(&format!("block-mix-{slot}"), face, owner, slot, percent, true)
 }
 

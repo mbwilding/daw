@@ -2506,6 +2506,7 @@ pub(crate) fn view(s: &State, cx: &mut Cx<State>) -> El {
     }
     theme_for(s, cx);
     crate::views::typing::mirror(s.fx_ui.typing.as_ref());
+    if let Some([w, _]) = cx.layout_size("timeline-host") { s.lives.arrange_width.set(w); }
     if let Some([w, _]) = cx.layout_size("ruler") && s.lives.lane_width.replace(w) != w {
         // A layout pass can resize the ruler between transport ticks.
         let at = s.lives.displayed_secs().unwrap_or(s.cursor);

@@ -70,7 +70,7 @@ fn head(name: String, color: Color, help: String) -> El {
 fn face(key: String, cell: Cell, color: Color, label: String) -> El {
     let base = row().key(key).size(CELL - 4.0, CELL - 4.0).center().radius(6.0).label(label);
     let face = match cell {
-        Cell::On { pre } => base.role("switch").checked(true).fill(color.alpha(0.85)).border(1.0, color).hover_fill(color).box_shadow(glow(color, 8.0, 0.4)).children(pre.then(|| text("pre").font(SCALE).color(INK()))),
+        Cell::On { pre } => base.role("switch").checked(true).fill(color.alpha(0.85)).border(1.0, color).hover_fill(color).box_shadow(glow(color, 8.0, 0.4)).children(pre.then(|| text("pre").font(SCALE).color(on_accent(color)))),
         Cell::Off => base.role("switch").checked(false).fill(fg(0.03)).border(1.0, fg(0.08)).hover_fill(fg(0.1)),
         Cell::Closed => base.fill(fg(0.015)).border(1.0, fg(0.03)),
     };

@@ -173,7 +173,7 @@ fn spark(history: &VecDeque<[f32; 2]>, color: Color) -> El {
 }
 
 fn tile(name: &str, value: String, color: Color, foot: El) -> El {
-    well().w(0.0).grow(1.0).min_w(0.0).gap(4.0).px(9.0).py(7.0).child(row().w_full().center_y().gap(6.0).justify_between().child(label(name).min_w(0.0).truncate()).child(text(value).font(MONO_MID).color(color))).child(foot)
+    well().w(0.0).grow(1.0).min_w(0.0).gap(4.0).px(9.0).py(7.0).child(row().w_full().center_y().gap(6.0).justify_between().child(label(name).min_w(0.0).truncate()).child(text(value).font(MONO_MID).color(accent_text(color)))).child(foot)
 }
 
 fn note(s: String) -> El {
@@ -189,7 +189,7 @@ fn tiles(s: &State, p: &Performance) -> El {
         .help("DAW process CPU time across all logical processors. Includes the UI and in-process plugins. Separate plugin processes are excluded.")
         .child(row().w_full().center_y().gap(8.)
             .child(label("DAW CPU"))
-            .child(text(cpu.fraction.map_or_else(|| "–".into(), percent)).font(MONO_MID).color(CYAN()))
+            .child(text(cpu.fraction.map_or_else(|| "–".into(), percent)).font(MONO_MID).color(accent_text(CYAN())))
             .child(el().grow(1.))
             .child(note(format!("{} DSP threads · {} logical", p.threads, cpu.logical))
                 .help("Audio thread pool capacity and logical processors. Each block uses as many helpers as its routing permits.")))
