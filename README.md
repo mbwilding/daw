@@ -12,7 +12,7 @@
 
 ## Try the demo
 
-[Listen to the demo (MP3)](demo/daw.mp3) or open [demo/daw.daw](demo/daw.daw) from this checkout and press **Space**. Look for the teal audio waveforms between blue MIDI clips on **Arp**. The [32-second tour](demo/README.md) also covers synthesized drums and kick-driven dynamic EQ. All instruments and effects are built in.
+[Listen to the demo (MP3)](demo/daw.mp3) or open [demo/daw.daw](demo/daw.daw) from this checkout and press **Space**. Look for the teal audio waveforms between blue MIDI clips on **Arp**. Follow the [174 BPM drum and bass session](demo/README.md) through two drops, with editable synth drums, a distorted Reese bass and kick-driven dynamic EQ. All instruments and effects are built in.
 
 ## Explore the workstation
 

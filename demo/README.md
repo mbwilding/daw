@@ -2,24 +2,24 @@
 
 [Listen to the MP3](daw.mp3) · [Open the project](daw.daw) · [User guides](../docs/README.md)
 
-Keep the [Audio](Audio/) folder beside the project and press **Space** to play. The arrangement runs for 16 bars in D minor at 120 BPM. The preview includes one extra second for the effects to ring out.
+Keep the [Audio](Audio/) folder beside the project and press **Space** to play. This drum and bass track runs for 24 bars in F minor at 174 BPM. The preview includes one extra second for the effects to ring out.
 
 ## Follow the arrangement
 
 | Bars | Region | Try this |
 | --- | --- | --- |
-| 1–4 | Prelude | Expand **Rhythm → Kit**. Open a Kick, Snare or Hats clip in the [piano roll](../docs/MIDI.md) and vary its velocity. Each drum has its own built-in synth patch. |
-| 5–8 | Drive | Open **Bass → FX → EQ**. Watch the two dynamic bands respond to the kick. Bypass the EQ to hear the overlap return. |
-| 9–12 | Breakdown | Solo **Arp**. The teal stereo waveforms and blue MIDI clips share one track. Listen for **Surge** in bar 12 and the MIDI phrase that answers it in bar 13. |
-| 13–16 | Afterglow | Follow the higher lead melody and the final reverse swell. Open [Master FX](../docs/MASTERING.md) to inspect the EQ, clipper and limiter. |
+| 1–4 | Ignition | Expand **Rhythm → Kit**. Open a clip on Kick, Snare, Hats or Air in the [piano roll](../docs/MIDI.md). Try changing the velocity of the ghost notes between snare hits. |
+| 5–12 | Drop | Solo **Rhythm** and compare the low Bass line with the distorted Reese part. Open **Bass → FX → EQ** to watch the kick trigger two dynamic bands. |
+| 13–16 | Break | Solo **Arp**. Blue MIDI clips give way to a teal stereo swell in bar 16. Listen for the snare roll leading back into the drop. |
+| 17–24 | Overdrive | Compare the new kick pattern and octave lead with the first drop. Open [Master FX](../docs/MASTERING.md) to inspect the EQ, clipper and limiter. |
 
 To see the quiet swells as clearly as in the [overview](../README.md), make the Arp track taller and press **Shift+Up** six times from the default waveform zoom. **Shift+Down** reverses the zoom. Neither shortcut changes playback gain.
 
 ## Inside the mix
 
-The kick starts with a fast pitch sweep and settles near 49 Hz. It drives [dynamic EQ](../docs/EFFECTS.md#eq) on two tracks. On Bass, the 57 Hz and 118 Hz bands can dip by up to 5.2 and 2.3 dB. On Harmony, a wider band at 182 Hz can dip by up to 2.6 dB. The lead stays clear of that sidechain. Pan automation moves the arpeggio across the stereo field while a volume envelope eases the lead back during the breakdown.
+The kick sweeps down to 55 Hz. It drives [dynamic EQ](../docs/EFFECTS.md#eq) on Bass, Reese and Harmony. Bass makes room at 57 Hz and 118 Hz, Reese at 106 Hz and Harmony at 182 Hz. Bypass those EQs to hear how the parts overlap. The lead sits outside the sidechain.
 
-All seven instruments use the built-in Synthesizer. The four stereo WAV clips are reversed, faded excerpts of the Arp synth and its delay, stored as 32 kHz, 16-bit PCM. The source MIDI stays editable. Changing the notes does not automatically update the printed swells.
+All nine instruments use the built-in Synthesizer. The Riff patch stacks a fifth over the root and runs through amp saturation. Reese combines detuned saw and sync oscillators with a sweeping filter. The four stereo WAV files are reversed, faded excerpts of Arp and its delay, stored as 32 kHz, 16-bit PCM. Six audio clips use those files. Editing the source MIDI leaves the printed swells unchanged.
 
 ## Refresh the preview
 

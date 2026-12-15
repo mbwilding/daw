@@ -365,7 +365,7 @@ pub(crate) fn daw(s: &mut State) {
     s.browser.project_dir = Some(folder.clone());
     s.browser.dir = Some(folder.join("Audio"));
     for track in &mut s.project.tracks {
-        track.height = Some(if track.name == "Arp" { 134.0 } else { 54.0 });
+        track.height = Some(if track.name == "Arp" { 116.0 } else { 46.0 });
         for path in track.items.iter().filter_map(|item| item.audio_path()) {
             if s.media.get(path).is_some() {
                 continue;
@@ -399,7 +399,7 @@ pub(crate) fn daw(s: &mut State) {
     s.settings.hide_browser = true;
     s.settings.hide_performance = false;
     s.settings.hide_dock = true;
-    s.bars = 16.25;
+    s.bars = 24.25;
     s.cursor = s.project.tempo.bar_start(6.5);
     crate::views::performance::demo_readings(s);
     s.dock = crate::app::Dock::Mixer;
