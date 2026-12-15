@@ -74,7 +74,7 @@ pub fn frame(s: &State, owner: Option<TrackId>, slot: usize, display: El, bar: E
     } else {
         !s.chain_full(owner) && !s.fx_expanded && !s.is_floating(crate::app::Dock::Fx)
     };
-    let body = col().key(super::modulation_flow::HOST).grow(1.0).min_w(0.0).gap(editor_gap(height)).child(head);
+    let body = col().key(super::modulation_flow::HOST).grow(1.0).min_w(0.0).gap(editor_gap(height)).child(head.key("fx-editor-heading"));
     let cards = (!focused).then_some(cards);
     // The EQ graph is also its band selection and editing surface.
     let edits_graph = matches!(s.chain(owner).get(slot).and_then(|f| f.builtin.as_ref()), Some(daw_core::Builtin::Eq(_)));

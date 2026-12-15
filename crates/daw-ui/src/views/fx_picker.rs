@@ -540,7 +540,7 @@ mod tests {
             let mut frames = Vec::new();
             for dt in [0.008, 0.024, 0.06, 0.12, 0.6] {
                 rt.frame(dt);
-                frames.push(["fx-blocks", "blocks-in", "block-0", "block-1", "block-2", "blocks-out"]
+                frames.push(["fx-blocks", "fx-chain-divider", "fx-editor", "blocks-in", "block-0", "block-1", "block-2", "blocks-out"]
                     .map(|key| rect(&rt, key)));
             }
             t += 0.6;
