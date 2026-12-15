@@ -259,6 +259,7 @@ fn drop_block(s: &mut State, owner: Option<TrackId>, p: &DragPayload, place: Pla
             });
         }
     }
+    tx.instant();
     if let Some(k) = s.fx_focus { tx.scroll_into_view(format!("block-{k}")); }
 }
 
@@ -362,7 +363,7 @@ fn block(s: &State, g: &Grid, owner: Option<TrackId>, k: usize, f: &FxSlot, focu
                 }
             }
         });
-    let mut wrap = el().size(bw + 23., g.bh).hover_group().child(face.absolute(0., 0.));
+    let mut wrap = el().key(format!("fx-slot-{}", f.id)).size(bw + 23., g.bh).hover_group().child(face.absolute(0., 0.));
     if g.wiring {
         wrap = wrap.child(port(&format!("block-port-{k}"), color, From::Slot(k), owner)
             .absolute(bw / 2. - 7., g.bh - 7.));
@@ -627,13 +628,13 @@ pub fn view(s: &State, owner: Option<TrackId>, focus: Option<usize>, pane: f32, 
             .stroke_path(&path, 1.8, LineCap::Round, tone.alpha(0.55));
     }
     let mut board = el().key("blocks").size(w, h).min_w(w).min_h(h);
-    for band in &g.bands {
+    for (i, band) in g.bands.iter().enumerate() {
         let color = tint(&chain[band.tint]);
         let color = if bypassed { color.mix(BG(), 0.65) } else { color };
-        board = board.child(el().absolute(band.x, band.y).size(band.width, band.height)
+        board = board.child(el().key(format!("lane-band-{i}")).absolute(band.x, band.y).size(band.width, band.height)
             .radius(10.).fill(color.alpha(0.035)).border(1., color.alpha(0.11)));
     }
-    board = board.child(canvas(sh).opacity(if bypassed { 0.42 } else { 1. }).absolute(0.0, 0.0).size(w, h));
+    board = board.child(canvas(sh).key("fx-cables").opacity(if bypassed { 0.42 } else { 1. }).absolute(0.0, 0.0).size(w, h));
     // The engine publishes a single watched chain. Inactive windows must
     // neither consume its waveforms nor overwrite the watched cable mapping.
     let active = s.inactive_chain(owner).is_none();

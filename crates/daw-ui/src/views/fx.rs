@@ -793,7 +793,9 @@ pub(crate) fn panel_for(s: &State, owner: Option<TrackId>) -> El {
     } else { content.grow(1.) };
     let header = row().key("fx-header").w_full().gap(8.).center_y().child(content).children(expand);
     let blocks = if s.device_hover == Some(target) { blocks.radius(10.0).fill(CYAN().alpha(0.05)).border(1.5, CYAN().alpha(0.6)) } else { blocks };
-    let chain = col().key("fx-blocks").w(pane).min_w(pane).min_h(0.).gap(gap)
+    // The cables are a single canvas. Nodes, ports and hit targets must
+    // change geometry on the same frame, including on undo and lane removal.
+    let chain = col().key("fx-blocks").instant_changes().w(pane).min_w(pane).min_h(0.).gap(gap)
         .children(rack_header).child(buttons).child(super::devices::target(blocks.grow(1.), target));
     let tools = col().grow(1.).min_h(0.).min_w(0.).gap(8.)
         .child(super::devices::target(header, target))

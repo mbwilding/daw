@@ -118,6 +118,9 @@ impl State {
             return;
         }
         if !self.chains.windows.is_empty() { self.activate_chain(owner); }
+        // Close the picker and reveal the new editor and its scroll target
+        // together. A fade here would paint the previous chain over the new one.
+        tx.instant();
         self.fx_replace = picker.replace;
         self.fx_place = picker.place;
         let before = self.chain(owner).len();
@@ -510,6 +513,42 @@ mod tests {
         assert!(s.fx_picker.is_none());
         assert_eq!(s.fx_owner(), Some(None));
         assert_eq!(s.selected, selected);
+    }
+
+    #[test]
+    fn rack_edits_land_in_one_frame_even_when_the_number_of_lanes_changes() {
+        use crate::cursor::{click_with, middle, rect};
+        let mut s = State::new();
+        s.add_track();
+        let owner = s.selected;
+        for kind in ["EQ", "Delay", "Compressor"] { s.add_fx(owner, kind); }
+        s.show_fx(owner, 0);
+        s.fx_expanded = true;
+        let mut rt = crate::cursor::window(s);
+        let mut t = 0.5;
+        rt.frame(t);
+        for (target, count) in [("beside-0", 4), ("block-remove-1", 3), ("block-wire-1", 4), ("fx-add", 5)] {
+            let button = if target == "block-remove-1" {
+                target
+            } else {
+                click_with(&mut rt, target, Default::default(), &mut t);
+                "fx-pick-0"
+            };
+            let (x, y) = middle(&rt, button);
+            rt.pointer_down(x, y);
+            rt.pointer_up(x, y);
+            let mut frames = Vec::new();
+            for dt in [0.008, 0.024, 0.06, 0.12, 0.6] {
+                rt.frame(dt);
+                frames.push(["fx-blocks", "blocks-in", "block-0", "block-1", "block-2", "blocks-out"]
+                    .map(|key| rect(&rt, key)));
+            }
+            t += 0.6;
+            assert_eq!(rt.state.chain(owner).len(), count, "{target}");
+            for frame in &frames[..frames.len() - 1] {
+                assert_eq!(frame, frames.last().unwrap(), "{target} moved after the first frame");
+            }
+        }
     }
 
     #[test]

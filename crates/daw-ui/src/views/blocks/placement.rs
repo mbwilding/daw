@@ -99,7 +99,7 @@ fn lane_return(owner: Option<TrackId>, end: usize, wire: &Wire) -> El {
             s.chains.joining = None;
             s.fx_drop = None;
         });
-    row().size(112., 24.).center().radius(7.).fill(PANEL()).border(1., fg(0.14))
+    row().key(format!("lane-return-{end}")).size(112., 24.).center().radius(7.).fill(PANEL()).border(1., fg(0.14))
         .child(level).child(el().size(1., 12.).fill(fg(0.12))).child(join)
 }
 
