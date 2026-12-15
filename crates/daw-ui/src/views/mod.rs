@@ -415,7 +415,8 @@ impl State {
         let mut h = sizes.dock_for(panel);
         if sizes.saved_height(panel).is_none() {
             // Leave room for the arranger under the editing toolbar on small displays.
-            h = h.min((self.lives.work_h.get() * 0.46).max(340.0));
+            let floor = if self.separate_panels() && panel == crate::app::Dock::Mixer { 300. } else { 340. };
+            h = h.min((self.lives.work_h.get() * 0.46).max(floor));
             if self.separate_panels() && panel == crate::app::Dock::Mixer && self.edge_tabs(daw_core::layout::Edge::Bottom).len() == 1 { h -= dock::SINGLE_TAB_H; }
             if self.timing_height() > 0.0 {
                 h -= self.timing_height() + arrange::ROW_H;
@@ -430,7 +431,12 @@ impl State {
     }
 
     pub fn browser_w(&self) -> f32 {
-        self.settings.sizes.browser().min(self.browser_most())
+        let width = self.settings.sizes.browser().min(self.browser_most());
+        if self.separate_panels() && self.settings.sizes.browser.is_none() && self.lives.screen_w.get() < 1440. {
+            daw_core::layout::BROWSER_MIN
+        } else {
+            width
+        }
     }
 }
 
@@ -558,7 +564,7 @@ pub fn root(s: &State, z: Sizes) -> El {
         root = root.child(prefs::view(s, p));
     }
     if s.metronome_open {
-        root = root.child(metronome::view(s));
+        root = root.child(metronome::view(s, z.height));
     }
     if s.transient_dialog {
         root = root.child(transients::settings_view(s));
@@ -579,7 +585,7 @@ pub fn root(s: &State, z: Sizes) -> El {
         root = root.child(point_editor::view(s, e));
     }
     if let Some(owner) = s.io_window {
-        root = root.child(track_io::view(s, owner));
+        root = root.child(track_io::view(s, owner, z.height));
     }
     if let Some(d) = &s.audio_dialog {
         root = root.child(audio::view(s, d));
@@ -635,7 +641,7 @@ pub fn root(s: &State, z: Sizes) -> El {
         root = root.child(prefs::search_view(s, search, z.toolbar, z.height));
     }
     if let Some(a) = &s.actions {
-        root = root.child(actions::view(s, a));
+        root = root.child(actions::view(s, a, z.height));
     }
     if let Some(c) = &s.custom {
         root = root.child(actions::custom_view(s, c));

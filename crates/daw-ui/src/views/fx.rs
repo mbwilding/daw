@@ -372,6 +372,7 @@ impl State {
 
     /// Show a chain's effect in the FX tab under the arrange view.
     pub fn show_fx(&mut self, owner: Option<TrackId>, slot: usize) {
+        self.chains.compact_graph.remove(&owner);
         if !self.chains.windows.is_empty() { self.activate_chain(owner); }
         match owner {
             Some(id) if id.monitor_pair().is_some() => {
@@ -731,13 +732,24 @@ pub(crate) fn panel_for(s: &State, owner: Option<TrackId>) -> El {
     };
     let floating = s.chains.get(owner);
     let [width, room] = floating.map_or_else(|| s.lives.fx_panel.get(), |w| w.panel_size.get());
+    let single = width > 0. && width < 620.;
+    let graph = single && (focus.is_none() || s.chains.compact_graph.contains(&owner));
+    let switch = single.then(|| text_button("fx-pane-toggle", if graph { "Editor" } else { "Chain" }, Some(CYAN()))
+        .help(if graph { "Return to the selected effect" } else { "Show the signal path and add effects" })
+        .on_press(move |s: &mut State| {
+            if graph { s.chains.compact_graph.remove(&owner); } else { s.chains.compact_graph.insert(owner); }
+        }));
     // A shallow dock needs a single row above Input to fit the first insert.
-    let shallow = room < 230.;
+    let shallow = room < 230. && !single;
     let (action_h, gap, rows) = if shallow { (25., 4., 1.) } else { (28., 8., 2.) };
     let native = floating.and_then(|w| w.embed.points()).map(|(w, _)| w);
     let wiring = s.chains.wiring.contains(&owner);
-    let (pane, grid, shortfall) = super::blocks::panel_grid(s.chain(owner), width, room - rows * (action_h + gap), s.settings.sizes.fx_chain, native, wiring);
-    if let Some(w) = floating { w.embed.pane_shortfall.set(shortfall); }
+    let (pane, grid, shortfall) = if graph {
+        super::blocks::full_grid(s.chain(owner), width, room - rows * (action_h + gap), wiring)
+    } else {
+        super::blocks::panel_grid(s.chain(owner), width, room - rows * (action_h + gap), s.settings.sizes.fx_chain, native, wiring)
+    };
+    if let Some(w) = floating { w.embed.pane_shortfall.set(if single { 0. } else { shortfall }); }
     let power = super::fx_chain::rack_switch(s, owner);
     let compact = shallow && power.is_some() && pane < 280.;
     let add = if compact && pane < 210. {
@@ -762,7 +774,13 @@ pub(crate) fn panel_for(s: &State, owner: Option<TrackId>) -> El {
             s.routing = None;
             s.fx_drop = None;
         });
-    let blocks = super::blocks::view(s, owner, focus, pane, grid);
+    // The hidden graph must not build cable meshes or request live waveforms.
+    let blocks = if single && !graph {
+        if s.inactive_chain(owner).is_none() { s.lives.cable_count.set(0); }
+        el()
+    } else {
+        super::blocks::view(s, owner, focus, pane, grid)
+    };
     let expand = (!s.fx_expanded && s.chains.windows.is_empty()).then(|| {
         crate::kit::ghost_button("fx-expand-chain", crate::kit::icon::FULL_SCREEN, 28.0, "Expand FX chain")
             .on_press(|s: &mut State| s.fx_expanded = true)
@@ -781,6 +799,13 @@ pub(crate) fn panel_for(s: &State, owner: Option<TrackId>) -> El {
             .child(title.grow(1.)).children(power);
         (Some(header), buttons, None)
     };
+    let panel = row().key("fx-panel").instant_changes().grow(1.0).min_h(0.0).min_w(0.).padding(12.0);
+    let blocks = if s.device_hover == Some(target) { blocks.radius(10.0).fill(CYAN().alpha(0.05)).border(1.5, CYAN().alpha(0.6)) } else { blocks };
+    if graph {
+        return panel.child(col().key("fx-blocks").w(pane).min_h(0.).gap(gap)
+            .children(rack_header).child(buttons.children(switch.filter(|_| focus.is_some())))
+            .child(super::devices::target(blocks.grow(1.), target)));
+    }
     let strip = focus.map(|slot| super::fx_strip::controls(s, owner, slot));
     let content = row().gap(8.).min_h(28.).center_y().children(editor_title)
         .children(monitor.map(|pair| col().gap(4.).child(super::monitor_fx::selector(s, pair))
@@ -791,8 +816,7 @@ pub(crate) fn panel_for(s: &State, owner: Option<TrackId>) -> El {
     let content = if width - pane < 820. {
         crate::kit::scroll_bar_x(row().grow(1.).min_w(0.).scroll_x().pb(6.).child(content))
     } else { content.grow(1.) };
-    let header = row().key("fx-header").w_full().gap(8.).center_y().child(content).children(expand);
-    let blocks = if s.device_hover == Some(target) { blocks.radius(10.0).fill(CYAN().alpha(0.05)).border(1.5, CYAN().alpha(0.6)) } else { blocks };
+    let header = row().key("fx-header").w_full().gap(8.).center_y().children(switch).child(content).children(expand);
     let chain = col().key("fx-blocks").w(pane).min_w(pane).min_h(0.).gap(gap)
         .children(rack_header).child(buttons).child(super::devices::target(blocks.grow(1.), target));
     let tools = col().grow(1.).min_h(0.).min_w(0.).gap(8.)
@@ -802,8 +826,7 @@ pub(crate) fn panel_for(s: &State, owner: Option<TrackId>) -> El {
         .child(super::pins::view(s, owner).unwrap_or_else(|| editor(s, owner, focus)));
     // The cables are one canvas. Land the nodes, hit targets, divider and
     // editor on the same frame when an edit changes the number of lanes.
-    row().key("fx-panel").instant_changes().grow(1.0).min_h(0.0).min_w(0.).padding(12.0)
-        .child(chain).child(chain_divider(pane, width)).child(tools)
+    if single { panel.child(tools) } else { panel.child(chain).child(chain_divider(pane, width)).child(tools) }
 }
 
 impl daw_gui::fx_host::FxHost for State {
@@ -1037,6 +1060,26 @@ mod tests {
         assert!(vw < width && vh < height);
         assert!((vx + vw + 24. - 1100.).abs() <= 1.);
         assert!((vy + vh + 24. - 680.).abs() <= 1.);
+    }
+
+    #[test]
+    fn compact_chain_can_switch_from_editor_to_graph_without_changing_the_project() {
+        let mut s = State::new();
+        s.add_track();
+        let id = s.project.tracks[0].id;
+        s.add_fx(Some(id), "EQ");
+        s.show_fx(Some(id), 0);
+        s.lives.fx_panel.set([540., 370.]);
+        let before = s.project.clone();
+        let mut rt = rune_ui::Runtime::new(s, |s, _| panel(s), (540., 370.), rune_ui::Env::new(true, 1.0));
+        rt.frame(0.);
+        let mut t = 1.;
+        assert!(crate::cursor::rect(&rt, "fx-editor")[2] > 460.);
+        crate::cursor::click_with(&mut rt, "fx-pane-toggle", Default::default(), &mut t);
+        assert!(crate::cursor::rect(&rt, "fx-blocks")[2] > 460.);
+        crate::cursor::click_with(&mut rt, "block-0", Default::default(), &mut t);
+        assert!(crate::cursor::rect(&rt, "fx-editor")[2] > 460.);
+        assert_eq!(rt.state.project, before);
     }
 
     #[test]

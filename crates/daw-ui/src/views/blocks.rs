@@ -4,7 +4,7 @@ mod layout;
 mod placement;
 use placement::*;
 use layout::*;
-pub(super) use layout::{MIN_PANE, max_pane, panel_grid};
+pub(super) use layout::{MIN_PANE, full_grid, max_pane, panel_grid};
 
 use super::fx_chain::FxCmd;
 use crate::app::State;
@@ -309,7 +309,7 @@ fn block(s: &State, g: &Grid, owner: Option<TrackId>, k: usize, f: &FxSlot, focu
                 .child(crate::kit::icon::CLOSE.el(12., TEXT_2()))
                 .on_press(move |s: &mut State| remove(s, owner, k))))
         .children(meter)
-        .on_press(move |s: &mut State| { s.routing = None; s.fx_focus = Some(k); })
+        .on_press(move |s: &mut State| { s.routing = None; s.fx_focus = Some(k); s.chains.compact_graph.remove(&owner); })
         .focusable(true)
         // Delete removes the selected block and leaves arranger items alone.
         .on_key(move |s: &mut State, e: &rune_ui::KeyEvent, tx: &mut Tx| {

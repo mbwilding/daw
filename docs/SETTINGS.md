@@ -2,6 +2,8 @@
 
 [Storage and crash reports](#storage-and-crash-reports) · [Importing settings](#importing-settings) · [Interface size and theme](#interface-size-and-theme) · [Keys](#keys)
 
+Use Tab to move from the search field to the matching controls. Press Enter on a focused checkbox to toggle it.
+
 ![Settings search in DAW](images/settings-search.png)
 
 <details>

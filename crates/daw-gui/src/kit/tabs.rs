@@ -5,7 +5,7 @@ use rune_ui::{El, row, text};
 // Paint the marker in the left padding. Selection must never push a label
 // or a neighboring tab away from the pointer.
 fn tab_face(name: &str, on: bool) -> El {
-    row().h(34.).px(17.).center().radius(9.).role("tab").focusable(true).label(name)
+    row().h(34.).px(17.).center().radius(9.).role("tab").checked(on).focusable(true).press_on_return().label(name)
         .child(dot(CYAN(), 7.).absolute(6., 13.5).opacity(if on { 1. } else { 0. }))
 }
 

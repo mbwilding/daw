@@ -166,7 +166,7 @@ fn pattern(s: &State) -> El {
         .child(crate::clicks::cells("metronome-cell", &letters, |s, p| s.metronome_pattern(|t| t.pattern = Some(ClickPattern::new(&p)))))
 }
 
-pub fn view(s: &State) -> El {
+pub fn view(s: &State, height: f32) -> El {
     let m = &s.settings.metronome;
     let (vlo, vhi) = Metronome::VOLUME;
     let (llo, lhi) = Metronome::LENGTH;
@@ -187,26 +187,28 @@ pub fn view(s: &State) -> El {
                 .child(text("Metronome").font(TITLE).color(TEXT()))
                 .child(kit::text_button("metronome-on", if s.project.metronome { "On" } else { "Off" }, s.project.metronome.then_some(VIOLET())).help("Turn the metronome on or off for this project").on_press(|s: &mut State| s.toggle_metronome())),
         )
-        .child(row().gap(10.0).center_y().child(volume).children(tones.then_some(length)))
-        .children(tones.then(|| col().gap(8.0).child(label("Tone")).child(waves)))
-        .child(voice(s, true))
-        .child(voice(s, false))
-        .child(pattern(s))
-        .child(
-            col()
-                .gap(4.0)
-                .child(tick("click-accent", m.accent_first_beat, "Use the first beat's sound on each bar", |m| m.accent_first_beat = !m.accent_first_beat))
-                .child(tick("click-playback", m.during_playback, "Play during playback", |m| m.during_playback = !m.during_playback))
-                .child(tick("click-record", m.during_record, "Play while recording", |m| m.during_record = !m.during_record)),
-        )
-        .child(
-            col()
-                .gap(8.0)
-                .child(label("Before it starts"))
-                .child(lead("count-in", "Count-in", m.count_in, |m| &mut m.count_in).help("Click alone for these bars, then start"))
-                .child(lead("pre-roll", "Pre-roll", m.pre_roll, |m| &mut m.pre_roll).help("Start playing these bars early; recording still begins at the cursor")),
-        )
-        .child(text("For every project. It plays straight to the output, so the master bus, its meter and the analyzer never hear it.").font(SMALL).color(GHOST()).wrap().max_w(384.0))
+        .child(kit::dialog_body("metronome-body", col().w_full().gap(14.).pr(10.)
+            .child(row().gap(10.0).center_y().child(volume).children(tones.then_some(length)))
+            .children(tones.then(|| col().gap(8.0).child(label("Tone")).child(waves)))
+            .child(voice(s, true))
+            .child(voice(s, false))
+            .child(pattern(s))
+            .child(
+                col()
+                    .gap(4.0)
+                    .child(tick("click-accent", m.accent_first_beat, "Use the first beat's sound on each bar", |m| m.accent_first_beat = !m.accent_first_beat))
+                    .child(tick("click-playback", m.during_playback, "Play during playback", |m| m.during_playback = !m.during_playback))
+                    .child(tick("click-record", m.during_record, "Play while recording", |m| m.during_record = !m.during_record)),
+            )
+            .child(
+                col()
+                    .gap(8.0)
+                    .child(label("Before it starts"))
+                    .child(lead("count-in", "Count-in", m.count_in, |m| &mut m.count_in).help("Click alone for these bars, then start"))
+                    .child(lead("pre-roll", "Pre-roll", m.pre_roll, |m| &mut m.pre_roll).help("Start playing these bars early; recording still begins at the cursor")),
+            )
+            .child(text("For every project. It plays straight to the output, so the master bus, its meter and the analyzer never hear it.").font(SMALL).color(GHOST()).wrap().max_w(384.0)),
+            height, 226., 800.))
         .child(row().w_full().justify_end().child(kit::text_button("metronome-reset", "Reset", None).on_press(|s: &mut State| s.set_metronome(Metronome::default()))));
     kit::clear_scrim("metronome-scrim", card, |s: &mut State| s.metronome_open = false)
 }
@@ -224,6 +226,16 @@ mod lead_tests {
         assert_eq!(s.lead(4.0, false), daw_engine::Lead { pre_roll: 0, count_in: 2 * bar as i64 });
         assert_eq!(s.lead(5.0, true), daw_engine::Lead { pre_roll: bar as i64, count_in: 0 });
         assert_eq!(s.lead(0.5, true), daw_engine::Lead { pre_roll: 24_000, count_in: 0 }, "a pre-roll can't start before the project");
+    }
+
+    #[test]
+    fn reset_fits_below_a_scrolling_body_at_minimum_height() {
+        let mut s = State::new();
+        s.metronome_open = true;
+        let mut rt = rune_ui::Runtime::new(s, crate::app::view, (1100., 720.), rune_ui::Env::new(true, 1.));
+        for i in 0..4 { rt.frame(i as f64); }
+        let [_, y, _, h] = crate::cursor::rect(&rt, "metronome-reset");
+        assert!(y > 0. && h > 0. && y + h <= 720.);
     }
 
     /// The metronome's pattern and speed are the project's, set as one undo step each.

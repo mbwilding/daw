@@ -25,7 +25,9 @@ impl State {
     pub(crate) fn edge_visible(&self, edge: Edge) -> bool {
         if !self.edge_pinned(edge) || self.edge_active(edge).is_none() { return false; }
         if edge == Edge::Bottom { return true; }
-        let both_fit = self.lives.screen_w.get() >= super::arrange::LEAST_W + daw_core::layout::BROWSER_MIN + performance::MIN_WIDTH + 1.;
+        // Keep at least 400 points of timeline when both side panels are pinned.
+        // The other edge remains available on hover and returns when the window grows.
+        let both_fit = self.lives.screen_w.get() >= super::arrange::PANEL_W + 400. + daw_core::layout::BROWSER_MIN + performance::MIN_WIDTH + 1.;
         let other = if edge == Edge::Left { Edge::Right } else { Edge::Left };
         both_fit || !self.edge_pinned(other) || self.edge_active(other).is_none()
             || edge == self.dock_edge(self.dock).filter(|e| *e != Edge::Bottom).unwrap_or(Edge::Right)
@@ -334,7 +336,7 @@ fn group(s: &State, z: &Sizes, edge: Edge, p: Dock, w: f32, h: f32, preview: boo
 fn right_size(s: &State, z: &Sizes) -> (f32, f32) {
     let left = if s.edge_visible(Edge::Left) { s.browser_w() + 1. } else { 0. };
     let max = (z.toolbar - left - super::arrange::LEAST_W).max(performance::MIN_WIDTH);
-    let pref = s.settings.sizes.performance.unwrap_or((z.toolbar * 0.25).clamp(342., 480.));
+    let pref = s.settings.sizes.performance.unwrap_or((z.toolbar * 0.20).clamp(performance::MIN_WIDTH, 480.));
     (pref.clamp(performance::MIN_WIDTH, max), max)
 }
 
@@ -382,6 +384,21 @@ pub(super) fn overlay(s: &State, z: &Sizes) -> Option<El> {
 mod tests {
     use super::*;
     use crate::cursor::{click_with, middle, rect};
+
+    #[test]
+    fn small_workspace_keeps_timeline_room_without_unpinning_panels() {
+        let mut s = State::new();
+        s.settings.panels_in_windows = Some(true);
+        s.settings.hide_browser = false;
+        s.settings.hide_performance = false;
+        s.dock = Dock::Performance;
+        s.lives.screen_w.set(1100.);
+        assert!(s.edge_visible(Edge::Right));
+        assert!(!s.edge_visible(Edge::Left));
+        assert!(s.edge_pinned(Edge::Left));
+        s.lives.screen_w.set(1366.);
+        assert!(s.edge_visible(Edge::Left) && s.edge_visible(Edge::Right));
+    }
 
     #[test]
     fn shared_edge_menu_and_single_mixer_tab_can_close_reopen_and_move() {

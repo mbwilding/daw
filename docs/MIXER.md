@@ -27,6 +27,8 @@
 
 Each strip has volume, pan, width, mute, solo, arm, polarity and its FX, and the track headers in the arrange view carry the same volume and pan. Pan works as balance, stereo pan (pan and width) or dual pan (each side placed on its own), with a pan law per track or the project's default (File > Project settings… > Default pan law). Meters read before or after the fader, as peaks or RMS, and hold a clip light until clicked or Reset meter peaks; all of these are in a strip's right-click menu.
 
+When you shorten the Mixer, sends and the routing diagram give way to the faders. Shorten it further and each track gets an **FX** button beside mute, solo and polarity in place of the insert list. Scroll vertically in very short windows to reach the remaining controls. Enlarge the Mixer to see the full routing diagram again.
+
 The separate pin on the master strip keeps it visible when you scroll the mixer. The master starts on the left. Change either setting under **View → Mixer**. Turn on **Center mixer strips when they fit** to center short rows. Wider rows stay left-aligned.
 
 DAW allocates engine resources for the tracks present when it builds the graph. Each track can play, meter and render as a stem.

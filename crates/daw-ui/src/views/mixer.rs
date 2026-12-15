@@ -848,7 +848,7 @@ fn strip(s: &State, spec: StripSpec, g: Geo) -> El {
     let selected = id.is_some_and(|i| s.track_selected(i));
     let target = id.map_or(super::devices::Target::Master, super::devices::Target::Track);
     let h = g.fader_h;
-    let docked = g.docked_here();
+    let docked = g.docked_here() || !g.sends;
     let fader_key = g.part("fader", &key);
     let fader = kit::fader(&fader_key, db, h, color, &format!("{name} volume"), move |s: &mut State, db, gst: Gesture| match id {
         Some(t) => s.mix_gesture(t, false, db, gst),
@@ -912,15 +912,27 @@ fn strip(s: &State, spec: StripSpec, g: Geo) -> El {
                     }
                 }),
         );
-    let third = (width - 28.0) / 3.0;
+    let tight = g.inserts == 0;
+    let short = tight && g.height < 248.;
+    let third = if tight { (width - 60.0) / 3.0 } else { (width - 28.0) / 3.0 };
     let buttons: El = match track {
-        Some(t) => row().gap(4.0).child(super::mute_chip(s, &g.part("strip-mute", &key), t, third)).child(super::solo_chip(&g.part("strip-solo", &key), t, third)).child(super::strip::polarity_chip(&g.part("strip-polarity", &key), t, third)),
+        Some(t) => {
+            let tid = t.id;
+            row().gap(4.0).child(super::mute_chip(s, &g.part("strip-mute", &key), t, third)).child(super::solo_chip(&g.part("strip-solo", &key), t, third)).child(super::strip::polarity_chip(&g.part("strip-polarity", &key), t, third))
+            .children(tight.then(|| super::fx_chain::fx_button(&g.part("strip-fx", &key), fx, t.fx_bypass, "Open FX, Ctrl click to bypass, Alt click to clear", 28.)
+                .on_press(move |s: &mut State, tx: &mut Tx| {
+                    if tx.mods().alt { s.clear_chain(tid); }
+                    else if tx.mods().cmd { s.toggle_chain_bypass(tid); }
+                    else { s.open_chain_button(id, true, tx); }
+                })
+                .on_secondary_press(move |s: &mut State, _, tx| s.open_chain_button(id, false, tx))))
+        },
         None => super::strip::master_buttons(s, &|k| g.key(k), width - 20.0),
     };
     let mut card = col()
         .key(g.part("strip", &key))
         .w(width)
-        .gap(if docked { 6.0 } else { 12.0 })
+        .gap(if short { 3.0 } else if docked { 6.0 } else { 12.0 })
         .padding(if docked { 8.0 } else { 10.0 })
         .radius(14.0)
         .fill(if master { STRIP_MASTER().alpha(0.82) } else { STRIP().alpha(0.74) })
@@ -946,7 +958,7 @@ fn strip(s: &State, spec: StripSpec, g: Geo) -> El {
         )
         .children((g.inserts > 0).then(|| insert_list(s, fx, &name, id, g)))
         .children(g.sends.then(|| send_list(s, track, color, &g.part("sends", &key))))
-        .child(pan_row.h(40.0).children(track.map(|t| mono_switch(t, &name, g.part("mono", &key)))))
+        .child(pan_row.h(if short { 34. } else { 40. }).children(track.map(|t| mono_switch(t, &name, g.part("mono", &key)))))
         .child(fader_area)
         .child(readout)
         .child(buttons);
@@ -1003,6 +1015,10 @@ fn master_spec<'a>(s: &'a State, key: &str) -> StripSpec<'a> {
 }
 
 pub fn view(s: &State, g: Geo) -> El {
+    // Use the compact strip at small heights without changing window keys or drag ownership.
+    if !g.docked_here() && g.height < 620. {
+        return compact(s, Geo { sends: false, inserts: if g.height < 300. { 0 } else { 2 }, ..g });
+    }
     let g = g.arranged(s);
     let Drawn { tracks, at } = drawn(s);
     let mut strip_row = row().gap(GAP).grow(1.0).min_h(0.0).items_stretch().children(strips(s, g, at.clone())).children(ghost(s, &at, g.lead(), 0.0, 0.0, g));
@@ -1114,9 +1130,9 @@ pub fn compact(s: &State, g: Geo) -> El {
     let g = g.arranged(s);
     let Drawn { at, tracks } = drawn(s);
     let left = g.inset(s, &tracks, false);
-    crate::kit::scroll_bars_xy(col().key("dock-mixer").w_full().grow(1.0).min_h(0.0).scroll_xy().scroll_edge_fade(24.0).label("Mixer: double click empty space to add a track").on_double_press(|s: &mut State| s.add_track()).child(
+    crate::kit::scroll_bars_xy(col().key(g.key("mixer")).w_full().grow(1.0).min_h(0.0).scroll_xy().scroll_edge_fade(24.0).label("Mixer: double click empty space to add a track").on_double_press(|s: &mut State| s.add_track()).child(
         row()
-            .key("dock-mixer-strips")
+            .key(g.key("mixer-strips"))
             .min_h(g.height)
             .gap(GAP)
             .padding(16.0).pl(left)
@@ -1130,6 +1146,20 @@ pub fn compact(s: &State, g: Geo) -> El {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn small_floating_mixer_keeps_faders_and_fx() {
+        let mut s = State::new();
+        s.add_track();
+        s.snap_window = Some(crate::app::Dock::Mixer);
+        let id = s.project.tracks[0].id.0;
+        let mut rt = rune_ui::Runtime::new(s, crate::app::view, (540., 320.), rune_ui::Env::new(true, 1.));
+        for i in 1..6 { rt.frame(i as f64 / 60.); }
+        for key in ["fader-master".into(), format!("fader-{id}"), format!("strip-fx-{id}")] {
+            let [_, y, w, h] = crate::cursor::rect(&rt, &key);
+            assert!(w > 0. && h > 0. && y + h <= 320., "{key} at {y} + {h}");
+        }
+    }
 
     #[test]
     fn pinned_master_stays_reachable_while_tracks_scroll() {

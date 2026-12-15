@@ -84,6 +84,12 @@ pub(in crate::views) fn panel_grid(chain: &[FxSlot], width: f32, room: f32, save
     (actual, grid, shortfall)
 }
 
+pub(in crate::views) fn full_grid(chain: &[FxSlot], width: f32, room: f32, wiring: bool) -> (f32, Grid, f32) {
+    let pane = (width - 24.).max(MIN_PANE);
+    let grid = layout(chain, |_| pane - 14., room - 24. - 2. * (IO_PAD + IO), wiring);
+    (pane, grid, 0.)
+}
+
 pub(super) type Curve = [[f32; 2]; 4];
 
 pub(super) struct Wire {

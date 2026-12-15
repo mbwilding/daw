@@ -4,13 +4,16 @@
 use super::devices::{self, Device, Kind};
 use crate::app::State;
 use crate::kit;
+use std::{cell::RefCell, rc::Rc};
 use crate::theme::*;
 use daw_core::{PluginFormat, TrackId};
+#[cfg(test)]
 use daw_engine::daw_host;
 use rune_ui::{El, Key, KeyEvent, TextEdit, Tx, col, el, row, text};
 
 #[derive(Default)]
 pub struct FxPicker {
+    results: RefCell<Option<Results>>,
     pub owner: Option<TrackId>,
     pub query: TextEdit,
     pub at: usize,
@@ -23,15 +26,33 @@ pub struct FxPicker {
     pub window: Option<String>,
 }
 
-fn matching(s: &State, p: &FxPicker) -> Vec<Device> {
+struct Results {
+    catalog: Rc<[Device]>,
+    query: String,
+    recent: Vec<(PluginFormat, String)>,
+    instruments: bool,
+    rows: Rc<[Device]>,
+}
+
+// Only retain one query per open picker. Pointer movement and keyboard navigation
+// should not rebuild the search results or clone a large catalog.
+fn matching(s: &State, p: &FxPicker) -> Rc<[Device]> {
+    let catalog = devices::all(s);
+    let instruments = p.owner.is_some_and(|id| id.monitor_pair().is_none());
+    let recent = &s.settings.recent_plugins;
+    if let Some(hit) = p.results.borrow().as_ref()
+        && Rc::ptr_eq(&hit.catalog, &catalog) && hit.query == p.query.text
+        && hit.instruments == instruments && hit.recent == *recent
+    {
+        return hit.rows.clone();
+    }
     let words = super::browser::words(&p.query.text);
-    let mut list: Vec<_> = devices::all(s)
+    let mut list: Vec<_> = catalog
         .iter()
-        .filter(|d| (!d.instrument || p.owner.is_some_and(|id| id.monitor_pair().is_none())) && daw_host::supports(d.format) && d.matches(&words))
+        .filter(|d| (!d.instrument || instruments) && d.blocked.is_none() && (words.is_empty() || d.matches(&words)))
         .cloned()
         .collect();
     if words.is_empty() {
-        let recent = &s.settings.recent_plugins;
         if !recent.is_empty() {
             list.sort_by_cached_key(|d| match &d.kind {
                 Kind::Plugin { format, id } => recent.iter().position(|(f, key)| f == format && key == id).unwrap_or(usize::MAX),
@@ -47,7 +68,11 @@ fn matching(s: &State, p: &FxPicker) -> Vec<Device> {
             _ => 3,
         });
     }
-    list
+    let rows: Rc<[Device]> = list.into();
+    p.results.replace(Some(Results {
+        catalog, instruments, query: p.query.text.clone(), recent: recent.clone(), rows: rows.clone(),
+    }));
+    rows
 }
 
 fn routing(chain: &[daw_core::FxSlot]) -> Vec<(u32, bool, Vec<u32>)> {
@@ -155,7 +180,7 @@ impl State {
                 }
             }
             Key::Enter => {
-                if let Some(d) = matching(self, p).into_iter().nth(p.at) {
+                if let Some(d) = matching(self, p).get(p.at) {
                     self.pick_fx(&d.kind, tx);
                 }
             }
@@ -183,6 +208,20 @@ fn preview(s: &State, d: &Device, width: f32) -> El {
         .child(text(d.name.clone()).font(NAME).color(TEXT()).wrap())
         .child(text(format!("{category} · {}", d.format.label())).font(SMALL).color(TEXT_2()))
         .children((!d.vendor.is_empty() && d.format != PluginFormat::Builtin).then(|| text(d.vendor.clone()).font(SUB).color(FAINT()).wrap()));
+    if d.format == PluginFormat::Builtin {
+        let hint = match d.name.as_str() {
+            "EQ" => "Shape the tone or use dynamic bands to respond to a sidechain.",
+            "Compressor" => "Control peaks and bring quieter details forward.",
+            "Synthesizer" => "Build sounds from oscillators, samples and modulation.",
+            "Transient" => "Shape the attack and sustain of drums and other hits.",
+            "Reverb" => "Place the sound in a shared acoustic space.",
+            "Delay" => "Add rhythmic echoes or a short stereo repeat.",
+            "Cab" => "Load a cabinet impulse or generate a synthetic cabinet.",
+            "Amp" => "Load an amp capture to shape the tone.",
+            _ => "",
+        };
+        if !hint.is_empty() { panel = panel.child(text(hint).font(SMALL).color(DIM()).wrap()); }
+    }
     if let Kind::Plugin { format, id } = &d.kind && crate::pictures::supported(*format) {
         if s.picture_run.is_some() {
             panel = panel.child(text("Capturing previews…").font(SMALL).color(DIM()));
@@ -199,59 +238,65 @@ pub fn view(s: &State, p: &FxPicker, (window_w, window_h): (f32, f32)) -> El {
     let list = matching(s, p);
     let at = p.at.min(list.len().saturating_sub(1));
     let compact = window_w < 860.0 || window_h < 510.;
-    let rows = list.iter().enumerate().map(|(k, d)| {
-        let kind = d.kind.clone();
-        let sub = match d.format {
-            PluginFormat::Builtin if d.instrument => "Built-in instrument".into(),
-            PluginFormat::Builtin => "Built-in effect".into(),
-            f if compact || d.vendor.is_empty() => f.label().to_string(),
-            f => format!("{} · {}", d.vendor, f.label()),
-        };
-        let mut r = row()
-            .key(format!("fx-pick-{k}"))
-            .w_full()
-            .h(30.0)
-            .pl(10.0).pr(20.0)
-            .gap(10.0)
-            .center_y()
-            .radius(8.0)
-            .fill(if k == at { CYAN().alpha(0.1) } else { fg(0.0) })
-            .hover_fill(fg(0.06))
-            .role("button")
-            .label(d.name.clone())
-            .child(text(d.name.clone()).font(BODY).color(TEXT()).truncate().grow(1.0).min_w(0.0))
-            .child(text(sub).font(SUB).color(FAINT()).max_w(155.0).truncate())
-            // A list scrolling under a stationary pointer must not undo arrow navigation.
-            .on_pointer_move_local(move |s: &mut State, _: rune_ui::PointerEvent, _: &mut Tx| {
-                if let Some(p) = &mut s.fx_picker { p.at = k; }
-            })
-            .on_press(move |s: &mut State, tx: &mut Tx| s.pick_fx(&kind, tx));
-        if let Kind::Plugin { format, id } = &d.kind && crate::pictures::supported(*format) {
-            let (format, id) = (*format, id.clone());
-            r = r.on_secondary_press(move |s: &mut State, at, tx: &mut Tx| {
-                let title = if s.pictures.get(format, &id).is_some() { "Regenerate preview" } else { "Capture preview" };
-                let menu = rune_ui::PopupMenu::new().item(rune_ui::PopupItem::new("capture-preview", title).enabled(s.picture_run.is_none()));
-                let id = id.clone();
-                tx.popup_menu(menu, at, move |s: &mut State, picked, _| {
-                    if picked == Some("capture-preview") { s.capture_preview(format, &id); }
-                });
-            });
-        }
-        if p.replace.is_none() && p.place.is_none() {
-            r = r.drag_payload(devices::DeviceDrag(d.kind.clone()))
-                .drag_preview_label(d.name.clone())
-                .on_payload_drag_start(|s: &mut State, _, _| {
-                    s.fx_dragging = true;
-                    s.close_fx_picker();
+    let can_drag = p.replace.is_none() && p.place.is_none();
+    let devices = list.clone();
+    let rows = col().key("fx-picker-rows").w_full().gap(2.).growth(rune_ui::GrowthSpec::default())
+        .virtual_rows(list.len(), 30.,
+        |_: &State, k| format!("fx-pick-{k}").into(),
+        move |_: &State, k| {
+            let d = &devices[k];
+            let kind = d.kind.clone();
+            let sub = match d.format {
+                PluginFormat::Builtin if d.instrument => "Built-in instrument".into(),
+                PluginFormat::Builtin => "Built-in effect".into(),
+                f if compact || d.vendor.is_empty() => f.label().to_string(),
+                f => format!("{} · {}", d.vendor, f.label()),
+            };
+            let mut r = row()
+                .key(format!("fx-pick-{k}"))
+                .w_full()
+                .h(30.0)
+                .pl(10.0).pr(20.0)
+                .gap(10.0)
+                .center_y()
+                .radius(8.0)
+                .fill(if k == at { CYAN().alpha(0.1) } else { fg(0.0) })
+                .hover_fill(fg(0.06))
+                .role("button")
+                .label(d.name.clone())
+                .child(text(d.name.clone()).font(BODY).color(TEXT()).truncate().grow(1.0).min_w(0.0))
+                .child(text(sub).font(SUB).color(FAINT()).max_w(155.0).truncate())
+                // A list scrolling under a stationary pointer must not undo arrow navigation.
+                .on_pointer_move_local(move |s: &mut State, _: rune_ui::PointerEvent, _: &mut Tx| {
+                    if let Some(p) = &mut s.fx_picker { p.at = k; }
                 })
-                .on_payload_drag_end(|s: &mut State, _, _| {
-                    s.device_hover = None;
-                    s.fx_dragging = false;
-                    s.fx_drop = None;
+                .on_press(move |s: &mut State, tx: &mut Tx| s.pick_fx(&kind, tx));
+            if let Kind::Plugin { format, id } = &d.kind && crate::pictures::supported(*format) {
+                let (format, id) = (*format, id.clone());
+                r = r.on_secondary_press(move |s: &mut State, at, tx: &mut Tx| {
+                    let title = if s.pictures.get(format, &id).is_some() { "Regenerate preview" } else { "Capture preview" };
+                    let menu = rune_ui::PopupMenu::new().item(rune_ui::PopupItem::new("capture-preview", title).enabled(s.picture_run.is_none()));
+                    let id = id.clone();
+                    tx.popup_menu(menu, at, move |s: &mut State, picked, _| {
+                        if picked == Some("capture-preview") { s.capture_preview(format, &id); }
+                    });
                 });
-        }
-        r
-    });
+            }
+            if can_drag {
+                r = r.drag_payload(devices::DeviceDrag(d.kind.clone()))
+                    .drag_preview_label(d.name.clone())
+                    .on_payload_drag_start(|s: &mut State, _, _| {
+                        s.fx_dragging = true;
+                        s.close_fx_picker();
+                    })
+                    .on_payload_drag_end(|s: &mut State, _, _| {
+                        s.device_hover = None;
+                        s.fx_dragging = false;
+                        s.fx_drop = None;
+                    });
+            }
+            r
+        });
     let empty = list.is_empty().then(|| text("Nothing matches").font(SMALL).color(DIM()).py(10.0));
     use super::blocks::Place;
     use daw_core::flow::From;
@@ -273,13 +318,17 @@ pub fn view(s: &State, p: &FxPicker, (window_w, window_h): (f32, f32)) -> El {
     let preview_width = if compact { 182. } else { 304. };
     let pad = if window_h < 320. { 8. } else { 16. };
     let output = p.owner.and_then(TrackId::monitor_pair).map(|pair| format!("Monitor FX · {}", s.monitor_pair_name(pair)));
-    let subtitle = action.as_ref().filter(|_| output.is_some());
-    let chrome = 2. * pad + 92. + if subtitle.is_some() { 32. } else { 0. };
+    let destination = output.unwrap_or_else(|| p.owner.and_then(|id| s.project.track(id))
+        .map_or_else(|| "Master".to_string(), |t| t.name.clone()));
+    let title = format!("{} · {destination}", action.as_deref().unwrap_or("Add FX"));
+    let chrome = 2. * pad + 124.;
     let height = (window_h - chrome - 24.).clamp(32., 390.);
     let results = crate::kit::scroll_bar(col().key("fx-picker-list").w_full().h(height).gap(2.0)
-        .scroll(rune_ui::ScrollSpec::default()).children(rows).children(empty));
-    let card = kit::dialog::<State>("fx-picker", output.as_deref().or(action.as_deref()).unwrap_or("Add FX"), width, pad)
-        .children(subtitle.map(|label| text(label.clone()).font(BODY).color(AMBER_TEXT()).max_w((width - pad * 2.).max(1.)).truncate()))
+        .scroll(rune_ui::ScrollSpec::default()).child(rows).children(empty));
+    let card = kit::dialog::<State>("fx-picker", &title, width, pad)
+        .child(row().w_full().gap(8.).center_y()
+            .child(text(title.clone()).font(NAME).color(TEXT()).min_w(0.).grow(1.).truncate().help(title))
+            .child(kit::ghost_button("fx-picker-close", kit::icon::CLOSE, 22., "Cancel").on_press(|s: &mut State| s.close_fx_picker())))
         .gap(10.0)
         .child(kit::field::search_with("fx-picker-search", &p.query, "Search built-ins and plugins",
             |s: &mut State| &mut s.fx_picker.get_or_insert_with(Default::default).query,
@@ -361,7 +410,7 @@ mod tests {
             assert_eq!(matching(&s, &FxPicker::default())[0].name, "Alpha");
         }
         let p = FxPicker { query: TextEdit::new("testlab"), ..Default::default() };
-        let names: Vec<_> = matching(&s, &p).into_iter().map(|d| d.name).collect();
+        let names: Vec<_> = matching(&s, &p).iter().map(|d| d.name.clone()).collect();
         let expected: Vec<_> = [(Vst3, "Delta"), (Vst3, "Zulu"), (Clap, "Beta"), (Vst2, "Alpha")].into_iter()
             .filter_map(|(f, name)| daw_host::supports(f).then_some(name)).collect();
         assert_eq!(names, expected);
@@ -651,6 +700,28 @@ mod tests {
         s.add_fx(None, "Delay");
         assert_eq!(s.chain(None)[0].name, "EQ");
         assert_eq!(s.chain(None)[1].name, "Delay");
+    }
+
+    #[test]
+    fn large_catalog_reuses_matches_and_only_builds_visible_rows() {
+        if !daw_host::supports(PluginFormat::Vst3) { return; }
+        let mut s = State::new();
+        for k in 0..5000 {
+            s.catalog.plugins.push(daw_host::PluginInfo {
+                name: format!("Demo {k}"), format: PluginFormat::Vst3, vendor: "Demo".into(),
+                id: k.to_string(), path: Default::default(), instrument: false, version: String::new(),
+            });
+        }
+        let p = FxPicker { query: TextEdit::new("demo"), ..Default::default() };
+        let first = matching(&s, &p);
+        assert_eq!(first.len(), 5000);
+        assert!(Rc::ptr_eq(&first, &matching(&s, &p)));
+        s.fx_picker = Some(p);
+        let mut rt = crate::cursor::window(s);
+        rt.frame(0.);
+        rt.frame(0.5);
+        let count = rt.elements().iter().filter(|e| e.key.as_deref().is_some_and(|k| k.starts_with("fx-pick-"))).count();
+        assert!((1..100).contains(&count), "{count} rows");
     }
 
     #[test]

@@ -554,7 +554,8 @@ fn ruler(s: &State, lane: f32) -> El {
                 .fill(c.alpha(if picked { 0.35 } else { 0.15 }))
                 .border(if picked { 1.5 } else { 0.0 }, c)
                 .child(el().absolute(0.0, 0.0).size(w, 2.0).radius(1.0).fill(c))
-                .child(text(g.name.clone()).font(TINY).color(c.mix(fg(1.0), 0.55)))
+                .help(g.name.clone())
+                .children((w >= 36.).then(|| text(g.name.clone()).font(TINY).color(c.mix(fg(1.0), 0.55)).w(w - 16.).truncate()))
                 .child(edge(false))
                 .child(edge(true)),
         );
@@ -1769,13 +1770,15 @@ fn item_el(s: &State, t: &Track, index: usize, info: &RowInfo, rows: &Rc<[TrackI
             row()
                 .w_full()
                 .h(BAR_H)
-                .pl(14.0 + clip_label_offset(s, x, w, s.renaming_item == Some(r)))
+                .pl(if w < 54. && s.renaming_item != Some(r) { 5. } else { 14. + clip_label_offset(s, x, w, s.renaming_item == Some(r)) })
                 .pr(8.0)
                 .gap(6.0)
                 .center_y()
                 .fill(color.alpha(if live { 0.85 } else { 0.35 }))
                 .child(if s.renaming_item == Some(r) {
                     kit::field::rename(kit::field::inline_small("rename-item", &s.rename, |s: &mut State| &mut s.rename), |s: &mut State| s.finish_item_rename(), |s: &mut State| s.renaming_item = None)
+                } else if w < 32. || (w < 54. && name.chars().count() > 4) {
+                    el()
                 } else {
                     text(name).font(TINY).color(INK()).truncate()
                 })

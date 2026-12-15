@@ -6,6 +6,8 @@
 
 Click **FX** on a track or the master to open its chain. With separate windows enabled, each chain opens in its own window. An empty chain opens plugin search inside that window. Press **Escape** to dismiss search and keep the chain open. Right-click **FX** to see an empty chain without starting a search. Use **+ Add** above the chain to search built-in effects, instruments and installed plugins. You can keep several chains open at once. Each floating window stays with the track, input, take or master you opened it from.
 
+When the chain is narrower than 620 logical pixels, **Chain** opens the full signal path. Select a block to return to its editor or choose **Editor** to keep the current selection. Widen the window to see both panes again. The divider keeps its saved width.
+
 In **FX Chain**, click a block to edit it in the panel. Double-click or press Enter on a focused block to open its editor in a separate window. Double-clicking a container opens its contents. The expand button beside **Add** opens the whole chain in a centered dialog. Click outside or press Escape to return to the dock.
 
 Click the same track or master FX button again to close just its chain window. Effect windows stay open across track changes. Click the dot beside **Enabled** to bypass an effect. Click it again to re-enable it. Closing the window leaves the effect running. A native plugin editor can appear in one place at a time. On Windows, the FX tab shows when the editor is in a separate window. Choose **Bring to front** to focus it or **Return to tab** to dock it again. Closing the window also returns it to the tab. Native editor window controls and embedding for plugins running in their own processes are available on Windows.

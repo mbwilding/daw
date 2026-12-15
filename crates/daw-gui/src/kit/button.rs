@@ -64,7 +64,7 @@ pub fn chip(key: &str, label: &str, on: bool, color: Color, aria: impl Into<Cow<
 /// The title remains available to screen readers even in the icon-only layout.
 pub fn icon_chip(key: &str, icon: Icon, label: Option<&str>, on: bool, color: Color, aria: impl Into<Cow<'static, str>>, w: f32) -> El {
     let ink = if on { on_accent(color) } else { TEXT_2() };
-    let c = chip_face(key, on, color, w).gap(5.).checked(on).press_on_return()
+    let c = chip_face(key, on, color, w).gap(5.)
         .child(icon.el(19., ink))
         .children(label.map(|title| text(title).font(SMALL).color(ink)));
     named(c, aria)
@@ -82,6 +82,8 @@ fn chip_face(key: &str, on: bool, color: Color, w: f32) -> El {
         .center()
         .radius(6.0)
         .role("switch")
+        .checked(on)
+        .press_on_return()
         .focusable(true)
         .fill(if on { color } else { fg(0.03) })
         .border(1.0, if on { color } else { fg(0.1) })

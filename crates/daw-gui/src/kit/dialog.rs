@@ -29,7 +29,13 @@ pub fn scrim<S: 'static>(key: &str, card: El, close: impl Fn(&mut S) + 'static) 
 pub fn clear_scrim<S: 'static>(key: &str, card: El, close: impl Fn(&mut S) + 'static) -> El {
     let close = std::rc::Rc::new(close);
     let dismiss = close.clone();
-    el().key(key).pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0)).on_press(move |s: &mut S| close(s)).modal(false, move |s: &mut S| dismiss(s)).modal_scope("root").child(card)
+    el().key(key).raise().pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0)).on_press(move |s: &mut S| close(s)).modal(false, move |s: &mut S| dismiss(s)).modal_scope("root").child(card)
+}
+
+/// Reserve space for the anchor, fixed header, footer and outer margins.
+pub fn dialog_body(key: &str, body: El, height: f32, reserved: f32, cap: f32) -> El {
+    super::scroll_bar(col().key(key).w_full().max_h((height - reserved).clamp(32., cap))
+        .scroll(rune_ui::ScrollSpec::default()).child(body))
 }
 
 /// A dialog's buttons, along its bottom on the right.

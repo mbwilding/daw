@@ -38,6 +38,7 @@ pub fn view(s: &State) -> El {
             .help(format!("{name} • Apply to selected tracks"))
             .on_press(move |s: &mut State| apply(s, Some(c)))
     };
+    let compact = s.lives.screen_w.get() < 980. + 24. * s.settings.custom_colors.len() as f32;
     let colors = SWATCHES.iter().enumerate().map(|(i, &(c, name))| button(format!("track-swatch-{i}"), Rgb(c), name, 20.0));
     let custom = s.settings.custom_colors.iter().enumerate().map(|(i, &c)| {
         button(format!("track-custom-{i}"), c, &daw_core::color::hex(c), 20.0)
@@ -52,10 +53,10 @@ pub fn view(s: &State) -> El {
     let tools = row().center_y().pb(6.0).gap(6.0)
         .child(default_swatch("track-color-reset", TRACK(), "Reset selected tracks to the default color", common == Some(None), 20.0)
             .on_press(|s: &mut State| apply(s, None)))
-        .child(el().key("track-color-more").size(20.0, 20.0).center().radius(6.0).fill(fg(0.06)).hover_fill(fg(0.14))
+        .child(el().key("track-color-more").size(if compact { 64. } else { 20. }, 20.).center().radius(6.0).fill(fg(0.06)).hover_fill(fg(0.14))
             .role("button").label("Custom track color").help("Choose or save a custom track color").focusable(true).press_on_return()
             .on_press(|s: &mut State| s.open_color_picker(s.track_target(), None))
-            .child(text("+").font(NAME).color(TEXT())));
+            .child(text(if compact { "Palette…" } else { "+" }).font(if compact { SMALL } else { NAME }).color(TEXT())));
     row().key("track-colors").grow(1.0).min_w(0.0).h_full().center_y().gap(8.0)
         .label("Track colors").on_secondary_press(context)
         .child(tools.child(folder))

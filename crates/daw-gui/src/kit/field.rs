@@ -60,7 +60,7 @@ pub fn tick<S: 'static>(key: &str, on: bool, round: bool, name: &str, enabled: b
 pub fn tick_face(key: &str, on: bool, round: bool, name: &str, enabled: bool) -> El {
     let accent = if enabled { CYAN() } else { fg(0.2) };
     let mark = el().size(16.0, 16.0).radius(if round { 8.0 } else { 4.0 }).border(1.5, if on { accent } else { fg(0.3) }).center().children(on.then(|| el().size(8.0, 8.0).radius(if round { 4.0 } else { 2.0 }).fill(accent)));
-    row().key(key).gap(10.0).py(3.0).center_y().role(if round { "radio" } else { "checkbox" }).checked(on).label(name).child(mark).child(text(name).font(BODY).color(if enabled { TEXT() } else { GHOST() }))
+    row().key(key).focusable(enabled).press_on_return().gap(10.0).py(3.0).center_y().role(if round { "radio" } else { "checkbox" }).checked(on).label(name).child(mark).child(text(name).font(BODY).color(if enabled { TEXT() } else { GHOST() }))
 }
 
 /// A small filled checkbox with a tick, for options under a form.
@@ -71,6 +71,8 @@ pub fn check(key: &str, label: &str, on: bool) -> El {
         .py(4.0)
         .center_y()
         .role("checkbox")
+        .focusable(true)
+        .press_on_return()
         .checked(on)
         .label(label)
         .child(el().w(16.0).h(16.0).radius(4.0).center().fill(if on { CYAN() } else { fg(0.04) }).border(1.0, if on { CYAN() } else { fg(0.25) }).children(on.then(|| text("✓").font(SMALL).color(BG()))))

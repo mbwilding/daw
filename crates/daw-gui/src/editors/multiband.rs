@@ -266,10 +266,10 @@ pub fn band_panel<S: FxHost>(s: &S, owner: Option<TrackId>, slot: usize, m: &Mul
     controls([
         head,
         group("Band", fx_kit::knobs_in::<S>(owner, slot, &b, [at(0), at(1)], c).into_iter().chain([level]).chain(fx_kit::knobs_in::<S>(owner, slot, &b, [more(0)], c))),
+        globals,
         knobs("Dynamics", &mut [2, 3, 4, 7].map(at).into_iter()),
         knobs("Timing", &mut [at(5), at(6), more(1)].into_iter()),
         detector,
-        globals,
     ])
 }
 

@@ -306,12 +306,12 @@ pub fn compressor_controls<S: FxHost>(s: &S, b: &Builtin, c: &Compressor, owner:
     });
     let timing = group("Timing", std::iter::once(rune_ui::col().gap(6.0).w(170.0).child(latency)).chain(knobs::<S>(owner, slot, b, [2, 3, 7, 8])));
     let cards = controls(
-        [curve]
+        [curve, knob_group::<S>("Gain", owner, slot, b, [13, 5, COMPRESSOR_MORE + 1, 12, 15])]
             .into_iter()
             .chain(max.into_iter().flatten())
             .chain([timing, side_card::<S>(b, c.side, owner, slot, COMPRESSOR_EXTRA), knob_group::<S>("Detector", owner, slot, b, [9, 10, 11])])
             .chain(side_bands::<S>(b, owner, slot))
-            .chain([knob_group::<S>("Gain", owner, slot, b, [13, 5, COMPRESSOR_MORE + 1, 12, 15, COMPRESSOR_MORE, COMPRESSOR_MORE + 2, COMPRESSOR_MORE + 3]), color]),
+            .chain([knob_group::<S>("Balance", owner, slot, b, [COMPRESSOR_MORE, COMPRESSOR_MORE + 2, COMPRESSOR_MORE + 3]), color]),
     );
     (top, cards)
 }

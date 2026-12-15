@@ -55,6 +55,7 @@ pub enum MatrixRow {
 }
 
 pub struct RenderDialog {
+    pub(crate) conflicts: crate::media::Replacements,
     pub spec: RenderSpec,
     pub folder: PathBuf,
     pub stems: Stems,
@@ -102,7 +103,7 @@ impl State {
         let folder = self.render_folder.clone().unwrap_or(folder);
         self.render_name = rune_ui::TextEdit::new(self.render_pattern.clone().unwrap_or_else(|| self.project.name.clone()));
         self.render_video = video_fields(&spec.video);
-        self.render_dialog = Some(RenderDialog { spec, folder, stems: Stems::Selected, source });
+        self.render_dialog = Some(RenderDialog { conflicts: Default::default(), spec, folder, stems: Stems::Selected, source });
         tx.focus("render-name", true);
     }
 
@@ -207,10 +208,43 @@ impl State {
     }
 
     pub fn confirm_render_dialog(&mut self) {
+        self.submit_render(false, false);
+    }
+
+    fn submit_render(&mut self, queue: bool, replace: bool) {
         let Some((mut spec, base)) = self.render_choice() else { return };
         spec.dry_run = false;
+        let paths = match self.render_plan(&self.project, &spec, &base) {
+            Ok(jobs) => crate::media::render_files(&jobs),
+            Err(e) => { self.notice = Some(e); return }
+        };
+        if self.render_queue.iter().any(|q| !q.spec.dry_run && q.files.iter().any(|p| paths.contains(p))) {
+            self.notice = Some("A queued render already uses this destination. Choose another name.".into());
+            return;
+        }
+        let mut conflicts = crate::media::Replacements::new();
+        for path in paths {
+            match crate::media::destination_stamp(&path) {
+                Ok(Some(stamp)) => { conflicts.insert(path, stamp); }
+                Ok(None) => {}
+                Err(e) => { self.notice = Some(e); return }
+            }
+        }
+        let Some(d) = self.render_dialog.as_mut() else { return };
+        if !conflicts.is_empty() && (!replace || spec.keep_existing || d.conflicts != conflicts) {
+            d.conflicts = conflicts;
+            return;
+        }
+        d.conflicts.clear();
+        if queue {
+            match self.queue_render_of(None, spec, base, Some(conflicts)) {
+                Ok(files) => self.notice = Some(format!("Queued {}, {} in the queue", if files.len() == 1 { "1 file".to_string() } else { format!("{} files", files.len()) }, self.render_queue.len())),
+                Err(e) => self.notice = Some(e),
+            }
+            return;
+        }
         self.keep_render_place();
-        match self.start_render(spec, base) {
+        match self.render_approved(None, spec, base, Some(conflicts)) {
             Ok(_) => self.render_dialog = None,
             Err(e) => self.notice = Some(e),
         }
@@ -231,15 +265,6 @@ impl State {
         spec.dry_run = true;
         if let Err(e) = self.start_render(spec, base) {
             self.notice = Some(e);
-        }
-    }
-
-    /// Queue what the dialog shows and leave it open for the next one.
-    pub fn queue_render_dialog(&mut self) {
-        let Some((spec, base)) = self.render_choice() else { return };
-        match self.queue_render(spec, base) {
-            Ok(files) => self.notice = Some(format!("Queued {}, {} in the queue", if files.len() == 1 { "1 file".to_string() } else { format!("{} files", files.len()) }, self.render_queue.len())),
-            Err(e) => self.notice = Some(e),
         }
     }
 }
@@ -749,22 +774,24 @@ pub fn view(s: &State, d: &RenderDialog) -> El {
     };
     let rate_note = (written != spec.rate.unwrap_or(project_rate)).then(|| format!("{} is written at {}", format.label(), khz(written)));
     let norm = spec.normalize;
-    let plan = s.render_choice().map(|(spec, base)| s.render_plan(p, &spec, &base));
+    // Preview the base names without probing the filesystem during layout.
+    let plan = s.render_choice().map(|(mut spec, base)| {
+        spec.keep_existing = false;
+        s.render_plan(p, &spec, &base).map(|jobs| crate::media::render_files(&jobs))
+    });
     let ready = matches!(plan, Some(Ok(_)));
     let busy = s.rendering.is_some();
-    let names: Vec<El> = match &plan {
-        Some(Ok(jobs)) => {
-            let shown = jobs.iter().take(4).map(|j| text(j.path.file_name().map_or(String::new(), |n| n.to_string_lossy().into_owned())).font(MONO).color(TEXT_2()).truncate());
-            let more = (jobs.len() > 4).then(|| text(format!("and {} more", jobs.len() - 4)).font(SMALL).color(DIM()));
-            std::iter::once(text(if jobs.len() == 1 { "Writes 1 file".to_string() } else { format!("Writes {} files", jobs.len()) }).font(SMALL).color(DIM())).chain(shown).chain(more).collect()
-        }
-        Some(Err(e)) => vec![text(format!("Can't render: {e}")).font(SMALL).color(AMBER_TEXT()).wrap()],
-        None => Vec::new(),
+    let files = plan.as_ref().and_then(|r| r.as_ref().ok()).map_or(&[][..], Vec::as_slice);
+    let replace = !d.conflicts.is_empty() && !spec.keep_existing && d.conflicts.keys().all(|f| files.contains(f));
+    let count = files.len();
+    let summary = match &plan {
+        Some(Err(e)) => format!("Can't render: {e}"),
+        _ if replace => format!("Files to replace: {} of {count} · {}", d.conflicts.len(), d.conflicts.keys().next().unwrap().display()),
+        _ if spec.keep_existing => format!("{count} {} · Number new files when names conflict", if count == 1 { "file" } else { "files" }),
+        _ if count == 1 => "Writes 1 file".into(),
+        _ => format!("Writes {count} files"),
     };
-    let replaces = match &plan {
-        Some(Ok(jobs)) if !spec.keep_existing => jobs.iter().filter(|j| j.path.exists()).count(),
-        _ => 0,
-    };
+    let names = files.iter().take(4).map(|path| text(path.file_name().unwrap_or_default().to_string_lossy().into_owned()).font(MONO).color(TEXT_2()).truncate());
     let location = super::save::folder_box("render-browse", &d.folder, "Choose where renders go", |s| s.render_dialog.as_ref().map(|d| d.folder.clone()), |s, dir| {
         if let Some(d) = dialog(s) {
             d.folder = dir;
@@ -925,7 +952,7 @@ pub fn view(s: &State, d: &RenderDialog) -> El {
     let body = crate::kit::scroll_bar(col()
         .key("render-body")
         .w_full()
-        .max_h(tall - 130.0)
+        .max_h(tall - 158.0)
         .gap(8.0)
         .pr(6.0)
         .scroll(rune_ui::ScrollSpec::default())
@@ -953,7 +980,6 @@ pub fn view(s: &State, d: &RenderDialog) -> El {
         .child(section("Options"))
         .child(options)
         .child(col().w_full().gap(3.0).pt(6.0).children(names))
-        .children((replaces > 0).then(|| text(if replaces == 1 { "One file is already there and will be replaced.".to_string() } else { format!("{replaces} files are already there and will be replaced.") }).key("render-replaces").font(SMALL).color(AMBER_TEXT())))
         .children(stats(s).map(|e| e.key("render-stats")))
         .children(queue(s).map(|e| e.key("render-queue-list"))));
     let card = kit::dialog::<State>("render-dialog", "Render", 720.0, 20.0)
@@ -961,19 +987,27 @@ pub fn view(s: &State, d: &RenderDialog) -> El {
         .gap(10.0)
         .child(text("Render").font(TITLE).color(TEXT()))
         .child(body)
+        .child(text(summary).key(if replace { "render-replaces" } else { "render-summary" }).font(SMALL)
+            .color(if replace || !ready { AMBER_TEXT() } else { TEXT_2() }).max_w(680.).truncate()
+            .help(files.iter().filter(|p| !replace || d.conflicts.contains_key(*p)).take(20).map(|p| p.display().to_string()).collect::<Vec<_>>().join("\n")))
         .child(kit::dialog_actions([
             kit::cancel("render-cancel", close),
+            if replace {
+                kit::text_button("render-keep-both", "Keep both", None).on_press(|s: &mut State| {
+                    if let Some(d) = dialog(s) { d.conflicts.clear(); d.spec.keep_existing = true; }
+                })
+            } else { el() },
             {
                 let b = kit::text_button("render-dry-run", "Dry run", None).help("Measure each file's levels without writing anything");
                 if ready && !busy { b.on_press(|s: &mut State| s.dry_run_render_dialog()) } else { b.opacity(0.5) }
             },
             {
-                let b = kit::text_button("render-queue-add", "Add to queue", None);
-                if ready { b.on_press(|s: &mut State| s.queue_render_dialog()) } else { b.opacity(0.5) }
+                let b = kit::text_button("render-queue-add", if replace { "Queue replacement" } else { "Add to queue" }, None);
+                if ready { b.on_press(move |s: &mut State| s.submit_render(true, replace)) } else { b.opacity(0.5) }
             },
             {
-                let b = kit::text_button("render-confirm", if busy { "Render next" } else { "Render" }, Some(CYAN()));
-                if ready { b.on_press(|s: &mut State| s.confirm_render_dialog()) } else { b.opacity(0.5) }
+                let b = kit::text_button("render-confirm", if replace { "Replace" } else if busy { "Render next" } else { "Render" }, Some(CYAN()));
+                if ready { b.on_press(move |s: &mut State| s.submit_render(false, replace)) } else { b.opacity(0.5) }
             },
         ]));
     kit::scrim("render-scrim", card, close)
@@ -983,6 +1017,38 @@ pub fn view(s: &State, d: &RenderDialog) -> El {
 mod tests {
     use crate::app::State;
     use daw_core::project::RenderTarget;
+
+    #[test]
+    fn secondary_file_requires_explicit_approval_and_queue_reserves_both_names() {
+        use daw_core::render::{RenderFormat, Secondary};
+        let dir = daw_core::scratch::path("render-conflict");
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut rt = crate::cursor::window(State::new());
+        rt.update(|s, tx| {
+            s.add_track();
+            s.new_midi_item();
+            s.open_render_dialog(tx);
+            s.render_name = rune_ui::TextEdit::new("Test");
+            let d = s.render_dialog.as_mut().unwrap();
+            d.folder = dir.clone();
+            d.spec.format = RenderFormat::Wav24;
+            d.spec.secondary = Some(Secondary { format: RenderFormat::Mp3, bitrate: None });
+            let (spec, base) = s.render_choice().unwrap();
+            let files = crate::media::render_files(&s.render_plan(&s.project, &spec, &base).unwrap());
+            assert_eq!(files.len(), 2);
+            std::fs::write(&files[1], "old").unwrap();
+            s.confirm_render_dialog();
+            assert!(s.rendering.is_none());
+            assert!(s.render_dialog.as_ref().unwrap().conflicts.contains_key(&files[1]));
+            std::fs::write(&files[0], "appeared").unwrap();
+            s.submit_render(true, true);
+            assert!(s.render_queue.is_empty());
+            s.submit_render(true, true);
+            assert_eq!(s.render_queue[0].files, files);
+            s.submit_render(true, true);
+            assert_eq!(s.render_queue.len(), 1);
+        });
+    }
 
     #[test]
     fn the_matrix_ticks_what_each_region_renders_one_undo_step_each() {

@@ -564,7 +564,7 @@ mod tests {
             let mut s = State::new();
             s.add_track();
             s.project.tracks[0].items.push(daw_core::Item::audio(&source, 0.0, 1.0));
-            let d = SaveDialog { folder: root.clone(), subfolder: true, media: MediaMode::Move };
+            let d = SaveDialog { conflict: None, folder: root.clone(), subfolder: true, media: MediaMode::Move };
             s.save_name = rune_ui::TextEdit::new("Session".to_owned());
             let path = d.path("Session");
             s.begin_save(path.clone(), Some(&d)).unwrap();

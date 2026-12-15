@@ -1056,10 +1056,14 @@ impl State {
     /// [`State::start_render`] of `project`, such as a script's project as it was when it
     /// asked, in place of the open one when given.
     pub fn render_project(&mut self, project: Option<daw_core::Project>, spec: daw_core::render::RenderSpec, base: PathBuf) -> Result<Vec<PathBuf>, String> {
+        self.render_approved(project, spec, base, None)
+    }
+
+    pub(crate) fn render_approved(&mut self, project: Option<daw_core::Project>, spec: daw_core::render::RenderSpec, base: PathBuf, approved: Option<Replacements>) -> Result<Vec<PathBuf>, String> {
         let rate = project.as_ref().unwrap_or(&self.project).sample_rate;
         let spec = daw_core::render::RenderSpec { rate: spec.rate.or(rate), ..spec };
         if self.rendering.is_some() {
-            let paths = self.queue_render_of(project, spec, base)?;
+            let paths = self.queue_render_of(project, spec, base, approved)?;
             self.render_queue_running = true;
             self.notice = Some(format!("Queued to render after the current one ({} waiting)", self.render_queue.len()));
             return Ok(paths);
@@ -1067,23 +1071,23 @@ impl State {
         self.capture_plugins();
         let project = project.unwrap_or_else(|| self.project.clone());
         let (jobs, clips) = self.render_ready(&project, &spec, &base)?;
-        let paths = self.spawn_render(project, spec.clone(), jobs, clips);
+        let paths = self.spawn_render(project, spec.clone(), jobs, clips, approved);
         self.render_spec = spec;
         Ok(paths)
     }
 
     /// Put a render in the queue with the project as it is now. Returns where it will go.
     pub fn queue_render(&mut self, spec: daw_core::render::RenderSpec, base: PathBuf) -> Result<Vec<PathBuf>, String> {
-        self.queue_render_of(None, spec, base)
+        self.queue_render_of(None, spec, base, None)
     }
 
-    fn queue_render_of(&mut self, project: Option<daw_core::Project>, spec: daw_core::render::RenderSpec, base: PathBuf) -> Result<Vec<PathBuf>, String> {
+    pub(crate) fn queue_render_of(&mut self, project: Option<daw_core::Project>, spec: daw_core::render::RenderSpec, base: PathBuf, approved: Option<Replacements>) -> Result<Vec<PathBuf>, String> {
         let jobs = self.render_plan(project.as_ref().unwrap_or(&self.project), &spec, &base)?;
         self.capture_plugins();
         let project = project.unwrap_or_else(|| self.project.clone());
         let name = base.file_stem().map_or_else(|| "Render".into(), |n| n.to_string_lossy().into_owned());
-        let files: Vec<PathBuf> = jobs.into_iter().map(|j| j.path).collect();
-        self.render_queue.push_back(QueuedRender { name, spec: spec.clone(), base, project, files: files.clone() });
+        let files = render_files(&jobs);
+        self.render_queue.push_back(QueuedRender { name, approved, spec: spec.clone(), base, project, files: files.clone() });
         self.render_spec = spec;
         Ok(files)
     }
@@ -1154,7 +1158,7 @@ impl State {
         match self.render_ready(&q.project, &q.spec, &q.base) {
             Ok((jobs, clips)) => {
                 let q = self.render_queue.pop_front().expect("the first is there");
-                self.spawn_render(q.project, q.spec, jobs, clips);
+                self.spawn_render(q.project, q.spec, jobs, clips, q.approved);
             }
             Err(e) => {
                 self.render_queue_running = false;
@@ -1199,10 +1203,10 @@ impl State {
         Ok((jobs, clips))
     }
 
-    fn spawn_render(&mut self, project: daw_core::Project, spec: daw_core::render::RenderSpec, jobs: Vec<daw_core::render::Job>, clips: Clips) -> Vec<PathBuf> {
+    fn spawn_render(&mut self, project: daw_core::Project, spec: daw_core::render::RenderSpec, jobs: Vec<daw_core::render::Job>, clips: Clips, approved: Option<Replacements>) -> Vec<PathBuf> {
         let catalog = self.catalog.clone();
         let rate = self.media.rate();
-        let paths: Vec<PathBuf> = jobs.iter().map(|j| j.path.clone()).collect();
+        let paths = render_files(&jobs);
         let (done, rx) = std::sync::mpsc::channel();
         let wake = self.waker.clone();
         let secs = jobs.iter().map(|j| (project.played_secs(j.start.max(0.0), j.end) + spec.tail.max(0.0)) * j.tracks.len().max(1) as f64).sum();
@@ -1216,6 +1220,18 @@ impl State {
                     lower_priority();
                 }
                 let mut w = crate::render_watch::Watcher::new(done, wake, control, jobs.len());
+                let validate = |path: &PathBuf| -> Result<(), String> {
+                    if let Some(allowed) = &approved
+                        && let Some(stamp) = destination_stamp(path)?
+                        && allowed.get(path) != Some(&stamp)
+                    {
+                        return Err(format!("{} appeared or changed. Review the destination and render again.", path.display()));
+                    }
+                    Ok(())
+                };
+                if !spec.dry_run && let Err(e) = jobs.iter().flat_map(job_files).try_for_each(&validate) {
+                    return w.tell(RenderMsg::Done(Err(e)));
+                }
                 let mut done_files = Vec::new();
                 let mut together = None;
                 use daw_core::render::StemSound;
@@ -1330,6 +1346,7 @@ impl State {
                         let levels = daw_engine::finish::measure(&stereo, at);
                         let heard = if j == k || !write_needs_project(&spec) { std::borrow::Cow::Borrowed(&p) } else { std::borrow::Cow::Owned(job.project(&project)) };
                         if !spec.dry_run {
+                            if let Err(e) = validate(&job.path) { return w.tell(RenderMsg::Done(Err(e))) }
                             let out = Out { path: &job.path, start: job.start, end: job.end, shift: shaped.shift };
                             if let Err(e) = write_render(&heard, &spec, at, &audio, ch, &out, |x| {
                                 w.step(0.9 + x * 0.05);
@@ -1338,6 +1355,7 @@ impl State {
                             }
                             if let (Some(path), Some(sec)) = (&job.second, spec.secondary) {
                                 if w.stopped() { return w.tell(RenderMsg::Stopped) }
+                                if let Err(e) = validate(path) { return w.tell(RenderMsg::Done(Err(e))) }
                                 let second = sec.spec(&spec);
                                 let (audio, ch, at) = match for_secondary(&audio, ch, at, &second) {
                                     Ok(x) => x,
@@ -1431,8 +1449,29 @@ impl State {
     }
 }
 
+fn job_files(job: &daw_core::render::Job) -> impl Iterator<Item = &PathBuf> {
+    std::iter::once(&job.path).chain(&job.second)
+}
+
+pub(crate) fn render_files(jobs: &[daw_core::render::Job]) -> Vec<PathBuf> {
+    jobs.iter().flat_map(job_files).cloned().collect()
+}
+
+pub(crate) type Replacements = std::collections::BTreeMap<PathBuf, (std::time::SystemTime, u64)>;
+
+pub(crate) fn destination_stamp(path: &Path) -> Result<Option<(std::time::SystemTime, u64)>, String> {
+    let metadata = match path.symlink_metadata() {
+        Ok(m) if m.is_file() => m,
+        Ok(_) => return Err(format!("{} is not a regular file", path.display())),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(format!("{}: {e}", path.display())),
+    };
+    metadata.modified().map(|time| Some((time, metadata.len()))).map_err(|e| format!("{}: {e}", path.display()))
+}
+
 /// A render waiting its turn, with the project as it was when it was queued.
 pub struct QueuedRender {
+    pub(crate) approved: Option<Replacements>,
     pub name: String,
     pub spec: daw_core::render::RenderSpec,
     pub base: PathBuf,

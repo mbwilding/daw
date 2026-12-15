@@ -10,6 +10,7 @@ use std::path::{Path, PathBuf};
 
 #[derive(Clone)]
 pub struct SaveDialog {
+    pub(crate) conflict: Option<(PathBuf, (std::time::SystemTime, u64))>,
     pub folder: PathBuf,
     pub subfolder: bool,
     pub media: MediaMode,
@@ -35,13 +36,30 @@ impl State {
             None => crate::dirs::projects(),
         };
         self.save_name = rune_ui::TextEdit::new(self.project.name.clone());
-        self.save_dialog = Some(SaveDialog { folder, subfolder: last.subfolder, media: last.media });
+        self.save_dialog = Some(SaveDialog { conflict: None, folder, subfolder: last.subfolder, media: last.media });
         tx.focus("save-name", true);
     }
 
     pub fn confirm_save_dialog(&mut self) {
-        let Some(d) = self.save_dialog.take() else { return };
+        self.submit_save(false);
+    }
+
+    fn submit_save(&mut self, replace: bool) {
+        let Some(mut d) = self.save_dialog.take() else { return };
         let path = d.path(self.save_name.text.trim());
+        match crate::media::destination_stamp(&path) {
+            Ok(Some(stamp)) if !replace || d.conflict.as_ref() != Some(&(path.clone(), stamp)) => {
+                d.conflict = Some((path, stamp));
+                self.save_dialog = Some(d);
+                return;
+            }
+            Err(e) => {
+                self.notice = Some(e);
+                self.save_dialog = Some(d);
+                return;
+            }
+            _ => {}
+        }
         if let Err(e) = self.begin_save(path, Some(&d)) {
             self.notice = Some(e);
             self.save_dialog = Some(d);
@@ -104,8 +122,8 @@ fn dialog(s: &mut State) -> Option<&mut SaveDialog> {
 }
 
 pub fn view(s: &State, d: &SaveDialog) -> El {
-    let path = d.path(&s.save_name.text);
-    let exists = path.exists();
+    let path = d.path(s.save_name.text.trim());
+    let exists = d.conflict.as_ref().is_some_and(|(old, _)| *old == path);
     let location = folder_box("save-browse", &d.folder, "Choose where to save", |s| s.save_dialog.as_ref().map(|d| d.folder.clone()), |s, dir| {
         if let Some(d) = dialog(s) {
             d.folder = dir;
@@ -136,10 +154,10 @@ pub fn view(s: &State, d: &SaveDialog) -> El {
         }))
         .children((media == MediaMode::Move).then(|| text("Moving takes the files away from where they were, so other projects that use them won't find them.").font(SMALL).color(AMBER_TEXT()).wrap().max_w(480.0)))
         .child(text(format!("Saves to {}", crate::kit::shown(&path))).font(SMALL).color(DIM()).wrap().max_w(480.0))
-        .children(exists.then(|| text("A project with this name is already there and will be replaced.").font(SMALL).color(AMBER_TEXT())))
+        .children(exists.then(|| text("This project already exists. Replace it or choose another name.").font(SMALL).color(AMBER_TEXT())))
         .child(kit::dialog_actions([
             kit::cancel("save-cancel", close),
-            kit::text_button("save-confirm", if exists { "Replace" } else { "Save" }, Some(CYAN())).on_press(|s: &mut State| s.confirm_save_dialog()),
+            kit::text_button("save-confirm", if exists { "Replace" } else { "Save" }, Some(CYAN())).on_press(move |s: &mut State| s.submit_save(exists)),
         ]));
     kit::scrim("save-scrim", card, close)
 }
@@ -147,6 +165,22 @@ pub fn view(s: &State, d: &SaveDialog) -> El {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn submitting_a_name_twice_does_not_replace_a_project() {
+        let mut s = State::new();
+        let folder = daw_core::scratch::path("save-conflict");
+        std::fs::create_dir_all(&folder).unwrap();
+        let d = SaveDialog { folder, conflict: None, subfolder: false, media: MediaMode::Copy };
+        let path = d.path("Demo");
+        std::fs::write(&path, "original").unwrap();
+        s.save_dialog = Some(d);
+        s.save_name = rune_ui::TextEdit::new("Demo");
+        s.confirm_save_dialog();
+        s.confirm_save_dialog();
+        assert_eq!(s.save_dialog.as_ref().unwrap().conflict.as_ref().unwrap().0, path);
+        assert_eq!(std::fs::read_to_string(path).unwrap(), "original");
+    }
 
     #[test]
     fn first_save_and_recordings_share_documents_until_the_project_has_a_path() {

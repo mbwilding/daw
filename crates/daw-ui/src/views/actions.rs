@@ -346,7 +346,7 @@ impl State {
     }
 }
 
-pub fn view(s: &State, a: &Actions) -> El {
+pub fn view(s: &State, a: &Actions, height: f32) -> El {
     let list = entries(s, &a.query.text);
     let at = a.at.min(list.len().saturating_sub(1));
     let len = list.len();
@@ -427,7 +427,7 @@ pub fn view(s: &State, a: &Actions) -> El {
     );
     let empty = (len == 0).then(|| text("No action matches").font(SMALL).color(DIM()).py(10.0));
     let card = kit::dialog::<State>("actions", "Actions and keys", 760.0, 16.0)
-        .max_h(580.0)
+        .max_h((height - 24.).clamp(180., 580.))
         .gap(10.0)
         .child(text("Actions and keys").font(TITLE).color(TEXT()))
         .child(kit::field::search_with("actions-search", &a.query, "Search actions", |s: &mut State| s.actions.as_mut().map_or(&mut s.spare_edit, |a| &mut a.query), |input| input

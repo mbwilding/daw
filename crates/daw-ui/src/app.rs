@@ -3283,7 +3283,7 @@ pub fn run(options: Options) {
                 crate::demo::items(s);
                 s.project.name = "Night drive".into();
                 s.save_name = TextEdit::new("Night drive");
-                s.save_dialog = Some(crate::views::save::SaveDialog { folder: PathBuf::from("C:/Users/you/Documents/Projects"), subfolder: true, media: daw_core::gather::MediaMode::Copy });
+                s.save_dialog = Some(crate::views::save::SaveDialog { conflict: None, folder: PathBuf::from("C:/Users/you/Documents/Projects"), subfolder: true, media: daw_core::gather::MediaMode::Copy });
             }),
             ("midi", crate::demo::midi),
             ("fx", fx_scene),

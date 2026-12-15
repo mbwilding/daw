@@ -17,6 +17,8 @@ The page tabs and modulation strip stay in reach while the page scrolls. Drag a 
 
 ## Oscillators and filters
 
+In narrow editors, use the colored **Osc A**, **Osc B** and other oscillator shortcuts to scroll directly to a panel. This leaves the sound and modulation assignments unchanged.
+
 A new MIDI item adds no instrument. The Synthesizer is the built-in instrument with the most depth. A new one has one oscillator; the + panel at the end of the row adds more, up to eight (Osc A to H), and each oscillator's menu duplicates it into the next free slot with the links that move it, or removes it with every link, FM and ratio reference that pointed at it.
 
 Each is one undo step, goes to collaborators like any other change, and over MCP it's the `synth_osc` tool. Only the oscillators there are run, so CPU follows the count, and only they are saved. Each oscillator reads a wavetable (basic shapes, pulse, harmonics, formant, sync, FM, organ and digital, every one band limited for each octave so high notes stay clean) at a position across its frames, with two warps at once (sync, window sync, bends, PWM, asym, mirror, flip, quantize, crush, fold, drive, and FM, AM or ring from another oscillator, the sub, the noise or a filter) and a ratio that multiplies its pitch for inharmonic tunings, unison up to 16 with detune, blend and width, octave, semitone and fine tuning, and a fixed or random start phase.

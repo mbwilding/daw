@@ -1714,7 +1714,16 @@ fn sound(s: &State, syn: &Synthesizer, id: Inst) -> El {
         .scroll_edge_fade(28.0)
         .children(syn.oscs.slots().map(|o| super::synth_oscillator::panel(s, syn, id, o)))
         .children((count < OSCS).then(|| super::synth_oscillator::add_panel(id, count))));
-    let room = s.fx_ui.fx_lives.room.get()[0];
+    let room = s.chain_editor(Some(id.track)).fx_lives.room.get()[0];
+    let oscs = if room > 0. && room < 350. * count as f32 && count > 1 {
+        let jumps = row().gap(4.).children(syn.oscs.slots().map(|o| {
+            let name = OSC_NAMES[o];
+            crate::kit::text_button(&format!("syn-jump-{o}"), name, Some(fx_kit::band_color(o)))
+                .help(format!("Scroll to {name}"))
+                .on_press(move |_: &mut State, tx: &mut Tx| { tx.scroll_into_view_in("syn-oscs", format!("syn-osc-{o}")); })
+        }));
+        col().min_w(0.).gap(6.).child(crate::kit::scroll_bar_x(row().w_full().scroll_x().child(jumps))).child(oscs)
+    } else { oscs };
     if room <= 0.0 || room >= BESIDE_W {
         row().gap(10.0).items_start().min_w(0.0).child(col().gap(10.0).child(sub_card(syn, id)).child(noise_card(syn, id))).child(oscs).child(filter_card(s, syn, id))
     } else {

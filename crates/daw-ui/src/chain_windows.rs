@@ -13,6 +13,7 @@ type EditorUi = daw_gui::fx_ui::FxUi<State>;
 #[derive(Default)]
 pub(crate) struct Chains {
     /// Routing is a temporary editing mode, scoped to the chain window.
+    pub compact_graph: std::collections::HashSet<Owner>,
     pub wiring: std::collections::HashSet<Owner>,
     pub joining: Option<(Owner, Vec<Option<usize>>)>,
     pub active: Option<Owner>,
@@ -229,6 +230,7 @@ impl State {
         self.detach_chain_editor(i);
         let w = self.chains.windows.remove(i);
         self.chains.wiring.remove(&w.owner);
+        self.chains.compact_graph.remove(&w.owner);
         if self.chains.joining.as_ref().is_some_and(|j| j.0 == w.owner) {
             self.chains.joining = None;
         }

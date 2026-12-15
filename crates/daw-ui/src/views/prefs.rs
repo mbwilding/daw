@@ -1344,7 +1344,12 @@ mod tests {
         s.settings_search.as_mut().unwrap().query = TextEdit::new("midi parent");
         let mut rt = crate::cursor::window(s);
         let mut t = 0.1;
-        crate::cursor::click_with(&mut rt, "pref-toggle-parent-midi-preview", Default::default(), &mut t);
+        rt.frame(t);
+        rt.update(|_, tx| tx.focus("pref-toggle-parent-midi-preview", true));
+        t += 0.1;
+        rt.frame(t);
+        rt.key(rune_ui::KeyEvent { key: rune_ui::Key::Enter, mods: Default::default() });
+        rt.frame(t + 0.1);
         assert!(rt.state.settings.hide_parent_midi_preview);
         assert!(!rt.state.settings.hide_master_midi_preview);
         assert!(!rt.state.history.dirty());

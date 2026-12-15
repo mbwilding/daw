@@ -17,6 +17,13 @@
 - Expose edits and menu commands through the MCP schemas and typed tools. Run `cargo test --locked -p daw-core -p daw-ui -p daw` after changing project state, edits or MCP.
 - Record asset provenance in [the licensing review](docs/LICENSING.md). Follow [the capture guide](docs/CAPTURING.md) for gear captures.
 
+## UI regression checks
+
+- Check shared layout changes at 1100 × 720, 1366 × 768 and 1920 × 1080. Include 1280 × 720 at 1.5× scale for a scaled 1080p display. Exercise light and dark palettes, dense projects, long labels and empty states.
+- Check detached panels at their supported minimum size. Keep essential actions reachable, constrain scrolling to the dialog body, and verify that pinned content stays behind dialogs and menus.
+- Test focus, keyboard activation, Escape, scrolling, and resizing. Verify cached or virtualized lists with large catalogs and changing queries. Add regression tests for broken interactions and bounds.
+- Use debug headless snapshots and element trees for layout checks. For input, plugin hosting or playback changes, also verify native behavior when the required devices and plugins are available. Record any limitations.
+
 ## Documentation for every change
 
 - Review the final diff for documentation impact before committing or handing off any change. Include fixes, removals, renames, defaults, internal APIs, dependencies, build steps and CI workflows.

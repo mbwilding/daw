@@ -117,7 +117,16 @@ pub fn amp_view<S: FxHost>(s: &S, owner: Option<TrackId>, slot: usize, a: &Amp) 
         cards.push(knob_group::<S>("Model", owner, slot, &b, [8]));
     }
     cards.push(knob_group::<S>("Output", owner, slot, &b, [1]));
+    // Keep the same command and focus key when its position changes.
+    let center_load = path.is_none() && h >= 170. && w >= 320.;
     let (shown, left): (El, Vec<El>) = match tools {
+        Some(CaptureTools { library: None, browse, load, more }) if center_load => {
+            let display = well("fx-display", h).grow(1.).min_w(0.).center().child(col().gap(10.).center()
+                .child(text("Load an amp or pedal capture").font(NAME).color(TEXT()))
+                .child(text("Choose a NAM file or browse your library").font(SMALL).color(TEXT_2()))
+                .child(load));
+            (display, [browse, norm].into_iter().chain(more).collect())
+        }
         Some(CaptureTools { library, browse, load, more }) => (library.unwrap_or(shown), [browse, load, norm].into_iter().chain(more).collect()),
         None if s.opens_files() => {
             let load = fx_kit::action(&format!("amp-load-{slot}"), "Load capture…", "Choose a NAM model (.nam) to play", 120.0)
@@ -250,6 +259,15 @@ pub fn cab_view<S: FxHost>(s: &S, owner: Option<TrackId>, slot: usize, c: &Cab) 
     } else {
         el()
     };
+    if file.is_none() && !made && h >= 140. && w >= 290. {
+        let options = rune_ui::row().center_y().gap(10.).children(load).child(synthetic);
+        let prompt = if s.opens_files() { "Load an impulse response or generate a cab" } else { "Generate a cabinet response" };
+        let display = well("fx-display", h).min_w(0.).grow(1.).center().child(col().gap(10.).center()
+            .child(text("No IR loaded").font(NAME).color(TEXT()))
+            .child(text(prompt).font(SMALL).color(TEXT_2()))
+            .child(options));
+        return editor(s, owner, slot, display, bar([], []), cards);
+    }
     let mut left: Vec<_> = load.into_iter().chain(clear).collect();
     if file.is_none() { left.push(synthetic); }
     if made { left.extend([speaker, mic_pick, closed]); }

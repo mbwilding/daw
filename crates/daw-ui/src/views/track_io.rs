@@ -12,7 +12,7 @@ use rune_ui::{Color, El, PopupItem, PopupMenu, PointerPress, Tx, col, row, text}
 const NAME_W: f32 = 160.0;
 
 /// The window over everything, for track `owner` or the master with `None`.
-pub fn view(s: &State, owner: Option<TrackId>) -> El {
+pub fn view(s: &State, owner: Option<TrackId>, height: f32) -> El {
     let title = match owner.and_then(|id| s.project.track(id)) {
         Some(t) => format!("{} routing", t.name),
         None if owner.is_none() => "Master channels and outputs".to_string(),
@@ -22,7 +22,7 @@ pub fn view(s: &State, owner: Option<TrackId>) -> El {
     let card = kit::dialog::<State>("io-window", &title, 780.0, 18.0)
         .gap(12.0)
         .child(row().w_full().center_y().justify_between().child(text(title.clone()).font(TITLE).color(TEXT())).child(close))
-        .child(crate::kit::scroll_bar(col().key("io-body").max_h(640.0).scroll(rune_ui::ScrollSpec::default()).child(body(s, owner, "io"))));
+        .child(kit::dialog_body("io-body", body(s, owner, "io"), height, 100., 640.));
     kit::scrim("io-scrim", card, |s: &mut State| s.io_window = None)
 }
 

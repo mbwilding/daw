@@ -32,6 +32,8 @@ Over MCP the `file` tool returns pending paths on open. Use `missing` to rescan,
 
 Desktop file loading, media gathering and project writes run in the background. Play and Record are unavailable until the project, source audio and plugins are ready. Press Play again when loading finishes. Waveform previews can continue drawing during playback. A pending open is canceled if you edit the current project. Edits made during saving remain unsaved and Move keeps the original media in that case. Scripts and MCP wait for file operations to finish before returning.
 
+If a project already exists, **Save As** asks you to select **Replace** or choose a different name. Pressing Enter in the name field does not confirm replacement.
+
 Save As stages copies before writing the project. Move removes originals only after the project has been saved, so it needs space for the copies. Instrument samples stay in their original library even when a timeline item uses the same file.
 
 The import report offers **Replace** for unavailable plugins on the master, track and input chains. Pick a replacement to keep the slot's routing, wet level and bypass. Canceling leaves the original in place. A different plugin cannot interpret the original plugin's saved state.

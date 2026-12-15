@@ -228,9 +228,9 @@ pub fn action(key: &str, label: &str, help: &str, w: f32) -> El {
         .child(text(label.to_string()).font(SMALL).color(TEXT_2()))
 }
 
-/// The bar under a display: how the effect works on the left, its sidechain key on the right.
+/// Put the key source before optional modes so it stays reachable in narrow editors.
 pub fn bar(left: impl IntoIterator<Item = El>, right: impl IntoIterator<Item = El>) -> El {
-    let inner = row().w_full().gap(6.0).center_y().children(left).child(el().grow(1.0)).children(right);
+    let inner = row().w_full().gap(6.0).center_y().children(right).children(left);
     crate::kit::scroll_bar_x(row().key("fx-bar").grow(1.0).min_w(0.0).h(HEAD_H).pb(SCROLL_GUTTER).center_y().scroll_x().scroll_edge_fade(24.0).child(inner))
 }
 

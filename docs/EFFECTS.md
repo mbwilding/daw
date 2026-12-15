@@ -6,6 +6,8 @@ Use **Expand graph** to hide the lower controls and **Show controls** to restore
 
 Drag a handle to change a setting. Hold Shift for fine adjustments. Use the fullscreen button or **View → Effect editor → Full screen effect editor** to enlarge the editor. Press Escape to return.
 
+Look for sidechain sources at the start of the mode bar. In the lower cards, Compressor puts Gain next to the curve, EQ places Gain after Shape, and Multiband places Global next to Band.
+
 Choose the style and phase mode above the graph. Related controls appear in cards below it.
 
 The cards keep a fixed height and the display takes whatever height is left, so dragging the dock taller grows the graph; when the cards are wider than the panel their row scrolls sideways, and only a dock too short for the smallest display scrolls the editor. Every dial drags up and down, scrolls, and steps with the arrow keys, with Shift for fine, and double-click resets it.
@@ -273,6 +275,8 @@ The envelope follower tracks the input or the key, or only its transients. The M
 The flow view draws each source with lines to what it moves; sources can be hidden or collapse on their own when unused, and a follower's side chain can be auditioned.
 
 ## Amp and captures
+
+In an empty Amp, choose **Load capture** to open a NAM model. In an empty Cab, choose **Load IR** or **Synthetic**. These actions move into the display when there is room.
 
 <details>
 <summary>View Amp</summary>

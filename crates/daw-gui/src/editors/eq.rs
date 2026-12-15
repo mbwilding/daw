@@ -616,7 +616,7 @@ fn band_panel<S: FxHost>(s: &S, owner: Option<TrackId>, slot: usize, e: &Eq) -> 
         }
         dynamic.extend(fx_kit::knobs_in::<S>(owner, slot, &b, dials.into_iter().map(|k| DYNAMIC + EQ_DYN_PARAMS * i + k), c));
     }
-    controls([head, group("Shape", gain_q.into_iter().chain(fx_kit::knobs_in::<S>(owner, slot, &b, gain, c)).chain(fine).chain(solo_level)), group("Dynamics", dynamic), output])
+    controls([head, group("Shape", gain_q.into_iter().chain(fx_kit::knobs_in::<S>(owner, slot, &b, gain, c)).chain(fine).chain(solo_level)), output, group("Dynamics", dynamic)])
 }
 
 const HINT: &str = "Double-click to add a band, or drag the curve · drag to move, Shift for fine · Ctrl-click or drag a box to pick several and move them together · scroll for Q, Ctrl for gain, Alt for range · hold Alt to listen to a band, or anywhere to sweep · right-click for shape · drag the frequency scale to zoom · Tab picks a band, arrows move it, Delete removes it";
