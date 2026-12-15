@@ -26,7 +26,7 @@
 ### Demo audio
 
 - For every change to audio processing or anything that could affect the sound, re-render `demo/daw.daw` and refresh `demo/daw.mp3` in the same commit. This includes DSP, synthesis, playback, routing, automation, timing, resampling, rendering, audio dependencies and the demo itself.
-- Follow the [preview instructions](demo/README.md#refresh-the-preview). Keep the project playable with built-ins and the included media. Encode the lossless render at LAME V0, listen to the decoded preview, check loudness and true peak and investigate unexpected differences. If the new preview is byte-identical, report the verification.
+- Follow the [preview instructions](docs/DEVELOPMENT.md#refresh-the-demo-preview). Keep the project playable with built-ins and the included media. Encode the lossless render at LAME V0, listen to the decoded preview, check loudness and true peak and investigate unexpected differences. If the new preview is byte-identical, report the verification.
 
 ### Visual documentation
 

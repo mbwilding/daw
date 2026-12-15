@@ -31,16 +31,4 @@ All ten instruments use the built-in [Synthesizer](../docs/SYNTHESIZER.md). Open
 | Halo | A slow two-bar LFO moves the pulse width and filter on sustained chords. |
 | Arp | Velocity opens the filter and random modulation varies the stereo position of each note. |
 
-Arp also plays eight audio clips from four stereo WAV files. These are reversed, faded excerpts of the synth and its delay, stored as 32 kHz, 16-bit PCM. Editing the source MIDI leaves the printed swells unchanged.
-
-## Refresh the preview
-
-From the repository root, follow the [build setup](../docs/DEVELOPMENT.md#building). Install the FFmpeg command-line tool with libmp3lame support. Use a lossless intermediate and encode once at the highest VBR quality.
-
-```sh
-cargo run --locked -p daw -- render demo/daw.daw target/demo.wav --rate 48000 --format 24
-ffmpeg -y -i target/demo.wav -af volume=-1dB -map_metadata -1 -c:a libmp3lame -q:a 0 -compression_level 0 -metadata title=daw demo/daw.mp3
-ffmpeg -hide_banner -i demo/daw.mp3 -af ebur128=peak=true -f null -
-```
-
-The 1 dB trim leaves room for peaks introduced by MP3 encoding. Check the decoded peak and adjust the trim if necessary. Listen through the last delay tail before committing the preview.
+Arp also plays eight audio clips from four stereo WAV files. These are reversed, faded excerpts of the synth and its delay, stored as 32 kHz, 16-bit PCM. The pan envelope moves both clip types across the stereo field. Editing the source MIDI leaves the printed swells unchanged.

@@ -365,7 +365,9 @@ pub(crate) fn daw(s: &mut State) {
     s.browser.project_dir = Some(folder.clone());
     s.browser.dir = Some(folder.join("Audio"));
     for track in &mut s.project.tracks {
-        track.height = Some(if track.name == "Arp" { 116.0 } else { 54.0 });
+        let arp = track.name == "Arp";
+        track.height = Some(if arp { 104.0 } else { 48.0 });
+        track.show_automation = arp;
         for path in track.items.iter().filter_map(|item| item.audio_path()) {
             if s.media.get(path).is_some() {
                 continue;
@@ -390,7 +392,7 @@ pub(crate) fn daw(s: &mut State) {
         .project
         .tracks
         .iter()
-        .find(|t| t.name == "Bass")
+        .find(|t| t.name == "Arp")
         .map(|t| t.id);
     // Enlarge the quiet stereo swells without changing their playback gain.
     s.peaks_zoom = 8.0;
@@ -404,5 +406,11 @@ pub(crate) fn daw(s: &mut State) {
     s.bars = tempo.bar_at_qn(tempo.qn_at(s.project.loop_range.1)) as f32 + 0.25;
     s.cursor = s.project.tempo.bar_start(6.0);
     crate::views::performance::demo_readings(s);
+    // Expand every tie at the top of the Busiest first list.
+    if let Some(reading) = &s.perf.reading {
+        let rows = reading.tracks.iter().filter(|t| t.track.is_some() && !t.fx.is_empty());
+        let peak = rows.clone().map(|t| t.cpu).fold(0.0, f32::max);
+        s.perf.open = rows.filter(|t| t.cpu == peak).map(|t| t.track).collect();
+    }
     s.dock = crate::app::Dock::Mixer;
 }

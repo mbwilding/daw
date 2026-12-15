@@ -1,12 +1,14 @@
 # Build, test and release
 
-[Building](#building) · [Running](#running) · [Measuring](#measuring) · [Tests](#tests) · [The built-in effects as plugins](#the-built-in-effects-as-plugins) · [Releases](#releases)
+[Building](#building) · [Running](#running) · [Demo preview](#refresh-the-demo-preview) · [Measuring](#measuring) · [Tests](#tests) · [The built-in effects as plugins](#the-built-in-effects-as-plugins) · [Releases](#releases)
 
 ## Building
 
-Start with Git, Rust and the platform dependencies below. Check the minimum Rust version in `Cargo.toml`. From the repository root, build FFmpeg with vcpkg and then build DAW.
+Start with Git, Rust and the platform dependencies below. Check the minimum Rust version in `Cargo.toml`. Clone just the latest commit for a quick build. If you need the full history later, run `git fetch --unshallow`.
 
-```
+```sh
+git clone --depth 1 https://github.com/mbwilding/daw.git
+cd daw
 cargo install cargo-vcpkg   # once per machine (the Nix flake includes it)
 cargo ffmpeg                # once per checkout, and again after cargo clean
 cargo build --locked -p daw
@@ -48,6 +50,18 @@ cargo run -p daw -- render song.daw out.mp4
 ```
 
 The `render` command runs without a window or audio device. Choose `.mp4`, `.mov`, `.mkv`, `.avi` or `.webm` for video with audio, or `.gif` for silent animation. Video uses the dimensions and frame rate from imported RPP render settings or defaults to 1920 × 1080 at 30 fps.
+
+## Refresh the demo preview
+
+From the repository root, follow the [build setup](#building). Install the FFmpeg command-line tool with libmp3lame support. Use a lossless intermediate and encode once at the highest VBR quality.
+
+```sh
+cargo run --locked -p daw -- render demo/daw.daw target/demo.wav --rate 48000 --format 24
+ffmpeg -y -i target/demo.wav -af volume=-1dB -map_metadata -1 -c:a libmp3lame -q:a 0 -compression_level 0 -metadata title=daw demo/daw.mp3
+ffmpeg -hide_banner -i demo/daw.mp3 -af ebur128=peak=true -f null -
+```
+
+The 1 dB trim leaves room for peaks introduced by MP3 encoding. Check the decoded peak and adjust the trim if necessary. Listen through the last delay tail before committing the preview.
 
 ## Measuring
 

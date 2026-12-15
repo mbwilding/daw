@@ -2,7 +2,7 @@
 
 **daw** (stylized in lowercase) is a cross-platform digital audio workstation written in Rust. Record audio, edit MIDI, build parallel effects chains and master a mix.
 
-[![daw with Media, the arranger, Mixer and Performance in the default layout](docs/images/daw.png)](docs/images/daw.png)
+[![daw with Media, Arp pan automation, Mixer and expanded Performance tracks](docs/images/daw.png)](docs/images/daw.png)
 
 | [FX Chain](docs/FX.md) | [Analyzer](docs/ANALYZER.md) | [Performance](docs/PERFORMANCE.md) |
 | --- | --- | --- |
@@ -12,7 +12,7 @@
 
 ## Try the demo
 
-[Listen to the demo (MP3)](demo/daw.mp3) or open [demo/daw.daw](demo/daw.daw) from this checkout and press **Space**. Look for the teal audio waveforms between blue MIDI clips on **Arp**. Follow the [174 BPM drum and bass session](demo/README.md) through two drops, with editable synth drums, a distorted Reese bass and kick-driven dynamic EQ. All instruments and effects are built in.
+[Listen to the demo (MP3)](demo/daw.mp3) or open [demo/daw.daw](demo/daw.daw) from this checkout and press **Space**. On **Arp**, look for the pan envelope beneath the teal audio and blue MIDI clips. Follow the [174 BPM drum and bass session](demo/README.md) through two drops, with editable synth drums, a distorted Reese bass and kick-driven dynamic EQ. All instruments and effects are built in.
 
 ## Explore the workstation
 
@@ -24,9 +24,12 @@
 
 ## Build from source
 
-Follow the [platform setup](docs/DEVELOPMENT.md#building) for Windows, macOS or Linux. With the prerequisites installed, run these commands from the repository root.
+Follow the [platform setup](docs/DEVELOPMENT.md#building) for Windows, macOS or Linux. For a quick checkout, clone only the latest commit.
 
 ```sh
+git clone --depth 1 https://github.com/mbwilding/daw.git
+cd daw
+cargo install cargo-vcpkg
 cargo ffmpeg
 cargo run --locked -p daw
 ```

@@ -15,7 +15,7 @@ Complete the [platform setup](DEVELOPMENT.md#building) and run `cargo ffmpeg` on
 | `cargo screenshots` | Refresh the entire gallery. |
 | `cargo screenshots --check` | Check the gallery index, PNG headers and dimensions, and links from the corresponding guides. |
 
-All [images](images/) are 2560 × 1440 PNGs. The dark and light demo overviews use a native 2560 × 1440 workspace at 1× scale with the stock docks. Keep Media on the left, Performance on the right and Mixer below the arranger. Other scenes draw a 1600 × 900 layout at 1.6× scale. The task writes [GALLERY.md](GALLERY.md) from its registry. A partial refresh also updates the index. The check runs without rebuilding DAW or comparing pixels.
+All [images](images/) are 2560 × 1440 PNGs. The dark and light demo overviews use a native 2560 × 1440 workspace at 1× scale with the stock docks. Keep Media on the left, Performance on the right and Mixer below the arranger. Show Arp’s pan envelope and expand the busiest tracks in Performance. Other scenes draw a 1600 × 900 layout at 1.6× scale. The task writes [GALLERY.md](GALLERY.md) from its registry. A partial refresh also updates the index. The check runs without rebuilding DAW or comparing pixels.
 
 ## Add a view
 
