@@ -94,6 +94,14 @@ impl State {
         }
     }
 
+    pub(crate) fn monitor_choice(&self, k: u16) -> String {
+        let numbers = self.pair_numbers(k);
+        match self.pair_alias(k) {
+            Some(alias) if alias != numbers => format!("{numbers} · {alias}"),
+            _ => numbers,
+        }
+    }
+
     pub(crate) fn master_summary(&self) -> (String, usize) {
         match self.project.master.outputs.split_first() {
             Some((first, rest)) => (self.pair_label(first.pair), rest.len()),
@@ -241,6 +249,8 @@ mod tests {
         assert_eq!(s.master_summary(), ("HL/HR".into(), 0));
         assert_eq!(s.monitor_pair_name(1), "HL/HR");
         assert_eq!(s.pair_detail(1), "HL/HR · 3/4");
+        assert_eq!(s.monitor_choice(1), "3/4 · HL/HR");
+        assert_eq!(s.monitor_choice(3), "7/8");
         s.project.master.outputs.insert(0, HwOut::new(0));
         assert_eq!(s.master_summary(), ("ML/MR".into(), 1));
         assert_eq!(s.pair_label(2), "Studio");

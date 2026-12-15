@@ -24,6 +24,7 @@ pub(crate) struct Chain {
     pub key: String,
     pub handle: WindowHandle,
     pub pinned: bool,
+    pub closing: bool,
     pub focus: Option<usize>,
     pub path: Vec<u32>,
     pub panel: Option<PluginPanel>,
@@ -43,9 +44,18 @@ impl Chains {
 pub(crate) fn close_request(s: &mut State, tx: &mut Tx) -> rune_ui::CloseResponse {
     if let Some(i) = s.chains.windows.iter().position(|w| Some(w.key.as_str()) == tx.window_key()) {
         s.remember_frames();
-        s.remove_chain_window(i, false);
+        // A final frame can be drawn before on_close. Keep its owner and
+        // title alive, but detach native children before destroying the host.
+        s.chains.windows[i].closing = true;
+        s.detach_chain_editor(i);
     }
     rune_ui::CloseResponse::Close
+}
+
+pub(crate) fn closed(s: &mut State, tx: &mut Tx) {
+    if let Some(i) = s.chains.windows.iter().position(|w| Some(w.key.as_str()) == tx.window_key()) {
+        s.remove_chain_window(i, false);
+    }
 }
 
 impl State {
@@ -152,13 +162,9 @@ impl State {
             .on_key(crate::app::on_key)
             .on_key_capture(crate::app::on_key_capture)
             .on_close_request(close_request)
-            .on_close(|s, tx| {
-                if let Some(i) = s.chains.windows.iter().position(|w| Some(w.key.as_str()) == tx.window_key()) {
-                    s.remove_chain_window(i, false);
-                }
-            });
+            .on_close(closed);
         let handle = tx.open_shared_window(spec);
-        self.chains.windows.push(Chain { owner, key, handle, pinned: false, focus: self.fx_focus, path: vec![], panel: None, embed: Embedded::default(), editor: None, full: false });
+        self.chains.windows.push(Chain { owner, key, handle, pinned: false, closing: false, focus: self.fx_focus, path: vec![], panel: None, embed: Embedded::default(), editor: None, full: false });
     }
 
     pub(crate) fn switch_monitor_pair(&mut self, from: usize, to: usize) {
@@ -245,6 +251,26 @@ impl State {
 mod tests {
     use super::*;
     use crate::cursor::{click_with, rect};
+
+    #[test]
+    fn track_title_survives_the_frame_between_close_request_and_destroy() {
+        let mut s = State::new();
+        let mut t = s.project.new_track();
+        t.name = "Guitar".into();
+        let owner = Some(t.id);
+        s.project.tracks.push(t);
+        let mut rt = rune_ui::Runtime::new(s, |s, cx| crate::windows::window_view(s, cx, Dock::Fx),
+            (900., 520.), rune_ui::Env::new(true, 1.));
+        rt.update(|s, tx| s.float_chain(owner, Default::default(), tx));
+        let key = rt.state.chains.get(owner).unwrap().key.clone();
+        rt.set_window_key(Some(&key));
+        rt.frame(0.);
+        rt.update(|s, tx| { close_request(s, tx); });
+        rt.frame(0.1);
+        assert!(rt.elements().iter().any(|e| e.text.as_deref() == Some("Guitar · FX")));
+        rt.update(closed);
+        assert!(rt.state.chains.windows.is_empty());
+    }
 
     #[test]
     fn monitor_output_switch_keeps_window_pin_and_targets_the_new_chain() {

@@ -881,7 +881,7 @@ pub fn view(s: &State, owner: Option<TrackId>, focus: Option<usize>, pane: f32, 
             }
         }
     }
-    col().key("fx-blocks").w(pane).min_w(pane).min_h(0.0)
+    col().w(pane).min_w(pane).min_h(0.0)
         .child(input)
         .child(crate::kit::scroll_bars_xy(col().key("fx-flow").w_full().grow(1.0).min_h(0.0).scroll_xy().child(board)))
         .child(output)

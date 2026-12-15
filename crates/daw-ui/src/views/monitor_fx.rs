@@ -31,7 +31,7 @@ impl State {
 
 fn menu(s: &State, current: Option<usize>) -> PopupMenu {
     let outputs = (0..s.out_pairs()).map(|pair| {
-        let mut label = s.pair_detail(pair as u16);
+        let mut label = s.monitor_choice(pair as u16);
         if let Some(chain) = s.project.monitor_fx.get(pair).filter(|c| !c.fx.is_empty()) {
             let status = if chain.fx_bypass { "bypassed" } else { "FX" };
             label.push_str(&format!("  ·  {} {status}", chain.fx.len()));

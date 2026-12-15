@@ -255,7 +255,7 @@ pub fn view(s: &State, p: &FxPicker, (window_w, window_h): (f32, f32)) -> El {
     let card = kit::dialog::<State>("fx-picker", output.as_deref().or(replacing.as_deref()).unwrap_or("Add FX"), width, pad)
         .children(replacing.map(|label| text(label).font(BODY).color(AMBER_TEXT()).max_w((width - pad * 2.).max(1.)).truncate()))
         .gap(10.0)
-        .child(kit::field::search_with("fx-picker-search", &p.query, "Search effects and plugins",
+        .child(kit::field::search_with("fx-picker-search", &p.query, "Search built-ins and plugins",
             |s: &mut State| &mut s.fx_picker.get_or_insert_with(Default::default).query,
             |input| input.autofocus().on_input_change(|s: &mut State, tx: &mut Tx| {
                 if let Some(p) = &mut s.fx_picker { p.at = 0; }
@@ -411,6 +411,35 @@ mod tests {
         assert_eq!(rt.state.fx_owner(), Some(None));
         assert!(rt.state.fx_picker.is_none());
         assert_eq!(rt.state.chains.windows.len(), 2);
+    }
+
+    #[test]
+    fn chain_toolbar_searches_instruments_effects_and_installed_plugins() {
+        let mut s = State::new();
+        s.add_track();
+        let id = s.project.tracks[0].id;
+        s.show_fx(Some(id), 0);
+        s.settings.sizes.fx_chain = Some(super::super::blocks::MIN_PANE);
+        let format = daw_host::formats().into_iter().find(|f| *f != PluginFormat::Builtin);
+        if let Some(format) = format {
+            s.catalog.plugins.push(daw_host::PluginInfo {
+                format, id: "test-piano".into(), name: "Test Piano".into(), vendor: "Example".into(),
+                version: String::new(), path: Default::default(), instrument: true,
+            });
+        }
+        let mut rt = crate::cursor::window(s);
+        let mut time = 0.2;
+        rt.frame(time);
+        let [x, y, w, h] = crate::cursor::rect(&rt, "fx-add");
+        let [rx, ry, rw, _] = crate::cursor::rect(&rt, "fx-rigs");
+        let [left, _, width, _] = crate::cursor::rect(&rt, "fx-blocks");
+        assert!(x >= left && x + w < rx && rx + rw <= left + width + 1.);
+        assert!(y == ry && y + h < crate::cursor::rect(&rt, "blocks-in")[1]);
+        crate::cursor::click_with(&mut rt, "fx-add", Default::default(), &mut time);
+        for name in ["Synthesizer", "Sampler", "EQ"].into_iter().chain(format.map(|_| "Test Piano")) {
+            rt.state.fx_picker.as_mut().unwrap().query = TextEdit::new(name);
+            assert!(matching(&rt.state, rt.state.fx_picker.as_ref().unwrap()).iter().any(|d| d.name == name));
+        }
     }
 
     #[test]

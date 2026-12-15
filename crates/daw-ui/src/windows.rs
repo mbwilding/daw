@@ -687,6 +687,11 @@ mod tests {
             assert_caption(&rt, "window-dock", 360.);
             let mut time = 0.2;
             crate::cursor::click_with(&mut rt, "window-close", Default::default(), &mut time);
+            if p == Panel::Fx {
+                rt.frame(time + 0.05);
+                assert!(rt.state.chains.get(None).unwrap().closing);
+                rt.update(crate::chain_windows::closed);
+            }
             assert_eq!(rt.state.is_floating(Panel::Video), p != Panel::Video);
             assert_eq!(rt.state.chains.get(None).is_some(), p != Panel::Fx);
         }

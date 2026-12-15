@@ -125,23 +125,6 @@ fn sampler_panel(id: Inst, s: &Sampler) -> El {
         .child(zones)
 }
 
-/// What the FX tab shows for a track with nothing focused in its chain: ways to add an
-/// instrument.
-pub fn empty(id: TrackId) -> El {
-    col()
-        .w(320.0)
-        .gap(8.0)
-        .child(kit::caption("Instrument"))
-        .child(text("Add an instrument to play this track's MIDI. A track can have several, and audio too: each adds its sound to what reaches it in the chain.").font(SMALL).color(FAINT()).wrap())
-        .child(
-            row()
-                .gap(8.0)
-                .child(text_button("add-synth", "Synthesizer", Some(VIOLET())).on_press(move |s: &mut State| s.add_instrument(id, "Synthesizer")))
-                .child(text_button("add-sampler", "Sampler", Some(CYAN())).on_press(move |s: &mut State| s.add_instrument(id, "Sampler")))
-                .child(text_button("add-instrument-plugin", "Plugin…", None).on_press(move |s: &mut State, tx: &mut rune_ui::Tx| super::fx::instrument_menu(s, id, "add-instrument-plugin", tx))),
-        )
-}
-
 /// A built-in instrument's editor, with its name and the full screen button above.
 pub fn view(s: &State, at: Inst, f: &FxSlot, i: &Instrument) -> El {
     let head = row()

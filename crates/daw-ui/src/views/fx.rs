@@ -7,8 +7,8 @@ use crate::kit::{Gesture, NumberRange, text_button};
 use crate::theme::*;
 use daw_core::fx::Builtin;
 use daw_core::{Edit, FxSlot, PluginFormat, TrackId};
-use daw_engine::daw_host::{self, PluginInfo};
-use rune_ui::{El, PopupItem, PopupMenu, Tx, col, el, row, text};
+use daw_engine::daw_host;
+use rune_ui::{El, Tx, col, el, row, text};
 
 const PARAMS_PER_ROW: usize = 8;
 const MAX_PARAMS: usize = 256;
@@ -166,6 +166,7 @@ impl State {
         if !self.chains.windows.is_empty() {
             let mut changed = self.plugin_panel.take().is_some();
             for i in 0..self.chains.windows.len() {
+                if self.chains.windows[i].closing { continue; }
                 let owner = self.chains.windows[i].owner;
                 let key = self.focused_fx(owner).and_then(|k| self.plugin_key(owner,k));
                 let panel = &mut self.chains.windows[i].panel;
@@ -485,40 +486,6 @@ impl State {
     }
 }
 
-/// The instrument plugins that can play a track, opened under the button keyed `anchor`.
-pub fn instrument_menu(s: &State, id: TrackId, anchor: &str, tx: &mut Tx) {
-    let list: Vec<&PluginInfo> = s.catalog.plugins.iter().filter(|p| p.instrument && daw_host::supports(p.format)).collect();
-    let menu = if list.is_empty() { PopupMenu::new().item(PopupItem::new("none", "No instrument plugins found").enabled(false)) } else { plugin_menu(&list) };
-    tx.popup_menu(crate::keys::hint(&s.settings, menu), anchor, move |s: &mut State, picked, _| {
-        let Some(Some((format, plugin))) = picked.and_then(|p| p.split_once('|')).map(|(_, rest)| rest.split_once('|')) else { return };
-        if let Some(f) = PluginFormat::ALL.into_iter().find(|f| format!("{f:?}") == format) {
-            s.add_plugin(Some(id), f, plugin);
-            s.show_added(Some(id));
-        }
-    });
-}
-
-fn plugin_item(p: &PluginInfo) -> PopupItem {
-    PopupItem::new(format!("plugin|{:?}|{}", p.format, p.id), p.name.clone())
-}
-
-/// One format's plugins, split by vendor once there are too many to scan by eye, or for JS
-/// effects by the folder they're in.
-fn plugin_menu(list: &[&PluginInfo]) -> PopupMenu {
-    if list.len() <= 16 {
-        return PopupMenu::new().items(list.iter().map(|p| plugin_item(p)));
-    }
-    let mut vendors: std::collections::BTreeMap<String, Vec<&PluginInfo>> = Default::default();
-    for p in list {
-        let group = match p.id.rsplit_once('/') {
-            Some((folder, _)) if p.format == PluginFormat::Js => folder,
-            _ => p.vendor.trim(),
-        };
-        vendors.entry(if group.is_empty() { "Other".into() } else { group.to_string() }).or_default().push(p);
-    }
-    vendors.into_iter().fold(PopupMenu::new(), |m, (v, ps)| m.submenu(v, PopupMenu::new().items(ps.into_iter().map(plugin_item))))
-}
-
 fn plugin_knob(key: u64, p: &PanelParam) -> El {
     let index = p.index;
     let face = crate::kit::value_tile(p.name.as_str(), p.text.as_str(), 84.0);
@@ -638,10 +605,13 @@ fn plugin_body(s: &State, owner: Option<TrackId>, slot: usize, f: &FxSlot) -> El
 
 pub(crate) fn editor(s: &State, owner: Option<TrackId>, focus: Option<usize>) -> El {
     let Some(k) = focus else {
-        return match owner {
-            Some(id) => super::instrument::empty(id),
-            None => text("Add an effect to the master.").font(SMALL).color(FAINT()),
+        let hint = match owner {
+            Some(id) if id.monitor_pair().is_none() => "Use Add to search instruments and effects.",
+            _ => "Use Add to search effects.",
         };
+        return col().grow(1.).min_w(0.).center().gap(6.)
+            .child(text("Empty chain").font(NAME).color(TEXT_2()))
+            .child(text(hint).font(SMALL).color(FAINT()).wrap());
     };
     let Some(f) = s.chain(owner).get(k) else { return el() };
     if let (Some(i), Some(track)) = (&f.instrument, owner) {
@@ -763,29 +733,31 @@ pub(crate) fn panel_for(s: &State, owner: Option<TrackId>) -> El {
         .children((what != "FX chain").then(|| crate::kit::caption(what)))
         .children(super::fx_chain::breadcrumb(s, owner))
         .children(super::rigs::naming(s));
-    let add = text_button("fx-add", "+ Add", Some(TEAL())).help(if owner.is_some() && monitor.is_none() { "Add an instrument or effect" } else { "Add an effect" }).on_press(move |s: &mut State, tx: &mut Tx| s.open_fx_picker(owner, tx));
+    let add = text_button("fx-add", "+ Add", Some(TEAL())).help("Search built-ins and installed plugins").on_press(move |s: &mut State, tx: &mut Tx| s.open_fx_picker(owner, tx));
     let rigs = text_button("fx-rigs", "Rigs", Some(AMBER())).help("Insert a saved FX chain, replace this chain with a rig, or keep it as a rig").on_press(move |s: &mut State, tx: &mut Tx| super::rigs::menu(s, owner, "fx-rigs", tx));
     let [width, room] = s.lives.fx_panel.get();
     // Reserve a scrollbar gutter on both axes when deep or parallel chains overflow.
-    let (pane, grid) = super::blocks::panel_grid(s.chain(owner), width, room, s.settings.sizes.fx_chain);
+    const ACTION_H: f32 = 28.;
+    const GAP: f32 = 8.;
+    let (pane, grid) = super::blocks::panel_grid(s.chain(owner), width, room - ACTION_H - GAP, s.settings.sizes.fx_chain);
     let blocks = super::blocks::view(s, owner, focus, pane, grid);
     let expand = (!s.fx_expanded && s.chains.windows.is_empty()).then(|| {
         crate::kit::ghost_button("fx-expand-chain", crate::kit::icon::FULL_SCREEN, 28.0, "Expand FX chain")
             .on_press(|s: &mut State| s.fx_expanded = true)
     });
-    let add = row().gap(4.0).center_y().child(add).children(expand);
-    let buttons = row().gap(6.0).center_y().child(add)
-        .child(rigs);
+    let buttons = row().w_full().gap(6.).center_y().child(add.h(ACTION_H).grow(1.)).child(rigs.h(ACTION_H));
     let header = row().key("fx-header").w_full().min_h(28.).gap(8.0).center_y()
-        .child(title).child(el().grow(1.0)).child(buttons);
+        .child(title).child(el().grow(1.0)).children(expand);
     let blocks = if s.device_hover == Some(target) { blocks.radius(10.0).fill(CYAN().alpha(0.05)).border(1.5, CYAN().alpha(0.6)) } else { blocks };
+    let chain = col().key("fx-blocks").w(pane).min_w(pane).min_h(0.).gap(GAP)
+        .child(buttons).child(super::devices::target(blocks.grow(1.), target));
     let tools = col().grow(1.).min_h(0.).min_w(0.).gap(8.)
         .child(super::devices::target(header, target))
         .children((owner.is_none() && s.fx_path(None).is_empty()).then(|| super::mastering::header(s)))
         .children(monitor.is_none().then(|| super::capture_bar::bar(s)).flatten()).children(super::pins::view(s, owner))
         .child(editor(s, owner, focus));
     row().key("fx-panel").grow(1.0).min_h(0.0).min_w(0.).padding(12.0)
-        .child(super::devices::target(blocks, target)).child(chain_divider(pane, width)).child(tools)
+        .child(chain).child(chain_divider(pane, width)).child(tools)
 }
 
 impl daw_gui::fx_host::FxHost for State {

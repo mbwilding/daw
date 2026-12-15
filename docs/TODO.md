@@ -127,6 +127,7 @@ Captured December 14, 2026. Check items off after verifying the behavior. Start 
 - [x] Add system-level Monitor FX per device and physical output pair. Provide a separate master button and the track FX editor. Verify independent routing, recording and render exclusion, tab switching, persistence and settings search.
 - [x] Switch Monitor FX outputs in place, preserving the window and pin state.
 - [x] Open empty master and track FX in their own chain windows with the first-insert picker.
+- [x] Keep FX window titles stable through close, group Add and Rigs with the chain, and list monitor channels before names.
 - [x] Share compact caption buttons across all DAW windows.
 - [x] Zoom the arranger and MIDI editor under the pointer with Shift+wheel while plain wheel scrolls tracks and Alt+wheel scrolls horizontally.
 - [x] Move Monitor FX to the audio toolbar and identify active output pairs.
