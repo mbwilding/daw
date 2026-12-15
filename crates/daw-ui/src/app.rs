@@ -235,6 +235,7 @@ pub struct State {
     /// The dial a value is being typed into.
     /// The action list, while it's open.
     pub actions: Option<crate::views::actions::Actions>,
+    pub(crate) settings_search: Option<views::prefs::SettingsSearch>,
     pub fx_picker: Option<crate::views::fx_picker::FxPicker>,
     /// The edit cursor was moved during playback without playback following.
     pub cursor_apart: bool,
@@ -720,6 +721,7 @@ impl State {
             layout_name: None,
             spare_edit: TextEdit::new(""),
             actions: None,
+            settings_search: None,
             fx_picker: None,
             cursor_apart: false,
             collab: None,
@@ -2272,6 +2274,13 @@ pub(crate) fn on_key_capture(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
     if s.popup.is_some() {
         return false;
     }
+    if s.settings_search.is_some() {
+        if e.key == Key::Escape {
+            s.settings_search = None;
+            return true;
+        }
+        return false;
+    }
     if s.reviewing_recovery() {
         if e.key == Key::Escape { s.close_recovery_cleanup(); }
         return !matches!(e.key, Key::Tab | Key::Enter);
@@ -2322,7 +2331,7 @@ pub(crate) fn on_key_capture(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
 }
 
 pub(crate) fn on_key(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
-    if s.reviewing_recovery() { return true; }
+    if s.reviewing_recovery() || s.settings_search.is_some() { return true; }
     if s.note_tool.is_some() || s.piano.filter_open || s.nudge_open {
         return false;
     }
@@ -3702,7 +3711,8 @@ pub fn run(options: Options) {
             }),
             ("settings-search", |s| {
                 crate::demo::items(s);
-                s.actions = Some(crate::views::actions::Actions { query: TextEdit::new("track preview"), settings: true, ..Default::default() });
+                s.settings_search = Some(Default::default());
+                s.settings_search.as_mut().unwrap().query = TextEdit::new("track preview");
             }),
             ("parent-preview", |s| {
                 crate::demo::midi(s);
@@ -3714,7 +3724,7 @@ pub fn run(options: Options) {
                 crate::demo::items(s);
                 s.settings.keys.insert("zoom-fit".into(), vec!["mod+shift+f".into()]);
                 s.settings.triggers.insert("mouse:middle".into(), "zoom-fit".into());
-                s.actions = Some(crate::views::actions::Actions { query: TextEdit::new("zoom"), at: 1, capturing: Some("zoom-out".into()), learning: Some("zoom-in".into()), ..Default::default() });
+                s.actions = Some(crate::views::actions::Actions { query: TextEdit::new("zoom"), at: 1, capturing: Some("zoom-out".into()), learning: Some("zoom-in".into()) });
             }),
             ("custom-action", |s| {
                 crate::demo::items(s);

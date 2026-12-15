@@ -2742,10 +2742,7 @@ pub fn finish(s: &mut State, ui: Ui, tx: &mut Tx) {
         }
         Ui::LayoutReset => s.reset_layout(Some(tx)),
         Ui::Actions => s.open_actions(tx),
-        Ui::SearchSettings => {
-            s.actions = Some(super::actions::Actions { settings: true, ..Default::default() });
-            tx.focus("actions-search", false);
-        }
+        Ui::SearchSettings => super::prefs::open_search(s, tx),
         Ui::BackupFolder => {
             let options = rune_ui::FileDialogOptions { title: "Choose backup folder".into(), directory: s.settings.backups.folder.clone(), ..Default::default() };
             tx.open_folder(options, |s: &mut State, result, _| {

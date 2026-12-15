@@ -676,10 +676,13 @@ fn new_field(value: &str, secret: bool) -> TextEdit {
 
 /// What's typed in field `id`, starting from `value`.
 fn field_edit<'a>(s: &'a mut State, id: &str, value: &str, secret: bool) -> &'a mut TextEdit {
-    let fields = if let Some(a) = s.actions.as_mut().filter(|a| a.settings) {
+    let fields = if let Some(a) = s.settings_search.as_mut() {
         &mut a.fields
+    } else if let Some(p) = s.prefs.as_mut() {
+        &mut p.fields
     } else {
-        &mut s.prefs.get_or_insert_with(|| Prefs { window: Window::Preferences, page: 0, search: TextEdit::default(), fields: Vec::new(), undo: Undo::History(0, true, Default::default()) }).fields
+        // A closing field may receive a final focus event after dismissal.
+        return &mut s.spare_edit;
     };
     let k = match fields.iter().position(|(f, _)| f == id) {
         Some(k) => k,
@@ -693,7 +696,7 @@ fn field_edit<'a>(s: &'a mut State, id: &str, value: &str, secret: bool) -> &'a 
 
 /// Run field `id`'s command with what was typed in it, if it changed.
 fn field_done(s: &mut State, id: &str, value: &str, tx: &mut Tx) {
-    let fields = if let Some(a) = s.actions.as_mut().filter(|a| a.settings) {
+    let fields = if let Some(a) = s.settings_search.as_mut() {
         &mut a.fields
     } else if let Some(p) = s.prefs.as_mut() {
         &mut p.fields
@@ -765,7 +768,34 @@ fn matches(page: &Page, group: &str, row: &Row, query: &str) -> bool {
     })
 }
 
-pub(super) fn inline_results(s: &State, a: &super::actions::Actions) -> El {
+#[derive(Default)]
+pub(crate) struct SettingsSearch {
+    pub query: TextEdit,
+    fields: Vec<(String, TextEdit)>,
+}
+
+pub(super) fn open_search(s: &mut State, tx: &mut Tx) {
+    s.actions = None;
+    s.settings_search = Some(SettingsSearch::default());
+    tx.focus("settings-query", false);
+}
+
+pub(super) fn search_view(s: &State, search: &SettingsSearch, width: f32, height: f32) -> El {
+    let input = kit::field::search_with("settings-query", &search.query, "Search preferences and project settings",
+        |s: &mut State| s.settings_search.as_mut().map_or(&mut s.spare_edit, |a| &mut a.query),
+        |input| input.on_input_change(|_: &mut State, tx: &mut Tx| tx.scroll_to("settings-results", 0., 0.)));
+    let results = col().key("settings-results").w_full().h(420.).shrink().min_h(0.)
+        .scroll(ScrollSpec::default()).child(inline_results(s, search));
+    let card = kit::dialog::<State>("settings-search", "Search settings", (width - 32.).clamp(280., 760.), 16.)
+        .max_h((height - 32.).clamp(180., 580.)).gap(10.)
+        .child(text("Search settings").font(TITLE).color(TEXT()))
+        .child(input)
+        .child(kit::scroll_bar(results))
+        .child(text("Changes apply immediately. Preferences apply across projects.").font(SMALL).color(DIM()).wrap());
+    kit::scrim("settings-search-scrim", card, |s: &mut State| s.settings_search = None)
+}
+
+fn inline_results(s: &State, a: &SettingsSearch) -> El {
     let query = a.query.text.trim().to_lowercase();
     let mut body = col().w_full().gap(8.).padding(10.);
     if query.is_empty() {
@@ -859,7 +889,7 @@ fn row_el(s: &State, fields: &[(String, TextEdit)], r: Row, n: usize) -> Option<
         Row::Button { id, title, enabled } => {
             let b = kit::text_button(&format!("pref-{id}"), &title, None);
             let b = if enabled { b.on_press(move |s: &mut State, tx: &mut Tx| {
-                if s.actions.as_ref().is_some_and(|a| a.settings) { s.actions = None; }
+                s.settings_search = None;
                 pick(s, &id, tx)
             }) } else { b.opacity(0.45) };
             row().child(b)
@@ -1144,6 +1174,70 @@ mod tests {
     }
 
     #[test]
+    fn settings_and_actions_have_independent_focus_keys_and_dialogs() {
+        use rune_ui::{Key, KeyEvent};
+        let mut rt = crate::cursor::window(State::new());
+        let shown = |rt: &rune_ui::Runtime<State>, key: &str| rt.elements().iter().any(|e| !e.exiting && e.key.as_deref() == Some(key));
+        rt.update(|s, tx| menus::pick(s, "actions", tx));
+        rt.frame(0.1);
+        assert!(shown(&rt, "actions-search") && !shown(&rt, "settings-query"));
+        assert!(!shown(&rt, "actions-settings"));
+        rt.update(|s, tx| {
+            s.actions.as_mut().unwrap().query = TextEdit::new("select all");
+            menus::pick(s, "settings-search", tx);
+        });
+        rt.frame(0.1);
+        assert!(rt.state.actions.is_none(), "defocusing the action field recreated Actions");
+        assert!(rt.state.settings_search.is_some());
+        assert!(shown(&rt, "settings-query"), "missing settings input");
+        assert!(!shown(&rt, "actions-search"), "action input remained active");
+        // Rune retains inert elements in its diagnostics during the exit animation.
+        for _ in 0..60 { rt.frame(1. / 60.); }
+        assert!(!rt.elements().iter().any(|e| e.key.as_deref() == Some("actions-search")));
+        assert!(rt.state.settings_search.as_ref().unwrap().query.text.is_empty());
+        for key in [Key::Down, Key::Enter, Key::Text("s".into())] {
+            let e = KeyEvent { key, mods: Default::default() };
+            let mut tx = Tx::default();
+            assert!(!crate::app::on_key_capture(&mut rt.state, &e, &mut tx));
+            assert!(crate::app::on_key(&mut rt.state, &e, &mut tx));
+        }
+        assert!(rt.state.settings_search.is_some() && !rt.state.playing);
+        let escape = KeyEvent { key: Key::Escape, mods: Default::default() };
+        assert!(crate::app::on_key_capture(&mut rt.state, &escape, &mut Tx::default()));
+        assert!(rt.state.settings_search.is_none() && rt.state.actions.is_none());
+    }
+
+    #[test]
+    fn settings_search_opens_directly_and_edits_parent_colors() {
+        let mut s = State::new();
+        menus::pick(&mut s, "settings-search", &mut Tx::default());
+        let a = s.settings_search.as_mut().unwrap();
+        a.query = TextEdit::new("inherit folder colors");
+        let mut rt = crate::cursor::window(s);
+        let mut t = 0.2;
+        crate::cursor::click_with(&mut rt, "pref-parent-colors", Default::default(), &mut t);
+        assert!(!rt.state.settings.parent_colors());
+        assert!(rt.state.settings_search.is_some() && !rt.state.history.dirty());
+    }
+
+    #[test]
+    fn settings_search_changes_preview_without_closing_or_editing_the_project() {
+        let mut s = State::new();
+        menus::pick(&mut s, "settings-search", &mut Tx::default());
+        s.settings_search.as_mut().unwrap().query = TextEdit::new("midi parent");
+        let mut rt = crate::cursor::window(s);
+        let mut t = 0.1;
+        crate::cursor::click_with(&mut rt, "pref-toggle-parent-midi-preview", Default::default(), &mut t);
+        assert!(rt.state.settings.hide_parent_midi_preview);
+        assert!(!rt.state.settings.hide_master_midi_preview);
+        assert!(!rt.state.history.dirty());
+        assert_eq!(rt.state.settings_search.as_ref().unwrap().query.text, "midi parent");
+        assert!(rt.state.prefs.is_none());
+        rt.state.new_project();
+        assert!(rt.state.settings.hide_parent_midi_preview);
+    }
+
+    #[test]
     fn search_edits_project_backups_and_duplicate_recovery_cleanup() {
         let spec = rune_ui::AppSpec::new("daw", (1600., 960.), State::new, crate::app::view);
         let mut rt = rune_ui::App::new(spec).in_window_popup_menus(true).on_popup_menu(crate::popup::open)
@@ -1156,7 +1250,7 @@ mod tests {
             ("backup timestamped", "pref-backup-timestamped"),
             ("cleanup recovery", "pref-clean-recovery"),
         ] {
-            rt.update(|s, _| s.actions.as_mut().unwrap().query = TextEdit::new(query));
+            rt.update(|s, _| s.settings_search.as_mut().unwrap().query = TextEdit::new(query));
             rt.frame(t);
             crate::cursor::click_with(&mut rt, key, Default::default(), &mut t);
             if key == "pref-backup-keep" {
@@ -1176,7 +1270,7 @@ mod tests {
         let mut rt = rune_ui::App::new(spec).in_window_popup_menus(true).on_popup_menu(crate::popup::open)
             .headless_runtime((1600., 960.), rune_ui::Env::new(true, 1.));
         menus::pick(&mut rt.state, "settings-search", &mut Tx::default());
-        rt.state.actions.as_mut().unwrap().query = TextEdit::new("fx chain width");
+        rt.state.settings_search.as_mut().unwrap().query = TextEdit::new("fx chain width");
         let mut t = 0.2;
         rt.frame(t);
         for (id, width) in [("240", Some(240.)), ("auto", None)] {
@@ -1192,7 +1286,7 @@ mod tests {
         let mut s = State::new();
         s.settings.panels_in_windows = Some(true);
         menus::pick(&mut s, "settings-search", &mut Tx::default());
-        s.actions.as_mut().unwrap().query = TextEdit::new("show docked mixer");
+        s.settings_search.as_mut().unwrap().query = TextEdit::new("show docked mixer");
         let mut rt = crate::cursor::window(s);
         let mut t = 0.2;
         for visible in [false, true] {
@@ -1208,7 +1302,7 @@ mod tests {
         let mut rt = rune_ui::App::new(spec).in_window_popup_menus(true).on_popup_menu(crate::popup::open)
             .headless_runtime((1600., 960.), rune_ui::Env::new(true, 1.));
         menus::pick(&mut rt.state, "settings-search", &mut Tx::default());
-        rt.state.actions.as_mut().unwrap().query = TextEdit::new("performance sidebar width");
+        rt.state.settings_search.as_mut().unwrap().query = TextEdit::new("performance sidebar width");
         let mut t = 0.2;
         rt.frame(t);
         for (id, width) in [("480", Some(480.)), ("auto", None)] {
@@ -1224,7 +1318,7 @@ mod tests {
         let mut s = State::new();
         assert!(!s.settings.auto_audition);
         menus::pick(&mut s, "settings-search", &mut Tx::default());
-        s.actions.as_mut().unwrap().query = TextEdit::new("browser autoplay preview");
+        s.settings_search.as_mut().unwrap().query = TextEdit::new("browser autoplay preview");
         let mut rt = crate::cursor::window(s);
         let mut t = 0.2;
         crate::cursor::click_with(&mut rt, "pref-auto-audition", Default::default(), &mut t);
@@ -1236,7 +1330,7 @@ mod tests {
         let mut s = State::new();
         assert!(!s.settings.wheel_zooms_time);
         menus::pick(&mut s, "settings-search", &mut Tx::default());
-        s.actions.as_mut().unwrap().query = TextEdit::new("arranger wheel zoom");
+        s.settings_search.as_mut().unwrap().query = TextEdit::new("arranger wheel zoom");
         let mut rt = crate::cursor::window(s);
         let mut t = 0.2;
         crate::cursor::click_with(&mut rt, "pref-wheel-scrolls-tracks", Default::default(), &mut t);
@@ -1254,11 +1348,11 @@ mod tests {
         assert!(s.snap);
         assert_eq!(s.grid, crate::grid::Grid::default());
         menus::pick(&mut s, "settings-search", &mut Tx::default());
-        s.actions.as_mut().unwrap().query = TextEdit::new("snap to grid");
+        s.settings_search.as_mut().unwrap().query = TextEdit::new("snap to grid");
         let mut rt = crate::cursor::window(s);
         let mut t = 0.2;
         crate::cursor::click_with(&mut rt, "pref-snap", Default::default(), &mut t);
-        assert!(!rt.state.snap && rt.state.actions.is_some());
+        assert!(!rt.state.snap && rt.state.settings_search.is_some());
     }
 
     #[test]

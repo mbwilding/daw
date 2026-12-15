@@ -105,6 +105,8 @@ Captured December 14, 2026. Check items off after verifying the behavior. Start 
 
 ## Windows, panels and analysis
 
+- [x] Separate Search settings from Actions and keys. Keep inline editing and independent shortcuts.
+
 - [x] Center each caption icon within an equal-width section of the Windows strip.
 
 - [x] Fold Performance into a right-hand rail like the browser, preserving expanded tracks and sort order.

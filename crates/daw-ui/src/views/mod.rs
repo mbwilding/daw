@@ -265,6 +265,7 @@ impl State {
             || self.render_watch.as_ref().is_some_and(|w| w.shown)
             || self.layout_name.is_some()
             || self.actions.is_some()
+            || self.settings_search.is_some()
             || self.fx_picker.is_some()
             || self.note_tool.is_some()
             || self.piano.filter_open
@@ -614,6 +615,9 @@ pub fn root(s: &State, z: Sizes) -> El {
     }
     if s.nudge_open {
         root = root.child(crate::nudge::view(s));
+    }
+    if let Some(search) = &s.settings_search {
+        root = root.child(prefs::search_view(s, search, z.toolbar, z.height));
     }
     if let Some(a) = &s.actions {
         root = root.child(actions::view(s, a));
