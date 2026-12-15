@@ -2272,7 +2272,7 @@ pub(crate) fn tick(s: &mut State, t: f64) -> bool {
     let watched_output = engine.watched_output();
     let synth_meters = engine.synth_meters();
     let synth_power = engine.synth_power();
-    let flow = engine.flow_levels();
+    let flow = engine.flow_signed_peaks();
     if s.project.tracks.iter().any(|t| t.armed) {
         let input = engine.input_peaks();
         for (i, t) in s.project.tracks.iter().enumerate().filter(|(_, t)| t.armed) {

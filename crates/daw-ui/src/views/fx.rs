@@ -741,7 +741,7 @@ pub(crate) fn panel_for(s: &State, owner: Option<TrackId>) -> El {
         .children((what != "FX chain").then(|| crate::kit::caption(what)))
         .children(super::fx_chain::breadcrumb(s, owner))
         .children(super::rigs::naming(s));
-    let add = text_button("fx-add", "+ Add", Some(TEAL())).help("Search built-ins and installed plugins").on_press(move |s: &mut State, tx: &mut Tx| s.open_fx_picker(owner, tx));
+    let add = text_button("fx-add", "+ Add", Some(TEAL())).help("Add an effect at the end of the chain, after all parallel lanes").on_press(move |s: &mut State, tx: &mut Tx| s.open_fx_picker(owner, tx));
     let rigs = text_button("fx-rigs", "Rigs", Some(AMBER())).help("Insert a saved FX chain, replace this chain with a rig, or keep it as a rig").on_press(move |s: &mut State, tx: &mut Tx| super::rigs::menu(s, owner, "fx-rigs", tx));
     let floating = s.chains.get(owner);
     let [width, room] = floating.map_or_else(|| s.lives.fx_panel.get(), |w| w.panel_size.get());

@@ -31,11 +31,11 @@ impl Routes {
         RouteWriter { routes: self, used: 0 }
     }
 
-    pub(crate) fn read(&self, from: usize, to: usize) -> Option<(f32, [f32; 32])> {
+    pub(crate) fn tap(&self, from: usize, to: usize) -> Option<&FlowTap> {
         let key = route_key(from, to);
         let n = self.count.load(Ordering::Acquire);
         self.taps[..n].iter().find(|(id, _)| id.load(Ordering::Acquire) == key)
-            .map(|(_, tap)| (tap.take_peak(), tap.waveform()))
+            .map(|(_, tap)| tap)
     }
 }
 
@@ -558,8 +558,9 @@ mod tests {
             f.gather_watched(None, &mut buf, &mut own, Some(&mut writer));
             writer.finish();
         });
-        let (peak, wave) = routes.read(2, 0).unwrap();
-        assert_eq!(peak, 0.25);
+        let tap = routes.tap(2, 0).unwrap();
+        let wave = tap.waveform();
+        assert_eq!(tap.take_peak(), -0.25);
         assert_eq!(wave[..24], [0.0; 24]);
         assert_eq!(wave[24..], [-0.25; 8]);
         assert_eq!(buf[6], -0.25);

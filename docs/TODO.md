@@ -110,6 +110,9 @@ The test runs at 44.1 kHz with 128, 256, 512 and 1,024 frames. To compare a ligh
 
 ### FX chains and plugin management
 
+- [x] Verify serial insertion, closing a parallel lane, moving a connection, undo and live cable peaks across refresh rates.
+- [x] Verify CLAP and VST3 export the shared effect catalog, including Tuner and Tone Generator. Check signal generation on silent input, user impulse loading and empty Cab passthrough.
+
 - [x] Resize the FX chain horizontally, remember the width across windows and offer automatic sizing in Settings.
 - [x] Give Output a matching centered receiving pin and converge output cables there.
 - [x] Size FX lanes to their labels within sensible bounds and expose full names on hover.

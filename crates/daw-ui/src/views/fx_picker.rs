@@ -250,17 +250,31 @@ pub fn view(s: &State, p: &FxPicker, (window_w, window_h): (f32, f32)) -> El {
         r
     });
     let empty = list.is_empty().then(|| text("Nothing matches").font(SMALL).color(DIM()).py(10.0));
-    let replacing = p.replace.and_then(|k| s.chain(p.owner).get(k)).map(|f| format!("Replace {}", f.name));
+    use super::blocks::Place;
+    use daw_core::flow::From;
+    let chain = s.chain(p.owner);
+    let name = |k: usize| chain.get(k).map_or("effect", |f| f.name.as_str());
+    let source = |from| match from { From::Input => "Input", From::Slot(i) => name(i) };
+    let action = if let Some(k) = p.replace {
+        Some(format!("Replace {}", name(k)))
+    } else {
+        p.place.map(|place| match place {
+            Place::After(f) => format!("Insert after {}", source(f)),
+            Place::Beside(k) => format!("Add in parallel with {}", name(k)),
+            Place::Wire(f, to) => format!("Insert between {} and {}", source(f), to.map_or("Output", name)),
+            Place::Branch(f) => format!("New path from {} to Output", source(f)),
+        })
+    };
     let width = (window_w - 24.).clamp(1., if compact { 560. } else { 820. });
     let preview_width = if compact { 182. } else { 304. };
     let pad = if window_h < 320. { 8. } else { 16. };
     let output = p.owner.and_then(TrackId::monitor_pair).map(|pair| format!("Monitor FX · {}", s.monitor_pair_name(pair)));
-    let subtitle = replacing.as_ref().filter(|_| output.is_some());
+    let subtitle = action.as_ref().filter(|_| output.is_some());
     let chrome = 2. * pad + 92. + if subtitle.is_some() { 32. } else { 0. };
     let height = (window_h - chrome - 24.).clamp(32., 390.);
     let results = crate::kit::scroll_bar(col().key("fx-picker-list").w_full().h(height).gap(2.0)
         .scroll(rune_ui::ScrollSpec::default()).children(rows).children(empty));
-    let card = kit::dialog::<State>("fx-picker", output.as_deref().or(replacing.as_deref()).unwrap_or("Add FX"), width, pad)
+    let card = kit::dialog::<State>("fx-picker", output.as_deref().or(action.as_deref()).unwrap_or("Add FX"), width, pad)
         .children(subtitle.map(|label| text(label.clone()).font(BODY).color(AMBER_TEXT()).max_w((width - pad * 2.).max(1.)).truncate()))
         .gap(10.0)
         .child(kit::field::search_with("fx-picker-search", &p.query, "Search built-ins and plugins",
@@ -498,7 +512,7 @@ mod tests {
     }
 
     #[test]
-    fn the_branch_plus_splits_at_the_cable_and_plays_to_out() {
+    fn clicking_an_output_inserts_in_series_and_removing_a_parallel_lane_rejoins() {
         use daw_core::flow::{self, From};
         let mut s = State::new();
         s.add_track();
@@ -510,13 +524,25 @@ mod tests {
         let mut rt = crate::cursor::window(s);
         let mut clock = 0.5;
         rt.frame(clock);
-        crate::cursor::click_with(&mut rt, "block-branch-1", Default::default(), &mut clock);
+        crate::cursor::click_with(&mut rt, "block-port-0", Default::default(), &mut clock);
         assert!(rt.state.fx_picker.is_some());
         rt.update(|s, tx| s.pick_fx(&Kind::Effect("Delay"), tx));
         let chain = rt.state.chain(id);
         let delay = chain.iter().position(|f| f.name == "Delay").unwrap();
         assert_eq!(flow::sources(chain, delay).next().unwrap().0, From::Slot(0));
-        assert_eq!(flow::outputs(chain), [false, false, true, true]);
+        assert_eq!(delay, 1);
+        assert!(flow::is_plain(chain));
+        rt.frame(clock + 0.1);
+        clock += 0.2;
+        crate::cursor::click_with(&mut rt, "parallel-0", Default::default(), &mut clock);
+        rt.update(|s, tx| s.pick_fx(&Kind::Effect("EQ"), tx));
+        assert!(!flow::is_plain(rt.state.chain(id)));
+        clock += 0.1;
+        rt.frame(clock);
+        crate::cursor::click_with(&mut rt, "block-remove-1", Default::default(), &mut clock);
+        let chain = rt.state.chain(id);
+        assert!(flow::is_plain(chain));
+        assert_eq!(chain.iter().map(|f| f.name.as_str()).collect::<Vec<_>>(), ["Gate", "Delay", "Amp", "Cab"]);
     }
 
     #[test]

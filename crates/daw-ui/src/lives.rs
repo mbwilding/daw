@@ -15,9 +15,53 @@ pub type FlowLevels = ((f32, usize), [(f32, usize); daw_engine::FLOW_SLOTS]);
 
 pub struct Cable {
     /// One-based displayed slot, or zero at the edge of the graph.
-    pub endpoints: Cell<(usize, usize)>,
+    endpoints: Cell<(usize, usize)>,
+    identity: Cell<(Option<TrackId>, Option<u32>, Option<u32>)>,
+    gain: Cell<f32>,
+    pub phase: Live<[f32; 4]>,
+    history: RefCell<CableHistory>,
     pub level: Live<f32>,
     pub samples: [Live<[f32; 4]>; 8],
+}
+
+/// The newest signed peak enters at the source. The remaining bins travel
+/// toward the destination in half a second, independent of display refresh.
+#[derive(Default)]
+struct CableHistory {
+    bins: [f32; 32],
+    fraction: f32,
+}
+
+impl CableHistory {
+    fn advance(&mut self, peak: f32, dt: f32) {
+        self.fraction += dt.clamp(0., 1.) * 60.;
+        let steps = self.fraction.floor() as usize;
+        self.fraction -= steps as f32;
+        if peak.abs() > self.bins[0].abs() { self.bins[0] = peak; }
+        if steps != 0 {
+            // Keep a late tick's strongest sample near the source, leaving
+            // the skipped bins blank instead of repeating a transient.
+            let n = steps.min(31);
+            self.bins.copy_within(1..32 - n, 1 + n);
+            self.bins[1] = self.bins[0];
+            self.bins[0] = 0.;
+            self.bins[2..n + 1].fill(0.);
+        }
+    }
+}
+
+impl Cable {
+    pub fn bind(&self, owner: Option<TrackId>, from: usize, to: usize, chain: &[daw_core::FxSlot], gain: f32) {
+        let id = |i: usize| i.checked_sub(1).and_then(|k| chain.get(k)).map(|slot| slot.id);
+        let key = (owner, id(from), id(to));
+        self.endpoints.set((from, to));
+        self.gain.set(gain);
+        if self.identity.replace(key) != key {
+            *self.history.borrow_mut() = CableHistory::default();
+            self.level.set(0.);
+            for group in &self.samples { group.set([0.; 4]); }
+        }
+    }
 }
 
 pub struct Lives {
@@ -112,6 +156,10 @@ impl Lives {
             cable_count: Cell::new(0),
             flow_waves: (0..daw_engine::FLOW_SLOTS * 2).map(|_| Cable {
                 endpoints: Cell::new((0, 0)),
+                gain: Cell::new(1.),
+                identity: Cell::new((None, None, None)),
+                phase: Live::new([0.; 4]),
+                history: RefCell::default(),
                 level: Live::new(0.),
                 samples: std::array::from_fn(|_| Live::new([0.; 4])),
             }).collect(),
@@ -286,23 +334,27 @@ impl Lives {
                 live.set(if next < 0.01 { 0.0 } else { next });
             }
         };
-        follow(&self.flow_in, input.0);
+        follow(&self.flow_in, input.0.abs());
         for (live, (peak, _)) in self.flow.iter().zip(outs) {
-            follow(live, peak);
+            follow(live, peak.abs());
         }
         let Some(engine) = engine else { return };
         for wave in self.flow_waves.iter().take(self.cable_count.get()) {
             let (from, to) = wave.endpoints.get();
             let (peak, source) = if from == 0 { input } else { outs.get(from - 1).copied().unwrap_or_default() };
             let target = to.checked_sub(1).and_then(|k| outs.get(k)).map_or(0, |v| v.1);
-            let routed = engine.routed_waveform(source, target);
-            let peak = routed.as_ref().map_or(peak, |v| v.0);
-            follow(&wave.level, peak);
-            if peak > 0. {
-                let samples = routed.map_or_else(|| engine.flow_waveform(source), |v| v.1);
-                for (group, values) in wave.samples.iter().zip(samples.as_chunks::<4>().0) {
-                    if group.get() != *values { group.set(*values); }
-                }
+            let peak = engine.routed_signed_peak(source, target).unwrap_or(peak) * wave.gain.get();
+            if peak == 0. && wave.level.get() == 0. { continue; }
+            follow(&wave.level, peak.abs());
+            let mut history = wave.history.borrow_mut();
+            if wave.level.get() == 0. {
+                *history = CableHistory::default();
+            } else {
+                history.advance(peak, dt);
+            }
+            wave.phase.set([history.fraction, 0., 0., 0.]);
+            for (group, values) in wave.samples.iter().zip(history.bins.as_chunks::<4>().0) {
+                if group.get() != *values { group.set(*values); }
             }
         }
     }
@@ -319,6 +371,19 @@ fn peak_db(x: f32) -> f32 {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn clipped_transients_travel_toward_the_receiver_at_the_same_speed_on_fast_displays() {
+        for subdivisions in [1, 2, 4] {
+            let mut history = super::CableHistory::default();
+            let dt = 1. / (60. * subdivisions as f32);
+            history.advance(-1.25, dt);
+            for _ in 1..15 * subdivisions { history.advance(0., dt); }
+            assert_eq!(history.bins[15], -1.25);
+            for _ in 0..17 * subdivisions { history.advance(0., dt); }
+            assert_eq!(history.bins, [0.; 32]);
+        }
+    }
+
     #[test]
     fn the_tempo_shown_follows_the_playhead_along_a_ramp() {
         use daw_core::{Point, Shape};

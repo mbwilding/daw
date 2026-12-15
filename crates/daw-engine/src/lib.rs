@@ -1213,12 +1213,23 @@ impl Engine {
     /// The watched chain's input peak and each of its slots' output peaks since this was last
     /// asked, linear, for drawing its graph.
     pub fn flow_levels(&self) -> (f32, [f32; FLOW_SLOTS]) {
+        let (input, outputs) = self.flow_signed_peaks();
+        (input.abs(), outputs.map(f32::abs))
+    }
+
+    /// Like flow_levels, retaining the sign of the strongest sample for each waveform.
+    pub fn flow_signed_peaks(&self) -> (f32, [f32; FLOW_SLOTS]) {
         (self.shared.flow_in.take_peak(), std::array::from_fn(|k| self.shared.flow_out[k].take_peak()))
+    }
+
+    /// Signed peak after channel mapping and delay compensation, before cable gain.
+    pub fn routed_signed_peak(&self, from: usize, to: usize) -> Option<f32> {
+        self.shared.flow_routes.tap(from, to).map(|tap| tap.take_peak())
     }
 
     /// Post-delay, channel-mapped cable signal, when it differs from its source.
     pub fn routed_waveform(&self, from: usize, to: usize) -> Option<(f32, [f32; 32])> {
-        self.shared.flow_routes.read(from, to)
+        self.shared.flow_routes.tap(from, to).map(|tap| (tap.take_peak().abs(), tap.waveform()))
     }
 
     /// Latest signed audio samples for a watched cable. The input is index

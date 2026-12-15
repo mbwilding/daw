@@ -361,14 +361,16 @@ impl FlowTap {
     pub(crate) fn publish_wave(&self, wave: [f32; 32]) {
         let mut peak = 0.0_f32;
         for (cell, sample) in self.samples.iter().zip(wave) {
-            peak = peak.max(sample.abs());
+            if sample.abs() > peak.abs() { peak = sample; }
             cell.store(sample.to_bits(), Ordering::Relaxed);
         }
-        self.peak.fetch_max(peak.to_bits(), Ordering::Release);
+        // Move the sign to the low bit so unsigned max orders finite samples
+        // by magnitude and keeps the polarity of a transient between UI ticks.
+        self.peak.fetch_max(peak.to_bits().rotate_left(1), Ordering::Release);
     }
 
     pub(crate) fn take_peak(&self) -> f32 {
-        f32::from_bits(self.peak.swap(0, Ordering::Acquire))
+        f32::from_bits(self.peak.swap(0, Ordering::Acquire).rotate_right(1))
     }
 
     pub(crate) fn waveform(&self) -> [f32; 32] {
@@ -390,6 +392,11 @@ fn cable_waveforms_preserve_sign_and_short_stereo_transients() {
     assert_eq!(tap.waveform()[31], 0.75);
     tap.publish(&[0.0, -0.25]);
     assert_eq!(tap.waveform(), [-0.25; 32]);
+    assert_no_alloc::assert_no_alloc(|| {
+        tap.publish(&[0.0, -1.25]);
+        tap.publish(&[1.0, 0.0]);
+    });
+    assert_eq!(tap.take_peak(), -1.25);
     tap.publish(&[0.0; 128]);
     assert_eq!(tap.waveform(), [0.0; 32]);
 }

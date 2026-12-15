@@ -466,7 +466,18 @@ Open master FX to see the same chain on the left as on a track. Loudness, peak, 
 
 Each floating FX chain stays with the track, input, take or master you opened it from. Click FX again to bring that chain forward. You can keep several chains open at the same time.
 
-Audio runs down the canvas. Drag an effect onto a cable to put it in series or onto another effect for parallel processing. Hold Ctrl to copy. The cables show live samples from the watched chain, including channel mapping and compensation delays. Click a node to edit it, or double-click to open its own window.
+Audio flows from Input at the top to Output at the bottom. Click a block to edit it or double-click to open its own window. Cables display signed peaks traveling toward the next effect. Red marks peaks at or above 0 dBFS after cable gain. During playback and recording, hover over a cable to reveal its **+** control.
+
+| To do this | Use this control |
+| --- | --- |
+| Add an effect after the entire mix | **+ Add** |
+| Insert on one connection | Click the cable's **+** |
+| Insert before a split | Click the output pin of the effect feeding the split |
+| Add a lane that rejoins the same destination | Hover over the effect or focus it with the keyboard, then choose **Add parallel effect** |
+| Close a lane | Remove its last effect with **×** |
+| Move an effect | Drag it onto a cable for series or another effect for parallel. Hold Ctrl to copy |
+| Add a connection | Drag an output pin to another block or Output |
+| Change the destination | Drag a cable's **+** to a different block or right-click it and choose **Move connection to** |
 
 In the FX picker, use the instance count to find where a plugin is used. Recent external plugins appear first when the picker is empty. Searching groups VST3, CLAP and VST2 results in that order. The scan cache, recent plugins and recent projects are stored separately in `plugins.yaml`, `recent-plugins.yaml` and `recents.yaml`.
 

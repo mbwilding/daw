@@ -1163,9 +1163,11 @@ The Track menu, then:
 
 ### Effect block
 
-In the order of the FX chain menu, with what only a graph of blocks has beside it. The same commands, less the block's own, are under Track > FX > FX chain, acting on the effect the FX tab shows. On a picked block the keys the FX chain window gives them work too: Ctrl+R, Shift+A, Ctrl+S, Ctrl+Shift+C, Ctrl+C, Ctrl+X, Ctrl+V, Delete, Shift+Delete, Ctrl+B and Ctrl+Alt+B. Ctrl-dragging a block onto a cable copies it there; Enter or a double click on a container shows its effects.
+Right-click an effect to edit it. Most commands are also available under **Track > FX > FX chain**. Select a block to use its keyboard shortcuts. Double-click a container or press Enter to open it.
 
-Hover over a cable to see its controls. The inline **+** inserts an effect in series. The violet **+** splits the signal at the cable's source and sends a new path to **Out**, leaving the original path intact. To mix back in before the next effect, right-click the block and choose **Add FX in parallel with this**.
+Click **+** on a cable to insert an effect on that connection. Click the output pin on a block to insert before all outgoing paths split. Use **Add parallel effect** to create a lane that shares the selected effect's input and destination. Removing the last effect in a parallel lane closes the lane.
+
+Drag an output pin onto another effect to add a connection. Drag the cable's **+** or its receiving end to move the connection. Right-click the cable control to choose **Move connection to**, adjust its channels, change its level where supported or remove the connection.
 
 | Item | Cmd |
 | --- | --- |
@@ -1176,10 +1178,10 @@ Hover over a cable to see its controls. The inline **+** inserts an effect in se
 | Show container contents (containers) | `fx-container-open` |
 | Move FX out of container (containers) | `fx-container-unwrap` |
 | Back to the chain around this container (inside one) | `fx-container-up` |
-| Duplicate beside | `duplicate` (local) |
-| Add FX in parallel with this… | `parallel` (local) |
-| Send this to a new parallel path… | `split-off` (local) |
-| Hear only the first cable (where cables merge) | `unmerge` (local) |
+| Duplicate in parallel | `duplicate` (local) |
+| Add parallel effect… | `parallel` (local) |
+| Send through new FX to output… | `split-off` (local) |
+| Keep only the first input (where cables merge) | `unmerge` (local) |
 | FX chains > Load FX chain… | `fx-chain-load` |
 | FX chains > Load default track FX chain | `fx-chain-load-default` |
 | FX chains > Show FX chain path in explorer/finder | `fx-chain-folder` |

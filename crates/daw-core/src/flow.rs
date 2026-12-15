@@ -187,7 +187,7 @@ fn cable(chain: &[FxSlot], from: From, to: Option<usize>) -> Option<Link> {
     }
 }
 
-fn can_connect(chain: &[FxSlot], from: From, to: usize) -> bool {
+pub fn can_connect(chain: &[FxSlot], from: From, to: usize) -> bool {
     to < chain.len() && cable(chain, from, Some(to)).is_none() && match from {
         From::Input => true,
         From::Slot(k) => k < chain.len() && k != to && !reaches(chain, to, k),
@@ -324,6 +324,51 @@ pub fn insert_chain(chain: &mut Vec<FxSlot>, focus: Option<usize>, mut incoming:
     chain.iter().position(|s| s.id == last)
 }
 
+/// Insert before the signal splits. Keep every existing destination and
+/// its gain and channel map downstream of the new effect.
+pub fn insert_after(chain: &mut Vec<FxSlot>, from: From, mut slot: FxSlot) -> usize {
+    spell(chain);
+    let source = id_of(chain, from);
+    let id = crate::container::walk(chain).map(|s| s.id).max().unwrap_or(0) + 1;
+    slot.id = id;
+    slot.inputs = vec![Link::new(source)];
+    slot.out = false;
+    let at = match from {
+        From::Input => 0,
+        From::Slot(k) => {
+            slot.out = std::mem::take(&mut chain[k].out);
+            slot.out_chans = chain[k].out_chans.take();
+            k + 1
+        }
+    };
+    for dest in &mut chain[at..] {
+        for link in dest.inputs.iter_mut().filter(|l| l.from == source) {
+            link.from = id;
+        }
+    }
+    chain.insert(at, slot);
+    settle(chain);
+    at
+}
+
+/// Place an effect after the complete mix, including all parallel outputs.
+pub fn append_effect(chain: &mut Vec<FxSlot>, mut slot: FxSlot) -> usize {
+    let at = chain.len();
+    if !is_plain(chain) {
+        spell(chain);
+        slot.inputs.clear();
+        for (end, s) in outputs(chain).into_iter().zip(chain.iter_mut()) {
+            if end {
+                slot.inputs.push(Link { from: s.id, gain_db: 0., chans: s.out_chans.take() });
+                s.out = false;
+            }
+        }
+    }
+    chain.push(slot);
+    if !is_plain(chain) { settle(chain); }
+    at
+}
+
 /// Put `slot` on the wire from `from` into `to` (the output with `None`), and return its index.
 pub fn insert(chain: &mut Vec<FxSlot>, from: From, to: Option<usize>, mut slot: FxSlot) -> usize {
     spell(chain);
@@ -389,25 +434,20 @@ pub fn beside(chain: &mut Vec<FxSlot>, k: usize, mut slot: FxSlot) -> usize {
     chain.iter().position(|s| s.id == id).unwrap_or(0)
 }
 
-/// Take slot `k` out, the slots that heard it hearing what it heard instead.
+/// Close a serial gap, but never add a second, dry copy of a signal
+/// that already reaches the same destination through a surviving lane.
 pub fn remove(chain: &mut Vec<FxSlot>, k: usize) -> Option<FxSlot> {
-    detach(chain, k, false)
-}
-
-fn detach(chain: &mut Vec<FxSlot>, k: usize, moving: bool) -> Option<FxSlot> {
     if k >= chain.len() { return None; }
     spell(chain);
     let was_out = outputs(chain)[k];
     let gone = chain.remove(k);
-    // A move off a parallel path should not introduce a dry feed at a
-    // merge where that signal still arrives via another path.
+    // Inputs are explicit and topologically ordered here. Follow remaining
+    // paths before reconnecting any children of the deleted slot.
     let mut alternate = std::collections::HashSet::new();
-    if moving {
-        for input in &gone.inputs {
-            for s in chain.iter() {
-                if s.inputs.iter().any(|l| l.from == input.from || alternate.contains(&(input.from, l.from))) {
-                    alternate.insert((input.from, s.id));
-                }
+    for input in &gone.inputs {
+        for s in chain.iter() {
+            if s.inputs.iter().any(|l| l.from == input.from || alternate.contains(&(input.from, l.from))) {
+                alternate.insert((input.from, s.id));
             }
         }
     }
@@ -464,7 +504,7 @@ pub fn shift_parallel(chain: &mut Vec<FxSlot>, k: usize, target: From, rejoin: b
         From::Input => None,
         From::Slot(j) => Some(chain.get(j)?.id),
     };
-    let slot = detach(chain, k, true)?;
+    let slot = remove(chain, k)?;
     let id = slot.id;
     let from = target_id.unwrap_or(INPUT);
     let old_link = slot.inputs.iter().find(|l| l.from == from).cloned();
@@ -490,7 +530,7 @@ pub fn shift(chain: &mut Vec<FxSlot>, k: usize, from: From, to: Option<usize>) -
     FxSlot::number(chain);
     let id = chain[k].id;
     let (from_id, to_id) = (id_of(chain, from), to.map(|t| chain[t].id));
-    let slot = detach(chain, k, true)?;
+    let slot = remove(chain, k)?;
     let find = |chain: &[FxSlot], id: u32| if id == INPUT { Some(From::Input) } else { chain.iter().position(|s| s.id == id).map(From::Slot) };
     let from = find(chain, from_id)?;
     let to = match to_id {
@@ -627,7 +667,7 @@ mod tests {
     }
 
     #[test]
-    fn removing_a_slot_hands_what_it_heard_to_what_heard_it() {
+    fn removing_a_parallel_lane_preserves_only_the_surviving_path() {
         let mut chain = vec![slot("Gate"), slot("Saturation"), slot("EQ")];
         branch(&mut chain, From::Slot(0), slot("Delay"));
         let eq = chain.iter().position(|s| s.name == "EQ").unwrap();
@@ -636,12 +676,39 @@ mod tests {
         let sat = chain.iter().position(|s| s.name == "Saturation").unwrap();
         remove(&mut chain, sat);
         let eq = chain.iter().position(|s| s.name == "EQ").unwrap();
-        assert_eq!(heard(&chain, eq), ["Gate", "Delay"]);
+        assert_eq!(heard(&chain, eq), ["Delay"]);
         let gate = chain.iter().position(|s| s.name == "Gate").unwrap();
         remove(&mut chain, gate);
         assert_eq!(heard(&chain, 0), ["in"]);
         let eq = chain.iter().position(|s| s.name == "EQ").unwrap();
-        assert_eq!(heard(&chain, eq), ["in", "Delay"]);
+        assert_eq!(heard(&chain, eq), ["Delay"]);
+    }
+
+    #[test]
+    fn deleting_either_parallel_lane_restores_the_serial_path() {
+        for k in 0..3 {
+            for remove_original in [false, true] {
+                let mut chain = vec![slot("EQ"), slot("Gate"), slot("Delay")];
+                let added = beside(&mut chain, k, slot("Reverb"));
+                remove(&mut chain, if remove_original { k } else { added });
+                assert!(is_plain(&chain), "parallel at {k}, remove original {remove_original}");
+                assert_eq!(outputs(&chain), [false, false, true]);
+            }
+        }
+    }
+
+    #[test]
+    fn inserting_before_a_split_and_after_a_mix_keeps_both_lanes() {
+        let mut chain = vec![slot("EQ"), slot("Gate")];
+        beside(&mut chain, 1, slot("Delay"));
+        set_gain(&mut chain, From::Slot(0), 2, -6.);
+        insert_after(&mut chain, From::Slot(0), slot("Amp"));
+        assert_eq!(heard(&chain, 2), ["Amp"]);
+        assert_eq!(heard(&chain, 3), ["Amp"]);
+        assert_eq!(sources(&chain, 3).next().unwrap().1.gain_db, -6.);
+        let end = append_effect(&mut chain, slot("Limiter"));
+        assert_eq!(heard(&chain, end), ["Gate", "Delay"]);
+        assert_eq!(outputs(&chain), [false, false, false, false, true]);
     }
 
     #[test]

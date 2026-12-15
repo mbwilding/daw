@@ -1,7 +1,7 @@
 // Signed samples from the watched cable. Params 1 and 2 hold the curve,
-// 3 holds height, distance offset, total length and gain, 4..11 the audio.
-fn amplitude(i: i32) -> f32 {
-    let v = u_rune.params[4 + i / 4][i % 4] * u_rune.params[3].w;
+// 3 holds height, distance offset and total length. Params 4..11 are
+// post-gain signed peaks, 12 is the fractional bin time, 13 the clip color.
+fn amplitude(v: f32) -> f32 {
     return 18.0 * sign(v) * sqrt(min(1.0, abs(v)));
 }
 
@@ -44,15 +44,20 @@ fn fs_main(in: RuneShaderIn) -> @location(0) vec4<f32> {
     }
     if (at <= 0.0 || at >= run) { return vec4<f32>(0.0); }
     let total = max(1.0, u_rune.params[3].z);
-    let sample_pos = clamp((at / px + u_rune.params[3].y) * 31.0 / total, 0.0, 31.0);
+    let distance = (at / px + u_rune.params[3].y) / total;
+    let sample_pos = clamp(1.0 + 30.0 * distance - u_rune.params[12].x, 0.0, 31.0);
     let i = min(i32(sample_pos), 30);
-    let start = amplitude(i);
-    let end = amplitude(i + 1);
+    let first = u_rune.params[4 + i / 4][i % 4];
+    let last = u_rune.params[4 + (i + 1) / 4][(i + 1) % 4];
+    let start = amplitude(first);
+    let end = amplitude(last);
     let wave = mix(start, end, sample_pos - f32(i));
     let width = min(5.0, 1.0 + abs(end - start) * 15.5 / total);
     let y = side / px;
     let edge = 1.0 - smoothstep(width - 0.7, width + 0.7, abs(y - wave));
     let fill = 1.0 - smoothstep(0.0, 1.0, abs(y - wave * 0.5) - abs(wave) * 0.5);
     let alpha = max(edge, 0.4 * fill) * color.a;
-    return vec4<f32>(color.rgb * alpha, alpha);
+    // Color only the segment containing a full-scale peak as it moves.
+    let ink = select(color.rgb, u_rune.params[13].rgb, max(abs(first), abs(last)) >= 1.0);
+    return vec4<f32>(ink * alpha, alpha);
 }
