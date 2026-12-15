@@ -863,7 +863,7 @@ fn strip(s: &State, spec: StripSpec, g: Geo) -> El {
             .center()
             .child(kit::pan_knob(&g.part("pan", &key), pan, color, &format!("{name} pan"), move |s: &mut State, pan, gst| s.gesture("Pan", pan_edit(id, pan), gst)).on_wheel(move |s: &mut State, e: rune_ui::WheelEvent, _| super::strip::knob_wheel(s, MCP_WHEEL, None, crate::track_selection::Control::Pan, &e)))
             .children((width >= 128.).then(|| text(kit::pan_text(pan)).font(MONO).color(TEXT_2()).w(30.0)))
-            .child(kit::chip(&g.key("master-fx"), "FX", !fx.is_empty() && !s.project.master.fx_bypass, CYAN(), "Open master FX or add the first effect", 28.)
+            .child(super::fx_chain::fx_button(&g.key("master-fx"), fx, s.project.master.fx_bypass, "Open master FX or add the first effect", 28.)
                 .on_press(|s: &mut State, tx: &mut Tx| s.open_chain_button(None, true, tx))
                 .on_secondary_press(|s: &mut State, _, tx| s.open_chain_button(None, false, tx))),
     };
@@ -1254,9 +1254,16 @@ BYPASS 0 0 0
         assert_eq!(rt.state.project.tracks[0].fx, original);
         assert!(rt.state.project.master.fx[0].bypass);
         let chain_key = format!("dock-inserts-power-{}", rt.state.project.tracks[0].id.0);
+        let power = |rt: &rune_ui::Runtime<State>| {
+            rt.elements().into_iter().find(|e| e.key.as_deref() == Some(&chain_key)).unwrap()
+        };
+        let active = power(&rt);
         crate::cursor::click_with(&mut rt, chain_key.as_str(), Default::default(), &mut time);
         assert!(rt.state.project.tracks[0].fx_bypass);
         assert_eq!(rt.state.project.tracks[0].fx, original);
+        let bypassed = power(&rt);
+        assert_eq!(active.rect, bypassed.rect);
+        assert_ne!(active.border_color, bypassed.border_color);
         crate::cursor::click_with(&mut rt, chain_key.as_str(), Default::default(), &mut time);
         assert!(!rt.state.project.tracks[0].fx_bypass);
         assert_eq!(rt.state.project.tracks[0].fx, original);

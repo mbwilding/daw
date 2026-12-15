@@ -389,12 +389,32 @@ pub(super) fn toggle_chain(s: &mut State, owner: Option<TrackId>) {
     }
 }
 
+/// Keep a bypassed chain distinct from an empty slot even at the smallest
+/// strip width. The outline also distinguishes it from a filled active chip.
+fn bypassed_face(key: &str, width: f32) -> El {
+    row().key(key).size(width, 24.).center().radius(6.)
+        .fill(AMBER().alpha(0.08)).border(1., AMBER().alpha(0.65))
+        .hover_fill(AMBER().alpha(0.18)).focusable(true).press_on_return()
+}
+
+pub(super) fn fx_button(key: &str, fx: &[FxSlot], bypass: bool, help: impl Into<std::borrow::Cow<'static, str>>, width: f32) -> El {
+    let help = help.into();
+    if bypass && !fx.is_empty() {
+        return bypassed_face(key, width).role("button")
+            .label("Open bypassed FX chain").help(format!("FX chain bypassed. {help}"))
+            .child(text("FX").font(MONO).color(AMBER_TEXT()));
+    }
+    crate::kit::chip(key, "FX", !fx.is_empty(), CYAN(), help, width).role("button")
+        .opacity(if !fx.is_empty() && fx.iter().all(|f| f.bypass) { 0.5 } else { 1. })
+}
+
 pub(super) fn strip_power(owner: Option<TrackId>, bypass: bool, empty: bool) -> El {
-    let help = if owner.is_some() { "Toggle track FX. Ctrl-click for all track chains" } else { "Toggle master FX" };
+    let label = if empty { "No effects in this chain" } else if bypass { "Enable bypassed FX chain" } else { "Bypass FX chain" };
+    let help = if owner.is_some() { format!("{label}. Ctrl-click for all track chains") } else { label.to_owned() };
     row().key(format!("strip-fx-power-{}", owner.map_or(0, |id| id.0)))
         .size(20.0, 22.0).center().radius(5.0).hover_fill(fg(0.08))
-        .role("switch").label(if bypass { "Enable FX chain" } else { "Bypass FX chain" }).help(help)
-        .child(super::fx_kit::power_light(!empty && !bypass, TEAL()))
+        .role("switch").label(label).checked(!empty && !bypass).help(help)
+        .child(super::fx_kit::power_light(!empty, if bypass { AMBER() } else { TEAL() }))
         .on_press(move |s: &mut State, tx: &mut rune_ui::Tx| {
             if let Some(id) = owner {
                 if !empty || tx.mods().cmd { s.toggle_track_chains(id, tx.mods().cmd); }
@@ -413,10 +433,10 @@ pub(super) fn rack_switch(s: &State, owner: Option<TrackId>) -> Option<El> {
     } else {
         ("All FX", TEAL(), "Bypass the entire FX chain without changing individual plugins")
     };
-    Some(row().key("fx-chain-power").size(92., 25.).radius(6.).gap(8.).center()
+    Some(row().key("fx-chain-power").size(92., 25.).radius(6.).pl(10.).gap(8.).center_y()
         .fill(accent.alpha(0.10)).border(1., accent.alpha(0.34)).hover_fill(accent.alpha(0.19))
         .role("switch").checked(!bypass).focusable(true).press_on_return().label("All FX").help(hint)
-        .child(super::fx_kit::power_light(true, accent))
+        .child(super::fx_kit::power_light(true, accent).key("fx-chain-light"))
         .child(text(label).font(SMALL).color(accent_text(accent)))
         .on_press(move |s: &mut State| toggle_chain(s, owner)))
 }
@@ -429,10 +449,12 @@ pub fn chain_switch(s: &State, owner: Option<TrackId>, key: &str) -> Option<El> 
     } else {
         ("FX chain on", "Bypass the entire chain without changing individual inserts")
     };
-    Some(row().key(key.to_owned()).size(48.0, 22.0).center().gap(6.0).radius(6.0).hover_fill(fg(0.08))
-        .role("switch").focusable(true).label(label).help(help)
-        .child(super::fx_kit::power_light(!bypass, TEAL()))
-        .child(text("FX").font(TINY).color(if bypass { FAINT() } else { TEXT() }))
+    let face = if bypass { bypassed_face(key, 48.) } else {
+        row().key(key).w(48.).center().radius(6.).hover_fill(fg(0.08)).focusable(true).press_on_return()
+    };
+    Some(face.h(22.).gap(6.).role("switch").checked(!bypass).label(label).help(help)
+        .child(super::fx_kit::power_light(true, if bypass { AMBER() } else { TEAL() }))
+        .child(text("FX").font(TINY).color(if bypass { AMBER_TEXT() } else { TEXT() }))
         .on_press(move |s: &mut State| toggle_chain(s, owner)))
 }
 

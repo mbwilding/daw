@@ -1091,8 +1091,7 @@ fn header(s: &State, t: &Track, info: RowInfo, indent: f32) -> El {
         .child(auto_chip_for(s, Some(t.id), &t.name, t.auto_mode, t.show_automation).w(button))
         .child(super::fx_chain::strip_power(Some(id), t.fx_bypass, t.fx.is_empty()).w(if depth == 0 { 20. } else { 16. }))
         .child(
-            chip(&format!("fx-{}", id.0), "FX", !t.fx.is_empty() && !t.fx_bypass, CYAN(), format!("{} FX: open the chain or add the first effect, right click for the chain, Ctrl click to bypass it, Alt click to clear it, drag onto another track to copy it (Shift to move)", t.name), if depth == 0 { 30. } else { 24. })
-                .opacity(if !t.fx.is_empty() && t.fx.iter().all(|f| f.bypass) { 0.5 } else { 1.0 })
+            super::fx_chain::fx_button(&format!("fx-{}", id.0), &t.fx, t.fx_bypass, format!("{} FX: open the chain or add the first effect, right click for the chain, Ctrl click to bypass it, Alt click to clear it, drag onto another track to copy it (Shift to move)", t.name), if depth == 0 { 30. } else { 24. })
                 .on_press(move |s: &mut State, tx: &mut Tx| {
                     let m = tx.mods();
                     if m.alt {

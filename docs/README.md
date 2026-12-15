@@ -245,7 +245,7 @@ Audio clips reference their original files. Keep those files available. Copy rel
 
 ## Comparing effects
 
-Click the power dot beside FX to bypass or restore a track or master chain. Individual insert switches keep their states. Ctrl-click a track power dot to apply the same state to all regular track chains. In Performance, expand a track and click an effect to open its editor while keeping the meters visible.
+A gray **FX** button means the chain is empty. A teal dot and blue **FX** button mean the chain is on. An amber dot and outlined **FX** button mean the plugins are still there and the chain is bypassed. Click the dot to bypass or restore the chain. Individual insert switches keep their states. Ctrl-click a track power dot to apply the same state to all regular track chains. In Performance, expand a track and click an effect to open its editor while keeping the meters visible.
 
 ## Item names
 

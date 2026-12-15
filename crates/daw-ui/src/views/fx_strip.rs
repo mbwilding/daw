@@ -105,11 +105,12 @@ mod tests {
             rt.frame(t);
             let has = |rt: &rune_ui::Runtime<State>, key: &str| rt.elements().iter().any(|e| e.key.as_deref() == Some(key));
             let positions = |rt: &rune_ui::Runtime<State>| {
-                ["fx-chain-power", "blocks-in", "block-0", "block-1", "block-2", "blocks-out"].map(|key| rect(rt, key))
+                ["fx-chain-power", "fx-chain-light", "blocks-in", "block-0", "block-1", "block-2", "blocks-out"].map(|key| rect(rt, key))
             };
             let original = positions(&rt);
             let [x, y, w, h] = rect(&rt, "fx-rack-header");
             let [tx, ty, tw, th] = original[0];
+            assert!((original[1][0] - tx - 10.).abs() <= 1., "power light must have a fixed left inset");
             assert!(tx >= x && tx+tw <= x+w+1. && ty >= y && ty+th <= y+h+1.);
             assert!(!has(&rt, "fx-editor-bypass") && has(&rt, "fx-insert-power"));
             assert!(!has(&rt, "fx-chain-enable") && has(&rt, "block-meter-0") && !has(&rt, "block-meter-1"));

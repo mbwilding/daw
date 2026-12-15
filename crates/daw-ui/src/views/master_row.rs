@@ -63,7 +63,7 @@ fn header(s: &State) -> El {
         .child(super::strip::master_buttons(s, &|k| format!("arrange-{k}"), 86.0))
         .child(super::arrange::auto_chip_for(s, None, "master", m.auto_mode, m.show_automation))
         .child(super::fx_chain::strip_power(None, m.fx_bypass, m.fx.is_empty()))
-        .child(chip("fx-master-row", "FX", !m.fx.is_empty() && !m.fx_bypass, CYAN(), "Open master FX or add the first effect", 28.0)
+        .child(super::fx_chain::fx_button("fx-master-row", &m.fx, m.fx_bypass, "Open master FX or add the first effect", 28.0)
             .on_press(|s: &mut State, tx: &mut rune_ui::Tx| s.open_chain_button(None, true, tx))
             .on_secondary_press(|s: &mut State, _, tx| s.open_chain_button(None, false, tx)))
         .child(
@@ -131,16 +131,29 @@ mod tests {
         let id = s.project.tracks[0].id;
         s.add_fx(Some(id), "EQ");
         s.add_fx(None, "Compressor");
+        s.add_track();
+        let empty = format!("fx-{}", s.project.tracks[1].id.0);
         let mut rt = crate::cursor::window(s);
+        let button = |rt: &rune_ui::Runtime<State>, key: &str| {
+            rt.elements().into_iter().find(|e| e.key.as_deref() == Some(key)).unwrap()
+        };
         for (k, suffix) in [0, id.0].into_iter().enumerate() {
             let key = format!("strip-fx-power-{suffix}");
             let fx = if k == 0 { "fx-master-row".to_string() } else { format!("fx-{suffix}") };
             let dot = crate::cursor::rect(&rt, &key);
-            assert!(dot[0] + dot[2] <= crate::cursor::rect(&rt, &fx)[0]);
+            let active = button(&rt, &fx);
+            assert!(dot[0] + dot[2] <= active.rect[0]);
             let (x, y) = crate::cursor::middle(&rt, &key);
             click(&mut rt, [x, y], 1.0 + k as f64);
             assert!(rt.state.project.master.fx_bypass);
             assert_eq!(rt.state.project.tracks[0].fx_bypass, k == 1);
+            rt.frame(0.6);
+            let bypassed = button(&rt, &fx);
+            assert_eq!(dot, crate::cursor::rect(&rt, &key));
+            assert_eq!(active.rect, bypassed.rect);
+            assert_ne!(active.fill, bypassed.fill);
+            assert_ne!(button(&rt, &empty).border_color, bypassed.border_color);
+            assert_eq!(bypassed.label.as_deref(), Some("Open bypassed FX chain"));
         }
     }
 
