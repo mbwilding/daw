@@ -12,7 +12,7 @@
 
 ## Try the demo
 
-[Listen to the demo (MP3)](demo/daw.mp3) or open [demo/daw.daw](demo/daw.daw) from this checkout and press **Space**. On **Arp**, look for the pan envelope beneath the teal audio and blue MIDI clips. Follow the [174 BPM drum and bass session](demo/README.md) through two drops, with editable synth drums, a distorted Reese bass and kick-driven dynamic EQ. All instruments and effects are built in.
+[Listen to the demo (MP3)](demo/daw.mp3) or open [demo/daw.daw](demo/daw.daw) from this checkout and press **Space**. On **Arp**, look for the pan envelope beneath the teal audio and blue MIDI clips. Explore the [168 BPM synth-pop session](demo/README.md) to hear how the hook changes over a pulsing bass line, editable synth drums and kick-driven dynamic EQ. All instruments and effects are built in.
 
 ## Explore the workstation
 
