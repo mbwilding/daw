@@ -330,6 +330,7 @@ fn workspace(s: &State) -> Vec<Row> {
         rows.push(toggle("toggle-browser", "Show the media browser sidebar", !s.browser_folded()));
         rows.push(toggle("toggle-dock", "Show the bottom panel", s.bottom_visible()));
     }
+    rows.push(toggle("toolbar-pin", "Pin top toolbar", !settings.hide_toolbar));
     rows.extend(Edge::ALL.into_iter().map(|edge| pin_edge(s, edge)));
     rows.push(Row::Group("Panel docking"));
     rows.extend(Panel::ALL.into_iter().filter(|&p| s.panel_offered(p)).map(|p| placement(s, p)));
@@ -795,6 +796,7 @@ fn matches(page: &Page, group: &str, row: &Row, query: &str) -> bool {
             else { "auto hide auto-hide autohide unpin hover reveal preview show docked sidebar" }
         }
         Row::Toggle { id, .. } if id == "master-pin" => "sticky keep visible fixed lock mixer unpin",
+        Row::Toggle { id, .. } if id == "toolbar-pin" => "auto hide top panel transport project tabs unpin hover full arranger",
         Row::Choice { title, .. } if title == "Left sidebar width" => "browser media left panel resize splitter divider horizontal automatic",
         Row::Choice { title, .. } if title == "Right sidebar width" => "performance right panel resize splitter divider horizontal automatic cpu dsp",
         Row::Choice { title, .. } if title == "Dock Media" => "media browser location placement sidebar move tabs pop out undock",
@@ -1201,7 +1203,7 @@ mod tests {
             master_output_pairs => "default master outputs",
             collab => "host session", default_track_fx => "default fx chain", record => "guitar timing",
             theme => "theme", ui_scale => "interface size", effects => "blur", palette => "colors file",
-            ambient => "ambient", hide_browser => "browser", auto_audition => "auto audition media", favorite_folders => "favorite media folder", hide_track_colors => "track color palette",
+            ambient => "ambient", hide_browser => "browser", hide_toolbar => "pin top toolbar", auto_audition => "auto audition media", favorite_folders => "favorite media folder", hide_track_colors => "track color palette",
             parent_colors => "parent colors", clip_shine => "clip shine", hide_dock => "bottom panel", panels_in_windows => "separate windows", docking => "dock analyzer bottom", master_wave_seconds => "waveform duration",
             master_wave_mono => "waveform mono", plain_waveform => "waveform frequency",
             plain_stereo_image => "stereo image frequency", tuner_input => "tuner input", tuner_enabled => "tuner off",
@@ -1392,6 +1394,7 @@ mod tests {
     fn search_toggles_master_and_edge_pins() {
         for (query, key, edge) in [
             ("pin master", "pref-master-pin", None),
+            ("auto hide top", "pref-toolbar-pin", None),
             ("pin performance", "pref-edge-pin-right", Some(Edge::Right)),
             ("auto hide media", "pref-edge-pin-left", Some(Edge::Left)),
             ("pin bottom", "pref-edge-pin-bottom", Some(Edge::Bottom)),
@@ -1404,7 +1407,9 @@ mod tests {
             let mut t = 0.2;
             for off in [true, false] {
                 crate::cursor::click_with(&mut rt, key, Default::default(), &mut t);
-                assert_eq!(edge.map_or(rt.state.settings.scroll_master, |e| !rt.state.edge_pinned(e)), off);
+                let hidden = if key == "pref-toolbar-pin" { rt.state.settings.hide_toolbar }
+                    else { edge.map_or(rt.state.settings.scroll_master, |e| !rt.state.edge_pinned(e)) };
+                assert_eq!(hidden, off);
             }
         }
     }

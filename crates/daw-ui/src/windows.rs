@@ -367,6 +367,7 @@ impl State {
             hide_performance: self.settings.hide_performance,
             hide_dock: self.settings.hide_dock,
             hide_browser: self.settings.hide_browser,
+            hide_toolbar: self.settings.hide_toolbar,
             show_tempo: self.settings.show_tempo,
             floating: self.settings.floating.clone(),
             frames: self.settings.frames.iter().filter(|(p, _)| self.settings.floating.contains(p)).map(|(p, f)| (*p, *f)).collect(),
@@ -430,6 +431,8 @@ impl State {
         self.dock = if self.is_floating(layout.dock) { self.docked_panels().first().copied().unwrap_or(layout.dock) } else { layout.dock };
         self.settings.hide_dock = layout.hide_dock;
         self.settings.hide_browser = layout.hide_browser;
+        self.settings.hide_toolbar = layout.hide_toolbar;
+        self.edges = Default::default();
         self.settings.show_tempo = layout.show_tempo;
         self.settings.sizes = layout.sizes.clone();
         if let (Some(f), Some(h), Some(tx)) = (layout.main.filter(on_screen), main_handle(), tx) {

@@ -107,6 +107,8 @@ The **DSP** percentage measures how much of the time available for each audio bl
 
 Use **Panels** to move any tool to the left, right, bottom, or a floating window. Tools sharing an edge appear as tabs. Click a tab to switch tools. Drag a tab or panel title to a highlighted edge to move it, or release in the center to cancel. Right-click for placement options. Media starts on the left, Performance on the right, and Mixer at the bottom. All three start pinned. On narrow displays, the most recently selected side takes priority when both cannot fit.
 
+The pin beside **Panels** hides the toolbar and project tabs together. Hover at the top to reveal them, or search settings for **Pin top toolbar**. The toolbar stays on the top edge. Saved layouts remember this choice.
+
 Click the pin to auto-hide a group. Hover near that edge to preview it over the workspace. Move away to dismiss it or click the pin again to keep the group visible. The bottom mixer has its pin and placement arrow on the right. When Mixer is the only bottom tab, drag the arrow to move it. Ctrl+M toggles the mixer. Alt+D toggles the bottom dock. Save or reset panel positions and sizes in **View → Layouts**. Turn off **View → Open tools in separate windows** for the shared bottom tab bar.
 
 The separate pin on the master strip keeps it visible when you scroll the mixer. The master starts on the left. Change either setting under **View → Mixer**. Turn on **Center mixer strips when they fit** to center short rows. Wider rows stay left-aligned.

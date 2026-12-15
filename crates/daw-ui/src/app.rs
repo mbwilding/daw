@@ -2533,7 +2533,9 @@ pub(crate) fn view(s: &State, cx: &mut Cx<State>) -> El {
     }
     let chrome = cx.chrome_insets();
     let caption = (cfg!(windows) && !cx.is_full_screen() && (windowed() || chrome.height > 0.) && chrome.trailing == 0. && chrome.leading == 0.).then(|| cx.is_maximized());
-    if (caption.is_some() || chrome.height > 0.0) && let Some([_, height]) = cx.layout_size("toolbar-head") {
+    if s.settings.hide_toolbar && !s.edges.top {
+        cx.titlebar_height(0.);
+    } else if (caption.is_some() || chrome.height > 0.0) && let Some([_, height]) = cx.layout_size("toolbar-head") {
         cx.titlebar_height(height * s.settings.ui_zoom());
     }
     let sizes = views::Sizes {

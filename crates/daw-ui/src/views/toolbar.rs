@@ -339,7 +339,10 @@ fn editing_tools(s: &State, pad: f32) -> El {
             .child(crate::tighten::panel_button(s)))
         .children((!colors).then(|| el().grow(1.0)))
         .children(colors.then(|| super::track_colors::view(s).cache()))
-        .children(detached.then(|| row().pb(6.).child(super::edges::menu())))
+        .child(row().pb(6.).gap(4.).children(detached.then(super::edges::menu))
+            .child(crate::kit::icon_button("toolbar-pin", crate::kit::icon::PIN, [24.; 2], (!s.settings.hide_toolbar).then_some(CYAN()),
+                if s.settings.hide_toolbar { "Keep the toolbar open" } else { "Unpin and auto-hide the toolbar" })
+                .on_press(|s: &mut State| { menus::run(s, menus::Cmd::ToolbarPin); })))
 }
 
 pub fn view(s: &State, total: f32, chrome: rune_ui::ChromeInsets, menu_width: Option<f32>, maximized: Option<bool>) -> El {

@@ -756,6 +756,7 @@ pub enum Cmd {
     FxChainWidth(Option<u16>),
     BrowserWidth(Option<u16>),
     EdgePin(Edge),
+    ToolbarPin,
     PerformanceWidth(Option<u16>),
     CloseAfterRender,
     LockPreset(bool),
@@ -1337,6 +1338,7 @@ impl Cmd {
             "master-left" => Cmd::MasterLeft,
             "mixer-center" => Cmd::MixerCenter,
             "master-pin" => Cmd::MasterPin,
+            "toolbar-pin" => Cmd::ToolbarPin,
             "mixer-routing" => Cmd::MixerRouting,
             "show-all-tracks" => Cmd::ShowAllTracks,
             "group-new" => Cmd::NewGroup,
@@ -1918,6 +1920,11 @@ pub fn run(s: &mut State, cmd: Cmd) -> Ran {
             s.save_settings();
         }
         Cmd::EdgePin(edge) => s.set_edge_pinned(edge, !s.edge_pinned(edge)),
+        Cmd::ToolbarPin => {
+            s.settings.hide_toolbar = !s.settings.hide_toolbar;
+            s.edges = Default::default();
+            s.save_settings();
+        }
         Cmd::Place(p, edge) => return Ran::Ui(Ui::Place(p, edge)),
         Cmd::PerformanceWidth(width) => super::performance::set_width(s, width.map(f32::from)),
         Cmd::FxChainWidth(width) => {

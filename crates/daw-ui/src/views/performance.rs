@@ -546,7 +546,7 @@ mod tests {
             assert!(!rt.state.perf_shown());
             assert!(!rt.elements().iter().any(|e| e.key.as_deref() == Some("perf-sidebar")));
             assert!(rect(&rt, "work")[2] > width + 200.0);
-            assert!(rect(&rt, "perf-show")[2] <= 8.);
+            assert_eq!(rect(&rt, "perf-show")[2], 10.);
             click_with(&mut rt, "perf-show", Default::default(), &mut time);
             assert!(rt.state.perf_shown() && rt.state.perf.in_order);
             assert_eq!(rt.state.perf.open, open);

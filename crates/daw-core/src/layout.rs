@@ -243,6 +243,8 @@ pub struct Layout {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub hide_browser: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub hide_toolbar: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub show_tempo: bool,
     /// Panels in windows of their own.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]

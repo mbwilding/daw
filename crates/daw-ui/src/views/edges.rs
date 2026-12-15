@@ -47,6 +47,8 @@ fn pin(s: &mut State, edge: Edge) {
 
 #[derive(Default)]
 pub(crate) struct Preview {
+    pub(crate) top: bool,
+    top_pending: Option<Instant>,
     open: Option<Edge>,
     panel: Option<Dock>,
     pending: Option<(Edge, Instant)>,
@@ -62,6 +64,7 @@ impl Preview {
             self.leave = (!inside).then_some(now + CLOSE);
             if !inside { tx.wake_after(CLOSE); }
         } else if inside && !tx.is_app_dragging() {
+            self.top_pending = None;
             self.pending = Some((edge, now + OPEN));
             tx.wake_after(OPEN);
         } else if self.pending.is_some_and(|(e, _)| e == edge) {
@@ -76,9 +79,15 @@ pub(crate) fn poll(s: &mut State, tx: &mut Tx) -> bool {
         s.edges = Preview::default();
         return true;
     }
-    if s.edges.pending.is_none() && s.edges.leave.is_none() { return false; }
+    if s.edges.pending.is_none() && s.edges.top_pending.is_none() && s.edges.leave.is_none() { return false; }
+    let was_top = s.edges.top;
     let now = Instant::now();
     let busy = s.popup.is_some() || s.dialog_open() || tx.is_app_dragging() || s.resize_from.is_some();
+    if let Some(due) = s.edges.top_pending {
+        if busy || !s.settings.hide_toolbar { s.edges.top_pending = None; }
+        else if due <= now { s.edges = Preview { top: true, ..Default::default() }; }
+        else { tx.wake_after(due - now); }
+    }
     if let Some((edge, due)) = s.edges.pending {
         if busy || !hidden(s, edge) { s.edges.pending = None; }
         else if due <= now {
@@ -86,15 +95,44 @@ pub(crate) fn poll(s: &mut State, tx: &mut Tx) -> bool {
         } else { tx.wake_after(due - now); }
     }
     if let Some(due) = s.edges.leave {
+        // Focus in the browser or another panel must not hold the toolbar open.
+        let editing = if s.edges.top { s.tempo_input.is_some() } else { tx.text_focused() };
         if due > now { tx.wake_after(due - now); }
-        else if busy || (tx.text_focused()) { tx.wake_after(CLOSE); }
+        else if busy || editing { tx.wake_after(CLOSE); }
         else {
+            s.edges.top = false;
             s.edges.open = None;
             s.edges.panel = None;
             s.edges.leave = None;
         }
     }
-    before != s.edges.open
+    before != s.edges.open || was_top != s.edges.top
+}
+
+pub(super) fn workspace(s: &State, z: &Sizes, body: El) -> El {
+    let top = || col().w_full().fill(PANEL())
+        .child(super::toolbar::view(s, z.toolbar, z.chrome, z.menu_width, z.caption))
+        .children(crate::project_tabs::strip(s)).child(super::hairline());
+    let area = col().w_full().h_full();
+    if !s.settings.hide_toolbar { return area.child(top()).child(body); }
+    // Keep the ruler usable right up to its first row, even when the preview is hidden.
+    let area = area.pt(HOT).child(body);
+    let overlay = if s.edges.top {
+        top().key("toolbar-show").shadow(6., 24., SHADOW())
+    } else {
+        el().key("toolbar-show").w_full().h(HOT).role("button").label("Show toolbar")
+            .on_press(|s: &mut State| { super::menus::run(s, super::menus::Cmd::ToolbarPin); })
+    };
+    area.child(overlay.absolute(0., 0.).raise().on_hover_change(|s: &mut State, inside, tx: &mut Tx| {
+        if s.edges.top {
+            s.edges.leave = (!inside).then(|| Instant::now() + CLOSE);
+            if !inside { tx.wake_after(CLOSE); }
+        } else if inside && !tx.is_app_dragging() {
+            s.edges.pending = None;
+            s.edges.top_pending = Some(Instant::now() + OPEN);
+            tx.wake_after(OPEN);
+        } else { s.edges.top_pending = None; }
+    }))
 }
 
 pub(super) fn triggers(s: &State) -> Vec<El> {
@@ -280,6 +318,50 @@ pub(super) fn overlay(s: &State, z: &Sizes) -> Option<El> {
 mod tests {
     use super::*;
     use crate::cursor::{click_with, middle, rect};
+
+    #[test]
+    fn toolbar_previews_without_moving_the_arranger_and_repinning_restores_it() {
+        let mut rt = crate::cursor::window(State::new());
+        let mut t = 0.2;
+        rt.frame(t);
+        let original = rect(&rt, "arrange-screen");
+        click_with(&mut rt, "toolbar-pin", Default::default(), &mut t);
+        let full = rect(&rt, "arrange-screen");
+        assert!(full[3] > original[3]);
+        for pin in [false, true] {
+            let (x,y) = middle(&rt, "toolbar-show");
+            rt.pointer_move(x, y);
+            t += 0.1;
+            rt.frame(t);
+            rt.update(|s, tx| {
+                *s.edges.top_pending.as_mut().expect("hover schedules the toolbar") = Instant::now();
+                assert!(poll(s, tx));
+            });
+            t += 0.1;
+            rt.frame(t);
+            assert_eq!(rect(&rt, "arrange-screen"), full);
+            let (px,py) = middle(&rt, "toolbar-pin");
+            rt.pointer_move(px, py);
+            t += 0.1;
+            rt.frame(t);
+            assert!(rt.state.edges.top && rt.state.edges.leave.is_none());
+            if pin {
+                click_with(&mut rt, "toolbar-pin", Default::default(), &mut t);
+                assert_eq!(rect(&rt, "arrange-screen"), original);
+            } else {
+                rt.pointer_move(x, 350.);
+                t += 0.1;
+                rt.frame(t);
+                rt.update(|s, tx| {
+                    *s.edges.leave.as_mut().unwrap() = Instant::now();
+                    assert!(poll(s, tx));
+                });
+                t += 0.1;
+                rt.frame(t);
+                assert!(!rt.state.edges.top);
+            }
+        }
+    }
 
     #[test]
     fn drag_tab_between_docks_and_cancel_in_the_center() {
