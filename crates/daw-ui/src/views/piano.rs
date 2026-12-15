@@ -2432,18 +2432,15 @@ fn keys_drag(s: &mut State, d: &mut Drag) {
     }
 }
 
-/// The wheel over the roll does what it does over the arrange (see [`crate::app::Wheel::of`]):
-/// a mouse wheel zooms along time, Ctrl makes the rows taller, Alt or a sideways wheel scrolls
-/// along time and Ctrl+Alt scrolls the rows; a trackpad swipe scrolls the way it moves and
-/// Ctrl zooms. Shift with a mouse wheel changes the picked notes' velocity, as in REAPER's
-/// MIDI editor. `at` is the pointer's share of the way across, to zoom around.
+/// Share timeline navigation with the arranger. Only the plain-wheel zoom
+/// layout leaves Shift available for selected-note velocity edits.
 fn wheel(s: &mut State, e: WheelEvent, at: Option<f64>, tx: &mut Tx) -> bool {
     use crate::app::Wheel;
     let trackpad = e.precise || (cfg!(windows) && !e.notch && !e.touch);
-    if e.mods.shift && !trackpad && !s.piano.selected.is_empty() {
-        s.wheel_velocity(e.ticks.unwrap_or(e.dy / 40.0));
+    if s.settings.wheel_zooms_time && e.mods.shift && !trackpad && !s.piano.selected.is_empty() {
+        s.wheel_velocity(e.ticks.unwrap_or(e.unrouted_dy.unwrap_or(e.dy) / 40.0));
     } else {
-        match Wheel::of(e.dx, e.dy, e.mods, trackpad, false) {
+        match Wheel::timeline(&e, trackpad, false, s.settings.wheel_zooms_time) {
             Wheel::List => {
                 scroll_rows(s, e.dy);
             }
@@ -3210,6 +3207,8 @@ pub fn inline_view(s: &State, r: ItemRef, item: &Item, w: f32, h: f32, color: ru
             note_menu_at(s, at, Roll::Inline, tx);
         })
         .on_wheel(|s: &mut State, e: WheelEvent, _| {
+            // Modified navigation belongs to the enclosing arranger lane.
+            if e.mods != Default::default() || e.dx.abs() > e.dy.abs() { return false; }
             let rows = if e.dy.abs() >= INLINE_ROW { (e.dy / INLINE_ROW).round() as i32 } else { e.dy.signum() as i32 };
             s.piano.inline_low = (s.piano.inline_low as i32 + rows).clamp(0, 100) as u8;
             true
@@ -3353,9 +3352,22 @@ mod tests {
         crate::demo::items(&mut s);
         s.new_midi_item();
         let shown = |s: &State| frame(s, target(s).unwrap().1, [1000.0, 200.0]).beats;
+        s.lives.piano_size.set([1000., 200.]);
+        s.insert_note();
+        let velocity = |s: &State| target(s).unwrap().1.notes().unwrap()[0].velocity;
+        let original = velocity(&s);
         let all = shown(&s);
-        piano_wheel(&mut s, Wheel::of(0.0, 120.0, Default::default(), false, false), Some(0.75));
-        assert!(shown(&s) < all, "a mouse wheel zooms along time, as over the arrange");
+        let mut tx = Tx::default();
+        let notch = || WheelEvent::new(0., 120.).notch(true);
+        wheel(&mut s, notch(), Some(0.75), &mut tx);
+        assert_eq!(shown(&s), all);
+        wheel(&mut s, notch().mods(crate::cursor::mods(false, false, true)), Some(0.75), &mut tx);
+        assert!(shown(&s) < all, "Shift+wheel zooms even with notes selected");
+        assert_eq!(velocity(&s), original);
+        s.settings.wheel_zooms_time = true;
+        let zoomed = shown(&s);
+        wheel(&mut s, notch(), Some(0.75), &mut tx);
+        assert!(shown(&s) < zoomed);
         let rows = s.piano.row_h;
         piano_wheel(&mut s, Wheel::of(0.0, 120.0, rune_ui::Mods { cmd: true, ctrl: true, ..Default::default() }, false, false), None);
         assert!(s.piano.row_h > rows, "Ctrl makes the rows taller");

@@ -164,15 +164,10 @@ fn wheel(s: &mut State, e: WheelEvent, tx: &mut Tx, ruler: bool) -> bool {
     let ctrl = e.mods.ctrl || e.mods.cmd;
     // Shift can cause the platform to put vertical wheel notches on X.
     let dy = e.unrouted_dy.unwrap_or(e.dy);
-    let horizontal = e.unrouted_dy.is_none() && e.dx.abs() > dy.abs();
     let gesture = if !ctrl && e.mods.alt && e.mods.shift && !trackpad && dy != 0.0 {
         Wheel::Down(-dy.signum() * s.lives.rows_h.get())
-    } else if !ctrl && e.mods.alt && !e.mods.shift && horizontal && !trackpad {
-        Wheel::ZoomAcross((-e.dx * 0.004).exp())
-    } else if !ruler && !trackpad && !horizontal && !ctrl && !e.mods.alt && !e.mods.shift && !s.settings.wheel_zooms_time {
-        Wheel::Down(-e.dy)
     } else {
-        Wheel::of(e.dx, dy, e.mods, trackpad, ruler)
+        Wheel::timeline(&e, trackpad, ruler, s.settings.wheel_zooms_time)
     };
     let handled = apply_wheel(s, e.x, gesture, e.mods, tx);
     if handled {
@@ -4440,6 +4435,27 @@ mod tests {
         rt.wheel_event(WheelEvent::new(0., 120.).at(x, y).notch(true));
         rt.frame(time);
         assert!(rt.state.bars < bars);
+    }
+
+    #[test]
+    fn shift_wheel_zooms_at_the_pointer_even_when_windows_redirects_the_notch() {
+        let mut s = State::new();
+        s.add_track();
+        let track = s.project.tracks[0].id;
+        s.edit("Item", Edit::SetItems { track, items: vec![Item::audio("guitar.wav", 0., 2.)] });
+        let clip = format!("item-{}", s.project.tracks[0].items[0].id.0);
+        let mut rt = crate::cursor::window(s);
+        let lane = crate::cursor::rect(&rt, &format!("lane-{}", track.0));
+        let (x, y) = crate::cursor::middle(&rt, &clip);
+        let pos = |s: &State| s.view + f64::from((x - lane[0]) / lane[2] * s.bars);
+        let before = pos(&rt.state);
+        let bars = rt.state.bars;
+        let mut e = WheelEvent::new(120., 0.).at(x, y).mods(crate::cursor::mods(false, false, true)).notch(true);
+        e.unrouted_dy = Some(120.);
+        rt.wheel_event(e);
+        rt.frame(0.1);
+        assert!(rt.state.bars < bars);
+        assert!((pos(&rt.state) - before).abs() < 0.01);
     }
 
     #[test]

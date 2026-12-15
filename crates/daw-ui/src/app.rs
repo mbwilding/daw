@@ -506,6 +506,25 @@ pub enum Wheel {
 const NOTCH: f32 = 60.0;
 
 impl Wheel {
+    /// Resolve physical mouse notches the same way over both timeline editors.
+    /// Shift can reroute a vertical wheel to X. A real horizontal wheel has
+    /// no original Y delta and must keep panning.
+    pub fn timeline(e: &rune_ui::WheelEvent, trackpad: bool, ruler: bool, wheel_zooms_time: bool) -> Wheel {
+        let dy = e.unrouted_dy.unwrap_or(e.dy);
+        let horizontal = e.unrouted_dy.is_none() && e.dx.abs() > dy.abs();
+        let ctrl = e.mods.ctrl || e.mods.cmd;
+        if !trackpad && !ctrl {
+            if horizontal && e.mods.alt && !e.mods.shift {
+                return Wheel::ZoomAcross((-e.dx * 0.004).exp());
+            }
+            if !horizontal && !e.mods.alt && !wheel_zooms_time {
+                if e.mods.shift { return Wheel::ZoomAcross((-dy * 0.004).exp()); }
+                if !ruler { return Wheel::Down(-dy); }
+            }
+        }
+        Self::of(e.dx, dy, e.mods, trackpad, ruler)
+    }
+
     /// REAPER's defaults: the wheel zooms across, Ctrl (Cmd) makes the tracks taller, Alt
     /// scrolls across and Ctrl+Alt scrolls up and down. Shift and sideways wheels scroll across. A
     /// trackpad's two finger swipe scrolls the way it moves (over the ruler it zooms), so there

@@ -266,7 +266,7 @@ fn mouse(s: &State) -> Vec<Row> {
     let mut rows = vec![
         Row::Group("Faders and knobs"),
         toggle("wheel-adjusts", "Adjust volume, pan and effect controls with the mouse wheel or trackpad", s.settings.wheel_adjusts),
-        toggle("wheel-scrolls-tracks", "Mouse wheel scrolls tracks", !s.settings.wheel_zooms_time),
+        toggle("wheel-scrolls-tracks", "Mouse wheel scrolls tracks and MIDI rows, Shift+wheel zooms", !s.settings.wheel_zooms_time),
         toggle("hide-adjust-cursor", "Hide and hold the pointer while dragging faders and knobs", !s.settings.show_adjust_cursor),
     ];
     rows.extend(PLACES

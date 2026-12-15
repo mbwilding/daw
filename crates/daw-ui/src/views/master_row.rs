@@ -159,9 +159,8 @@ mod tests {
         rt.wheel_event(WheelEvent::new(0., 120.).at(x, y).notch(true));
         rt.frame(0.1);
         assert!(rt.state.lives.rows_y.get() < 1.);
-        rt.state.settings.wheel_zooms_time = true;
         let anchor = rt.state.view + before as f64 * 0.5;
-        rt.wheel_event(WheelEvent::new(0., 120.).at(x, y).notch(true));
+        rt.wheel_event(WheelEvent::new(0., 120.).at(x, y).mods(crate::cursor::mods(false, false, true)).notch(true));
         rt.frame(0.2);
         assert!(rt.state.bars < before);
         assert!((rt.state.view + rt.state.bars as f64 * 0.5 - anchor).abs() < 0.05);
