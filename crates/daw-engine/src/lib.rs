@@ -1227,6 +1227,11 @@ impl Engine {
         self.shared.flow_routes.tap(from, to).map(|tap| tap.take_peak())
     }
 
+    /// Post-gain, post-compensation mix at a watched join. Zero denotes Output.
+    pub fn joined_signed_peak(&self, to: usize) -> Option<f32> {
+        self.shared.flow_routes.joined_peak(to)
+    }
+
     /// Post-delay, channel-mapped cable signal, when it differs from its source.
     pub fn routed_waveform(&self, from: usize, to: usize) -> Option<(f32, [f32; 32])> {
         self.shared.flow_routes.tap(from, to).map(|tap| (tap.take_peak().abs(), tap.waveform()))

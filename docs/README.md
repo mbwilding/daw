@@ -466,24 +466,25 @@ Open master FX to see the same chain on the left as on a track. Loudness, peak, 
 
 Each floating FX chain stays with the track, input, take or master you opened it from. Click FX again to bring that chain forward. You can keep several chains open at the same time.
 
-Audio flows from Input at the top to Output at the bottom. Click a block to edit it or double-click to open its own window. Cables display signed peaks traveling toward the next effect. Red marks peaks at or above 0 dBFS after cable gain. During playback and recording, hover over a cable to reveal its **+** control.
+Audio flows from **Input** at the top to **Output** at the bottom. Click an effect to edit it or double-click to open its window. The dot controls bypass. The selected effect’s toolbar holds Mix, Pins, presets and automation. Waves on the connections show signal direction and level. Red marks peaks at or above 0 dBFS after cable gain.
 
-| To do this | Use this control |
+| Goal | How to do it |
 | --- | --- |
-| Add an effect after the entire mix | **+ Add** |
-| Insert on one connection | Click the cable's **+** |
-| Insert before a split | Click the output pin of the effect feeding the split |
-| Add a lane that rejoins the same destination | Hover over the effect or focus it with the keyboard, then choose **Add parallel effect** |
-| Close a lane | Hover over the last effect in the lane and click its **×** |
-| Disconnect one cable | Hover over the cable’s **+** and click its **×**. Both effects stay in the chain |
-| Send a cable straight to Output | Drag its **+** to **Output**. An existing direct output is preserved |
-| Move an effect | Drag it onto a cable for series or another effect for parallel. Hold Ctrl to copy |
-| Add a connection | Drag an output pin to another block or Output |
-| Change the destination | Drag a cable's **+** to a different block or right-click it and choose **Move connection to** |
+| Add an effect at the end | Click **+ Add** |
+| Insert in series | Hover in the gap and click **+**. The gap above a split or below a join affects the whole path |
+| Create a parallel lane | Hover beside an effect and click **+** on its right. The new lane starts and ends at the same places as the effect |
+| Move or copy an effect | Drag to a gap to insert in series or beside an effect to create a parallel lane. Hold Ctrl to copy |
+| Change where a lane ends | Drag **Join** to the first effect the lanes should share, or to **Output**. Click **Join** to pick a destination from a list |
+| Balance parallel lanes | Drag each lane’s dB value up or down. Double-click to reset to unity |
+| Remove an effect | Hover and click **×**, or focus it and press Delete. Removing the last effect in a lane closes that lane |
+
+For example, add Saturation beside Multiband, then drag Saturation’s **Join** to **Output**. The Multiband lane can continue through EQ and Transient while Saturation feeds Output directly. Use **+ Add** for a final effect on the combined signal.
+
+Open **Routing** for individual connections. Drag an output pin to add a send. Drag a cable handle to move that connection, or click it to choose a destination, level or channel map. Hover over a handle and click **×** to disconnect that cable while keeping both effects. Leaving Routing preserves custom connections.
 
 In the FX picker, use the instance count to find where a plugin is used. Recent external plugins appear first when the picker is empty. Searching groups VST3, CLAP and VST2 results in that order. The scan cache, recent plugins and recent projects are stored separately in `plugins.yaml`, `recent-plugins.yaml` and `recents.yaml`.
 
-A block's right-click menu is the FX chain menu, and the same commands sit under Track > FX > FX chain for the effect the FX tab shows. Replace FX… puts another plugin or built-in in a slot's place, keeping where it sits, its bypass, pins and wet. Copy, cut and paste work within and across tracks, takes, input chains and the master, Ctrl+C, Ctrl+X and Ctrl+V on a picked block, and Ctrl-dragging a block onto a cable copies it there; each copy gets its own plugin instance with the same settings.
+Right-click an effect for commands such as **Replace FX** and **Rename FX instance**. Replacing an effect preserves its position, bypass, wet mix, pins and lane level. Use Ctrl+C, Ctrl+X and Ctrl+V to copy, cut and paste across tracks, takes, input chains and the master. Each copy gets its own plugin instance with the same settings.
 
 Containers support nesting. Choose Add container, or Move FX to container, wraps effects in a slot holding a chain of its own, with its own channel count, pins, wet and bypass, nested up to 16 deep. Enter or a double click on one shows what's inside, with a breadcrumb back out; Move FX out of container puts its effects back in its place. A container from an RPP project comes in as one, its pins and oversampling with it. The engine plays a chain with containers as one routed graph, so a container costs little more than its effects.
 
@@ -493,7 +494,7 @@ FX offline unloads a plugin while keeping its state, and its sound passes by unt
 
 Show embedded UI in MCP draws the built-in EQ's curve in its mixer insert, and Show embedded UI in TCP draws it under the controls of a track panel tall enough to hold it, side by side when there are several; either can be dragged, double clicked and scrolled as the EQ's own. Plugins embed only in the FX tab. Build multichannel routing for output of selected FX… gives a plugin's extra output pairs tracks of their own, or opens the pin connector when it has none.
 
-Over MCP it's the `fx_chain` tool, and every item is a `command`.
+MCP exposes the chain menu through `fx_chain`. Use `fx_graph` to inspect lane groups, list valid joins and change routing. For example, `add_effect` with `beside` adds a lane beside the specified zero-based slot. Use `before_split` or `after_mix` for a shared insertion point.
 
 ## Plugin outputs
 

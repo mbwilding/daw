@@ -79,7 +79,7 @@ macro_rules! walkers {
         }
 
         pub fn $slot<'a>(s: &'a $($m)? FxSlot, f: &mut dyn FnMut(Kind, &'a $($m)? PathBuf)) {
-            let FxSlot { impulse, model, instrument, plugin: _, id: _, name: _, format: _, bypass: _, builtin: _, sidechain: _, modulation: _, key_pair: _, inputs: _, out: _, wet: _, preset: _, mods: _, out_chans: _, pins: _, oversample: _, container_oversample: _, container, offline: _, auto_bypass: _, embed_tcp: _, track_controls: _, embed_mcp: _ } = s;
+            let FxSlot { impulse, model, instrument, plugin: _, id: _, name: _, format: _, bypass: _, builtin: _, sidechain: _, modulation: _, key_pair: _, inputs: _, out: _, wet: _, preset: _, mods: _, out_chans: _, out_gain_db: _, pins: _, oversample: _, container_oversample: _, container, offline: _, auto_bypass: _, embed_tcp: _, track_controls: _, embed_mcp: _ } = s;
             if let Some(c) = container {
                 for x in & $($m)? c.fx {
                     $slot(x, f);

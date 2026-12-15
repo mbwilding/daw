@@ -19,10 +19,10 @@ pub(super) fn controls(s: &State, owner: Option<TrackId>, slot: usize) -> El {
     let face = row().h(28.).gap(4.).center_y().px(5.).radius(6.).hover_fill(fg(0.06))
         .child(canvas(super::fx_kit::arc_in(f.wet, false, TEAL(), 13.).view_box(32., 32.)).size(24., 24.))
         .child(text(format!("Mix {percent:.0}%")).font(SMALL).color(TEXT_2()).w(58.));
-    let wet = mix_control("fx-wet", face, owner, slot, percent, false);
+    let wet = mix_control(face, owner, slot, percent);
     let routing = Routing::Pins(slot);
     let open = s.routing == Some(routing) && s.inactive_chain(owner).is_none();
-    let route = kit::chip("fx-route", "Route", open || f.pins.is_some(), CYAN(), "Route input and output channels", 58.)
+    let route = kit::chip("fx-route", "Pins", open || f.pins.is_some(), CYAN(), "Route input and output channels", 58.)
         .h(28.).on_press(move |s: &mut State| {
             s.routing = (!open).then_some(routing);
             s.routing_page = [0, 0];
@@ -35,22 +35,10 @@ pub(super) fn controls(s: &State, owner: Option<TrackId>, slot: usize) -> El {
             .on_press(move |s: &mut State| blocks::toggle_bypass(s, owner, slot)))
 }
 
-pub(super) fn node_mix(owner: Option<TrackId>, slot: usize, wet: f32) -> El {
-    let percent = 100. * f64::from(wet);
-    let face = row().center().h(15.).px(4.).radius(4.).fill(TEAL().alpha(0.1)).hover_fill(TEAL().alpha(0.22))
-        .child(text(format!("Mix {percent:.0}%")).font(TINY).color(accent_text(TEAL())));
-    mix_control(&format!("block-mix-{slot}"), face, owner, slot, percent, true)
-}
-
-fn mix_control(key: &str, face: El, owner: Option<TrackId>, slot: usize, percent: f64, node: bool) -> El {
+fn mix_control(face: El, owner: Option<TrackId>, slot: usize, percent: f64) -> El {
     let range = NumberRange { per_point: 0.5, min: 0., max: 100., reset: 100. };
-    kit::drag_number(key, percent, range, face, &format!("Wet mix {percent:.0}%"),
-        move |s: &mut State, value, g| {
-            if node {
-                s.chains.node_mix = matches!(g, Gesture::Begin | Gesture::Update).then_some((owner, slot));
-            }
-            mix(s, owner, slot, value, g)
-        })
+    kit::drag_number("fx-wet", percent, range, face, &format!("Wet mix {percent:.0}%"),
+        move |s: &mut State, value, g| mix(s, owner, slot, value, g))
         .on_wheel(move |s: &mut State, e: WheelEvent, _| {
             let Some(v) = strip::wheel_value(s, strip::KNOB_WHEEL, &e, percent, 1., (0., 100.)) else { return false };
             mix(s, owner, slot, v, Gesture::Step);
@@ -83,7 +71,7 @@ mod tests {
         drag_with(&mut rt, "fx-wet", (0., 60.), Default::default(), &mut t);
         let wet = rt.state.chain(owner)[0].wet;
         assert!(wet > 0. && wet < 1.);
-        assert!(rect(&rt, "block-mix-0")[2] > 0.);
+        assert!(!rt.elements().iter().any(|e| e.key.as_deref() == Some("block-mix-0")));
         assert_eq!(rt.state.chain(owner)[1].wet, 1.);
         click_with(&mut rt, "fx-insert-power", Default::default(), &mut t);
         assert!(rt.state.chain(owner)[0].bypass);
@@ -100,8 +88,7 @@ mod tests {
         assert_eq!(rt.state.chain(owner)[0].wet, wet);
         t += 0.4;
         rt.frame(t);
-        drag_with(&mut rt, "block-mix-0", (0., -180.), Default::default(), &mut t);
+        drag_with(&mut rt, "fx-wet", (0., -180.), Default::default(), &mut t);
         assert_eq!(rt.state.chain(owner)[0].wet, 1.);
-        assert!(rt.state.chains.node_mix.is_none());
     }
 }

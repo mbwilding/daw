@@ -259,6 +259,7 @@ pub fn view(s: &State, p: &FxPicker, (window_w, window_h): (f32, f32)) -> El {
         Some(format!("Replace {}", name(k)))
     } else {
         p.place.map(|place| match place {
+            Place::Before(to) => format!("Insert after the mix, before {}", to.map_or("Output", name)),
             Place::After(f) => format!("Insert after {}", source(f)),
             Place::Beside(k) => format!("Add in parallel with {}", name(k)),
             Place::Wire(f, to) => format!("Insert between {} and {}", source(f), to.map_or("Output", name)),
@@ -512,7 +513,7 @@ mod tests {
     }
 
     #[test]
-    fn clicking_an_output_inserts_in_series_and_removing_a_parallel_lane_rejoins() {
+    fn clicking_a_gap_inserts_in_series_and_removing_a_parallel_lane_rejoins() {
         use daw_core::flow::{self, From};
         let mut s = State::new();
         s.add_track();
@@ -524,7 +525,7 @@ mod tests {
         let mut rt = crate::cursor::window(s);
         let mut clock = 0.5;
         rt.frame(clock);
-        crate::cursor::click_with(&mut rt, "block-port-0", Default::default(), &mut clock);
+        crate::cursor::click_with(&mut rt, "block-wire-1", Default::default(), &mut clock);
         assert!(rt.state.fx_picker.is_some());
         rt.update(|s, tx| s.pick_fx(&Kind::Effect("Delay"), tx));
         let chain = rt.state.chain(id);
@@ -534,7 +535,7 @@ mod tests {
         assert!(flow::is_plain(chain));
         rt.frame(clock + 0.1);
         clock += 0.2;
-        crate::cursor::click_with(&mut rt, "parallel-0", Default::default(), &mut clock);
+        crate::cursor::click_with(&mut rt, "beside-0", Default::default(), &mut clock);
         rt.update(|s, tx| s.pick_fx(&Kind::Effect("EQ"), tx));
         assert!(!flow::is_plain(rt.state.chain(id)));
         clock += 0.1;

@@ -39,6 +39,48 @@ fn level(p: &mut Processor) -> f32 {
 }
 
 #[test]
+fn moving_a_hosted_lane_to_output_keeps_its_trim_and_skips_the_shared_effect() {
+    use daw_core::flow::{self, From};
+    use daw_core::mix::db_to_gain;
+    let path = installed();
+    let info = daw_host::describe(Format::Clap, &path).unwrap().remove(0);
+    let gain = |db| {
+        let mut plugin = PluginRef::new(&info.id, &info.vendor, Some(path.clone()));
+        plugin.params.0.push(("Gain".into(), db));
+        FxSlot::plugin(&info.name, PluginFormat::Clap, plugin)
+    };
+    let mut project = Project { metronome: false, ..Default::default() };
+    let mut track = project.new_track();
+    track.items.push(Item::audio("dc.wav", 0., 1.));
+    project.tracks.push(track);
+    let clip = Arc::new(Clip::from_planes("dc.wav", 48_000, [vec![0.25; 48_000], vec![0.25; 48_000]]));
+    let (mut engine, mut processor) = Engine::offline(&project, 48_000);
+    engine.set_catalog(Catalog { plugins: vec![info.clone()], ..Default::default() });
+    engine.sync(&project, |_| Some(clip.clone()));
+    engine.play();
+    let dry = level(&mut processor);
+    assert!(dry > 0.01);
+    let fx = &mut project.tracks[0].fx;
+    fx.extend([gain(-12.), gain(-6.)]);
+    let end = flow::beside(fx, 0, gain(-10.));
+    let key = fx[end].plugin.as_ref().unwrap().instance;
+    assert!(flow::set_cable_gain(fx, From::Slot(end), Some(2), -3.));
+    engine.sync(&project, |_| Some(clip.clone()));
+    let joined = level(&mut processor) / dry;
+    assert!((joined - db_to_gain(-18.) - db_to_gain(-19.)).abs() < 0.002, "joined {joined}");
+    engine.plugin(key).unwrap().set(0, -9.);
+    engine.poll();
+    assert!(flow::move_join(&mut project.tracks[0].fx, end, None));
+    engine.sync(&project, |_| Some(clip.clone()));
+    let separate = level(&mut processor) / dry;
+    assert!((separate - db_to_gain(-18.) - db_to_gain(-12.)).abs() < 0.002, "direct {separate}");
+    assert!(flow::set_cable_gain(&mut project.tracks[0].fx, From::Slot(end), None, -9.));
+    engine.sync(&project, |_| Some(clip.clone()));
+    let adjusted = level(&mut processor) / dry;
+    assert!((adjusted - 2. * db_to_gain(-18.)).abs() < 0.002, "adjusted {adjusted}");
+}
+
+#[test]
 fn plugins_run_in_chains_and_keep_their_instance_across_edits() {
     let path = installed();
     let info = daw_host::describe(Format::Clap, &path).unwrap().remove(0);

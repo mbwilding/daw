@@ -218,6 +218,26 @@ fn a_cable_level_reaches_the_running_graph_without_building_it() {
     let quieter = frame(&mut proc);
     assert_eq!(engine.builds(), builds, "a level is part of the mix");
     assert!(near(quieter, both.map(|v| v * 0.75)), "{both:?} then {quieter:?}");
+    p.tracks[0].fx[0].out_gain_db = -6.0206;
+    engine.sync(&p, |_| Some(dc.clone()));
+    assert!(near(frame(&mut proc), both.map(|v| v * 0.5)), "each parallel lane is now at half level");
+    p.tracks[0].fx[0].out_gain_db = 0.0;
+    engine.sync(&p, |_| Some(dc.clone()));
+    assert!(near(frame(&mut proc), quieter), "restoring the output level leaves the other lane alone");
+    assert_eq!(engine.builds(), builds, "output gains update in the running mix");
+}
+
+#[test]
+fn an_output_level_can_be_added_to_a_plain_chain_and_reset() {
+    let (mut p, dc) = lopsided();
+    p.master.fx = vec![daw_core::FxSlot::builtin(daw_core::fx::Builtin::new("Utility").unwrap())];
+    let (mut engine, mut proc) = Engine::offline(&p, 48_000);
+    for (db, level) in [(0.0, 1.0), (-6.0206, 0.5), (0.0, 1.0)] {
+        p.master.fx[0].out_gain_db = db;
+        engine.sync(&p, |_| Some(dc.clone()));
+        engine.play();
+        assert!(near(frame(&mut proc), [0.5 * level, 0.1 * level]), "at {db} dB");
+    }
 }
 
 #[test]

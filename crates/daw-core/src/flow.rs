@@ -8,6 +8,9 @@ use crate::chans::ChanMap;
 use crate::project::FxSlot;
 use serde::{Deserialize, Serialize};
 
+mod groups;
+pub use groups::{Group, groups, join_targets, move_join};
+
 /// Where a link starts when it takes the chain's own input.
 pub const INPUT: u32 = 0;
 
@@ -59,7 +62,7 @@ pub enum From {
 
 /// Whether every slot hears all of the one before it, and the last plays all its channels.
 pub fn is_plain(chain: &[FxSlot]) -> bool {
-    chain.iter().all(|s| s.inputs.is_empty() && !s.out && s.out_chans.is_none())
+    chain.iter().all(|s| s.inputs.is_empty() && !s.out && s.out_gain_db == 0. && s.out_chans.is_none())
 }
 
 /// What slot `k` hears, with each link's gain and channels. Links to a slot that isn't earlier
@@ -107,6 +110,8 @@ pub fn cut_output(chain: &mut [FxSlot], k: usize) -> bool {
         return false;
     }
     chain[k].out = false;
+    chain[k].out_gain_db = 0.;
+    chain[k].out_chans = None;
     true
 }
 
@@ -153,14 +158,18 @@ pub(crate) fn settle(chain: &mut Vec<FxSlot>) {
         }
     }
     for k in 0..chain.len() {
-        let before = if k == 0 { INPUT } else { chain[k - 1].id };
-        if let [l] = &chain[k].inputs[..]
-            && l.from == before
-            && l.gain_db == 0.0
-            && l.chans.is_none()
-        {
-            chain[k].inputs.clear();
-        }
+        compact_input(chain, k);
+    }
+}
+
+fn compact_input(chain: &mut [FxSlot], k: usize) {
+    let before = if k == 0 { INPUT } else { chain[k - 1].id };
+    if let [l] = &chain[k].inputs[..]
+        && l.from == before
+        && l.gain_db == 0.0
+        && l.chans.is_none()
+    {
+        chain[k].inputs.clear();
     }
 }
 
@@ -181,14 +190,19 @@ fn cable(chain: &[FxSlot], from: From, to: Option<usize>) -> Option<Link> {
         None => {
             let From::Slot(k) = from else { return None };
             let slot = chain.get(k)?;
-            outputs(chain)[k].then(|| Link { from: slot.id, gain_db: 0., chans: slot.out_chans.clone() })
+            outputs(chain)[k].then(|| Link { from: slot.id, gain_db: slot.out_gain_db, chans: slot.out_chans.clone() })
         }
         _ => None,
     }
 }
 
+/// Includes implicit links between neighbors and returns to Output.
+pub fn has_cable(chain: &[FxSlot], from: From, to: Option<usize>) -> bool {
+    cable(chain, from, to).is_some()
+}
+
 pub fn can_connect(chain: &[FxSlot], from: From, to: usize) -> bool {
-    to < chain.len() && cable(chain, from, Some(to)).is_none() && match from {
+    to < chain.len() && !has_cable(chain, from, Some(to)) && match from {
         From::Input => true,
         From::Slot(k) => k < chain.len() && k != to && !reaches(chain, to, k),
     }
@@ -197,6 +211,11 @@ pub fn can_connect(chain: &[FxSlot], from: From, to: usize) -> bool {
 /// Let a slot hear another source as well, without creating feedback.
 pub fn connect(chain: &mut Vec<FxSlot>, from: From, to: usize) -> bool {
     if !can_connect(chain, from, to) { return false; }
+    // The first downstream listener replaces an implicit output. Carry
+    // that lane's return level and channel map into the new join.
+    if let From::Slot(k) = from && !heard(chain, k) {
+        return reroute(chain, from, None, Some(to));
+    }
     spell(chain);
     let id = id_of(chain, from);
     attach(&mut chain[to].inputs, Link::new(id));
@@ -211,15 +230,19 @@ fn unplug(links: &mut Vec<Link>, id: u32) {
 
 /// Stop a slot hearing a cable. A slot left hearing nothing hears silence.
 pub fn disconnect(chain: &mut Vec<FxSlot>, from: From, to: usize) {
-    if cable(chain, from, Some(to)).is_none() { return; }
+    let Some(link) = cable(chain, from, Some(to)) else { return };
     spell(chain);
     let id = id_of(chain, from);
     unplug(&mut chain[to].inputs, id);
+    if let From::Slot(k) = from && !chain[k].out && !heard(chain, k) {
+        chain[k].out_gain_db = link.gain_db;
+        chain[k].out_chans = link.chans;
+    }
     settle(chain);
 }
 
-/// Drag only the receiving end of a cable. Output cables carry a channel
-/// map but have no independent gain. Validate before numbering or spelling
+/// Drag only the receiving end of a cable, preserving its gain and
+/// channel map. Validate before numbering or spelling
 /// the graph so a refused drop cannot create an edit.
 pub fn reroute(chain: &mut Vec<FxSlot>, from: From, old: Option<usize>, new: Option<usize>) -> bool {
     if old == new { return false; }
@@ -233,7 +256,6 @@ pub fn reroute(chain: &mut Vec<FxSlot>, from: From, old: Option<usize>, new: Opt
             disconnect(chain, from, old.unwrap());
             return true;
         }
-        None if link.gain_db != 0.0 => return false,
         _ => {}
     }
     spell(chain);
@@ -242,12 +264,14 @@ pub fn reroute(chain: &mut Vec<FxSlot>, from: From, old: Option<usize>, new: Opt
         unplug(&mut chain[k].inputs, link.from);
     } else if let From::Slot(k) = from {
         chain[k].out = false;
+        chain[k].out_gain_db = 0.;
         chain[k].out_chans = None;
     }
     if let Some(k) = new {
         attach(&mut chain[k].inputs, link);
     } else if let From::Slot(k) = from {
         chain[k].out = true;
+        chain[k].out_gain_db = link.gain_db;
         chain[k].out_chans = link.chans;
     }
     settle(chain);
@@ -255,13 +279,37 @@ pub fn reroute(chain: &mut Vec<FxSlot>, from: From, old: Option<usize>, new: Opt
 }
 
 /// Set the level of the link from `from` into `to`.
-pub fn set_gain(chain: &mut Vec<FxSlot>, from: From, to: usize, gain_db: f32) {
-    spell(chain);
-    let id = id_of(chain, from);
-    if let Some(l) = chain[to].inputs.iter_mut().find(|l| l.from == id) {
-        l.gain_db = gain_db;
+pub fn set_gain(chain: &mut [FxSlot], from: From, to: usize, gain_db: f32) {
+    set_cable_gain(chain, from, Some(to), gain_db);
+}
+
+/// Set the level of an existing cable, including a lane returning to Output.
+pub fn set_cable_gain(chain: &mut [FxSlot], from: From, to: Option<usize>, gain_db: f32) -> bool {
+    if !gain_db.is_finite() { return false; }
+    let Some(to) = to else {
+        let From::Slot(k) = from else { return false };
+        if k >= chain.len() || (!chain[k].out && heard(chain, k)) { return false; }
+        chain[k].out_gain_db = gain_db;
+        return true;
+    };
+    // A slider move cannot alter topology. Materialize only this cable on
+    // the first adjustment, then edit it in place for the rest of the drag.
+    if to >= chain.len() || matches!(from, From::Slot(k) if k >= to) { return false; }
+    if chain[to].inputs.is_empty() {
+        let previous = to.checked_sub(1).map_or(From::Input, From::Slot);
+        if from != previous { return false; }
+        if gain_db == 0. { return true; }
+        FxSlot::number(chain);
+        let id = id_of(chain, from);
+        chain[to].inputs.push(Link { from: id, gain_db, chans: None });
+    } else {
+        let id = id_of(chain, from);
+        if id == INPUT && from != From::Input { return false; }
+        let Some(link) = chain[to].inputs.iter_mut().find(|l| l.from == id) else { return false };
+        link.gain_db = gain_db;
+        if gain_db == 0. { compact_input(chain, to); }
     }
-    settle(chain);
+    true
 }
 
 /// Set which channels of `from` feed which of `to`'s, each its own with `None`.
@@ -308,17 +356,26 @@ pub fn insert_chain(chain: &mut Vec<FxSlot>, focus: Option<usize>, mut incoming:
             }
             for (s, &output) in incoming.iter().zip(&ends) {
                 if output {
-                    next.inputs.push(Link { from: s.id, gain_db: wire.gain_db,
+                    next.inputs.push(Link { from: s.id, gain_db: wire.gain_db + s.out_gain_db,
                         chans: ChanMap::after(wire.chans.as_ref(), s.out_chans.as_ref()) });
                 }
             }
         }
         for s in &mut incoming {
             s.out = false;
+            s.out_gain_db = 0.;
             s.out_chans = None;
         }
     } else if let Some(i) = focus {
         chain[i].out = false;
+        let gain = std::mem::take(&mut chain[i].out_gain_db);
+        let chans = chain[i].out_chans.take();
+        for (s, &output) in incoming.iter_mut().zip(&ends) {
+            if output {
+                s.out_gain_db += gain;
+                s.out_chans = ChanMap::after(chans.as_ref(), s.out_chans.as_ref());
+            }
+        }
     }
     for s in &mut incoming {
         for l in &mut s.inputs {
@@ -331,12 +388,19 @@ pub fn insert_chain(chain: &mut Vec<FxSlot>, focus: Option<usize>, mut incoming:
     chain.iter().position(|s| s.id == last)
 }
 
+/// A caller adding inside a container can reserve an ID above the entire
+/// owner's tree. Keep it so local wiring won't collide with an outer slot
+/// and be renumbered independently of its cables on commit.
+fn insertion_id(chain: &[FxSlot], slot: &FxSlot) -> u32 {
+    slot.id.max(crate::container::walk(chain).map(|s| s.id).max().unwrap_or(0) + 1)
+}
+
 /// Insert before the signal splits. Keep every existing destination and
 /// its gain and channel map downstream of the new effect.
 pub fn insert_after(chain: &mut Vec<FxSlot>, from: From, mut slot: FxSlot) -> usize {
     spell(chain);
     let source = id_of(chain, from);
-    let id = crate::container::walk(chain).map(|s| s.id).max().unwrap_or(0) + 1;
+    let id = insertion_id(chain, &slot);
     slot.id = id;
     slot.inputs = vec![Link::new(source)];
     slot.out = false;
@@ -344,6 +408,7 @@ pub fn insert_after(chain: &mut Vec<FxSlot>, from: From, mut slot: FxSlot) -> us
         From::Input => 0,
         From::Slot(k) => {
             slot.out = std::mem::take(&mut chain[k].out);
+            slot.out_gain_db = std::mem::take(&mut chain[k].out_gain_db);
             slot.out_chans = chain[k].out_chans.take();
             k + 1
         }
@@ -358,6 +423,21 @@ pub fn insert_after(chain: &mut Vec<FxSlot>, from: From, mut slot: FxSlot) -> us
     at
 }
 
+/// Insert after all the signals entering a slot have mixed. With no slot,
+/// the mix is the chain's output. Preserve the mix's levels and pin maps.
+pub fn insert_before(chain: &mut Vec<FxSlot>, to: Option<usize>, mut slot: FxSlot) -> usize {
+    let Some(k) = to else { return append_effect(chain, slot) };
+    spell(chain);
+    slot.id = insertion_id(chain, &slot);
+    slot.inputs = std::mem::replace(&mut chain[k].inputs, vec![Link::new(slot.id)]);
+    slot.out = false;
+    slot.out_gain_db = 0.;
+    slot.out_chans = None;
+    chain.insert(k, slot);
+    settle(chain);
+    k
+}
+
 /// Place an effect after the complete mix, including all parallel outputs.
 pub fn append_effect(chain: &mut Vec<FxSlot>, mut slot: FxSlot) -> usize {
     let at = chain.len();
@@ -366,7 +446,7 @@ pub fn append_effect(chain: &mut Vec<FxSlot>, mut slot: FxSlot) -> usize {
         slot.inputs.clear();
         for (end, s) in outputs(chain).into_iter().zip(chain.iter_mut()) {
             if end {
-                slot.inputs.push(Link { from: s.id, gain_db: 0., chans: s.out_chans.take() });
+                slot.inputs.push(Link { from: s.id, gain_db: std::mem::take(&mut s.out_gain_db), chans: s.out_chans.take() });
                 s.out = false;
             }
         }
@@ -379,7 +459,7 @@ pub fn append_effect(chain: &mut Vec<FxSlot>, mut slot: FxSlot) -> usize {
 /// Put `slot` on the wire from `from` into `to` (the output with `None`), and return its index.
 pub fn insert(chain: &mut Vec<FxSlot>, from: From, to: Option<usize>, mut slot: FxSlot) -> usize {
     spell(chain);
-    let id = crate::container::walk(chain).map(|s| s.id).max().unwrap_or(0) + 1;
+    let id = insertion_id(chain, &slot);
     let was = id_of(chain, from);
     slot.id = id;
     slot.inputs = vec![Link::new(was)];
@@ -391,6 +471,7 @@ pub fn insert(chain: &mut Vec<FxSlot>, from: From, to: Option<usize>, mut slot: 
         }
         (None, From::Slot(j)) => {
             chain[j].out = false;
+            slot.out_gain_db = std::mem::take(&mut chain[j].out_gain_db);
             slot.out_chans = chain[j].out_chans.take();
         }
         (None, From::Input) => {}
@@ -408,7 +489,7 @@ pub fn insert(chain: &mut Vec<FxSlot>, from: From, to: Option<usize>, mut slot: 
 /// Add `slot` as a path of its own beside the others: hearing `from` and playing at the output.
 pub fn branch(chain: &mut Vec<FxSlot>, from: From, mut slot: FxSlot) -> usize {
     spell(chain);
-    let id = crate::container::walk(chain).map(|s| s.id).max().unwrap_or(0) + 1;
+    let id = insertion_id(chain, &slot);
     slot.id = id;
     slot.inputs = vec![Link::new(id_of(chain, from))];
     slot.out = false;
@@ -426,10 +507,11 @@ pub fn branch(chain: &mut Vec<FxSlot>, from: From, mut slot: FxSlot) -> usize {
 pub fn beside(chain: &mut Vec<FxSlot>, k: usize, mut slot: FxSlot) -> usize {
     spell(chain);
     let of = chain[k].id;
-    let id = crate::container::walk(chain).map(|s| s.id).max().unwrap_or(0) + 1;
+    let id = insertion_id(chain, &slot);
     slot.id = id;
     slot.inputs.clone_from(&chain[k].inputs);
     slot.out = chain[k].out;
+    slot.out_gain_db = chain[k].out_gain_db;
     slot.out_chans.clone_from(&chain[k].out_chans);
     for next in chain.iter_mut().skip(k + 1) {
         if let Some(link) = next.inputs.iter().find(|l| l.from == of) {
@@ -463,6 +545,7 @@ pub fn remove(chain: &mut Vec<FxSlot>, k: usize) -> Option<FxSlot> {
             if alternate.iter().any(|&(src, _)| src == l.from) { continue; }
             if let Some(s) = chain.iter_mut().find(|s| s.id == l.from && !s.out) {
                 s.out = true;
+                s.out_gain_db = l.gain_db + gone.out_gain_db;
                 s.out_chans = ChanMap::after(gone.out_chans.as_ref(), l.chans.as_ref());
             }
         }
@@ -515,7 +598,7 @@ pub fn shift_parallel(chain: &mut Vec<FxSlot>, k: usize, target: From, rejoin: b
     let id = slot.id;
     let from = target_id.unwrap_or(INPUT);
     let old_link = slot.inputs.iter().find(|l| l.from == from).cloned();
-    let slot = FxSlot { inputs: Vec::new(), out: false, ..slot };
+    let slot = FxSlot { inputs: Vec::new(), out: false, out_gain_db: 0., out_chans: None, ..slot };
     let target = target_id.and_then(|i| chain.iter().position(|s| s.id == i));
     let at = match target {
         Some(j) if rejoin => beside(chain, j, slot),
@@ -530,6 +613,37 @@ pub fn shift_parallel(chain: &mut Vec<FxSlot>, k: usize, target: From, rejoin: b
     restore_id(chain, at, id)
 }
 
+/// Remove a block for a move. The gain and mapping of each wire belong to
+/// the gap it occupied, not to the plugin instance being moved.
+fn detach(chain: &mut Vec<FxSlot>, k: usize) -> Option<FxSlot> {
+    let slot = remove(chain, k)?;
+    Some(FxSlot { inputs: Vec::new(), out: false, out_gain_db: 0., out_chans: None, ..slot })
+}
+
+/// Move an effect after a slot (or Input), before the signal splits.
+pub fn shift_after(chain: &mut Vec<FxSlot>, k: usize, from: From) -> Option<usize> {
+    if k >= chain.len() || matches!(from, From::Slot(j) if j == k || j >= chain.len()) { return None; }
+    FxSlot::number(chain);
+    let source = id_of(chain, from);
+    let slot = detach(chain, k)?;
+    let id = slot.id;
+    let from = if source == INPUT { From::Input } else { From::Slot(chain.iter().position(|s| s.id == source)?) };
+    let at = insert_after(chain, from, slot);
+    restore_id(chain, at, id)
+}
+
+/// Move an effect before a slot (or Output), after all its inputs mix.
+pub fn shift_before(chain: &mut Vec<FxSlot>, k: usize, to: Option<usize>) -> Option<usize> {
+    if k >= chain.len() || to.is_some_and(|j| j == k || j >= chain.len()) { return None; }
+    FxSlot::number(chain);
+    let target = to.map(|j| chain[j].id);
+    let slot = detach(chain, k)?;
+    let id = slot.id;
+    let to = target.and_then(|target| chain.iter().position(|s| s.id == target));
+    let at = insert_before(chain, to, slot);
+    restore_id(chain, at, id)
+}
+
 /// Move slot `k` onto the wire from `from` into `to`, closing the gap it leaves.
 pub fn shift(chain: &mut Vec<FxSlot>, k: usize, from: From, to: Option<usize>) -> Option<usize> {
     if k >= chain.len() || from == From::Slot(k) || to == Some(k) { return None; }
@@ -537,14 +651,14 @@ pub fn shift(chain: &mut Vec<FxSlot>, k: usize, from: From, to: Option<usize>) -
     FxSlot::number(chain);
     let id = chain[k].id;
     let (from_id, to_id) = (id_of(chain, from), to.map(|t| chain[t].id));
-    let slot = remove(chain, k)?;
+    let slot = detach(chain, k)?;
     let find = |chain: &[FxSlot], id: u32| if id == INPUT { Some(From::Input) } else { chain.iter().position(|s| s.id == id).map(From::Slot) };
     let from = find(chain, from_id)?;
     let to = match to_id {
         Some(t) => Some(chain.iter().position(|s| s.id == t)?),
         None => None,
     };
-    let at = insert(chain, from, to, FxSlot { inputs: Vec::new(), out: false, out_chans: None, ..slot });
+    let at = insert(chain, from, to, slot);
     restore_id(chain, at, id)
 }
 
@@ -705,6 +819,149 @@ mod tests {
     }
 
     #[test]
+    fn moving_a_lane_to_output_and_back_preserves_its_level_and_map() {
+        let mut chain = vec![slot("EQ"), slot("Multiband"), slot("EQ"), slot("Transient")];
+        let sat = beside(&mut chain, 1, slot("Saturation"));
+        let id = chain[sat].id;
+        let map = ChanMap::straight(2);
+        set_chans(&mut chain, From::Slot(sat), 3, Some(map.clone()));
+        set_gain(&mut chain, From::Slot(sat), 3, -5.);
+        let original = chain.clone();
+        assert_eq!(join_targets(&chain, sat), [Some(4), None]);
+        assert!(move_join(&mut chain, sat, None));
+        assert_eq!(groups(&chain), [Group { from: From::Slot(0), to: None, lanes: vec![vec![1, 3, 4], vec![2]] }]);
+        assert_eq!(chain[sat].id, id);
+        assert_eq!(chain[sat].out_gain_db, -5.);
+        assert_eq!(chain[sat].out_chans, Some(map));
+        assert_eq!(heard(&chain, 3), ["Multiband"]);
+        assert_eq!(outputs(&chain), [false, false, true, false, true]);
+        assert_eq!(join_targets(&chain, sat), [Some(3), Some(4)]);
+        assert!(move_join(&mut chain, sat, Some(3)));
+        assert_eq!(chain, original);
+    }
+
+    #[test]
+    fn nested_lanes_can_share_a_split_or_a_join() {
+        let mut chain = vec![slot("Gate"), slot("EQ")];
+        branch(&mut chain, From::Input, slot("Delay"));
+        beside(&mut chain, 1, slot("Reverb"));
+        assert_eq!(groups(&chain), [
+            Group { from: From::Input, to: None, lanes: vec![vec![0, 1, 2], vec![3]] },
+            Group { from: From::Slot(0), to: None, lanes: vec![vec![1], vec![2]] },
+        ]);
+        remove(&mut chain, 2);
+        beside(&mut chain, 0, slot("Reverb"));
+        assert_eq!(groups(&chain), [
+            Group { from: From::Input, to: None, lanes: vec![vec![0, 1, 2], vec![3]] },
+            Group { from: From::Input, to: Some(2), lanes: vec![vec![0], vec![1]] },
+        ]);
+        // Moving a return past a common join creates three equal peers.
+        assert!(move_join(&mut chain, 1, None));
+        assert_eq!(groups(&chain), [Group { from: From::Input, to: None, lanes: vec![vec![0, 2], vec![1], vec![3]] }]);
+    }
+
+    #[test]
+    fn lane_moves_preserve_ids_when_the_join_must_be_reordered() {
+        let mut chain = vec![slot("Gate"), slot("EQ"), slot("Cab")];
+        let delay = branch(&mut chain, From::Input, slot("Delay"));
+        let id = chain[delay].id;
+        assert_eq!(join_targets(&chain, delay), [Some(1), Some(2)]);
+        assert!(move_join(&mut chain, delay, Some(1)));
+        assert_eq!(names(&chain), ["Gate", "Delay", "EQ", "Cab"]);
+        assert_eq!(chain[1].id, id);
+        assert_eq!(heard(&chain, 2), ["Gate", "Delay"]);
+    }
+
+    #[test]
+    fn lane_view_rejects_custom_routes_and_invalid_moves_without_edits() {
+        let mut chain = vec![slot("Gate"), slot("EQ"), slot("Cab")];
+        let delay = beside(&mut chain, 1, slot("Delay"));
+        let before = chain.clone();
+        assert!(!move_join(&mut chain, delay, Some(0)));
+        assert!(!move_join(&mut chain, delay, Some(1)));
+        assert!(!move_join(&mut chain, delay, Some(delay)));
+        assert!(!move_join(&mut chain, delay, Some(3)));
+        assert!(!move_join(&mut chain, delay, Some(99)));
+        assert!(!move_join(&mut chain, usize::MAX, None));
+        assert!(!move_join(&mut chain, 0, None));
+        assert_eq!(chain, before);
+        assert!(to_output(&mut chain, delay));
+        assert!(groups(&chain).is_empty());
+        let custom = chain.clone();
+        assert!(!move_join(&mut chain, delay, None));
+        assert_eq!(chain, custom);
+        disconnect(&mut chain, From::Slot(0), delay);
+        assert!(groups(&chain).is_empty());
+    }
+
+    #[test]
+    fn shared_inserts_and_moves_preserve_both_lanes_and_the_mix() {
+        let mut chain = vec![slot("Gate"), slot("Cab"), slot("EQ")];
+        beside(&mut chain, 1, slot("Delay"));
+        set_gain(&mut chain, From::Slot(2), 3, -6.);
+        let at = insert_before(&mut chain, Some(3), slot("Limiter"));
+        let id = chain[at].id;
+        assert_eq!(heard(&chain, at), ["Cab", "Delay"]);
+        assert_eq!(heard(&chain, 4), ["Limiter"]);
+        assert_eq!(cable(&chain, From::Slot(2), Some(at)).unwrap().gain_db, -6.);
+        let at = shift_after(&mut chain, at, From::Slot(0)).unwrap();
+        assert_eq!(chain[at].id, id);
+        assert_eq!(heard(&chain, 2), ["Limiter"]);
+        assert_eq!(heard(&chain, 3), ["Limiter"]);
+        assert_eq!(heard(&chain, 4), ["Cab", "Delay"]);
+        let at = shift_before(&mut chain, at, Some(4)).unwrap();
+        assert_eq!(chain[at].id, id);
+        assert_eq!(cable(&chain, From::Slot(2), Some(at)).unwrap().gain_db, -6.);
+        assert_eq!(heard(&chain, at), ["Cab", "Delay"]);
+        let at = shift_before(&mut chain, at, None).unwrap();
+        assert_eq!(chain[at].id, id);
+        assert_eq!(heard(&chain, at), ["EQ"]);
+        let before = chain.clone();
+        assert_eq!(shift_after(&mut chain, at, From::Slot(at)), None);
+        assert_eq!(shift_before(&mut chain, at, Some(99)), None);
+        assert_eq!(chain, before);
+    }
+
+    #[test]
+    fn output_levels_follow_the_return_through_insert_remove_and_mix() {
+        let mut chain = vec![slot("Gate")];
+        assert!(!set_cable_gain(&mut chain, From::Input, None, -6.));
+        assert!(!set_cable_gain(&mut chain, From::Slot(0), None, f32::NAN));
+        assert!(set_cable_gain(&mut chain, From::Slot(0), None, -6.));
+        assert!(!is_plain(&chain));
+        let at = insert(&mut chain, From::Slot(0), None, slot("Cab"));
+        assert_eq!(chain[0].out_gain_db, 0.);
+        assert_eq!(chain[at].out_gain_db, -6.);
+        assert!(!set_cable_gain(&mut chain, From::Slot(0), None, -3.));
+        set_gain(&mut chain, From::Slot(0), at, -2.);
+        remove(&mut chain, at);
+        assert_eq!(chain[0].out_gain_db, -8.);
+        let mut saved = vec![slot("EQ")];
+        saved[0].out_gain_db = -1.;
+        insert_chain(&mut chain, Some(0), saved, 0);
+        assert_eq!(chain[1].out_gain_db, -9.);
+        let k = beside(&mut chain, 1, slot("Delay"));
+        assert_eq!(chain[k].out_gain_db, -9.);
+        let mix = insert_before(&mut chain, None, slot("Limiter"));
+        assert!(sources(&chain, mix).all(|(_, l)| l.gain_db == -9.));
+        assert!(chain.iter().all(|s| s.out_gain_db == 0.));
+    }
+
+    #[test]
+    fn reconnecting_an_implicit_return_preserves_the_lane_level() {
+        let mut chain = vec![slot("Gate"), slot("EQ")];
+        let delay = branch(&mut chain, From::Input, slot("Delay"));
+        assert!(set_cable_gain(&mut chain, From::Slot(delay), None, -5.));
+        assert!(connect(&mut chain, From::Slot(delay), 1));
+        assert_eq!(names(&chain), ["Gate", "Delay", "EQ"]);
+        assert_eq!(chain[1].out_gain_db, 0.);
+        assert_eq!(cable(&chain, From::Slot(1), Some(2)).unwrap().gain_db, -5.);
+        disconnect(&mut chain, From::Slot(1), 2);
+        assert_eq!(chain[1].out_gain_db, -5.);
+        assert_eq!(outputs(&chain), [false, true, true]);
+    }
+
+    #[test]
     fn inserting_before_a_split_and_after_a_mix_keeps_both_lanes() {
         let mut chain = vec![slot("EQ"), slot("Gate")];
         beside(&mut chain, 1, slot("Delay"));
@@ -859,8 +1116,9 @@ mod tests {
         set_gain(&mut chain, From::Slot(0), 1, -6.);
         let split = chain.clone();
         assert!(!reroute(&mut chain, From::Slot(0), Some(1), Some(2)));
-        assert!(!reroute(&mut chain, From::Slot(0), Some(1), None));
         assert_eq!(chain, split);
+        assert!(reroute(&mut chain, From::Slot(0), Some(1), None));
+        assert_eq!(chain[0].out_gain_db, -6.);
     }
 
     #[test]
@@ -908,7 +1166,8 @@ mod tests {
     #[test]
     fn links_survive_a_save() {
         let mut chain = vec![slot("Gate"), slot("EQ")];
-        branch(&mut chain, From::Input, slot("Delay"));
+        let k = branch(&mut chain, From::Input, slot("Delay"));
+        assert!(set_cable_gain(&mut chain, From::Slot(k), None, -6.));
         let text = crate::yaml::to_string(&chain).unwrap();
         let back: Vec<FxSlot> = serde_yaml_ng::from_str(&text).unwrap();
         assert_eq!(back, chain);

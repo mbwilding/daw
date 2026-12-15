@@ -32,12 +32,23 @@ impl Routes {
     }
 
     pub(crate) fn tap(&self, from: usize, to: usize) -> Option<&FlowTap> {
-        let key = route_key(from, to);
+        self.find(route_key(from, to))
+    }
+
+    pub(crate) fn joined_peak(&self, to: usize) -> Option<f32> {
+        if to > FLOW_SLOTS { return None; }
+        self.find(JOIN | to as u32).map(FlowTap::take_peak)
+    }
+
+    fn find(&self, key: u32) -> Option<&FlowTap> {
         let n = self.count.load(Ordering::Acquire);
         self.taps[..n].iter().find(|(id, _)| id.load(Ordering::Acquire) == key)
             .map(|(_, tap)| tap)
     }
 }
+
+// A separate key space for the post-sum segment into a slot or Output.
+const JOIN: u32 = 1 << 31;
 
 pub(crate) struct RouteWriter<'a> {
     routes: &'a Routes,
@@ -47,6 +58,27 @@ pub(crate) struct RouteWriter<'a> {
 impl RouteWriter<'_> {
     pub(crate) fn finish(self) {
         self.routes.count.store(self.used, Ordering::Release);
+    }
+
+    // Peak of the actual summed samples. Per-branch peaks can occur at
+    // different times or have opposite polarity, so adding them is inaccurate.
+    fn joined(&mut self, route: u32, buf: &[f32], own: &[Buffer], pairs: usize) {
+        if route == u32::MAX { return; }
+        let Some((id, tap)) = self.routes.taps.get(self.used) else { return };
+        let mut peak = 0_f32;
+        for p in 0..pairs {
+            if let Some(samples) = pair(buf, own, p) {
+                for &x in samples {
+                    if x.abs() > peak.abs() && x.is_finite() { peak = x; }
+                }
+            }
+        }
+        // Reusing a tap after changing the graph must not carry an old clip.
+        let key = JOIN | (route & 0xffff);
+        if id.load(Ordering::Relaxed) != key { tap.take_peak(); }
+        tap.publish_peak(peak);
+        id.store(key, Ordering::Release);
+        self.used += 1;
     }
 
     /// Measure this tap after compensation, before it mixes with the next
@@ -73,6 +105,7 @@ impl RouteWriter<'_> {
                 }
             }
         }
+        if id.load(Ordering::Relaxed) != key { tap.take_peak(); }
         tap.publish_wave(wave);
         id.store(key, Ordering::Release);
         self.used += 1;
@@ -160,7 +193,8 @@ fn plan(slots: &[daw_core::FxSlot], staged: &[usize]) -> (Vec<Taps>, Taps) {
     let mut outs = Vec::new();
     for (k, o) in outputs(slots).into_iter().enumerate() {
         if o {
-            out_of[k].iter().for_each(|(s, x, c)| add(&mut outs, *s, *x, ChanMap::after(slots[k].out_chans.as_ref(), c.as_ref())));
+            let g = daw_core::mix::db_to_gain(slots[k].out_gain_db);
+            out_of[k].iter().for_each(|(s, x, c)| add(&mut outs, *s, x * g, ChanMap::after(slots[k].out_chans.as_ref(), c.as_ref())));
         }
     }
     (staged.iter().map(|k| std::mem::take(&mut heard[*k])).collect(), outs)
@@ -379,6 +413,9 @@ impl Flow {
                 }
             }
         }
+        if taps.len() > 1 && let Some(writer) = routes {
+            writer.joined(taps[0].route, buf, own, pairs);
+        }
     }
 
     /// Keep stage `stage`'s output for the stages after it.
@@ -493,6 +530,32 @@ mod tests {
     }
 
     #[test]
+    fn output_trim_mixes_after_a_split_without_changing_the_other_send() {
+        let mut slots = vec![utility(0.0), utility(0.0)];
+        FxSlot::number(&mut slots);
+        slots[0].out = true;
+        slots[0].out_gain_db = -6.0206;
+        let chain = stages(&slots);
+        let mut f = build(&slots, &chain, 1).unwrap();
+        f.align(&mut [0, 0]);
+        let mut buf = [0.5; 8];
+        f.keep(0, &buf, &[]);
+        f.gather(Some(1), &mut buf, &mut []);
+        assert_eq!(buf, [0.5; 8], "the second effect still hears the full signal");
+        f.keep(1, &buf, &[]);
+        f.gather(None, &mut buf, &mut []);
+        assert!((buf[0] - 0.75).abs() < 1e-6);
+
+        slots[0].out_gain_db = daw_core::mix::MIN_DB;
+        let levels = gains(&slots, &staged(&chain)).unwrap();
+        assert_no_alloc::assert_no_alloc(|| {
+            f.set_gains(&levels);
+            f.gather(None, &mut buf, &mut []);
+        });
+        assert_eq!(buf, [0.5; 8], "muting the direct return leaves the other lane");
+    }
+
+    #[test]
     fn a_path_with_less_latency_waits_for_the_other() {
         let mut slots = vec![utility(0.0)];
         branch(&mut slots, From::Input, utility(0.0));
@@ -539,6 +602,28 @@ mod tests {
         f.keep(2, &b3, &o3);
         f.gather(None, &mut buf, &mut own);
         assert_eq!(read(&buf, &own), [5.0, 5.0, 4.0, 5.0], "the swapped path and the straight one sum at the output");
+    }
+
+    #[test]
+    fn a_watched_join_measures_clipping_and_cancellation_after_lane_gain() {
+        let mut slots = vec![utility(0.)];
+        branch(&mut slots, From::Input, utility(0.));
+        slots[1].out_gain_db = -6.0206;
+        let mut f = build(&slots, &stages(&slots), 1).unwrap();
+        let routes = Routes::default();
+        let mut buf = [0.75; 32];
+        f.keep(0, &buf, &[]);
+        for (level, expected) in [(0.75, 1.125_f32), (-1.5, 0.)] {
+            buf.fill(level);
+            f.keep(1, &buf, &[]);
+            assert_no_alloc::assert_no_alloc(|| {
+                let mut writer = routes.writer();
+                f.gather_watched(None, &mut buf, &mut [], Some(&mut writer));
+                writer.finish();
+            });
+            assert!((routes.joined_peak(0).unwrap() - expected).abs() < 1e-5);
+            assert!(routes.joined_peak(1).is_none());
+        }
     }
 
     #[test]

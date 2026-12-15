@@ -133,6 +133,9 @@ pub struct FxSlot {
     /// none each feeds its own.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub out_chans: Option<crate::chans::ChanMap>,
+    /// Gain on the cable to the chain output only. Other sends keep their own levels.
+    #[serde(default, skip_serializing_if = "crate::serde_util::is_default")]
+    pub out_gain_db: f32,
     /// Its pin connector: which channels feed its input pins and which its output pins play to.
     /// With none, pin 1 takes channel 1 and so on.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -170,7 +173,7 @@ pub struct FxSlot {
 
 impl FxSlot {
     fn empty(name: String, format: PluginFormat) -> Self {
-        FxSlot { id: 0, name, format, bypass: false, builtin: None, plugin: None, sidechain: None, modulation: Default::default(), impulse: None, model: None, instrument: None, key_pair: 0, inputs: Vec::new(), out: false, wet: 1.0, preset: String::new(), mods: Vec::new(), out_chans: None, pins: None, oversample: crate::fx::Oversampling::Off, container_oversample: crate::fx::Oversampling::Off, container: None, offline: false, auto_bypass: false, embed_tcp: false, track_controls: Vec::new(), embed_mcp: false }
+        FxSlot { id: 0, name, format, bypass: false, builtin: None, plugin: None, sidechain: None, modulation: Default::default(), impulse: None, model: None, instrument: None, key_pair: 0, inputs: Vec::new(), out: false, wet: 1.0, preset: String::new(), mods: Vec::new(), out_chans: None, out_gain_db: 0.0, pins: None, oversample: crate::fx::Oversampling::Off, container_oversample: crate::fx::Oversampling::Off, container: None, offline: false, auto_bypass: false, embed_tcp: false, track_controls: Vec::new(), embed_mcp: false }
     }
 
     pub(crate) fn empty_named(name: &str) -> Self {

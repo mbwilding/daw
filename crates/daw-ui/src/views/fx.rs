@@ -749,15 +749,22 @@ pub(crate) fn panel_for(s: &State, owner: Option<TrackId>) -> El {
     const ACTION_H: f32 = 28.;
     const GAP: f32 = 8.;
     let native = floating.and_then(|w| w.embed.points()).map(|(w, _)| w);
-    let mixing = s.chains.node_mix.is_some_and(|(o, _)| o == owner);
-    let (pane, grid, shortfall) = super::blocks::panel_grid(s.chain(owner), width, room - ACTION_H - GAP, s.settings.sizes.fx_chain, native, mixing);
+    let wiring = s.chains.wiring.contains(&owner);
+    let routing = crate::kit::chip("fx-routing", "Routing", wiring, CYAN(),
+        "Show cable connections, destinations, levels and channel maps", 68.).h(ACTION_H)
+        .on_press(move |s: &mut State| {
+            if !s.chains.wiring.remove(&owner) { s.chains.wiring.insert(owner); }
+            s.routing = None;
+            s.fx_drop = None;
+        });
+    let (pane, grid, shortfall) = super::blocks::panel_grid(s.chain(owner), width, room - ACTION_H - GAP, s.settings.sizes.fx_chain, native, wiring);
     if let Some(w) = floating { w.embed.pane_shortfall.set(shortfall); }
     let blocks = super::blocks::view(s, owner, focus, pane, grid);
     let expand = (!s.fx_expanded && s.chains.windows.is_empty()).then(|| {
         crate::kit::ghost_button("fx-expand-chain", crate::kit::icon::FULL_SCREEN, 28.0, "Expand FX chain")
             .on_press(|s: &mut State| s.fx_expanded = true)
     });
-    let buttons = row().w_full().gap(6.).center_y().child(add.h(ACTION_H).grow(1.)).child(rigs.h(ACTION_H));
+    let buttons = row().w_full().gap(5.).center_y().child(add.h(ACTION_H).px(6.).grow(1.)).child(rigs.h(ACTION_H).px(8.)).child(routing);
     let strip = focus.map(|slot| super::fx_strip::controls(s, owner, slot));
     let content = row().gap(8.).min_h(28.).center_y().child(title).child(el().grow(1.)).children(strip);
     let content = if width - pane < 820. {

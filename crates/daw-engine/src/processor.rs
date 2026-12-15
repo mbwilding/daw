@@ -364,6 +364,10 @@ impl FlowTap {
             if sample.abs() > peak.abs() { peak = sample; }
             cell.store(sample.to_bits(), Ordering::Relaxed);
         }
+        self.publish_peak(peak);
+    }
+
+    pub(crate) fn publish_peak(&self, peak: f32) {
         // Move the sign to the low bit so unsigned max orders finite samples
         // by magnitude and keeps the polarity of a transient between UI ticks.
         self.peak.fetch_max(peak.to_bits().rotate_left(1), Ordering::Release);

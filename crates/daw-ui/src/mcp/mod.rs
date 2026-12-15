@@ -1189,6 +1189,71 @@ mod tests {
     }
 
     #[test]
+    fn mcp_lane_insertion_and_join_changes_are_undoable_inside_containers() {
+        let mut s = State::new();
+        s.add_track();
+        let owner = s.selected;
+        let id = owner.unwrap().0;
+        for kind in ["Gate", "EQ", "Delay"] { s.add_fx(owner, kind); }
+        let (err, text) = call(&mut s, "fx_chain", json!({"track": id, "action": "move_to_container", "slots": [1, 2]}));
+        assert!(!err, "{text}");
+        let (err, text) = call(&mut s, "fx_chain", json!({"track": id, "action": "open", "slot": 1}));
+        assert!(!err, "{text}");
+        let (err, text) = call(&mut s, "add_effect", json!({"track": id, "kind": "Saturation", "beside": 0}));
+        assert!(!err, "{text}");
+        let (err, text) = call(&mut s, "fx_graph", json!({"track": id, "action": "show", "slot": 1}));
+        assert!(!err, "{text}");
+        let graph: Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(graph["groups"], json!([{"from": null, "to": 2, "lanes": [[0], [1]]}]));
+        assert_eq!(graph["join_targets"], json!([null]));
+        let (err, text) = call(&mut s, "fx_graph", json!({"track": id, "action": "gain", "from": 1, "to": 2, "gain_db": -4.0}));
+        assert!(!err, "{text}");
+        let before = s.project.chain_of(owner).unwrap().to_vec();
+        let (err, text) = call(&mut s, "fx_graph", json!({"track": id, "action": "move_join", "slot": 1}));
+        assert!(!err, "{text}");
+        let graph: Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(graph["slots"][1]["output_gain_db"], -4.0);
+        assert_eq!(graph["groups"], json!([{"from": null, "to": null, "lanes": [[0, 2], [1]]}]));
+        let top = s.project.chain_of(owner).unwrap();
+        assert_eq!(top.len(), 2);
+        assert!(top[1].is_container());
+        assert_eq!(top[0].name, "Gate");
+        let (err, text) = call(&mut s, "fx_graph", json!({"track": id, "action": "gain", "from": 1, "gain_db": -7.0}));
+        assert!(!err, "{text}");
+        assert_eq!(s.chain(owner)[1].out_gain_db, -7.);
+        assert!(call(&mut s, "fx_graph", json!({"track": id, "action": "move_join", "slot": 1, "destination": 1})).0);
+        s.undo();
+        s.undo();
+        assert_eq!(s.project.chain_of(owner).unwrap(), before);
+    }
+
+    #[test]
+    fn mcp_placements_use_the_same_shared_split_and_mix_as_the_rack() {
+        let mut s = State::new();
+        for args in [
+            json!({"kind": "Gate"}),
+            json!({"kind": "EQ", "beside": 0}),
+            json!({"kind": "Delay", "before_split": -1}),
+            json!({"kind": "Limiter"}),
+            json!({"kind": "Saturation", "after_mix": 3}),
+        ] {
+            let (err, text) = call(&mut s, "add_effect", args);
+            assert!(!err, "{text}");
+        }
+        let (err, text) = call(&mut s, "fx_graph", json!({"action": "move", "slot": 3, "before_split": true, "from": 0}));
+        assert!(!err, "{text}");
+        let graph: Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(graph["groups"], json!([{"from": 1, "to": 4, "lanes": [[2], [3]]}]));
+        let (err, text) = call(&mut s, "fx_graph", json!({"action": "move", "slot": 1, "after_mix": true, "to": 4}));
+        assert!(!err, "{text}");
+        let graph: Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(graph["groups"], json!([{"from": 0, "to": 3, "lanes": [[1], [2]]}]));
+        assert!(call(&mut s, "add_effect", json!({"kind": "EQ", "beside": 0, "before_split": 0})).0);
+        assert!(call(&mut s, "add_effect", json!({"kind": "EQ", "beside": 20})).0);
+        assert!(call(&mut s, "fx_graph", json!({"action": "gain", "from": 1, "gain_db": -6.0})).0);
+    }
+
+    #[test]
     fn rerouting_an_extra_send_to_output_over_mcp_is_one_edit() {
         let mut s = State::new();
         s.add_track();

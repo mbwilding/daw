@@ -86,14 +86,14 @@ fn make() -> Vec<Tool> {
         tool("file", "New project, open or save a project file, or render the project to a WAV file or, with a .mp4, .mov, .mkv, .avi or .webm path, a video with the timeline's pictures (a .gif one without sound).", file),
         tool("render", "Render as the Render dialog does: the whole project, the loop, a time range, a custom range, each region (or each one overlapping a range, `regions_in`), from each marker to the next, or the selected items as a file, the master mix and stems of chosen tracks (`stem_sound`: through_master soloed through the master, track for each track's output after its fader and pan in one pass, or raw for just the items with no effects, fader, pan, sends or automation; `mono_media` writes a stem of only mono audio as mono; `one_file` puts the stems in one multichannel WAV, FLAC or AIFF), as WAV, FLAC, AIFF, MP3, AAC, Ogg Vorbis, Opus or video (MP4, MOV, MKV, AVI, WebM, MPEG-1, MPEG-2 TS, FLV or GIF; `video` sets its size, frame rate, codec: H.264, Motion JPEG, FFV1, ProRes, VP8, VP9, GIF, MPEG-4 (XviD), DV, Huffyuv, MPEG-1, MPEG-2, FLV1 or AV1, its bit rate or, for H.264, AV1 and Motion JPEG, the quality factor, the sound's codec (`audio`: AAC, MP3, MP2, AC3, 16 or 24-bit PCM, 32-bit float, Vorbis, Opus or none) and bit rate (`audio_kbps`), and a GIF's `gif_low_bits` and `gif_transparency`). Set the sample rate, mono or every channel of a wide master (`all_channels`), tail, fades, normalizing (peak, true peak, LUFS-I, loudest short-term or momentary, RMS; only down; one gain for every file), a true peak limit, dither and noise shaping, tags, WAV cues from markers and regions, adding the files to the project, keeping existing files, or a dry run that only measures. `matrix` renders the region render matrix instead: for each region, the master and tracks its `render` list ticks (set with edit SetRegions). `path` names the files and may hold the wildcards ($project $track $tracknumber $folders $region $regionnumber $marker $item $itemnumber $filenumber $timelineorder $start $length $tempo $timesignature $format $samplerate $date $time $year $month $day and more; a `/` makes folders), cased by how the wildcard is written, with `[01]` padding, `[<N]` limits and `<XY>` replacing; stems and regions add their names after a dash when it doesn't place them. Runs in the background unless `wait` is set, which also answers with each file's levels; get_state's `rendering` says when it's busy and `render_progress` how far it has got, its peak and samples over 0 dB; the `render-pause` and `render-stop` commands pause it and stop it with the queue behind it. A render asked for while another runs, or with `queue` set, joins the render queue (get_state's `render_queue`), each with the project as it was then.", render),
         tool("render_queue", "Run the render queue (each render after the last, after any running now), clear it, or take one render out by its index from 0.", render_queue),
-        tool("add_effect", format!("Add an effect to a track's chain, or the master's with no track: a built-in ({}) or an installed plugin from the plugins tool. It goes at the end, or on a cable (`on_cable`) or a path of its own (`branch_from`) when the chain is a graph; see fx_graph.", Builtin::KINDS.join(", ")), add_effect),
+        tool("add_effect", format!("Add an effect to a track's chain, or the master's with no track: a built-in ({}) or an installed plugin from the plugins tool. Default placement is after the final mix. To place it elsewhere, give one of `beside` (a parallel lane), `before_split`, `after_mix`, `on_cable` or `branch_from`. See fx_graph for slots and lanes.", Builtin::KINDS.join(", ")), add_effect),
         tool("capture", "Capture a block (a built-in or a plugin) as a neural model: play a test signal through it offline, train a NAM WaveNet on what comes back, keep the .nam with this person's captures, and put an Amp playing it straight after the block, which is bypassed so the two can be compared (one undo step). Sweep up to 8 knobs for a model that learns to turn them: by parameter name (or a built-in's index, a plugin's id from plugin_params): five settings across a knob's range, every position of a switch, unless values are given. All combinations are played up to passes of them (25 unless given); past that, that many in which every knob visits each of its settings evenly. A switch is a knob whose values are its positions. Each setting plays the whole signal, so the capture is that many times seconds long. Distortion and overdrive pedals capture as well as amps: pass gear pedal. Give di files of real playing for the model to learn and be judged on real playing rather than strings made here. Runs in the background: start, then status until it says done, or cancel. Bigger sizes sound closer and train slower. With whole_chain, the chain from its start through the block is captured as one model (a full rig: pedals, amp and cab), every block of it bypassed beside the Amp afterwards; a chain with a Cab is called an amp and cab (or pedal, amp and cab) capture, so its Amp knows the cab is baked in.", capture),
         tool("models", "The model library the Amp's Library button shows: the user's NAM captures and those in their added folders, grouped by gear (amp, pedal, rig for an amp with its cab, studio, other: from each file's gear_type, or the folder it sits in). list (matching `query` by name, gear or file), load one by `path` or name into the Amp in `slot` (one undo step; its knobs start where the file says, and a rig's capture bypasses the cab after it), rescan the folders, or set `folders` (this machine's own) and rescan.", models),
         tool("capture_hardware", "Capture real gear patched between an output and an input of the audio device (a reamp loop): check (play a 1 kHz test tone at level_db and report the level that comes back: its peak and RMS in dBFS and whether it's silent, low, good or clipping), start (the level check, refusing a silent or clipping return and warning on a low one, then time the round trip with a sweep, play the capture signal through the gear, line what comes back up by the round trip and train a NAM WaveNet on it, played afterwards in the Amp in `slot`, or a new Amp at the end of the chain), status or cancel. Channels count from 0. The signal peaks at level_db (0 dBFS when left out), so set the reamp box or the gear's input for that. Runs on the open device in the background: start, then status until it says done. Set the knobs on the gear before starting; each capture is one setting of them.", capture_hardware),
         tool("model", "The NAM model the Amp in a slot plays: info shows its name, gear and knobs (name, the range the model hears, where it starts from 0 to 1); edit names it, its gear and its knobs and sets where knobs start. Changes are kept in the model's .nam (in extra metadata NAM's loaders skip, so it still plays anywhere); a model from outside this person's library is copied in first and the Amp pointed at the copy, leaving the original as it was. load plays a .nam, its knobs at their starts.", model),
         tool("rig", "Rigs: whole chains, graph and all, kept by name. List this person's rigs (there are no starter rigs), load one in place of a track's chain or the master's (one undo step; a missing capture or plugin is reported and degrades to silence or the dry sound), keep a chain as a rig, or delete one of this person's.", rig),
         tool("fx_chain", "the FX chain menu for a track's chain, or the master's with no track. Show (each slot with its bypass, offline, auto-bypass, embedding and container, the containers opened, the chain's PDC mode, how many effects are copied and in the default track chain), replace (put a built-in `kind` or a `plugin`, as add_effect takes them, in `slot`'s place, keeping its place, bypass, pins and wet), copy / cut (`slot`), copy_all, paste (after `slot`, or at the end), add_container, move_to_container (`slots`, or `slot`), unwrap (take a container's effects out where it was), open (show inside the container at `slot`, so slots count inside it until up), up, load / save (a chain file at `path`: load reads ours, .dawchain, or the .RfxChain; save always writes .dawchain, only `slot` when given), load_default / save_default / clear_default (the chain new tracks start with, kept on this machine), offline (unload the plugin keeping its state), auto_bypass (stop it after a second of silence in and out), embed_tcp / embed_mcp (show its UI in the track panel or mixer strip), each set by `on` or flipped, and pdc (`mode`: per_chain, per_fx, ignore, or hardware_outputs on the master). Each change is one undo step.", fx_chain),
-        tool("fx_graph", "See or change how a chain's effects connect, as the blocks in the effects panel do. A chain is a graph: each slot hears the slot before it unless it lists inputs, every slot no later slot hears is summed at the output, and parallel paths are lined up for latency. Slots count from 0; `from` left out is the chain's input, `to` left out its output. Show (each slot's inputs with their gains, and which reach the output), connect (send `from` into `to` too, refusing loops; with no `to`, send it to the output as well, as a split's dry path), disconnect (with no `to`, take it off the output when something else hears it), reroute (move the cable from `from` → `to` to `destination`, omitted for Output. An existing Output connection is kept), gain (a cable's level in dB), move (take `slot` out and put it on the cable from `from` to `to`), remove (its listeners hear what it heard), amp_model (play a NAM capture, `path` to a .nam file, through the Amp in `slot`; answers what the file says about itself), cab_ir (play the impulse response at `path` through the Cab in `slot`, or clear the IR with no path), pins (the pin connector of `slot`: `ins` lists each input pin's channels and `outs` the channels each output pin plays to, counted from 1; a channel no output pin plays to passes by; neither given puts each pin back on its own channel) or channels (which channels of `from` feed which of `to`'s on their cable, `chans` listing for each channel fed the channels feeding it; with no `to`, the channels `from` plays into the output; left out, each feeds its own). Show also gives the chain's channel count. Each change is one undo step.", fx_graph),
+        tool("fx_graph", "See or change how a chain's effects connect, as the blocks in the effects panel do. A chain is a graph: each slot hears the slot before it unless it lists inputs, every slot no later slot hears is summed at the output, and parallel paths are lined up for latency. Slots count from 0; `from` left out is the chain's input, `to` left out its output. Show (slots, cable levels and nested parallel groups with their lanes. Supply the last `slot` in a lane to see alternate `join_targets`, null for Output), move_join (move the lane ending at `slot` to `destination`, omitted for Output), connect (send `from` into `to` too, refusing loops; with no `to`, send it to the output as well, as a split's dry path), disconnect (with no `to`, take it off the output when something else hears it), reroute (move the cable from `from` → `to` to `destination`, omitted for Output. An existing Output connection is kept), gain (a cable's level in dB, including returns to Output), move (put `slot` on a cable from `from` to `to`, in parallel with `beside`, or set `before_split` with `from` or `after_mix` with `to`), remove (its listeners hear what it heard), amp_model (play a NAM capture, `path` to a .nam file, through the Amp in `slot`; answers what the file says about itself), cab_ir (play the impulse response at `path` through the Cab in `slot`, or clear the IR with no path), pins (the pin connector of `slot`: `ins` lists each input pin's channels and `outs` the channels each output pin plays to, counted from 1; a channel no output pin plays to passes by; neither given puts each pin back on its own channel) or channels (which channels of `from` feed which of `to`'s on their cable, `chans` listing for each channel fed the channels feeding it; with no `to`, the channels `from` plays into the output; left out, each feeds its own). Show also gives the chain's channel count. Each change is one undo step.", fx_graph),
         tool("plugins", "List installed plugins, optionally filtered, or rescan the plugin folders. Each has the path of a PNG picture of its window once one has been taken (the plugin-pictures command takes them all).", plugins),
         tool("search", "Search for media and projects under Music, Documents and Desktop, and all effects and instruments. Device matches are immediate. Repeat the same query while searching is true to collect file matches.", search),
         tool("plugin_params", "Read an effect's parameters and set some, by index or name: a loaded plugin's, or a built-in's (EQ, compressor and the rest), whose changes are undoable. Plugins can also open their own window. Built-in choices that aren't numbers, such as an EQ band's shape, change with edit SetFx. A built-in's presets, whole or of one band, modulation source or the delay's taps, are loaded and saved with fx_preset; A/B compare is fx_compare.", plugin_params),
@@ -1479,6 +1479,16 @@ pub struct AddEffect {
     /// Start a path of its own from this slot, or from the chain's input with -1.
     #[serde(default)]
     branch_from: Option<i64>,
+    /// Add a parallel lane with the same input and join as this slot.
+    #[serde(default)]
+    beside: Option<usize>,
+    /// Insert after this slot before its signal splits, or after Input with -1.
+    #[serde(default)]
+    before_split: Option<i64>,
+    /// Insert before this slot after all its inputs mix. Omit all
+    /// placement fields to insert after the chain's final mix.
+    #[serde(default)]
+    after_mix: Option<usize>,
 }
 
 fn source(s: &State, owner: Option<TrackId>, from: Option<usize>) -> Result<daw_core::flow::From, String> {
@@ -1493,19 +1503,33 @@ fn add_effect(s: &mut State, a: AddEffect, _: &mut Ctx) -> Result<Value, String>
     use crate::views::blocks::Place;
     let owner = track(s, a.track)?;
     let before = s.chain(owner).len();
-    s.fx_place = match (a.on_cable, a.branch_from) {
-        (Some((from, to)), None) => {
-            if to.is_some_and(|t| t >= before) {
-                return Err(format!("no slot {}", to.unwrap_or_default()));
-            }
-            Some(Place::Wire(source(s, owner, from)?, to))
-        }
-        (None, Some(b)) => Some(Place::Branch(source(s, owner, usize::try_from(b).ok())?)),
-        (None, None) => None,
-        _ => return Err("pass on_cable or branch_from, not both".into()),
+    let origin = |k: i64| match k {
+        -1 => Ok(daw_core::flow::From::Input),
+        k => source(s, owner, Some(usize::try_from(k).map_err(|_| "pass a slot number or -1 for Input")?)),
     };
-    put_effect(s, owner, a.kind, a.plugin)?;
-    s.fx_place = None;
+    let place = match (a.on_cable, a.branch_from, a.beside, a.before_split, a.after_mix) {
+        (Some((from, to)), None, None, None, None) => {
+            let from = source(s, owner, from)?;
+            if !daw_core::flow::has_cable(s.chain(owner), from, to) {
+                return Err("no such cable, see fx_graph for the available connections".into());
+            }
+            Some(Place::Wire(from, to))
+        }
+        (None, Some(b), None, None, None) => Some(Place::Branch(origin(b)?)),
+        (None, None, Some(k), None, None) if k < before => Some(Place::Beside(k)),
+        (None, None, None, Some(k), None) => Some(Place::After(origin(k)?)),
+        (None, None, None, None, Some(k)) if k < before => Some(Place::Before(Some(k))),
+        (None, None, Some(k), None, None) | (None, None, None, None, Some(k)) => return Err(format!("no slot {k}")),
+        (None, None, None, None, None) => None,
+        _ => return Err("choose one of on_cable, branch_from, beside, before_split or after_mix".into()),
+    };
+    // Keep an open picker independent even when the requested plugin is missing.
+    let saved = std::mem::replace(&mut s.fx_place, place);
+    let replace = s.fx_replace.take();
+    let added = put_effect(s, owner, a.kind, a.plugin);
+    s.fx_place = saved;
+    s.fx_replace = replace;
+    added?;
     if s.chain(owner).len() == before {
         return Err(s.notice.clone().unwrap_or_else(|| "couldn't add it".into()));
     }
@@ -2125,6 +2149,7 @@ pub enum GraphAction {
     Show,
     Connect,
     Reroute,
+    MoveJoin,
     Disconnect,
     Gain,
     Move,
@@ -2147,12 +2172,22 @@ pub struct FxGraph {
     /// Where a cable ends: a slot, or left out for the chain's output.
     #[serde(default)]
     to: Option<usize>,
-    /// For reroute, the new receiving slot. Omit to move the cable to Output.
+    /// For reroute or move_join, the new receiving slot. Omit for Output.
     #[serde(default)]
     destination: Option<usize>,
     /// The slot moved, removed, or given a model or impulse response.
+    /// For move_join use the last slot in a lane. Show with slot lists available joins.
     #[serde(default)]
     slot: Option<usize>,
+    /// For move, put the slot in parallel with this slot.
+    #[serde(default)]
+    beside: Option<usize>,
+    /// For move, insert after the source before its signal splits.
+    #[serde(default)]
+    before_split: bool,
+    /// For move, insert after all lanes entering `to` have mixed. Omit `to` for Output.
+    #[serde(default)]
+    after_mix: bool,
     #[serde(default)]
     gain_db: Option<f32>,
     /// A .nam file for amp_model or an audio file for cab_ir.
@@ -2178,9 +2213,13 @@ fn graph_json(s: &State, owner: Option<TrackId>) -> Value {
     let outs = flow::outputs(chain);
     let slots: Vec<Value> = chain.iter().enumerate().map(|(k, f)| {
         let inputs: Vec<Value> = flow::sources(chain, k).map(|(from, l)| json!({ "from": match from { flow::From::Input => Value::Null, flow::From::Slot(j) => json!(j) }, "gain_db": l.gain_db, "chans": l.chans })).collect();
-        json!({ "slot": k, "name": f.name, "bypass": f.bypass, "oversample": f.oversample, "container_oversample": f.container_oversample, "inputs": inputs, "to_output": outs[k], "output_chans": f.out_chans, "pins": f.pins, "model": f.model, "impulse": f.impulse })
+        json!({ "slot": k, "name": f.name, "bypass": f.bypass, "oversample": f.oversample, "container_oversample": f.container_oversample, "inputs": inputs, "to_output": outs[k], "output_gain_db": f.out_gain_db, "output_chans": f.out_chans, "pins": f.pins, "model": f.model, "impulse": f.impulse })
     }).collect();
-    json!({ "plain": flow::is_plain(chain), "channels": s.chain_width(owner), "oversample": s.project.chain_oversample(owner), "slots": slots })
+    let groups: Vec<Value> = flow::groups(chain).into_iter().map(|g| {
+        let from = match g.from { flow::From::Input => None, flow::From::Slot(k) => Some(k) };
+        json!({ "from": from, "to": g.to, "lanes": g.lanes })
+    }).collect();
+    json!({ "plain": flow::is_plain(chain), "channels": s.chain_width(owner), "oversample": s.project.chain_oversample(owner), "slots": slots, "groups": groups })
 }
 
 fn fx_graph(s: &mut State, a: FxGraph, _: &mut Ctx) -> Result<Value, String> {
@@ -2193,16 +2232,30 @@ fn fx_graph(s: &mut State, a: FxGraph, _: &mut Ctx) -> Result<Value, String> {
     let from = source(s, owner, a.from)?;
     let mut model = None;
     let change = |s: &mut State, label: &str, f: &mut dyn FnMut(&mut Vec<daw_core::FxSlot>) -> Result<(), String>| {
-        let mut fx = s.chain(owner).to_vec();
-        f(&mut fx)?;
+        // Edit the active container in place without replacing its parent.
+        let mut fx = s.project.chain_of(owner).ok_or("no FX chain")?.to_vec();
+        f(daw_core::container::inner_mut(&mut fx, s.fx_path(owner)).ok_or("no such container")?)?;
         s.try_edit(label, daw_core::Edit::SetFx { owner, fx }).map_err(|e| e.to_string())
     };
     match a.action {
-        GraphAction::Show => {}
+        GraphAction::Show => {
+            let mut graph = graph_json(s, owner);
+            if a.slot.is_some() {
+                graph["join_targets"] = json!(flow::join_targets(s.chain(owner), slot()?));
+            }
+            return Ok(graph);
+        }
+        GraphAction::MoveJoin => {
+            let k = slot()?;
+            change(s, "Move lane join", &mut |fx| {
+                flow::move_join(fx, k, a.destination)
+                    .then_some(()).ok_or_else(|| "Invalid join. Use show with the lane's last slot to list join_targets.".into())
+            })?;
+        }
         GraphAction::Reroute => {
             change(s, "Move cable", &mut |fx| {
                 flow::reroute(fx, from, a.to, a.destination)
-                    .then_some(()).ok_or_else(|| "Cannot move this cable. Check the endpoints, feedback and output gain.".into())
+                    .then_some(()).ok_or_else(|| "Cannot move this cable. Check the endpoints and feedback.".into())
             })?;
         }
         GraphAction::Connect if a.to.is_none() => {
@@ -2220,25 +2273,30 @@ fn fx_graph(s: &mut State, a: FxGraph, _: &mut Ctx) -> Result<Value, String> {
         GraphAction::Disconnect => {
             let to = to()?;
             change(s, "Remove cable", &mut |fx| {
+                if !flow::has_cable(fx, from, Some(to)) { return Err("no such cable".into()); }
                 flow::disconnect(fx, from, to);
                 Ok(())
             })?;
         }
         GraphAction::Gain => {
-            let (to, db) = (to()?, a.gain_db.ok_or("pass gain_db")?);
+            let db = a.gain_db.ok_or("pass gain_db")?;
+            if !(daw_core::mix::MIN_DB..=daw_core::mix::MAX_DB).contains(&db) {
+                return Err(format!("gain_db must be between {} and {} dB", daw_core::mix::MIN_DB, daw_core::mix::MAX_DB));
+            }
             change(s, "Cable level", &mut |fx| {
-                flow::set_gain(fx, from, to, db);
-                Ok(())
+                flow::set_cable_gain(fx, from, a.to, db).then_some(()).ok_or_else(|| "no such cable".into())
             })?;
         }
         GraphAction::Move => {
             let k = slot()?;
-            if a.to.is_some_and(|t| t >= n) {
-                return Err("no such slot for to".into());
-            }
             change(s, "Move block", &mut |fx| {
-                flow::shift(fx, k, from, a.to);
-                Ok(())
+                match (a.beside, a.before_split, a.after_mix) {
+                    (Some(j), false, false) if a.from.is_none() && a.to.is_none() => flow::shift_parallel(fx, k, GraphFrom::Slot(j), true),
+                    (None, true, false) if a.to.is_none() => flow::shift_after(fx, k, from),
+                    (None, false, true) if a.from.is_none() => flow::shift_before(fx, k, a.to),
+                    (None, false, false) => flow::shift(fx, k, from, a.to),
+                    _ => return Err("choose one placement for move".into()),
+                }.map(|_| ()).ok_or_else(|| "no such move".into())
             })?;
         }
         GraphAction::Remove => {
@@ -2269,17 +2327,7 @@ fn fx_graph(s: &mut State, a: FxGraph, _: &mut Ctx) -> Result<Value, String> {
             })?;
         }
         GraphAction::Channels => {
-            if a.to.is_some_and(|t| t >= n) {
-                return Err("no such slot for to".into());
-            }
-            if a.to.is_none() && from == GraphFrom::Input {
-                return Err("the input doesn't go straight to the output; pass from, or to".into());
-            }
-            if let Some(t) = a.to
-                && !flow::sources(s.chain(owner), t).any(|(f, _)| f == from)
-            {
-                return Err("there's no cable from there into that slot; connect them first".into());
-            }
+            if !flow::has_cable(s.chain(owner), from, a.to) { return Err("no such cable".into()); }
             let width = s.chain_width(owner);
             change(s, "Cable channels", &mut |fx| {
                 crate::views::pins::set_cable_chans(fx, from, a.to, a.chans.clone().filter(|m| *m != daw_core::chans::ChanMap::straight(width)));

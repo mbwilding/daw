@@ -13,10 +13,25 @@ use std::rc::Rc;
 /// Pair each displayed peak with its tap in the engine's flattened chain.
 pub type FlowLevels = ((f32, usize), [(f32, usize); daw_engine::FLOW_SLOTS]);
 
+#[derive(Clone, Copy, PartialEq)]
+struct CableId {
+    owner: Option<TrackId>,
+    from: Option<u32>,
+    to: Option<u32>,
+    mapping: u64,
+}
+
+/// One-based displayed slots, with zero for Input or Output.
+#[derive(Clone, Copy, PartialEq)]
+pub enum CableTap {
+    Wire(usize, usize),
+    Split(usize),
+    Join(usize),
+}
+
 pub struct Cable {
-    /// One-based displayed slot, or zero at the edge of the graph.
-    endpoints: Cell<(usize, usize)>,
-    identity: Cell<(Option<TrackId>, Option<u32>, Option<u32>)>,
+    endpoints: Cell<CableTap>,
+    identity: Cell<Option<CableId>>,
     gain: Cell<f32>,
     pub phase: Live<[f32; 4]>,
     history: RefCell<CableHistory>,
@@ -25,41 +40,99 @@ pub struct Cable {
 }
 
 /// The newest signed peak enters at the source. The remaining bins travel
-/// toward the destination in half a second, independent of display refresh.
+/// toward the destination at 60 bins/s. The shader shows a shorter slice
+/// on narrow gaps to keep peaks far enough apart to distinguish.
 #[derive(Default)]
 struct CableHistory {
     bins: [f32; 32],
     fraction: f32,
+    clip_left: f32,
 }
 
 impl CableHistory {
     fn advance(&mut self, peak: f32, dt: f32) {
-        self.fraction += dt.clamp(0., 1.) * 60.;
+        let dt = dt.clamp(0., 1.);
+        self.clip_left = if peak.abs() >= 1. { 0.45 } else { (self.clip_left - dt).max(0.) };
+        self.fraction += dt * 60.;
         let steps = self.fraction.floor() as usize;
         self.fraction -= steps as f32;
         if peak.abs() > self.bins[0].abs() { self.bins[0] = peak; }
         if steps != 0 {
-            // Keep a late tick's strongest sample near the source, leaving
-            // the skipped bins blank instead of repeating a transient.
+            // A slow frame may span several bins. Interpolate between known
+            // peaks instead of inserting artificial gaps in a sustained tone.
             let n = steps.min(31);
+            let previous = self.bins[1];
             self.bins.copy_within(1..32 - n, 1 + n);
             self.bins[1] = self.bins[0];
             self.bins[0] = 0.;
-            self.bins[2..n + 1].fill(0.);
+            if n > 1 {
+                let newest = self.bins[1];
+                for i in 1..n {
+                    let t = i as f32 / n as f32;
+                    self.bins[i + 1] = newest * (1. - t) + previous * t;
+                }
+            }
         }
     }
 }
 
 impl Cable {
-    pub fn bind(&self, owner: Option<TrackId>, from: usize, to: usize, chain: &[daw_core::FxSlot], gain: f32) {
-        let id = |i: usize| i.checked_sub(1).and_then(|k| chain.get(k)).map(|slot| slot.id);
-        let key = (owner, id(from), id(to));
-        self.endpoints.set((from, to));
-        self.gain.set(gain);
-        if self.identity.replace(key) != key {
-            *self.history.borrow_mut() = CableHistory::default();
-            self.level.set(0.);
-            for group in &self.samples { group.set([0.; 4]); }
+    pub fn bind(&self, owner: Option<TrackId>, tap: CableTap, chain: &[daw_core::FxSlot], gain: f32) {
+        use std::hash::{DefaultHasher, Hash, Hasher};
+        let slot = |i: usize| i.checked_sub(1).and_then(|k| chain.get(k));
+        let (from, to) = match tap {
+            CableTap::Wire(from, to) => (Some(from), Some(to)),
+            CableTap::Split(from) => (Some(from), None),
+            CableTap::Join(to) => (None, Some(to)),
+        };
+        let source = from.and_then(slot).map(|f| f.id);
+        let destination = to.and_then(slot);
+        let map = match (tap, destination) {
+            (CableTap::Wire(_, _), Some(f)) => f.inputs.iter().find(|l| l.from == source.unwrap_or(daw_core::flow::INPUT)).and_then(|l| l.chans.as_ref()),
+            (CableTap::Wire(k, 0), _) => slot(k).and_then(|f| f.out_chans.as_ref()),
+            _ => None,
+        };
+        let mapping = map.map_or(0, |channels| {
+            let mut hash = DefaultHasher::new();
+            channels.hash(&mut hash);
+            hash.finish()
+        });
+        let key = CableId { owner, from: source, to: destination.map(|f| f.id), mapping };
+        let moved = self.endpoints.replace(tap) != tap;
+        let adjusted = self.gain.replace(gain) != gain;
+        if self.identity.replace(Some(key)) != Some(key) || moved || adjusted {
+            self.clear();
+        }
+    }
+
+    fn clear(&self) {
+        *self.history.borrow_mut() = CableHistory::default();
+        self.level.set(0.);
+        self.phase.set([0.; 4]);
+        for group in &self.samples { group.set([0.; 4]); }
+    }
+
+    fn advance(&self, signed_peak: f32, dt: f32) {
+        let peak = signed_peak * self.gain.get();
+        let now = self.level.get();
+        if peak.abs() <= 0.001 && now == 0. { return; }
+        let mut history = self.history.borrow_mut();
+        history.advance(peak, dt);
+        let target = ((peak_db(peak.abs()) + 60.) / 60.).clamp(0., 1.);
+        // Keep brief clips legible even on the shortest cables, then fade
+        // smoothly down to silence. Stop updating uniforms once silent.
+        let clip = (history.clip_left / 0.25).min(1.);
+        let level = target.max(clip * 0.8).max(now * (-dt / 0.20).exp());
+        if level < 0.01 {
+            drop(history);
+            self.clear();
+            return;
+        }
+        if level != now { self.level.set(level); }
+        let phase = [history.fraction, clip, 0., 0.];
+        if self.phase.get() != phase { self.phase.set(phase); }
+        for (group, values) in self.samples.iter().zip(history.bins.as_chunks::<4>().0) {
+            if group.get() != *values { group.set(*values); }
         }
     }
 }
@@ -70,6 +143,7 @@ pub struct Lives {
     pub flow: [Live<f32>; daw_engine::FLOW_SLOTS],
     pub flow_waves: Box<[Cable]>,
     pub cable_count: Cell<usize>,
+    active_cables: Cell<usize>,
     pub playhead: Live<[f32; 2]>,
     pub bbt: LiveText,
     pub clock: LiveText,
@@ -154,10 +228,11 @@ impl Lives {
             flow_in: Live::new(0.0),
             flow: std::array::from_fn(|_| Live::new(0.0)),
             cable_count: Cell::new(0),
+            active_cables: Cell::new(0),
             flow_waves: (0..daw_engine::FLOW_SLOTS * 2).map(|_| Cable {
-                endpoints: Cell::new((0, 0)),
+                endpoints: Cell::new(CableTap::Wire(0, 0)),
                 gain: Cell::new(1.),
-                identity: Cell::new((None, None, None)),
+                identity: Cell::new(None),
                 phase: Live::new([0.; 4]),
                 history: RefCell::default(),
                 level: Live::new(0.),
@@ -338,24 +413,25 @@ impl Lives {
         for (live, (peak, _)) in self.flow.iter().zip(outs) {
             follow(live, peak.abs());
         }
+        let active = if engine.is_some() { self.cable_count.get().min(self.flow_waves.len()) } else { 0 };
+        let previous = self.active_cables.replace(active);
+        for wave in &self.flow_waves[active.min(previous)..previous] { wave.clear(); }
         let Some(engine) = engine else { return };
-        for wave in self.flow_waves.iter().take(self.cable_count.get()) {
-            let (from, to) = wave.endpoints.get();
-            let (peak, source) = if from == 0 { input } else { outs.get(from - 1).copied().unwrap_or_default() };
-            let target = to.checked_sub(1).and_then(|k| outs.get(k)).map_or(0, |v| v.1);
-            let peak = engine.routed_signed_peak(source, target).unwrap_or(peak) * wave.gain.get();
-            if peak == 0. && wave.level.get() == 0. { continue; }
-            follow(&wave.level, peak.abs());
-            let mut history = wave.history.borrow_mut();
-            if wave.level.get() == 0. {
-                *history = CableHistory::default();
-            } else {
-                history.advance(peak, dt);
-            }
-            wave.phase.set([history.fraction, 0., 0., 0.]);
-            for (group, values) in wave.samples.iter().zip(history.bins.as_chunks::<4>().0) {
-                if group.get() != *values { group.set(*values); }
-            }
+        let at = |i: usize| if i == 0 { input } else { outs.get(i - 1).copied().unwrap_or_default() };
+        for wave in &self.flow_waves[..active] {
+            let peak = match wave.endpoints.get() {
+                CableTap::Split(from) => at(from).0,
+                CableTap::Join(to) => {
+                    let target = if to == 0 { 0 } else { at(to).1 };
+                    if to != 0 && target == 0 { 0. } else { engine.joined_signed_peak(target).unwrap_or_default() }
+                }
+                CableTap::Wire(from, to) => {
+                    let (peak, source) = at(from);
+                    let target = if to == 0 { 0 } else { at(to).1 };
+                    engine.routed_signed_peak(source, target).unwrap_or(peak)
+                }
+            };
+            wave.advance(peak, dt);
         }
     }
 
@@ -371,6 +447,64 @@ fn peak_db(x: f32) -> f32 {
 
 #[cfg(test)]
 mod tests {
+    use super::CableTap;
+
+    #[test]
+    fn cable_clips_follow_gain_and_clear_when_rerouted_or_unwatched() {
+        let lives = super::Lives::new();
+        let cable = &lives.flow_waves[0];
+        let owner = Some(daw_core::TrackId(1));
+        cable.bind(owner, CableTap::Wire(0, 0), &[], 2.);
+        cable.advance(-0.5, 1. / 60.);
+        assert_eq!(cable.phase.get()[1], 1.);
+        cable.advance(0., 0.15);
+        assert_eq!(cable.phase.get()[1], 1.);
+        cable.bind(owner, CableTap::Wire(0, 0), &[], 0.5);
+        assert_eq!(cable.phase.get(), [0.; 4]);
+        assert_eq!(cable.level.get(), 0.);
+        cable.advance(-1.25, 1. / 60.);
+        assert_eq!(cable.phase.get()[1], 0.);
+        assert!(cable.level.get() > 0.);
+        cable.bind(None, CableTap::Wire(0, 0), &[], 0.5);
+        assert!(cable.samples.iter().all(|v| v.get() == [0.; 4]));
+        cable.advance(0.5, 1. / 60.);
+        lives.active_cables.set(1);
+        lives.apply_flow(((0., 0), [(0., 0); daw_engine::FLOW_SLOTS]), None, 0.01);
+        assert_eq!(cable.level.get(), 0.);
+    }
+
+    #[test]
+    fn reusing_the_same_output_keeps_the_history_until_its_channels_change() {
+        let lives = super::Lives::new();
+        let cable = &lives.flow_waves[0];
+        let mut chain = [daw_core::FxSlot::builtin(daw_core::fx::Builtin::Tuner)];
+        cable.bind(None, CableTap::Wire(1, 0), &chain, 1.);
+        cable.advance(-1.1, 1. / 60.);
+        cable.bind(None, CableTap::Wire(1, 0), &chain, 1.);
+        assert_eq!(cable.samples[0].get()[1], -1.1);
+        let mut channels = daw_core::chans::ChanMap::default();
+        channels.put(0, 2);
+        chain[0].out_chans = Some(channels);
+        cable.bind(None, CableTap::Wire(1, 0), &chain, 1.);
+        assert_eq!(cable.level.get(), 0.);
+        assert_eq!(cable.phase.get(), [0.; 4]);
+        assert_eq!(cable.samples[0].get(), [0.; 4]);
+    }
+
+    #[test]
+    fn cable_history_preserves_sustained_signals_at_low_refresh_and_fades_after_silence() {
+        let lives = super::Lives::new();
+        let cable = &lives.flow_waves[0];
+        for _ in 0..20 { cable.advance(0.25, 1. / 30.); }
+        assert_eq!(cable.history.borrow().bins[1..], [0.25; 31]);
+        let loud = cable.level.get();
+        cable.advance(0., 0.1);
+        assert!(cable.level.get() > 0. && cable.level.get() < loud);
+        for _ in 0..12 { cable.advance(0., 0.1); }
+        assert_eq!(cable.level.get(), 0.);
+        assert!(cable.samples.iter().all(|v| v.get() == [0.; 4]));
+    }
+
     #[test]
     fn clipped_transients_travel_toward_the_receiver_at_the_same_speed_on_fast_displays() {
         for subdivisions in [1, 2, 4] {

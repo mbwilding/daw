@@ -544,7 +544,11 @@ pub fn mix_only(a: &Project, b: &Project) -> bool {
     let slot = |x: &daw_core::FxSlot, y: &daw_core::FxSlot| {
         x.id == y.id && x.key_pair == y.key_pair && x.bypass == y.bypass && x.wet == y.wet && x.auto_bypass == y.auto_bypass && x.impulse == y.impulse && x.model == y.model && instrument_light(&x.instrument, &y.instrument) && x.modulation.hears_notes() == y.modulation.hears_notes() && x.modulation.hears_key() == y.modulation.hears_key() && x.sidechain == y.sidechain && x.inputs.len() == y.inputs.len() && x.inputs.iter().zip(&y.inputs).all(|(a, b)| a.from == b.from && a.chans == b.chans) && x.out == y.out && x.out_chans == y.out_chans && x.pins == y.pins && x.format == y.format && x.oversample == y.oversample && x.container_oversample == y.container_oversample && x.plugin == y.plugin && x.mods == y.mods && x.builtin.as_ref().map(|b| (std::mem::discriminant(b), b.latency_key())) == y.builtin.as_ref().map(|b| (std::mem::discriminant(b), b.latency_key()))
     };
-    let chain = |x: &[daw_core::FxSlot], y: &[daw_core::FxSlot]| x.len() == y.len() && x.iter().zip(y).all(|(x, y)| slot(x, y));
+    // A plain line has no gain taps. The first or last non-unity output
+    // level can switch between that fast path and a routed chain.
+    let chain = |x: &[daw_core::FxSlot], y: &[daw_core::FxSlot]| {
+        x.len() == y.len() && daw_core::flow::is_plain(x) == daw_core::flow::is_plain(y) && x.iter().zip(y).all(|(x, y)| slot(x, y))
+    };
     let track = |x: &daw_core::Track, y: &daw_core::Track| {
         x.id == y.id
             && x.parent == y.parent
@@ -597,6 +601,7 @@ pub fn copy_mix(to: &mut Project, from: &Project) {
     let chain = |to: &mut [daw_core::FxSlot], from: &[daw_core::FxSlot]| {
         for (x, y) in to.iter_mut().zip(from) {
             x.builtin = y.builtin;
+            x.out_gain_db = y.out_gain_db;
             if x.inputs != y.inputs {
                 x.inputs.clone_from(&y.inputs);
             }

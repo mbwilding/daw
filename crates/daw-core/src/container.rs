@@ -211,10 +211,17 @@ pub fn playable(chain: &[FxSlot], width: usize) -> Cow<'_, [FxSlot]> {
     Cow::Owned(out)
 }
 
+/// Follow a route through a container boundary, applying each gain and
+/// channel map once, in signal order.
+fn through_link(first: &Link, next: &Link) -> Link {
+    Link { from: first.from, gain_db: first.gain_db + next.gain_db, chans: ChanMap::after(next.chans.as_ref(), first.chans.as_ref()) }
+}
+
 /// What a link to a left out container comes to: the links its output is.
 fn resolve(alias: &[(u32, Vec<Link>)], l: Link) -> Vec<Link> {
+    if l.from == INPUT { return vec![l]; }
     match alias.iter().rev().find(|(id, _)| *id == l.from) {
-        Some((_, to)) => to.iter().map(|o| Link { from: o.from, gain_db: o.gain_db + l.gain_db, chans: ChanMap::after(l.chans.as_ref(), o.chans.as_ref()) }).flat_map(|o| resolve(alias, o)).collect(),
+        Some((_, to)) => to.iter().flat_map(|o| resolve(alias, through_link(o, &l))).collect(),
         None => vec![l],
     }
 }
@@ -238,7 +245,7 @@ fn open(chain: &[FxSlot], heard: &[Link], at: Around, width: usize, depth: usize
         let mut links = Vec::new();
         for (_, l) in sources(chain, k) {
             match l.from {
-                INPUT => links.extend(heard.iter().map(|h| Link { from: h.from, gain_db: h.gain_db + l.gain_db, chans: ChanMap::after(l.chans.as_ref(), h.chans.as_ref()) })),
+                INPUT => links.extend(heard.iter().map(|h| through_link(h, &l))),
                 _ => links.push(l),
             }
         }
@@ -248,11 +255,18 @@ fn open(chain: &[FxSlot], heard: &[Link], at: Around, width: usize, depth: usize
         match s.container.as_deref().filter(|_| depth < MAX_DEPTH) {
             Some(c) => {
                 let inside = Around { off: at.off || s.bypass, offline: at.offline || s.offline, os: at.os.max(s.oversample).min(crate::fx::Oversampling::X16) };
-                let to = container(s, c, &links, inside, width, depth, out, alias);
+                let mut to = container(s, c, &links, inside, width, depth, out, alias);
+                // At the outer output there is no downstream slot to resolve an
+                // alias. Include any inner lane levels before deciding whether
+                // the output needs a summing node.
+                if depth == 0 && ends[k] && !alias.is_empty() {
+                    to = to.into_iter().flat_map(|l| resolve(alias, l)).collect();
+                }
                 let plain = matches!(&to[..], [l] if l.gain_db == 0.0 && l.chans.is_none() && l.from != INPUT && l.from != u32::MAX);
-                if s.out || s.out_chans.is_some() || (depth == 0 && ends[k] && !plain) {
+                if depth == 0 && ends[k] && (s.out || s.out_chans.is_some() || s.out_gain_db != 0.0 || !plain) {
                     let mut node = FxSlot::empty_named(&s.name);
                     (node.id, node.inputs, node.out, node.out_chans) = (s.id, to, s.out, s.out_chans.clone());
+                    node.out_gain_db = s.out_gain_db;
                     out.push(node);
                 } else {
                     alias.push((s.id, to));
@@ -261,6 +275,11 @@ fn open(chain: &[FxSlot], heard: &[Link], at: Around, width: usize, depth: usize
             None => {
                 let mut x = s.clone();
                 x.inputs = links;
+                // Nested sends feed their own container's mix via `plays`.
+                // They must not also feed the outer chain directly.
+                if depth > 0 {
+                    (x.out, x.out_chans, x.out_gain_db) = (false, None, 0.0);
+                }
                 x.bypass |= at.off;
                 x.container_oversample = x.container_oversample.max(at.os);
                 if at.offline || s.offline {
@@ -270,7 +289,7 @@ fn open(chain: &[FxSlot], heard: &[Link], at: Around, width: usize, depth: usize
             }
         }
         if ends[k] {
-            plays.push(Link { from: s.id, gain_db: 0.0, chans: s.out_chans.clone() });
+            plays.push(Link { from: s.id, gain_db: s.out_gain_db, chans: s.out_chans.clone() });
         }
     }
     plays
@@ -351,15 +370,42 @@ pub fn wrap(chain: &mut Vec<FxSlot>, picked: &[usize]) -> Option<usize> {
             outer.push(l.clone());
         }
     }
+    // A common split point feeds the new container once. Each lane
+    // keeps its own input level and channel map inside.
+    let split = taken.len() > 1 && outer.len() == 1;
+    if split {
+        outer[0] = Link::new(outer[0].from);
+    }
     for s in &mut taken {
         for l in &mut s.inputs {
             if !ids.contains(&l.from) {
-                l.from = INPUT;
+                if split { l.from = INPUT; } else { *l = Link::new(INPUT); }
             }
         }
         s.inputs.dedup_by(|a, b| a.from == b.from && a.from == INPUT);
     }
+    // When the selected lanes converge on one effect, the new container
+    // sums their returns. Preserve the individual gains before the sum.
+    if taken.len() > 1 && !taken.iter().any(|slot| slot.out) {
+        let mut joins = chain.iter_mut().filter(|s| s.inputs.iter().any(|l| ids.contains(&l.from)));
+        if let Some(join) = joins.next() && joins.next().is_none() {
+            for l in &mut join.inputs {
+                if let Some(slot) = taken.iter_mut().find(|slot| slot.id == l.from) {
+                    slot.out = true;
+                    slot.out_gain_db = std::mem::take(&mut l.gain_db);
+                    slot.out_chans = l.chans.take();
+                }
+            }
+        }
+    }
     let mut c = FxSlot::container(taken);
+    // Wrapping a single node leaves all sends (including a separate
+    // output return) on the same cables outside the new container.
+    if let Some([slot]) = c.container.as_mut().map(|c| c.fx.as_mut_slice()) {
+        c.out = std::mem::take(&mut slot.out);
+        c.out_gain_db = std::mem::take(&mut slot.out_gain_db);
+        c.out_chans = slot.out_chans.take();
+    }
     c.id = walk(chain).chain(c.container.iter().flat_map(|x| walk(&x.fx))).map(|s| s.id).max().unwrap_or(0) + 1;
     c.inputs = if outer.is_empty() { vec![Link::new(INPUT)] } else { outer };
     let cid = c.id;
@@ -383,25 +429,39 @@ pub fn wrap(chain: &mut Vec<FxSlot>, picked: &[usize]) -> Option<usize> {
 /// Take the effects out of the container at `k`, putting them where it was, as one plain
 /// stretch of the chain when it was one.
 pub fn unwrap(chain: &mut Vec<FxSlot>, k: usize) -> bool {
-    let Some(c) = chain.get(k).and_then(|s| s.container.clone()) else { return false };
+    if !chain.get(k).is_some_and(FxSlot::is_container) { return false; }
     crate::flow::spell(chain);
     let cid = chain[k].id;
+    let to_output = crate::flow::outputs(chain)[k];
     let heard = chain[k].inputs.clone();
-    let mut inner = c.fx;
+    let mut inner = chain[k].container.take().unwrap().fx;
     crate::flow::spell(&mut inner);
     let ends = crate::flow::outputs(&inner);
-    let mut last: Vec<u32> = inner.iter().zip(&ends).filter(|(_, e)| **e).map(|(s, _)| s.id).collect();
+    let mut last = Vec::new();
+    for (s, end) in inner.iter_mut().zip(ends) {
+        if end {
+            last.push(Link { from: s.id, gain_db: s.out_gain_db, chans: s.out_chans.clone() });
+            s.out = to_output;
+            if to_output {
+                s.out_gain_db += chain[k].out_gain_db;
+                s.out_chans = ChanMap::after(chain[k].out_chans.as_ref(), s.out_chans.as_ref());
+            } else {
+                s.out_gain_db = 0.0;
+                s.out_chans = None;
+            }
+        }
+    }
     if last.is_empty() {
-        last = heard.iter().map(|l| l.from).collect();
+        last.clone_from(&heard);
     }
     for s in &mut inner {
         let links = std::mem::take(&mut s.inputs);
-        s.inputs = links.into_iter().flat_map(|l| if l.from == INPUT { heard.iter().map(|h| Link { gain_db: h.gain_db + l.gain_db, ..h.clone() }).collect() } else { vec![l] }).collect();
+        s.inputs = links.into_iter().flat_map(|l| if l.from == INPUT { heard.iter().map(|h| through_link(h, &l)).collect() } else { vec![l] }).collect();
     }
     chain.remove(k);
     for s in chain.iter_mut() {
         let links = std::mem::take(&mut s.inputs);
-        s.inputs = links.into_iter().flat_map(|l| if l.from == cid { last.iter().map(|&id| Link { from: id, ..l.clone() }).collect() } else { vec![l] }).collect();
+        s.inputs = links.into_iter().flat_map(|l| if l.from == cid { last.iter().map(|h| through_link(h, &l)).collect() } else { vec![l] }).collect();
     }
     chain.splice(k..k, inner);
     crate::flow::settle(chain);
@@ -445,6 +505,63 @@ mod tests {
         assert_eq!(heard(&playable(&chain, 2)), before, "it sounds the same");
         assert!(unwrap(&mut chain, 1));
         assert_eq!(heard(&chain), before);
+    }
+
+    #[test]
+    fn wrapping_a_split_keeps_the_return_level_separate_from_the_next_send() {
+        let mut chain = vec![fx("A"), fx("B")];
+        FxSlot::number(&mut chain);
+        chain[0].out = true;
+        chain[0].out_gain_db = -6.0;
+        chain[0].inputs.push(Link { gain_db: -3.0, ..Link::new(INPUT) });
+        let before = chain.clone();
+        let at = wrap(&mut chain, &[0]).unwrap();
+        let flat = playable(&chain, 2);
+        assert_eq!(flat[0].inputs[0].gain_db, -3.0);
+        assert_eq!(flat[1].out_gain_db, -6.0);
+        assert_eq!(crate::flow::outputs(&flat), [false, true, true]);
+        assert!(unwrap(&mut chain, at));
+        assert_eq!(chain, before);
+    }
+
+    #[test]
+    fn wrapping_parallel_effects_preserves_each_level_before_and_after_the_effect() {
+        let mut chain = vec![fx("A"), fx("C")];
+        crate::flow::beside(&mut chain, 0, fx("B"));
+        for (k, db) in [(0, -2.0), (1, -4.0)] {
+            crate::flow::set_gain(&mut chain, crate::flow::From::Input, k, db);
+            crate::flow::set_gain(&mut chain, crate::flow::From::Slot(k), 2, db - 1.0);
+        }
+        let before = chain.clone();
+        let at = wrap(&mut chain, &[0, 1]).unwrap();
+        assert_eq!(playable(&chain, 2).as_ref(), before.as_slice());
+        assert!(unwrap(&mut chain, at));
+        assert_eq!(chain, before);
+    }
+
+    #[test]
+    fn nested_returns_apply_once_and_do_not_leak_to_the_outer_output() {
+        let mut a = fx("A");
+        a.out = true;
+        a.out_gain_db = -4.0;
+        let mut inner = FxSlot::container(vec![a, fx("B")]);
+        inner.out_gain_db = -3.0;
+        let mut chain = vec![FxSlot::container(vec![inner])];
+        FxSlot::number(&mut chain);
+        let flat = playable(&chain, 2);
+        assert_eq!(crate::flow::outputs(&flat), [false, false, true]);
+        let levels = |slot: &FxSlot| slot.inputs.iter().map(|l| l.gain_db).collect::<Vec<_>>();
+        assert_eq!(levels(&flat[2]), [-7.0, -3.0]);
+        chain.push(fx("C"));
+        FxSlot::number(&mut chain);
+        let flat = playable(&chain, 2);
+        assert_eq!(crate::flow::outputs(&flat), [false, false, true]);
+        assert_eq!(flat[2].name, "C");
+        assert_eq!(levels(&flat[2]), [-7.0, -3.0]);
+        assert!(unwrap(&mut chain, 0));
+        assert!(unwrap(&mut chain, 0));
+        assert_eq!(levels(&chain[2]), [-7.0, -3.0]);
+        assert_eq!(crate::flow::outputs(&chain), [false, false, true]);
     }
 
     #[test]

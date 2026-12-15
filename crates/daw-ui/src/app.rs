@@ -3271,6 +3271,17 @@ pub fn run(options: Options) {
             }),
             ("midi", crate::demo::midi),
             ("fx", fx_scene),
+            ("fx-lanes-window", |s| {
+                fx_scene(s);
+                s.change_chain(s.selected, "Parallel return", Gesture::Step, |fx| {
+                    let effect = |kind| daw_core::FxSlot::builtin(daw_core::fx::Builtin::new(kind).unwrap());
+                    fx.truncate(2);
+                    fx.extend([effect("EQ"), effect("Transient")]);
+                    let end = daw_core::flow::branch(fx, daw_core::flow::From::Slot(0), effect("Saturation"));
+                    fx[end].out_gain_db = -6.;
+                });
+                s.snap_window = Some(Dock::Fx);
+            }),
             ("fx-parallel-window", |s| {
                 fx_scene(s);
                 s.change_chain(s.selected, "Parallel", Gesture::Step, |fx| {

@@ -134,9 +134,8 @@ fn item(c: FxCmd, label: &str) -> PopupItem {
     }
 }
 
-/// The chain commands, in the FX chain menu order, for the focused effect `k` of the
-/// chain shown. `extra` puts the block's own items in among them.
-pub fn menu(s: &State, owner: Option<TrackId>, k: Option<usize>, block: bool, extra: impl FnOnce(PopupMenu) -> PopupMenu) -> PopupMenu {
+/// Shared commands for the focused effect.
+pub fn menu(s: &State, owner: Option<TrackId>, k: Option<usize>) -> PopupMenu {
     let chain = s.chain(owner);
     let f = k.and_then(|k| chain.get(k));
     let has = f.is_some();
@@ -154,14 +153,13 @@ pub fn menu(s: &State, owner: Option<TrackId>, k: Option<usize>, block: bool, ex
         .item(item(FxCmd::SaveAll, "Save all FX as chain…").enabled(!chain.is_empty()))
         .item(item(FxCmd::SaveDefault, "Save all FX as default chain for new tracks"));
     let pdc_menu = PdcMode::ALL.into_iter().fold(PopupMenu::new(), |m, x| m.item(item(FxCmd::Pdc(x), x.label()).checked(x == pdc).enabled(x != PdcMode::HardwareOutputs || owner.is_none())));
-    let m = if block { PopupMenu::new().item(PopupItem::new("add", "Add FX…")) } else { PopupMenu::new() };
-    let m = m
+    let m = PopupMenu::new()
         .item(item(FxCmd::Replace, "Replace FX…").enabled(has))
         .item(item(FxCmd::AddContainer, "Add container"))
         .item(item(FxCmd::MoveToContainer, "Move FX to container").enabled(has));
     let m = if is_container { m.item(item(FxCmd::Open, "Show container contents")).item(item(FxCmd::Unwrap, "Move FX out of container")) } else { m };
     let m = if s.fx_path(owner).is_empty() { m } else { m.item(item(FxCmd::Up, "Back to the chain around this container")) };
-    let m = extra(m.separator().submenu("FX chains", chains).separator())
+    let m = m.separator().submenu("FX chains", chains).separator()
         .item(item(FxCmd::CopyAll, "Copy all FX").enabled(!chain.is_empty()))
         .item(item(FxCmd::Copy, "Copy selected FX").enabled(has))
         .item(item(FxCmd::Cut, "Cut selected FX").enabled(has))
@@ -194,7 +192,7 @@ pub fn menu_tail(s: &State, owner: Option<TrackId>, k: Option<usize>, m: PopupMe
 pub fn full_menu(s: &State) -> PopupMenu {
     let owner = s.fx_owner().unwrap_or(None);
     let k = s.fx_owner().and_then(|o| s.focused_fx(o));
-    let m = menu(s, owner, k, false, |m| m);
+    let m = menu(s, owner, k);
     menu_tail(s, owner, k, m.separator())
 }
 
@@ -270,6 +268,7 @@ impl State {
                 let mut slot = self.chain(owner).get(k?)?.clone();
                 slot.inputs.clear();
                 slot.out = false;
+                slot.out_gain_db = 0.;
                 slot.out_chans = None;
                 self.fx_clipboard = vec![slot];
                 self.clipboard.publish(crate::clipboard::FX, &self.fx_clipboard, &mut self.notice);

@@ -12,8 +12,9 @@ type EditorUi = daw_gui::fx_ui::FxUi<State>;
 
 #[derive(Default)]
 pub(crate) struct Chains {
-    /// Keep the inline mix target mounted through mouse-up at 100% wet.
-    pub node_mix: Option<(Owner, usize)>,
+    /// Routing is a temporary editing mode, scoped to the chain window.
+    pub wiring: std::collections::HashSet<Owner>,
+    pub joining: Option<(Owner, Vec<Option<usize>>)>,
     pub active: Option<Owner>,
     pub windows: Vec<Chain>,
     /// Window currently building a built-in editor. Input handling always
@@ -227,6 +228,10 @@ impl State {
     fn remove_chain_window(&mut self, i: usize, close: bool) {
         self.detach_chain_editor(i);
         let w = self.chains.windows.remove(i);
+        self.chains.wiring.remove(&w.owner);
+        if self.chains.joining.as_ref().is_some_and(|j| j.0 == w.owner) {
+            self.chains.joining = None;
+        }
         if close {
             w.handle.close();
         }

@@ -110,9 +110,10 @@ The test runs at 44.1 kHz with 128, 256, 512 and 1,024 frames. To compare a ligh
 
 ### FX chains and plugin management
 
-- [x] Disconnect a single FX cable by hovering over its + control or move it to an existing Output route. Verify Undo and MCP rerouting. Show the node remove control on hover or keyboard focus.
-
-- [x] Verify serial insertion, closing a parallel lane, moving a connection, undo and live cable peaks across refresh rates.
+- [x] Use the same targets for picking, moving and copying effects. Check serial gaps, parallel lanes and shared inserts before splits and after joins.
+- [x] Drag a lane’s Join to a downstream effect or Output. Check level, pins, plugin state and undo with nested containers and hosted plugins.
+- [x] Mirror split and join curves. Show a single signal after the mix and verify clipping and cancellation without allocating on the audio thread.
+- [x] Keep individual cables in Routing. Check disconnection, rerouting, channel maps and MCP commands. Show remove controls on hover or keyboard focus.
 - [x] Verify CLAP and VST3 export the shared effect catalog, including Tuner and Tone Generator. Check signal generation on silent input, user impulse loading and empty Cab passthrough.
 
 - [x] Resize the FX chain horizontally, remember the width across windows and offer automatic sizing in Settings.

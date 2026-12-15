@@ -1,26 +1,20 @@
 //! Top-to-bottom signal flow. Parallel paths occupy neighboring lanes.
-//! Drop on a cable to move an effect in series or pull from an output to add a send.
+//! The rack and the detailed routing view share one signal graph.
+mod layout;
+mod placement;
+use placement::*;
+use layout::*;
+pub(super) use layout::{MIN_PANE, max_pane, panel_grid};
 
 use super::fx_chain::FxCmd;
 use crate::app::State;
 use crate::kit::Gesture;
+use crate::lives::CableTap;
 use crate::theme::*;
 use daw_core::flow::{self, From};
 use daw_core::fx::{Builtin, Oversampling};
 use daw_core::{FxSlot, TrackId};
 use rune_ui::{Color, DragPayload, El, ElementShader, LineCap, Path, PopupItem, PopupMenu, ShaderSpec, Shape, Tx, canvas, col, el, row, text};
-
-const MIN_LANE: f32 = 118.0;
-const AUTO_LANE: f32 = 148.0;
-pub(super) const MIN_PANE: f32 = MIN_LANE + 2. * PAD + 14.;
-
-pub(super) fn max_pane(width: f32) -> f32 {
-    (width - 360.).min(width * 0.72).max(MIN_PANE)
-}
-const LANE_GAP: f32 = 12.0;
-const PAD: f32 = 6.0;
-const IO: f32 = 18.0;
-const DETOUR: f32 = 52.0;
 
 thread_local! {
     static FLOW: ShaderSpec = ShaderSpec::new(include_str!("blockflow.wgsl"));
@@ -32,6 +26,7 @@ thread_local! {
 pub enum Place {
     Wire(From, Option<usize>),
     After(From),
+    Before(Option<usize>),
     Branch(From),
     Beside(usize),
 }
@@ -69,11 +64,7 @@ fn move_cable(s: &mut State, owner: Option<TrackId>, MoveCable(from, old): MoveC
     if old == to { return; }
     let mut next = s.chain(owner).to_vec();
     if !flow::reroute(&mut next, from, old, to) {
-        s.notice = Some(if to.is_none() {
-            "Set cable level to 0 dB before moving it to Output."
-        } else {
-            "Cannot connect here. Check for feedback or an existing connection."
-        }.into());
+        s.notice = Some("Cannot connect here. Check for feedback or an existing connection.".into());
         return;
     }
     let focus = s.fx_focus.and_then(|k| s.chain(owner).get(k)).map(|f| f.id);
@@ -94,6 +85,7 @@ fn preview(s: &mut State, owner: Option<TrackId>, place: Place, hover: &rune_ui:
 /// Put `slot` into `fx` where `place` says, at the end with `None`. Returns its index.
 pub fn put(fx: &mut Vec<FxSlot>, slot: FxSlot, place: Option<Place>) -> usize {
     match place {
+        Some(Place::Before(to)) => flow::insert_before(fx, to, slot),
         Some(Place::After(from)) => flow::insert_after(fx, from, slot),
         Some(Place::Wire(from, to)) => flow::insert(fx, from, to, slot),
         Some(Place::Branch(from)) => flow::branch(fx, from, slot),
@@ -104,12 +96,17 @@ pub fn put(fx: &mut Vec<FxSlot>, slot: FxSlot, place: Option<Place>) -> usize {
 
 impl State {
     /// Add `slot` to the chain where [`State::fx_place`] says, or at the end, and show it.
-    pub fn add_slot(&mut self, owner: Option<TrackId>, label: &str, slot: FxSlot) {
+    pub fn add_slot(&mut self, owner: Option<TrackId>, label: &str, mut slot: FxSlot) {
         if let Some(k) = self.fx_replace.take().filter(|&k| k < self.chain(owner).len()) {
             self.fx_place = None;
             self.change_chain(owner, &label.replacen("Add", "Replace with", 1), Gesture::Step, |fx| replace(&mut fx[k], slot));
             self.fx_focus = Some(k);
             return;
+        }
+        // IDs belong to the whole bus, including the enclosing containers.
+        if !self.fx_path(owner).is_empty() {
+            slot.id = daw_core::container::walk(self.project.chain_of(owner).unwrap_or(&[]))
+                .map(|x| x.id).max().unwrap_or(0) + 1;
         }
         let place = self.fx_place.take();
         let at = std::cell::Cell::new(0);
@@ -130,220 +127,10 @@ impl State {
 /// in the chain, its bypass, pins and wet.
 pub fn replace(old: &mut FxSlot, new: FxSlot) {
     let keep = std::mem::replace(old, new);
+    old.out_gain_db = keep.out_gain_db;
     old.sidechain = keep.sidechain;
     old.key_pair = keep.key_pair;
     (old.id, old.inputs, old.out, old.out_chans, old.bypass, old.pins, old.wet) = (keep.id, keep.inputs, keep.out, keep.out_chans, keep.bypass, keep.pins, keep.wet);
-}
-
-/// Each slot has a depth and a lane. A cable skipping a block can use a
-/// narrow gutter on the right without displacing the other lanes.
-pub struct Grid {
-    at: Vec<(usize, usize)>,
-    depth: usize,
-    lanes: usize,
-    detours: usize,
-    tall: bool,
-    bh: f32,
-    bw: f32,
-    gap: f32,
-    viewport: f32,
-    center: f32,
-    offsets: Vec<f32>,
-    incoming: Vec<usize>,
-    wires: Vec<Wire>,
-}
-
-/// Widen the path as branches appear, leaving the editor useful space.
-/// A deeper graph scrolls inside the same full-height viewport.
-pub(super) fn panel_grid(chain: &[FxSlot], width: f32, room: f32, saved: Option<f32>, native: Option<f32>, mixing: bool) -> (f32, Grid, f32) {
-    // Use a common lane width so controls and ports do not jump from row to row.
-    let preferred = chain.iter().map(|slot| {
-        let badge = if slot.oversample.max(slot.container_oversample) == Oversampling::Off { 0.0 } else { 32.0 };
-        let label = slot.name.chars().take(48).map(|ch| match ch {
-            'i' | 'l' | 'I' | ' ' | '.' => 4.,
-            'M' | 'W' | 'm' | 'w' => 11.,
-            _ if ch.is_ascii() => 7.5,
-            _ => 13.,
-        }).sum::<f32>();
-        (96.0 + badge + label).ceil()
-    }).fold(AUTO_LANE, f32::max).min(234.);
-    let preferred_pane = |lanes: usize| {
-        if let Some(w) = saved.filter(|w| w.is_finite()) {
-            return w.max(MIN_PANE);
-        }
-        // A native editor dictates the new window size. Basing the lane width
-        // on the old window would make it grow again after the fit, stealing
-        // space from the editor and bringing back the horizontal scrollbar.
-        if let Some(editor) = native {
-            let needed = (preferred + LANE_GAP) * lanes as f32 - LANE_GAP + 2. * PAD + 14.;
-            return needed.min((editor * 0.75).max(preferred + 2. * PAD + 14.));
-        }
-        let lane = preferred.min((width * 0.24).max(AUTO_LANE));
-        let needed = (lane + LANE_GAP) * lanes as f32 - LANE_GAP + 2. * PAD + 14.;
-        needed.min((width - 520.).min(width * 0.6).max(AUTO_LANE + 2. * PAD + 14.))
-    };
-    let pane = |lanes| {
-        let w = preferred_pane(lanes);
-        if native.is_some() || saved.is_some() { w.min(max_pane(width)) } else { w }
-    };
-    let grid = layout(chain, |lanes| pane(lanes) - 14., room - 24.0 - 2.0 * (PAD + IO), mixing);
-    let actual = pane(grid.lanes);
-    let shortfall = preferred_pane(grid.lanes) - actual;
-    (actual, grid, shortfall)
-}
-
-fn layout(chain: &[FxSlot], width: impl FnOnce(usize) -> f32, height: f32, mixing: bool) -> Grid {
-    let cols = flow::columns(chain);
-    let outs = flow::outputs(chain);
-    let mut heir: std::collections::HashMap<From, usize> = std::collections::HashMap::new();
-    for k in 0..chain.len() {
-        for (f, _) in flow::sources(chain, k) {
-            let carries_on = match f {
-                From::Slot(j) => !outs[j],
-                From::Input => true,
-            };
-            if carries_on {
-                heir.entry(f).or_insert(k);
-            }
-        }
-    }
-    let mut taken = std::collections::HashSet::new();
-    let mut at: Vec<(usize, usize)> = Vec::with_capacity(chain.len());
-    for (k, &col) in cols.iter().enumerate() {
-        let row_of = |f: From| match f {
-            From::Input => 0,
-            From::Slot(j) => at.get(j).map_or(0, |&(_, r)| r),
-        };
-        let first = flow::sources(chain, k).next().map(|(f, _)| f);
-        let want = match flow::sources(chain, k).map(|(f, _)| f).find(|f| heir.get(f) == Some(&k)) {
-            Some(f) => row_of(f),
-            None => first.map_or(0, |f| row_of(f) + 1),
-        };
-        let mut r = want;
-        while !taken.insert((col, r)) {
-            r += 1;
-        }
-        at.push((col, r));
-    }
-    let depth = cols.iter().max().map_or(0, |c| c + 1);
-    let lanes = at.iter().map(|a| a.1 + 1).max().unwrap_or(1);
-    let mixed = mixing || chain.iter().any(|f| f.wet < 1.);
-    let tall = height >= 220.0 || mixed;
-    let detail = mixed || chain.iter().any(|f| f.offline || f.container.is_some() || f.plugin.is_some()
-        || matches!(f.builtin, Some(Builtin::Amp(_) | Builtin::Cab(_))));
-    let bh = if !tall { 26.0 } else if detail { 44.0 } else { 36.0 };
-    let available = width(lanes);
-    let bw = ((available - PAD * 2.0 + LANE_GAP) / lanes as f32 - LANE_GAP).max(MIN_LANE);
-    // Keep cable drop targets clear of the output jacks. Only the final run
-    // stretches to meet the fixed output strip in a short chain.
-    let gap = if tall { 30.0 } else { 26.0 };
-    let center = available * 0.5;
-    let mut spans = vec![(usize::MAX, 0); depth];
-    for &(row, lane) in &at {
-        spans[row].0 = spans[row].0.min(lane);
-        spans[row].1 = spans[row].1.max(lane);
-    }
-    // A short branch that runs directly to Output still occupies its lane
-    // beside later effects. Keep its cable clear until the paths really join.
-    let mut pass = vec![(usize::MAX, 0); depth];
-    for (&(row, lane), &out) in at.iter().zip(&outs) {
-        if out {
-            pass[row].0 = pass[row].0.min(lane);
-            pass[row].1 = pass[row].1.max(lane);
-        }
-    }
-    let mut through = (usize::MAX, 0);
-    let offsets = spans.into_iter().zip(pass).map(|((first, last), (lo, hi))| {
-        through = (through.0.min(lo), through.1.max(hi));
-        let (first, last) = (first.min(through.0), last.max(through.1));
-        if first == usize::MAX { return 0.; }
-        ((lanes - 1) as f32 - first as f32 - last as f32) * (bw + LANE_GAP) * 0.5
-    }).collect();
-    let mut g = Grid { depth, lanes, detours: 0, at, tall, bh, bw, gap, viewport: height,
-        center, offsets, incoming: vec![0; chain.len()], wires: Vec::new() };
-    let connections = cables(chain);
-    // Reserve room for explicit bypass wires instead of pushing them off
-    // the edge. Keep minimum node widths on narrow, scrollable panels.
-    let detours = connections.iter().filter(|(from, to, _, _)| {
-        blocked(&g, out_of(&g, *from), into(&g, *to))
-    }).count();
-    if detours > 0 {
-        let old = g.bw;
-        g.bw = (old - detours as f32 * DETOUR / lanes as f32).max(MIN_LANE);
-        for offset in &mut g.offsets {
-            *offset *= (g.bw + LANE_GAP) / (old + LANE_GAP);
-        }
-    }
-    for (from, to, gain, mapped) in connections {
-        let a = out_of(&g, from);
-        let b = into(&g, to);
-        if let Some(k) = to { g.incoming[k] += 1; }
-        let curves = route(&mut g, a, b);
-        g.wires.push(Wire { from, to, gain, mapped, curves });
-    }
-    g
-}
-
-fn block_xy(g: &Grid, (depth, lane): (usize, usize)) -> [f32; 2] {
-    [PAD + g.offsets[depth] + lane as f32 * (g.bw + LANE_GAP), g.gap + depth as f32 * (g.bh + g.gap)]
-}
-
-fn size(g: &Grid) -> [f32; 2] {
-    [PAD * 2.0 + g.lanes as f32 * (g.bw + LANE_GAP) - LANE_GAP + g.detours as f32 * DETOUR,
-     g.viewport.max(g.gap + g.depth as f32 * (g.bh + g.gap))]
-}
-
-fn out_of(g: &Grid, f: From) -> [f32; 2] {
-    match f {
-        From::Input => [g.center, 0.0],
-        From::Slot(j) => {
-            let [x, y] = block_xy(g, g.at[j]);
-            [x + g.bw / 2.0, y + g.bh]
-        }
-    }
-}
-
-fn into(g: &Grid, to: Option<usize>) -> [f32; 2] {
-    match to {
-        Some(k) => {
-            let [x, y] = block_xy(g, g.at[k]);
-            [x + g.bw / 2.0, y]
-        }
-        None => [g.center, size(g)[1]],
-    }
-}
-
-type Curve = [[f32; 2]; 4];
-
-struct Wire {
-    from: From,
-    to: Option<usize>,
-    gain: f32,
-    mapped: bool,
-    curves: Vec<Curve>,
-}
-
-fn blocked(g: &Grid, a: [f32; 2], b: [f32; 2]) -> bool {
-    g.at.iter().any(|&pos| {
-        let [x, y] = block_xy(g, pos);
-        y > a[1] && y < b[1] && x < a[0].max(b[0]) && x + g.bw > a[0].min(b[0])
-    })
-}
-
-fn route(g: &mut Grid, a: [f32; 2], b: [f32; 2]) -> Vec<Curve> {
-    if !blocked(g, a, b) {
-        return vec![handles(a, b)];
-    }
-    let x = size(g)[0] - PAD + DETOUR / 2.0;
-    g.detours += 1;
-    let top = [x, a[1] + g.gap];
-    let bottom = [x, b[1] - g.gap];
-    vec![handles(a, top), handles(top, bottom), handles(bottom, b)]
-}
-
-fn handles(a: [f32; 2], b: [f32; 2]) -> Curve {
-    let mid = (a[1] + b[1]) * 0.5;
-    [a, [a[0], mid], [b[0], mid], b]
 }
 
 // Measure each segment the same way the shader does to keep samples continuous through bends.
@@ -367,7 +154,7 @@ fn cables(chain: &[FxSlot]) -> Vec<(From, Option<usize>, f32, bool)> {
     let mut out: Vec<_> = (0..chain.len()).flat_map(|k| flow::sources(chain, k).map(move |(f, l)| (f, Some(k), l.gain_db, l.chans.is_some()))).collect();
     for (k, o) in flow::outputs(chain).into_iter().enumerate() {
         if o {
-            out.push((From::Slot(k), None, 0.0, chain[k].out_chans.is_some()));
+            out.push((From::Slot(k), None, chain[k].out_gain_db, chain[k].out_chans.is_some()));
         }
     }
     if chain.is_empty() {
@@ -390,29 +177,30 @@ fn tint(f: &FxSlot) -> Color {
     }
 }
 
-fn subtitle(s: &State, f: &FxSlot) -> Option<String> {
-    if f.offline {
-        return Some("Offline".into());
-    }
+fn subtitle(s: &State, f: &FxSlot) -> (String, bool) {
+    let issue = |reason: &str| (format!(" · {reason}"), true);
+    if f.offline { return issue("Offline"); }
     if let Some(c) = f.container.as_deref() {
-        return Some(match c.fx.len() {
-            1 => "Container · 1 FX".into(),
-            n => format!("Container · {n} FX"),
-        });
+        return (format!(" · Container · {} FX", c.fx.len()), false);
     }
     if s.plugin_problem(f).is_some() {
-        return Some(if s.plugin_crashed(f) { "Crashed" } else { "Not loaded" }.into());
+        return issue(if s.plugin_crashed(f) { "Crashed" } else { "Not loaded" });
     }
-    let stem = |p: &std::path::Path| p.file_stem().map(|n| n.to_string_lossy().into_owned());
-    match &f.builtin {
-        Some(Builtin::Amp(_)) if f.model.as_deref().is_some_and(daw_core::builtin::is_builtin) => Some("Missing model".into()),
-        Some(Builtin::Cab(_)) if f.impulse.as_deref().is_some_and(daw_core::builtin::is_builtin) => Some("Missing IR".into()),
-        Some(Builtin::Cab(c)) if f.impulse.is_none() && !c.synthetic => Some("No IR".into()),
-        Some(Builtin::Amp(_)) => Some(f.model.as_deref().and_then(stem).unwrap_or_else(|| "No model".into())),
-        Some(Builtin::Cab(c)) => Some(f.impulse.as_deref().and_then(stem).unwrap_or_else(|| format!("{} · {}", c.speaker.name(), c.mic.name()))),
-        _ if f.plugin.is_some() => Some(f.format.label().into()),
-        _ => None,
-    }
+    let file = |p: &std::path::Path| p.file_stem().map(|n| format!(" · {}", n.to_string_lossy()));
+    let detail = match &f.builtin {
+        Some(Builtin::Amp(_)) if f.model.as_deref().is_some_and(daw_core::builtin::is_builtin) => return issue("Missing model"),
+        Some(Builtin::Cab(_)) if f.impulse.as_deref().is_some_and(daw_core::builtin::is_builtin) => return issue("Missing IR"),
+        Some(Builtin::Cab(c)) if f.impulse.is_none() && !c.synthetic => return issue("No IR"),
+        Some(Builtin::Amp(_)) => match f.model.as_deref().and_then(file) {
+            Some(name) => name,
+            None => return issue("No model"),
+        },
+        Some(Builtin::Cab(c)) => f.impulse.as_deref().and_then(file)
+            .unwrap_or_else(|| format!(" · {} · {}", c.speaker.name(), c.mic.name())),
+        _ if f.plugin.is_some() => format!(" · {}", f.format.label()),
+        _ => String::new(),
+    };
+    (detail, false)
 }
 
 fn level(s: &State, f: From) -> &rune_ui::Live<f32> {
@@ -443,6 +231,7 @@ fn copy_block(s: &mut State, owner: Option<TrackId>, k: usize, place: Place) {
     let reserved = daw_core::container::walk(s.project.chain_of(owner).unwrap_or(&[])).map(|x| x.id).max().unwrap_or(0);
     s.rewire(owner, "Copy block", |fx| {
         let mut copy = fx.get(k)?.duplicate();
+        copy.out_gain_db = 0.;
         (copy.inputs, copy.out, copy.out_chans) = (Vec::new(), false, None);
         let mut fresh = Vec::new();
         flow::insert_chain(&mut fresh, None, vec![copy], reserved)?;
@@ -450,8 +239,7 @@ fn copy_block(s: &mut State, owner: Option<TrackId>, k: usize, place: Place) {
     });
 }
 
-/// A cable means series, a block means parallel, and the violet plus
-/// creates a path straight to Out. Ctrl copies to the same destinations.
+/// Each visible insertion target also accepts moving or copying an existing effect.
 fn drop_block(s: &mut State, owner: Option<TrackId>, p: &DragPayload, place: Place, tx: &mut Tx) {
     if let Some(d) = p.downcast_ref::<super::devices::DeviceDrag>() {
         s.fx_place = Some(place);
@@ -463,7 +251,8 @@ fn drop_block(s: &mut State, owner: Option<TrackId>, p: &DragPayload, place: Pla
             copy_block(s, owner, k, place);
         } else {
             s.rewire(owner, "Move block", |fx| match place {
-                Place::After(_) => None, // Picker only. Drop targets identify a specific cable.
+                Place::After(from) => flow::shift_after(fx, k, from),
+                Place::Before(to) => flow::shift_before(fx, k, to),
                 Place::Wire(from, to) => flow::shift(fx, k, from, to),
                 Place::Beside(j) => flow::shift_parallel(fx, k, From::Slot(j), true),
                 Place::Branch(from) => flow::shift_parallel(fx, k, from, false),
@@ -480,48 +269,39 @@ fn accepts_block(s: &State, owner: Option<TrackId>, p: &DragPayload) -> bool {
 fn block(s: &State, g: &Grid, owner: Option<TrackId>, k: usize, f: &FxSlot, focused: bool) -> El {
     let color = tint(f);
     let on = !f.bypass;
-    let power = power_switch(format!("block-on-{k}"), f, if g.tall { 20.0 } else { 16.0 })
+    let power = power_switch(format!("block-on-{k}"), f, 20.)
         .on_press(move |s: &mut State| toggle_bypass(s, owner, k));
     let bw = g.bw;
-    let detail = g.tall.then(|| subtitle(s, f)).flatten();
-    let mixed = f.wet < 1. || s.chains.node_mix == Some((owner, k));
-    let top = if !g.tall { 5.0 } else if detail.is_some() || mixed { 2.0 } else { (g.bh - 20.0) / 2.0 };
-    let meter = el().absolute(8.0, g.bh - 6.0).h(2.0).w(bw - 16.0).radius(1.5).fill(fg(0.06)).child(el().h_full().w_full().radius(1.5).fill(color.alpha(if on { 0.9 } else { 0.25 })).live_w_frac(level(s, From::Slot(k))));
+    let (detail, issue) = subtitle(s, f);
+    let top = (g.bh - 20.) / 2.;
+    let meter = el().absolute(8.0, g.bh - 4.0).h(2.0).w(bw - 16.0).radius(1.5).fill(fg(0.06)).child(el().h_full().w_full().radius(1.5).fill(color.alpha(if on { 0.9 } else { 0.25 })).live_w_frac(level(s, From::Slot(k))));
     let hovered = s.fx_drop == Some((owner, Place::Beside(k)));
-    let face = col().hover_group()
+    let join_target = is_join_target(s, owner, Some(k));
+    let accepting = g.wiring || join_target;
+    let hint = if g.wiring { "Drag from a pin to add a connection." } else { "Insert between effects or add a lane beside one. Ctrl-drag to copy." };
+    let face = col()
         .key(format!("block-{k}"))
         .size(bw, g.bh)
-        .pl(if g.tall { 8.0 } else { 7.0 }).pr(12.0).pt(top)
+        .pl(6.).pr(6.).pt(top)
         .gap(0.0)
         .radius(8.0)
-        .fill(if focused { color.alpha(0.16) } else { fg(0.035) })
+        .fill(if focused { color.alpha(0.16) } else { fg(0.055) })
         .border(if focused { 1.5 } else { 1.0 }, if focused { color.alpha(0.8) } else { color.alpha(if on { 0.35 } else { 0.12 }) })
         .hover_fill(color.alpha(0.1))
         .role("button")
         .label(f.name.clone())
-        .help(format!("{} · Click to edit, double-click to open. Drag onto a block for parallel or a cable for series. Ctrl-drag to copy.", f.name))
+        .help(format!("{}{detail} · Click to edit, double-click to open. {hint}", f.name))
         .child(row().gap(4.0).center_y().child(power)
+            .children(issue.then(|| text("!").font(BODY).color(AMBER_TEXT())))
             .child(text(f.name.clone()).font(BODY).color(if on { TEXT() } else { FAINT() }).truncate().grow(1.0).min_w(0.0))
             .children(oversample_badge(f))
-            .child(row().key(format!("parallel-{k}")).size(20.0, 18.0).center().radius(5.0)
-                .group_opacity(0., 1.).group_focus_within(format!("block-{k}"))
-                .role("button").label("Add parallel effect").help("Add parallel effect · Both lanes rejoin at the same destination.")
-                .focusable(true).press_on_return().hover_fill(VIOLET().alpha(0.18))
-                .child(crate::kit::icon::PARALLEL.el(15.0, TEXT_2()))
-                .on_press(move |s: &mut State, tx: &mut Tx| {
-                    s.fx_place = Some(Place::Beside(k));
-                    s.open_fx_picker(owner, tx);
-                }))
             .child(row().key(format!("block-remove-{k}")).size(18., 18.).center().radius(5.)
                 .group_opacity(0., 1.).group_focus_within(format!("block-{k}"))
                 .role("button").label(format!("Remove {}", f.name)).help("Remove effect")
                 .focusable(true).press_on_return().hover_fill(hex(0xD43C45).alpha(0.9))
                 .child(crate::kit::icon::CLOSE.el(12., TEXT_2()))
                 .on_press(move |s: &mut State| remove(s, owner, k))))
-        .children((mixed || detail.is_some()).then(|| row().gap(4.).center_y()
-            .children(mixed.then(|| super::fx_strip::node_mix(owner, k, f.wet)))
-            .children(detail.map(|t| text(t).font(TINY).color(if on { TEXT_2() } else { GHOST() }).truncate().min_w(0.0)))))
-        .children((g.tall && s.inactive_chain(owner).is_none()).then_some(meter))
+        .children(s.inactive_chain(owner).is_none().then_some(meter))
         .on_press(move |s: &mut State| { s.routing = None; s.fx_focus = Some(k); })
         .focusable(true)
         // Delete removes the selected block and leaves arranger items alone.
@@ -544,9 +324,9 @@ fn block(s: &State, g: &Grid, owner: Option<TrackId>, k: usize, f: &FxSlot, focu
         })
         .on_double_press(move |s: &mut State, tx: &mut Tx| s.open_fx_window(owner, k, tx))
         .on_secondary_press(move |s: &mut State, _, tx: &mut Tx| block_menu(s, owner, k, tx))
-        .children(hovered.then(|| row().absolute(0., 0.).size(bw, g.bh).center().radius(8.)
+        .children((hovered || join_target).then(|| row().absolute(0., 0.).size(bw, g.bh).center().radius(8.)
             .fill(PANEL()).border(1.5, VIOLET())
-            .child(text(if s.fx_dragging { "In parallel" } else { "Connect here" }).font(SMALL).color(TEXT()))))
+            .child(text(if join_target { "Join here" } else if s.fx_dragging { "In parallel" } else { "Connect here" }).font(SMALL).color(TEXT()))))
         .draggable(chain_drag(owner, BlockDrag(k)))
         .on_payload_drag_start(|s: &mut State, _, _| s.fx_dragging = true)
         .on_payload_drag_end(|s: &mut State, _, _| {
@@ -555,10 +335,14 @@ fn block(s: &State, g: &Grid, owner: Option<TrackId>, k: usize, f: &FxSlot, focu
         })
         .on_payload_hover(move |s: &mut State, h: &rune_ui::PayloadHover, _| preview(s, owner, Place::Beside(k), h))
         .drag_preview_label(f.name.clone())
-        .accepts_payload(move |s: &State, p: &DragPayload| accepts_block(s, owner, p) || local::<MoveCable>(s, owner, p).is_some() || local::<WireDrag>(s, owner, p).is_some_and(|w| w.0 != From::Slot(k)))
-        .on_payload_drop(move |s: &mut State, p: &DragPayload, _, tx: &mut Tx| {
+        .accepts_payload(move |s: &State, p: &DragPayload| accepting && (local::<MoveCable>(s, owner, p).is_some()
+            || local::<WireDrag>(s, owner, p).is_some_and(|w| w.0 != From::Slot(k))
+            || (join_target && local::<JoinDrag>(s, owner, p).is_some())))
+        .on_payload_drop(move |s: &mut State, p: &DragPayload, _, _| {
             s.fx_drop = None;
-            if let Some(cable) = local::<MoveCable>(s, owner, p) {
+            if let Some(JoinDrag(end)) = local::<JoinDrag>(s, owner, p) {
+                move_join(s, owner, end, Some(k));
+            } else if let Some(cable) = local::<MoveCable>(s, owner, p) {
                 move_cable(s, owner, cable, Some(k));
             } else if let Some(w) = local::<WireDrag>(s, owner, p) {
                 let from = w.0;
@@ -570,15 +354,19 @@ fn block(s: &State, g: &Grid, owner: Option<TrackId>, k: usize, f: &FxSlot, focu
                 if refused {
                     s.notice = Some("That would feed the block back into itself".into());
                 }
-            } else {
-                drop_block(s, owner, p, Place::Beside(k), tx);
             }
         });
-    let port = port(&format!("block-port-{k}"), color, From::Slot(k), owner);
-    el().size(bw, g.bh + 7.0).child(face.absolute(0.0, 0.0)).child(port.absolute(bw / 2.0 - 7.0, g.bh - 7.0))
+    let mut wrap = el().size(bw + 23., g.bh).hover_group().child(face.absolute(0., 0.));
+    if g.wiring {
+        wrap = wrap.child(port(&format!("block-port-{k}"), color, From::Slot(k), owner)
+            .absolute(bw / 2. - 7., g.bh - 7.));
+    } else {
+        wrap = wrap.child(insert_target(s, owner, format!("beside-{k}"), Place::Beside(k), 22.)
+            .absolute(bw + 1., (g.bh - 22.) * 0.5));
+    }
+    wrap
 }
 
-/// A click inserts before any split. A drag adds a send to an explicit destination.
 fn port(key: &str, color: Color, from: From, owner: Option<TrackId>) -> El {
     let key = key.to_string();
     el()
@@ -589,29 +377,22 @@ fn port(key: &str, color: Color, from: From, owner: Option<TrackId>) -> El {
         .border(2.0, color)
         .hover_fill(color.alpha(0.4))
         .role("button")
-        .label("Insert effect after this output")
-        .help("Click to insert in series before any split. Drag to another effect to add a connection.")
+        .label("Add connection")
+        .help("Drag to an effect or Output to add a connection.")
         .draggable(chain_drag(owner, WireDrag(from)))
         .on_payload_drag_end(|s: &mut State, _, _| s.fx_drop = None)
         .drag_preview_label("Send to…")
-        .on_press(move |s: &mut State, tx: &mut Tx| {
-            s.fx_place = Some(Place::After(from));
-            s.open_fx_picker(owner, tx);
-        })
 }
 
-/// A block's right click menu, in the order of the FX chain menu, with what only a
-/// graph of blocks has beside it.
 fn block_menu(s: &mut State, owner: Option<TrackId>, k: usize, tx: &mut Tx) {
     if k >= s.chain(owner).len() {
         return;
     }
     s.fx_focus = Some(k);
     let f = &s.chain(owner)[k];
-    let merges = flow::sources(s.chain(owner), k).count() > 1;
     let chain_os = s.project.chain_oversample(owner).unwrap_or_default();
     let (oversample, pins, notes) = (f.oversample, f.pins.is_some(), f.plays_notes());
-    let menu = super::fx_chain::menu(s, owner, Some(k), true, |m| m.item(PopupItem::new("duplicate", "Duplicate in parallel")).item(PopupItem::new("parallel", "Add parallel effect…")).item(PopupItem::new("split-off", "Send through new FX to output…")).children_if(merges, |m| m.item(PopupItem::new("unmerge", "Keep only the first input"))))
+    let menu = super::fx_chain::menu(s, owner, Some(k))
         .submenu(format!("Chain oversampling ({})", chain_os.short()), oversample_menu("os-all", Some(chain_os)))
         .submenu(format!("FX instance oversampling ({})", oversample.short()), oversample_menu("os", Some(oversample)));
     let menu = super::fx_chain::menu_tail(s, owner, Some(k), menu)
@@ -622,19 +403,6 @@ fn block_menu(s: &mut State, owner: Option<TrackId>, k: usize, tx: &mut Tx) {
     };
     let anchor = format!("block-{k}");
     tx.popup_menu(crate::keys::hint(&s.settings, menu), anchor.clone(), move |s: &mut State, picked, tx| match picked {
-        Some("add") => {
-            s.fx_place = Some(Place::After(From::Slot(k)));
-            s.open_fx_picker(owner, tx);
-        }
-        Some("parallel") => {
-            s.fx_place = Some(Place::Beside(k));
-            s.open_fx_picker(owner, tx);
-        }
-        Some("split-off") => {
-            s.fx_place = Some(Place::Branch(From::Slot(k)));
-            s.open_fx_picker(owner, tx);
-        }
-        Some("duplicate") => copy_block(s, owner, k, Place::Beside(k)),
         Some("capture") => s.setup_capture(owner, k),
         Some(v) if v.starts_with("os") => {
             let Some((all, os)) = picked_oversample(v) else { return };
@@ -648,13 +416,6 @@ fn block_menu(s: &mut State, owner: Option<TrackId>, k: usize, tx: &mut Tx) {
             })
         }
         Some("pins") => s.routing = Some(super::pins::Routing::Pins(k)),
-        Some("unmerge") => s.rewire(owner, "Unmerge", |fx| {
-            let extra: Vec<From> = flow::sources(fx, k).skip(1).map(|(f, _)| f).collect();
-            for f in extra {
-                flow::disconnect(fx, f, k);
-            }
-            None
-        }),
         Some(id) => {
             if let Some(c) = FxCmd::parse(id) {
                 s.fx_focus = Some(k);
@@ -708,20 +469,8 @@ pub fn picked_oversample(v: &str) -> Option<(bool, Oversampling)> {
     Some((prefix == "os-all", Oversampling::from_shift(shift.parse().ok()?)))
 }
 
-trait ChildrenIf {
-    fn children_if(self, on: bool, f: impl FnOnce(Self) -> Self) -> Self
-    where
-        Self: Sized;
-}
-
-impl ChildrenIf for PopupMenu {
-    fn children_if(self, on: bool, f: impl FnOnce(Self) -> Self) -> Self {
-        if on { f(self) } else { self }
-    }
-}
-
 /// The menu and pointer gestures share the same connection checks and undo step.
-fn destinations(chain: &[FxSlot], from: From, old: Option<usize>, gain: f32) -> PopupMenu {
+fn destinations(chain: &[FxSlot], from: From, old: Option<usize>) -> PopupMenu {
     let mut menu = PopupMenu::new();
     for (i, slot) in chain.iter().enumerate() {
         let current = old == Some(i);
@@ -729,7 +478,7 @@ fn destinations(chain: &[FxSlot], from: From, old: Option<usize>, gain: f32) -> 
         menu = menu.item(PopupItem::new(format!("dest-{i}"), format!("{} · {}", i + 1, slot.name))
             .checked(current).enabled(valid));
     }
-    let allow_output = old.is_some() && matches!(from, From::Slot(i) if gain == 0. || flow::outputs(chain)[i]);
+    let allow_output = old.is_some() && matches!(from, From::Slot(_));
     menu.item(PopupItem::new("dest-output", "Output").checked(old.is_none()).enabled(allow_output))
 }
 
@@ -743,8 +492,8 @@ fn pick_destination(s: &mut State, owner: Option<TrackId>, cable: MoveCable, pic
     }
 }
 
-/// One insert point per cable. Drag it to change the destination.
-fn plug(owner: Option<TrackId>, n: usize, wire: &Wire, playing: bool, removable: bool, board_width: f32) -> El {
+/// Routing mode exposes cable moves and channel maps.
+fn plug(owner: Option<TrackId>, n: usize, wire: &Wire, removable: bool, board_width: f32) -> El {
     let Wire { from, to, gain, mapped, .. } = *wire;
     let [a, _, _, b] = wire.curves[wire.curves.len() / 2];
     let mid = [(a[0] + b[0]) * 0.5, (a[1] + b[1]) * 0.5];
@@ -764,48 +513,39 @@ fn plug(owner: Option<TrackId>, n: usize, wire: &Wire, playing: bool, removable:
         .fill(PANEL())
         .border(1.0, fg(0.18))
         .hover_fill(CYAN().alpha(0.3))
-        .group_opacity(if gain != 0.0 || mapped { 1.0 } else if playing { 0.0 } else { 0.82 }, 1.0)
-        .group_focus_within(group.clone())
         .role("button")
-        .label("Insert FX in series")
+        .label("Edit connection")
         .draggable(chain_drag(owner, MoveCable(from, to)))
         .drag_preview_label("Move cable")
         .on_payload_drag_end(|s: &mut State, _, _| s.fx_drop = None)
-        .help("Click to insert, drag to move this cable, right-click for destination, level and channels")
-        .child(text(if gain != 0.0 { format!("{gain:+.0}") } else if mapped { "ch".into() } else { "+".into() }).font(TINY).color(if gain != 0.0 || mapped { AMBER_TEXT() } else { DIM() }))
+        .help("Drag to move this cable. Click for destination, level and channels.")
+        .child(text(if gain != 0.0 { format!("{gain:+.0}") } else if mapped { "ch".into() } else { "•••".into() }).font(TINY).color(if gain != 0.0 || mapped { AMBER_TEXT() } else { DIM() }))
         .on_press(move |s: &mut State, tx: &mut Tx| {
-            s.fx_place = Some(Place::Wire(from, to));
-            s.open_fx_picker(owner, tx);
-        })
-        .on_secondary_press(move |s: &mut State, _, tx: &mut Tx| {
             let cable = MoveCable(from, to);
             if from == From::Input && to.is_none() { return; }
-            let mut menu = PopupMenu::new()
-                .submenu("Move connection to", destinations(s.chain(owner), from, to, gain))
+            let menu = PopupMenu::new()
+                .submenu("Move connection to", destinations(s.chain(owner), from, to))
                 .item(PopupItem::new("cut", "Disconnect cable").enabled(removable))
                 .item(PopupItem::new("chans", "Channels…"));
-            if to.is_some() {
-                menu = [-12.0, -6.0, -3.0, 0.0, 3.0, 6.0].into_iter().fold(menu.separator(), |m, db: f32| {
-                    m.item(PopupItem::new(format!("{db}"), if db == 0.0 { "Level 0 dB".to_string() } else { format!("Level {db:+} dB") }))
-                });
-            }
+            let menu = [-12.0, -6.0, -3.0, 0.0, 3.0, 6.0].into_iter().fold(menu.separator(), |m, db: f32| {
+                let label = if db == 0. { "Level 0 dB".to_string() } else { format!("Level {db:+} dB") };
+                m.item(PopupItem::new(format!("{db}"), label).checked(db == gain))
+            });
             tx.popup_menu(menu, &menu_anchor, move |s: &mut State, picked, _| match picked {
                 Some(id) if id.starts_with("dest-") => pick_destination(s, owner, cable, id),
                 Some("chans") => s.routing = Some(super::pins::Routing::Cable(from, to)),
                 Some("cut") if removable => disconnect(s, owner, from, to),
                 Some(v) => {
-                    if let (Some(to), Ok(db)) = (to, v.parse::<f32>()) {
+                    if let Ok(db) = v.parse::<f32>() {
                         s.rewire(owner, "Cable level", |fx| {
-                            flow::set_gain(fx, from, to, db);
+                            flow::set_cable_gain(fx, from, to, db);
                             None
                         });
                     }
                 }
                 None => {}
             });
-        })
-        .accepts_payload(move |s: &State, p: &DragPayload| accepts_block(s, owner, p))
-        .on_payload_drop(move |s: &mut State, p: &DragPayload, _, tx: &mut Tx| drop_block(s, owner, p, Place::Wire(from, to), tx));
+        });
     el().key(group.clone()).absolute(mid[0] - x, mid[1] - 10.0).size(width, 20.0).hover_group().child(insert)
         .children(removable.then(|| row().key(format!("wire-disconnect-{n}"))
             .absolute(if left { x - 29. } else { x + 11. }, 1.).size(18., 18.).center().radius(9.)
@@ -838,36 +578,54 @@ pub fn view(s: &State, owner: Option<TrackId>, focus: Option<usize>, pane: f32, 
     let chain = s.chain(owner);
     let [w, h] = size(&g);
 
-    let mut sh = Shape::new().view_box(w, h);
-    for wire in &g.wires {
-        let path = wire.curves.iter().fold(Path::new().move_to(wire.curves[0][0]), |p, &[_, b, c, d]| p.cubic_to(b, c, d));
-        let (f, gain) = (wire.from, wire.gain);
-        let tone = match f {
-            From::Slot(j) => tint(&chain[j]),
-            From::Input => CYAN(),
-        };
-        sh = sh.stroke_path(&path, 6.0, LineCap::Round, tone.alpha(0.07)).stroke_path(&path, 1.8, LineCap::Round, tone.alpha(if gain != 0.0 { 0.9 } else { 0.5 }));
+    let tone = |f| match f {
+        From::Slot(j) => tint(&chain[j]),
+        From::Input => CYAN(),
+    };
+    let neutral = CYAN().mix(TEXT_2(), 0.65);
+    let index = |f| match f { From::Input => 0, From::Slot(i) => i + 1 };
+    let mut stems = Vec::with_capacity(g.splits.len() + g.joins.len());
+    for &from in &g.splits {
+        stems.push((CableTap::Split(index(from)), tone(from), fork_stem(&g, from)));
     }
-    let mut board = el().key("blocks").size(w, h).min_w(w).min_h(h).child(canvas(sh).absolute(0.0, 0.0).size(w, h));
+    for &to in &g.joins {
+        stems.push((CableTap::Join(to.map_or(0, |k| k + 1)), neutral, join_stem(&g, to)));
+    }
+    let signals = g.wires.iter().map(|wire| {
+        let tap = CableTap::Wire(index(wire.from), wire.to.map_or(0, |k| k + 1));
+        (tap, wire.gain, tone(wire.from), wire.curves.as_slice())
+    }).chain(stems.iter().map(|(tap, tone, curve)| (*tap, 0., *tone, std::slice::from_ref(curve))));
+    let mut sh = Shape::new().view_box(w, h);
+    for (_, _, tone, curves) in signals.clone() {
+        let path = curves.iter().fold(Path::new().move_to(curves[0][0]), |p, &[_, b, c, d]| p.cubic_to(b, c, d));
+        sh = sh.stroke_path(&path, 6.0, LineCap::Round, tone.alpha(0.07))
+            .stroke_path(&path, 1.8, LineCap::Round, tone.alpha(0.55));
+    }
+    let mut board = el().key("blocks").size(w, h).min_w(w).min_h(h);
+    for band in &g.bands {
+        let color = tint(&chain[band.tint]);
+        board = board.child(el().absolute(band.x, band.y).size(band.width, band.height)
+            .radius(10.).fill(color.alpha(0.035)).border(1., color.alpha(0.11)));
+    }
+    board = board.child(canvas(sh).absolute(0.0, 0.0).size(w, h));
     // The engine publishes a single watched chain. Inactive windows must
     // neither consume its waveforms nor overwrite the watched cable mapping.
     let watching = s.inactive_chain(owner).is_none();
-    if watching { s.lives.cable_count.set(g.wires.len()); }
-    for (n, (wire, wave)) in g.wires.iter().zip(&s.lives.flow_waves).take(if watching { g.wires.len() } else { 0 }).enumerate() {
-        let f = wire.from;
+    // A container has no independent output probe after flattening. Do
+    // not show the entire bus's mix on that container's return.
+    let nested = !s.fx_path(owner).is_empty();
+    let signals = signals.filter(|(tap, ..)| watching && (!nested || *tap != CableTap::Join(0)));
+    let mut count = 0;
+    for (n, ((tap, db, color, curves), wave)) in signals.zip(&s.lives.flow_waves).enumerate() {
+        count += 1;
         let mut offset = 0.0;
-        let tap = match f { From::Input => 0, From::Slot(i) => i + 1 };
-        let length = wire.curves.iter().copied().map(curve_length).sum::<f32>();
-        let gain = 10.0f32.powf(wire.gain / 20.);
-        wave.bind(owner, tap, wire.to.map_or(0, |k| k + 1), chain, gain);
-        for (segment, &[a, b, c, d]) in wire.curves.iter().enumerate() {
+        let length = curves.iter().copied().map(curve_length).sum::<f32>();
+        let gain = 10.0f32.powf(db / 20.);
+        wave.bind(owner, tap, chain, gain);
+        for (segment, &[a, b, c, d]) in curves.iter().enumerate() {
             let (lo, hi) = ([a[0].min(d[0]) - 22., a[1].min(d[1]) - 22.], [a[0].max(d[0]) + 22., a[1].max(d[1]) + 22.]);
             let (bw, bh) = (hi[0] - lo[0], hi[1] - lo[1]);
             let local = |p: [f32; 2]| [(p[0] - lo[0]) / bw, (p[1] - lo[1]) / bh];
-            let color = match f {
-                From::Slot(j) => tint(&chain[j]),
-                From::Input => CYAN(),
-            };
             let mut shader = FLOW.with(|sp| ElementShader::new(sp.clone())).uniform_color(color)
                 .uniform_vec4([local(a)[0], local(a)[1], local(b)[0], local(b)[1]])
                 .uniform_vec4([local(c)[0], local(c)[1], local(d)[0], local(d)[1]])
@@ -878,18 +636,24 @@ pub fn view(s: &State, owner: Option<TrackId>, focus: Option<usize>, pane: f32, 
             offset += curve_length([a, b, c, d]);
         }
     }
-    let strip = pane - 2.0 * PAD - 14.0;
-    let input = el().w_full().h(PAD + IO)
-        .child(io_node("blocks-in", "Input", PAD, PAD, strip))
-        .child(port("blocks-in-port", CYAN(), From::Input, owner).absolute(g.center - 7.0, PAD + IO - 7.0));
-    let output = el().w_full().h(PAD + IO).child(
-        io_node("blocks-out", "Output", PAD, 0.0, strip)
-            .child(el().key("blocks-out-port").absolute(strip * 0.5 - 7., -7.).size(14., 14.)
-                .radius(7.).fill(PANEL()).border(2., CYAN()))
-            .help("Drag a cable here to move it to Output. Drag a block pin here to add a send.")
-            .accepts_payload(move |s: &State, p: &DragPayload| local::<MoveCable>(s, owner, p).is_some() || matches!(local::<WireDrag>(s, owner, p), Some(WireDrag(From::Slot(_)))))
+    if watching { s.lives.cable_count.set(count); }
+    let strip = pane - 2. * IO_PAD - 14.;
+    let input = el().w_full().h(IO_PAD + IO)
+        .child(io_node("blocks-in", "Input", IO_PAD, IO_PAD, strip))
+        .children(g.wiring.then(|| port("blocks-in-port", CYAN(), From::Input, owner).absolute(strip * 0.5 + IO_PAD - 7., IO_PAD + IO - 7.)));
+    let join = is_join_target(s, owner, None);
+    let output = el().w_full().h(IO_PAD + IO).child(
+        io_node("blocks-out", if join { "Join at Output" } else { "Output" }, IO_PAD, 0., strip)
+            .children(g.wiring.then(|| el().key("blocks-out-port").absolute(strip * 0.5 - 7., -7.).size(14., 14.)
+                .radius(7.).fill(PANEL()).border(2., CYAN())))
+            .children(join.then(|| el().absolute(0., 0.).size(strip, IO).radius(10.).border(1.5, VIOLET()).fill(VIOLET().alpha(0.18))))
+            .help("Drag a lane join here to send it directly to Output")
+            .accepts_payload(move |s: &State, p: &DragPayload| (join && local::<JoinDrag>(s, owner, p).is_some())
+                || local::<MoveCable>(s, owner, p).is_some() || matches!(local::<WireDrag>(s, owner, p), Some(WireDrag(From::Slot(_)))))
             .on_payload_drop(move |s: &mut State, p: &DragPayload, _, _| {
-                if let Some(cable) = local::<MoveCable>(s, owner, p) {
+                if let Some(JoinDrag(k)) = local::<JoinDrag>(s, owner, p) {
+                    move_join(s, owner, k, None);
+                } else if let Some(cable) = local::<MoveCable>(s, owner, p) {
                     move_cable(s, owner, cable, None);
                 } else if let Some(WireDrag(From::Slot(k))) = local::<WireDrag>(s, owner, p) {
                     s.rewire(owner, "Connect to the output", |fx| {
@@ -902,35 +666,19 @@ pub fn view(s: &State, owner: Option<TrackId>, focus: Option<usize>, pane: f32, 
     for (k, f) in chain.iter().enumerate() {
         let [x, y] = block_xy(&g, g.at[k]);
         board = board.child(block(s, &g, owner, k, f, focus == Some(k)).absolute(x, y));
-        if g.incoming[k] > 1 {
+        if g.wiring && g.incoming[k] > 1 {
             board = board.child(el().key(format!("merge-{k}")).absolute(x + g.bw * 0.5 - 5., y - 5.)
                 .size(10., 10.).radius(5.).fill(PANEL()).border(1.5, TEAL())
-                .help("Shared input. Drag the + on a cable to change its destination."));
+                .help("Shared input. Drag the handle on a cable to change its destination."));
         }
     }
-    for (n, wire) in g.wires.iter().enumerate() {
-        let Wire { from, to, .. } = *wire;
-        let [a, _, _, b] = wire.curves[wire.curves.len() / 2];
-        if s.fx_dragging {
-            // Give each cable a lane-sized drop zone. At splits, keep targets
-            // narrow enough that adjacent paths remain individually reachable.
-            let width = if wire.curves.len() > 1 { DETOUR - 4. }
-                else if a[0] == b[0] { g.bw - 8. } else { g.bw * 0.48 };
-            let place = Place::Wire(from, to);
-            let active = s.fx_drop == Some((owner, place));
-            let mid = [(a[0] + b[0]) * 0.5, (a[1] + b[1]) * 0.5];
-            let height = (b[1] - a[1] - 4.).clamp(18., 48.);
-            board = board.child(row().key(format!("insert-{n}"))
-                .absolute(mid[0] - width * 0.5, mid[1] - height * 0.5).size(width, height)
-                .radius(6.).center().fill(if active { PANEL() } else { CYAN().alpha(0.08) })
-                .border(1., CYAN().alpha(if active { 1. } else { 0.3 }))
-                .child(text(if active && width >= 68. { "In series" } else { "+" }).font(SMALL).color(CYAN_TEXT()))
-                .accepts_payload(move |s: &State, p: &DragPayload| accepts_block(s, owner, p))
-                .on_payload_hover(move |s: &mut State, h: &rune_ui::PayloadHover, _| preview(s, owner, place, h))
-                .on_payload_drop(move |s: &mut State, p: &DragPayload, _, tx: &mut Tx| drop_block(s, owner, p, place, tx)));
-        } else {
+    if !g.wiring || s.fx_dragging {
+        board = placements(s, owner, &g, board);
+    } else if !chain.is_empty() {
+        for (n, wire) in g.wires.iter().enumerate() {
+            let Wire { from, to, .. } = *wire;
             let removable = to.is_some() || matches!(from, From::Slot(k) if chain[k].out);
-            board = board.child(plug(owner, n, wire, s.playing || s.is_recording(), removable, w));
+            board = board.child(plug(owner, n, wire, removable, w));
             if let Some(k) = to && g.incoming[k] == 1 {
                 let [x, y] = wire.curves.last().unwrap()[3];
                 board = board.child(row().key(format!("receiver-{n}")).absolute(x - 7., y - 7.).size(14., 14.).center()
@@ -1041,14 +789,41 @@ mod tests {
     }
 
     #[test]
+    fn shared_stems_and_bends_mirror_each_other_even_at_output() {
+        for output in [true, false] {
+            let mut chain = vec![slot("EQ"), slot("Gate")];
+            if !output { chain.push(slot("Compressor")); }
+            flow::beside(&mut chain, 1, slot("Delay"));
+            let to = (!output).then_some(3);
+            for wiring in [false, true] {
+                let g = layout(&chain, |_| 420., 680., wiring);
+                let fork = fork_stem(&g, From::Slot(0));
+                let join = join_stem(&g, to);
+                assert_eq!(g.joins, [to]);
+                assert_eq!(join[3], into(&g, to));
+                for k in [1, 2] {
+                    let entering = g.wires.iter().find(|w| w.to == Some(k)).unwrap().curves[0];
+                    let leaving = *g.wires.iter().find(|w| w.from == From::Slot(k)).unwrap().curves.last().unwrap();
+                    assert_eq!(entering[0], fork[3]);
+                    assert_eq!(leaving[3], join[0]);
+                    for (a, b) in entering.into_iter().zip(leaving.into_iter().rev()) {
+                        assert_eq!(a[0], b[0]);
+                        assert_eq!(a[1] - fork[3][1], join[0][1] - b[1]);
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
     fn parallel_paths_take_lanes_of_their_own() {
         let mut chain = vec![slot("Gate"), slot("Amp"), slot("Cab")];
         flow::branch(&mut chain, From::Slot(0), slot("Delay"));
         let g = layout(&chain, |_| 500., 700., false);
         assert_eq!(size(&g), [500., 700.]);
-        assert_eq!(block_xy(&g, (2, 0))[0], block_xy(&g, (1, 0))[0]);
+        assert_eq!(block_xy(&g, (2, 0.))[0], block_xy(&g, (1, 0.))[0]);
         let taller = layout(&chain, |_| 500., 1200., false);
-        assert_eq!(block_xy(&g, (2, 0)), block_xy(&taller, (2, 0)));
+        assert_eq!(block_xy(&g, (2, 0.)), block_xy(&taller, (2, 0.)));
         assert_eq!(into(&taller, None)[1], 1200.);
         let (pane, wide, _) = panel_grid(&chain, 1800., 740., None, None, false);
         assert_eq!(size(&wide)[0], pane - 14.);
@@ -1062,8 +837,8 @@ mod tests {
         let (pane, small, _) = panel_grid(&chain, 650., 200., None, None, false);
         assert!(size(&small)[0] > pane);
         let delay = chain.iter().position(|s| s.name == "Delay").unwrap();
-        assert_eq!((g.depth, g.lanes), (3, 2));
-        assert_eq!(g.at[delay], (1, 1), "beside the amp");
+        assert_eq!((g.rows.len() - 1, g.lanes), (3, 2));
+        assert_eq!(g.at[delay], (1, 1.), "beside the amp");
         assert_eq!(cables(&chain).iter().filter(|c| c.1.is_none()).count(), 2, "both paths reach the output");
     }
 
@@ -1087,6 +862,83 @@ mod tests {
     }
 
     #[test]
+    fn nested_paths_keep_their_width_until_their_own_join() {
+        let mut chain = vec![slot("EQ"), slot("Gate"), slot("Cab"), slot("Transient")];
+        flow::branch(&mut chain, From::Slot(0), slot("Delay"));
+        flow::beside(&mut chain, 2, slot("Chorus"));
+        let g = layout(&chain, |_| 660., 620., false);
+        assert_eq!((g.lanes, g.detours, g.bands.len()), (3, 0, 4));
+        let x = |k| out_of(&g, From::Slot(k))[0];
+        assert!((x(1) - (x(2) + x(3)) * 0.5).abs() < 0.001);
+        assert_eq!(x(4), x(1));
+        assert!(x(5) > x(3) + g.bw);
+        assert!((x(0) - g.center).abs() < 0.001);
+        let delay = g.wires.iter().find(|w| w.from == From::Slot(5)).unwrap();
+        assert_eq!(delay.curves[0][3][0], x(5));
+        assert!(delay.curves[0][3][1] > out_of(&g, From::Slot(4))[1]);
+    }
+
+    #[test]
+    fn a_drop_on_an_effect_body_does_not_accidentally_create_a_lane() {
+        use crate::cursor::{drag_with, middle};
+        let mut s = State::new();
+        s.add_track();
+        let owner = s.selected;
+        for kind in ["EQ", "Gate", "Delay"] { s.add_fx(owner, kind); }
+        s.show_fx(owner, 1);
+        let chain = s.chain(owner).to_vec();
+        let mut rt = crate::cursor::window(s);
+        let (x, y) = middle(&rt, "block-1");
+        let (a, b) = middle(&rt, "block-0");
+        rt.pointer_move(x, y);
+        drag_with(&mut rt, "block-1", (a-x, b-y), Default::default(), &mut 1.);
+        assert_eq!(rt.state.chain(owner), chain);
+        assert!(!rt.state.fx_dragging && rt.state.fx_drop.is_none());
+    }
+
+    #[test]
+    fn lane_level_and_drag_to_output_only_change_the_saturation_return() {
+        use crate::cursor::{click_with, drag_with, middle};
+        let mut s = State::new();
+        s.add_track();
+        let owner = s.selected;
+        for kind in ["EQ", "Multiband", "EQ", "Transient"] { s.add_fx(owner, kind); }
+        s.fx_place = Some(Place::Beside(1));
+        s.add_fx(owner, "Saturation");
+        s.show_fx(owner, 2);
+        s.fx_expanded = true;
+        let original = s.chain(owner).to_vec();
+        let mut rt = crate::cursor::window(s);
+        let mut t = 0.5;
+        rt.frame(t);
+        let has = |rt: &rune_ui::Runtime<State>, key: &str| rt.elements().iter().any(|e| e.key.as_deref() == Some(key));
+        assert!(has(&rt, "join-2") && !has(&rt, "block-port-0"));
+        drag_with(&mut rt, "lane-gain-2", (0., 60.), Default::default(), &mut t);
+        let trimmed = rt.state.chain(owner).to_vec();
+        let gain = flow::sources(&trimmed, 3).find(|(from, _)| *from == From::Slot(2)).unwrap().1.gain_db;
+        assert!(gain < -5.9 && gain > -6.1, "gain {gain}");
+        let (x, y) = middle(&rt, "join-2");
+        let (a, b) = middle(&rt, "blocks-out");
+        rt.pointer_move(x, y);
+        drag_with(&mut rt, "join-2", (a-x, b-y), Default::default(), &mut t);
+        let chain = rt.state.chain(owner);
+        assert_eq!(flow::outputs(chain), [false, false, true, false, true]);
+        assert_eq!(chain[2].out_gain_db, gain);
+        assert_eq!(flow::sources(chain, 3).count(), 1);
+        assert_eq!(chain[2].id, original[2].id);
+        assert!(rt.state.chains.joining.is_none());
+        assert!(has(&rt, "join-2") && has(&rt, "join-4"));
+        click_with(&mut rt, "fx-routing", Default::default(), &mut t);
+        assert!(has(&rt, "block-port-0") && !has(&rt, "join-2"));
+        click_with(&mut rt, "fx-routing", Default::default(), &mut t);
+        assert!(has(&rt, "join-2"));
+        rt.update(|s, _| s.undo());
+        assert_eq!(rt.state.chain(owner), trimmed);
+        rt.update(|s, _| s.undo());
+        assert_eq!(rt.state.chain(owner), original);
+    }
+
+    #[test]
     fn moving_between_lanes_and_back_to_series_uses_the_visible_target() {
         let mut s = State::new();
         s.add_track();
@@ -1103,7 +955,7 @@ mod tests {
         for (source, target) in [(2, 1), (1, 2)] {
             let key = format!("block-{source}");
             let (x, y) = crate::cursor::middle(&rt, &key);
-            let (a, b) = crate::cursor::middle(&rt, &format!("block-{target}"));
+            let (a, b) = crate::cursor::middle(&rt, &format!("beside-{target}"));
             rt.pointer_move(x, y);
             crate::cursor::drag_with(&mut rt, key.as_str(), (a-x, b-y), Default::default(), &mut time);
             assert_eq!(rt.state.chain(owner)[target].id, id);
@@ -1134,6 +986,7 @@ mod tests {
         });
         s.show_fx(owner, 2);
         s.fx_expanded = true;
+        s.chains.wiring.insert(owner);
         let mut rt = crate::cursor::window(s);
         let mut clock = 0.5;
         rt.frame(clock);
@@ -1171,6 +1024,7 @@ mod tests {
         for name in ["Gate", "Amp", "Cab"] { s.add_fx(owner, name); }
         s.show_fx(owner, 0);
         s.fx_expanded = true;
+        s.chains.wiring.insert(owner);
         let mut rt = crate::cursor::window(s);
         for i in 1..5 { rt.frame(i as f64 / 60.); }
         let (x, y) = crate::cursor::middle(&rt, "receiver-1");
@@ -1186,7 +1040,7 @@ mod tests {
     }
 
     #[test]
-    fn dragging_onto_a_block_moves_it_in_parallel_and_ctrl_drag_copies() {
+    fn dragging_beside_a_block_moves_it_in_parallel_and_ctrl_drag_copies() {
         for ctrl in [false, true] {
             let mut s = State::new();
             s.add_track();
@@ -1196,7 +1050,7 @@ mod tests {
             s.show_fx(owner, 1);
             let mut rt = crate::cursor::window(s);
             let (x, y) = crate::cursor::middle(&rt, "block-1");
-            let (a, b) = crate::cursor::middle(&rt, "block-0");
+            let (a, b) = crate::cursor::middle(&rt, "beside-0");
             rt.pointer_move(x, y);
             let mut clock = 1.;
             crate::cursor::drag_with(&mut rt, "block-1", (a-x, b-y), rune_ui::Mods { ctrl, ..Default::default() }, &mut clock);
@@ -1255,10 +1109,11 @@ mod tests {
     }
 
     #[test]
-    fn a_blocks_right_click_menu_follows_rpp_fx_chain_menu_and_renames_it() {
+    fn the_context_menu_keeps_secondary_actions_and_renames_a_block() {
         let (mut rt, id) = right_click_cab();
         let items: Vec<String> = rt.elements().iter().filter_map(|e| e.key.as_deref()?.strip_prefix("popup-item-").map(str::to_owned)).collect();
-        assert_eq!(items[..5], ["add", "fx-replace", "fx-add-container", "fx-move-to-container", "duplicate"], "the order: {items:?}");
+        assert_eq!(items[..3], ["fx-replace", "fx-add-container", "fx-move-to-container"], "the order: {items:?}");
+        assert!(!items.iter().any(|k| matches!(k.as_str(), "duplicate" | "parallel" | "split-off" | "unmerge")));
         let at = |id: &str| items.iter().position(|i| i == id).unwrap();
         assert!(at("fx-copy") < at("fx-paste") && at("fx-paste") < at("fx-remove") && at("fx-bypass") < at("fx-offline") && at("fx-offline") < at("fx-rename"));
         let (x, y) = crate::cursor::middle(&rt, "popup-item-fx-rename");
