@@ -27,7 +27,10 @@ pub fn scroll_bar(viewport: rune_ui::El) -> rune_ui::El {
 
 #[track_caller]
 pub fn inset_scroll_bar(viewport: rune_ui::El, right: f32) -> rune_ui::El {
-    rune_kit::ScrollBar::scroll_bar_styled(viewport, bar_style().track_offset(0., right))
+    use crate::theme::fg;
+    let style = rune_kit::ScrollBarStyle::neutral(true).thumb(fg(0.42)).thumb_hover(fg(0.7))
+        .width(8.).hover_width(10.).inside().track_offset(0., right);
+    rune_kit::ScrollBar::scroll_bar_styled(viewport, style)
 }
 
 #[track_caller]

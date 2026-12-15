@@ -14,7 +14,7 @@ pub(super) fn scroll_inset(s: &State, edge: Edge) -> f32 {
         Edge::Right if !s.separate_panels() => s.perf_shown(),
         _ => s.edge_visible(edge),
     };
-    if adjacent { 0. } else { HOT + 8. }
+    if adjacent { 0. } else { HOT + 4. }
 }
 const OPEN: Duration = Duration::from_millis(300);
 const CLOSE: Duration = Duration::from_millis(450);
@@ -412,11 +412,11 @@ mod tests {
         rt.frame(0.2);
         let [_,y,_,h] = rect(&rt, "arrange-screen");
         let [_,by,_,bh] = rect(&rt, "across-track");
-        assert!(by + bh <= y + h - 18., "bottom gap {}", y + h - by - bh);
+        assert_eq!(y + h - by - bh, 14.);
         let bar = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("scroll-bar")
             && e.path.contains("rows-scroll-area")).unwrap().rect;
         let trigger = rect(&rt, "perf-show");
-        assert!(bar[0] + bar[2] <= trigger[0] - 8.);
+        assert_eq!(trigger[0] - bar[0] - bar[2], 4.);
         rt.pointer_move(bar[0] + bar[2] - 1., bar[1] + 8.);
         rt.frame(0.3);
         assert!(rt.state.edges.pending.is_none());

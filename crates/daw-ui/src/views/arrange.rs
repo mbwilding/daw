@@ -30,6 +30,7 @@ const TEMPO_Y: f32 = 2.0 * RULER_LANE;
 const TIMELINE_Y: f32 = 3.0 * RULER_LANE;
 pub const ROW_H: f32 = 76.0;
 const ACROSS_H: f32 = 14.0;
+const SCROLL_REVEAL: f32 = 20.;
 /// How tall a track header's volume fader is.
 pub(super) const FADER_ROW_H: f32 = 12.0;
 pub(super) const READOUT_W: f32 = 36.0;
@@ -4162,7 +4163,15 @@ pub fn view(s: &State, height: f32) -> El {
     let cursor_x = pos_x(s, s.cursor);
 
     el().key("arrange")
-        .hover_group_pointer()
+        .on_pointer_move_local(move |s: &mut State, p: PointerEvent, tx: &mut Tx| {
+            let near = p.x >= PANEL_W && p.x < p.w - right - 16. && p.h - p.y <= bottom + SCROLL_REVEAL;
+            s.lives.across_visibility.set(if near { 1. } else { 0. });
+            tx.live_only();
+        })
+        .on_hover_change(|s: &mut State, inside, tx| {
+            if !inside { s.lives.across_visibility.set(0.); }
+            tx.live_only();
+        })
         .grow(1.0)
         .min_w(0.0)
         .h_full()
@@ -4192,7 +4201,7 @@ pub fn view(s: &State, height: f32) -> El {
         .children((cursor_x >= 0.).then(|| exact(el().key("edit-cursor").absolute(cursor_x, 0.).live_offset(&s.lives.follow_offset).size(1.0, grid_h).fill(fg(0.22))))))
         .children(others(s, width, grid_h))
         .child(playhead)
-        .child(across_bar(s, across_width(s, width)).pin(Some(0.), None, Some(0.), Some(bottom)))
+        .child(across_bar(s, across_width(s, width)).pin(Some(PANEL_W), None, Some(right + 16.), Some(bottom)))
 }
 
 /// How long the timeline's scroll range is in bars: the project with room after it, or what's shown.
@@ -4213,7 +4222,9 @@ fn across_bar(s: &State, width: f32) -> El {
     let w = ((s.bars as f64 / span) as f32 * width).max(24.0).min(width);
     let x = ((s.view / span) as f32 * width).clamp(0.0, width - w);
     let held = s.across_drag.is_some();
-    row().key("across-bar").w_full().h(ACROSS_H).group_opacity(if held { 1.0 } else { 0.0 }, 1.0).child(el().w(PANEL_W)).child(
+    let bar = row().key("across-bar").h(ACROSS_H);
+    let bar = if held { bar } else { bar.live_opacity(&s.lives.across_visibility) };
+    bar.child(
         el().key("across-track")
             .w(width)
             .h_full()
@@ -5095,7 +5106,7 @@ mod tests {
     }
 
     #[test]
-    fn the_track_list_reveals_scrollbars_on_hover_without_changing_layout() {
+    fn the_track_list_reveals_only_the_nearby_scrollbar_without_changing_layout() {
         for n in [3usize, 40] {
             let mut s = State::new();
             for _ in 0..n {
@@ -5111,8 +5122,17 @@ mod tests {
             assert_eq!(opacity(&rt, "across-thumb"), 0.0);
             rt.pointer_move(rows[0] + rows[2] / 2., rows[1] + 12.);
             rt.frame(0.6);
+            assert_eq!(opacity(&rt, "scroll-bar"), 0.0);
+            assert_eq!(opacity(&rt, "across-thumb"), 0.0);
+            rt.pointer_move(rows[0] + rows[2] - 17., rows[1] + 12.);
+            rt.frame(0.7);
             rt.frame(1.1);
             assert_eq!(opacity(&rt, "scroll-bar"), 1.0);
+            assert_eq!(opacity(&rt, "across-thumb"), 0.0);
+            rt.pointer_move(rows[0] + rows[2] / 2., rows[1] + rows[3] - 17.);
+            rt.frame(1.6);
+            rt.frame(3.);
+            assert_eq!(opacity(&rt, "scroll-bar"), 0.0);
             assert_eq!(opacity(&rt, "across-thumb"), 1.0);
             assert_eq!(crate::cursor::rect(&rt, "rows"), rows);
             let bar = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("scroll-bar")

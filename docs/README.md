@@ -115,7 +115,7 @@ The separate pin on the master strip keeps it visible when you scroll the mixer.
 
 Choose a grid division through 1/128 beside **Snap**. Choose the plain note for straight timing, the bracketed 3 for triplets or the dotted note for dotted timing. Hover for a label. Reset, custom colors and the parent color switch stay visible when the palette scrolls. Search Preferences for **Clip shine** to adjust the highlight across all projects.
 
-Move the pointer over a scrollable area to reveal its scrollbars. They stay visible while you drag. Drag the thumb to move through a long list or across a wide editor. In the settings import window the actions stay in place while the choices scroll.
+In the arranger, move the pointer near the right edge for vertical scrolling or the bottom edge for horizontal scrolling. Other scrollable areas reveal their scrollbars on hover. They stay visible while you drag. Drag the thumb to move through a long list or across a wide editor. In the settings import window the actions stay in place while the choices scroll.
 
 Drag the top edge of the bottom panel to resize all tabs together. The Mixer, MIDI Editor, FX Chain and Analyzer share a height by default. For separate heights, enable **More → Remember height per tab** or right-click a tab. Turning this off keeps the current height across tabs and retains your individual heights for later.
 

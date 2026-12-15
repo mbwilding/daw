@@ -2,6 +2,7 @@
 
 Captured December 14, 2026. Check items off after verifying the behavior. Start with the render crash and recording inputs.
 
+- [x] Reveal arranger scrollbars independently near their edges and keep a four-pixel gap from panel triggers.
 - [x] Overlay inset scrollbars without shrinking the arranger and resolve tab drops using the highlighted zone at pointer release.
 - [x] Keep menus above hover panels, clear scrollbars around wider triggers and drag tool tabs between docks.
 - [x] Allow the top toolbar to auto-hide without moving it to other edges.

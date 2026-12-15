@@ -72,6 +72,7 @@ pub struct Lives {
     pub view: Cell<f64>,
     /// How far the track list is scrolled down, in points.
     pub rows_y: Live<f32>,
+    pub across_visibility: Live<f32>,
     /// For background shaders: the master level, its balance, the position in beats and 1
     /// while playing.
     pub pulse: Live<[f32; 4]>,
@@ -140,6 +141,7 @@ impl Lives {
             timeline: rune_ui::RetainedRegion::new(),
             arrange_cache: Default::default(),
             rows_y: Live::new(0.0),
+            across_visibility: Live::new(0.),
             work_h: Cell::new(f32::MAX),
             dock_bounds: Cell::default(),
             screen_w: Cell::new(f32::MAX),
