@@ -892,6 +892,12 @@ impl State {
             group_renaming: None,
             route_lit: None,
         };
+        #[cfg(debug_assertions)]
+        if !windowed() && let Ok(panel) = std::env::var("DAW_DOCS_PANEL") {
+            s.snap_window = Dock::parse(&panel);
+            s.settings.hide_browser = true;
+            s.settings.hide_performance = true;
+        }
         if !windowed() && let Some(path) = OPTIONS.get().and_then(|o| o.project.as_deref()) {
             s.open_path(path);
         }
@@ -2866,8 +2872,18 @@ pub fn run(options: Options) {
     let rune = options.rune.clone();
     WINDOWED.store(!rune.iter().any(|a| HEADLESS_FLAGS.contains(&a.as_str())), Ordering::Relaxed);
     let _ = OPTIONS.set(options);
+    #[cfg(debug_assertions)]
+    let view = if !windowed() && rune.windows(2).any(|a| a == ["--scene", "tuner-display"]) {
+        crate::tuner::expanded as fn(&State, &mut Cx<State>) -> El
+    } else {
+        view
+    };
     let spec = AppSpec::<State> {
         scenes: &[
+            #[cfg(debug_assertions)]
+            ("nightfall", crate::demo::nightfall),
+            #[cfg(debug_assertions)]
+            ("tuner-display", |s| s.tuner.demo_note()),
             ("tracks", demo_tracks),
             ("about", |s| s.about = Some(0)),
             ("mixer", |s| {
@@ -3848,11 +3864,13 @@ pub fn run(options: Options) {
             ("1080-perf", |s| { crate::demo::big(s); s.settings.panels_in_windows = Some(true); s.settings.hide_performance = false; }),
             ("fx-picker", |s| {
                 crate::demo::items(s);
-                if let Some(path) = crate::plugins::catalog_path() {
+                let docs = std::env::var_os("DAW_DOCS_PANEL").is_some();
+                if !docs && let Some(path) = crate::plugins::catalog_path() {
                     s.catalog = daw_engine::daw_host::Catalog::load(&path);
                 }
                 s.open_fx_picker(Some(s.project.tracks[0].id), &mut Tx::default());
-                s.fx_picker.as_mut().unwrap().query = TextEdit::new("Archetype");
+                s.fx_picker.as_mut().unwrap().query =
+                    TextEdit::new(if docs { "" } else { "Archetype" });
             }),
             ("plugin-scan", |s| {
                 crate::demo::items(s);

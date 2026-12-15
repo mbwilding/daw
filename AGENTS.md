@@ -17,6 +17,12 @@
 - Expose edits and menu commands through the MCP schemas and typed tools. Run `cargo test --locked -p daw-core -p daw-ui -p daw` after changing project state, edits or MCP.
 - Record asset provenance in [the licensing review](docs/LICENSING.md). Follow [the capture guide](docs/CAPTURING.md) for gear captures.
 
+## Visual documentation
+
+- Document each new or changed user-facing feature in its [view guide](docs/README.md). For a new window, add a guide and link it from the index.
+- Add or update a representative headless scene and its entry in `crates/xtask/src/screenshots.rs`. Follow [the capture guide](docs/SCREENSHOTS.md). Use portable demo content and keep personal paths, device names and third-party artwork out of captures.
+- Run `cargo screenshots <id>` for affected views or `cargo screenshots` for shared layout changes. Inspect the 2560 x 1440 images, embed them in the relevant guides, and feature major views near the top of the root README. Commit the updated PNGs and gallery with the feature. Run `cargo screenshots --check` before committing.
+
 ## Dependency updates
 
 1. Check the root and crate manifests, the lockfile and the minimum Rust version. Review upstream changes for compatibility, new features, licensing and platform requirements.

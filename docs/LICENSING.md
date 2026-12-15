@@ -1,5 +1,7 @@
 # Licensing and distribution review
 
+[User guide](README.md) · [Capture guide](CAPTURING.md) · [Asset and source provenance](#asset-and-source-provenance)
+
 `crates/daw/tests/licensing.rs` checks that audio, model and image files under `crates/` have entries here. An entry ending in `/` covers everything in that directory. Listing an asset documents its provenance and does not establish permission to distribute it.
 
 ## Repository history and old builds
@@ -19,6 +21,8 @@ The root MIT license covers the project's own code. Retain copyright and license
 - **Video codecs.** The vcpkg configuration enables dav1d (BSD-2-Clause), OpenH264 (BSD-2-Clause), libvpx (BSD-3-Clause) and SVT-AV1 (BSD-3-Clause-Clear), including fastfeat (BSD-3-Clause). Verify the notices against the installed versions and include them in the distribution. Review the AOM patent license and any H.264 patent obligations for a source-built OpenH264 library.
 
 ## Asset and source provenance
+
+The [Nightfall project](../demo/README.md) includes original MIDI and ten synthesized WAV loops created for this repository. The [screenshots](GALLERY.md) come from DAW's headless renderer using Nightfall and example scenes. Neither requires third-party samples or plugin artwork.
 
 - `crates/daw-dsp/tests/nam/`: test-only NAM fixtures, input and reference outputs from NeuralAmpModelerCore, MIT, with its `LICENSE` beside them.
 - `crates/daw-engine/tests/golden/`: renders made by our own engine.

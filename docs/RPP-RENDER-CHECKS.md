@@ -1,6 +1,17 @@
 # RPP import and render checks
 
+[User guide](README.md) · [Testing backlog](TODO.md) · [Development plan](PLAN.md)
+
 The tables record historical measurements for specific fixtures and plugin versions. Use them as a baseline when checking a change. Run commands from the repository root unless otherwise indicated. The reference host is the application that originally saved the RPP.
+
+| Goal | Checks |
+| --- | --- |
+| Run regression tests | [Automation modes](#automation-modes) and [test commands](#automated-checks) |
+| Reproduce a comparison | [Windows setup](#windows-comparison-with-the-reference-host-v786), [float comparison](#repeatable-float-comparison) and [saved projects](#compare-a-saved-project) |
+| Trace signal differences | [Panning and summing](#panning-mute-and-summing), [envelopes](#pre-fx-envelopes-and-live-switching), [routing](#delay-compensation-and-routing) and [bypass](#insert-bypass) |
+| Measure timing | [Repeatability](#performance-and-repeatability), [offline timing](#offline-timing-overhead) and [plugin timing](#plug-in-timing) |
+| Compare effects | [VST3 automation](#deterministic-vst3-automation), [VST3 comparison](#vst3-comparison) and [built-ins](#built-in-processor-checks) |
+| Check edited audio | [Transient detection](#compare-transient-detection-with-edited-takes) |
 
 ## Automation modes
 

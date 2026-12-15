@@ -1,5 +1,7 @@
 # DAW testing backlog
 
+[User guide](README.md) · [Open checks](#open-checks) · [Monitoring test](#reproducing-the-monitoring-test) · [Completed checks](#completed-checks)
+
 Use this checklist for focused fixes and regression tests. See the [development plan](PLAN.md) for longer-term work.
 
 ## Open checks
@@ -21,7 +23,11 @@ The test runs at 44.1 kHz with 128, 256, 512 and 1,024 frames. To compare a ligh
 
 ## Completed checks
 
+[Workspace and tooling](#workspace-and-tooling) · [Project backups and recovery](#project-backups-and-recovery) · [Custom icons](#custom-icons) · [Stability and audio](#stability-and-audio) · [Navigation and editing](#navigation-and-editing) · [FX chains and plugin management](#fx-chains-and-plugin-management) · [Windows, panels and analysis](#windows-panels-and-analysis) · [Floating windows and monitoring](#floating-windows-and-monitoring) · [Recording performance](#recording-performance)
+
 ### Workspace and tooling
+
+- [x] Publish a visual tour, per-view guides, a portable demo project and repeatable screenshot checks.
 
 - [x] Remove depth numbers from nested tracks and keep the indentation guides.
 - [x] Consolidate repository guidance, document local benchmarks, standardize LF and consolidate CI into PR and release workflows.

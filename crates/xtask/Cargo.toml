@@ -4,7 +4,7 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
-description = "Developer tasks run through cargo aliases (`cargo remote`). Never shipped."
+description = "Developer tasks run through cargo aliases (`cargo remote` and `cargo screenshots`). Never shipped."
 publish = false
 
 [dependencies]

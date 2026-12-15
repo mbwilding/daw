@@ -455,6 +455,10 @@ pub fn demo(s: &mut State) {
             s.add_fx(Some(bass), fx);
         }
     }
+    demo_readings(s);
+}
+
+pub(crate) fn demo_readings(s: &mut State) {
     let ids: Vec<(TrackId, usize)> = s.project.tracks.iter().map(|t| (t.id, t.fx.len())).collect();
     let mut tracks: Vec<TrackCost> = ids
         .iter()

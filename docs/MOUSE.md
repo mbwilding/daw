@@ -1,8 +1,10 @@
 # Mouse modifiers and arrow keys
 
+[User guide](README.md) · [Menu reference](MENUS.md) · [Mouse preferences](reference/preferences.md#mouse-modifiers)
+
 Use **Preferences > Mouse modifiers** to customize clicks and drags. Ctrl means Command on macOS. Blank context cells continue the preceding row.
 
-Each binding has an ID of the form `mouse:{place}:{keys}:{action}`. Use the context ID in parentheses for `place`. Modifier names include `none`, `shift`, `mod`, `alt`, `mod+shift`, `alt+shift`, `mod+alt` and `mod+alt+shift`. See [the binding table](../crates/daw-ui/src/mouse.rs) for the available actions.
+[Wheel and trackpad](#wheel-and-trackpad) · [Ruler](#ruler) · [Markers and regions](#markers-regions-tempo-and-time-signature-markers) · [Tracks](#track-empty-space-and-track-panel) · [Items and fades](#items-edges-fades-and-stretch-markers) · [Automation](#envelopes-and-automation) · [MIDI](#midi-editor) · [Faders and knobs](#faders-and-knobs) · [Arrow keys](#arrow-keys) · [Binding IDs](#binding-ids)
 
 ## Wheel and trackpad
 
@@ -268,3 +270,7 @@ Text fields, focused controls and the piano roll handle arrow keys before the ar
 | Ctrl+Alt+M | Show or hide the master track | `toggle-master-track` |
 | Ctrl+Alt+Shift+Down / Up | Extend the selection to the next or previous track | `track-next-add` / `track-prev-add` |
 | Shift+Up / Shift+Down | Increase / decrease peaks display zoom | `zoom-peaks-in` / `zoom-peaks-out`, each step drawing waveforms 1.4 times as tall, up to 64 times |
+
+## Binding IDs
+
+Each binding has an ID of the form `mouse:{place}:{keys}:{action}`. Use the context ID in parentheses for `place`. Modifier names include `none`, `shift`, `mod`, `alt`, `mod+shift`, `alt+shift`, `mod+alt` and `mod+alt+shift`. See [the binding table](../crates/daw-ui/src/mouse.rs) for the available actions.

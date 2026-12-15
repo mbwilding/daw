@@ -1,8 +1,10 @@
 # DAW development plan
 
+[User guide](README.md) · [Testing backlog](TODO.md) · [Import and render checks](RPP-RENDER-CHECKS.md)
+
 DAW is a desktop audio workstation for Windows, macOS and Linux. The priority is reliable recording, editing and playback on a shared timeline. Keep the interface responsive on large projects and keep project files portable between systems.
 
-See the [user guide](README.md) for current behavior and the [testing backlog](TODO.md) for specific fixes and hardware checks. This plan covers design decisions and work that still needs implementation or verification.
+[Architecture](#architecture) · [Plugin and platform verification](#plugin-and-platform-verification) · [Hardware and control surfaces](#hardware-and-control-surfaces) · [Editing and file compatibility](#editing-and-file-compatibility) · [Web remote](#web-remote) · [Release decisions](#release-decisions)
 
 ## Architecture
 

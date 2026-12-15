@@ -1,5 +1,9 @@
 # Capturing your own gear
 
+[User guide](README.md) · [FX chain controls](reference/fx.md) · [Licensing review](LICENSING.md)
+
+![Capture in DAW](images/fx-capture.png)
+
 Amp uses a local `.nam` model. Cab can load a WAV impulse response or use a synthesized cabinet. Supply files you created or have permission to use. Store them outside the source tree. The app and the CLAP and VST3 packages ship without captures or cabinet impulses.
 
 ## Load a model or impulse

@@ -4,6 +4,7 @@
 .idea/
 .vscode/
 *.png
+!docs/images/*.png
 .direnv/
 /result
 /dist-plugins/

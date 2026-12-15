@@ -227,7 +227,7 @@ pub(crate) fn insert(s: &State, owner: Option<daw_core::TrackId>, slot: usize, f
     kit::scroll_bar(col().key("fx-editor").grow(1.).min_w(0.).min_h(0.).pr(12.).scroll(rune_ui::ScrollSpec::default()).child(body))
 }
 
-fn expanded(s: &State, cx: &mut Cx<State>) -> El {
+pub(crate) fn expanded(s: &State, cx: &mut Cx<State>) -> El {
     crate::app::theme_for(s, cx);
     let (w, h) = cx.window_size();
     let width = (w - 48.0).max(100.0);

@@ -352,3 +352,53 @@ pub fn midi(s: &mut State) {
         s.set_item("Notes", r, item);
     }
 }
+
+/// Load the same portable session readers can open. Headless captures have
+/// no media worker, so populate waveforms before drawing the first frame.
+#[cfg(debug_assertions)]
+pub(crate) fn nightfall(s: &mut State) {
+    let folder = PathBuf::from("demo");
+    let path = folder.join("Nightfall.daw");
+    s.project =
+        daw_core::file::load(&path).expect("open demo/Nightfall.daw from the repository root");
+    s.path = Some(path);
+    s.browser.project_dir = Some(folder.clone());
+    s.browser.dir = Some(folder.join("Audio"));
+    for track in &mut s.project.tracks {
+        track.height = Some(62.0);
+        for path in track.items.iter().filter_map(|item| item.audio_path()) {
+            if s.media.get(path).is_some() {
+                continue;
+            }
+            let clip = daw_media::decode(path, s.media.rate()).expect("decode Nightfall media");
+            s.media.insert(Arc::new(clip));
+            s.browser.entries.push(crate::views::browser::Entry {
+                name: path.file_name().unwrap().to_string_lossy().into_owned(),
+                path: path.to_owned(),
+                dir: false,
+                size: path.metadata().unwrap().len(),
+            });
+        }
+        let level = 0.22 + (track.id.0 as f32 * 1.37).sin().abs() * 0.59;
+        s.lives
+            .track(track.id)
+            .apply([level, level * 0.87], 1. / 60.);
+    }
+    s.lives.master.apply([0.86, 0.82], 1. / 60.);
+    s.browser.entries.sort_by(|a, b| a.name.cmp(&b.name));
+    s.selected = s
+        .project
+        .tracks
+        .iter()
+        .find(|t| t.name == "Bass")
+        .map(|t| t.id);
+    s.settings.clip_shine = Some(35);
+    s.settings.panels_in_windows = Some(true);
+    s.settings.hide_browser = true;
+    s.settings.hide_performance = false;
+    s.settings.hide_dock = true;
+    s.bars = 16.25;
+    s.cursor = s.project.tempo.bar_start(6.5);
+    crate::views::performance::demo_readings(s);
+    s.dock = crate::app::Dock::Mixer;
+}

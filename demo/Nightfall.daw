@@ -1,0 +1,7114 @@
+name: Nightfall
+format_version: 1
+tempo:
+  bpm: 120.0
+  num: 4
+  den: 4
+tracks:
+  - id: 1
+    name: Rhythm
+    color: '#FF8762'
+    volume_db: -1.0
+    pan: 0.0
+    mute: false
+    solo: false
+    armed: false
+    lanes: false
+    monitor: false
+    input:
+      kind: audio
+      channel: 0
+      stereo: false
+    parent: null
+    collapsed: false
+    items: []
+    fx:
+      - id: 1
+        name: EQ
+        format: Builtin
+        bypass: false
+        builtin: !Eq
+          bands: []
+          output_db: 0.0
+          phase: zero_latency
+          resolution: medium
+          character: clean
+          input_db: 0.0
+          gain_scale: 1.0
+          pan: 0.0
+      - id: 2
+        name: Compressor
+        format: Builtin
+        bypass: false
+        builtin: !Compressor
+          threshold_db: -18.0
+          ratio: 4.0
+          attack_ms: 10.0
+          release_ms: 120.0
+          knee_db: 6.0
+          makeup_db: 0.0
+          style: clean
+          range_db: 60.0
+          hold_ms: 0.0
+          lookahead_ms: 0.0
+          key_low: 10.0
+          key_high: 30000.0
+          link: 1.0
+          placement: stereo
+          mix: 1.0
+          input_db: 0.0
+          character: off
+          drive_db: 6.0
+          character_after: true
+          dry_db: -60.0
+          oversampling: off
+          side:
+            trigger: sound
+            pulse: 1.0
+            pulse_offset: 1.0
+            pulse_length: 0.3
+            gain_db: 0.0
+            eq:
+              - used: false
+                on: true
+                shape: low_cut
+                freq: 100.0
+                gain_db: 0.0
+                q: 0.71
+                slope: 12
+                placement: stereo
+              - used: false
+                on: true
+                shape: bell
+                freq: 300.0
+                gain_db: 0.0
+                q: 0.71
+                slope: 12
+                placement: stereo
+              - used: false
+                on: true
+                shape: bell
+                freq: 1000.0
+                gain_db: 0.0
+                q: 0.71
+                slope: 12
+                placement: stereo
+              - used: false
+                on: true
+                shape: bell
+                freq: 3000.0
+                gain_db: 0.0
+                q: 0.71
+                slope: 12
+                placement: stereo
+              - used: false
+                on: true
+                shape: high_shelf
+                freq: 8000.0
+                gain_db: 0.0
+                q: 0.71
+                slope: 12
+                placement: stereo
+              - used: false
+                on: true
+                shape: high_cut
+                freq: 15000.0
+                gain_db: 0.0
+                q: 0.71
+                slope: 12
+                placement: stereo
+          x_low: 90.0
+          x_high: 2500.0
+          below_ratio: 2.0
+          low_db: 0.0
+          mid_db: 0.0
+          high_db: 0.0
+          max_lookahead_ms: 0.0
+          wet_balance: 0.0
+          output_db: 0.0
+          input_pan: 0.0
+          pan: 0.0
+    sends: []
+    pan_mode: modern_balance
+  - id: 2
+    name: Kit
+    color: '#FCB84D'
+    color_override: true
+    volume_db: 0.0
+    pan: 0.0
+    mute: false
+    solo: false
+    armed: false
+    lanes: false
+    monitor: false
+    input:
+      kind: audio
+      channel: 0
+      stereo: false
+    parent: 1
+    collapsed: false
+    items: []
+    fx:
+      - id: 1
+        name: EQ
+        format: Builtin
+        bypass: false
+        builtin: !Eq
+          bands: []
+          output_db: 0.0
+          phase: zero_latency
+          resolution: medium
+          character: clean
+          input_db: 0.0
+          gain_scale: 1.0
+          pan: 0.0
+    sends: []
+    pan_mode: modern_balance
+  - id: 3
+    name: Kick
+    color: '#FB9047'
+    color_override: true
+    volume_db: -6.0
+    pan: 0.0
+    mute: false
+    solo: false
+    armed: false
+    lanes: false
+    monitor: false
+    input:
+      kind: audio
+      channel: 0
+      stereo: false
+    parent: 2
+    collapsed: false
+    items:
+      - id: 4
+        position: 2.0
+        length: 2.0
+        offset: 0.0
+        gain_db: 0.0
+        fade_in: 0.0
+        exact_fades: true
+        fade_out: 0.009
+        takes:
+          - name: Break
+            source: !Audio
+              path: Audio/Break.wav
+        active_take: 0
+        muted: false
+      - id: 5
+        position: 4.0
+        length: 2.0
+        offset: 0.0
+        gain_db: 0.0
+        fade_in: 0.0
+        exact_fades: true
+        fade_out: 0.009
+        takes:
+          - name: Pulse
+            source: !Audio
+              path: Audio/Pulse.wav
+        active_take: 0
+        muted: false
+      - id: 6
+        position: 6.0
+        length: 2.0
+        offset: 0.0
+        gain_db: 0.0
+        fade_in: 0.0
+        exact_fades: true
+        fade_out: 0.009
+        takes:
+          - name: Break
+            source: !Audio
+              path: Audio/Break.wav
+        active_take: 0
+        muted: false
+      - id: 7
+        position: 8.0
+        length: 2.0
+        offset: 0.0
+        gain_db: 0.0
+        fade_in: 0.0
+        exact_fades: true
+        fade_out: 0.009
+        takes:
+          - name: Pulse
+            source: !Audio
+              path: Audio/Pulse.wav
+        active_take: 0
+        muted: false
+      - id: 8
+        position: 10.0
+        length: 2.0
+        offset: 0.0
+        gain_db: 0.0
+        fade_in: 0.0
+        exact_fades: true
+        fade_out: 0.009
+        takes:
+          - name: Pulse
+            source: !Audio
+              path: Audio/Pulse.wav
+        active_take: 0
+        muted: false
+      - id: 9
+        position: 12.0
+        length: 2.0
+        offset: 0.0
+        gain_db: 0.0
+        fade_in: 0.0
+        exact_fades: true
+        fade_out: 0.009
+        takes:
+          - name: Pulse
+            source: !Audio
+              path: Audio/Pulse.wav
+        active_take: 0
+        muted: false
+      - id: 10
+        position: 14.0
+        length: 2.0
+        offset: 0.0
+        gain_db: 0.0
+        fade_in: 0.0
+        exact_fades: true
+        fade_out: 0.009
+        takes:
+          - name: Break
+            source: !Audio
+              path: Audio/Break.wav
+        active_take: 0
+        muted: false
+      - id: 11
+        position: 20.0
+        length: 2.0
+        offset: 0.0
+        gain_db: 0.0
+        fade_in: 0.0
+        exact_fades: true
+        fade_out: 0.009
+        takes:
+          - name: Break
+            source: !Audio
+              path: Audio/Break.wav
+        active_take: 0
+        muted: false
+      - id: 12
+        position: 22.0
+        length: 2.0
+        offset: 0.0
+        gain_db: 0.0
+        fade_in: 0.0
+        exact_fades: true
+        fade_out: 0.009
+        takes:
+          - name: Break
+            source: !Audio
+              path: Audio/Break.wav
+        active_take: 0
+        muted: false
+      - id: 13
+        position: 24.0
+        length: 2.0
+        offset: 0.0
+        gain_db: 0.0
+        fade_in: 0.0
+        exact_fades: true
+        fade_out: 0.009
+        takes:
+          - name: Pulse
+            source: !Audio
+              path: Audio/Pulse.wav
+        active_take: 0
+        muted: false
+      - id: 14
+        position: 26.0
+        length: 2.0
+        offset: 0.0
+        gain_db: 0.0
+        fade_in: 0.0
+        exact_fades: true
+        fade_out: 0.009
+        takes:
+          - name: Pulse
+            source: !Audio
+              path: Audio/Pulse.wav
+        active_take: 0
+        muted: false
+      - id: 15
+        position: 28.0
+        length: 2.0
+        offset: 0.0
+        gain_db: 0.0
+        fade_in: 0.0
+        exact_fades: true
+        fade_out: 0.009
+        takes:
+          - name: Break
+            source: !Audio
+              path: Audio/Break.wav
+        active_take: 0
+        muted: false
+      - id: 16
+        position: 30.0
+        length: 2.0
+        offset: 0.0
+        gain_db: 0.0
+        fade_in: 0.0
+        exact_fades: true
+        fade_out: 0.009
+        takes:
+          - name: Pulse
+            source: !Audio
+              path: Audio/Pulse.wav
+        active_take: 0
+        muted: false
+    fx:
+      - id: 1
+        name: EQ
+        format: Builtin
+        bypass: false
+        builtin: !Eq
+          bands: []
+          output_db: 0.0
+          phase: zero_latency
+          resolution: medium
+          character: clean
+          input_db: 0.0
+          gain_scale: 1.0
+          pan: 0.0
+    sends: []
+    pan_mode: modern_balance
+  - id: 17
+    name: Snare
+    color: '#FFCC58'
+    color_override: true
+    volume_db: -9.0
+    pan: 0.05
+    mute: false
+    solo: false
+    armed: false
+    lanes: false
+    monitor: false
+    input:
+      kind: audio
+      channel: 0
+      stereo: false
+    parent: 2
+    collapsed: false
+    items:
+      - id: 18
+        position: 4.0
+        length: 2.0
+        offset: 0.0
+        gain_db: 0.0
+        fade_in: 0.0
+        exact_fades: true
+        fade_out: 0.009
+        takes:
+          - name: Clap
+            source: !Audio
+              path: Audio/Clap.wav
+        active_take: 0
+        muted: false
+      - id: 19
+        position: 6.0
+        length: 2.0
+        offset: 0.0
+        gain_db: 0.0
+        fade_in: 0.0
+        exact_fades: true
+        fade_out: 0.009
+        takes:
+          - name: Fill
+            source: !Audio
+              path: Audio/Fill.wav
+        active_take: 0
+        muted: false
+      - id: 20
+        position: 8.0
+        length: 2.0
+        offset: 0.0
+        gain_db: 0.0
+        fade_in: 0.0
+        exact_fades: true
+        fade_out: 0.009
+        takes:
+          - name: Clap
+            source: !Audio
+              path: Audio/Clap.wav
+        active_take: 0
+        muted: false
+      - id: 21
+        position: 10.0
+        length: 2.0
+        offset: 0.0
+        gain_db: 0.0
+        fade_in: 0.0
+        exact_fades: true
+        fade_out: 0.009
+        takes:
+          - name: Clap
+            source: !Audio
+              path: Audio/Clap.wav
+        active_take: 0
+        muted: false
+      - id: 22
+        position: 12.0
+        length: 2.0
+        offset: 0.0
+        gain_db: 0.0
+        fade_in: 0.0
+        exact_fades: true
+        fade_out: 0.009
+        takes:
+          - name: Clap
+            source: !Audio
+              path: Audio/Clap.wav
+        active_take: 0
+        muted: false
+      - id: 23
+        position: 14.0
+        length: 2.0
+        offset: 0.0
+        gain_db: 0.0
+        fade_in: 0.0
+        exact_fades: true
+        fade_out: 0.009
+        takes:
+          - name: Fill
+            source: !Audio
+              path: Audio/Fill.wav
+        active_take: 0
+        muted: false
+      - id: 24
+        position: 20.0
+        length: 2.0
+        offset: 0.0
+        gain_db: 0.0
+        fade_in: 0.0
+        exact_fades: true
+        fade_out: 0.009
+        takes:
+          - name: Clap
+            source: !Audio
+              path: Audio/Clap.wav
+        active_take: 0
+        muted: false
+      - id: 25
+        position: 22.0
+        length: 2.0
+        offset: 0.0
+        gain_db: 0.0
+        fade_in: 0.0
+        exact_fades: true
+        fade_out: 0.009
+        takes:
+          - name: Fill
+            source: !Audio
+              path: Audio/Fill.wav
+        active_take: 0
+        muted: false
+      - id: 26
+        position: 24.0
+        length: 2.0
+        offset: 0.0
+        gain_db: 0.0
+        fade_in: 0.0
+        exact_fades: true
+        fade_out: 0.009
+        takes:
+          - name: Clap
+            source: !Audio
+              path: Audio/Clap.wav
+        active_take: 0
+        muted: false
+      - id: 27
+        position: 26.0
+        length: 2.0
+        offset: 0.0
+        gain_db: 0.0
+        fade_in: 0.0
+        exact_fades: true
+        fade_out: 0.009
+        takes:
+          - name: Clap
+            source: !Audio
+              path: Audio/Clap.wav
+        active_take: 0
+        muted: false
+      - id: 28
+        position: 28.0
+        length: 2.0
+        offset: 0.0
+        gain_db: 0.0
+        fade_in: 0.0
+        exact_fades: true
+        fade_out: 0.009
+        takes:
+          - name: Clap
+            source: !Audio
+              path: Audio/Clap.wav
+        active_take: 0
+        muted: false
+    fx:
+      - id: 1
+        name: Reverb
+        format: Builtin
+        bypass: false
+        builtin: !Reverb
+          style: Modern
+          space: 2.0
+          decay_rate: 1.0
+          predelay_ms: 12.0
+          predelay_sync: false
+          predelay_beats: 0.125
+          character: 0.3
+          thickness: 0.5
+          distance: 0.3
+          brightness: 0.0
+          width: 1.0
+          ducking: 0.0
+          gate: false
+          gate_hold_ms: 200.0
+          gate_sync: false
+          gate_beats: 1.0
+          freeze: false
+          mix: 0.25
+          input_db: 0.0
+          output_db: 0.0
+          auto_gain: true
+          decay: []
+          post: []
+          low_cut: 20.0
+          high_cut: 20000.0
+          size: 0.5
+          spin_rate: 0.4
+          spin_depth: 0.5
+          feedback: 0.85
+          diffusion: 0.5
+          chorus_rate: 0.8
+          chorus_depth: 0.3
+          nitrous: Space
+          er_size: 0.5
+          damp: 0.5
+          diff_a: 0.6
+          diff_b: 0.4
+    sends: []
+    pan_mode: modern_balance
+  - id: 29
+    name: Hats
+    color: '#F9E692'
+    color_override: true
+    volume_db: -11.0
+    pan: -0.27
+    mute: false
+    solo: false
+    armed: false
+    lanes: false
+    monitor: false
+    input:
+      kind: audio
+      channel: 0
+      stereo: false
+    parent: 2
+    collapsed: false
+    items:
+      - id: 30
+        position: 0.0
+        length: 2.0
+        offset: 0.0
+        gain_db: 0.0
+        fade_in: 0.0
+        exact_fades: true
+        fade_out: 0.009
+        takes:
+          - name: Ticks
+            source: !Audio
+              path: Audio/Ticks.wav
+        active_take: 0
+        muted: false
+      - id: 31
+        position: 2.0
+        length: 2.0
+        offset: 0.0
+        gain_db: 0.0
+        fade_in: 0.0
+        exact_fades: true
+        fade_out: 0.009
+        takes:
+          - name: Ticks
+            source: !Audio
+              path: Audio/Ticks.wav
+        active_take: 0
+        muted: false
+      - id: 32
+        position: 4.0
+        length: 2.0
+        offset: 0.0
+        gain_db: 0.0
+        fade_in: 0.0
+        exact_fades: true
+        fade_out: 0.009
+        takes:
+          - name: Ticks
+            source: !Audio
+              path: Audio/Ticks.wav
+        active_take: 0
+        muted: false
+      - id: 33
+        position: 6.0
+        length: 2.0
+        offset: 0.0
+        gain_db: 0.0
+        fade_in: 0.0
+        exact_fades: true
+        fade_out: 0.009
+        takes:
+          - name: Ticks
+            source: !Audio
+              path: Audio/Ticks.wav
+        active_take: 0
+        muted: false
+      - id: 34
+        position: 8.0
+        length: 2.0
+        offset: 0.0
+        gain_db: 0.0
+        fade_in: 0.0
+        exact_fades: true
+        fade_out: 0.009
+        takes:
+          - name: Shimmer
+            source: !Audio
+              path: Audio/Shimmer.wav
+        active_take: 0
+        muted: false
+      - id: 35
+        position: 10.0
+        length: 2.0
+        offset: 0.0
+        gain_db: 0.0
+        fade_in: 0.0
+        exact_fades: true
+        fade_out: 0.009
+        takes:
+          - name: Shimmer
+            source: !Audio
+              path: Audio/Shimmer.wav
+        active_take: 0
+        muted: false
+      - id: 36
+        position: 12.0
+        length: 2.0
+        offset: 0.0
+        gain_db: 0.0
+        fade_in: 0.0
+        exact_fades: true
+        fade_out: 0.009
+        takes:
+          - name: Shimmer
+            source: !Audio
+              path: Audio/Shimmer.wav
+        active_take: 0
+        muted: false
+      - id: 37
+        position: 14.0
+        length: 2.0
+        offset: 0.0
+        gain_db: 0.0
+        fade_in: 0.0
+        exact_fades: true
+        fade_out: 0.009
+        takes:
+          - name: Shimmer
+            source: !Audio
+              path: Audio/Shimmer.wav
+        active_take: 0
+        muted: false
+      - id: 38
+        position: 18.0
+        length: 2.0
+        offset: 0.0
+        gain_db: 0.0
+        fade_in: 0.0
+        exact_fades: true
+        fade_out: 0.009
+        takes:
+          - name: Ticks
+            source: !Audio
+              path: Audio/Ticks.wav
+        active_take: 0
+        muted: false
+      - id: 39
+        position: 20.0
+        length: 2.0
+        offset: 0.0
+        gain_db: 0.0
+        fade_in: 0.0
+        exact_fades: true
+        fade_out: 0.009
+        takes:
+          - name: Ticks
+            source: !Audio
+              path: Audio/Ticks.wav
+        active_take: 0
+        muted: false
+      - id: 40
+        position: 22.0
+        length: 2.0
+        offset: 0.0
+        gain_db: 0.0
+        fade_in: 0.0
+        exact_fades: true
+        fade_out: 0.009
+        takes:
+          - name: Ticks
+            source: !Audio
+              path: Audio/Ticks.wav
+        active_take: 0
+        muted: false
+      - id: 41
+        position: 24.0
+        length: 2.0
+        offset: 0.0
+        gain_db: 0.0
+        fade_in: 0.0
+        exact_fades: true
+        fade_out: 0.009
+        takes:
+          - name: Shimmer
+            source: !Audio
+              path: Audio/Shimmer.wav
+        active_take: 0
+        muted: false
+      - id: 42
+        position: 26.0
+        length: 2.0
+        offset: 0.0
+        gain_db: 0.0
+        fade_in: 0.0
+        exact_fades: true
+        fade_out: 0.009
+        takes:
+          - name: Shimmer
+            source: !Audio
+              path: Audio/Shimmer.wav
+        active_take: 0
+        muted: false
+      - id: 43
+        position: 28.0
+        length: 2.0
+        offset: 0.0
+        gain_db: 0.0
+        fade_in: 0.0
+        exact_fades: true
+        fade_out: 0.009
+        takes:
+          - name: Shimmer
+            source: !Audio
+              path: Audio/Shimmer.wav
+        active_take: 0
+        muted: false
+    fx: []
+    sends: []
+    pan_mode: modern_balance
+  - id: 44
+    name: Bass
+    color: '#FF537E'
+    color_override: true
+    volume_db: -7.0
+    pan: 0.0
+    mute: false
+    solo: false
+    armed: false
+    lanes: false
+    monitor: false
+    input:
+      kind: audio
+      channel: 0
+      stereo: false
+    parent: 1
+    collapsed: false
+    items:
+      - id: 45
+        position: 2.0
+        length: 2.0
+        offset: 0.0
+        gain_db: 0.0
+        fade_in: 0.0
+        exact_fades: true
+        fade_out: 0.009
+        takes:
+          - name: Sub Bb
+            source: !Audio
+              path: Audio/Sub Bb.wav
+        active_take: 0
+        muted: false
+      - id: 46
+        position: 4.0
+        length: 2.0
+        offset: 0.0
+        gain_db: 0.0
+        fade_in: 0.0
+        exact_fades: true
+        fade_out: 0.009
+        takes:
+          - name: Sub F
+            source: !Audio
+              path: Audio/Sub F.wav
+        active_take: 0
+        muted: false
+      - id: 47
+        position: 6.0
+        length: 2.0
+        offset: 0.0
+        gain_db: 0.0
+        fade_in: 0.0
+        exact_fades: true
+        fade_out: 0.009
+        takes:
+          - name: Sub C
+            source: !Audio
+              path: Audio/Sub C.wav
+        active_take: 0
+        muted: false
+      - id: 48
+        position: 8.0
+        length: 2.0
+        offset: 0.0
+        gain_db: 0.0
+        fade_in: 0.0
+        exact_fades: true
+        fade_out: 0.009
+        takes:
+          - name: Sub D
+            source: !Audio
+              path: Audio/Sub D.wav
+        active_take: 0
+        muted: false
+      - id: 49
+        position: 10.0
+        length: 2.0
+        offset: 0.0
+        gain_db: 0.0
+        fade_in: 0.0
+        exact_fades: true
+        fade_out: 0.009
+        takes:
+          - name: Sub Bb
+            source: !Audio
+              path: Audio/Sub Bb.wav
+        active_take: 0
+        muted: false
+      - id: 50
+        position: 12.0
+        length: 2.0
+        offset: 0.0
+        gain_db: 0.0
+        fade_in: 0.0
+        exact_fades: true
+        fade_out: 0.009
+        takes:
+          - name: Sub F
+            source: !Audio
+              path: Audio/Sub F.wav
+        active_take: 0
+        muted: false
+      - id: 51
+        position: 14.0
+        length: 2.0
+        offset: 0.0
+        gain_db: 0.0
+        fade_in: 0.0
+        exact_fades: true
+        fade_out: 0.009
+        takes:
+          - name: Sub C
+            source: !Audio
+              path: Audio/Sub C.wav
+        active_take: 0
+        muted: false
+      - id: 52
+        position: 18.0
+        length: 2.0
+        offset: 0.0
+        gain_db: 0.0
+        fade_in: 0.0
+        exact_fades: true
+        fade_out: 0.009
+        takes:
+          - name: Sub Bb
+            source: !Audio
+              path: Audio/Sub Bb.wav
+        active_take: 0
+        muted: false
+      - id: 53
+        position: 20.0
+        length: 2.0
+        offset: 0.0
+        gain_db: 0.0
+        fade_in: 0.0
+        exact_fades: true
+        fade_out: 0.009
+        takes:
+          - name: Sub F
+            source: !Audio
+              path: Audio/Sub F.wav
+        active_take: 0
+        muted: false
+      - id: 54
+        position: 22.0
+        length: 2.0
+        offset: 0.0
+        gain_db: 0.0
+        fade_in: 0.0
+        exact_fades: true
+        fade_out: 0.009
+        takes:
+          - name: Sub C
+            source: !Audio
+              path: Audio/Sub C.wav
+        active_take: 0
+        muted: false
+      - id: 55
+        position: 24.0
+        length: 2.0
+        offset: 0.0
+        gain_db: 0.0
+        fade_in: 0.0
+        exact_fades: true
+        fade_out: 0.009
+        takes:
+          - name: Sub D
+            source: !Audio
+              path: Audio/Sub D.wav
+        active_take: 0
+        muted: false
+      - id: 56
+        position: 26.0
+        length: 2.0
+        offset: 0.0
+        gain_db: 0.0
+        fade_in: 0.0
+        exact_fades: true
+        fade_out: 0.009
+        takes:
+          - name: Sub Bb
+            source: !Audio
+              path: Audio/Sub Bb.wav
+        active_take: 0
+        muted: false
+      - id: 57
+        position: 28.0
+        length: 2.0
+        offset: 0.0
+        gain_db: 0.0
+        fade_in: 0.0
+        exact_fades: true
+        fade_out: 0.009
+        takes:
+          - name: Sub F
+            source: !Audio
+              path: Audio/Sub F.wav
+        active_take: 0
+        muted: false
+      - id: 58
+        position: 30.0
+        length: 2.0
+        offset: 0.0
+        gain_db: 0.0
+        fade_in: 0.0
+        exact_fades: true
+        fade_out: 0.009
+        takes:
+          - name: Sub D
+            source: !Audio
+              path: Audio/Sub D.wav
+        active_take: 0
+        muted: false
+    fx:
+      - id: 1
+        name: EQ
+        format: Builtin
+        bypass: false
+        builtin: !Eq
+          bands: []
+          output_db: 0.0
+          phase: zero_latency
+          resolution: medium
+          character: clean
+          input_db: 0.0
+          gain_scale: 1.0
+          pan: 0.0
+      - id: 2
+        name: Saturation
+        format: Builtin
+        bypass: false
+        builtin: !Saturation
+          drive_db: 9.0
+          tone: 0.5
+          mix: 1.0
+          output_db: 0.0
+          input_db: 0.0
+          bands:
+            - band: 1
+              on: true
+              style: smooth
+              low: 10.0
+              drive_db: 0.0
+              dynamics: 0.0
+              tone: 0.0
+              mix: 1.0
+              level_db: 0.0
+              placement: stereo
+              feedback: 0.0
+              feedback_freq: 1000.0
+              bass: 0.0
+              mid: 0.0
+              treble: 0.0
+              presence: 0.0
+              drive_pan: 0.0
+              level_pan: 0.0
+          oversampling: off
+          slope: db24
+          channels: stereo
+          balance: 0.0
+          x_curves:
+            - points:
+              - 0.0
+              - 0.0625
+              - 0.125
+              - 0.1875
+              - 0.25
+              - 0.3125
+              - 0.375
+              - 0.4375
+              - 0.5
+              - 0.5625
+              - 0.625
+              - 0.6875
+              - 0.75
+              - 0.8125
+              - 0.875
+              - 0.9375
+              - 1.0
+            - points:
+              - 0.0
+              - 0.24508303
+              - 0.4624273
+              - 0.6355752
+              - 0.7621053
+              - 0.84885293
+              - 0.90575576
+              - 0.9420073
+              - 0.9646746
+              - 0.97868246
+              - 0.98727643
+              - 0.9925254
+              - 0.9957226
+              - 0.9976668
+              - 0.9988478
+              - 0.9995648
+              - 1.0
+          filter: off
+          filter_type: 0.0
+          filter_freq: 1000.0
+          filter_q: 1.0
+          key_track: 0.0
+          compensate: true
+          input_pan: 0.0
+          output_pan: 0.0
+    sends: []
+    pan_mode: modern_balance
+  - id: 59
+    name: Harmony
+    color: '#29D3BF'
+    volume_db: -1.0
+    pan: 0.0
+    mute: false
+    solo: false
+    armed: false
+    lanes: false
+    monitor: false
+    input:
+      kind: audio
+      channel: 0
+      stereo: false
+    parent: null
+    collapsed: false
+    items: []
+    fx:
+      - id: 1
+        name: EQ
+        format: Builtin
+        bypass: false
+        builtin: !Eq
+          bands: []
+          output_db: 0.0
+          phase: zero_latency
+          resolution: medium
+          character: clean
+          input_db: 0.0
+          gain_scale: 1.0
+          pan: 0.0
+    sends: []
+    pan_mode: modern_balance
+  - id: 60
+    name: Keys
+    color: '#4CBFE6'
+    color_override: true
+    volume_db: -4.0
+    pan: -0.18
+    mute: false
+    solo: false
+    armed: false
+    lanes: false
+    monitor: false
+    input:
+      kind: audio
+      channel: 0
+      stereo: false
+    parent: 59
+    collapsed: false
+    items:
+      - id: 61
+        position: 0.0
+        length: 8.0
+        offset: 0.0
+        gain_db: 0.0
+        fade_in: 0.0
+        fade_out: 0.0
+        takes:
+          - name: Keys · Prelude
+            source: !Midi
+              notes:
+                - start: 0.0
+                  length: 3.8
+                  pitch: 53
+                  velocity: 78
+                - start: 0.017
+                  length: 3.8
+                  pitch: 57
+                  velocity: 78
+                - start: 0.034
+                  length: 3.8
+                  pitch: 60
+                  velocity: 78
+                - start: 0.051000000000000004
+                  length: 3.8
+                  pitch: 64
+                  velocity: 78
+                - start: 4.0
+                  length: 3.8
+                  pitch: 53
+                  velocity: 78
+                - start: 4.017
+                  length: 3.8
+                  pitch: 57
+                  velocity: 78
+                - start: 4.034
+                  length: 3.8
+                  pitch: 62
+                  velocity: 78
+                - start: 4.051
+                  length: 3.8
+                  pitch: 65
+                  velocity: 78
+                - start: 8.0
+                  length: 3.8
+                  pitch: 53
+                  velocity: 78
+                - start: 8.017
+                  length: 3.8
+                  pitch: 57
+                  velocity: 78
+                - start: 8.034
+                  length: 3.8
+                  pitch: 60
+                  velocity: 78
+                - start: 8.051
+                  length: 3.8
+                  pitch: 67
+                  velocity: 78
+                - start: 12.0
+                  length: 3.8
+                  pitch: 52
+                  velocity: 78
+                - start: 12.017
+                  length: 3.8
+                  pitch: 55
+                  velocity: 78
+                - start: 12.034
+                  length: 3.8
+                  pitch: 60
+                  velocity: 78
+                - start: 12.051
+                  length: 3.8
+                  pitch: 62
+                  velocity: 78
+        active_take: 0
+        muted: false
+      - id: 62
+        position: 8.0
+        length: 8.0
+        offset: 0.0
+        gain_db: 0.0
+        fade_in: 0.0
+        fade_out: 0.0
+        takes:
+          - name: Keys · Drive
+            source: !Midi
+              notes:
+                - start: 0.0
+                  length: 3.8
+                  pitch: 53
+                  velocity: 78
+                - start: 0.017
+                  length: 3.8
+                  pitch: 57
+                  velocity: 78
+                - start: 0.034
+                  length: 3.8
+                  pitch: 60
+                  velocity: 78
+                - start: 0.051000000000000004
+                  length: 3.8
+                  pitch: 64
+                  velocity: 78
+                - start: 4.0
+                  length: 3.8
+                  pitch: 53
+                  velocity: 78
+                - start: 4.017
+                  length: 3.8
+                  pitch: 57
+                  velocity: 78
+                - start: 4.034
+                  length: 3.8
+                  pitch: 62
+                  velocity: 78
+                - start: 4.051
+                  length: 3.8
+                  pitch: 65
+                  velocity: 78
+                - start: 8.0
+                  length: 3.8
+                  pitch: 53
+                  velocity: 78
+                - start: 8.017
+                  length: 3.8
+                  pitch: 57
+                  velocity: 78
+                - start: 8.034
+                  length: 3.8
+                  pitch: 60
+                  velocity: 78
+                - start: 8.051
+                  length: 3.8
+                  pitch: 67
+                  velocity: 78
+                - start: 12.0
+                  length: 3.8
+                  pitch: 52
+                  velocity: 78
+                - start: 12.017
+                  length: 3.8
+                  pitch: 55
+                  velocity: 78
+                - start: 12.034
+                  length: 3.8
+                  pitch: 60
+                  velocity: 78
+                - start: 12.051
+                  length: 3.8
+                  pitch: 62
+                  velocity: 78
+        active_take: 0
+        muted: false
+      - id: 63
+        position: 16.0
+        length: 8.0
+        offset: 0.0
+        gain_db: 0.0
+        fade_in: 0.0
+        fade_out: 0.0
+        takes:
+          - name: Keys · Breakdown
+            source: !Midi
+              notes:
+                - start: 0.0
+                  length: 3.8
+                  pitch: 53
+                  velocity: 78
+                - start: 0.017
+                  length: 3.8
+                  pitch: 57
+                  velocity: 78
+                - start: 0.034
+                  length: 3.8
+                  pitch: 60
+                  velocity: 78
+                - start: 0.051000000000000004
+                  length: 3.8
+                  pitch: 64
+                  velocity: 78
+                - start: 4.0
+                  length: 3.8
+                  pitch: 53
+                  velocity: 78
+                - start: 4.017
+                  length: 3.8
+                  pitch: 57
+                  velocity: 78
+                - start: 4.034
+                  length: 3.8
+                  pitch: 62
+                  velocity: 78
+                - start: 4.051
+                  length: 3.8
+                  pitch: 65
+                  velocity: 78
+                - start: 8.0
+                  length: 3.8
+                  pitch: 53
+                  velocity: 78
+                - start: 8.017
+                  length: 3.8
+                  pitch: 57
+                  velocity: 78
+                - start: 8.034
+                  length: 3.8
+                  pitch: 60
+                  velocity: 78
+                - start: 8.051
+                  length: 3.8
+                  pitch: 67
+                  velocity: 78
+                - start: 12.0
+                  length: 3.8
+                  pitch: 52
+                  velocity: 78
+                - start: 12.017
+                  length: 3.8
+                  pitch: 55
+                  velocity: 78
+                - start: 12.034
+                  length: 3.8
+                  pitch: 60
+                  velocity: 78
+                - start: 12.051
+                  length: 3.8
+                  pitch: 62
+                  velocity: 78
+        active_take: 0
+        muted: false
+      - id: 64
+        position: 24.0
+        length: 8.0
+        offset: 0.0
+        gain_db: 0.0
+        fade_in: 0.0
+        fade_out: 0.0
+        takes:
+          - name: Keys · Afterglow
+            source: !Midi
+              notes:
+                - start: 0.0
+                  length: 3.8
+                  pitch: 53
+                  velocity: 78
+                - start: 0.017
+                  length: 3.8
+                  pitch: 57
+                  velocity: 78
+                - start: 0.034
+                  length: 3.8
+                  pitch: 60
+                  velocity: 78
+                - start: 0.051000000000000004
+                  length: 3.8
+                  pitch: 64
+                  velocity: 78
+                - start: 4.0
+                  length: 3.8
+                  pitch: 53
+                  velocity: 78
+                - start: 4.017
+                  length: 3.8
+                  pitch: 57
+                  velocity: 78
+                - start: 4.034
+                  length: 3.8
+                  pitch: 62
+                  velocity: 78
+                - start: 4.051
+                  length: 3.8
+                  pitch: 65
+                  velocity: 78
+                - start: 8.0
+                  length: 3.8
+                  pitch: 53
+                  velocity: 78
+                - start: 8.017
+                  length: 3.8
+                  pitch: 57
+                  velocity: 78
+                - start: 8.034
+                  length: 3.8
+                  pitch: 60
+                  velocity: 78
+                - start: 8.051
+                  length: 3.8
+                  pitch: 67
+                  velocity: 78
+                - start: 12.0
+                  length: 3.8
+                  pitch: 53
+                  velocity: 78
+                - start: 12.017
+                  length: 3.8
+                  pitch: 57
+                  velocity: 78
+                - start: 12.034
+                  length: 3.8
+                  pitch: 60
+                  velocity: 78
+                - start: 12.051
+                  length: 3.8
+                  pitch: 64
+                  velocity: 78
+        active_take: 0
+        muted: false
+    fx:
+      - id: 1
+        name: Synthesizer
+        format: Builtin
+        bypass: false
+        instrument: !Synthesizer
+          oscs:
+            - slot: 0
+              osc:
+                on: true
+                table: Basic
+                position: 0.46
+                level: 0.75
+                pan: 0.0
+                octave: 0
+                semitones: 0.0
+                fine: 0.0
+                coarse: 0.0
+                pitch_mode: Semitones
+                harmonic: 1
+                ratio: 1.0
+                ratio_of: null
+                track_pitch: true
+                track_bend: true
+                unison: 1
+                detune: 0.25
+                range: 1.0
+                unison_mode: Linear
+                stack: Off
+                blend: 0.75
+                width: 1.0
+                spread_position: 0.0
+                spread_warps:
+                  - 0.0
+                  - 0.0
+                unison_start: 0.0
+                unison_span: 0.0
+                spawn: Together
+                phase: 0.0
+                random_phase: 1.0
+                phase_memory: AllVoices
+                phase_legato: false
+                smooth: true
+                cycle: null
+                warps:
+                  - Off
+                  - Off
+                warp_amounts:
+                  - 0.0
+                  - 0.0
+                warp_sources:
+                  - !Osc 1
+                  - !Osc 1
+                fm_kinds:
+                  - ThroughZero
+                  - ThroughZero
+                out: Filter
+                balance: 0.0
+                bus:
+                  - 0.0
+                  - 0.0
+                env: true
+                mode: Wavetable
+                root: 60
+                end: 1.0
+                loop_mode: Off
+                loop_start: 0.0
+                loop_end: 1.0
+                crossfade: 0.0
+                relative_loop: false
+                exit_loop: false
+                scan_range: Two
+                scan_reverse: false
+                scan_tempo: false
+                scan_key: false
+                length_beats: null
+                slice_mode: Off
+                slice_play: ToEnd
+                slice_threshold: 0.3
+                slice_root: 36
+                fade_ms: 0.0
+                normalize: false
+                reverse: false
+                window: Hann
+                grain_ms: 80.0
+                length_mode: Free
+                grain_beats: 0.25
+                grain_percent: 1.0
+                density_mode: Grains
+                density: 4.0
+                density_beats: 0.125
+                jump_start: true
+                max_grains: 64
+                spray: 0.1
+                grain_pitch: 0.0
+                reverse_grains: false
+                window_amount: 1.0
+                window_skew: 0.0
+                rand_dir: 0.0
+                rand_length: 0.0
+                rand_pan: 0.5
+                rand_level: 0.0
+                rand_window: 0.0
+                rand_skew: 0.0
+                rand_warps:
+                  - 0.0
+                  - 0.0
+                xy: 0.5
+                random_start: 0.0
+                loop_grains: false
+                manual: false
+                xy_target: None
+                scan: 0.0
+                shift: 0.0
+                low_cut: 20.0
+                high_cut: 20000.0
+                cut_smooth: false
+                post_warp: false
+                phase_lock: true
+                transients: false
+                spectral_cut: 1.0
+                spectral_mix: 1.0
+                timbre: 0.0
+                slice: 0.0
+                velocity_track: 1.0
+                sample_env: null
+                keys:
+                  - 0
+                  - 127
+                velocities:
+                  - 1
+                  - 127
+                fold: false
+                feeds_warps: true
+                switches:
+                  mute: 0.0
+                  solo: 0.0
+                  polarity: 0.0
+              remap:
+                points:
+                  - at: 0.0
+                    value: 0.0
+                    shape: linear
+                  - at: 1.0
+                    value: 1.0
+                    shape: linear
+              mask:
+                points:
+                  - at: 0.0
+                    value: 1.0
+                    shape: linear
+                  - at: 1.0
+                    value: 1.0
+                    shape: linear
+          sub:
+            on: false
+            shape: Sine
+            octave: -1
+            coarse: 0.0
+            phase: 0.0
+            contiguous: false
+            level: 0.6
+            pan: 0.0
+            out: Main
+            balance: 0.0
+            bus:
+              - 0.0
+              - 0.0
+            env: true
+            switches:
+              mute: 0.0
+              solo: 0.0
+              polarity: 0.0
+          noise:
+            on: false
+            color: White
+            level: 0.3
+            pan: 0.0
+            pitch: 0.5
+            fine: 0.0
+            start: 0.0
+            random: 1.0
+            stereo: 1.0
+            filter: 0.0
+            one_shot: false
+            keytrack: false
+            out: Filter
+            balance: 0.0
+            bus:
+              - 0.0
+              - 0.0
+            env: true
+            switches:
+              mute: 0.0
+              solo: 0.0
+              polarity: 0.0
+          noise_audio: null
+          filters:
+            - on: true
+              kind: LowPass24
+              cutoff: 720.0
+              resonance: 0.2
+              drive: 0.0
+              clean: false
+              mix: 1.0
+              pan: 0.0
+              key_track: 0.0
+              var: 0.5
+              level: 0.0
+              bus:
+                - 0.0
+                - 0.0
+              switches:
+                mute: 0.0
+                solo: 0.0
+                polarity: 0.0
+            - on: false
+              kind: LowPass24
+              cutoff: 3000.0
+              resonance: 0.2
+              drive: 0.0
+              clean: false
+              mix: 1.0
+              pan: 0.0
+              key_track: 0.0
+              var: 0.5
+              level: 0.0
+              bus:
+                - 0.0
+                - 0.0
+              switches:
+                mute: 0.0
+                solo: 0.0
+                polarity: 0.0
+          envs:
+            - attack: 0.07
+              hold: 0.0
+              decay: 0.26
+              sustain: 0.72
+              release: 0.48
+              attack_curve: 0.0
+              decay_curve: -0.5
+              release_curve: -0.5
+              bpm: false
+              legato_inverted: false
+            - attack: 0.002
+              hold: 0.0
+              decay: 0.5
+              sustain: 0.2
+              release: 0.3
+              attack_curve: 0.0
+              decay_curve: -0.5
+              release_curve: -0.5
+              bpm: false
+              legato_inverted: false
+            - attack: 0.005
+              hold: 0.0
+              decay: 1.0
+              sustain: 1.0
+              release: 0.2
+              attack_curve: 0.0
+              decay_curve: -0.5
+              release_curve: -0.5
+              bpm: false
+              legato_inverted: false
+            - attack: 0.005
+              hold: 0.0
+              decay: 1.0
+              sustain: 1.0
+              release: 0.2
+              attack_curve: 0.0
+              decay_curve: -0.5
+              release_curve: -0.5
+              bpm: false
+              legato_inverted: false
+          lfos:
+            - lfo:
+                steps:
+                  - value: 1.0
+                    curve: sine
+                    glide: 1.0
+                    random: false
+                  - value: -1.0
+                    curve: sine
+                    glide: 1.0
+                    random: false
+                rate_hz: 1.0
+                sync: null
+                offset: 1.0
+                balance: 0.0
+                glide: 0.0
+                phase: 0.0
+                retrigger: free
+                snap: false
+              kind: Steps
+              mode: Trigger
+              mono: false
+              direction: Forward
+              host: false
+              swing: false
+              rise: 0.0
+              delay: 0.0
+              smooth: 0.0
+              loopback: null
+              curve:
+                points:
+                  - at: 0.0
+                    value: 0.0
+                    shape: linear
+                  - at: 0.25
+                    value: 1.0
+                    shape: slow
+                  - at: 0.75
+                    value: -1.0
+                    shape: slow
+                  - at: 1.0
+                    value: 0.0
+                    shape: linear
+            - lfo:
+                steps:
+                  - value: 1.0
+                    curve: sine
+                    glide: 1.0
+                    random: false
+                  - value: -1.0
+                    curve: sine
+                    glide: 1.0
+                    random: false
+                rate_hz: 1.0
+                sync: null
+                offset: 1.0
+                balance: 0.0
+                glide: 0.0
+                phase: 0.0
+                retrigger: free
+                snap: false
+              kind: Steps
+              mode: Trigger
+              mono: false
+              direction: Forward
+              host: false
+              swing: false
+              rise: 0.0
+              delay: 0.0
+              smooth: 0.0
+              loopback: null
+              curve:
+                points:
+                  - at: 0.0
+                    value: 0.0
+                    shape: linear
+                  - at: 0.25
+                    value: 1.0
+                    shape: slow
+                  - at: 0.75
+                    value: -1.0
+                    shape: slow
+                  - at: 1.0
+                    value: 0.0
+                    shape: linear
+            - lfo:
+                steps:
+                  - value: 1.0
+                    curve: sine
+                    glide: 1.0
+                    random: false
+                  - value: -1.0
+                    curve: sine
+                    glide: 1.0
+                    random: false
+                rate_hz: 1.0
+                sync: null
+                offset: 1.0
+                balance: 0.0
+                glide: 0.0
+                phase: 0.0
+                retrigger: free
+                snap: false
+              kind: Steps
+              mode: Trigger
+              mono: false
+              direction: Forward
+              host: false
+              swing: false
+              rise: 0.0
+              delay: 0.0
+              smooth: 0.0
+              loopback: null
+              curve:
+                points:
+                  - at: 0.0
+                    value: 0.0
+                    shape: linear
+                  - at: 0.25
+                    value: 1.0
+                    shape: slow
+                  - at: 0.75
+                    value: -1.0
+                    shape: slow
+                  - at: 1.0
+                    value: 0.0
+                    shape: linear
+            - lfo:
+                steps:
+                  - value: 1.0
+                    curve: sine
+                    glide: 1.0
+                    random: false
+                  - value: -1.0
+                    curve: sine
+                    glide: 1.0
+                    random: false
+                rate_hz: 1.0
+                sync: null
+                offset: 1.0
+                balance: 0.0
+                glide: 0.0
+                phase: 0.0
+                retrigger: free
+                snap: false
+              kind: Steps
+              mode: Trigger
+              mono: false
+              direction: Forward
+              host: false
+              swing: false
+              rise: 0.0
+              delay: 0.0
+              smooth: 0.0
+              loopback: null
+              curve:
+                points:
+                  - at: 0.0
+                    value: 0.0
+                    shape: linear
+                  - at: 0.25
+                    value: 1.0
+                    shape: slow
+                  - at: 0.75
+                    value: -1.0
+                    shape: slow
+                  - at: 1.0
+                    value: 0.0
+                    shape: linear
+            - lfo:
+                steps:
+                  - value: 1.0
+                    curve: sine
+                    glide: 1.0
+                    random: false
+                  - value: -1.0
+                    curve: sine
+                    glide: 1.0
+                    random: false
+                rate_hz: 1.0
+                sync: null
+                offset: 1.0
+                balance: 0.0
+                glide: 0.0
+                phase: 0.0
+                retrigger: free
+                snap: false
+              kind: Steps
+              mode: Trigger
+              mono: false
+              direction: Forward
+              host: false
+              swing: false
+              rise: 0.0
+              delay: 0.0
+              smooth: 0.0
+              loopback: null
+              curve:
+                points:
+                  - at: 0.0
+                    value: 0.0
+                    shape: linear
+                  - at: 0.25
+                    value: 1.0
+                    shape: slow
+                  - at: 0.75
+                    value: -1.0
+                    shape: slow
+                  - at: 1.0
+                    value: 0.0
+                    shape: linear
+            - lfo:
+                steps:
+                  - value: 1.0
+                    curve: sine
+                    glide: 1.0
+                    random: false
+                  - value: -1.0
+                    curve: sine
+                    glide: 1.0
+                    random: false
+                rate_hz: 1.0
+                sync: null
+                offset: 1.0
+                balance: 0.0
+                glide: 0.0
+                phase: 0.0
+                retrigger: free
+                snap: false
+              kind: Steps
+              mode: Trigger
+              mono: false
+              direction: Forward
+              host: false
+              swing: false
+              rise: 0.0
+              delay: 0.0
+              smooth: 0.0
+              loopback: null
+              curve:
+                points:
+                  - at: 0.0
+                    value: 0.0
+                    shape: linear
+                  - at: 0.25
+                    value: 1.0
+                    shape: slow
+                  - at: 0.75
+                    value: -1.0
+                    shape: slow
+                  - at: 1.0
+                    value: 0.0
+                    shape: linear
+            - lfo:
+                steps:
+                  - value: 1.0
+                    curve: sine
+                    glide: 1.0
+                    random: false
+                  - value: -1.0
+                    curve: sine
+                    glide: 1.0
+                    random: false
+                rate_hz: 1.0
+                sync: null
+                offset: 1.0
+                balance: 0.0
+                glide: 0.0
+                phase: 0.0
+                retrigger: free
+                snap: false
+              kind: Steps
+              mode: Trigger
+              mono: false
+              direction: Forward
+              host: false
+              swing: false
+              rise: 0.0
+              delay: 0.0
+              smooth: 0.0
+              loopback: null
+              curve:
+                points:
+                  - at: 0.0
+                    value: 0.0
+                    shape: linear
+                  - at: 0.25
+                    value: 1.0
+                    shape: slow
+                  - at: 0.75
+                    value: -1.0
+                    shape: slow
+                  - at: 1.0
+                    value: 0.0
+                    shape: linear
+            - lfo:
+                steps:
+                  - value: 1.0
+                    curve: sine
+                    glide: 1.0
+                    random: false
+                  - value: -1.0
+                    curve: sine
+                    glide: 1.0
+                    random: false
+                rate_hz: 1.0
+                sync: null
+                offset: 1.0
+                balance: 0.0
+                glide: 0.0
+                phase: 0.0
+                retrigger: free
+                snap: false
+              kind: Steps
+              mode: Trigger
+              mono: false
+              direction: Forward
+              host: false
+              swing: false
+              rise: 0.0
+              delay: 0.0
+              smooth: 0.0
+              loopback: null
+              curve:
+                points:
+                  - at: 0.0
+                    value: 0.0
+                    shape: linear
+                  - at: 0.25
+                    value: 1.0
+                    shape: slow
+                  - at: 0.75
+                    value: -1.0
+                    shape: slow
+                  - at: 1.0
+                    value: 0.0
+                    shape: linear
+            - lfo:
+                steps:
+                  - value: 1.0
+                    curve: sine
+                    glide: 1.0
+                    random: false
+                  - value: -1.0
+                    curve: sine
+                    glide: 1.0
+                    random: false
+                rate_hz: 1.0
+                sync: null
+                offset: 1.0
+                balance: 0.0
+                glide: 0.0
+                phase: 0.0
+                retrigger: free
+                snap: false
+              kind: Steps
+              mode: Trigger
+              mono: false
+              direction: Forward
+              host: false
+              swing: false
+              rise: 0.0
+              delay: 0.0
+              smooth: 0.0
+              loopback: null
+              curve:
+                points:
+                  - at: 0.0
+                    value: 0.0
+                    shape: linear
+                  - at: 0.25
+                    value: 1.0
+                    shape: slow
+                  - at: 0.75
+                    value: -1.0
+                    shape: slow
+                  - at: 1.0
+                    value: 0.0
+                    shape: linear
+            - lfo:
+                steps:
+                  - value: 1.0
+                    curve: sine
+                    glide: 1.0
+                    random: false
+                  - value: -1.0
+                    curve: sine
+                    glide: 1.0
+                    random: false
+                rate_hz: 1.0
+                sync: null
+                offset: 1.0
+                balance: 0.0
+                glide: 0.0
+                phase: 0.0
+                retrigger: free
+                snap: false
+              kind: Steps
+              mode: Trigger
+              mono: false
+              direction: Forward
+              host: false
+              swing: false
+              rise: 0.0
+              delay: 0.0
+              smooth: 0.0
+              loopback: null
+              curve:
+                points:
+                  - at: 0.0
+                    value: 0.0
+                    shape: linear
+                  - at: 0.25
+                    value: 1.0
+                    shape: slow
+                  - at: 0.75
+                    value: -1.0
+                    shape: slow
+                  - at: 1.0
+                    value: 0.0
+                    shape: linear
+          macros:
+            - 0.0
+            - 0.0
+            - 0.0
+            - 0.0
+            - 0.0
+            - 0.0
+            - 0.0
+            - 0.0
+          matrix:
+            - on: true
+              source: !Env 1
+              target: 440
+              amount: 0.3
+              aux: null
+              curve: 0.0
+              bipolar: false
+              aux_invert: false
+              aux_curve: 0.0
+              scale: 1.0
+              slew:
+                - 0.0
+                - 0.0
+              shape: null
+          voicing:
+            polyphony: 16
+            mono: false
+            legato: false
+            always_glide: false
+            velocity: 0.7
+            bend_range: 2.0
+            steal: Oldest
+            one_per_note: false
+            glide_curve: 0.0
+            scaled_glide: false
+          glide: 0.0
+          gain_db: -6.0
+          effects:
+            racks:
+              - []
+              - []
+              - []
+            racks_on:
+              - true
+              - true
+              - true
+            filter_outs:
+              - Main
+              - Main
+            filter_env:
+              - true
+              - true
+            bus_outs:
+              - Main
+              - Main
+            bus_levels:
+              - 0.0
+              - 0.0
+            main_level: 0.0
+            direct_level: 0.0
+            splits:
+              - Off
+              - Off
+              - Off
+            crossovers:
+              - - 250.0
+                - 2500.0
+              - - 250.0
+                - 2500.0
+              - - 250.0
+                - 2500.0
+            lanes_on:
+              - - true
+                - true
+                - true
+              - - true
+                - true
+                - true
+              - - true
+                - true
+                - true
+            pans:
+              - 0.0
+              - 0.0
+              - 0.0
+              - 0.0
+            widths:
+              - 1.0
+              - 1.0
+              - 1.0
+              - 1.0
+            switches:
+              - mute: 0.0
+                solo: 0.0
+                polarity: 0.0
+              - mute: 0.0
+                solo: 0.0
+                polarity: 0.0
+              - mute: 0.0
+                solo: 0.0
+                polarity: 0.0
+              - mute: 0.0
+                solo: 0.0
+                polarity: 0.0
+          arp:
+            on: false
+            slots:
+              - mode: Up
+                rate: 0.25
+                hz: null
+                octaves: 1
+                range: Up
+                shift: 12
+                offset: 0
+                repeats: 1
+                gate: 0.6
+                chance: 1.0
+                swing: 0.0
+                strum: 0.0
+                velocity: null
+                decay: 0.0
+                target: 0
+                restart: First
+                restart_beats: 4.0
+                pattern:
+                  steps:
+                    - key: 0
+                      length: 1
+                      pitch: 0
+                      accent: 0.0
+                      strum: 0.0
+                    - key: 1
+                      length: 1
+                      pitch: 0
+                      accent: 0.0
+                      strum: 0.0
+                    - key: 2
+                      length: 1
+                      pitch: 0
+                      accent: 0.0
+                      strum: 0.0
+                    - key: 3
+                      length: 1
+                      pitch: 0
+                      accent: 0.0
+                      strum: 0.0
+                  order: Forward
+                  play: Held
+                  wrap: true
+              - mode: Up
+                rate: 0.25
+                hz: null
+                octaves: 1
+                range: Up
+                shift: 12
+                offset: 0
+                repeats: 1
+                gate: 0.6
+                chance: 1.0
+                swing: 0.0
+                strum: 0.0
+                velocity: null
+                decay: 0.0
+                target: 0
+                restart: First
+                restart_beats: 4.0
+                pattern:
+                  steps:
+                    - key: 0
+                      length: 1
+                      pitch: 0
+                      accent: 0.0
+                      strum: 0.0
+                    - key: 1
+                      length: 1
+                      pitch: 0
+                      accent: 0.0
+                      strum: 0.0
+                    - key: 2
+                      length: 1
+                      pitch: 0
+                      accent: 0.0
+                      strum: 0.0
+                    - key: 3
+                      length: 1
+                      pitch: 0
+                      accent: 0.0
+                      strum: 0.0
+                  order: Forward
+                  play: Held
+                  wrap: true
+              - mode: Up
+                rate: 0.25
+                hz: null
+                octaves: 1
+                range: Up
+                shift: 12
+                offset: 0
+                repeats: 1
+                gate: 0.6
+                chance: 1.0
+                swing: 0.0
+                strum: 0.0
+                velocity: null
+                decay: 0.0
+                target: 0
+                restart: First
+                restart_beats: 4.0
+                pattern:
+                  steps:
+                    - key: 0
+                      length: 1
+                      pitch: 0
+                      accent: 0.0
+                      strum: 0.0
+                    - key: 1
+                      length: 1
+                      pitch: 0
+                      accent: 0.0
+                      strum: 0.0
+                    - key: 2
+                      length: 1
+                      pitch: 0
+                      accent: 0.0
+                      strum: 0.0
+                    - key: 3
+                      length: 1
+                      pitch: 0
+                      accent: 0.0
+                      strum: 0.0
+                  order: Forward
+                  play: Held
+                  wrap: true
+              - mode: Up
+                rate: 0.25
+                hz: null
+                octaves: 1
+                range: Up
+                shift: 12
+                offset: 0
+                repeats: 1
+                gate: 0.6
+                chance: 1.0
+                swing: 0.0
+                strum: 0.0
+                velocity: null
+                decay: 0.0
+                target: 0
+                restart: First
+                restart_beats: 4.0
+                pattern:
+                  steps:
+                    - key: 0
+                      length: 1
+                      pitch: 0
+                      accent: 0.0
+                      strum: 0.0
+                    - key: 1
+                      length: 1
+                      pitch: 0
+                      accent: 0.0
+                      strum: 0.0
+                    - key: 2
+                      length: 1
+                      pitch: 0
+                      accent: 0.0
+                      strum: 0.0
+                    - key: 3
+                      length: 1
+                      pitch: 0
+                      accent: 0.0
+                      strum: 0.0
+                  order: Forward
+                  play: Held
+                  wrap: true
+              - mode: Up
+                rate: 0.25
+                hz: null
+                octaves: 1
+                range: Up
+                shift: 12
+                offset: 0
+                repeats: 1
+                gate: 0.6
+                chance: 1.0
+                swing: 0.0
+                strum: 0.0
+                velocity: null
+                decay: 0.0
+                target: 0
+                restart: First
+                restart_beats: 4.0
+                pattern:
+                  steps:
+                    - key: 0
+                      length: 1
+                      pitch: 0
+                      accent: 0.0
+                      strum: 0.0
+                    - key: 1
+                      length: 1
+                      pitch: 0
+                      accent: 0.0
+                      strum: 0.0
+                    - key: 2
+                      length: 1
+                      pitch: 0
+                      accent: 0.0
+                      strum: 0.0
+                    - key: 3
+                      length: 1
+                      pitch: 0
+                      accent: 0.0
+                      strum: 0.0
+                  order: Forward
+                  play: Held
+                  wrap: true
+              - mode: Up
+                rate: 0.25
+                hz: null
+                octaves: 1
+                range: Up
+                shift: 12
+                offset: 0
+                repeats: 1
+                gate: 0.6
+                chance: 1.0
+                swing: 0.0
+                strum: 0.0
+                velocity: null
+                decay: 0.0
+                target: 0
+                restart: First
+                restart_beats: 4.0
+                pattern:
+                  steps:
+                    - key: 0
+                      length: 1
+                      pitch: 0
+                      accent: 0.0
+                      strum: 0.0
+                    - key: 1
+                      length: 1
+                      pitch: 0
+                      accent: 0.0
+                      strum: 0.0
+                    - key: 2
+                      length: 1
+                      pitch: 0
+                      accent: 0.0
+                      strum: 0.0
+                    - key: 3
+                      length: 1
+                      pitch: 0
+                      accent: 0.0
+                      strum: 0.0
+                  order: Forward
+                  play: Held
+                  wrap: true
+              - mode: Up
+                rate: 0.25
+                hz: null
+                octaves: 1
+                range: Up
+                shift: 12
+                offset: 0
+                repeats: 1
+                gate: 0.6
+                chance: 1.0
+                swing: 0.0
+                strum: 0.0
+                velocity: null
+                decay: 0.0
+                target: 0
+                restart: First
+                restart_beats: 4.0
+                pattern:
+                  steps:
+                    - key: 0
+                      length: 1
+                      pitch: 0
+                      accent: 0.0
+                      strum: 0.0
+                    - key: 1
+                      length: 1
+                      pitch: 0
+                      accent: 0.0
+                      strum: 0.0
+                    - key: 2
+                      length: 1
+                      pitch: 0
+                      accent: 0.0
+                      strum: 0.0
+                    - key: 3
+                      length: 1
+                      pitch: 0
+                      accent: 0.0
+                      strum: 0.0
+                  order: Forward
+                  play: Held
+                  wrap: true
+              - mode: Up
+                rate: 0.25
+                hz: null
+                octaves: 1
+                range: Up
+                shift: 12
+                offset: 0
+                repeats: 1
+                gate: 0.6
+                chance: 1.0
+                swing: 0.0
+                strum: 0.0
+                velocity: null
+                decay: 0.0
+                target: 0
+                restart: First
+                restart_beats: 4.0
+                pattern:
+                  steps:
+                    - key: 0
+                      length: 1
+                      pitch: 0
+                      accent: 0.0
+                      strum: 0.0
+                    - key: 1
+                      length: 1
+                      pitch: 0
+                      accent: 0.0
+                      strum: 0.0
+                    - key: 2
+                      length: 1
+                      pitch: 0
+                      accent: 0.0
+                      strum: 0.0
+                    - key: 3
+                      length: 1
+                      pitch: 0
+                      accent: 0.0
+                      strum: 0.0
+                  order: Forward
+                  play: Held
+                  wrap: true
+              - mode: Up
+                rate: 0.25
+                hz: null
+                octaves: 1
+                range: Up
+                shift: 12
+                offset: 0
+                repeats: 1
+                gate: 0.6
+                chance: 1.0
+                swing: 0.0
+                strum: 0.0
+                velocity: null
+                decay: 0.0
+                target: 0
+                restart: First
+                restart_beats: 4.0
+                pattern:
+                  steps:
+                    - key: 0
+                      length: 1
+                      pitch: 0
+                      accent: 0.0
+                      strum: 0.0
+                    - key: 1
+                      length: 1
+                      pitch: 0
+                      accent: 0.0
+                      strum: 0.0
+                    - key: 2
+                      length: 1
+                      pitch: 0
+                      accent: 0.0
+                      strum: 0.0
+                    - key: 3
+                      length: 1
+                      pitch: 0
+                      accent: 0.0
+                      strum: 0.0
+                  order: Forward
+                  play: Held
+                  wrap: true
+              - mode: Up
+                rate: 0.25
+                hz: null
+                octaves: 1
+                range: Up
+                shift: 12
+                offset: 0
+                repeats: 1
+                gate: 0.6
+                chance: 1.0
+                swing: 0.0
+                strum: 0.0
+                velocity: null
+                decay: 0.0
+                target: 0
+                restart: First
+                restart_beats: 4.0
+                pattern:
+                  steps:
+                    - key: 0
+                      length: 1
+                      pitch: 0
+                      accent: 0.0
+                      strum: 0.0
+                    - key: 1
+                      length: 1
+                      pitch: 0
+                      accent: 0.0
+                      strum: 0.0
+                    - key: 2
+                      length: 1
+                      pitch: 0
+                      accent: 0.0
+                      strum: 0.0
+                    - key: 3
+                      length: 1
+                      pitch: 0
+                      accent: 0.0
+                      strum: 0.0
+                  order: Forward
+                  play: Held
+                  wrap: true
+              - mode: Up
+                rate: 0.25
+                hz: null
+                octaves: 1
+                range: Up
+                shift: 12
+                offset: 0
+                repeats: 1
+                gate: 0.6
+                chance: 1.0
+                swing: 0.0
+                strum: 0.0
+                velocity: null
+                decay: 0.0
+                target: 0
+                restart: First
+                restart_beats: 4.0
+                pattern:
+                  steps:
+                    - key: 0
+                      length: 1
+                      pitch: 0
+                      accent: 0.0
+                      strum: 0.0
+                    - key: 1
+                      length: 1
+                      pitch: 0
+                      accent: 0.0
+                      strum: 0.0
+                    - key: 2
+                      length: 1
+                      pitch: 0
+                      accent: 0.0
+                      strum: 0.0
+                    - key: 3
+                      length: 1
+                      pitch: 0
+                      accent: 0.0
+                      strum: 0.0
+                  order: Forward
+                  play: Held
+                  wrap: true
+              - mode: Up
+                rate: 0.25
+                hz: null
+                octaves: 1
+                range: Up
+                shift: 12
+                offset: 0
+                repeats: 1
+                gate: 0.6
+                chance: 1.0
+                swing: 0.0
+                strum: 0.0
+                velocity: null
+                decay: 0.0
+                target: 0
+                restart: First
+                restart_beats: 4.0
+                pattern:
+                  steps:
+                    - key: 0
+                      length: 1
+                      pitch: 0
+                      accent: 0.0
+                      strum: 0.0
+                    - key: 1
+                      length: 1
+                      pitch: 0
+                      accent: 0.0
+                      strum: 0.0
+                    - key: 2
+                      length: 1
+                      pitch: 0
+                      accent: 0.0
+                      strum: 0.0
+                    - key: 3
+                      length: 1
+                      pitch: 0
+                      accent: 0.0
+                      strum: 0.0
+                  order: Forward
+                  play: Held
+                  wrap: true
+            slot: 0
+            trigger: null
+            latch: false
+            pedal_latch: true
+            thru: false
+            quantize: 0.0
+          keyboard:
+            transpose: 0
+            root: 0
+            scale: Chromatic
+            swing: 0.0
+            swing_rate: 0.25
+          sequencer:
+            on: false
+            trigger: 1
+            root: 60
+            poly: false
+            clips:
+              - name: ''
+                length: 384
+                notes: []
+                keys: Mono
+                transpose: 0
+                order: Forward
+                grid: 24
+                speed: 1.0
+                quantize: 0.0
+                restart: true
+                velocity: false
+                hold: true
+                start: 0
+                end: 384
+                offset: 0
+                wrap: true
+              - name: ''
+                length: 384
+                notes: []
+                keys: Mono
+                transpose: 0
+                order: Forward
+                grid: 24
+                speed: 1.0
+                quantize: 0.0
+                restart: true
+                velocity: false
+                hold: true
+                start: 0
+                end: 384
+                offset: 0
+                wrap: true
+              - name: ''
+                length: 384
+                notes: []
+                keys: Mono
+                transpose: 0
+                order: Forward
+                grid: 24
+                speed: 1.0
+                quantize: 0.0
+                restart: true
+                velocity: false
+                hold: true
+                start: 0
+                end: 384
+                offset: 0
+                wrap: true
+              - name: ''
+                length: 384
+                notes: []
+                keys: Mono
+                transpose: 0
+                order: Forward
+                grid: 24
+                speed: 1.0
+                quantize: 0.0
+                restart: true
+                velocity: false
+                hold: true
+                start: 0
+                end: 384
+                offset: 0
+                wrap: true
+              - name: ''
+                length: 384
+                notes: []
+                keys: Mono
+                transpose: 0
+                order: Forward
+                grid: 24
+                speed: 1.0
+                quantize: 0.0
+                restart: true
+                velocity: false
+                hold: true
+                start: 0
+                end: 384
+                offset: 0
+                wrap: true
+              - name: ''
+                length: 384
+                notes: []
+                keys: Mono
+                transpose: 0
+                order: Forward
+                grid: 24
+                speed: 1.0
+                quantize: 0.0
+                restart: true
+                velocity: false
+                hold: true
+                start: 0
+                end: 384
+                offset: 0
+                wrap: true
+              - name: ''
+                length: 384
+                notes: []
+                keys: Mono
+                transpose: 0
+                order: Forward
+                grid: 24
+                speed: 1.0
+                quantize: 0.0
+                restart: true
+                velocity: false
+                hold: true
+                start: 0
+                end: 384
+                offset: 0
+                wrap: true
+              - name: ''
+                length: 384
+                notes: []
+                keys: Mono
+                transpose: 0
+                order: Forward
+                grid: 24
+                speed: 1.0
+                quantize: 0.0
+                restart: true
+                velocity: false
+                hold: true
+                start: 0
+                end: 384
+                offset: 0
+                wrap: true
+              - name: ''
+                length: 384
+                notes: []
+                keys: Mono
+                transpose: 0
+                order: Forward
+                grid: 24
+                speed: 1.0
+                quantize: 0.0
+                restart: true
+                velocity: false
+                hold: true
+                start: 0
+                end: 384
+                offset: 0
+                wrap: true
+              - name: ''
+                length: 384
+                notes: []
+                keys: Mono
+                transpose: 0
+                order: Forward
+                grid: 24
+                speed: 1.0
+                quantize: 0.0
+                restart: true
+                velocity: false
+                hold: true
+                start: 0
+                end: 384
+                offset: 0
+                wrap: true
+              - name: ''
+                length: 384
+                notes: []
+                keys: Mono
+                transpose: 0
+                order: Forward
+                grid: 24
+                speed: 1.0
+                quantize: 0.0
+                restart: true
+                velocity: false
+                hold: true
+                start: 0
+                end: 384
+                offset: 0
+                wrap: true
+              - name: ''
+                length: 384
+                notes: []
+                keys: Mono
+                transpose: 0
+                order: Forward
+                grid: 24
+                speed: 1.0
+                quantize: 0.0
+                restart: true
+                velocity: false
+                hold: true
+                start: 0
+                end: 384
+                offset: 0
+                wrap: true
+          velocity_curve:
+            points:
+              - at: 0.0
+                value: 0.0
+                shape: linear
+              - at: 1.0
+                value: 1.0
+                shape: linear
+          note_curve:
+            points:
+              - at: 0.0
+                value: 0.0
+                shape: linear
+              - at: 1.0
+                value: 1.0
+                shape: linear
+          voice_control:
+            pan: 0.0
+            detune: 0.0
+            cutoff: 0.0
+            env: 0.0
+            env_scale: 1.0
+            lfo_scale: 1.0
+            steps:
+              - - 0.0
+                - 1.0
+              - - 0.0
+                - 0.33
+                - 0.67
+                - 1.0
+          quality: Draft
+          tuning:
+            concert: 440.0
+            table: null
+          pan_law: minus3_compensated
+      - id: 2
+        name: Chorus
+        format: Builtin
+        bypass: false
+        builtin: !Chorus
+          rate_hz: 0.6
+          depth_ms: 3.0
+          delay_ms: 12.0
+          voices: 4.0
+          spread: 0.5
+          feedback: 0.0
+          low_cut: 80.0
+          high_cut: 16000.0
+          mix: 0.5
+          delay2_ms: 17.0
+          sync: false
+          rate_beats: 4.0
+          level_db: 0.0
+          mode: voices
+          detune: 0.2
+          width: 1.0
+          shape: sine
+      - id: 3
+        name: Reverb
+        format: Builtin
+        bypass: false
+        builtin: !Reverb
+          style: Modern
+          space: 2.0
+          decay_rate: 1.0
+          predelay_ms: 12.0
+          predelay_sync: false
+          predelay_beats: 0.125
+          character: 0.3
+          thickness: 0.5
+          distance: 0.3
+          brightness: 0.0
+          width: 1.0
+          ducking: 0.0
+          gate: false
+          gate_hold_ms: 200.0
+          gate_sync: false
+          gate_beats: 1.0
+          freeze: false
+          mix: 0.25
+          input_db: 0.0
+          output_db: 0.0
+          auto_gain: true
+          decay: []
+          post: []
+          low_cut: 20.0
+          high_cut: 20000.0
+          size: 0.5
+          spin_rate: 0.4
+          spin_depth: 0.5
+          feedback: 0.85
+          diffusion: 0.5
+          chorus_rate: 0.8
+          chorus_depth: 0.3
+          nitrous: Space
+          er_size: 0.5
+          damp: 0.5
+          diff_a: 0.6
+          diff_b: 0.4
+    sends: []
+    pan_mode: modern_balance
+  - id: 65
+    name: Arp
+    color: '#7186FC'
+    color_override: true
+    volume_db: 1.0
+    pan: 0.24
+    mute: false
+    solo: false
+    armed: false
+    lanes: false
+    monitor: false
+    input:
+      kind: audio
+      channel: 0
+      stereo: false
+    parent: 59
+    collapsed: false
+    items:
+      - id: 66
+        position: 4.0
+        length: 4.0
+        offset: 0.0
+        gain_db: 0.0
+        fade_in: 0.0
+        fade_out: 0.0
+        takes:
+          - name: Arp · Prelude
+            source: !Midi
+              notes:
+                - start: 0.0
+                  length: 0.32
+                  pitch: 65
+                  velocity: 95
+                - start: 0.5
+                  length: 0.32
+                  pitch: 69
+                  velocity: 70
+                - start: 1.0
+                  length: 0.32
+                  pitch: 72
+                  velocity: 95
+                - start: 1.5
+                  length: 0.32
+                  pitch: 79
+                  velocity: 70
+                - start: 2.0
+                  length: 0.32
+                  pitch: 72
+                  velocity: 95
+                - start: 2.5
+                  length: 0.32
+                  pitch: 69
+                  velocity: 70
+                - start: 3.0
+                  length: 0.32
+                  pitch: 79
+                  velocity: 95
+                - start: 3.5
+                  length: 0.32
+                  pitch: 69
+                  velocity: 70
+                - start: 4.0
+                  length: 0.32
+                  pitch: 64
+                  velocity: 95
+                - start: 4.5
+                  length: 0.32
+                  pitch: 67
+                  velocity: 70
+                - start: 5.0
+                  length: 0.32
+                  pitch: 72
+                  velocity: 95
+                - start: 5.5
+                  length: 0.32
+                  pitch: 74
+                  velocity: 70
+                - start: 6.0
+                  length: 0.32
+                  pitch: 72
+                  velocity: 95
+                - start: 6.5
+                  length: 0.32
+                  pitch: 67
+                  velocity: 70
+                - start: 7.0
+                  length: 0.32
+                  pitch: 74
+                  velocity: 95
+                - start: 7.5
+                  length: 0.32
+                  pitch: 67
+                  velocity: 70
+        active_take: 0
+        muted: false
+      - id: 67
+        position: 8.0
+        length: 8.0
+        offset: 0.0
+        gain_db: 0.0
+        fade_in: 0.0
+        fade_out: 0.0
+        takes:
+          - name: Arp · Drive
+            source: !Midi
+              notes:
+                - start: 0.0
+                  length: 0.32
+                  pitch: 65
+                  velocity: 95
+                - start: 0.5
+                  length: 0.32
+                  pitch: 69
+                  velocity: 70
+                - start: 1.0
+                  length: 0.32
+                  pitch: 72
+                  velocity: 95
+                - start: 1.5
+                  length: 0.32
+                  pitch: 76
+                  velocity: 70
+                - start: 2.0
+                  length: 0.32
+                  pitch: 72
+                  velocity: 95
+                - start: 2.5
+                  length: 0.32
+                  pitch: 69
+                  velocity: 70
+                - start: 3.0
+                  length: 0.32
+                  pitch: 76
+                  velocity: 95
+                - start: 3.5
+                  length: 0.32
+                  pitch: 69
+                  velocity: 70
+                - start: 4.0
+                  length: 0.32
+                  pitch: 65
+                  velocity: 95
+                - start: 4.5
+                  length: 0.32
+                  pitch: 69
+                  velocity: 70
+                - start: 5.0
+                  length: 0.32
+                  pitch: 74
+                  velocity: 95
+                - start: 5.5
+                  length: 0.32
+                  pitch: 77
+                  velocity: 70
+                - start: 6.0
+                  length: 0.32
+                  pitch: 74
+                  velocity: 95
+                - start: 6.5
+                  length: 0.32
+                  pitch: 69
+                  velocity: 70
+                - start: 7.0
+                  length: 0.32
+                  pitch: 77
+                  velocity: 95
+                - start: 7.5
+                  length: 0.32
+                  pitch: 69
+                  velocity: 70
+                - start: 8.0
+                  length: 0.32
+                  pitch: 65
+                  velocity: 95
+                - start: 8.5
+                  length: 0.32
+                  pitch: 69
+                  velocity: 70
+                - start: 9.0
+                  length: 0.32
+                  pitch: 72
+                  velocity: 95
+                - start: 9.5
+                  length: 0.32
+                  pitch: 79
+                  velocity: 70
+                - start: 10.0
+                  length: 0.32
+                  pitch: 72
+                  velocity: 95
+                - start: 10.5
+                  length: 0.32
+                  pitch: 69
+                  velocity: 70
+                - start: 11.0
+                  length: 0.32
+                  pitch: 79
+                  velocity: 95
+                - start: 11.5
+                  length: 0.32
+                  pitch: 69
+                  velocity: 70
+                - start: 12.0
+                  length: 0.32
+                  pitch: 64
+                  velocity: 95
+                - start: 12.5
+                  length: 0.32
+                  pitch: 67
+                  velocity: 70
+                - start: 13.0
+                  length: 0.32
+                  pitch: 72
+                  velocity: 95
+                - start: 13.5
+                  length: 0.32
+                  pitch: 74
+                  velocity: 70
+                - start: 14.0
+                  length: 0.32
+                  pitch: 72
+                  velocity: 95
+                - start: 14.5
+                  length: 0.32
+                  pitch: 67
+                  velocity: 70
+                - start: 15.0
+                  length: 0.32
+                  pitch: 74
+                  velocity: 95
+                - start: 15.5
+                  length: 0.32
+                  pitch: 67
+                  velocity: 70
+        active_take: 0
+        muted: false
+      - id: 68
+        position: 18.0
+        length: 6.0
+        offset: 0.0
+        gain_db: 0.0
+        fade_in: 0.0
+        fade_out: 0.0
+        takes:
+          - name: Arp · Breakdown
+            source: !Midi
+              notes:
+                - start: 0.0
+                  length: 0.32
+                  pitch: 65
+                  velocity: 95
+                - start: 0.5
+                  length: 0.32
+                  pitch: 69
+                  velocity: 70
+                - start: 1.0
+                  length: 0.32
+                  pitch: 74
+                  velocity: 95
+                - start: 1.5
+                  length: 0.32
+                  pitch: 77
+                  velocity: 70
+                - start: 2.0
+                  length: 0.32
+                  pitch: 74
+                  velocity: 95
+                - start: 2.5
+                  length: 0.32
+                  pitch: 69
+                  velocity: 70
+                - start: 3.0
+                  length: 0.32
+                  pitch: 77
+                  velocity: 95
+                - start: 3.5
+                  length: 0.32
+                  pitch: 69
+                  velocity: 70
+                - start: 4.0
+                  length: 0.32
+                  pitch: 65
+                  velocity: 95
+                - start: 4.5
+                  length: 0.32
+                  pitch: 69
+                  velocity: 70
+                - start: 5.0
+                  length: 0.32
+                  pitch: 72
+                  velocity: 95
+                - start: 5.5
+                  length: 0.32
+                  pitch: 79
+                  velocity: 70
+                - start: 6.0
+                  length: 0.32
+                  pitch: 72
+                  velocity: 95
+                - start: 6.5
+                  length: 0.32
+                  pitch: 69
+                  velocity: 70
+                - start: 7.0
+                  length: 0.32
+                  pitch: 79
+                  velocity: 95
+                - start: 7.5
+                  length: 0.32
+                  pitch: 69
+                  velocity: 70
+                - start: 8.0
+                  length: 0.32
+                  pitch: 64
+                  velocity: 95
+                - start: 8.5
+                  length: 0.32
+                  pitch: 67
+                  velocity: 70
+                - start: 9.0
+                  length: 0.32
+                  pitch: 72
+                  velocity: 95
+                - start: 9.5
+                  length: 0.32
+                  pitch: 74
+                  velocity: 70
+                - start: 10.0
+                  length: 0.32
+                  pitch: 72
+                  velocity: 95
+                - start: 10.5
+                  length: 0.32
+                  pitch: 67
+                  velocity: 70
+                - start: 11.0
+                  length: 0.32
+                  pitch: 74
+                  velocity: 95
+                - start: 11.5
+                  length: 0.32
+                  pitch: 67
+                  velocity: 70
+        active_take: 0
+        muted: false
+      - id: 69
+        position: 24.0
+        length: 6.0
+        offset: 0.0
+        gain_db: 0.0
+        fade_in: 0.0
+        fade_out: 0.0
+        takes:
+          - name: Arp · Afterglow
+            source: !Midi
+              notes:
+                - start: 0.0
+                  length: 0.32
+                  pitch: 65
+                  velocity: 95
+                - start: 0.5
+                  length: 0.32
+                  pitch: 69
+                  velocity: 70
+                - start: 1.0
+                  length: 0.32
+                  pitch: 72
+                  velocity: 95
+                - start: 1.5
+                  length: 0.32
+                  pitch: 76
+                  velocity: 70
+                - start: 2.0
+                  length: 0.32
+                  pitch: 72
+                  velocity: 95
+                - start: 2.5
+                  length: 0.32
+                  pitch: 69
+                  velocity: 70
+                - start: 3.0
+                  length: 0.32
+                  pitch: 76
+                  velocity: 95
+                - start: 3.5
+                  length: 0.32
+                  pitch: 69
+                  velocity: 70
+                - start: 4.0
+                  length: 0.32
+                  pitch: 65
+                  velocity: 95
+                - start: 4.5
+                  length: 0.32
+                  pitch: 69
+                  velocity: 70
+                - start: 5.0
+                  length: 0.32
+                  pitch: 74
+                  velocity: 95
+                - start: 5.5
+                  length: 0.32
+                  pitch: 77
+                  velocity: 70
+                - start: 6.0
+                  length: 0.32
+                  pitch: 74
+                  velocity: 95
+                - start: 6.5
+                  length: 0.32
+                  pitch: 69
+                  velocity: 70
+                - start: 7.0
+                  length: 0.32
+                  pitch: 77
+                  velocity: 95
+                - start: 7.5
+                  length: 0.32
+                  pitch: 69
+                  velocity: 70
+                - start: 8.0
+                  length: 0.32
+                  pitch: 65
+                  velocity: 95
+                - start: 8.5
+                  length: 0.32
+                  pitch: 69
+                  velocity: 70
+                - start: 9.0
+                  length: 0.32
+                  pitch: 72
+                  velocity: 95
+                - start: 9.5
+                  length: 0.32
+                  pitch: 79
+                  velocity: 70
+                - start: 10.0
+                  length: 0.32
+                  pitch: 72
+                  velocity: 95
+                - start: 10.5
+                  length: 0.32
+                  pitch: 69
+                  velocity: 70
+                - start: 11.0
+                  length: 0.32
+                  pitch: 79
+                  velocity: 95
+                - start: 11.5
+                  length: 0.32
+                  pitch: 69
+                  velocity: 70
+        active_take: 0
+        muted: false
+    fx:
+      - id: 1
+        name: Synthesizer
+        format: Builtin
+        bypass: false
+        instrument: !Synthesizer
+          oscs:
+            - slot: 0
+              osc:
+                on: true
+                table: Basic
+                position: 0.34
+                level: 0.75
+                pan: 0.0
+                octave: 0
+                semitones: 0.0
+                fine: 0.0
+                coarse: 0.0
+                pitch_mode: Semitones
+                harmonic: 1
+                ratio: 1.0
+                ratio_of: null
+                track_pitch: true
+                track_bend: true
+                unison: 1
+                detune: 0.25
+                range: 1.0
+                unison_mode: Linear
+                stack: Off
+                blend: 0.75
+                width: 1.0
+                spread_position: 0.0
+                spread_warps:
+                  - 0.0
+                  - 0.0
+                unison_start: 0.0
+                unison_span: 0.0
+                spawn: Together
+                phase: 0.0
+                random_phase: 1.0
+                phase_memory: AllVoices
+                phase_legato: false
+                smooth: true
+                cycle: null
+                warps:
+                  - Off
+                  - Off
+                warp_amounts:
+                  - 0.0
+                  - 0.0
+                warp_sources:
+                  - !Osc 1
+                  - !Osc 1
+                fm_kinds:
+                  - ThroughZero
+                  - ThroughZero
+                out: Filter
+                balance: 0.0
+                bus:
+                  - 0.0
+                  - 0.0
+                env: true
+                mode: Wavetable
+                root: 60
+                end: 1.0
+                loop_mode: Off
+                loop_start: 0.0
+                loop_end: 1.0
+                crossfade: 0.0
+                relative_loop: false
+                exit_loop: false
+                scan_range: Two
+                scan_reverse: false
+                scan_tempo: false
+                scan_key: false
+                length_beats: null
+                slice_mode: Off
+                slice_play: ToEnd
+                slice_threshold: 0.3
+                slice_root: 36
+                fade_ms: 0.0
+                normalize: false
+                reverse: false
+                window: Hann
+                grain_ms: 80.0
+                length_mode: Free
+                grain_beats: 0.25
+                grain_percent: 1.0
+                density_mode: Grains
+                density: 4.0
+                density_beats: 0.125
+                jump_start: true
+                max_grains: 64
+                spray: 0.1
+                grain_pitch: 0.0
+                reverse_grains: false
+                window_amount: 1.0
+                window_skew: 0.0
+                rand_dir: 0.0
+                rand_length: 0.0
+                rand_pan: 0.5
+                rand_level: 0.0
+                rand_window: 0.0
+                rand_skew: 0.0
+                rand_warps:
+                  - 0.0
+                  - 0.0
+                xy: 0.5
+                random_start: 0.0
+                loop_grains: false
+                manual: false
+                xy_target: None
+                scan: 0.0
+                shift: 0.0
+                low_cut: 20.0
+                high_cut: 20000.0
+                cut_smooth: false
+                post_warp: false
+                phase_lock: true
+                transients: false
+                spectral_cut: 1.0
+                spectral_mix: 1.0
+                timbre: 0.0
+                slice: 0.0
+                velocity_track: 1.0
+                sample_env: null
+                keys:
+                  - 0
+                  - 127
+                velocities:
+                  - 1
+                  - 127
+                fold: false
+                feeds_warps: true
+                switches:
+                  mute: 0.0
+                  solo: 0.0
+                  polarity: 0.0
+              remap:
+                points:
+                  - at: 0.0
+                    value: 0.0
+                    shape: linear
+                  - at: 1.0
+                    value: 1.0
+                    shape: linear
+              mask:
+                points:
+                  - at: 0.0
+                    value: 1.0
+                    shape: linear
+                  - at: 1.0
+                    value: 1.0
+                    shape: linear
+          sub:
+            on: false
+            shape: Sine
+            octave: -1
+            coarse: 0.0
+            phase: 0.0
+            contiguous: false
+            level: 0.6
+            pan: 0.0
+            out: Main
+            balance: 0.0
+            bus:
+              - 0.0
+              - 0.0
+            env: true
+            switches:
+              mute: 0.0
+              solo: 0.0
+              polarity: 0.0
+          noise:
+            on: false
+            color: White
+            level: 0.3
+            pan: 0.0
+            pitch: 0.5
+            fine: 0.0
+            start: 0.0
+            random: 1.0
+            stereo: 1.0
+            filter: 0.0
+            one_shot: false
+            keytrack: false
+            out: Filter
+            balance: 0.0
+            bus:
+              - 0.0
+              - 0.0
+            env: true
+            switches:
+              mute: 0.0
+              solo: 0.0
+              polarity: 0.0
+          noise_audio: null
+          filters:
+            - on: true
+              kind: LowPass24
+              cutoff: 1650.0
+              resonance: 0.2
+              drive: 0.0
+              clean: false
+              mix: 1.0
+              pan: 0.0
+              key_track: 0.0
+              var: 0.5
+              level: 0.0
+              bus:
+                - 0.0
+                - 0.0
+              switches:
+                mute: 0.0
+                solo: 0.0
+                polarity: 0.0
+            - on: false
+              kind: LowPass24
+              cutoff: 3000.0
+              resonance: 0.2
+              drive: 0.0
+              clean: false
+              mix: 1.0
+              pan: 0.0
+              key_track: 0.0
+              var: 0.5
+              level: 0.0
+              bus:
+                - 0.0
+                - 0.0
+              switches:
+                mute: 0.0
+                solo: 0.0
+                polarity: 0.0
+          envs:
+            - attack: 0.003
+              hold: 0.0
+              decay: 0.26
+              sustain: 0.08
+              release: 0.19
+              attack_curve: 0.0
+              decay_curve: -0.5
+              release_curve: -0.5
+              bpm: false
+              legato_inverted: false
+            - attack: 0.002
+              hold: 0.0
+              decay: 0.5
+              sustain: 0.2
+              release: 0.3
+              attack_curve: 0.0
+              decay_curve: -0.5
+              release_curve: -0.5
+              bpm: false
+              legato_inverted: false
+            - attack: 0.005
+              hold: 0.0
+              decay: 1.0
+              sustain: 1.0
+              release: 0.2
+              attack_curve: 0.0
+              decay_curve: -0.5
+              release_curve: -0.5
+              bpm: false
+              legato_inverted: false
+            - attack: 0.005
+              hold: 0.0
+              decay: 1.0
+              sustain: 1.0
+              release: 0.2
+              attack_curve: 0.0
+              decay_curve: -0.5
+              release_curve: -0.5
+              bpm: false
+              legato_inverted: false
+          lfos:
+            - lfo:
+                steps:
+                  - value: 1.0
+                    curve: sine
+                    glide: 1.0
+                    random: false
+                  - value: -1.0
+                    curve: sine
+                    glide: 1.0
+                    random: false
+                rate_hz: 1.0
+                sync: null
+                offset: 1.0
+                balance: 0.0
+                glide: 0.0
+                phase: 0.0
+                retrigger: free
+                snap: false
+              kind: Steps
+              mode: Trigger
+              mono: false
+              direction: Forward
+              host: false
+              swing: false
+              rise: 0.0
+              delay: 0.0
+              smooth: 0.0
+              loopback: null
+              curve:
+                points:
+                  - at: 0.0
+                    value: 0.0
+                    shape: linear
+                  - at: 0.25
+                    value: 1.0
+                    shape: slow
+                  - at: 0.75
+                    value: -1.0
+                    shape: slow
+                  - at: 1.0
+                    value: 0.0
+                    shape: linear
+            - lfo:
+                steps:
+                  - value: 1.0
+                    curve: sine
+                    glide: 1.0
+                    random: false
+                  - value: -1.0
+                    curve: sine
+                    glide: 1.0
+                    random: false
+                rate_hz: 1.0
+                sync: null
+                offset: 1.0
+                balance: 0.0
+                glide: 0.0
+                phase: 0.0
+                retrigger: free
+                snap: false
+              kind: Steps
+              mode: Trigger
+              mono: false
+              direction: Forward
+              host: false
+              swing: false
+              rise: 0.0
+              delay: 0.0
+              smooth: 0.0
+              loopback: null
+              curve:
+                points:
+                  - at: 0.0
+                    value: 0.0
+                    shape: linear
+                  - at: 0.25
+                    value: 1.0
+                    shape: slow
+                  - at: 0.75
+                    value: -1.0
+                    shape: slow
+                  - at: 1.0
+                    value: 0.0
+                    shape: linear
+            - lfo:
+                steps:
+                  - value: 1.0
+                    curve: sine
+                    glide: 1.0
+                    random: false
+                  - value: -1.0
+                    curve: sine
+                    glide: 1.0
+                    random: false
+                rate_hz: 1.0
+                sync: null
+                offset: 1.0
+                balance: 0.0
+                glide: 0.0
+                phase: 0.0
+                retrigger: free
+                snap: false
+              kind: Steps
+              mode: Trigger
+              mono: false
+              direction: Forward
+              host: false
+              swing: false
+              rise: 0.0
+              delay: 0.0
+              smooth: 0.0
+              loopback: null
+              curve:
+                points:
+                  - at: 0.0
+                    value: 0.0
+                    shape: linear
+                  - at: 0.25
+                    value: 1.0
+                    shape: slow
+                  - at: 0.75
+                    value: -1.0
+                    shape: slow
+                  - at: 1.0
+                    value: 0.0
+                    shape: linear
+            - lfo:
+                steps:
+                  - value: 1.0
+                    curve: sine
+                    glide: 1.0
+                    random: false
+                  - value: -1.0
+                    curve: sine
+                    glide: 1.0
+                    random: false
+                rate_hz: 1.0
+                sync: null
+                offset: 1.0
+                balance: 0.0
+                glide: 0.0
+                phase: 0.0
+                retrigger: free
+                snap: false
+              kind: Steps
+              mode: Trigger
+              mono: false
+              direction: Forward
+              host: false
+              swing: false
+              rise: 0.0
+              delay: 0.0
+              smooth: 0.0
+              loopback: null
+              curve:
+                points:
+                  - at: 0.0
+                    value: 0.0
+                    shape: linear
+                  - at: 0.25
+                    value: 1.0
+                    shape: slow
+                  - at: 0.75
+                    value: -1.0
+                    shape: slow
+                  - at: 1.0
+                    value: 0.0
+                    shape: linear
+            - lfo:
+                steps:
+                  - value: 1.0
+                    curve: sine
+                    glide: 1.0
+                    random: false
+                  - value: -1.0
+                    curve: sine
+                    glide: 1.0
+                    random: false
+                rate_hz: 1.0
+                sync: null
+                offset: 1.0
+                balance: 0.0
+                glide: 0.0
+                phase: 0.0
+                retrigger: free
+                snap: false
+              kind: Steps
+              mode: Trigger
+              mono: false
+              direction: Forward
+              host: false
+              swing: false
+              rise: 0.0
+              delay: 0.0
+              smooth: 0.0
+              loopback: null
+              curve:
+                points:
+                  - at: 0.0
+                    value: 0.0
+                    shape: linear
+                  - at: 0.25
+                    value: 1.0
+                    shape: slow
+                  - at: 0.75
+                    value: -1.0
+                    shape: slow
+                  - at: 1.0
+                    value: 0.0
+                    shape: linear
+            - lfo:
+                steps:
+                  - value: 1.0
+                    curve: sine
+                    glide: 1.0
+                    random: false
+                  - value: -1.0
+                    curve: sine
+                    glide: 1.0
+                    random: false
+                rate_hz: 1.0
+                sync: null
+                offset: 1.0
+                balance: 0.0
+                glide: 0.0
+                phase: 0.0
+                retrigger: free
+                snap: false
+              kind: Steps
+              mode: Trigger
+              mono: false
+              direction: Forward
+              host: false
+              swing: false
+              rise: 0.0
+              delay: 0.0
+              smooth: 0.0
+              loopback: null
+              curve:
+                points:
+                  - at: 0.0
+                    value: 0.0
+                    shape: linear
+                  - at: 0.25
+                    value: 1.0
+                    shape: slow
+                  - at: 0.75
+                    value: -1.0
+                    shape: slow
+                  - at: 1.0
+                    value: 0.0
+                    shape: linear
+            - lfo:
+                steps:
+                  - value: 1.0
+                    curve: sine
+                    glide: 1.0
+                    random: false
+                  - value: -1.0
+                    curve: sine
+                    glide: 1.0
+                    random: false
+                rate_hz: 1.0
+                sync: null
+                offset: 1.0
+                balance: 0.0
+                glide: 0.0
+                phase: 0.0
+                retrigger: free
+                snap: false
+              kind: Steps
+              mode: Trigger
+              mono: false
+              direction: Forward
+              host: false
+              swing: false
+              rise: 0.0
+              delay: 0.0
+              smooth: 0.0
+              loopback: null
+              curve:
+                points:
+                  - at: 0.0
+                    value: 0.0
+                    shape: linear
+                  - at: 0.25
+                    value: 1.0
+                    shape: slow
+                  - at: 0.75
+                    value: -1.0
+                    shape: slow
+                  - at: 1.0
+                    value: 0.0
+                    shape: linear
+            - lfo:
+                steps:
+                  - value: 1.0
+                    curve: sine
+                    glide: 1.0
+                    random: false
+                  - value: -1.0
+                    curve: sine
+                    glide: 1.0
+                    random: false
+                rate_hz: 1.0
+                sync: null
+                offset: 1.0
+                balance: 0.0
+                glide: 0.0
+                phase: 0.0
+                retrigger: free
+                snap: false
+              kind: Steps
+              mode: Trigger
+              mono: false
+              direction: Forward
+              host: false
+              swing: false
+              rise: 0.0
+              delay: 0.0
+              smooth: 0.0
+              loopback: null
+              curve:
+                points:
+                  - at: 0.0
+                    value: 0.0
+                    shape: linear
+                  - at: 0.25
+                    value: 1.0
+                    shape: slow
+                  - at: 0.75
+                    value: -1.0
+                    shape: slow
+                  - at: 1.0
+                    value: 0.0
+                    shape: linear
+            - lfo:
+                steps:
+                  - value: 1.0
+                    curve: sine
+                    glide: 1.0
+                    random: false
+                  - value: -1.0
+                    curve: sine
+                    glide: 1.0
+                    random: false
+                rate_hz: 1.0
+                sync: null
+                offset: 1.0
+                balance: 0.0
+                glide: 0.0
+                phase: 0.0
+                retrigger: free
+                snap: false
+              kind: Steps
+              mode: Trigger
+              mono: false
+              direction: Forward
+              host: false
+              swing: false
+              rise: 0.0
+              delay: 0.0
+              smooth: 0.0
+              loopback: null
+              curve:
+                points:
+                  - at: 0.0
+                    value: 0.0
+                    shape: linear
+                  - at: 0.25
+                    value: 1.0
+                    shape: slow
+                  - at: 0.75
+                    value: -1.0
+                    shape: slow
+                  - at: 1.0
+                    value: 0.0
+                    shape: linear
+            - lfo:
+                steps:
+                  - value: 1.0
+                    curve: sine
+                    glide: 1.0
+                    random: false
+                  - value: -1.0
+                    curve: sine
+                    glide: 1.0
+                    random: false
+                rate_hz: 1.0
+                sync: null
+                offset: 1.0
+                balance: 0.0
+                glide: 0.0
+                phase: 0.0
+                retrigger: free
+                snap: false
+              kind: Steps
+              mode: Trigger
+              mono: false
+              direction: Forward
+              host: false
+              swing: false
+              rise: 0.0
+              delay: 0.0
+              smooth: 0.0
+              loopback: null
+              curve:
+                points:
+                  - at: 0.0
+                    value: 0.0
+                    shape: linear
+                  - at: 0.25
+                    value: 1.0
+                    shape: slow
+                  - at: 0.75
+                    value: -1.0
+                    shape: slow
+                  - at: 1.0
+                    value: 0.0
+                    shape: linear
+          macros:
+            - 0.0
+            - 0.0
+            - 0.0
+            - 0.0
+            - 0.0
+            - 0.0
+            - 0.0
+            - 0.0
+          matrix:
+            - on: true
+              source: !Env 1
+              target: 440
+              amount: 0.3
+              aux: null
+              curve: 0.0
+              bipolar: false
+              aux_invert: false
+              aux_curve: 0.0
+              scale: 1.0
+              slew:
+                - 0.0
+                - 0.0
+              shape: null
+          voicing:
+            polyphony: 16
+            mono: false
+            legato: false
+            always_glide: false
+            velocity: 0.7
+            bend_range: 2.0
+            steal: Oldest
+            one_per_note: false
+            glide_curve: 0.0
+            scaled_glide: false
+          glide: 0.0
+          gain_db: -6.0
+          effects:
+            racks:
+              - []
+              - []
+              - []
+            racks_on:
+              - true
+              - true
+              - true
+            filter_outs:
+              - Main
+              - Main
+            filter_env:
+              - true
+              - true
+            bus_outs:
+              - Main
+              - Main
+            bus_levels:
+              - 0.0
+              - 0.0
+            main_level: 0.0
+            direct_level: 0.0
+            splits:
+              - Off
+              - Off
+              - Off
+            crossovers:
+              - - 250.0
+                - 2500.0
+              - - 250.0
+                - 2500.0
+              - - 250.0
+                - 2500.0
+            lanes_on:
+              - - true
+                - true
+                - true
+              - - true
+                - true
+                - true
+              - - true
+                - true
+                - true
+            pans:
+              - 0.0
+              - 0.0
+              - 0.0
+              - 0.0
+            widths:
+              - 1.0
+              - 1.0
+              - 1.0
+              - 1.0
+            switches:
+              - mute: 0.0
+                solo: 0.0
+                polarity: 0.0
+              - mute: 0.0
+                solo: 0.0
+                polarity: 0.0
+              - mute: 0.0
+                solo: 0.0
+                polarity: 0.0
+              - mute: 0.0
+                solo: 0.0
+                polarity: 0.0
+          arp:
+            on: false
+            slots:
+              - mode: Up
+                rate: 0.25
+                hz: null
+                octaves: 1
+                range: Up
+                shift: 12
+                offset: 0
+                repeats: 1
+                gate: 0.6
+                chance: 1.0
+                swing: 0.0
+                strum: 0.0
+                velocity: null
+                decay: 0.0
+                target: 0
+                restart: First
+                restart_beats: 4.0
+                pattern:
+                  steps:
+                    - key: 0
+                      length: 1
+                      pitch: 0
+                      accent: 0.0
+                      strum: 0.0
+                    - key: 1
+                      length: 1
+                      pitch: 0
+                      accent: 0.0
+                      strum: 0.0
+                    - key: 2
+                      length: 1
+                      pitch: 0
+                      accent: 0.0
+                      strum: 0.0
+                    - key: 3
+                      length: 1
+                      pitch: 0
+                      accent: 0.0
+                      strum: 0.0
+                  order: Forward
+                  play: Held
+                  wrap: true
+              - mode: Up
+                rate: 0.25
+                hz: null
+                octaves: 1
+                range: Up
+                shift: 12
+                offset: 0
+                repeats: 1
+                gate: 0.6
+                chance: 1.0
+                swing: 0.0
+                strum: 0.0
+                velocity: null
+                decay: 0.0
+                target: 0
+                restart: First
+                restart_beats: 4.0
+                pattern:
+                  steps:
+                    - key: 0
+                      length: 1
+                      pitch: 0
+                      accent: 0.0
+                      strum: 0.0
+                    - key: 1
+                      length: 1
+                      pitch: 0
+                      accent: 0.0
+                      strum: 0.0
+                    - key: 2
+                      length: 1
+                      pitch: 0
+                      accent: 0.0
+                      strum: 0.0
+                    - key: 3
+                      length: 1
+                      pitch: 0
+                      accent: 0.0
+                      strum: 0.0
+                  order: Forward
+                  play: Held
+                  wrap: true
+              - mode: Up
+                rate: 0.25
+                hz: null
+                octaves: 1
+                range: Up
+                shift: 12
+                offset: 0
+                repeats: 1
+                gate: 0.6
+                chance: 1.0
+                swing: 0.0
+                strum: 0.0
+                velocity: null
+                decay: 0.0
+                target: 0
+                restart: First
+                restart_beats: 4.0
+                pattern:
+                  steps:
+                    - key: 0
+                      length: 1
+                      pitch: 0
+                      accent: 0.0
+                      strum: 0.0
+                    - key: 1
+                      length: 1
+                      pitch: 0
+                      accent: 0.0
+                      strum: 0.0
+                    - key: 2
+                      length: 1
+                      pitch: 0
+                      accent: 0.0
+                      strum: 0.0
+                    - key: 3
+                      length: 1
+                      pitch: 0
+                      accent: 0.0
+                      strum: 0.0
+                  order: Forward
+                  play: Held
+                  wrap: true
+              - mode: Up
+                rate: 0.25
+                hz: null
+                octaves: 1
+                range: Up
+                shift: 12
+                offset: 0
+                repeats: 1
+                gate: 0.6
+                chance: 1.0
+                swing: 0.0
+                strum: 0.0
+                velocity: null
+                decay: 0.0
+                target: 0
+                restart: First
+                restart_beats: 4.0
+                pattern:
+                  steps:
+                    - key: 0
+                      length: 1
+                      pitch: 0
+                      accent: 0.0
+                      strum: 0.0
+                    - key: 1
+                      length: 1
+                      pitch: 0
+                      accent: 0.0
+                      strum: 0.0
+                    - key: 2
+                      length: 1
+                      pitch: 0
+                      accent: 0.0
+                      strum: 0.0
+                    - key: 3
+                      length: 1
+                      pitch: 0
+                      accent: 0.0
+                      strum: 0.0
+                  order: Forward
+                  play: Held
+                  wrap: true
+              - mode: Up
+                rate: 0.25
+                hz: null
+                octaves: 1
+                range: Up
+                shift: 12
+                offset: 0
+                repeats: 1
+                gate: 0.6
+                chance: 1.0
+                swing: 0.0
+                strum: 0.0
+                velocity: null
+                decay: 0.0
+                target: 0
+                restart: First
+                restart_beats: 4.0
+                pattern:
+                  steps:
+                    - key: 0
+                      length: 1
+                      pitch: 0
+                      accent: 0.0
+                      strum: 0.0
+                    - key: 1
+                      length: 1
+                      pitch: 0
+                      accent: 0.0
+                      strum: 0.0
+                    - key: 2
+                      length: 1
+                      pitch: 0
+                      accent: 0.0
+                      strum: 0.0
+                    - key: 3
+                      length: 1
+                      pitch: 0
+                      accent: 0.0
+                      strum: 0.0
+                  order: Forward
+                  play: Held
+                  wrap: true
+              - mode: Up
+                rate: 0.25
+                hz: null
+                octaves: 1
+                range: Up
+                shift: 12
+                offset: 0
+                repeats: 1
+                gate: 0.6
+                chance: 1.0
+                swing: 0.0
+                strum: 0.0
+                velocity: null
+                decay: 0.0
+                target: 0
+                restart: First
+                restart_beats: 4.0
+                pattern:
+                  steps:
+                    - key: 0
+                      length: 1
+                      pitch: 0
+                      accent: 0.0
+                      strum: 0.0
+                    - key: 1
+                      length: 1
+                      pitch: 0
+                      accent: 0.0
+                      strum: 0.0
+                    - key: 2
+                      length: 1
+                      pitch: 0
+                      accent: 0.0
+                      strum: 0.0
+                    - key: 3
+                      length: 1
+                      pitch: 0
+                      accent: 0.0
+                      strum: 0.0
+                  order: Forward
+                  play: Held
+                  wrap: true
+              - mode: Up
+                rate: 0.25
+                hz: null
+                octaves: 1
+                range: Up
+                shift: 12
+                offset: 0
+                repeats: 1
+                gate: 0.6
+                chance: 1.0
+                swing: 0.0
+                strum: 0.0
+                velocity: null
+                decay: 0.0
+                target: 0
+                restart: First
+                restart_beats: 4.0
+                pattern:
+                  steps:
+                    - key: 0
+                      length: 1
+                      pitch: 0
+                      accent: 0.0
+                      strum: 0.0
+                    - key: 1
+                      length: 1
+                      pitch: 0
+                      accent: 0.0
+                      strum: 0.0
+                    - key: 2
+                      length: 1
+                      pitch: 0
+                      accent: 0.0
+                      strum: 0.0
+                    - key: 3
+                      length: 1
+                      pitch: 0
+                      accent: 0.0
+                      strum: 0.0
+                  order: Forward
+                  play: Held
+                  wrap: true
+              - mode: Up
+                rate: 0.25
+                hz: null
+                octaves: 1
+                range: Up
+                shift: 12
+                offset: 0
+                repeats: 1
+                gate: 0.6
+                chance: 1.0
+                swing: 0.0
+                strum: 0.0
+                velocity: null
+                decay: 0.0
+                target: 0
+                restart: First
+                restart_beats: 4.0
+                pattern:
+                  steps:
+                    - key: 0
+                      length: 1
+                      pitch: 0
+                      accent: 0.0
+                      strum: 0.0
+                    - key: 1
+                      length: 1
+                      pitch: 0
+                      accent: 0.0
+                      strum: 0.0
+                    - key: 2
+                      length: 1
+                      pitch: 0
+                      accent: 0.0
+                      strum: 0.0
+                    - key: 3
+                      length: 1
+                      pitch: 0
+                      accent: 0.0
+                      strum: 0.0
+                  order: Forward
+                  play: Held
+                  wrap: true
+              - mode: Up
+                rate: 0.25
+                hz: null
+                octaves: 1
+                range: Up
+                shift: 12
+                offset: 0
+                repeats: 1
+                gate: 0.6
+                chance: 1.0
+                swing: 0.0
+                strum: 0.0
+                velocity: null
+                decay: 0.0
+                target: 0
+                restart: First
+                restart_beats: 4.0
+                pattern:
+                  steps:
+                    - key: 0
+                      length: 1
+                      pitch: 0
+                      accent: 0.0
+                      strum: 0.0
+                    - key: 1
+                      length: 1
+                      pitch: 0
+                      accent: 0.0
+                      strum: 0.0
+                    - key: 2
+                      length: 1
+                      pitch: 0
+                      accent: 0.0
+                      strum: 0.0
+                    - key: 3
+                      length: 1
+                      pitch: 0
+                      accent: 0.0
+                      strum: 0.0
+                  order: Forward
+                  play: Held
+                  wrap: true
+              - mode: Up
+                rate: 0.25
+                hz: null
+                octaves: 1
+                range: Up
+                shift: 12
+                offset: 0
+                repeats: 1
+                gate: 0.6
+                chance: 1.0
+                swing: 0.0
+                strum: 0.0
+                velocity: null
+                decay: 0.0
+                target: 0
+                restart: First
+                restart_beats: 4.0
+                pattern:
+                  steps:
+                    - key: 0
+                      length: 1
+                      pitch: 0
+                      accent: 0.0
+                      strum: 0.0
+                    - key: 1
+                      length: 1
+                      pitch: 0
+                      accent: 0.0
+                      strum: 0.0
+                    - key: 2
+                      length: 1
+                      pitch: 0
+                      accent: 0.0
+                      strum: 0.0
+                    - key: 3
+                      length: 1
+                      pitch: 0
+                      accent: 0.0
+                      strum: 0.0
+                  order: Forward
+                  play: Held
+                  wrap: true
+              - mode: Up
+                rate: 0.25
+                hz: null
+                octaves: 1
+                range: Up
+                shift: 12
+                offset: 0
+                repeats: 1
+                gate: 0.6
+                chance: 1.0
+                swing: 0.0
+                strum: 0.0
+                velocity: null
+                decay: 0.0
+                target: 0
+                restart: First
+                restart_beats: 4.0
+                pattern:
+                  steps:
+                    - key: 0
+                      length: 1
+                      pitch: 0
+                      accent: 0.0
+                      strum: 0.0
+                    - key: 1
+                      length: 1
+                      pitch: 0
+                      accent: 0.0
+                      strum: 0.0
+                    - key: 2
+                      length: 1
+                      pitch: 0
+                      accent: 0.0
+                      strum: 0.0
+                    - key: 3
+                      length: 1
+                      pitch: 0
+                      accent: 0.0
+                      strum: 0.0
+                  order: Forward
+                  play: Held
+                  wrap: true
+              - mode: Up
+                rate: 0.25
+                hz: null
+                octaves: 1
+                range: Up
+                shift: 12
+                offset: 0
+                repeats: 1
+                gate: 0.6
+                chance: 1.0
+                swing: 0.0
+                strum: 0.0
+                velocity: null
+                decay: 0.0
+                target: 0
+                restart: First
+                restart_beats: 4.0
+                pattern:
+                  steps:
+                    - key: 0
+                      length: 1
+                      pitch: 0
+                      accent: 0.0
+                      strum: 0.0
+                    - key: 1
+                      length: 1
+                      pitch: 0
+                      accent: 0.0
+                      strum: 0.0
+                    - key: 2
+                      length: 1
+                      pitch: 0
+                      accent: 0.0
+                      strum: 0.0
+                    - key: 3
+                      length: 1
+                      pitch: 0
+                      accent: 0.0
+                      strum: 0.0
+                  order: Forward
+                  play: Held
+                  wrap: true
+            slot: 0
+            trigger: null
+            latch: false
+            pedal_latch: true
+            thru: false
+            quantize: 0.0
+          keyboard:
+            transpose: 0
+            root: 0
+            scale: Chromatic
+            swing: 0.0
+            swing_rate: 0.25
+          sequencer:
+            on: false
+            trigger: 1
+            root: 60
+            poly: false
+            clips:
+              - name: ''
+                length: 384
+                notes: []
+                keys: Mono
+                transpose: 0
+                order: Forward
+                grid: 24
+                speed: 1.0
+                quantize: 0.0
+                restart: true
+                velocity: false
+                hold: true
+                start: 0
+                end: 384
+                offset: 0
+                wrap: true
+              - name: ''
+                length: 384
+                notes: []
+                keys: Mono
+                transpose: 0
+                order: Forward
+                grid: 24
+                speed: 1.0
+                quantize: 0.0
+                restart: true
+                velocity: false
+                hold: true
+                start: 0
+                end: 384
+                offset: 0
+                wrap: true
+              - name: ''
+                length: 384
+                notes: []
+                keys: Mono
+                transpose: 0
+                order: Forward
+                grid: 24
+                speed: 1.0
+                quantize: 0.0
+                restart: true
+                velocity: false
+                hold: true
+                start: 0
+                end: 384
+                offset: 0
+                wrap: true
+              - name: ''
+                length: 384
+                notes: []
+                keys: Mono
+                transpose: 0
+                order: Forward
+                grid: 24
+                speed: 1.0
+                quantize: 0.0
+                restart: true
+                velocity: false
+                hold: true
+                start: 0
+                end: 384
+                offset: 0
+                wrap: true
+              - name: ''
+                length: 384
+                notes: []
+                keys: Mono
+                transpose: 0
+                order: Forward
+                grid: 24
+                speed: 1.0
+                quantize: 0.0
+                restart: true
+                velocity: false
+                hold: true
+                start: 0
+                end: 384
+                offset: 0
+                wrap: true
+              - name: ''
+                length: 384
+                notes: []
+                keys: Mono
+                transpose: 0
+                order: Forward
+                grid: 24
+                speed: 1.0
+                quantize: 0.0
+                restart: true
+                velocity: false
+                hold: true
+                start: 0
+                end: 384
+                offset: 0
+                wrap: true
+              - name: ''
+                length: 384
+                notes: []
+                keys: Mono
+                transpose: 0
+                order: Forward
+                grid: 24
+                speed: 1.0
+                quantize: 0.0
+                restart: true
+                velocity: false
+                hold: true
+                start: 0
+                end: 384
+                offset: 0
+                wrap: true
+              - name: ''
+                length: 384
+                notes: []
+                keys: Mono
+                transpose: 0
+                order: Forward
+                grid: 24
+                speed: 1.0
+                quantize: 0.0
+                restart: true
+                velocity: false
+                hold: true
+                start: 0
+                end: 384
+                offset: 0
+                wrap: true
+              - name: ''
+                length: 384
+                notes: []
+                keys: Mono
+                transpose: 0
+                order: Forward
+                grid: 24
+                speed: 1.0
+                quantize: 0.0
+                restart: true
+                velocity: false
+                hold: true
+                start: 0
+                end: 384
+                offset: 0
+                wrap: true
+              - name: ''
+                length: 384
+                notes: []
+                keys: Mono
+                transpose: 0
+                order: Forward
+                grid: 24
+                speed: 1.0
+                quantize: 0.0
+                restart: true
+                velocity: false
+                hold: true
+                start: 0
+                end: 384
+                offset: 0
+                wrap: true
+              - name: ''
+                length: 384
+                notes: []
+                keys: Mono
+                transpose: 0
+                order: Forward
+                grid: 24
+                speed: 1.0
+                quantize: 0.0
+                restart: true
+                velocity: false
+                hold: true
+                start: 0
+                end: 384
+                offset: 0
+                wrap: true
+              - name: ''
+                length: 384
+                notes: []
+                keys: Mono
+                transpose: 0
+                order: Forward
+                grid: 24
+                speed: 1.0
+                quantize: 0.0
+                restart: true
+                velocity: false
+                hold: true
+                start: 0
+                end: 384
+                offset: 0
+                wrap: true
+          velocity_curve:
+            points:
+              - at: 0.0
+                value: 0.0
+                shape: linear
+              - at: 1.0
+                value: 1.0
+                shape: linear
+          note_curve:
+            points:
+              - at: 0.0
+                value: 0.0
+                shape: linear
+              - at: 1.0
+                value: 1.0
+                shape: linear
+          voice_control:
+            pan: 0.0
+            detune: 0.0
+            cutoff: 0.0
+            env: 0.0
+            env_scale: 1.0
+            lfo_scale: 1.0
+            steps:
+              - - 0.0
+                - 1.0
+              - - 0.0
+                - 0.33
+                - 0.67
+                - 1.0
+          quality: Draft
+          tuning:
+            concert: 440.0
+            table: null
+          pan_law: minus3_compensated
+      - id: 2
+        name: Delay
+        format: Builtin
+        bypass: false
+        builtin: !Delay
+          sync: true
+          beats: 0.75
+          time_ms: 375.0
+          offset: 1.0
+          spread: 1.0
+          reading: Tape
+          feedback: 0.35
+          feedback_pan: 0.0
+          cross: 0.0
+          ping_pong: false
+          start_right: false
+          invert_left: false
+          invert_right: false
+          freeze: 0.0
+          width: 1.0
+          mix: 0.25
+          input_db: 0.0
+          output_db: 0.0
+          drive: 0.0
+          lofi: 0.0
+          diffuse: 0.0
+          dynamics: 0.0
+          pitch: 0.0
+          mirror: false
+          pitch_in_loop: true
+          routing: Serial
+          taps: []
+          filters:
+            - band: 1
+              on: true
+              shape: LowPass
+              style: Smooth
+              freq: 6000.0
+              gain_db: 0.0
+              q: 0.707
+              pan: 0.0
+              slope: 12
+          link: true
+          beats_right: 0.75
+          time_ms_right: 375.0
+          offset_right: 1.0
+          high_quality: true
+          wet_db: 0.0
+          wet_pan: 0.0
+          main_db: 0.0
+          main_pan: 0.0
+          main_on: true
+          input_pan: 0.0
+          output_pan: 0.0
+          auto_mute: true
+          drive_on: true
+          lofi_on: true
+          diffuse_on: true
+          dynamics_on: true
+          pitch_on: true
+    sends: []
+    pan_mode: modern_balance
+  - id: 70
+    name: Lead
+    color: '#BD86FF'
+    volume_db: -1.0
+    pan: 0.0
+    mute: false
+    solo: false
+    armed: false
+    lanes: false
+    monitor: false
+    input:
+      kind: audio
+      channel: 0
+      stereo: false
+    parent: null
+    collapsed: false
+    items:
+      - id: 71
+        position: 8.0
+        length: 8.0
+        offset: 0.0
+        gain_db: 0.0
+        fade_in: 0.0
+        fade_out: 0.0
+        takes:
+          - name: Lead · Drive
+            source: !Midi
+              notes:
+                - start: 0.0
+                  length: 0.61
+                  pitch: 74
+                  velocity: 98
+                - start: 0.75
+                  length: 0.48
+                  pitch: 77
+                  velocity: 98
+                - start: 1.5
+                  length: 1.1
+                  pitch: 81
+                  velocity: 98
+                - start: 2.75
+                  length: 0.21
+                  pitch: 79
+                  velocity: 98
+                - start: 3.0
+                  length: 0.7
+                  pitch: 77
+                  velocity: 98
+                - start: 4.0
+                  length: 0.61
+                  pitch: 74
+                  velocity: 98
+                - start: 4.75
+                  length: 0.48
+                  pitch: 72
+                  velocity: 98
+                - start: 5.5
+                  length: 1.1
+                  pitch: 69
+                  velocity: 98
+                - start: 6.75
+                  length: 0.21
+                  pitch: 72
+                  velocity: 98
+                - start: 7.0
+                  length: 0.7
+                  pitch: 74
+                  velocity: 98
+                - start: 8.0
+                  length: 0.61
+                  pitch: 72
+                  velocity: 98
+                - start: 8.75
+                  length: 0.48
+                  pitch: 76
+                  velocity: 98
+                - start: 9.5
+                  length: 1.1
+                  pitch: 77
+                  velocity: 98
+                - start: 10.75
+                  length: 0.21
+                  pitch: 81
+                  velocity: 98
+                - start: 11.0
+                  length: 0.7
+                  pitch: 84
+                  velocity: 98
+                - start: 12.0
+                  length: 0.61
+                  pitch: 79
+                  velocity: 98
+                - start: 12.75
+                  length: 0.48
+                  pitch: 76
+                  velocity: 98
+                - start: 13.5
+                  length: 1.1
+                  pitch: 74
+                  velocity: 98
+                - start: 14.75
+                  length: 0.21
+                  pitch: 72
+                  velocity: 98
+                - start: 15.0
+                  length: 0.7
+                  pitch: 67
+                  velocity: 98
+        active_take: 0
+        muted: false
+      - id: 72
+        position: 20.0
+        length: 4.0
+        offset: 0.0
+        gain_db: 0.0
+        fade_in: 0.0
+        fade_out: 0.0
+        takes:
+          - name: Lead · Breakdown
+            source: !Midi
+              notes:
+                - start: 0.0
+                  length: 0.61
+                  pitch: 72
+                  velocity: 98
+                - start: 0.75
+                  length: 0.48
+                  pitch: 76
+                  velocity: 98
+                - start: 1.5
+                  length: 1.1
+                  pitch: 77
+                  velocity: 98
+                - start: 2.75
+                  length: 0.21
+                  pitch: 81
+                  velocity: 98
+                - start: 3.0
+                  length: 0.7
+                  pitch: 84
+                  velocity: 98
+                - start: 4.0
+                  length: 0.61
+                  pitch: 79
+                  velocity: 98
+                - start: 4.75
+                  length: 0.48
+                  pitch: 76
+                  velocity: 98
+                - start: 5.5
+                  length: 1.1
+                  pitch: 74
+                  velocity: 98
+                - start: 6.75
+                  length: 0.21
+                  pitch: 72
+                  velocity: 98
+                - start: 7.0
+                  length: 0.7
+                  pitch: 67
+                  velocity: 98
+        active_take: 0
+        muted: false
+      - id: 73
+        position: 24.0
+        length: 8.0
+        offset: 0.0
+        gain_db: 0.0
+        fade_in: 0.0
+        fade_out: 0.0
+        takes:
+          - name: Lead · Afterglow
+            source: !Midi
+              notes:
+                - start: 0.0
+                  length: 0.61
+                  pitch: 74
+                  velocity: 98
+                - start: 0.75
+                  length: 0.48
+                  pitch: 77
+                  velocity: 98
+                - start: 1.5
+                  length: 1.1
+                  pitch: 81
+                  velocity: 98
+                - start: 2.75
+                  length: 0.21
+                  pitch: 79
+                  velocity: 98
+                - start: 3.0
+                  length: 0.7
+                  pitch: 77
+                  velocity: 98
+                - start: 4.0
+                  length: 0.61
+                  pitch: 74
+                  velocity: 98
+                - start: 4.75
+                  length: 0.48
+                  pitch: 72
+                  velocity: 98
+                - start: 5.5
+                  length: 1.1
+                  pitch: 69
+                  velocity: 98
+                - start: 6.75
+                  length: 0.21
+                  pitch: 72
+                  velocity: 98
+                - start: 7.0
+                  length: 0.7
+                  pitch: 74
+                  velocity: 98
+                - start: 8.0
+                  length: 0.61
+                  pitch: 72
+                  velocity: 98
+                - start: 8.75
+                  length: 0.48
+                  pitch: 76
+                  velocity: 98
+                - start: 9.5
+                  length: 1.1
+                  pitch: 77
+                  velocity: 98
+                - start: 10.75
+                  length: 0.21
+                  pitch: 81
+                  velocity: 98
+                - start: 11.0
+                  length: 0.7
+                  pitch: 84
+                  velocity: 98
+                - start: 12.0
+                  length: 0.61
+                  pitch: 81
+                  velocity: 98
+                - start: 12.75
+                  length: 0.48
+                  pitch: 77
+                  velocity: 98
+                - start: 13.5
+                  length: 1.1
+                  pitch: 76
+                  velocity: 98
+                - start: 14.75
+                  length: 0.21
+                  pitch: 72
+                  velocity: 98
+                - start: 15.0
+                  length: 0.7
+                  pitch: 74
+                  velocity: 98
+        active_take: 0
+        muted: false
+    fx:
+      - id: 1
+        name: Synthesizer
+        format: Builtin
+        bypass: false
+        instrument: !Synthesizer
+          oscs:
+            - slot: 0
+              osc:
+                on: true
+                table: Basic
+                position: 0.55
+                level: 0.75
+                pan: 0.0
+                octave: 0
+                semitones: 0.0
+                fine: 0.0
+                coarse: 0.0
+                pitch_mode: Semitones
+                harmonic: 1
+                ratio: 1.0
+                ratio_of: null
+                track_pitch: true
+                track_bend: true
+                unison: 1
+                detune: 0.25
+                range: 1.0
+                unison_mode: Linear
+                stack: Off
+                blend: 0.75
+                width: 1.0
+                spread_position: 0.0
+                spread_warps:
+                  - 0.0
+                  - 0.0
+                unison_start: 0.0
+                unison_span: 0.0
+                spawn: Together
+                phase: 0.0
+                random_phase: 1.0
+                phase_memory: AllVoices
+                phase_legato: false
+                smooth: true
+                cycle: null
+                warps:
+                  - Off
+                  - Off
+                warp_amounts:
+                  - 0.0
+                  - 0.0
+                warp_sources:
+                  - !Osc 1
+                  - !Osc 1
+                fm_kinds:
+                  - ThroughZero
+                  - ThroughZero
+                out: Filter
+                balance: 0.0
+                bus:
+                  - 0.0
+                  - 0.0
+                env: true
+                mode: Wavetable
+                root: 60
+                end: 1.0
+                loop_mode: Off
+                loop_start: 0.0
+                loop_end: 1.0
+                crossfade: 0.0
+                relative_loop: false
+                exit_loop: false
+                scan_range: Two
+                scan_reverse: false
+                scan_tempo: false
+                scan_key: false
+                length_beats: null
+                slice_mode: Off
+                slice_play: ToEnd
+                slice_threshold: 0.3
+                slice_root: 36
+                fade_ms: 0.0
+                normalize: false
+                reverse: false
+                window: Hann
+                grain_ms: 80.0
+                length_mode: Free
+                grain_beats: 0.25
+                grain_percent: 1.0
+                density_mode: Grains
+                density: 4.0
+                density_beats: 0.125
+                jump_start: true
+                max_grains: 64
+                spray: 0.1
+                grain_pitch: 0.0
+                reverse_grains: false
+                window_amount: 1.0
+                window_skew: 0.0
+                rand_dir: 0.0
+                rand_length: 0.0
+                rand_pan: 0.5
+                rand_level: 0.0
+                rand_window: 0.0
+                rand_skew: 0.0
+                rand_warps:
+                  - 0.0
+                  - 0.0
+                xy: 0.5
+                random_start: 0.0
+                loop_grains: false
+                manual: false
+                xy_target: None
+                scan: 0.0
+                shift: 0.0
+                low_cut: 20.0
+                high_cut: 20000.0
+                cut_smooth: false
+                post_warp: false
+                phase_lock: true
+                transients: false
+                spectral_cut: 1.0
+                spectral_mix: 1.0
+                timbre: 0.0
+                slice: 0.0
+                velocity_track: 1.0
+                sample_env: null
+                keys:
+                  - 0
+                  - 127
+                velocities:
+                  - 1
+                  - 127
+                fold: false
+                feeds_warps: true
+                switches:
+                  mute: 0.0
+                  solo: 0.0
+                  polarity: 0.0
+              remap:
+                points:
+                  - at: 0.0
+                    value: 0.0
+                    shape: linear
+                  - at: 1.0
+                    value: 1.0
+                    shape: linear
+              mask:
+                points:
+                  - at: 0.0
+                    value: 1.0
+                    shape: linear
+                  - at: 1.0
+                    value: 1.0
+                    shape: linear
+          sub:
+            on: false
+            shape: Sine
+            octave: -1
+            coarse: 0.0
+            phase: 0.0
+            contiguous: false
+            level: 0.6
+            pan: 0.0
+            out: Main
+            balance: 0.0
+            bus:
+              - 0.0
+              - 0.0
+            env: true
+            switches:
+              mute: 0.0
+              solo: 0.0
+              polarity: 0.0
+          noise:
+            on: false
+            color: White
+            level: 0.3
+            pan: 0.0
+            pitch: 0.5
+            fine: 0.0
+            start: 0.0
+            random: 1.0
+            stereo: 1.0
+            filter: 0.0
+            one_shot: false
+            keytrack: false
+            out: Filter
+            balance: 0.0
+            bus:
+              - 0.0
+              - 0.0
+            env: true
+            switches:
+              mute: 0.0
+              solo: 0.0
+              polarity: 0.0
+          noise_audio: null
+          filters:
+            - on: true
+              kind: LowPass24
+              cutoff: 1175.0
+              resonance: 0.2
+              drive: 0.0
+              clean: false
+              mix: 1.0
+              pan: 0.0
+              key_track: 0.0
+              var: 0.5
+              level: 0.0
+              bus:
+                - 0.0
+                - 0.0
+              switches:
+                mute: 0.0
+                solo: 0.0
+                polarity: 0.0
+            - on: false
+              kind: LowPass24
+              cutoff: 3000.0
+              resonance: 0.2
+              drive: 0.0
+              clean: false
+              mix: 1.0
+              pan: 0.0
+              key_track: 0.0
+              var: 0.5
+              level: 0.0
+              bus:
+                - 0.0
+                - 0.0
+              switches:
+                mute: 0.0
+                solo: 0.0
+                polarity: 0.0
+          envs:
+            - attack: 0.016
+              hold: 0.0
+              decay: 0.26
+              sustain: 0.56
+              release: 0.22
+              attack_curve: 0.0
+              decay_curve: -0.5
+              release_curve: -0.5
+              bpm: false
+              legato_inverted: false
+            - attack: 0.002
+              hold: 0.0
+              decay: 0.5
+              sustain: 0.2
+              release: 0.3
+              attack_curve: 0.0
+              decay_curve: -0.5
+              release_curve: -0.5
+              bpm: false
+              legato_inverted: false
+            - attack: 0.005
+              hold: 0.0
+              decay: 1.0
+              sustain: 1.0
+              release: 0.2
+              attack_curve: 0.0
+              decay_curve: -0.5
+              release_curve: -0.5
+              bpm: false
+              legato_inverted: false
+            - attack: 0.005
+              hold: 0.0
+              decay: 1.0
+              sustain: 1.0
+              release: 0.2
+              attack_curve: 0.0
+              decay_curve: -0.5
+              release_curve: -0.5
+              bpm: false
+              legato_inverted: false
+          lfos:
+            - lfo:
+                steps:
+                  - value: 1.0
+                    curve: sine
+                    glide: 1.0
+                    random: false
+                  - value: -1.0
+                    curve: sine
+                    glide: 1.0
+                    random: false
+                rate_hz: 1.0
+                sync: null
+                offset: 1.0
+                balance: 0.0
+                glide: 0.0
+                phase: 0.0
+                retrigger: free
+                snap: false
+              kind: Steps
+              mode: Trigger
+              mono: false
+              direction: Forward
+              host: false
+              swing: false
+              rise: 0.0
+              delay: 0.0
+              smooth: 0.0
+              loopback: null
+              curve:
+                points:
+                  - at: 0.0
+                    value: 0.0
+                    shape: linear
+                  - at: 0.25
+                    value: 1.0
+                    shape: slow
+                  - at: 0.75
+                    value: -1.0
+                    shape: slow
+                  - at: 1.0
+                    value: 0.0
+                    shape: linear
+            - lfo:
+                steps:
+                  - value: 1.0
+                    curve: sine
+                    glide: 1.0
+                    random: false
+                  - value: -1.0
+                    curve: sine
+                    glide: 1.0
+                    random: false
+                rate_hz: 1.0
+                sync: null
+                offset: 1.0
+                balance: 0.0
+                glide: 0.0
+                phase: 0.0
+                retrigger: free
+                snap: false
+              kind: Steps
+              mode: Trigger
+              mono: false
+              direction: Forward
+              host: false
+              swing: false
+              rise: 0.0
+              delay: 0.0
+              smooth: 0.0
+              loopback: null
+              curve:
+                points:
+                  - at: 0.0
+                    value: 0.0
+                    shape: linear
+                  - at: 0.25
+                    value: 1.0
+                    shape: slow
+                  - at: 0.75
+                    value: -1.0
+                    shape: slow
+                  - at: 1.0
+                    value: 0.0
+                    shape: linear
+            - lfo:
+                steps:
+                  - value: 1.0
+                    curve: sine
+                    glide: 1.0
+                    random: false
+                  - value: -1.0
+                    curve: sine
+                    glide: 1.0
+                    random: false
+                rate_hz: 1.0
+                sync: null
+                offset: 1.0
+                balance: 0.0
+                glide: 0.0
+                phase: 0.0
+                retrigger: free
+                snap: false
+              kind: Steps
+              mode: Trigger
+              mono: false
+              direction: Forward
+              host: false
+              swing: false
+              rise: 0.0
+              delay: 0.0
+              smooth: 0.0
+              loopback: null
+              curve:
+                points:
+                  - at: 0.0
+                    value: 0.0
+                    shape: linear
+                  - at: 0.25
+                    value: 1.0
+                    shape: slow
+                  - at: 0.75
+                    value: -1.0
+                    shape: slow
+                  - at: 1.0
+                    value: 0.0
+                    shape: linear
+            - lfo:
+                steps:
+                  - value: 1.0
+                    curve: sine
+                    glide: 1.0
+                    random: false
+                  - value: -1.0
+                    curve: sine
+                    glide: 1.0
+                    random: false
+                rate_hz: 1.0
+                sync: null
+                offset: 1.0
+                balance: 0.0
+                glide: 0.0
+                phase: 0.0
+                retrigger: free
+                snap: false
+              kind: Steps
+              mode: Trigger
+              mono: false
+              direction: Forward
+              host: false
+              swing: false
+              rise: 0.0
+              delay: 0.0
+              smooth: 0.0
+              loopback: null
+              curve:
+                points:
+                  - at: 0.0
+                    value: 0.0
+                    shape: linear
+                  - at: 0.25
+                    value: 1.0
+                    shape: slow
+                  - at: 0.75
+                    value: -1.0
+                    shape: slow
+                  - at: 1.0
+                    value: 0.0
+                    shape: linear
+            - lfo:
+                steps:
+                  - value: 1.0
+                    curve: sine
+                    glide: 1.0
+                    random: false
+                  - value: -1.0
+                    curve: sine
+                    glide: 1.0
+                    random: false
+                rate_hz: 1.0
+                sync: null
+                offset: 1.0
+                balance: 0.0
+                glide: 0.0
+                phase: 0.0
+                retrigger: free
+                snap: false
+              kind: Steps
+              mode: Trigger
+              mono: false
+              direction: Forward
+              host: false
+              swing: false
+              rise: 0.0
+              delay: 0.0
+              smooth: 0.0
+              loopback: null
+              curve:
+                points:
+                  - at: 0.0
+                    value: 0.0
+                    shape: linear
+                  - at: 0.25
+                    value: 1.0
+                    shape: slow
+                  - at: 0.75
+                    value: -1.0
+                    shape: slow
+                  - at: 1.0
+                    value: 0.0
+                    shape: linear
+            - lfo:
+                steps:
+                  - value: 1.0
+                    curve: sine
+                    glide: 1.0
+                    random: false
+                  - value: -1.0
+                    curve: sine
+                    glide: 1.0
+                    random: false
+                rate_hz: 1.0
+                sync: null
+                offset: 1.0
+                balance: 0.0
+                glide: 0.0
+                phase: 0.0
+                retrigger: free
+                snap: false
+              kind: Steps
+              mode: Trigger
+              mono: false
+              direction: Forward
+              host: false
+              swing: false
+              rise: 0.0
+              delay: 0.0
+              smooth: 0.0
+              loopback: null
+              curve:
+                points:
+                  - at: 0.0
+                    value: 0.0
+                    shape: linear
+                  - at: 0.25
+                    value: 1.0
+                    shape: slow
+                  - at: 0.75
+                    value: -1.0
+                    shape: slow
+                  - at: 1.0
+                    value: 0.0
+                    shape: linear
+            - lfo:
+                steps:
+                  - value: 1.0
+                    curve: sine
+                    glide: 1.0
+                    random: false
+                  - value: -1.0
+                    curve: sine
+                    glide: 1.0
+                    random: false
+                rate_hz: 1.0
+                sync: null
+                offset: 1.0
+                balance: 0.0
+                glide: 0.0
+                phase: 0.0
+                retrigger: free
+                snap: false
+              kind: Steps
+              mode: Trigger
+              mono: false
+              direction: Forward
+              host: false
+              swing: false
+              rise: 0.0
+              delay: 0.0
+              smooth: 0.0
+              loopback: null
+              curve:
+                points:
+                  - at: 0.0
+                    value: 0.0
+                    shape: linear
+                  - at: 0.25
+                    value: 1.0
+                    shape: slow
+                  - at: 0.75
+                    value: -1.0
+                    shape: slow
+                  - at: 1.0
+                    value: 0.0
+                    shape: linear
+            - lfo:
+                steps:
+                  - value: 1.0
+                    curve: sine
+                    glide: 1.0
+                    random: false
+                  - value: -1.0
+                    curve: sine
+                    glide: 1.0
+                    random: false
+                rate_hz: 1.0
+                sync: null
+                offset: 1.0
+                balance: 0.0
+                glide: 0.0
+                phase: 0.0
+                retrigger: free
+                snap: false
+              kind: Steps
+              mode: Trigger
+              mono: false
+              direction: Forward
+              host: false
+              swing: false
+              rise: 0.0
+              delay: 0.0
+              smooth: 0.0
+              loopback: null
+              curve:
+                points:
+                  - at: 0.0
+                    value: 0.0
+                    shape: linear
+                  - at: 0.25
+                    value: 1.0
+                    shape: slow
+                  - at: 0.75
+                    value: -1.0
+                    shape: slow
+                  - at: 1.0
+                    value: 0.0
+                    shape: linear
+            - lfo:
+                steps:
+                  - value: 1.0
+                    curve: sine
+                    glide: 1.0
+                    random: false
+                  - value: -1.0
+                    curve: sine
+                    glide: 1.0
+                    random: false
+                rate_hz: 1.0
+                sync: null
+                offset: 1.0
+                balance: 0.0
+                glide: 0.0
+                phase: 0.0
+                retrigger: free
+                snap: false
+              kind: Steps
+              mode: Trigger
+              mono: false
+              direction: Forward
+              host: false
+              swing: false
+              rise: 0.0
+              delay: 0.0
+              smooth: 0.0
+              loopback: null
+              curve:
+                points:
+                  - at: 0.0
+                    value: 0.0
+                    shape: linear
+                  - at: 0.25
+                    value: 1.0
+                    shape: slow
+                  - at: 0.75
+                    value: -1.0
+                    shape: slow
+                  - at: 1.0
+                    value: 0.0
+                    shape: linear
+            - lfo:
+                steps:
+                  - value: 1.0
+                    curve: sine
+                    glide: 1.0
+                    random: false
+                  - value: -1.0
+                    curve: sine
+                    glide: 1.0
+                    random: false
+                rate_hz: 1.0
+                sync: null
+                offset: 1.0
+                balance: 0.0
+                glide: 0.0
+                phase: 0.0
+                retrigger: free
+                snap: false
+              kind: Steps
+              mode: Trigger
+              mono: false
+              direction: Forward
+              host: false
+              swing: false
+              rise: 0.0
+              delay: 0.0
+              smooth: 0.0
+              loopback: null
+              curve:
+                points:
+                  - at: 0.0
+                    value: 0.0
+                    shape: linear
+                  - at: 0.25
+                    value: 1.0
+                    shape: slow
+                  - at: 0.75
+                    value: -1.0
+                    shape: slow
+                  - at: 1.0
+                    value: 0.0
+                    shape: linear
+          macros:
+            - 0.0
+            - 0.0
+            - 0.0
+            - 0.0
+            - 0.0
+            - 0.0
+            - 0.0
+            - 0.0
+          matrix:
+            - on: true
+              source: !Env 1
+              target: 440
+              amount: 0.3
+              aux: null
+              curve: 0.0
+              bipolar: false
+              aux_invert: false
+              aux_curve: 0.0
+              scale: 1.0
+              slew:
+                - 0.0
+                - 0.0
+              shape: null
+          voicing:
+            polyphony: 16
+            mono: false
+            legato: false
+            always_glide: false
+            velocity: 0.7
+            bend_range: 2.0
+            steal: Oldest
+            one_per_note: false
+            glide_curve: 0.0
+            scaled_glide: false
+          glide: 0.0
+          gain_db: -6.0
+          effects:
+            racks:
+              - []
+              - []
+              - []
+            racks_on:
+              - true
+              - true
+              - true
+            filter_outs:
+              - Main
+              - Main
+            filter_env:
+              - true
+              - true
+            bus_outs:
+              - Main
+              - Main
+            bus_levels:
+              - 0.0
+              - 0.0
+            main_level: 0.0
+            direct_level: 0.0
+            splits:
+              - Off
+              - Off
+              - Off
+            crossovers:
+              - - 250.0
+                - 2500.0
+              - - 250.0
+                - 2500.0
+              - - 250.0
+                - 2500.0
+            lanes_on:
+              - - true
+                - true
+                - true
+              - - true
+                - true
+                - true
+              - - true
+                - true
+                - true
+            pans:
+              - 0.0
+              - 0.0
+              - 0.0
+              - 0.0
+            widths:
+              - 1.0
+              - 1.0
+              - 1.0
+              - 1.0
+            switches:
+              - mute: 0.0
+                solo: 0.0
+                polarity: 0.0
+              - mute: 0.0
+                solo: 0.0
+                polarity: 0.0
+              - mute: 0.0
+                solo: 0.0
+                polarity: 0.0
+              - mute: 0.0
+                solo: 0.0
+                polarity: 0.0
+          arp:
+            on: false
+            slots:
+              - mode: Up
+                rate: 0.25
+                hz: null
+                octaves: 1
+                range: Up
+                shift: 12
+                offset: 0
+                repeats: 1
+                gate: 0.6
+                chance: 1.0
+                swing: 0.0
+                strum: 0.0
+                velocity: null
+                decay: 0.0
+                target: 0
+                restart: First
+                restart_beats: 4.0
+                pattern:
+                  steps:
+                    - key: 0
+                      length: 1
+                      pitch: 0
+                      accent: 0.0
+                      strum: 0.0
+                    - key: 1
+                      length: 1
+                      pitch: 0
+                      accent: 0.0
+                      strum: 0.0
+                    - key: 2
+                      length: 1
+                      pitch: 0
+                      accent: 0.0
+                      strum: 0.0
+                    - key: 3
+                      length: 1
+                      pitch: 0
+                      accent: 0.0
+                      strum: 0.0
+                  order: Forward
+                  play: Held
+                  wrap: true
+              - mode: Up
+                rate: 0.25
+                hz: null
+                octaves: 1
+                range: Up
+                shift: 12
+                offset: 0
+                repeats: 1
+                gate: 0.6
+                chance: 1.0
+                swing: 0.0
+                strum: 0.0
+                velocity: null
+                decay: 0.0
+                target: 0
+                restart: First
+                restart_beats: 4.0
+                pattern:
+                  steps:
+                    - key: 0
+                      length: 1
+                      pitch: 0
+                      accent: 0.0
+                      strum: 0.0
+                    - key: 1
+                      length: 1
+                      pitch: 0
+                      accent: 0.0
+                      strum: 0.0
+                    - key: 2
+                      length: 1
+                      pitch: 0
+                      accent: 0.0
+                      strum: 0.0
+                    - key: 3
+                      length: 1
+                      pitch: 0
+                      accent: 0.0
+                      strum: 0.0
+                  order: Forward
+                  play: Held
+                  wrap: true
+              - mode: Up
+                rate: 0.25
+                hz: null
+                octaves: 1
+                range: Up
+                shift: 12
+                offset: 0
+                repeats: 1
+                gate: 0.6
+                chance: 1.0
+                swing: 0.0
+                strum: 0.0
+                velocity: null
+                decay: 0.0
+                target: 0
+                restart: First
+                restart_beats: 4.0
+                pattern:
+                  steps:
+                    - key: 0
+                      length: 1
+                      pitch: 0
+                      accent: 0.0
+                      strum: 0.0
+                    - key: 1
+                      length: 1
+                      pitch: 0
+                      accent: 0.0
+                      strum: 0.0
+                    - key: 2
+                      length: 1
+                      pitch: 0
+                      accent: 0.0
+                      strum: 0.0
+                    - key: 3
+                      length: 1
+                      pitch: 0
+                      accent: 0.0
+                      strum: 0.0
+                  order: Forward
+                  play: Held
+                  wrap: true
+              - mode: Up
+                rate: 0.25
+                hz: null
+                octaves: 1
+                range: Up
+                shift: 12
+                offset: 0
+                repeats: 1
+                gate: 0.6
+                chance: 1.0
+                swing: 0.0
+                strum: 0.0
+                velocity: null
+                decay: 0.0
+                target: 0
+                restart: First
+                restart_beats: 4.0
+                pattern:
+                  steps:
+                    - key: 0
+                      length: 1
+                      pitch: 0
+                      accent: 0.0
+                      strum: 0.0
+                    - key: 1
+                      length: 1
+                      pitch: 0
+                      accent: 0.0
+                      strum: 0.0
+                    - key: 2
+                      length: 1
+                      pitch: 0
+                      accent: 0.0
+                      strum: 0.0
+                    - key: 3
+                      length: 1
+                      pitch: 0
+                      accent: 0.0
+                      strum: 0.0
+                  order: Forward
+                  play: Held
+                  wrap: true
+              - mode: Up
+                rate: 0.25
+                hz: null
+                octaves: 1
+                range: Up
+                shift: 12
+                offset: 0
+                repeats: 1
+                gate: 0.6
+                chance: 1.0
+                swing: 0.0
+                strum: 0.0
+                velocity: null
+                decay: 0.0
+                target: 0
+                restart: First
+                restart_beats: 4.0
+                pattern:
+                  steps:
+                    - key: 0
+                      length: 1
+                      pitch: 0
+                      accent: 0.0
+                      strum: 0.0
+                    - key: 1
+                      length: 1
+                      pitch: 0
+                      accent: 0.0
+                      strum: 0.0
+                    - key: 2
+                      length: 1
+                      pitch: 0
+                      accent: 0.0
+                      strum: 0.0
+                    - key: 3
+                      length: 1
+                      pitch: 0
+                      accent: 0.0
+                      strum: 0.0
+                  order: Forward
+                  play: Held
+                  wrap: true
+              - mode: Up
+                rate: 0.25
+                hz: null
+                octaves: 1
+                range: Up
+                shift: 12
+                offset: 0
+                repeats: 1
+                gate: 0.6
+                chance: 1.0
+                swing: 0.0
+                strum: 0.0
+                velocity: null
+                decay: 0.0
+                target: 0
+                restart: First
+                restart_beats: 4.0
+                pattern:
+                  steps:
+                    - key: 0
+                      length: 1
+                      pitch: 0
+                      accent: 0.0
+                      strum: 0.0
+                    - key: 1
+                      length: 1
+                      pitch: 0
+                      accent: 0.0
+                      strum: 0.0
+                    - key: 2
+                      length: 1
+                      pitch: 0
+                      accent: 0.0
+                      strum: 0.0
+                    - key: 3
+                      length: 1
+                      pitch: 0
+                      accent: 0.0
+                      strum: 0.0
+                  order: Forward
+                  play: Held
+                  wrap: true
+              - mode: Up
+                rate: 0.25
+                hz: null
+                octaves: 1
+                range: Up
+                shift: 12
+                offset: 0
+                repeats: 1
+                gate: 0.6
+                chance: 1.0
+                swing: 0.0
+                strum: 0.0
+                velocity: null
+                decay: 0.0
+                target: 0
+                restart: First
+                restart_beats: 4.0
+                pattern:
+                  steps:
+                    - key: 0
+                      length: 1
+                      pitch: 0
+                      accent: 0.0
+                      strum: 0.0
+                    - key: 1
+                      length: 1
+                      pitch: 0
+                      accent: 0.0
+                      strum: 0.0
+                    - key: 2
+                      length: 1
+                      pitch: 0
+                      accent: 0.0
+                      strum: 0.0
+                    - key: 3
+                      length: 1
+                      pitch: 0
+                      accent: 0.0
+                      strum: 0.0
+                  order: Forward
+                  play: Held
+                  wrap: true
+              - mode: Up
+                rate: 0.25
+                hz: null
+                octaves: 1
+                range: Up
+                shift: 12
+                offset: 0
+                repeats: 1
+                gate: 0.6
+                chance: 1.0
+                swing: 0.0
+                strum: 0.0
+                velocity: null
+                decay: 0.0
+                target: 0
+                restart: First
+                restart_beats: 4.0
+                pattern:
+                  steps:
+                    - key: 0
+                      length: 1
+                      pitch: 0
+                      accent: 0.0
+                      strum: 0.0
+                    - key: 1
+                      length: 1
+                      pitch: 0
+                      accent: 0.0
+                      strum: 0.0
+                    - key: 2
+                      length: 1
+                      pitch: 0
+                      accent: 0.0
+                      strum: 0.0
+                    - key: 3
+                      length: 1
+                      pitch: 0
+                      accent: 0.0
+                      strum: 0.0
+                  order: Forward
+                  play: Held
+                  wrap: true
+              - mode: Up
+                rate: 0.25
+                hz: null
+                octaves: 1
+                range: Up
+                shift: 12
+                offset: 0
+                repeats: 1
+                gate: 0.6
+                chance: 1.0
+                swing: 0.0
+                strum: 0.0
+                velocity: null
+                decay: 0.0
+                target: 0
+                restart: First
+                restart_beats: 4.0
+                pattern:
+                  steps:
+                    - key: 0
+                      length: 1
+                      pitch: 0
+                      accent: 0.0
+                      strum: 0.0
+                    - key: 1
+                      length: 1
+                      pitch: 0
+                      accent: 0.0
+                      strum: 0.0
+                    - key: 2
+                      length: 1
+                      pitch: 0
+                      accent: 0.0
+                      strum: 0.0
+                    - key: 3
+                      length: 1
+                      pitch: 0
+                      accent: 0.0
+                      strum: 0.0
+                  order: Forward
+                  play: Held
+                  wrap: true
+              - mode: Up
+                rate: 0.25
+                hz: null
+                octaves: 1
+                range: Up
+                shift: 12
+                offset: 0
+                repeats: 1
+                gate: 0.6
+                chance: 1.0
+                swing: 0.0
+                strum: 0.0
+                velocity: null
+                decay: 0.0
+                target: 0
+                restart: First
+                restart_beats: 4.0
+                pattern:
+                  steps:
+                    - key: 0
+                      length: 1
+                      pitch: 0
+                      accent: 0.0
+                      strum: 0.0
+                    - key: 1
+                      length: 1
+                      pitch: 0
+                      accent: 0.0
+                      strum: 0.0
+                    - key: 2
+                      length: 1
+                      pitch: 0
+                      accent: 0.0
+                      strum: 0.0
+                    - key: 3
+                      length: 1
+                      pitch: 0
+                      accent: 0.0
+                      strum: 0.0
+                  order: Forward
+                  play: Held
+                  wrap: true
+              - mode: Up
+                rate: 0.25
+                hz: null
+                octaves: 1
+                range: Up
+                shift: 12
+                offset: 0
+                repeats: 1
+                gate: 0.6
+                chance: 1.0
+                swing: 0.0
+                strum: 0.0
+                velocity: null
+                decay: 0.0
+                target: 0
+                restart: First
+                restart_beats: 4.0
+                pattern:
+                  steps:
+                    - key: 0
+                      length: 1
+                      pitch: 0
+                      accent: 0.0
+                      strum: 0.0
+                    - key: 1
+                      length: 1
+                      pitch: 0
+                      accent: 0.0
+                      strum: 0.0
+                    - key: 2
+                      length: 1
+                      pitch: 0
+                      accent: 0.0
+                      strum: 0.0
+                    - key: 3
+                      length: 1
+                      pitch: 0
+                      accent: 0.0
+                      strum: 0.0
+                  order: Forward
+                  play: Held
+                  wrap: true
+              - mode: Up
+                rate: 0.25
+                hz: null
+                octaves: 1
+                range: Up
+                shift: 12
+                offset: 0
+                repeats: 1
+                gate: 0.6
+                chance: 1.0
+                swing: 0.0
+                strum: 0.0
+                velocity: null
+                decay: 0.0
+                target: 0
+                restart: First
+                restart_beats: 4.0
+                pattern:
+                  steps:
+                    - key: 0
+                      length: 1
+                      pitch: 0
+                      accent: 0.0
+                      strum: 0.0
+                    - key: 1
+                      length: 1
+                      pitch: 0
+                      accent: 0.0
+                      strum: 0.0
+                    - key: 2
+                      length: 1
+                      pitch: 0
+                      accent: 0.0
+                      strum: 0.0
+                    - key: 3
+                      length: 1
+                      pitch: 0
+                      accent: 0.0
+                      strum: 0.0
+                  order: Forward
+                  play: Held
+                  wrap: true
+            slot: 0
+            trigger: null
+            latch: false
+            pedal_latch: true
+            thru: false
+            quantize: 0.0
+          keyboard:
+            transpose: 0
+            root: 0
+            scale: Chromatic
+            swing: 0.0
+            swing_rate: 0.25
+          sequencer:
+            on: false
+            trigger: 1
+            root: 60
+            poly: false
+            clips:
+              - name: ''
+                length: 384
+                notes: []
+                keys: Mono
+                transpose: 0
+                order: Forward
+                grid: 24
+                speed: 1.0
+                quantize: 0.0
+                restart: true
+                velocity: false
+                hold: true
+                start: 0
+                end: 384
+                offset: 0
+                wrap: true
+              - name: ''
+                length: 384
+                notes: []
+                keys: Mono
+                transpose: 0
+                order: Forward
+                grid: 24
+                speed: 1.0
+                quantize: 0.0
+                restart: true
+                velocity: false
+                hold: true
+                start: 0
+                end: 384
+                offset: 0
+                wrap: true
+              - name: ''
+                length: 384
+                notes: []
+                keys: Mono
+                transpose: 0
+                order: Forward
+                grid: 24
+                speed: 1.0
+                quantize: 0.0
+                restart: true
+                velocity: false
+                hold: true
+                start: 0
+                end: 384
+                offset: 0
+                wrap: true
+              - name: ''
+                length: 384
+                notes: []
+                keys: Mono
+                transpose: 0
+                order: Forward
+                grid: 24
+                speed: 1.0
+                quantize: 0.0
+                restart: true
+                velocity: false
+                hold: true
+                start: 0
+                end: 384
+                offset: 0
+                wrap: true
+              - name: ''
+                length: 384
+                notes: []
+                keys: Mono
+                transpose: 0
+                order: Forward
+                grid: 24
+                speed: 1.0
+                quantize: 0.0
+                restart: true
+                velocity: false
+                hold: true
+                start: 0
+                end: 384
+                offset: 0
+                wrap: true
+              - name: ''
+                length: 384
+                notes: []
+                keys: Mono
+                transpose: 0
+                order: Forward
+                grid: 24
+                speed: 1.0
+                quantize: 0.0
+                restart: true
+                velocity: false
+                hold: true
+                start: 0
+                end: 384
+                offset: 0
+                wrap: true
+              - name: ''
+                length: 384
+                notes: []
+                keys: Mono
+                transpose: 0
+                order: Forward
+                grid: 24
+                speed: 1.0
+                quantize: 0.0
+                restart: true
+                velocity: false
+                hold: true
+                start: 0
+                end: 384
+                offset: 0
+                wrap: true
+              - name: ''
+                length: 384
+                notes: []
+                keys: Mono
+                transpose: 0
+                order: Forward
+                grid: 24
+                speed: 1.0
+                quantize: 0.0
+                restart: true
+                velocity: false
+                hold: true
+                start: 0
+                end: 384
+                offset: 0
+                wrap: true
+              - name: ''
+                length: 384
+                notes: []
+                keys: Mono
+                transpose: 0
+                order: Forward
+                grid: 24
+                speed: 1.0
+                quantize: 0.0
+                restart: true
+                velocity: false
+                hold: true
+                start: 0
+                end: 384
+                offset: 0
+                wrap: true
+              - name: ''
+                length: 384
+                notes: []
+                keys: Mono
+                transpose: 0
+                order: Forward
+                grid: 24
+                speed: 1.0
+                quantize: 0.0
+                restart: true
+                velocity: false
+                hold: true
+                start: 0
+                end: 384
+                offset: 0
+                wrap: true
+              - name: ''
+                length: 384
+                notes: []
+                keys: Mono
+                transpose: 0
+                order: Forward
+                grid: 24
+                speed: 1.0
+                quantize: 0.0
+                restart: true
+                velocity: false
+                hold: true
+                start: 0
+                end: 384
+                offset: 0
+                wrap: true
+              - name: ''
+                length: 384
+                notes: []
+                keys: Mono
+                transpose: 0
+                order: Forward
+                grid: 24
+                speed: 1.0
+                quantize: 0.0
+                restart: true
+                velocity: false
+                hold: true
+                start: 0
+                end: 384
+                offset: 0
+                wrap: true
+          velocity_curve:
+            points:
+              - at: 0.0
+                value: 0.0
+                shape: linear
+              - at: 1.0
+                value: 1.0
+                shape: linear
+          note_curve:
+            points:
+              - at: 0.0
+                value: 0.0
+                shape: linear
+              - at: 1.0
+                value: 1.0
+                shape: linear
+          voice_control:
+            pan: 0.0
+            detune: 0.0
+            cutoff: 0.0
+            env: 0.0
+            env_scale: 1.0
+            lfo_scale: 1.0
+            steps:
+              - - 0.0
+                - 1.0
+              - - 0.0
+                - 0.33
+                - 0.67
+                - 1.0
+          quality: Draft
+          tuning:
+            concert: 440.0
+            table: null
+          pan_law: minus3_compensated
+      - id: 2
+        name: Delay
+        format: Builtin
+        bypass: false
+        builtin: !Delay
+          sync: true
+          beats: 0.75
+          time_ms: 375.0
+          offset: 1.0
+          spread: 1.0
+          reading: Tape
+          feedback: 0.35
+          feedback_pan: 0.0
+          cross: 0.0
+          ping_pong: false
+          start_right: false
+          invert_left: false
+          invert_right: false
+          freeze: 0.0
+          width: 1.0
+          mix: 0.25
+          input_db: 0.0
+          output_db: 0.0
+          drive: 0.0
+          lofi: 0.0
+          diffuse: 0.0
+          dynamics: 0.0
+          pitch: 0.0
+          mirror: false
+          pitch_in_loop: true
+          routing: Serial
+          taps: []
+          filters:
+            - band: 1
+              on: true
+              shape: LowPass
+              style: Smooth
+              freq: 6000.0
+              gain_db: 0.0
+              q: 0.707
+              pan: 0.0
+              slope: 12
+          link: true
+          beats_right: 0.75
+          time_ms_right: 375.0
+          offset_right: 1.0
+          high_quality: true
+          wet_db: 0.0
+          wet_pan: 0.0
+          main_db: 0.0
+          main_pan: 0.0
+          main_on: true
+          input_pan: 0.0
+          output_pan: 0.0
+          auto_mute: true
+          drive_on: true
+          lofi_on: true
+          diffuse_on: true
+          dynamics_on: true
+          pitch_on: true
+      - id: 3
+        name: Reverb
+        format: Builtin
+        bypass: false
+        builtin: !Reverb
+          style: Modern
+          space: 2.0
+          decay_rate: 1.0
+          predelay_ms: 12.0
+          predelay_sync: false
+          predelay_beats: 0.125
+          character: 0.3
+          thickness: 0.5
+          distance: 0.3
+          brightness: 0.0
+          width: 1.0
+          ducking: 0.0
+          gate: false
+          gate_hold_ms: 200.0
+          gate_sync: false
+          gate_beats: 1.0
+          freeze: false
+          mix: 0.25
+          input_db: 0.0
+          output_db: 0.0
+          auto_gain: true
+          decay: []
+          post: []
+          low_cut: 20.0
+          high_cut: 20000.0
+          size: 0.5
+          spin_rate: 0.4
+          spin_depth: 0.5
+          feedback: 0.85
+          diffusion: 0.5
+          chorus_rate: 0.8
+          chorus_depth: 0.3
+          nitrous: Space
+          er_size: 0.5
+          damp: 0.5
+          diff_a: 0.6
+          diff_b: 0.4
+    sends: []
+    pan_mode: modern_balance
+master:
+  pan_law: flat
+  pan_mode: modern_balance
+  volume_db: -1.0
+  pan: 0.0
+  fx: []
+  outputs:
+    - pair: 0
+regions:
+  - name: Prelude
+    start: 0.0
+    end: 8.0
+    color: '#709AFF'
+  - name: Drive
+    start: 8.0
+    end: 16.0
+    color: '#23CFAC'
+  - name: Breakdown
+    start: 16.0
+    end: 24.0
+    color: '#BA8BFF'
+  - name: Afterglow
+    start: 24.0
+    end: 32.0
+    color: '#FF8D67'
+markers: []
+loop_range:
+  - 0.0
+  - 32.0
+looping: false
+metronome: false
+next_id: 74
+pan_law: flat

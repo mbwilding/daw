@@ -8,12 +8,15 @@ use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
 
+mod screenshots;
+
 const WASM_TARGET: &str = "wasm32-unknown-unknown";
 
 fn main() -> ExitCode {
     let result = match std::env::args().nth(1).as_deref() {
         Some("remote") => remote(),
-        _ => Err("usage: cargo remote".into()),
+        Some("screenshots") => screenshots::run(std::env::args().skip(2).collect()),
+        _ => Err("usage: cargo remote | cargo screenshots [--check | --list | IDs...]".into()),
     };
     match result {
         Ok(()) => ExitCode::SUCCESS,

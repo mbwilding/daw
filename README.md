@@ -1,0 +1,34 @@
+# DAW
+
+Record audio, edit MIDI, build parallel effects chains and master a mix in one cross-platform workstation written in Rust.
+
+[![Nightfall arranged across nested drum, bass and instrument tracks](docs/images/nightfall.png)](demo/README.md)
+
+| [FX Chain](docs/FX.md) | [Analyzer](docs/ANALYZER.md) | [Performance](docs/PERFORMANCE.md) |
+| --- | --- | --- |
+| [![Parallel effects](docs/images/fx-parallel-window.png)](docs/images/fx-parallel-window.png) | [![Master signal analysis](docs/images/analyzer.png)](docs/images/analyzer.png) | [![Illustrative DSP load by track](docs/images/performance.png)](docs/images/performance.png) |
+
+[All screenshots](docs/GALLERY.md) · [User guides](docs/README.md) · [Build instructions](docs/DEVELOPMENT.md) · [Project plan](docs/PLAN.md)
+
+## Try Nightfall
+
+Open [demo/Nightfall.daw](demo/Nightfall.daw) from this checkout and press **Space**. The [32-second tour](demo/README.md) takes you from the first drum loop to the last delay tail. It uses the included audio and built-in instruments and effects.
+
+## Explore the workstation
+
+- **Record** with the [tuner](docs/TUNER.md), loop takes and [comping](docs/RECORDING.md).
+- **Edit** clips in the [arranger](docs/ARRANGER.md), tighten performances with [Auto Edit](docs/AUTO-EDIT.md) and tune vocals with [Correction](docs/CORRECTION.md).
+- **Compose** in the [piano roll](docs/MIDI.md) and shape sounds with the [synthesizer](docs/SYNTHESIZER.md).
+- **Mix** with [routing and sends](docs/MIXER.md), [automation](docs/AUTOMATION.md), [built-in effects](docs/EFFECTS.md) and [external plugins](docs/PLUGINS.md).
+- **Deliver** a [master](docs/MASTERING.md) and [render audio or video](docs/RENDER.md).
+
+## Build from source
+
+Follow the [platform setup](docs/DEVELOPMENT.md#building) for Windows, macOS or Linux. With the prerequisites installed, run these commands from the repository root.
+
+```sh
+cargo ffmpeg
+cargo run --locked -p daw
+```
+
+See the [MIT license](LICENSE) and [distribution notes](docs/LICENSING.md).

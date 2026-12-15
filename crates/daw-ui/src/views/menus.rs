@@ -3579,19 +3579,51 @@ mod tests {
     /// as the menu's own.
     #[test]
     fn every_command_in_the_menu_map_exists() {
-        let doc = include_str!("../../../../docs/MENUS.md");
-        let mut n = 0;
-        for line in doc.lines().filter(|l| l.starts_with('|') && !l.contains("(local)")) {
-            let last = line.trim_end().trim_end_matches('|').rsplit('|').next().unwrap_or("");
-            for id in last.split('`').skip(1).step_by(2) {
-                if id.is_empty() || !id.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-' || c == ':') {
-                    continue;
-                }
-                assert!(Cmd::parse(id).is_some(), "docs/MENUS.md names {id}, which isn't a command: {line}");
-                n += 1;
+        let docs = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs");
+        let index = include_str!("../../../../docs/MENUS.md");
+        let mut pages = vec![docs.join("MENUS.md")];
+        for entry in std::fs::read_dir(docs.join("reference")).unwrap() {
+            let path = entry.unwrap().path();
+            if path.extension().is_some_and(|ext| ext == "md") {
+                let file = path.file_name().unwrap().to_str().unwrap();
+                assert!(
+                    index.contains(&format!("(reference/{file}")),
+                    "{file} is missing from the menu index"
+                );
+                pages.push(path);
             }
         }
-        assert!(n > 100, "only {n} commands in docs/MENUS.md");
+        let mut n = 0;
+        for path in pages {
+            let doc = std::fs::read_to_string(&path).unwrap();
+            for line in doc
+                .lines()
+                .filter(|l| l.starts_with('|') && !l.contains("(local)"))
+            {
+                let last = line
+                    .trim_end()
+                    .trim_end_matches('|')
+                    .rsplit('|')
+                    .next()
+                    .unwrap_or("");
+                for id in last.split('`').skip(1).step_by(2) {
+                    if id.is_empty()
+                        || !id.chars().all(|c| {
+                            c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-' || c == ':'
+                        })
+                    {
+                        continue;
+                    }
+                    assert!(
+                        Cmd::parse(id).is_some(),
+                        "{} names {id}, which isn't a command: {line}",
+                        path.display()
+                    );
+                    n += 1;
+                }
+            }
+        }
+        assert!(n > 500, "only {n} commands in the menu reference");
     }
 }
 

@@ -67,6 +67,13 @@ type Places = Vec<(String, PathBuf)>;
 /// Drives on Windows; elsewhere the root and mounted volumes. Looked up again every few seconds,
 /// so a drive plugged in shows up.
 pub fn drives() -> Vec<(String, PathBuf)> {
+    // Documentation scenes must not enumerate the contributor's volumes.
+    if cfg!(debug_assertions)
+        && !crate::app::windowed()
+        && std::env::var_os("DAW_DOCS_PANEL").is_some()
+    {
+        return Vec::new();
+    }
     thread_local! {
         static SEEN: std::cell::RefCell<Option<(std::time::Instant, Places)>> = const { std::cell::RefCell::new(None) };
     }
