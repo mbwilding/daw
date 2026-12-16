@@ -251,7 +251,6 @@ pub struct Piano {
     pub drag: Option<NoteDrag>,
     pub cc_drag: Option<CcDrag>,
     pub expr_drag: Option<ExprDrag>,
-    /// Semitones each way the note pitch lane shows at least.
     /// A box being dragged out to select notes: grid points `[x0, y0, x1, y1]`.
     pub marquee: Option<[f32; 4]>,
     pub marquee_roll: Roll,
@@ -1514,9 +1513,15 @@ impl State {
     }
 }
 
+fn toggle_pitch(s: &mut State) {
+    expression::stop(s);
+    s.piano.expression.direct = !s.piano.expression.direct || s.piano.mode != MidiMode::PianoRoll;
+    s.piano.mode = MidiMode::PianoRoll;
+}
+
 /// Keys the MIDI editor takes while it has focus: they act on notes even when
 /// there's nothing for them to do, so the arrange's items are left alone.
-pub fn on_key(s: &mut State, e: &KeyEvent) -> bool {
+pub fn on_key(s: &mut State, e: &KeyEvent, repeat: bool) -> bool {
     let Some(open) = target(s).map(|(_, i)| i.id) else { return false };
     let inline = s.piano.inline == Some(open);
     if !s.midi_focused() {
@@ -1568,6 +1573,11 @@ pub fn on_key(s: &mut State, e: &KeyEvent) -> bool {
         _ if e.is_command('d') => s.duplicate_notes(),
         _ if e.is_command('i') => s.invert_note_selection(),
         _ if letter("m") && m.alt && !m.cmd => s.mute_notes(),
+        _ if letter("p") && plain && !inline && s.piano.mode == MidiMode::PianoRoll => {
+            if !repeat {
+                toggle_pitch(s);
+            }
+        }
         _ if letter("q") && plain => s.open_quantize(),
         _ if letter("h") && plain => s.open_humanize(),
         _ if letter("t") && plain => s.open_transpose(),
@@ -2978,19 +2988,16 @@ fn toolbar(s: &State, item: &Item, count: usize) -> El {
         .gap(10.0)
         .center_y()
         .child(text_button("piano-pitch", "Pitch", (s.piano.expression.direct && s.piano.mode == MidiMode::PianoRoll).then(CYAN))
-            .help("Drag a note to bend it. Shift locks time, Ctrl fine-tunes, Alt curves a segment. Right-click a dot for shapes.")
-            .on_press(|s: &mut State| {
-                expression::stop(s);
-                s.piano.expression.direct = !s.piano.expression.direct || s.piano.mode != MidiMode::PianoRoll;
-                s.piano.mode = MidiMode::PianoRoll;
-            }))
+            .help("P toggles pitch editing. Drag notes to bend, Shift locks time, Ctrl fine-tunes, Alt curves a segment. Right-click a dot for shapes.")
+            .on_press(toggle_pitch))
         .child(text_button("piano-expression", "Expression", (s.piano.expression.open && s.piano.mode == MidiMode::PianoRoll).then(CYAN))
-            .help("Edit pitch, pressure, timbre and velocity on individual notes")
+            .help("Edit pressure, timbre and velocity on individual notes")
             .on_press(|s: &mut State| {
                 expression::stop(s);
                 s.piano.expression.open = !s.piano.expression.open || s.piano.mode != MidiMode::PianoRoll;
                 s.piano.mode = MidiMode::PianoRoll;
             }))
+        .children((s.piano.expression.direct && s.piano.mode == MidiMode::PianoRoll).then(|| expression::pitch_tools(s)))
         .child(text(format!("{} · {what}{pooled}", item.take().map(|t| t.name.as_str()).unwrap_or("MIDI"))).font(SMALL).color(TEXT_2()).min_w(150.0))
         .child(
             row()
@@ -3512,8 +3519,14 @@ mod tests {
         s.new_midi_item();
         s.show_dock(Dock::Midi);
         let len = |s: &State| target(s).and_then(|(_, i)| i.notes()).map_or(0, <[Note]>::len);
-        let press = |s: &mut State, key: Key, cmd: bool, shift: bool| on_key(s, &KeyEvent { key, mods: rune_ui::Mods { cmd, ctrl: cmd, shift, ..Default::default() } });
+        let press = |s: &mut State, key: Key, cmd: bool, shift: bool| on_key(s, &KeyEvent { key, mods: rune_ui::Mods { cmd, ctrl: cmd, shift, ..Default::default() } }, false);
         s.seek(target(&s).unwrap().1.position);
+        for enabled in [true, false] {
+            assert!(press(&mut s, Key::Text("p".into()), false, false));
+            assert!(on_key(&mut s, &KeyEvent { key: Key::Text("p".into()), mods: Default::default() }, true));
+            assert_eq!(s.piano.expression.direct, enabled);
+            assert!(!s.piano.expression.open);
+        }
         assert!(press(&mut s, Key::Up, false, true));
         assert!(press(&mut s, Key::Text("i".into()), false, false));
         assert_eq!((len(&s), target(&s).unwrap().1.notes().unwrap()[0].pitch), (1, 61), "inserted at the pitch cursor");

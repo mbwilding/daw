@@ -25,7 +25,6 @@ struct Motion {
     tension: f32,
     velocity: u8,
     tool: Tool,
-    range: (f32, f32),
     sounding: bool,
     direct: bool,
     initial: f32,
@@ -38,13 +37,12 @@ pub(crate) struct Editor {
     pub(crate) direct: bool,
     pub(crate) room: std::cell::Cell<f32>,
     tool: Tool,
-    visible: [bool; 5],
-    heights: [f32; 5],
+    visible: [bool; 4],
+    heights: [f32; 4],
     resize: f32,
     clipboard: Option<Pattern>,
     motion: Option<Motion>,
     listen: bool,
-    zoom: usize,
 }
 
 impl Default for Editor {
@@ -54,19 +52,18 @@ impl Default for Editor {
             direct: false,
             room: std::cell::Cell::new(480.),
             tool: Tool::Points,
-            visible: [true, true, true, false, false],
-            heights: [98., 64., 64., 52., 52.],
+            visible: [true, true, false, false],
+            heights: [64., 64., 52., 52.],
             resize: 0.,
             clipboard: None,
             motion: None,
             listen: true,
-            zoom: 0,
         }
     }
 }
 
-const LABELS: [&str; 5] = ["Pitch", "Pressure", "Timbre", "Velocity", "Release"];
-const KINDS: [Option<Expr>; 5] = [Some(Expr::Pitch), Some(Expr::Pressure), Some(Expr::Timbre), None, None];
+const LABELS: [&str; 4] = ["Pressure", "Timbre", "Velocity", "Release"];
+const KINDS: [Option<Expr>; 4] = [Some(Expr::Pressure), Some(Expr::Timbre), None, None];
 
 fn selected(s: &State) -> Option<(ItemRef, usize, Note)> {
     let (r, item) = target(s)?;
@@ -128,7 +125,7 @@ pub(crate) fn tune(s: &mut State, answer: &str) {
     }
 }
 
-fn tools(s: &State) -> El {
+pub(super) fn pitch_tools(s: &State) -> El {
     let editor = &s.piano.expression;
     let note = selected(s);
     let value = note
@@ -138,14 +135,7 @@ fn tools(s: &State) -> El {
             format!("{}  {cents:+} ct", note_name(n.pitch))
         })
         .unwrap_or_else(|| "Tune note".into());
-    let bar = row()
-        .key("expression-tools")
-        .w_full()
-        .h(36.)
-        .scroll_x()
-        .px(6.)
-        .center_y()
-        .gap(5.)
+    row().center_y().gap(5.)
         .child(
             text_button("expr-tune", &value, None)
                 .help("Set the starting pitch in cents for selected notes, preserving bends")
@@ -163,6 +153,23 @@ fn tools(s: &State) -> El {
                     }
                 }),
         )
+        .child(
+            text_button("expr-listen", "Listen", editor.listen.then(TEAL))
+                .help("Hear pitch edits when stopped")
+                .on_press(|s: &mut State| s.piano.expression.listen ^= true),
+        )
+}
+
+fn tools(s: &State) -> El {
+    let editor = &s.piano.expression;
+    let bar = row()
+        .key("expression-tools")
+        .w_full()
+        .h(36.)
+        .scroll_x()
+        .px(6.)
+        .center_y()
+        .gap(5.)
         .children(
             [
                 (
@@ -179,11 +186,6 @@ fn tools(s: &State) -> El {
                     .help(help)
                     .on_press(move |s: &mut State| s.piano.expression.tool = tool)
             }),
-        )
-        .child(
-            text_button("expr-listen", "Listen", editor.listen.then(TEAL))
-                .help("Hear pitch edits when stopped")
-                .on_press(|s: &mut State| s.piano.expression.listen ^= true),
         )
         .child(
             text_button("expr-copy", "Copy", None)
@@ -238,26 +240,7 @@ pub(crate) fn stop(s: &mut State) {
     }
 }
 
-const RANGES: [f32; 7] = [0., 2., 5., 12., 24., 48., 127.];
-fn range(s: &State, item: &Item, lane: usize) -> (f32, f32) {
-    if lane == 0 {
-        let zoom = RANGES[s.piano.expression.zoom];
-        if zoom > 0. {
-            return (-zoom, zoom);
-        }
-        let peak = item
-            .expression()
-            .iter()
-            .filter(|e| e.kind == Expr::Pitch)
-            .flat_map(|e| &e.points)
-            .map(|p| p.value.abs())
-            .fold(0., f32::max);
-        let bound = RANGES.into_iter().skip(1).find(|&b| b >= peak).unwrap_or(127.);
-        (-bound, bound)
-    } else {
-        (0., 1.)
-    }
-}
+const UNIT: (f32, f32) = (0., 1.);
 
 fn hit(s: &State, notes: &[Note], f: &Frame, x: f32) -> Option<usize> {
     let beat = f.fold(f.beat_at(x));
@@ -289,12 +272,12 @@ pub(super) fn drag(s: &mut State, d: &mut Drag, lane: usize, mods: rune_ui::Mods
             expr_commit(s, m.item, kind, !valid);
         } else if valid && let Some(mut item) = s.item(m.item).cloned() {
             let n = &mut item.expression_mut().unwrap().0[m.note];
-            if lane == 4 {
+            if lane == 3 {
                 n.release_velocity = m.velocity;
             } else {
                 n.velocity = m.velocity.max(1);
             }
-            s.set_item(if lane == 4 { "Release velocity" } else { "Velocity" }, m.item, item);
+            s.set_item(if lane == 3 { "Release velocity" } else { "Velocity" }, m.item, item);
         }
         return;
     }
@@ -313,7 +296,8 @@ pub(super) fn drag(s: &mut State, d: &mut Drag, lane: usize, mods: rune_ui::Mods
     let mut existing = None;
     if d.phase == Phase::Down {
         let notes = item.notes().unwrap_or_default();
-        let grabbed = KINDS[lane].and_then(|kind| nearest_point(s, item, &f, kind, (!direct).then(|| range(s, item, lane)), [x, y, d.h]));
+        let kind = if direct { Some(Expr::Pitch) } else { KINDS[lane] };
+        let grabbed = kind.and_then(|kind| nearest_point(s, item, &f, kind, (!direct).then_some(UNIT), [x, y, d.h]));
         let index = if let Some((i, _, _)) = grabbed {
             Some(i)
         } else if direct {
@@ -326,7 +310,6 @@ pub(super) fn drag(s: &mut State, d: &mut Drag, lane: usize, mods: rune_ui::Mods
         let origin = grabbed.map_or_else(|| n.start + f.beat_at(x) - f.fold(f.beat_at(x)), |(_, _, origin)| origin);
         let at = time_at(s, &f, x, origin, n, fine || direct && mods.shift);
         let initial = curve(item, &n, Expr::Pitch).map_or(0., |e| e.value_at(at));
-        let kind = KINDS[lane];
         let mut points = kind.and_then(|k| curve(item, &n, k)).map(|e| e.points.clone()).unwrap_or_default();
         let tool = if mods.alt {
             Tool::Curve
@@ -381,9 +364,8 @@ pub(super) fn drag(s: &mut State, d: &mut Drag, lane: usize, mods: rune_ui::Mods
         if kind.is_none() {
             index = lane;
         }
-        let range = range(s, item, lane);
         let tension = points.get(index).map_or(0., |p| p.tension);
-        let sounding = lane == 0 && s.piano.expression.listen && !s.playing && s.engine.is_some();
+        let sounding = direct && s.piano.expression.listen && !s.playing && s.engine.is_some();
         s.piano.selected = vec![i];
         s.piano.expression.motion = Some(Motion {
             item: r,
@@ -395,7 +377,6 @@ pub(super) fn drag(s: &mut State, d: &mut Drag, lane: usize, mods: rune_ui::Mods
             tension,
             velocity: 0,
             tool,
-            range,
             sounding,
             direct,
             initial: existing.unwrap_or(initial),
@@ -416,42 +397,35 @@ pub(super) fn drag(s: &mut State, d: &mut Drag, lane: usize, mods: rune_ui::Mods
         .expression
         .motion
         .as_ref()
-        .filter(|m| m.item == r && m.kind == KINDS[lane])
+        .filter(|m| m.item == r && m.direct == direct && (direct || m.kind == KINDS[lane]))
         .cloned()
     else {
         return;
     };
-    let mut value = expr_value(m.range, y, d.h);
-    let Some(kind) = m.kind else {
+    let mut value = expr_value(UNIT, y, d.h);
+    if m.kind.is_none() {
         s.piano.expression.motion.as_mut().unwrap().velocity = (value * 127.).round() as u8;
         return;
-    };
-    if kind == Expr::Pitch {
-        if direct {
-            // Relative motion avoids a jump when grabbing a note near its edge.
-            if !fine && f.all && d.phase == Phase::Move {
-                let max = f.count.saturating_sub(f.rows);
-                if y < 3. {
-                    set_top(s, true, max, f.first.saturating_sub(1));
-                } else if y > d.h - 3. {
-                    set_top(s, true, max, (f.first + 1).min(max));
-                }
+    }
+    if direct {
+        // Relative motion avoids a jump when grabbing a note near its edge.
+        if !fine && f.all && d.phase == Phase::Move {
+            let max = f.count.saturating_sub(f.rows);
+            if y < 3. {
+                set_top(s, true, max, f.first.saturating_sub(1));
+            } else if y > d.h - 3. {
+                set_top(s, true, max, (f.first + 1).min(max));
             }
-            let scroll = m.first_row as f32 - f.first as f32;
-            value = m.initial + scroll - d.dy / f.row * if fine { 0.1 } else { 1. };
-            value = value.clamp(-(m.original.pitch as f32), 127. - m.original.pitch as f32);
         }
-        value = value.clamp(-127., 127.);
+        let scroll = m.first_row as f32 - f.first as f32;
+        value = m.initial + scroll - d.dy / f.row * if fine { 0.1 } else { 1. };
+        value = value.clamp(-(m.original.pitch as f32), 127. - m.original.pitch as f32);
         value = if fine {
-            if !direct && mods.shift {
-                value.round()
-            } else {
-                (value * 100.).round() / 100.
-            }
-        } else if direct && d.phase == Phase::Down {
+            (value * 100.).round() / 100.
+        } else if d.phase == Phase::Down {
             m.initial
         } else {
-            pitch_value(s, m.original, value, direct || mods.shift)
+            pitch_value(s, m.original, value, true)
         };
     }
     let at = time_at(s, &f, x, m.origin, m.original, fine);
@@ -612,7 +586,7 @@ fn pitch_label(pitch: u8, value: f32) -> String {
 
 pub(super) fn readout(s: &State, f: &Frame, lane: usize, w: f32, h: f32, direct: bool) -> Option<El> {
     let m = s.piano.expression.motion.as_ref()?;
-    if m.direct != direct || s.item != Some(m.item) || m.kind != KINDS[lane] {
+    if m.direct != direct || s.item != Some(m.item) || (!direct && m.kind != KINDS[lane]) {
         return None;
     }
     let kind = m.kind?;
@@ -628,7 +602,7 @@ pub(super) fn readout(s: &State, f: &Frame, lane: usize, w: f32, h: f32, direct:
     let y = if direct {
         f.note_y(m.original.pitch) + (0.5 - value) * f.row
     } else {
-        point_y(m.range, value, h)
+        point_y(UNIT, value, h)
     };
     Some(
         el().key("expr-readout")
@@ -686,8 +660,7 @@ pub(super) fn roll_points(
 }
 
 fn lane_shape(s: &State, item: &Item, f: &Frame, lane: usize, w: f32, h: f32, tint: rune_ui::Color) -> Shape {
-    let (lo, hi) = range(s, item, lane);
-    let y = |value| point_y((lo, hi), value, h);
+    let y = |value| point_y(UNIT, value, h);
     let kind = KINDS[lane];
     let mut sh = Shape::new().rect([0., y(kind.map_or(0., Expr::neutral)), w, 1.], fg(0.12));
     let notes = item.notes().unwrap_or_default();
@@ -742,7 +715,7 @@ fn lane_shape(s: &State, item: &Item, f: &Frame, lane: usize, w: f32, h: f32, ti
                 let Some(kind) = kind else {
                     let value = motion
                         .filter(|m| m.note == i)
-                        .map_or(if lane == 4 { n.release_velocity } else { n.velocity }, |m| m.velocity);
+                        .map_or(if lane == 3 { n.release_velocity } else { n.velocity }, |m| m.velocity);
                     let top = y(value as f32 / 127.);
                     sh = sh
                         .rect([a, top, (b - a - 2.).max(1.), h - top], color.alpha(0.25))
@@ -782,7 +755,7 @@ fn lane_shape(s: &State, item: &Item, f: &Frame, lane: usize, w: f32, h: f32, ti
 
 pub(super) fn view(s: &State, item: &Item, f: &Frame, w: f32) -> El {
     let editor = &s.piano.expression;
-    let colors = [CYAN(), VIOLET(), TEAL(), ORANGE(), AMBER()];
+    let colors = [VIOLET(), TEAL(), ORANGE(), AMBER()];
     let mut lanes = col()
         .key("expr-lanes")
         .w_full()
@@ -792,9 +765,7 @@ pub(super) fn view(s: &State, item: &Item, f: &Frame, w: f32) -> El {
     for (i, label) in LABELS.into_iter().enumerate().filter(|(i, _)| editor.visible[*i]) {
         let h = editor.heights[i];
         let color = colors[i];
-        let caption = if i == 0 {
-            format!("±{:.0} st", range(s, item, i).1)
-        } else if i >= 3 {
+        let caption = if i >= 2 {
             "0–127".to_owned()
         } else {
             "0–100%".to_owned()
@@ -825,8 +796,8 @@ pub(super) fn view(s: &State, item: &Item, f: &Frame, w: f32) -> El {
             .h(h)
             .clip_rounded(0.)
             .cursor(Cursor::Crosshair)
-            .help(if i < 3 {
-                "Select a note above to isolate it. Shift snaps pitch to semitones. Right-click a point to change the curve or remove it."
+            .help(if i < 2 {
+                "Select a note above to isolate it. Right-click a point to change the curve or remove it."
             } else {
                 "Drag to set the selected note's velocity"
             })
@@ -836,9 +807,8 @@ pub(super) fn view(s: &State, item: &Item, f: &Frame, w: f32) -> El {
             .on_drag(move |s: &mut State, d: &mut Drag, tx: &mut Tx| drag(s, d, i, tx.mods(), false))
             .on_secondary_press_local(move |s: &mut State, p: rune_ui::PointerEvent, tx: &mut Tx| {
                 if let Some(kind) = KINDS[i]
-                    && let Some((_, item)) = target(s)
                 {
-                    point_menu(s, kind, Some(range(s, item, i)), p, tx);
+                    point_menu(s, kind, Some(UNIT), p, tx);
                 }
             });
         let title = col()
@@ -847,27 +817,7 @@ pub(super) fn view(s: &State, item: &Item, f: &Frame, w: f32) -> El {
             .center()
             .gap(3.)
             .child(text(label).font(TINY).color(color))
-            .child(if i == 0 {
-                text_button("expr-range", &caption, None)
-                    .help("Pitch display range in semitones. Ctrl bypasses grid and key snapping.")
-                    .on_press(|s: &mut State, tx: &mut Tx| {
-                        let menu = RANGES.iter().enumerate().fold(PopupMenu::new(), |menu, (i, bound)| {
-                            let label = if i == 0 {
-                                "Auto".to_owned()
-                            } else {
-                                format!("\u{b1}{bound} semitones")
-                            };
-                            menu.item(PopupItem::new(i.to_string(), label).checked(s.piano.expression.zoom == i))
-                        });
-                        tx.popup_menu(menu, "expr-range", |s: &mut State, id, _| {
-                            if let Some(i) = id.and_then(|v| v.parse::<usize>().ok()).filter(|i| *i < RANGES.len()) {
-                                s.piano.expression.zoom = i;
-                            }
-                        });
-                    })
-            } else {
-                text(caption).font(TINY).color(DIM())
-            });
+            .child(text(caption).font(TINY).color(DIM()));
         lanes = lanes.child(grip).child(row().h(h).child(title).child(graph).child(el().w(BAR)));
     }
     let max = (editor.room.get() * 0.52).max(72.);
@@ -900,6 +850,8 @@ mod tests {
         let mut time = 0.3;
         crate::cursor::click_with(&mut rt, "piano-pitch", Default::default(), &mut time);
         assert!(rt.state.piano.expression.direct && !rt.state.piano.expression.open);
+        assert!(rect(&rt, "expr-tune")[2] > 0.);
+        assert!(rect(&rt, "expr-listen")[2] > 0.);
         let [x, y, w, h] = rect(&rt, "piano-grid");
         let item = target(&rt.state).unwrap().1;
         let f = frame(&rt.state, item, [w, h]);
@@ -928,7 +880,7 @@ mod tests {
     }
 
     #[test]
-    fn pitch_drag_targets_one_chord_voice_and_can_be_copied_and_undone() {
+    fn pressure_drag_targets_one_chord_voice_and_can_be_copied_and_undone() {
         let mut s = State::new();
         crate::demo::midi(&mut s);
         s.piano.selected = vec![1];
@@ -943,22 +895,22 @@ mod tests {
         let s = &mut rt.state;
         let item = target(s).unwrap().1;
         let notes = item.notes().unwrap();
-        assert!(curve(item, &notes[0], Expr::Pitch).is_none());
-        let v = curve(item, &notes[1], Expr::Pitch).unwrap().value_at(0.);
+        assert!(curve(item, &notes[0], Expr::Pressure).is_none());
+        let v = curve(item, &notes[1], Expr::Pressure).unwrap().value_at(0.);
         assert!(v > 0.5);
         copy(s);
         s.piano.selected = vec![0, 2];
         apply(s, None);
         let item = target(s).unwrap().1;
         for n in &item.notes().unwrap()[..3] {
-            assert_eq!(curve(item, n, Expr::Pitch).unwrap().value_at(0.), v);
+            assert_eq!(curve(item, n, Expr::Pressure).unwrap().value_at(0.), v);
         }
         s.undo();
         assert_eq!(target(s).unwrap().1.expression().len(), 1);
     }
 
     #[test]
-    fn shape_menu_edits_the_segment_and_pitch_readout_tracks_the_drag() {
+    fn shape_menu_edits_the_pressure_segment_and_readout_tracks_the_drag() {
         assert!(pitch_label(60, 1.75).starts_with("D4 -25 ct"));
         assert!(pitch_label(60, -1.75).starts_with("A#3 +25 ct"));
         let spec = rune_ui::AppSpec::new("daw", (1600., 960.), State::new, crate::app::view);
@@ -992,7 +944,7 @@ mod tests {
         assert_eq!(curve.points.len(), 2);
         assert_eq!(curve.points[0].shape, daw_core::Shape::FastEnd);
         let midpoint = (curve.points[0].at + curve.points[1].at) / 2.;
-        assert!((curve.value_at(midpoint) - curve.points[1].value / 8.).abs() < 0.001);
+        assert!((curve.value_at(midpoint) - curve.points[0].value - (curve.points[1].value - curve.points[0].value) / 8.).abs() < 0.001);
         rt.state.undo();
         assert_eq!(current(&rt.state).points[0].shape, daw_core::Shape::Linear);
     }
@@ -1003,10 +955,10 @@ mod tests {
         crate::demo::midi(&mut s);
         s.piano.selected = vec![1];
         s.piano.expression.open = true;
-        s.piano.expression.visible = [false, false, false, false, true];
+        s.piano.expression.visible = [false, false, false, true];
         let mut rt = window(s);
         rt.frame(0.1);
-        let [x, y, _, h] = rect(&rt, "expr-lane-4");
+        let [x, y, _, h] = rect(&rt, "expr-lane-3");
         let before = selected(&rt.state).unwrap().2;
         drag_with(&mut rt, (x + 16., y + h * 0.8), (0., -h * 0.55), Default::default(), &mut 1.);
         rt.state.piano.selected = vec![1];

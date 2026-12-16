@@ -2476,7 +2476,7 @@ pub(crate) fn on_key(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
         views::menus::pick(s, &id, tx);
         return true;
     }
-    if views::piano::on_key(s, e) || views::curve::on_key(s, e) {
+    if views::piano::on_key(s, e, tx.key_repeat()) || views::curve::on_key(s, e) {
         return true;
     }
     if s.actions.is_none()

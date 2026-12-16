@@ -46,18 +46,18 @@ Edit > MIDI names, text and lyrics > Export item to MIDI file… writes one item
 
 Drag in the **Velocity** lane to adjust a note. Its value appears during the drag and clears on release.
 
-Turn on **Pitch** to bend a note directly in the piano roll. Drag on the note where the pitch should change. The first bend inside a note leaves its start anchored. The note keeps its thickness through steep bends, and the label beside the pointer shows the sounding note and cents. Turn **Pitch** off to move or trim the note at its new shape.
+With the piano roll focused, press **P** or click **Pitch** to toggle pitch editing directly on notes. Drag on the note where the pitch should change. The first bend inside a note leaves its start anchored. The note keeps its thickness through steep bends, and the label beside the pointer shows the sounding note and cents. Turn **Pitch** off to move or trim the note at its new shape.
 
 - Drag vertically to snap to semitones. With a key chosen and **Snap** enabled, points land on the closest scale degree. The glide between points stays continuous.
 - Hold **Shift** to lock the point's time. **Ctrl** (Command on macOS) gives fine pitch adjustment and bypasses key and time snapping. With grid snapping on, points otherwise snap within six pixels of a grid line.
 - **Alt**-drag between points to change curvature. Right-click a point for segment shapes or removal.
 
-For independent lanes, turn on **Expression**. If several notes start together, click the pitch you want in the roll first. Its curves and points stand out against the rest of the chord.
+For precise tuning, enable **Pitch** and click the note name and cents value in the main toolbar. Enter a starting offset such as `-25` for a quarter semitone flat. This shifts each selected note's curve, preserving its shape within 127 semitones of the source note. **Listen** previews pitch edits while stopped.
 
-- **Points** adds a point on click. Drag to move it. While you drag a pitch point, a label beside it shows the sounding note, fine tuning in cents and the bend from the original note. **Draw** paints a continuous gesture. **Curve** bends the segment between two points when you drag vertically. Alt-drag is a shortcut for Curve.
+Turn on **Expression** for pressure, timbre, velocity and release velocity. Pitch stays on the notes and works with these lanes open or closed. If several notes start together, click the pitch you want in the roll first. Its curves and points stand out against the rest of the chord.
+
+- **Points** adds a point on click. Drag to move it. **Draw** paints a continuous gesture. **Curve** bends the segment between two points when you drag vertically. Alt-drag is a shortcut for Curve.
 - Right-click a point to **Remove point** or choose **Linear**, **Square**, **Slow start/end**, **Fast start**, **Fast end** or **Bezier**. The shape affects the segment after that point. The last point edits the segment leading into it. A single point has no segment to shape.
-- Click the range beside the **Pitch** lane to select **Auto** or a fixed range of 2, 5, 12, 24, 48 or 127 semitones each way. Auto starts at two semitones for detail and expands to fit existing bends. In this lane Shift snaps to semitones, the project key follows **Snap**, and Ctrl bypasses snapping.
-- For precise tuning, click the note name and cents value in the Expression toolbar. Enter a starting offset such as `-25` for a quarter semitone flat. This shifts each selected note's curve, preserving its shape within 127 semitones of the source note. **Listen** previews edits in both pitch views while stopped.
 - Toggle **Pressure**, **Timbre**, **Velocity** and **Release** to choose what to see. Drag the divider above a lane to resize it. Velocity controls the attack. Release sets the note-off velocity for instruments that respond to it.
 - **Copy** takes the first selected note's expression curves. Select the destinations and choose **Paste** to fit those curves to each note's length. This leaves velocities and any lanes absent from the source untouched.
 
