@@ -593,7 +593,7 @@ impl State {
                 .zip(&keys)
                 .map(|(s, &pitch)| {
                     let a = clock.qn(s.position);
-                    daw_core::Note { start: a, length: (clock.qn(s.position + s.length) - a).max(1e-3), pitch, velocity: velocity(s.peak), id: 0, muted: false, channel: 0 }
+                    daw_core::Note { start: a, length: (clock.qn(s.position + s.length) - a).max(1e-3), pitch, velocity: velocity(s.peak), release_velocity: 0, id: 0, muted: false, channel: 0 }
                 })
                 .collect()
         };

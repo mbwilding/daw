@@ -252,7 +252,7 @@ mod tests {
         let mut s = State::new();
         assert!(!call(&mut s, "command", json!({ "id": "add-track" })).0);
         let a = s.project.tracks[0].id;
-        let note = daw_core::Note { start: 0.0, length: 0.5, pitch: 60, velocity: 100, id: 0, muted: false, channel: 0 };
+        let note = daw_core::Note { start: 0.0, length: 0.5, pitch: 60, velocity: 100, release_velocity: 0, id: 0, muted: false, channel: 0 };
         for (k, at) in [0.0, 1.0].into_iter().enumerate() {
             let item = daw_core::Item::midi(at, 1.0, vec![note]);
             assert!(!call(&mut s, "edit", json!({ "edit": { "InsertItem": { "track": a.0, "index": k, "item": item } } })).0);
@@ -280,7 +280,7 @@ mod tests {
         names.dedup();
         assert_eq!(names.len(), tools.len());
         let edit = tools.iter().find(|t| t["name"] == "edit").unwrap().to_string();
-        for variant in ["InsertTrack", "SetFx", "Tempo", "SetTempo", "SetAutomation", "ShowAutomation", "InsertMarker", "Batch"] {
+        for variant in ["InsertTrack", "SetFx", "Tempo", "SetTempo", "SetAutomation", "ShowAutomation", "InsertMarker", "Batch", "NoteExpression", "release_velocity"] {
             assert!(edit.contains(variant), "the edit schema lacks {variant}");
         }
     }

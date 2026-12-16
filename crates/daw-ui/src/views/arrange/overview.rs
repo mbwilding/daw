@@ -174,7 +174,7 @@ mod tests {
     fn song_length_notes_use_a_visible_canvas_even_at_maximum_zoom() {
         let mut s = State::new();
         s.add_track();
-        let n = daw_core::Note { start: 400., length: 1., pitch: 60, velocity: 100, muted: false, channel: 0, id: 0 };
+        let n = daw_core::Note { start: 400., length: 1., pitch: 60, velocity: 100, release_velocity: 0, muted: false, channel: 0, id: 0 };
         s.project.tracks[0].items.push(Item::midi(0., 400., vec![n]));
         s.project.assign_item_ids();
         let key = format!("notes-{}", s.project.tracks[0].items[0].id.0);
@@ -201,7 +201,7 @@ mod tests {
         let parent = s.project.tracks[0].id;
         s.project.tracks[1].parent = Some(parent);
         s.project.tracks[2].parent = Some(parent);
-        let n = daw_core::Note { start: 12., length: 2., pitch: 60, velocity: 100, muted: false, channel: 0, id: 0 };
+        let n = daw_core::Note { start: 12., length: 2., pitch: 60, velocity: 100, release_velocity: 0, muted: false, channel: 0, id: 0 };
         s.project.tracks[1].items.push(Item::audio("sum.wav", 0., 32.));
         s.project.tracks[2].items.push(Item::midi(0., 32., vec![n]));
         s.project.assign_item_ids();
@@ -372,7 +372,7 @@ mod tests {
         s.project.tracks[1].parent = Some(parent);
         let child = &mut s.project.tracks[2];
         child.parent = Some(bus);
-        let n = daw_core::Note { start: 0., length: 1., pitch: 60, velocity: 100, muted: false, channel: 0, id: 0 };
+        let n = daw_core::Note { start: 0., length: 1., pitch: 60, velocity: 100, release_velocity: 0, muted: false, channel: 0, id: 0 };
         child.items.push(Item::midi(0., 2., vec![n, daw_core::Note { muted: true, ..n }]));
         child.items.push(Item::audio("sum.wav", 0., 1.));
         s.media.insert(std::sync::Arc::new(daw_media::Clip::from_planes("sum.wav", 48000, [vec![0.5; 48000], vec![0.; 48000]])));

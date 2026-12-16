@@ -460,6 +460,9 @@ pub struct Note {
     pub length: f64,
     pub pitch: u8,
     pub velocity: u8,
+    /// MIDI note-off velocity, from 0 to 127. Older projects sent zero.
+    #[serde(default, skip_serializing_if = "crate::serde_util::is_default")]
+    pub release_velocity: u8,
     /// Names the note for its per-note expression; 0 when it has none.
     #[serde(default, skip_serializing_if = "crate::serde_util::is_default")]
     pub id: u32,
@@ -3547,7 +3550,7 @@ mod loop_tests {
     }
 
     fn note(start: f64, length: f64) -> Note {
-        Note { start, length, pitch: 60, velocity: 100, id: 0, muted: false, channel: 0 }
+        Note { start, length, pitch: 60, velocity: 100, release_velocity: 0, id: 0, muted: false, channel: 0 }
     }
 
     /// A two-second file placed at one second.

@@ -338,10 +338,10 @@ pub fn midi(s: &mut State) {
     let mut notes = Vec::new();
     for (bar, chord) in chords.iter().enumerate() {
         for (k, &p) in chord.iter().enumerate() {
-            notes.push(daw_core::Note { start: bar as f64 * 2.0, length: 1.75, pitch: p, velocity: 70 + 15 * k as u8, id: 0, muted: false, channel: 0 });
+            notes.push(daw_core::Note { start: bar as f64 * 2.0, length: 1.75, pitch: p, velocity: 70 + 15 * k as u8, release_velocity: 0, id: 0, muted: false, channel: 0 });
         }
-        notes.push(daw_core::Note { start: bar as f64 * 2.0 + 0.5, length: 0.25, pitch: chord[2] + 12, velocity: 110, id: 0, muted: false, channel: 0 });
-        notes.push(daw_core::Note { start: bar as f64 * 2.0 + 1.0, length: 0.5, pitch: chord[1] + 12, velocity: 90, id: 0, muted: false, channel: 0 });
+        notes.push(daw_core::Note { start: bar as f64 * 2.0 + 0.5, length: 0.25, pitch: chord[2] + 12, velocity: 110, release_velocity: 0, id: 0, muted: false, channel: 0 });
+        notes.push(daw_core::Note { start: bar as f64 * 2.0 + 1.0, length: 0.5, pitch: chord[1] + 12, velocity: 90, release_velocity: 0, id: 0, muted: false, channel: 0 });
     }
     if let Some(r) = s.item
         && let Some(mut item) = s.item(r).cloned()

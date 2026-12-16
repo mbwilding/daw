@@ -89,7 +89,7 @@ fn take_envelopes_turn_down_pan_and_mute_the_take() {
 #[test]
 fn muted_notes_are_kept_but_not_played() {
     let clip = dc(0.0);
-    let note = |muted| daw_core::Note { start: 0.0, length: 2.0, pitch: 60, velocity: 110, id: 0, muted, channel: 0 };
+    let note = |muted| daw_core::Note { start: 0.0, length: 2.0, pitch: 60, velocity: 110, release_velocity: 0, id: 0, muted, channel: 0 };
     let mut p = one_item(Item::midi(0.0, 1.0, vec![note(true)]));
     p.tracks[0].fx.push(daw_core::FxSlot::instrument(daw_core::Instrument::Synthesizer(Default::default())));
     let loud = |p: &Project| daw_engine::render(p, RATE, &Default::default(), |_: &Path| Some(clip.clone()), |_| {})[..RATE as usize].iter().fold(0.0f32, |m, s| m.max(s.abs()));
@@ -137,7 +137,7 @@ fn an_items_start_dragged_back_past_its_source_is_quiet_or_loops_round() {
 #[test]
 fn a_looped_midi_item_sounds_in_every_pass() {
     let clip = dc(0.0);
-    let note = daw_core::Note { start: 0.0, length: 0.5, pitch: 60, velocity: 110, id: 0, muted: false, channel: 0 };
+    let note = daw_core::Note { start: 0.0, length: 0.5, pitch: 60, velocity: 110, release_velocity: 0, id: 0, muted: false, channel: 0 };
     let mut item = Item::midi(0.0, 1.0, vec![note]);
     item.set_looped(true, &daw_core::Tempo::default());
     item.trim_end(3.0, &daw_core::Tempo::default());

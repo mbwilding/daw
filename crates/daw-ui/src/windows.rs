@@ -513,6 +513,10 @@ fn close_request_at<const K: usize>(s: &mut State, _: &mut Tx) -> CloseResponse 
 
 /// A window gone some other way, as when the app quits, stays floating in the settings.
 fn closed_at<const K: usize>(s: &mut State, _: &mut Tx) {
+    if Panel::ALL[K] == Panel::Midi {
+        crate::views::piano::expression::stop(s);
+        if matches!(s.ask.as_ref().map(|a| &a.what), Some(crate::views::midi_extras::AskFor::TuneNotes)) { s.ask = None; }
+    }
     s.dismiss_panel_picker(Panel::ALL[K]);
     s.windows.retain(|(q, _)| *q != Panel::ALL[K]);
 }
@@ -580,6 +584,7 @@ pub fn window_view(s: &State, cx: &mut Cx<State>, p: Panel) -> El {
     let owner = chain.map(|w| w.owner);
     let ui = owner.map_or(&s.fx_ui, |o| s.chain_editor(o));
     crate::views::typing::mirror(ui.typing.as_ref());
+    if let Some([_, height]) = cx.layout_size("piano-body") { s.piano.expression.room.set(height); }
     if let Some(size) = cx.layout_size("piano-grid") {
         s.lives.piano_size.set(size);
     }
@@ -644,7 +649,9 @@ pub fn window_view(s: &State, cx: &mut Cx<State>, p: Panel) -> El {
         let size = (w, if full { h } else { h - 39. });
         crate::views::fx_picker::view(s, f, size).modal_scope("panel-content")
     });
-    let content = col().key("panel-content").grow(1.0).min_h(0.0).child(body).children(picker);
+    let tune = s.ask.as_ref().filter(|a| p == Panel::Midi && matches!(a.what, crate::views::midi_extras::AskFor::TuneNotes))
+        .map(|a| crate::views::midi_extras::ask_view(a).modal_scope("panel-content"));
+    let content = col().key("panel-content").grow(1.0).min_h(0.0).child(body).children(picker).children(tune);
     el().key("root").w_full().h_full().fill(BG()).child(col().w_full().h_full().children((!full).then_some(bar)).children((!full).then(kit::hairline)).child(content))
         .on_window_focus(move |s: &mut State, focused, _| { if focused && let Some(o) = owner { s.activate_chain(o); } })
 }

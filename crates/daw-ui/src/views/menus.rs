@@ -41,6 +41,7 @@ impl Sources {
         receive(&mut self.recent, &mut self.missing);
     }
 
+    pub(super) fn midi_outputs(&self) -> &[String] { &self.names.ports }
     pub fn templates(&self) -> &[String] { &self.names.templates }
 }
 
@@ -884,6 +885,7 @@ pub enum Cmd {
     /// Turn a track's send to its folder or the master on or off with `None`, or an output pair.
     Output(Option<u16>),
     MasterOutput(u16),
+    MpePort { input: bool, name: String, range: Option<u8> },
     ProjectMasterOutputs,
     DefaultMasterOutput(u16),
     Palette(Option<String>),
@@ -1673,6 +1675,21 @@ impl Cmd {
             p if p.starts_with("palette-") => Cmd::Palette(Some(p[8..].to_string())),
             o if o.starts_with("output-") => Cmd::Output(Some(o[7..].parse().ok()?)),
             o if o.starts_with("master-out-") => Cmd::MasterOutput(o[11..].parse().ok()?),
+            id if id.starts_with("mpe:") => {
+                let mut parts = id.strip_prefix("mpe:")?.splitn(3, ':');
+                let input = match parts.next()? { "in" => true, "out" => false, _ => return None };
+                let r = parts.next()?;
+                let name = parts.next()?.to_string();
+                let range = if r == "default" && !name.is_empty() {
+                    None
+                } else {
+                    let n = r.parse::<u8>().ok()?;
+                    let valid = if input { 0..=48 } else { 1..=96 };
+                    if !valid.contains(&n) { return None; }
+                    Some(n)
+                };
+                Cmd::MpePort { input, name, range }
+            }
             "project-master-outputs" => Cmd::ProjectMasterOutputs,
             o if o.starts_with("default-master-out-") => Cmd::DefaultMasterOutput(o.strip_prefix("default-master-out-")?.parse().ok()?),
             "auto-override-off" => Cmd::AutoOverride(None),
@@ -1914,6 +1931,23 @@ pub fn run(s: &mut State, cmd: Cmd) -> Ran {
         }
         Cmd::DriverPanel => s.open_driver_panel(),
         Cmd::MasterOutput(k) => s.toggle_master_output(k),
+        Cmd::MpePort { input, name, range } => {
+            if s.is_recording() {
+                s.notice = Some("Stop recording before changing MPE settings".into());
+            } else {
+                let ports = &mut s.settings.mpe;
+                let (default, overrides) = if input { (&mut ports.input, &mut ports.inputs) } else { (&mut ports.output, &mut ports.outputs) };
+                if name.is_empty() {
+                    if let Some(value) = range { *default = value; }
+                } else if let Some(value) = range {
+                    overrides.insert(name, value);
+                } else {
+                    overrides.remove(&name);
+                }
+                s.sync_mpe_ports();
+                s.save_settings();
+            }
+        }
         Cmd::ProjectMasterOutputs => {
             s.settings.use_project_master_outputs ^= true;
             s.save_settings();

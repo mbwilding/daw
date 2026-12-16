@@ -87,9 +87,9 @@ pub fn read(bytes: &[u8], stem: &str) -> Result<Smf, String> {
                     let ch = channel.as_int();
                     match message {
                         MidiMessage::NoteOn { key, vel } if vel.as_int() > 0 => held.entry((ch, key.as_int())).or_default().push_back((tick, vel.as_int())),
-                        MidiMessage::NoteOn { key, .. } | MidiMessage::NoteOff { key, .. } => {
+                        MidiMessage::NoteOn { key, vel } | MidiMessage::NoteOff { key, vel } => {
                             if let Some((on, velocity)) = held.get_mut(&(ch, key.as_int())).and_then(VecDeque::pop_front) {
-                                chans.entry(ch).or_default().0.push(Note { start: beat(on), length: beat(tick - on), pitch: key.as_int(), velocity, id: 0, muted: false, channel: ch });
+                                chans.entry(ch).or_default().0.push(Note { start: beat(on), length: beat(tick - on), pitch: key.as_int(), velocity, release_velocity: vel.as_int(), id: 0, muted: false, channel: ch });
                             }
                         }
                         MidiMessage::Controller { controller, value } => chans.entry(ch).or_default().1.push(Cc { channel: ch, ..Cc::new(beat(tick), controller.as_int(), value.as_int()) }),
@@ -102,7 +102,7 @@ pub fn read(bytes: &[u8], stem: &str) -> Result<Smf, String> {
         }
         for ((ch, pitch), ons) in held {
             for (on, velocity) in ons {
-                chans.entry(ch).or_default().0.push(Note { start: beat(on), length: beat(tick - on), pitch, velocity, id: 0, muted: false, channel: ch });
+                chans.entry(ch).or_default().0.push(Note { start: beat(on), length: beat(tick - on), pitch, velocity, release_velocity: 0, id: 0, muted: false, channel: ch });
             }
         }
         end = end.max(tick);
@@ -325,7 +325,7 @@ fn track_events(track: &crate::Track, map: &crate::TempoMap, ticks: &dyn Fn(f64)
             let Some(on) = ticks(a).filter(|_| b > a) else { continue };
             let off = ticks(b).unwrap_or(end).max(on);
             out.push((on, 6, vec![0x90 | ch, n.pitch & 0x7F, n.velocity.clamp(1, 127)]));
-            out.push((off, 4, vec![0x80 | ch, n.pitch & 0x7F, 0]));
+            out.push((off, 4, vec![0x80 | ch, n.pitch & 0x7F, n.release_velocity.min(127)]));
         }
         let cc = item.played_cc(map);
         let cc = cc.as_ref();
@@ -415,7 +415,7 @@ pub fn export_item(item: &crate::Item, project: &crate::Project) -> Result<Vec<u
         let Some(ch) = item.midi_channel.map(n.channel) else { continue };
         let (on, off) = (tick(n.start.max(origin)), tick((n.start + n.length).min(origin + length)));
         ev.push((on, 6, vec![0x90 | ch, n.pitch & 0x7F, n.velocity.clamp(1, 127)]));
-        ev.push((off.max(on), 4, vec![0x80 | ch, n.pitch & 0x7F, 0]));
+        ev.push((off.max(on), 4, vec![0x80 | ch, n.pitch & 0x7F, n.release_velocity.min(127)]));
     }
     let cc = item.played_cc(&project.tempo);
     let cc = cc.as_ref();
@@ -470,7 +470,7 @@ mod tests {
         let mut t = p.new_track();
         t.name = "Lead".into();
         t.note_names = vec![crate::note_names::NoteName::note(None, 60, "Middle"), crate::note_names::NoteName::cc(Some(1), 74, "Cutoff")];
-        let notes = vec![Note { start: 0.0, length: 1.0, pitch: 60, velocity: 100, id: 0, muted: false, channel: 1 }, Note { start: 1.0, length: 1.0, pitch: 62, velocity: 90, id: 0, muted: false, channel: 1 }];
+        let notes = vec![Note { start: 0.0, length: 1.0, pitch: 60, velocity: 100, release_velocity: 71, id: 0, muted: false, channel: 1 }, Note { start: 1.0, length: 1.0, pitch: 62, velocity: 90, release_velocity: 0, id: 0, muted: false, channel: 1 }];
         let mut item = crate::Item::midi(0.0, 2.0, notes);
         if let Some(crate::Source::Midi { text, cc, .. }) = item.takes.first_mut().map(|t| &mut t.source) {
             *text = vec![TextEvent::new(0.0, TextKind::Lyric, "Hel-"), TextEvent::new(1.0, TextKind::Lyric, "lo"), TextEvent::new(0.5, TextKind::Cue, "Breath")];
@@ -491,6 +491,7 @@ mod tests {
         assert_eq!(smf.markers, [(1.0, "Verse".to_string())], "markers go in the conductor track");
         let part = &smf.parts[0];
         assert_eq!(part.name, "Lead");
+        assert_eq!(part.notes[0].release_velocity, 71);
         assert_eq!(part.channel, 1);
         assert_eq!(part.notes.iter().map(|n| (n.start, n.pitch, n.channel)).collect::<Vec<_>>(), [(0.0, 60, 1), (1.0, 62, 1)]);
         assert_eq!(part.names, p.tracks[0].note_names);
@@ -553,7 +554,7 @@ mod tests {
         let names: Vec<&str> = smf.parts.iter().map(|p| p.name.as_str()).collect();
         assert_eq!(names, ["Piano", "song ch 3", "song ch 10"]);
         let p = &smf.parts[0];
-        assert_eq!(p.notes, [Note { start: 0.0, length: 1.0, pitch: 60, velocity: 100, id: 0, muted: false, channel: 0 }, Note { start: 1.5, length: 0.5, pitch: 64, velocity: 90, id: 0, muted: false, channel: 0 }]);
+        assert_eq!(p.notes, [Note { start: 0.0, length: 1.0, pitch: 60, velocity: 100, release_velocity: 0, id: 0, muted: false, channel: 0 }, Note { start: 1.5, length: 0.5, pitch: 64, velocity: 90, release_velocity: 0, id: 0, muted: false, channel: 0 }]);
         assert_eq!(p.cc, [Cc::new(0.0, 64, 127)]);
         assert_eq!(smf.parts[1].cc, [Cc { channel: 2, ..Cc::new(0.25, Cc::PITCH_BEND, 0x60) }]);
         assert_eq!(smf.parts[2].notes[0].channel, 9, "notes keep their channel");

@@ -200,13 +200,47 @@ fn project_defaults(s: &State) -> Vec<Row> {
     ]
 }
 
+impl State {
+    pub(crate) fn sync_mpe_ports(&mut self) {
+        if let Some(engine) = self.engine.as_mut() { engine.set_mpe_ports(&self.settings.mpe); }
+    }
+}
+
+fn mpe_rows(s: &State, input: bool, rows: &mut Vec<Row>) {
+    use std::collections::BTreeSet;
+    let mpe = &s.settings.mpe;
+    let (key, direction, fallback, overrides, names) = if input {
+        ("in", "input", mpe.input, &mpe.inputs, s.engine.as_ref().map_or(&[][..], |e| e.midi_inputs()))
+    } else {
+        ("out", "output", mpe.output, &mpe.outputs, s.menu_sources.midi_outputs())
+    };
+    let label = |n| if n == 0 { "Standard MIDI (MPE off)".into() } else { format!("MPE +/-{n} semitones") };
+    let devices = names.iter().chain(overrides.keys()).map(String::as_str).filter(|n| !n.is_empty()).collect::<BTreeSet<_>>();
+    for name in std::iter::once("").chain(devices) {
+        let title = if name.is_empty() { format!("MPE {direction} pitch bend range") } else { format!("MPE {direction} - {name}") };
+        let selected = if name.is_empty() { Some(fallback) } else { overrides.get(name).copied() };
+        let id = |value: &str| format!("mpe:{key}:{value}:{name}");
+        let mut options = Vec::new();
+        if !name.is_empty() { options.push((id("default"), format!("Default ({})", label(fallback)))); }
+        for n in [0u8, 1, 2, 3, 4, 5, 7, 12, 24, 36, 48, 96] {
+            if (input && n > 48) || (!input && n == 0) { continue; }
+            options.push((id(&n.to_string()), label(n)));
+        }
+        let selected_id = selected.map_or_else(|| id("default"), |n| id(&n.to_string()));
+        if let Some(n) = selected && !options.iter().any(|(k, _)| k == &selected_id) {
+            options.push((selected_id.clone(), label(n)));
+        }
+        rows.push(choice(&title, PopupMenu::picker(options, &selected_id)).enabled(!s.is_recording()));
+    }
+}
+
 fn audio(s: &State) -> Vec<Row> {
     let defaults = s.default_master_outputs();
     let pairs = (0..s.out_pairs() as u16).fold(PopupMenu::new(), |menu, pair| {
         menu.item(PopupItem::new(format!("default-master-out-{pair}"), s.pair_detail(pair))
             .checked(defaults.iter().any(|o| o.pair == pair)))
     });
-    vec![
+    let mut rows = vec![
         Row::Group("Device"),
         button("audio-settings", "Audio device settings…"),
         choice("Default master outputs", pairs).enabled(!s.port_keys.0.is_empty()),
@@ -225,7 +259,12 @@ fn audio(s: &State) -> Vec<Row> {
         toggle("seek-click-items", "Media items", s.settings.seek_on_click.items),
         toggle("seek-click-tracks", "Empty areas of tracks", s.settings.seek_on_click.tracks),
         toggle("seek-click-below", "Empty area below tracks", s.settings.seek_on_click.below),
-    ]
+        Row::Group("MIDI polyphonic expression"),
+        Row::Note("Match the pitch bend range on your controller and external instrument. Channel 1 controls all notes. Channels 2 to 16 carry individual notes."),
+    ];
+    mpe_rows(s, true, &mut rows);
+    mpe_rows(s, false, &mut rows);
+    rows
 }
 
 fn recording(s: &State) -> Vec<Row> {
@@ -692,6 +731,7 @@ impl State {
                 was.sizes = std::mem::take(&mut self.settings.sizes);
                 let unregister = registered && was.leave_daw_files;
                 self.settings = was;
+                self.sync_mpe_ports();
                 if rescan { self.plugin_folders_changed(); }
                 if unregister || (!registered && !self.settings.leave_daw_files) {
                     self.settings.leave_daw_files = !self.settings.leave_daw_files;
@@ -789,6 +829,7 @@ fn matches(page: &Page, group: &str, row: &Row, query: &str) -> bool {
         Row::Toggle { id, .. } if id == "clean-recovery" => "clean up cleanup autosave duplicates restore files",
         Row::Toggle { id, .. } if id.starts_with("backup-") => "history backup previous copies",
         Row::Toggle { id, .. } if id == "project-master-outputs" => "global device routing import override",
+        Row::Choice { title, .. } if title.starts_with("MPE ") => "per note pitch bend range device controller slide pressure timbre",
         Row::Choice { title, .. } if title == "Default master outputs" => "remember hardware routing speakers headphones pairs new project",
         Row::Choice { title, .. } if title == "Versions to keep per project" => "history retention limit timestamp backups",
         Row::Button { id, .. } if id.starts_with("backup-") => "backup directory path location",
@@ -976,6 +1017,8 @@ fn row_el(s: &State, fields: &[(String, TextEdit)], r: Row, n: usize) -> Option<
             };
             let key = match title.as_str() {
                 "Versions to keep per project" => "pref-backup-keep".to_owned(),
+                "MPE input pitch bend range" => "pref-mpe-input".to_owned(),
+                "MPE output pitch bend range" => "pref-mpe-output".to_owned(),
                 "Default master outputs" => "pref-default-master".to_owned(),
                 "Master outputs" => "pref-project-master".to_owned(),
                 "FX chain width" => "pref-fx-width".to_owned(),
@@ -1210,7 +1253,7 @@ mod tests {
             }};
         }
         let queries = coverage! {
-            plugin_folders => "vst3 paths",
+            mpe => "mpe input pitch", plugin_folders => "vst3 paths",
             audio => "audio device", input_ports => "input names", output_ports => "output names",
             master_output_pairs => "default master outputs", use_project_master_outputs => "saved project master outputs",
             collab => "host session", default_track_fx => "default fx chain", record => "guitar timing",
@@ -1295,6 +1338,31 @@ mod tests {
         let escape = KeyEvent { key: Key::Escape, mods: Default::default() };
         assert!(crate::app::on_key_capture(&mut rt.state, &escape, &mut Tx::default()));
         assert!(rt.state.settings_search.is_none() && rt.state.actions.is_none());
+    }
+
+    #[test]
+    fn mpe_preferences_change_device_ranges_independently() {
+        let spec = rune_ui::AppSpec::new("daw", (1600., 960.), State::new, crate::app::view);
+        let mut rt = rune_ui::App::new(spec).in_window_popup_menus(true).on_popup_menu(crate::popup::open)
+            .headless_runtime((1600., 960.), rune_ui::Env::new(true, 1.));
+        menus::pick(&mut rt.state, "settings-search", &mut Tx::default());
+        rt.state.settings_search.as_mut().unwrap().query = TextEdit::new("mpe bend");
+        let mut t = 0.2;
+        rt.frame(t);
+        for (key, id) in [("pref-mpe-input", "popup-item-mpe:in:12:"), ("pref-mpe-output", "popup-item-mpe:out:24:")] {
+            crate::cursor::click_with(&mut rt, key, Default::default(), &mut t);
+            rt.frame(t + 0.05);
+            crate::cursor::click_with(&mut rt, id, Default::default(), &mut t);
+        }
+        cmd(&mut rt.state, "mpe:in:0:Keyboard:1");
+        let ports = &rt.state.settings.mpe;
+        assert_eq!(ports.input_range("Keyboard:1"), 0);
+        assert_eq!(ports.recording_range(daw_core::midi_port_key("Keyboard:1")), 0);
+        assert_eq!(ports.input_range("Other"), 12);
+        assert_eq!(ports.output_range("Keyboard:1"), 24);
+        cmd(&mut rt.state, "mpe:in:default:Keyboard:1");
+        assert_eq!(rt.state.settings.mpe.input_range("Keyboard:1"), 12);
+        assert!(!rt.state.history.dirty());
     }
 
     #[test]

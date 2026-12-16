@@ -49,6 +49,8 @@ pub struct Lead {
 /// A MIDI message for live tracks, or for one track when `track` isn't zero.
 #[derive(Clone, Copy, Debug)]
 pub struct LiveMidi {
+    /// Physical member pitch range. Zero selects ordinary MIDI.
+    pub range: u8,
     pub track: u64,
     /// The input port it came in on, as [`daw_core::midi_port_key`], or 0 from the app.
     pub port: u32,
@@ -1358,7 +1360,7 @@ impl Processor {
 
     fn send_out(&mut self, (port, channel): (u8, u8), at: usize, message: [u8; 3]) {
         let status = if message[0] >= 0xF0 { message[0] } else { (message[0] & 0xF0) | (channel & 0x0F) };
-        let _ = self.midi_out.push(OutMidi { port, clock: self.clock + at as i64, message: [status, message[1], message[2]] });
+        let _ = self.midi_out.push(OutMidi::routed(port, self.clock + at as i64, message, status));
     }
 
     /// Dry capture goes directly from the input callback to disk. Keep any path
@@ -1478,6 +1480,7 @@ impl Processor {
             if record && m.track == 0 && matches!(kind, 0x80 | 0x90 | 0xB0 | 0xD0 | 0xE0) {
                 let _ = self.midi_rec.push((self.pos, m.port, m.message));
             }
+            let message = daw_core::expression::device_input(m.message, m.range);
             for i in 0..self.graph.nodes.len() {
                 let node = &mut self.graph.nodes[i];
                 if !(if m.track == 0 { node.live.is_some_and(|f| daw_core::project::hears(f, m.port, m.message[0])) } else { node.track.0 == m.track }) {
@@ -1485,10 +1488,11 @@ impl Processor {
                 }
                 if node.events.len() < node.events.capacity() {
                     self.idle = Idle::default();
-                    node.events.push(daw_host::Event { frame: 0, data: m.message });
+                    node.events.push(daw_host::Event { frame: 0, data: message });
                 }
                 if let Some(out) = node.out {
-                    self.send_out(out, 0, m.message);
+                    let channel = if m.range > 0 && message[0] & 15 != 0 { message[0] & 15 } else { out.1 };
+                    self.send_out((out.0, channel), 0, message);
                 }
             }
         }
@@ -2295,14 +2299,14 @@ impl Processor {
                     match e.sysex_start() {
                         Some(at) => crate::midi_out::push_sysex(&mut self.midi_out, port, clock + e.frame as i64, daw_host::sysex_at(&node.sent_sysex, at)),
                         None => {
-                            let _ = self.midi_out.push(OutMidi { port, clock: clock + e.frame as i64, message: [status(e.data[0]), e.data[1], e.data[2]] });
+                            let _ = self.midi_out.push(OutMidi::routed(port, clock + e.frame as i64, e.data, status(e.data[0])));
                         }
                     }
                 }
             } else if playing {
                 for e in crate::graph::window(&node.midi, pos, end) {
                     let at = span.frame(e.frame as f64).min(n - 1) as i64;
-                    let _ = self.midi_out.push(OutMidi { port, clock: clock + at, message: [status(e.message[0]), e.message[1], e.message[2]] });
+                    let _ = self.midi_out.push(OutMidi::routed(port, clock + at, e.message, status(e.message[0])));
                 }
             }
         }

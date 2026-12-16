@@ -90,6 +90,8 @@ pub struct Engine {
     midi_taken: Vec<(i64, u32, [u8; 3])>,
     midi_ports: Vec<midir::MidiInputConnection<()>>,
     midi_names: Vec<String>,
+    mpe: daw_core::settings::MpePorts,
+    input_ranges: Vec<Arc<std::sync::atomic::AtomicU8>>,
     /// Inputs control surfaces hold, which tracks don't hear.
     midi_skip: Vec<String>,
     midi_out: Option<midi_out::Sender>,
@@ -361,6 +363,8 @@ fn parts(project: &Project, info: DeviceInfo) -> Parts {
         midi_taken: Vec::new(),
         midi_ports: Vec::new(),
         midi_names: Vec::new(),
+        mpe: Default::default(),
+        input_ranges: Vec::new(),
         midi_skip: Vec::new(),
         midi_out: None,
         midi_out_ring: Some(out_rx),
@@ -1410,6 +1414,8 @@ impl Engine {
             let controllers = self.controllers.clone();
             let shared = self.shared.clone();
             let port_key = daw_core::midi_port_key(&name);
+            let range = Arc::new(std::sync::atomic::AtomicU8::new(self.mpe.input_range(&name)));
+            let input_range = range.clone();
             let connected = input.connect(
                 &port,
                 "daw-in",
@@ -1431,10 +1437,11 @@ impl Engine {
                     {
                         let _ = c.push(m);
                     }
-                    if let [status, a, b, ..] = *bytes
+                    // Channel pressure has only one data byte.
+                    if let Some(message) = message.filter(|m| bytes.len() >= 3 || m[0] & 0xF0 == 0xD0)
                         && let Ok(mut r) = ring.lock()
                     {
-                        let _ = r.push(LiveMidi { track: 0, port: port_key, message: [status, a, b] });
+                        let _ = r.push(LiveMidi { range: input_range.load(Ordering::Relaxed), track: 0, port: port_key, message });
                         shared.fresh.store(true, Ordering::Release);
                     }
                 },
@@ -1443,8 +1450,18 @@ impl Engine {
             if let Ok(c) = connected {
                 self.midi_ports.push(c);
                 self.midi_names.push(name);
+                self.input_ranges.push(range);
             }
         }
+    }
+
+    /// Update already-open ports without reconnecting devices.
+    pub fn set_mpe_ports(&mut self, ports: &daw_core::settings::MpePorts) {
+        self.mpe.clone_from(ports);
+        for (name, range) in self.midi_names.iter().zip(&self.input_ranges) {
+            range.store(ports.input_range(name), Ordering::Relaxed);
+        }
+        if let Some(sender) = self.midi_out.as_mut() { sender.configure(ports); }
     }
 
     /// MIDI output ports a track can send to.
@@ -1468,6 +1485,7 @@ impl Engine {
         while k < self.midi_names.len() {
             if skip.contains(&self.midi_names[k]) {
                 self.midi_names.remove(k);
+                self.input_ranges.remove(k);
                 self.midi_ports.remove(k);
             } else {
                 k += 1;
@@ -1503,7 +1521,7 @@ impl Engine {
     /// Play a MIDI message on one track's instrument, as the piano roll's keys do.
     pub fn send_midi(&self, track: daw_core::TrackId, message: [u8; 3]) {
         if let Ok(mut r) = self.midi_in.lock() {
-            let _ = r.push(LiveMidi { track: track.0, port: 0, message });
+            let _ = r.push(LiveMidi { range: 48, track: track.0, port: 0, message });
         }
     }
 
@@ -2790,7 +2808,7 @@ mod tests {
 
     #[test]
     fn the_compared_track_or_effect_is_tapped_for_the_eq_and_nothing_else() {
-        let note = daw_core::Note { start: 0.0, length: 8.0, pitch: 69, velocity: 100, id: 0, muted: false, channel: 0 };
+        let note = daw_core::Note { start: 0.0, length: 8.0, pitch: 69, velocity: 100, release_velocity: 0, id: 0, muted: false, channel: 0 };
         let mut p = Project { metronome: false, ..Default::default() };
         for playing in [true, false] {
             let mut t = p.new_track();
@@ -2824,7 +2842,7 @@ mod tests {
 
     #[test]
     fn turning_a_synth_dial_changes_the_running_engine_without_building_the_graph() {
-        let note = daw_core::Note { start: 0.0, length: 8.0, pitch: 69, velocity: 100, id: 0, muted: false, channel: 0 };
+        let note = daw_core::Note { start: 0.0, length: 8.0, pitch: 69, velocity: 100, release_velocity: 0, id: 0, muted: false, channel: 0 };
         let mut p = Project { metronome: false, ..Default::default() };
         let mut t = p.new_track();
         t.fx.push(daw_core::FxSlot::instrument(daw_core::Instrument::Synthesizer(Default::default())));
@@ -3459,7 +3477,7 @@ mod tests {
     #[test]
     fn a_watched_synth_reports_its_mixer_meters() {
         use daw_core::synthesizer::{BUS_STRIP, MUTE, strip_switch};
-        let note = daw_core::Note { start: 0.0, length: 8.0, pitch: 69, velocity: 100, id: 0, muted: false, channel: 0 };
+        let note = daw_core::Note { start: 0.0, length: 8.0, pitch: 69, velocity: 100, release_velocity: 0, id: 0, muted: false, channel: 0 };
         let mut p = Project { metronome: false, ..Default::default() };
         let mut t = p.new_track();
         t.fx.push(daw_core::FxSlot::instrument(daw_core::Instrument::Synthesizer(Default::default())));
@@ -3492,7 +3510,7 @@ mod tests {
 
     #[test]
     fn oscillators_come_and_go_while_a_note_plays_without_the_audio_thread_allocating() {
-        let note = daw_core::Note { start: 0.0, length: 8.0, pitch: 57, velocity: 100, id: 0, muted: false, channel: 0 };
+        let note = daw_core::Note { start: 0.0, length: 8.0, pitch: 57, velocity: 100, release_velocity: 0, id: 0, muted: false, channel: 0 };
         let mut p = Project { metronome: false, ..Default::default() };
         let mut t = p.new_track();
         let mut syn = daw_core::Synthesizer::default();
@@ -4112,7 +4130,7 @@ mod stream_tests {
         engine.play();
         run(&mut proc, 480);
         assert!(peak(&run(&mut proc, 480)) == 0.0);
-        engine.midi_in.lock().unwrap().push(LiveMidi { track: 0, port: 0, message: [0x90, 69, 100] }).unwrap();
+        engine.midi_in.lock().unwrap().push(LiveMidi { range: 48, track: 0, port: 0, message: [0x90, 69, 100] }).unwrap();
         run(&mut proc, 9_600)
     }
 
@@ -4168,7 +4186,7 @@ mod stream_tests {
         tape.items.push(item);
         let mut synth = p.new_track();
         synth.fx.push(daw_core::FxSlot::instrument(daw_core::Instrument::Synthesizer(Default::default())));
-        let notes = (0..8).map(|k| daw_core::Note { start: k as f64, length: 0.2, pitch: 81, velocity: 127, id: k, muted: false, channel: 0 }).collect();
+        let notes = (0..8).map(|k| daw_core::Note { start: k as f64, length: 0.2, pitch: 81, velocity: 127, release_velocity: 0, id: k, muted: false, channel: 0 }).collect();
         synth.items.push(daw_core::Item::midi(0.0, 8.0, notes));
         let ids = [plain.id, kept.id, tape.id, synth.id];
         p.tracks.extend([plain, kept, tape, synth]);
@@ -4226,7 +4244,7 @@ mod stream_tests {
         let mut p = Project { metronome: false, ..Default::default() };
         let mut t = p.new_track();
         t.fx.push(daw_core::FxSlot::instrument(daw_core::Instrument::Synthesizer(Default::default())));
-        let note = daw_core::Note { start: 1.0, length: 1.0, pitch: 69, velocity: 100, id: 0, muted: false, channel: 0 };
+        let note = daw_core::Note { start: 1.0, length: 1.0, pitch: 69, velocity: 100, release_velocity: 0, id: 0, muted: false, channel: 0 };
         t.items.push(daw_core::Item::midi(0.0, 4.0, vec![note]));
         p.tracks.push(t);
         let (mut engine, mut proc) = Engine::offline(&p, 48_000);
@@ -4241,7 +4259,7 @@ mod stream_tests {
 
     #[test]
     fn instruments_are_effects_that_add_to_what_reaches_them() {
-        let note = daw_core::Note { start: 0.0, length: 2.0, pitch: 69, velocity: 100, id: 0, muted: false, channel: 0 };
+        let note = daw_core::Note { start: 0.0, length: 2.0, pitch: 69, velocity: 100, release_velocity: 0, id: 0, muted: false, channel: 0 };
         let level = |count: usize, bypass_first: bool| {
             let mut p = Project { metronome: false, ..Default::default() };
             let mut t = p.new_track();
@@ -4270,7 +4288,7 @@ mod stream_tests {
         let mut p = Project { metronome: false, ..Default::default() };
         let mut t = p.new_track();
         t.midi_out = Some(daw_core::MidiOut { port: "Synth".into(), channel: 2 });
-        let note = daw_core::Note { start: 1.0, length: 1.0, pitch: 60, velocity: 100, id: 0, muted: false, channel: 0 };
+        let note = daw_core::Note { start: 1.0, length: 1.0, pitch: 60, velocity: 100, release_velocity: 0, id: 0, muted: false, channel: 0 };
         t.items.push(daw_core::Item::midi(0.0, 4.0, vec![note]));
         p.tracks.push(t);
         let (mut engine, mut proc) = Engine::offline(&p, 48_000);
@@ -4283,7 +4301,7 @@ mod stream_tests {
         engine.stop();
         run(&mut proc, 64);
         let sent: Vec<_> = std::iter::from_fn(|| ring.pop().ok()).collect();
-        let at = |clock: i64, message: [u8; 3]| midi_out::OutMidi { port: 1, clock, message };
+        let at = |clock: i64, message: [u8; 3]| midi_out::OutMidi { port: 1, clock, message, member_bend: false };
         assert_eq!(sent, vec![at(1000 + 24_000, [0x92, 60, 100]), at(1000 + 48_000, [0xB2, 123, 0]), at(1000 + 48_000, [0xB2, 64, 0])]);
     }
 
@@ -4337,7 +4355,7 @@ mod stream_tests {
         let mut p = Project { metronome: false, ..Default::default() };
         let mut t = p.new_track();
         t.midi_out = Some(daw_core::MidiOut { port: "Synth".into(), channel: 0 });
-        t.items.push(daw_core::Item::midi(0.0, 4.0, vec![daw_core::Note { start: 0.5, length: 1.0, pitch: 60, velocity: 100, id: 0, muted: false, channel: 0 }]));
+        t.items.push(daw_core::Item::midi(0.0, 4.0, vec![daw_core::Note { start: 0.5, length: 1.0, pitch: 60, velocity: 100, release_velocity: 0, id: 0, muted: false, channel: 0 }]));
         t.fx.push(daw_core::FxSlot::plugin(&info.name, daw_core::PluginFormat::Js, info.reference()));
         p.tracks.push(t);
         let (mut engine, mut proc) = Engine::offline(&p, 48_000);
@@ -4374,9 +4392,9 @@ mod stream_tests {
         engine.seek(1.0);
         engine.play();
         run(&mut proc, 480);
-        engine.midi_in.lock().unwrap().push(LiveMidi { track: 0, port: 0, message: [0x90, 60, 100] }).unwrap();
+        engine.midi_in.lock().unwrap().push(LiveMidi { range: 48, track: 0, port: 0, message: [0x90, 60, 100] }).unwrap();
         assert!(peak(&run(&mut proc, 4800)) > 0.05);
-        engine.midi_in.lock().unwrap().push(LiveMidi { track: 0, port: 0, message: [0x80, 60, 0] }).unwrap();
+        engine.midi_in.lock().unwrap().push(LiveMidi { range: 48, track: 0, port: 0, message: [0x80, 60, 0] }).unwrap();
         run(&mut proc, 64);
         engine.poll();
         assert_eq!(engine.take_midi(), vec![(48_480, 0, [0x90, 60, 100]), (48_000 + 480 + 4800, 0, [0x80, 60, 0])]);
@@ -4397,9 +4415,9 @@ mod stream_tests {
         run(&mut proc, 480);
         let keys = daw_core::midi_port_key("Keys");
         let mut heard = |port: u32, status: u8| {
-            engine.midi_in.lock().unwrap().push(LiveMidi { track: 0, port, message: [status, 60, 100] }).unwrap();
+            engine.midi_in.lock().unwrap().push(LiveMidi { range: 48, track: 0, port, message: [status, 60, 100] }).unwrap();
             let loud = peak(&run(&mut proc, 4800)) > 0.05;
-            engine.midi_in.lock().unwrap().push(LiveMidi { track: 0, port, message: [status - 0x10, 60, 0] }).unwrap();
+            engine.midi_in.lock().unwrap().push(LiveMidi { range: 48, track: 0, port, message: [status - 0x10, 60, 0] }).unwrap();
             run(&mut proc, 24_000);
             loud
         };

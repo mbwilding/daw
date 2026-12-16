@@ -2711,7 +2711,7 @@ fn midi(c: &Chunk, cx: &Cx) -> Option<Midi> {
                     0x90 if b > 0 => held.entry(key).or_default().push_back((tick, b & 0x7F, muted)),
                     0x80 | 0x90 => {
                         if let Some((on, velocity, muted)) = held.get_mut(&key).and_then(VecDeque::pop_front) {
-                            notes.push(Note { start: on as f64 / per_qn, length: (tick - on) as f64 / per_qn, pitch: key.1, velocity, id: 0, muted, channel });
+                            notes.push(Note { start: on as f64 / per_qn, length: (tick - on) as f64 / per_qn, pitch: key.1, velocity, release_velocity: b & 0x7f, id: 0, muted, channel });
                         }
                     }
                     _ if muted => {}
@@ -2734,7 +2734,7 @@ fn midi(c: &Chunk, cx: &Cx) -> Option<Midi> {
     }
     for ((channel, pitch), queue) in held {
         for (on, velocity, muted) in queue {
-            notes.push(Note { start: on as f64 / per_qn, length: (tick - on) as f64 / per_qn, pitch, velocity, id: 0, muted, channel });
+            notes.push(Note { start: on as f64 / per_qn, length: (tick - on) as f64 / per_qn, pitch, velocity, release_velocity: 0, id: 0, muted, channel });
         }
     }
     notes.sort_by(|a, b| a.start.total_cmp(&b.start).then(a.pitch.cmp(&b.pitch)));
@@ -3169,7 +3169,7 @@ mod tests {
                 <SOURCE MIDI
                   HASDATA 1 960 QN
                   E 0 90 3c 64
-                  E 480 80 3c 00
+                  E 480 80 3c 43
                   Em 0 90 30 7f
                   Em 240 80 30 00
                   <X 240 0
@@ -3187,6 +3187,7 @@ mod tests {
         let i = &p.tracks[0].items[0];
         let notes = i.notes().unwrap();
         assert_eq!(notes.len(), 3);
+        assert_eq!(notes[0].release_velocity, 67);
         assert_eq!((notes[0].start, notes[0].length, notes[0].pitch, notes[0].velocity, notes[0].muted), (0.0, 0.5, 60, 100, false));
         assert_eq!((notes[1].start, notes[1].length, notes[1].pitch, notes[1].muted), (0.5, 0.25, 48, true), "a muted note is kept, muted");
         assert_eq!((notes[2].start, notes[2].length, notes[2].pitch, notes[2].velocity, notes[2].muted), (1.0, 1.0, 64, 80, false));

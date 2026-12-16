@@ -607,7 +607,7 @@ pub fn root(s: &State, z: Sizes) -> El {
     if let Some(d) = &s.midi_export {
         root = root.child(midi_extras::export_view(s, d));
     }
-    if let Some(a) = &s.ask {
+    if let Some(a) = &s.ask && !(matches!(a.what, midi_extras::AskFor::TuneNotes) && s.is_floating(daw_core::layout::Panel::Midi)) {
         root = root.child(midi_extras::ask_view(a));
     }
     if let Some(d) = &s.lyrics_editor {

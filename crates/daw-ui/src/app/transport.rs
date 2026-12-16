@@ -145,6 +145,7 @@ impl State {
         if let Some(e) = self.engine.as_mut() {
             e.play_lead(lead);
         }
+        crate::views::piano::expression::stop(self);
         self.playing = true;
     }
 

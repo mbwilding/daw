@@ -193,7 +193,7 @@ fn a_midi_send_plays_another_tracks_instrument() {
     let clip = dc(0.0, 0.0);
     let mut p = Project { metronome: false, ..Default::default() };
     let keys = track(&mut p, false);
-    p.track_mut(keys).unwrap().items.push(Item::midi(0.0, 1.0, vec![Note { start: 0.0, length: 2.0, pitch: 60, velocity: 110, id: 0, muted: false, channel: 0 }]));
+    p.track_mut(keys).unwrap().items.push(Item::midi(0.0, 1.0, vec![Note { start: 0.0, length: 2.0, pitch: 60, velocity: 110, release_velocity: 0, id: 0, muted: false, channel: 0 }]));
     let synth = track(&mut p, false);
     p.track_mut(synth).unwrap().fx.push(FxSlot::instrument(daw_core::Instrument::Synthesizer(Default::default())));
     send(&mut p, keys, TrackSend { signal: SendSignal::Midi, ..TrackSend::new(synth) });

@@ -71,74 +71,74 @@ pub fn window(midi: &[MidiEvent], pos: i64, end: i64) -> &[MidiEvent] {
 /// How finely an expression curve is sent between its points, in beats.
 const EXPRESSION_STEP: f64 = 1.0 / 64.0;
 
-/// Reads an expression curve as [`daw_core::expression::NoteExpression::value_at`] does, at
-/// times that only move on, without searching it from the start each time.
-struct Walk<'a> {
-    curve: &'a daw_core::expression::NoteExpression,
-    at: usize,
-}
-
-impl Walk<'_> {
-    fn value(&mut self, at: f64) -> f32 {
-        let p = &self.curve.points;
-        let Some(first) = p.first() else { return self.curve.kind.neutral() };
-        if at <= first.at {
-            return first.value;
+/// Allocate across a track, not per item. The note IDs used to find curves are
+/// local to an item, but the receiving instrument shares one member channel pool.
+fn mpe<'a>(items: impl Iterator<Item = &'a daw_core::Item>, tempo: &daw_core::TempoMap, frames: &dyn Fn(f64) -> i64, midi: &mut Vec<MidiEvent>) {
+    let mut pending = Vec::new();
+    for item in items.filter(|i| !i.expression().is_empty()) {
+        let mut curves: HashMap<_, [Option<&daw_core::NoteExpression>; 3]> = HashMap::new();
+        for e in item.expression() {
+            curves.entry(e.note).or_default()[e.kind as usize].get_or_insert(e);
         }
-        while self.at + 1 < p.len() && at >= p[self.at + 1].at {
-            self.at += 1;
-        }
-        match p.get(self.at + 1) {
-            Some(b) => {
-                let a = &p[self.at];
-                let t = ((at - a.at) / (b.at - a.at).max(1e-12)) as f32;
-                a.value + (b.value - a.value) * t
-            }
-            None => p[p.len() - 1].value,
+        let clock = item.note_clock(tempo);
+        for &n in item.played_notes(tempo).iter().filter(|n| !n.muted && item.midi_channel.plays(n.channel)) {
+            let secs = clock.secs(n.start);
+            let start = frames(secs.max(item.position));
+            let end = frames(clock.secs(n.start + n.length).min(item.end()));
+            if end <= start { continue; }
+            let offset = if secs < item.position { (clock.qn(item.position) - n.start).max(0.) } else { 0. };
+            let mine = curves.get(&n.id).filter(|_| n.id != 0).copied().unwrap_or_default();
+            pending.push((start, end, clock, n, offset, mine));
         }
     }
-}
-
-/// An item's notes with per-note expression as MPE: each note on a member channel of its own
-/// (2 to 16, reused once free), its expression as that channel's pitch bend, pressure and
-/// CC 74, set before the note starts and sent along it.
-fn mpe(item: &daw_core::Item, tempo: &daw_core::TempoMap, frames: &dyn Fn(f64) -> i64, midi: &mut Vec<MidiEvent>) {
-    let (notes, expr) = (item.played_notes(tempo), item.expression());
-    let mut curves: HashMap<_, [Option<&daw_core::expression::NoteExpression>; 3]> = HashMap::new();
-    for e in expr {
-        curves.entry(e.note).or_default()[e.kind as usize].get_or_insert(e);
-    }
-    let mut free_at = [f64::NEG_INFINITY; 15];
-    let clock = item.note_clock(tempo);
-    for n in notes.iter().filter(|n| !n.muted) {
-        let start = clock.secs(n.start).max(item.position);
-        let end = clock.secs(n.start + n.length).min(item.end());
-        if end <= start {
-            continue;
+    if pending.is_empty() { return; }
+    // A plain clip may address a member explicitly. Leave its channel alone
+    // for the whole track so a lingering bend cannot detune that clip later.
+    let mut free_at = [i64::MIN; 15];
+    for event in midi.iter() {
+        let channel = event.message[0] & 15;
+        let status = event.message[0] & 0xf0;
+        if channel != 0 && (matches!(status, 0x90 | 0xd0 | 0xe0) || (status == 0xb0 && event.message[1] == 74)) {
+            free_at[channel as usize - 1] = i64::MAX;
         }
-        let c = (0..15).filter(|&c| free_at[c] <= start).min_by(|&a, &b| free_at[a].total_cmp(&free_at[b])).unwrap_or_else(|| (0..15).min_by(|&a, &b| free_at[a].total_cmp(&free_at[b])).unwrap_or(0));
+    }
+    pending.sort_by_key(|&(start, _, _, _, _, _)| start);
+    for (start, end, clock, n, offset, mine) in pending {
+        // Preserve held notes at capacity. A plain overflow note on the
+        // manager channel cannot overwrite a sounding note's pitch curve.
+        let member = (0..15).min_by_key(|&c| free_at[c]).filter(|&c| free_at[c] <= start);
+        let ch = member.map_or(0, |c| c as u8 + 1);
+        midi.push(MidiEvent::note_on(start, ch, n.pitch, n.velocity.clamp(1, 127)));
+        midi.push(MidiEvent { frame: end, message: [0x80 | ch, n.pitch, n.release_velocity.min(127)] });
+        let Some(c) = member else { continue };
         free_at[c] = end;
-        let ch = c as u8 + 1;
-        let mine = curves.get(&n.id).filter(|_| n.id != 0);
         for kind in daw_core::Expr::ALL {
-            let curve = mine.and_then(|c| c[kind as usize]);
-            midi.push(MidiEvent::expression(frames(start), ch, kind, curve.map_or(kind.neutral(), |c| c.value_at(0.0))));
+            let curve = mine[kind as usize];
+            let initial = curve.map_or(kind.neutral(), |c| c.value_at(offset));
+            let mut last = MidiEvent::expression(start, ch, kind, initial);
+            midi.push(last);
             let Some(curve) = curve else { continue };
-            let mut walk = Walk { curve, at: 0 };
-            let mut last = walk.value(0.0);
-            let mut at = EXPRESSION_STEP;
-            while at < n.length {
-                let v = walk.value(at);
-                let secs = clock.secs(n.start + at);
-                if (v - last).abs() > 1e-4 && secs >= start && secs < end {
-                    midi.push(MidiEvent::expression(frames(secs), ch, kind, v));
-                    last = v;
+            // Sample each segment up to its exact breakpoint. A short bend
+            // between two regular ticks must not disappear. Skip flat spans.
+            'segments: for pair in curve.points.windows(2) {
+                let (a, b) = (&pair[0], &pair[1]);
+                if b.at <= offset || a.value == b.value { continue; }
+                let mut at = a.at.max(offset);
+                while at < b.at {
+                    let next = (at + EXPRESSION_STEP).min(b.at);
+                    if next <= at || next >= n.length { break 'segments; }
+                    at = next;
+                    let frame = frames(clock.secs(n.start + at));
+                    if frame >= end { break 'segments; }
+                    let value = daw_core::expression::segment_value(a, b, at);
+                    let event = MidiEvent::expression(frame, ch, kind, value);
+                    if event.message != last.message {
+                        midi.push(event);
+                        last = event;
+                    }
                 }
-                at += EXPRESSION_STEP;
             }
         }
-        midi.push(MidiEvent { frame: frames(start), message: [0x90 | ch, n.pitch, n.velocity.clamp(1, 127)] });
-        midi.push(MidiEvent { frame: frames(end), message: [0x80 | ch, n.pitch, 0] });
     }
 }
 
@@ -1999,9 +1999,6 @@ pub fn compile(project: &Project, sample_rate: f64, generation: u64, clips: &dyn
                     if i.notes().is_none() {
                         continue;
                     }
-                    if !i.expression().is_empty() {
-                        mpe(i, &tempo, &frames, &mut midi);
-                    }
                     let clock = i.note_clock(&tempo);
                     let notes = if i.expression().is_empty() { i.played_notes(&tempo) } else { std::borrow::Cow::Borrowed(&[][..]) };
                     for n in notes.iter().filter(|n| !n.muted) {
@@ -2012,10 +2009,11 @@ pub fn compile(project: &Project, sample_rate: f64, generation: u64, clips: &dyn
                             continue;
                         }
                         midi.push(MidiEvent::note_on(frames(start), ch, n.pitch, n.velocity.max(1)));
-                        midi.push(MidiEvent::note_on(frames(end), ch, n.pitch, 0));
+                        midi.push(MidiEvent { frame: frames(end), message: [0x80 | ch, n.pitch, n.release_velocity.min(127)] });
                     }
                     controllers(i, &tempo, &frames, &mut midi);
                 }
+                mpe(heard.iter().map(|h| h.item.as_ref()), &tempo, &frames, &mut midi);
                 midi.sort_by_key(MidiEvent::order);
             }
             let controllers = if instruments { midi.iter().filter(|e| e.is_controller()).copied().collect() } else { Vec::new() };
@@ -2269,7 +2267,7 @@ mod tests {
         let mut t = p.new_track();
         t.midi_out = Some(daw_core::MidiOut { port: "out".into(), channel: 0 });
         p.tracks.push(t);
-        let mut keys = Item::midi(0.0, 4.0, vec![daw_core::Note { start: 0.0, length: 1.0, pitch: 60, velocity: 100, id: 0, muted: false, channel: 3 }]);
+        let mut keys = Item::midi(0.0, 4.0, vec![daw_core::Note { start: 0.0, length: 1.0, pitch: 60, velocity: 100, release_velocity: 87, id: 0, muted: false, channel: 3 }]);
         let cc = &mut keys.midi_mut().unwrap().1;
         cc.push(Cc { shape: Shape::Bezier, tension: 0.6, channel: 3, ..Cc::new(0.0, Cc::MOD, 0) });
         cc.push(Cc { channel: 3, ..Cc::new(2.0, Cc::MOD, 127) });
@@ -2277,6 +2275,7 @@ mod tests {
         p.tracks[0].items.push(keys);
         let g = compile(&p, 48_000.0, 1, &|_| None, &mut |_, _, _| None);
         let n = &g.nodes[0];
+        assert!(n.midi.iter().any(|e| e.message == [0x89, 60, 87]), "note-off carries its own velocity on the forced channel");
         assert!(n.midi.iter().any(|e| e.message == [0x99, 60, 100]), "the note plays on the forced channel");
         let values: Vec<(i64, u8)> = n.midi.iter().filter(|e| e.message[0] == 0xB9 && e.message[1] == Cc::MOD).map(|e| (e.frame, e.message[2])).collect();
         assert!(values.len() > 100 && values.windows(2).all(|w| w[1].1 > w[0].1 && w[1].0 >= w[0].0), "the bezier glides up a step at a time");
@@ -2320,16 +2319,74 @@ mod tests {
         assert_eq!(c.settings().get(0), Some(-40.0));
     }
 
+    fn bent_clip(position: f64, pitch: u8, bend: f32) -> daw_core::Item {
+        let note = daw_core::Note { start: 0., length: 4., pitch, velocity: 100, release_velocity: 45, id: 0, muted: false, channel: 0 };
+        let mut item = daw_core::Item::midi(position, 1., vec![note]);
+        let (notes, expr) = item.expression_mut().unwrap();
+        daw_core::expression::set_curve(notes, expr, 0, daw_core::Expr::Pitch, vec![daw_core::ExprPoint { at: 0., value: bend, tension: 0. }]).unwrap();
+        item
+    }
+
+    #[test]
+    fn overlapping_clips_share_member_channels_but_keep_their_own_bends() {
+        let mut p = Project::default();
+        let mut t = p.new_track();
+        t.midi_out = Some(daw_core::MidiOut { port: "out".into(), channel: 0 });
+        // Reversed clip order, same local expression ID, opposite bends.
+        t.items = vec![bent_clip(0.25, 67, -3.), bent_clip(0., 60, 4.)];
+        p.tracks.push(t);
+        let g = compile(&p, 48_000., 1, &|_| None, &mut |_, _, _| None);
+        let events = &g.nodes[0].midi;
+        for (ch, pitch, frame, bend) in [(1, 60, 0, 4.), (2, 67, 12000, -3.)] {
+            assert!(events.contains(&MidiEvent::note_on(frame, ch, pitch, 100)));
+            assert!(events.contains(&MidiEvent::expression(frame, ch, daw_core::Expr::Pitch, bend)));
+            assert!(events.iter().any(|e| e.message == [0x80 | ch, pitch, 45]));
+        }
+    }
+
+    #[test]
+    fn mpe_keeps_short_bend_peaks_and_uses_the_editors_curve() {
+        use daw_core::{Expr, ExprPoint};
+        let mut item = bent_clip(0., 60, 0.);
+        let curve = &mut item.expression_mut().unwrap().1[0];
+        curve.points[0].tension = 0.7;
+        curve.points.extend([
+            ExprPoint { at: 0.5, value: 2., tension: 0. },
+            ExprPoint { at: 0.502, value: 8., tension: 0. },
+            ExprPoint { at: 0.504, value: 2., tension: 0. },
+        ]);
+        let expected = curve.value_at(0.25);
+        let tempo = daw_core::TempoMap::new(daw_core::Tempo::new(120., 4, 4));
+        let mut events = Vec::new();
+        mpe([&item].into_iter(), &tempo, &|t| (48000. * t).round() as i64, &mut events);
+        assert!(events.contains(&MidiEvent::expression(6000, 1, Expr::Pitch, expected)));
+        assert!(events.contains(&MidiEvent::expression(12048, 1, Expr::Pitch, 8.)));
+    }
+
+    #[test]
+    fn mpe_overflow_never_rebends_held_or_explicitly_routed_notes() {
+        let p = Project::default();
+        let tempo = daw_core::TempoMap::new(p.tempo);
+        let mut events = vec![MidiEvent::note_on(0, 1, 39, 80)];
+        let mut clips: Vec<_> = (40..55).map(|pitch| bent_clip(0., pitch, 2.)).collect();
+        clips.push(bent_clip(1., 55, 4.));
+        mpe(clips.iter(), &tempo, &|t| (48000. * t).round() as i64, &mut events);
+        assert!(events.contains(&MidiEvent::note_on(0, 0, 54, 100)));
+        assert!(events.contains(&MidiEvent::note_on(48000, 2, 55, 100)));
+        let bends: Vec<_> = events.iter().filter(|e| e.frame == 0 && e.message[0] & 0xf0 == 0xe0).map(|e| e.message[0] & 15).collect();
+        assert_eq!(bends, (2..16).collect::<Vec<_>>());
+    }
+
     #[test]
     fn notes_with_expression_play_as_mpe_each_on_a_channel_of_its_own() {
         use daw_core::{Expr, ExprPoint, Item, Note};
         let mut p = Project::default();
         let mut t = p.new_track();
         t.fx.push(daw_core::FxSlot::instrument(daw_core::Instrument::Synthesizer(Default::default())));
-        let n = |start, pitch| Note { start, length: 1.0, pitch, velocity: 100, id: 0, muted: false, channel: 0 };
+        let n = |start, pitch| Note { start, length: 1.0, pitch, velocity: 100, release_velocity: 0, id: 0, muted: false, channel: 0 };
         let mut item = Item::midi(0.0, 4.0, vec![n(0.0, 60), n(0.0, 64), n(2.0, 67)]);
         let (notes, expr) = item.expression_mut().unwrap();
-        daw_core::expression::set_curve(notes, expr, 1, Expr::Pitch, vec![ExprPoint { at: 0.0, value: 0.0 }, ExprPoint { at: 1.0, value: 12.0 }]).unwrap();
+        daw_core::expression::set_curve(notes, expr, 1, Expr::Pitch, vec![ExprPoint { at: 0.0, value: 0.0, tension: 0. }, ExprPoint { at: 1.0, value: 12.0, tension: 0. }]).unwrap();
         t.items.push(item);
         p.tracks.push(t);
         let g = compile(&p, 48_000.0, 1, &|_| None, &mut |_, _, _| None);
@@ -2355,7 +2412,7 @@ mod tests {
         let mut p = Project::default();
         let mut t = p.new_track();
         t.midi_out = Some(daw_core::MidiOut { port: "out".into(), channel: 0 });
-        let n = |start, length, pitch| Note { start, length, pitch, velocity: 100, id: 0, muted: false, channel: 0 };
+        let n = |start, length, pitch| Note { start, length, pitch, velocity: 100, release_velocity: 0, id: 0, muted: false, channel: 0 };
         let mut item = Item::midi(0.0, 6.0, vec![n(0.0, 1.0, 60), n(3.5, 2.0, 64)]);
         item.looped = true;
         item.set_midi_length(4.0);

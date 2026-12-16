@@ -3,7 +3,7 @@
 
 use crate::processor::Shared;
 use std::sync::Arc;
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::mpsc;
 use std::time::Duration;
 
@@ -13,6 +13,17 @@ pub struct OutMidi {
     pub port: u8,
     pub clock: i64,
     pub message: [u8; 3],
+    /// Only bends originating on member channels use the MPE range. Ordinary
+    /// global wheel data may also reach channels 2-16 via track routing.
+    pub member_bend: bool,
+}
+
+impl OutMidi {
+    pub fn routed(port: u8, clock: i64, mut message: [u8; 3], status: u8) -> Self {
+        let member_bend = matches!(message[0], 0xE1..=0xEF);
+        message[0] = status;
+        Self { port, clock, message, member_bend }
+    }
 }
 
 /// Queue a SysEx message for output `port`: a head with status `F0` and the byte count, then
@@ -21,8 +32,8 @@ pub struct OutMidi {
 pub fn push_sysex(ring: &mut rtrb::Producer<OutMidi>, port: u8, clock: i64, bytes: &[u8]) {
     let len = bytes.len().min(u16::MAX as usize);
     let Ok(chunk) = ring.write_chunk_uninit(1 + len.div_ceil(3)) else { return };
-    let head = OutMidi { port, clock, message: [0xF0, len as u8, (len >> 8) as u8] };
-    let body = bytes[..len].chunks(3).map(|c| OutMidi { port, clock, message: [c[0], c.get(1).copied().unwrap_or(0), c.get(2).copied().unwrap_or(0)] });
+    let head = OutMidi { port, clock, member_bend: false, message: [0xF0, len as u8, (len >> 8) as u8] };
+    let body = bytes[..len].chunks(3).map(|c| OutMidi { port, clock, member_bend: false, message: [c[0], c.get(1).copied().unwrap_or(0), c.get(2).copied().unwrap_or(0)] });
     chunk.fill_from_iter(std::iter::once(head).chain(body));
 }
 
@@ -44,6 +55,8 @@ fn pop(ring: &mut rtrb::Consumer<OutMidi>) -> Option<(OutMidi, Vec<u8>)> {
 pub struct Sender {
     ports: mpsc::Sender<(u8, midir::MidiOutputConnection)>,
     names: Vec<String>,
+    config: daw_core::settings::MpePorts,
+    ranges: Arc<[AtomicU8; 256]>,
 }
 
 /// Output ports that can be opened.
@@ -55,6 +68,8 @@ pub fn available() -> Vec<String> {
 impl Sender {
     pub fn spawn(shared: Arc<Shared>, rate: f64, mut ring: rtrb::Consumer<OutMidi>) -> (Sender, std::thread::JoinHandle<()>) {
         let (tx, rx) = mpsc::channel::<(u8, midir::MidiOutputConnection)>();
+        let ranges = Arc::new(std::array::from_fn(|_| AtomicU8::new(48)));
+        let active = ranges.clone();
         let handle = std::thread::Builder::new()
             .name("midi-out".into())
             .spawn(move || {
@@ -80,7 +95,15 @@ impl Sender {
                                 return true;
                             }
                             if let Some(Some(c)) = conns.get_mut(e.port as usize) {
-                                let _ = c.send(bytes);
+                                if e.member_bend {
+                                    let range = active[e.port as usize].load(Ordering::Relaxed);
+                                    let scaled = daw_core::expression::scale_bend(e.message, daw_core::expression::PITCH_RANGE as u8, range);
+                                    let _ = c.send(&scaled);
+                                } else if e.message[0] & 0xF0 == 0xD0 {
+                                    let _ = c.send(&bytes[..2]);
+                                } else {
+                                    let _ = c.send(bytes);
+                                }
                             }
                             false
                         });
@@ -89,13 +112,20 @@ impl Sender {
                 }
             })
             .expect("spawn the MIDI output thread");
-        (Sender { ports: tx, names: Vec::new() }, handle)
+        (Sender { ports: tx, names: Vec::new(), config: Default::default(), ranges }, handle)
     }
 
     /// A sender that knows `names` as already open, for tests.
     #[cfg(test)]
     pub fn fake(names: Vec<String>) -> Sender {
-        Sender { ports: mpsc::channel().0, names }
+        Sender { ports: mpsc::channel().0, names, config: Default::default(), ranges: Arc::new(std::array::from_fn(|_| AtomicU8::new(48))) }
+    }
+
+    pub fn configure(&mut self, config: &daw_core::settings::MpePorts) {
+        self.config.clone_from(config);
+        for (i, name) in self.names.iter().enumerate() {
+            self.ranges[i].store(config.output_range(name), Ordering::Relaxed);
+        }
     }
 
     pub fn is_open(&self, name: &str) -> bool {
@@ -114,8 +144,24 @@ impl Sender {
         let port = out.ports().into_iter().find(|p| out.port_name(p).is_ok_and(|n| n == name))?;
         let conn = out.connect(&port, "daw-out").ok()?;
         let i = self.names.len() as u8;
+        self.ranges[i as usize].store(self.config.output_range(name), Ordering::Relaxed);
         self.ports.send((i, conn)).ok()?;
         self.names.push(name.to_string());
         Some(i)
     }
+}
+
+#[test]
+fn a_routed_global_wheel_stays_global_on_an_external_member_channel() {
+    let wheel = OutMidi::routed(0, 0, [0xE0, 0, 96], 0xE2);
+    let member = OutMidi::routed(0, 0, [0xE2, 0, 96], 0xE2);
+    assert_eq!(wheel.message, member.message);
+    assert!(!wheel.member_bend);
+    assert!(member.member_bend);
+    let mut sender = Sender::fake(vec!["Keyboard".into(), "Synth".into()]);
+    let mut settings = daw_core::settings::MpePorts::default();
+    settings.outputs.insert("Synth".into(), 12);
+    sender.configure(&settings);
+    assert_eq!(sender.ranges[0].load(Ordering::Relaxed), 48);
+    assert_eq!(sender.ranges[1].load(Ordering::Relaxed), 12);
 }

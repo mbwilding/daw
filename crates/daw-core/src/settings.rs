@@ -69,8 +69,37 @@ impl PluginFolders {
     }
 }
 
+/// The controller and external instrument must agree with the configured
+/// bend ranges. Zero disables member expression on an input.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(default)]
+pub struct MpePorts {
+    pub input: u8,
+    pub output: u8,
+    pub inputs: std::collections::BTreeMap<String, u8>,
+    pub outputs: std::collections::BTreeMap<String, u8>,
+}
+
+impl Default for MpePorts {
+    fn default() -> Self {
+        Self { input: 48, output: 48, inputs: Default::default(), outputs: Default::default() }
+    }
+}
+
+impl MpePorts {
+    pub fn input_range(&self, name: &str) -> u8 { self.inputs.get(name).copied().unwrap_or(self.input).min(48) }
+    pub fn output_range(&self, name: &str) -> u8 { self.outputs.get(name).copied().unwrap_or(self.output).clamp(1, 96) }
+
+    /// Resolve a recorded port once per take, not once per MIDI event.
+    pub fn recording_range(&self, port: u32) -> u8 {
+        self.inputs.iter().find(|(name, _)| crate::midi_port_key(name) == port).map_or(self.input, |(_, r)| *r).min(48)
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct Settings {
+    #[serde(default, skip_serializing_if = "crate::serde_util::is_default")]
+    pub mpe: MpePorts,
     #[serde(default, skip_serializing_if = "crate::serde_util::is_default")]
     pub plugin_folders: PluginFolders,
     #[serde(default)]

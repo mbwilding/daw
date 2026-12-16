@@ -42,14 +42,20 @@ Edit > MIDI names, text and lyrics > Export item to MIDI file… writes one item
 
 ## Per-note expression
 
-A note can bend, press and brighten on its own while it sounds. A bend is drawn on the note itself in the roll: Ctrl+Alt drag over a note (a mouse modifier, so it can be moved) and the line follows the pointer a row a semitone, to whole semitones with Shift. Each bent note shows how far it goes in semitones and cents beside its curve, and while drawing, where the pointer has it.
+Select a note in the piano roll and turn on **Expression**. If several notes start together, click the pitch you want in the roll first. Its curves and points stand out against the rest of the chord.
 
-For pressure and timbre, pick Note pressure or Note timbre from the lane menu and drag over a note to draw its curve; right click clears it. Selected notes win where notes overlap. Notes are colored by velocity, cool and quiet to hot and loud, in the roll and the velocity lane.
+- **Points** adds a point on click. Drag to move it or right-click to delete it. **Draw** paints a continuous gesture. **Curve** bends the segment between two points when you drag vertically. Alt-drag is a shortcut for Curve.
+- **Pitch** shows semitones above and below the original note. Click **Auto** beside the lane to cycle through fixed ranges of 2, 5, 12, 24 and 48 semitones. Shift snaps to semitones. With a project key and **Snap** enabled, pitch follows the scale. You can also Ctrl+Alt-drag directly on the piano roll note, one row per semitone.
+- For precise tuning, click the note name and cents value in the Expression toolbar. Enter a starting offset such as `-25` for a quarter semitone flat. This shifts each selected note's curve, preserving its shape within the 48-semitone limit. **Listen** previews pitch lane edits while stopped.
+- Toggle **Pressure**, **Timbre**, **Velocity** and **Release** to choose what to see. Drag the divider above a lane to resize it. Velocity controls the attack. Release sets the note-off velocity for instruments that respond to it.
+- **Copy** takes the first selected note's expression curves. Select the destinations and choose **Paste** to fit those curves to each note's length. This leaves velocities and any lanes absent from the source untouched.
 
-Items with expression play as MPE: each note gets a channel of its own from 2 to 16, with its bend (48 semitones each way), channel pressure and CC 74. The Synthesizer and sampler follow it, the Synthesizer's Aftertouch, Pitch bend and Timbre sources moving whatever they're linked to per note, and so do MPE plugins and external MIDI. A CLAP plugin that prefers CLAP's own note events gets notes that way and the expression as tuning, pressure and brightness note expressions.
+For playback, overlapping clips on a track share MIDI channels 2 through 16. Each expressive note gets its own free channel. If all member channels are busy, extra notes play on channel 1 without individual expression so they cannot bend a held note. See [Recording](RECORDING.md) to match a controller or external instrument's pitch bend range.
+
+The built-in Synthesizer and sampler follow per-note pitch. In the Synthesizer, assign Aftertouch, Pitch bend or Timbre as modulation sources. CLAP instruments using native note events receive tuning, pressure and brightness.
 
 A VST3 plugin gets each note with an id of its own, its bend as a tuning note expression, its pressure as poly pressure and its slide as brightness; pitch bend, channel pressure and controllers such as the mod wheel and sustain reach it through the parameters its MIDI mapping names, since VST3 has no MIDI controllers of its own. VST2 and AU plugins get MPE.
 
-Recording from an MPE controller keeps each note's expression. Over MCP, it's the `NoteExpression` edit, and the `expression` field of a MIDI take.
+Over MCP, use `note_expression` with a track ID, item index and optional note indices (defaulting to the piano roll selection). Set `tuning_cents`, `release_velocity` or arrays of `pitch`, `pressure` and `timbre` points. Each point takes `at` in beats from the note start, a `value` and optional `tension`. An empty array clears that curve.
 
 [All guides](README.md)

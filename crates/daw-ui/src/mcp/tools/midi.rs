@@ -1,16 +1,22 @@
-//! The tools for the MIDI editor's extras: note names, lyrics and MIDI files exported.
+//! The tools for the MIDI editor's extras: note expression, note names, lyrics and MIDI files exported.
 
 use super::{Ctx, one_track, tool};
 use crate::app::State;
 use crate::media::ItemRef;
 use daw_core::note_names::NoteName;
+use daw_core::{Edit, Expr, ExprPoint, expression};
 use schemars::JsonSchema;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::path::PathBuf;
 
-pub fn tools() -> [super::Tool; 3] {
+pub fn tools() -> [super::Tool; 4] {
     [
+        tool(
+            "note_expression",
+            "Set per-note tuning, release velocity or expression curves on a MIDI item in one undo step. Pass zero-based note indices or omit notes for the current piano roll selection. Curves replace the named dimension. Each point has at (beats from note start), value and optional tension (-1 to 1). An empty curve clears that dimension. Omitted dimensions remain unchanged.",
+            note_expression,
+        ),
         tool(
             "note_names",
             "A track's MIDI note and CC names, as shown on the piano roll's keys: list them, set them all, load a MIDI note name file (lines of a note number, or CC and a number, then the name; # starts a comment), save them to one, clear them, or rename one note (an empty name takes it away) on every channel or, with `channel` (0 to 15), that channel alone. `order` sets the custom note row view's rows (note numbers bottom up, empty to reset). Every answer has the names, the custom order and `plugin_names`, the names the track's first plugin that names its notes gives (CLAP note names, VST3 program pitch names, VST2 key names), which the editor shows when the track has none of its own. Which rows show is the command tool's rows-all, rows-used, rows-named and rows-custom. Shared with collaborators; one undo step each.",
@@ -27,6 +33,68 @@ pub fn tools() -> [super::Tool; 3] {
             export_midi,
         ),
     ]
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct ExpressionArgs {
+    /// Track ID and zero-based item index.
+    track: u64,
+    item: usize,
+    notes: Option<Vec<usize>>,
+    /// Set the starting pitch relative to the note in cents, retaining any bend. Use instead of pitch.
+    tuning_cents: Option<f32>,
+    /// MIDI note-off velocity, 0 to 127.
+    release_velocity: Option<u8>,
+    /// Pitch offsets in semitones, -48 to 48.
+    pitch: Option<Vec<ExprPoint>>,
+    /// Pressure, 0 to 1.
+    pressure: Option<Vec<ExprPoint>>,
+    /// Slide, 0 to 1.
+    timbre: Option<Vec<ExprPoint>>,
+}
+
+fn note_expression(s: &mut State, a: ExpressionArgs, _: &mut Ctx) -> Result<Value, String> {
+    let track = one_track(s, a.track)?;
+    let r = ItemRef { track, index: a.item };
+    let mut indices = match a.notes {
+        Some(indices) => indices,
+        None if s.item == Some(r) => s.piano.selected.clone(),
+        None => return Err("supply note indices for an item outside the current selection".into()),
+    };
+    indices.sort_unstable();
+    indices.dedup();
+    if indices.is_empty() { return Err("select at least one note".into()); }
+    if a.tuning_cents.is_some() && a.pitch.is_some() { return Err("use tuning_cents or pitch, not both".into()); }
+    if a.tuning_cents.is_some_and(|v| !v.is_finite() || v.abs() > expression::PITCH_RANGE * 100.) {
+        return Err("tuning_cents must be between -4800 and 4800".into());
+    }
+    if a.release_velocity.is_some_and(|v| v > 127) { return Err("release_velocity must be 0 to 127".into()); }
+    let changes = [(Expr::Pitch, a.pitch), (Expr::Pressure, a.pressure), (Expr::Timbre, a.timbre)];
+    if a.tuning_cents.is_none() && a.release_velocity.is_none() && changes.iter().all(|(_, p)| p.is_none()) {
+        return Err("supply tuning_cents, release_velocity or an expression curve".into());
+    }
+    let original = s.item(r).ok_or("no such item")?;
+    let mut item = original.clone();
+    let (notes, curves) = item.expression_mut().ok_or("not a MIDI item")?;
+    for &i in &indices {
+        let note = notes.get_mut(i).ok_or_else(|| format!("no note at index {i}"))?;
+        if let Some(v) = a.release_velocity { note.release_velocity = v; }
+        if let Some(cents) = a.tuning_cents { expression::tune(notes, curves, i, cents); }
+        for (kind, points) in &changes {
+            let Some(points) = points else { continue };
+            let (lo, hi) = kind.range();
+            if points.iter().any(|p| !(0.0..=notes[i].length).contains(&p.at) || !(lo..=hi).contains(&p.value) || !(-1.0..=1.0).contains(&p.tension)) {
+                return Err(format!("{} point out of range for note {i}", kind.label()));
+            }
+            expression::set_curve(notes, curves, i, *kind, points.clone()).ok_or("no such note")?;
+        }
+    }
+    if &item != original {
+        let edit = Edit::set_item(&s.project, track, a.item, item).ok_or("no such item")?;
+        s.try_edit("Note expression", edit).map_err(|e| e.to_string())?;
+    }
+    Ok(json!({ "notes": indices }))
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -190,11 +258,50 @@ mod tests {
     }
 
     #[test]
+    fn note_expression_retunes_the_selection_and_undo_restores_the_bend() {
+        let mut s = State::new();
+        s.add_track();
+        let track = s.project.tracks[0].id;
+        let r = ItemRef { track, index: 0 };
+        let notes = [60, 64].map(|pitch| daw_core::Note { pitch, velocity: 100, length: 1., ..Default::default() }).to_vec();
+        s.edit("Add", Edit::InsertItem { track, index: 0, item: Box::new(daw_core::Item::midi(0., 4., notes)) });
+        call(&mut s, "note_expression", json!({
+            "track": track.0, "item": 0, "notes": [1],
+            "pitch": [{"at": 0, "value": 0.5, "tension": 0.4}, {"at": 1, "value": 2.5}]
+        })).unwrap();
+        let initial = s.item(r).unwrap().clone();
+        s.item = Some(r);
+        s.piano.selected = vec![1];
+        call(&mut s, "note_expression", json!({"track": track.0, "item": 0, "tuning_cents": 25, "release_velocity": 89})).unwrap();
+        let item = s.item(r).unwrap();
+        let notes = item.notes().unwrap();
+        assert_eq!(notes[0], initial.notes().unwrap()[0]);
+        assert_eq!(notes[1].release_velocity, 89);
+        let bend = &item.expression()[0];
+        assert_eq!(bend.note, notes[1].id);
+        assert_eq!(bend.value_at(0.), 0.25);
+        assert_eq!(bend.value_at(1.), 2.25);
+        assert_eq!(bend.points[0].tension, 0.4);
+        s.undo();
+        assert_eq!(s.item(r), Some(&initial));
+        for invalid in [
+            json!({"notes": [0, 2], "release_velocity": 90}),
+            json!({"notes": [0], "release_velocity": 128}),
+            json!({"notes": [1], "pressure": [{"at": 1.2, "value": 0.1}]}),
+        ] {
+            let mut args = json!({"track": track.0, "item": 0});
+            args.as_object_mut().unwrap().extend(invalid.as_object().unwrap().clone());
+            assert!(call(&mut s, "note_expression", args).is_err());
+            assert_eq!(s.item(r), Some(&initial));
+        }
+    }
+
+    #[test]
     fn note_names_lyrics_and_midi_export_work_through_their_tools() {
         let mut s = State::new();
         s.add_track();
         let id = s.project.tracks[0].id;
-        let notes = (0..4).map(|k| daw_core::Note { start: k as f64, length: 0.5, pitch: 60 + k as u8, velocity: 100, id: 0, muted: false, channel: 0 }).collect();
+        let notes = (0..4).map(|k| daw_core::Note { start: k as f64, length: 0.5, pitch: 60 + k as u8, velocity: 100, release_velocity: 0, id: 0, muted: false, channel: 0 }).collect();
         s.edit("Add", daw_core::Edit::InsertItem { track: id, index: 0, item: Box::new(daw_core::Item::midi(0.0, 4.0, notes)) });
         let dir = daw_core::scratch::path("daw-midi-tools");
         std::fs::create_dir_all(&dir).unwrap();
@@ -222,7 +329,7 @@ mod tests {
         let mut s = State::new();
         s.add_track();
         let id = s.project.tracks[0].id;
-        let notes = (0..6).map(|k| daw_core::Note { start: k as f64, length: 0.5, pitch: 60 + k as u8, velocity: 100, id: 0, muted: false, channel: 0 }).collect();
+        let notes = (0..6).map(|k| daw_core::Note { start: k as f64, length: 0.5, pitch: 60 + k as u8, velocity: 100, release_velocity: 0, id: 0, muted: false, channel: 0 }).collect();
         let length = s.project.tempo.secs_at(8.0);
         s.edit("Add", daw_core::Edit::InsertItem { track: id, index: 0, item: Box::new(daw_core::Item::midi(0.0, length, notes)) });
         call(&mut s, "note_names", json!({ "track": id.0, "action": "rename", "pitch": 38, "name": "Snare 10", "channel": 9 })).unwrap();

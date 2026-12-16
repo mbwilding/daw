@@ -3,6 +3,8 @@
 //! selection and Shift drags on empty space select a box; double or right click deletes. Below the grid
 //! a lane edits velocities or a controller.
 
+pub(crate) mod expression;
+
 use crate::app::{Dock, State};
 use crate::kit::{chip, empty_state, icon, text_button};
 use crate::media::ItemRef;
@@ -225,6 +227,7 @@ pub enum MidiMode {
 
 #[derive(Clone, Debug)]
 pub struct Piano {
+    pub(crate) expression: expression::Editor,
     pub filter: NoteFilter,
     pub filter_open: bool,
     pub mode: MidiMode,
@@ -294,7 +297,7 @@ pub struct Piano {
 
 impl Default for Piano {
     fn default() -> Self {
-        Piano { filter: NoteFilter::default(), filter_open: false, mode: MidiMode::PianoRoll, row_h: ROW, row_remainder: 0.0, scroll_grab: None, lane_at: None, zoom: 1.0, scroll: 0.0, pitch_cursor: 60, low: 48, drag: None, cc_drag: None, expr_drag: None, marquee: None, marquee_roll: Roll::Dock, marquee_pick: Pick::Add, marquee_time: None, touching: None, paint: None, right: None, inline: None, inline_low: 48, selected: Vec::new(), velocity: 100, length: None, key: None, fitted: None, added: None, erasing: false, chord: Chord::Single, ghosts: true, lane: Lane::Velocity, cc_shape: (daw_core::Shape::Square, 0.0), rows: RowView::All, first: 0, channel: 0, cc_selected: Vec::new(), cc_marquee: None, row_drag: None, loop_drag: None }
+        Piano { expression: Default::default(), filter: NoteFilter::default(), filter_open: false, mode: MidiMode::PianoRoll, row_h: ROW, row_remainder: 0.0, scroll_grab: None, lane_at: None, zoom: 1.0, scroll: 0.0, pitch_cursor: 60, low: 48, drag: None, cc_drag: None, expr_drag: None, marquee: None, marquee_roll: Roll::Dock, marquee_pick: Pick::Add, marquee_time: None, touching: None, paint: None, right: None, inline: None, inline_low: 48, selected: Vec::new(), velocity: 100, length: None, key: None, fitted: None, added: None, erasing: false, chord: Chord::Single, ghosts: true, lane: Lane::Velocity, cc_shape: (daw_core::Shape::Square, 0.0), rows: RowView::All, first: 0, channel: 0, cc_selected: Vec::new(), cc_marquee: None, row_drag: None, loop_drag: None }
     }
 }
 
@@ -493,7 +496,7 @@ fn notes<'a>(s: &'a State, r: ItemRef, item: &'a Item) -> &'a [Note] {
 /// The very same notes we commit on release. Keep the sources where they are while copying.
 fn copied_notes(d: &NoteDrag) -> Vec<Note> {
     let mut notes = d.original.clone();
-    notes.extend(d.group.iter().map(|&i| Note { id: 0, ..d.notes[i] }));
+    notes.extend(d.group.iter().map(|&i| d.notes[i]));
     notes
 }
 
@@ -608,7 +611,7 @@ fn grid_drag_in(s: &mut State, d: &mut Drag, tx: &mut Tx, roll: Roll) {
                         let n = list[index];
                         let points = s.item(r).and_then(|it| curve(it, &n, Expr::Pitch)).map(|e| e.points.clone()).unwrap_or_default();
                         s.piano.expr_drag = Some(ExprDrag { item: r, note: index, points, last: None, inline: true });
-                        expr_paint(s, &f, n, x, bend_at(&f, &n, y, mods.shift));
+                        expr_paint(s, &f, n, x, bend_at(s, &f, &n, y, mods.shift));
                         return;
                     }
                     let click = act_for(&s.settings, "midi-note-click", mods);
@@ -689,7 +692,7 @@ fn grid_drag_in(s: &mut State, d: &mut Drag, tx: &mut Tx, roll: Roll) {
                 return paint_at(s, &f, d.x, d.y);
             }
             if let Some(n) = s.piano.expr_drag.as_ref().filter(|e| e.inline).and_then(|e| item.notes()?.get(e.note).copied()) {
-                expr_paint(s, &f, n, d.x, bend_at(&f, &n, d.y, tx.mods().shift));
+                expr_paint(s, &f, n, d.x, bend_at(s, &f, &n, d.y, tx.mods().shift));
                 return;
             }
             if let Some(m) = s.piano.marquee.as_mut() {
@@ -835,7 +838,7 @@ fn insert_drag(s: &mut State, f: &Frame, r: ItemRef, list: Vec<Note>, x: f32, y:
     let mut notes = list;
     let first = notes.len();
     let length = s.piano.length.unwrap_or_else(|| step(s));
-    notes.extend(pitches.iter().map(|&pitch| Note { start, length, pitch, velocity: s.piano.velocity, id: 0, muted: false, channel: s.piano.channel }));
+    notes.extend(pitches.iter().map(|&pitch| Note { start, length, pitch, velocity: s.piano.velocity, release_velocity: 0, id: 0, muted: false, channel: s.piano.channel }));
     let group: Vec<usize> = (first..notes.len()).collect();
     s.piano.selected = group.clone();
     let act = if free { crate::mouse::Act::MoveFree } else { crate::mouse::Act::Move };
@@ -892,7 +895,7 @@ fn paint_at(s: &mut State, f: &Frame, x: f32, y: f32) {
     p.last = (k, row);
     let shape = |&(at, pitch): &(i64, u8)| {
         let start = p.origin + at as f64 * p.length;
-        (start >= 0.0).then_some(Note { start, length: p.length, pitch, velocity: s.piano.velocity, id: 0, muted: false, channel: s.piano.channel })
+        (start >= 0.0).then_some(Note { start, length: p.length, pitch, velocity: s.piano.velocity, release_velocity: 0, id: 0, muted: false, channel: s.piano.channel })
     };
     drag.notes.clone_from(&drag.original);
     drag.notes.extend(p.cells.iter().filter_map(shape));
@@ -1153,7 +1156,7 @@ impl State {
         let pitch = self.piano.pitch_cursor;
         let length = self.piano.length.unwrap_or_else(|| step(self));
         let end = self.project.tempo.secs_at(self.project.tempo.qn_at(self.cursor) + length);
-        notes.push(Note { start, length, pitch, velocity: self.piano.velocity, id: 0, muted: false, channel: self.piano.channel });
+        notes.push(Note { start, length, pitch, velocity: self.piano.velocity, release_velocity: 0, id: 0, muted: false, channel: self.piano.channel });
         let new = notes.len() - 1;
         store(self, r, "Add note", notes, vec![new]);
         self.seek(end);
@@ -2199,7 +2202,7 @@ fn expr_paint(s: &mut State, f: &Frame, n: Note, x: f32, value: f32) {
         let t = if count == 0 { 1.0 } else { k as f64 / count as f64 };
         let b = from + (at - from) * t;
         drag.points.retain(|p| (p.at - b).abs() > fine * 0.5 - 1e-9);
-        drag.points.push(ExprPoint { at: b, value: from_value + (value - from_value) * t as f32 });
+        drag.points.push(ExprPoint { tension: 0., at: b, value: from_value + (value - from_value) * t as f32 });
     }
     drag.points.sort_by(|a, b| a.at.total_cmp(&b.at));
     drag.last = Some((at, value));
@@ -2242,10 +2245,9 @@ fn expr_commit(s: &mut State, r: ItemRef, kind: Expr, canceled: bool) {
 
 /// The bend in semitones a point `y` in the roll gives note `n`: a row a semitone, measured
 /// from the middle of the note's own row, to whole semitones with Shift.
-fn bend_at(f: &Frame, n: &Note, y: f32, whole: bool) -> f32 {
+fn bend_at(s: &State, f: &Frame, n: &Note, y: f32, whole: bool) -> f32 {
     let v = (f.y(n.pitch) + f.row * 0.5 - y) / f.row;
-    let v = if whole { v.round() } else { (v * 100.0).round() / 100.0 };
-    v.clamp(-48.0, 48.0)
+    expression::pitch_value(s, *n, v.clamp(-48.0, 48.0), whole)
 }
 
 /// A bend as people read one: semitones and cents, signed.
@@ -2689,14 +2691,14 @@ fn roll_canvas(s: &State, id: String, r: ItemRef, item: &Item, notes: &[Note], s
     ghosts.iter().for_each(|n| note(n, &mut k));
     for e in item.expression().iter().filter(|e| e.kind == Expr::Pitch) {
         e.note.hash(&mut k);
-        e.points.iter().for_each(|p| (p.at.to_bits(), p.value.to_bits()).hash(&mut k));
+        e.points.iter().for_each(|p| (p.at.to_bits(), p.value.to_bits(), p.tension.to_bits()).hash(&mut k));
     }
     (notes.len(), ghosts.len(), selected, [w, h, color.r, color.g, color.b, color.a].map(f32::to_bits)).hash(&mut k);
     (s.settings.midi_view, format!("{:?}", f.filter), f.origin.to_bits(), f.beats.to_bits(), f.anchor.to_bits(), &f.order[f.first..f.count], f.rows, f.row.to_bits(), step(s).to_bits(), s.project.key, view == Roll::Dock, f.period.map(f64::to_bits)).hash(&mut k);
     super::arrange::tempo_key(&s.project.tempo).hash(&mut k);
     s.piano.marquee.filter(|_| s.piano.marquee_roll == view).map(|m| m.map(f32::to_bits)).hash(&mut k);
     let live = s.piano.expr_drag.as_ref().filter(|d| d.inline && d.item == r);
-    live.map(|d| (d.note, d.points.iter().map(|p| (p.at.to_bits(), p.value.to_bits())).collect::<Vec<_>>())).hash(&mut k);
+    live.map(|d| (d.note, d.points.iter().map(|p| (p.at.to_bits(), p.value.to_bits(), p.tension.to_bits())).collect::<Vec<_>>())).hash(&mut k);
     memo(id, k.finish(), || canvas(roll(s, item, notes, &ghosts, selected, color, [w, h], view, live)).absolute(0.0, 0.0).size(w, h))
 }
 
@@ -2906,6 +2908,13 @@ fn toolbar(s: &State, item: &Item, count: usize) -> El {
         .px(14.0)
         .gap(10.0)
         .center_y()
+        .child(text_button("piano-expression", "Expression", (s.piano.expression.open && s.piano.mode == MidiMode::PianoRoll).then(CYAN))
+            .help("Edit pitch, pressure, timbre and velocity on individual notes")
+            .on_press(|s: &mut State| {
+                expression::stop(s);
+                s.piano.expression.open = !s.piano.expression.open || s.piano.mode != MidiMode::PianoRoll;
+                s.piano.mode = MidiMode::PianoRoll;
+            }))
         .child(text(format!("{} · {what}{pooled}", item.take().map(|t| t.name.as_str()).unwrap_or("MIDI"))).font(SMALL).color(TEXT_2()).min_w(150.0))
         .child(
             row()
@@ -3043,7 +3052,8 @@ pub fn view(s: &State) -> El {
     })).child(el().w(BAR));
     let across = row().h(BAR).child(el().w(KEYS_W)).child(roll_bar(s, &f, w, false)).child(el().w(BAR));
     let body = match s.piano.mode {
-        MidiMode::PianoRoll => col().hover_group_pointer().grow(1.0).min_h(0.0).child(lane).child(vel).child(across),
+        MidiMode::PianoRoll => col().key("piano-body").hover_group_pointer().grow(1.0).min_h(0.0).child(lane)
+            .child(if s.piano.expression.open { expression::view(s, item, w) } else { vel }).child(across),
         MidiMode::EventList => crate::kit::scroll_bar_x(row().key("event-list-across").grow(1.).min_h(0.).w_full().scroll_x()
             .child(event_list(s, item, f.anchor).min_w(490.))),
     };
@@ -3585,7 +3595,7 @@ mod tests {
         s.new_midi_item();
         let r = s.item.unwrap();
         let mut item = s.item(r).unwrap().clone();
-        *item.notes_mut().unwrap() = vec![Note { start: 0.1, length: 1.0, pitch: 60, velocity: 90, id: 0, muted: false, channel: 0 }, Note { start: 1.0, length: 1.0, pitch: 64, velocity: 90, id: 0, muted: false, channel: 0 }, Note { start: 2.0, length: 1.0, pitch: 67, velocity: 90, id: 0, muted: false, channel: 0 }];
+        *item.notes_mut().unwrap() = vec![Note { start: 0.1, length: 1.0, pitch: 60, velocity: 90, release_velocity: 0, id: 0, muted: false, channel: 0 }, Note { start: 1.0, length: 1.0, pitch: 64, velocity: 90, release_velocity: 0, id: 0, muted: false, channel: 0 }, Note { start: 2.0, length: 1.0, pitch: 67, velocity: 90, release_velocity: 0, id: 0, muted: false, channel: 0 }];
         s.set_item("Notes", r, item);
         s.piano.selected = vec![2, 0];
         s.set_key(Some(MusicKey { root: 0, scale: Scale::Major }), true);
@@ -3614,7 +3624,7 @@ mod tests {
         s.new_midi_item();
         let r = s.item.unwrap();
         let mut item = s.item(r).unwrap().clone();
-        *item.notes_mut().unwrap() = vec![Note { start: 0.0, length: 1.0, pitch: 60, velocity: 90, id: 0, muted: false, channel: 0 }, Note { start: 1.0, length: 1.0, pitch: 64, velocity: 90, id: 0, muted: true, channel: 0 }];
+        *item.notes_mut().unwrap() = vec![Note { start: 0.0, length: 1.0, pitch: 60, velocity: 90, release_velocity: 0, id: 0, muted: false, channel: 0 }, Note { start: 1.0, length: 1.0, pitch: 64, velocity: 90, release_velocity: 0, id: 0, muted: true, channel: 0 }];
         s.set_item("Notes", r, item);
         let muted = |s: &State| target(s).unwrap().1.notes().unwrap().iter().map(|n| n.muted).collect::<Vec<_>>();
         s.piano.selected = vec![0, 1];
@@ -3644,7 +3654,7 @@ mod tests {
     }
 
     fn note(start: f64, pitch: u8, channel: u8) -> Note {
-        Note { start, length: 1.0, pitch, velocity: 100, id: 0, muted: false, channel }
+        Note { start, length: 1.0, pitch, velocity: 100, release_velocity: 0, id: 0, muted: false, channel }
     }
 
     /// A track with a two bar MIDI item holding `notes` and `cc`, open in the piano roll.

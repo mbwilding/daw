@@ -59,4 +59,12 @@ In item properties, choose a separate pattern, tempo or meter and set half, one,
 
 See [Tuner](TUNER.md), [Auto Edit](AUTO-EDIT.md) and [Performance](PERFORMANCE.md) for tuning, timing and monitoring.
 
+## MIDI polyphonic expression
+
+For an MPE controller, select **Input: MIDI**, its device name and **All channels**. Channel 1 carries global controls. Channels 2 through 16 carry individual notes, pitch bends, pressure and slide (CC 74). See [Per-note expression](MIDI.md#per-note-expression) to edit recorded gestures.
+
+In **Options > Search settings**, search for **MPE**. Match the input pitch bend range to your controller and the output range to your external MIDI instrument. Both default to 48 semitones in each direction. A named device can override its default. Select **Default** on that device to follow the shared value again. Stop recording before changing these preferences.
+
+For a conventional keyboard, select **Standard MIDI (MPE off)** on its input to treat bends, pressure and CC 74 as shared controls. An external instrument cannot reproduce bends beyond its configured range. The output preference changes the messages sent to hardware and does not reconfigure the hardware itself or the tuning of built-in instruments.
+
 [All guides](README.md)

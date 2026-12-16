@@ -154,6 +154,7 @@ impl State {
         }
         engine.record_midi(!midi.is_empty());
         engine.play_lead(lead);
+        crate::views::piano::expression::stop(self);
         self.playing = true;
         let color = self.settings.color_recording_pass.then(|| self.random_color());
         self.recording = Some(Rec { from, looping, tracks, midi, audio, cursor, color, ..Default::default() });
@@ -235,7 +236,11 @@ impl State {
     /// item where recording started as its record mode says.
     fn midi_edit(&self, rec: &Rec, rate: f64, track: TrackId) -> Option<Edit> {
         let t = self.project.track(track)?;
-        let events: Vec<(i64, [u8; 3])> = rec.events.iter().filter(|(_, port, m)| t.input.hears_midi(*port, m[0])).map(|&(f, _, m)| (f, m)).collect();
+        let mut ranges = std::collections::HashMap::new();
+        let events: Vec<(i64, [u8; 3])> = rec.events.iter().filter(|(_, port, m)| t.input.hears_midi(*port, m[0])).map(|&(f, port, m)| {
+            let range = *ranges.entry(port).or_insert_with(|| self.settings.mpe.recording_range(port));
+            (f, daw_core::expression::device_input(m, range))
+        }).collect();
         let frames = |secs: f64| (secs * rate).round() as i64;
         let from = frames(rec.from);
         let (origin, (position, length), loop_end) = match rec.looping {
@@ -615,6 +620,31 @@ mod tests {
     }
 
     #[test]
+    fn recording_applies_the_input_device_bend_range_after_channel_filtering() {
+        for range in [0, 12, 48] {
+            let (mut s, id) = one_track();
+            s.edit("Input", Edit::SetInput { id, input: daw_core::Input::Midi { device: Some("Keys".into()), channel: 2 } });
+            let port = daw_core::midi_port_key("Keys");
+            s.settings.mpe.inputs.insert("Keys".into(), range);
+            let r = Rec { midi: vec![id], stopped_at: 48_000, events: vec![
+                (0, port, [0x91, 60, 100]), (120, port, [0xE1, 0, 96]),
+                (200, port, [0xD1, 100, 0]), (24000, port, [0x81, 60, 0])
+            ], ..Default::default() };
+            let edits = s.midi_edits(&r, 48_000.);
+            s.edit("Record", Edit::Batch(edits));
+            let item = &s.project.tracks[0].items[0];
+            let curves = item.expression();
+            if range == 0 {
+                assert!(curves.is_empty());
+            } else {
+                let pitch = curves.iter().find(|e| e.kind == daw_core::Expr::Pitch).unwrap();
+                assert_eq!(pitch.points[0].value, f32::from(range) / 2.);
+                assert!(curves.iter().any(|e| e.kind == daw_core::Expr::Pressure));
+            }
+        }
+    }
+
+    #[test]
     fn recorded_midi_is_named_and_looped_as_rpp_does_and_items_rename() {
         let (mut s, id) = one_track();
         s.edit("Name", Edit::Rename { id, name: "Keys".into() });
@@ -653,7 +683,7 @@ mod tests {
         s.edit("Record", Edit::Batch(s.midi_edits(&r, 48_000.0)));
         let pitches = |s: &State| s.project.tracks[0].items.iter().flat_map(|i| i.notes().unwrap_or_default().iter().map(|n| n.pitch)).collect::<Vec<_>>();
         assert_eq!(pitches(&s), [60], "another port and another channel aren't recorded");
-        let existing: Vec<Note> = [(0.25, 40), (1.5, 41), (2.2, 42), (2.7, 43)].map(|(start, pitch)| Note { start, length: 0.1, pitch, velocity: 90, id: 0, muted: false, channel: 0 }).into();
+        let existing: Vec<Note> = [(0.25, 40), (1.5, 41), (2.2, 42), (2.7, 43)].map(|(start, pitch)| Note { start, length: 0.1, pitch, velocity: 90, release_velocity: 0, id: 0, muted: false, channel: 0 }).into();
         let late = Rec { events: note(24_000, 12_000, keys, 0x90, 72).iter().map(|&(f, p, m)| (f + 48_000, p, m)).collect(), ..r.clone() };
         for (mode, want) in [
             (daw_core::RecordMode::MidiOverdub, vec![40, 41, 42, 43, 72]),

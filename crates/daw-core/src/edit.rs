@@ -1997,7 +1997,7 @@ mod tests {
     fn pooled_copies_share_their_notes() {
         let mut p = with_tracks(2);
         let (a, b) = (p.tracks[0].id, p.tracks[1].id);
-        let note = |pitch| crate::project::Note { start: 0.0, length: 1.0, pitch, velocity: 100, id: 0, muted: false, channel: 0 };
+        let note = |pitch| crate::project::Note { start: 0.0, length: 1.0, pitch, velocity: 100, release_velocity: 0, id: 0, muted: false, channel: 0 };
         Edit::InsertItem { track: a, index: 0, item: Box::new(Item::midi(0.0, 2.0, vec![note(60)])) }.apply(&mut p).unwrap();
         Edit::duplicate(&p, a, 0, true).unwrap().apply(&mut p).unwrap();
         Edit::duplicate(&p, a, 0, false).unwrap().apply(&mut p).unwrap();
@@ -2010,7 +2010,7 @@ mod tests {
         assert_eq!(counts(0), vec![(0.0, 2), (2.0, 1), (2.0, 2)]);
         assert_eq!(counts(1), vec![(2.0, 2)]);
 
-        let bend = vec![crate::ExprPoint { at: 0.0, value: 0.0 }, crate::ExprPoint { at: 1.0, value: 2.0 }];
+        let bend = vec![crate::ExprPoint { tension: 0., at: 0.0, value: 0.0 }, crate::ExprPoint { tension: 0., at: 1.0, value: 2.0 }];
         let undo = Edit::NoteExpression { track: a, index: 0, note: 1, kind: crate::Expr::Pitch, points: bend }.apply(&mut p).unwrap();
         let curved = |p: &Project, t: usize, i: usize| p.tracks[t].items[i].expression().len();
         assert_eq!((curved(&p, 0, 0), curved(&p, 1, 0), curved(&p, 0, 1)), (1, 1, 0), "pooled copies follow");

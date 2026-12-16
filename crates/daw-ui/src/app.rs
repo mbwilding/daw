@@ -1653,6 +1653,7 @@ impl State {
         });
         self.port_keys = crate::ports::keys(engine.info());
         self.engine = Some(engine);
+        self.sync_mpe_ports();
         if blank { self.project.master.outputs = self.default_master_outputs(); } else { self.apply_device_master_outputs(); }
         self.sync_reopened_audio();
         let at = self.cursor;
@@ -2071,6 +2072,7 @@ pub(crate) fn boot(s: &mut State, wake: Waker) {
     s.check_recovery();
     s.port_keys = crate::ports::keys(engine.info());
     s.engine = Some(engine);
+    s.sync_mpe_ports();
     s.project.master.outputs = s.default_master_outputs();
     s.sync();
 }
@@ -2529,6 +2531,7 @@ pub(crate) fn view(s: &State, cx: &mut Cx<State>) -> El {
         let at = s.lives.displayed_secs().unwrap_or(s.cursor);
         s.lives.place_playhead(&s.project, s.clock_shown(), at, s.bars);
     }
+    if let Some([_, height]) = cx.layout_size("piano-body") { s.piano.expression.room.set(height); }
     if let Some(size) = cx.layout_size("piano-grid") {
         s.lives.piano_size.set(size);
     }
@@ -3827,17 +3830,24 @@ pub fn run(options: Options) {
             ("midi-expression", |s| {
                 crate::demo::midi(s);
                 let Some(r) = s.item else { return };
-                let curve = |f: &dyn Fn(f64) -> f32, len: f64| (0..=16).map(|k| daw_core::ExprPoint { at: len * k as f64 / 16.0, value: f(k as f64 / 16.0) }).collect::<Vec<_>>();
+                let curve = |f: &dyn Fn(f64) -> f32, len: f64| (0..=16).map(|k| daw_core::ExprPoint { tension: 0., at: len * k as f64 / 16.0, value: f(k as f64 / 16.0) }).collect::<Vec<_>>();
                 let bends: [(usize, Vec<daw_core::ExprPoint>); 4] = [
                     (0, curve(&|t| (t * 4.0).min(1.0) as f32 * 2.0, 1.75)),
                     (3, curve(&|t| (t * 25.0).sin() as f32 * 0.4 * t as f32, 0.25)),
-                    (5, curve(&|t| -(t * 2.0) as f32, 1.75)),
+                    (5, curve(&|t| (-2.0 * t * t) as f32, 1.75)),
                     (12, curve(&|t| (t * 30.0).sin() as f32 * 0.6, 0.5)),
                 ];
                 for (note, points) in bends {
                     s.edit("Bend", daw_core::Edit::NoteExpression { track: r.track, index: r.index, note, kind: daw_core::Expr::Pitch, points });
                 }
+                s.piano.fitted = s.item(r).map(|item| item.id);
+                s.piano.low = 43;
                 s.piano.selected = vec![5];
+                s.piano.expression.open = true;
+                for (kind, amount) in [(daw_core::Expr::Pressure, 0.85), (daw_core::Expr::Timbre, 0.58)] {
+                    let points = curve(&|t| 0.1 + amount * (std::f64::consts::PI * t).sin() as f32, 1.75);
+                    s.edit("Expression", daw_core::Edit::NoteExpression { track: r.track, index: r.index, note: 5, kind, points });
+                }
             }),
             ("video", crate::demo::video),
             ("images", crate::demo::images),

@@ -14,6 +14,7 @@ use std::path::Path;
 /// What a one line question answers.
 #[derive(Clone, Debug, PartialEq)]
 pub enum AskFor {
+    TuneNotes,
     /// A note's name on one channel, or every channel with none.
     NoteName { track: TrackId, pitch: u8, channel: Option<u8> },
     /// A text event to add, or to change when it has an index (emptied, it goes).
@@ -389,6 +390,7 @@ impl State {
         let Some(a) = self.ask.take() else { return };
         let answer = a.edit.text.trim().to_string();
         match a.what {
+            AskFor::TuneNotes => super::piano::expression::tune(self, &answer),
             AskFor::NoteName { track, pitch, channel } => self.rename_note_on(track, pitch, channel, &answer),
             AskFor::Text { item, index, beat, kind } => self.set_text_event(item, index, TextEvent::new(beat, kind, answer)),
             AskFor::Marker(i) => self.rename_marker(i, &answer),
