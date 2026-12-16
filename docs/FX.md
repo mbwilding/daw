@@ -6,6 +6,8 @@
 
 Click **FX** on a track or the master to open its chain. With separate windows enabled, each chain opens in its own window. An empty chain opens plugin search inside that window. Press **Escape** to dismiss search and keep the chain open. Right-click **FX** to see an empty chain without starting a search. Use **+ Add** above the chain to search built-in effects, instruments and installed plugins. You can keep several chains open at once. Each floating window stays with the track, input, take or master you opened it from.
 
+Floating FX windows grow to fit a native plugin editor, up to the available screen space. Switching to a smaller editor leaves the window size alone. You can still drag the edges to resize it yourself.
+
 When the chain is narrower than 620 logical pixels, **Chain** opens the full signal path. Select a block to return to its editor or choose **Editor** to keep the current selection. Widen the window to see both panes again. The divider keeps its saved width.
 
 In **FX Chain**, click a block to edit it in the panel. Double-click or press Enter on a focused block to open its editor in a separate window. Double-clicking a container opens its contents. The expand button beside **Add** opens the whole chain in a centered dialog. Click outside or press Escape to return to the dock.

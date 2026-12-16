@@ -51,12 +51,14 @@ fn editor_frame(
         let border = ((frame * dpi).round() - client as f32).max(0.);
         let wanted = size as f32 + (pad * scale).ceil();
         let pixels = (wanted.max((min * dpi).ceil()) + border).min(bounds.1 as f32);
+        // Keep untouched axes stationary, including manually oversized windows.
+        if pixels <= (frame * dpi).round() { return (pos as f64 / p.scale, frame); }
         let origin = (pos as f64).clamp(bounds.0 as f64, bounds.0 as f64 + (bounds.1 as f32 - pixels) as f64);
         (origin / p.scale, pixels / dpi)
     };
     let (x, w) = axis(p.position.0, (left, width), outer.0, p.content_size.0, editor.0, overhead.0, minimum.0);
     let (y, h) = axis(p.position.1, (top, height), outer.1, p.content_size.1, editor.1, overhead.1, minimum.1);
-    Some(((x, y), (w, h)))
+    (w > outer.0 || h > outer.1).then_some(((x, y), (w, h)))
 }
 
 impl Embedded {
@@ -230,6 +232,19 @@ mod tests {
             p.minimized = mode == 2;
             assert!(fit(p).is_none());
         }
+    }
+
+    #[test]
+    fn switching_editors_only_grows_axes_that_need_space() {
+        let p = rune_ui::WindowPlacement {
+            position: (400, 100), scale: 1.5, content_size: (1500, 900),
+            work_area: Some(((0, 0), (1920, 1080))), ..Default::default()
+        };
+        let fit = |editor| editor_frame(p, (1000., 600.), editor, (200., 100.), 1.5, (360., 220.));
+        assert_eq!(fit((350, 250)), None);
+        assert_eq!(fit((1200, 750)), None);
+        assert_eq!(fit((1500, 300)), Some(((80., 100. / 1.5), (1200., 600.))));
+        assert_eq!(fit((300, 930)), Some(((400. / 1.5, 0.), (1000., 720.))));
     }
 
     #[test]
