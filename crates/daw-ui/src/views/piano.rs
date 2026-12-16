@@ -101,6 +101,7 @@ pub struct ExprDrag {
     pub item: ItemRef,
     pub note: usize,
     pub points: Vec<ExprPoint>,
+    pub length: Option<f64>,
     pub last: Option<(f64, f32)>,
     /// Drawn on the note in the roll rather than in the lane under it.
     pub inline: bool,
@@ -445,6 +446,13 @@ impl Frame {
         }
     }
 
+    fn preview_span(&self, i: usize, n: &Note, live: Option<&ExprDrag>) -> Option<(f64, f64)> {
+        match live.filter(|d| d.note == i).and_then(|d| d.length) {
+            Some(length) => self.span(&Note { length, ..*n }),
+            None => self.span(n),
+        }
+    }
+
     /// A beat in view as a beat of the source, folded back into its first pass when it loops.
     fn fold(&self, beat: f64) -> f64 {
         self.period.map_or(beat, |len| beat - (beat / len + 1e-9).floor() * len)
@@ -671,7 +679,7 @@ fn grid_drag_in(s: &mut State, d: &mut Drag, tx: &mut Tx, roll: Roll) {
                     if act == Act::NotePitch && !edge {
                         let n = list[index];
                         let points = s.item(r).and_then(|it| curve(it, &n, Expr::Pitch)).map(|e| e.points.clone()).unwrap_or_default();
-                        s.piano.expr_drag = Some(ExprDrag { item: r, note: index, points, last: None, inline: true });
+                        s.piano.expr_drag = Some(ExprDrag { item: r, note: index, points, length: None, last: None, inline: true });
                         expr_paint(s, &f, n, x, bend_at(s, &f, &n, y, mods.shift));
                         return;
                     }
@@ -2291,7 +2299,7 @@ fn expr_drag(s: &mut State, d: &mut Drag, kind: Expr) {
             let Some(index) = note_at(s, notes, &f, d.start_x) else { return };
             let n = notes[index];
             let points = curve(item, &n, kind).map(|e| e.points.clone()).unwrap_or_default();
-            s.piano.expr_drag = Some(ExprDrag { item: r, note: index, points, last: None, inline: false });
+            s.piano.expr_drag = Some(ExprDrag { item: r, note: index, points, length: None, last: None, inline: false });
             expr_paint(s, &f, n, d.start_x, expr_value(range, d.start_y, d.h));
         }
         Phase::Move => {
@@ -2311,6 +2319,9 @@ fn expr_commit(s: &mut State, r: ItemRef, kind: Expr, canceled: bool) {
     }
     let Some(mut item) = s.item(r).cloned() else { return };
     if let Some((notes, expr)) = item.expression_mut() {
+        if let Some(length) = drag.length && let Some(note) = notes.get_mut(drag.note) {
+            note.length = length;
+        }
         daw_core::expression::set_curve(notes, expr, drag.note, kind, drag.points);
     }
     s.set_item(&format!("Draw {}", kind.label().to_lowercase()), r, item);
@@ -2337,7 +2348,7 @@ fn note_labels(s: &State, item: &Item, notes: &[Note], selected: &[bool], [w, h]
     let mut out = Vec::new();
     for (pass, shift) in f.shifts() {
         for (i, n) in notes.iter().enumerate().filter(|(_, n)| f.row_of(n.pitch).is_some()) {
-            let Some((a, b)) = f.span(n) else { continue };
+            let Some((a, b)) = f.preview_span(i, n, s.piano.expr_drag.as_ref()) else { continue };
             let (x0, x1) = (f.x(a + shift).max(0.0), f.x(b + shift).min(w));
             let label = match (v.note_names, v.velocity_numbers) {
                 (true, true) => format!("{} {}", note_name(n.pitch), n.velocity),
@@ -2673,7 +2684,7 @@ fn roll(s: &State, item: &Item, notes: &[Note], ghosts: &[Note], selected: &[boo
     for (pass, shift) in f.shifts() {
     let ghost = if pass == 0 { 1.0 } else { 0.45 };
     for (i, n) in notes.iter().enumerate().filter(|(i, n)| visible(n) || (f.all && (n.id != 0 || live.is_some_and(|d| d.note == *i)))) {
-        let Some((a, b)) = f.span(n) else { continue };
+        let Some((a, b)) = f.preview_span(i, n, live) else { continue };
         let (x0, x1) = (f.x(a + shift), f.x(b + shift));
         if x1 < 0.0 || x0 > w {
             continue;
@@ -2757,7 +2768,7 @@ fn roll_canvas(s: &State, id: String, r: ItemRef, item: &Item, notes: &[Note], s
     super::arrange::tempo_key(&s.project.tempo).hash(&mut k);
     s.piano.marquee.filter(|_| s.piano.marquee_roll == view).map(|m| m.map(f32::to_bits)).hash(&mut k);
     let live = s.piano.expr_drag.as_ref().filter(|d| d.inline && d.item == r);
-    live.map(|d| (d.note, d.points.iter().map(|p| (p.at.to_bits(), p.value.to_bits(), p.shape as u8, p.tension.to_bits())).collect::<Vec<_>>())).hash(&mut k);
+    live.map(|d| (d.note, d.length.map(f64::to_bits), d.points.iter().map(|p| (p.at.to_bits(), p.value.to_bits(), p.shape as u8, p.tension.to_bits())).collect::<Vec<_>>())).hash(&mut k);
     memo(id, k.finish(), || canvas(roll(s, item, notes, &ghosts, selected, color, [w, h], view, live)).absolute(0.0, 0.0).size(w, h))
 }
 

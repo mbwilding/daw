@@ -468,10 +468,14 @@ fn points_key(pts: &[Point]) -> u64 {
 }
 
 pub(super) fn point_dot(sh: Shape, at: [f32; 2], c: rune_ui::Color, picked: bool) -> Shape {
+    scaled_point_dot(sh, at, c, picked, 1.)
+}
+
+pub(super) fn scaled_point_dot(sh: Shape, at: [f32; 2], c: rune_ui::Color, picked: bool, scale: f32) -> Shape {
     if picked {
-        sh.fill(circle(at, 7.5), c.alpha(0.35)).fill(circle(at, 6.0), TEXT()).fill(circle(at, 4.5), c)
+        sh.fill(circle(at, 7.5 * scale), c.alpha(0.35)).fill(circle(at, 6.0 * scale), TEXT()).fill(circle(at, 4.5 * scale), c)
     } else {
-        sh.fill(circle(at, 5.5), BG().alpha(0.9)).fill(circle(at, 4.0), c)
+        sh.fill(circle(at, 5.5 * scale), BG().alpha(0.9)).fill(circle(at, 4.0 * scale), c)
     }
 }
 

@@ -29,6 +29,7 @@ struct Motion {
     direct: bool,
     initial: f32,
     first_row: usize,
+    original_at: f64,
 }
 
 #[derive(Clone, Debug)]
@@ -256,11 +257,11 @@ fn hit(s: &State, notes: &[Note], f: &Frame, x: f32) -> Option<usize> {
         .or_else(|| note_at(s, notes, f, x))
 }
 
-fn time_at(s: &State, f: &Frame, x: f32, origin: f64, n: Note, free: bool) -> f64 {
+fn time_at(s: &State, f: &Frame, x: f32, origin: f64, free: bool) -> f64 {
     let beat = f.beat_at(x);
     let grid = snap(s, f, beat);
     let beat = if !free && (f.x(grid) - x).abs() <= 6. { grid } else { beat };
-    (beat - origin).clamp(0., n.length)
+    (beat - origin).max(0.)
 }
 
 pub(super) fn drag(s: &mut State, d: &mut Drag, lane: usize, mods: rune_ui::Mods, direct: bool) {
@@ -287,6 +288,8 @@ pub(super) fn drag(s: &mut State, d: &mut Drag, lane: usize, mods: rune_ui::Mods
     }
     let Some((r, item)) = target(s) else { return };
     let f = frame(s, item, [d.w, d.h]);
+    let clock = item.note_clock(&s.project.tempo);
+    let (clip_start, clip_end) = (clock.qn(item.position), clock.qn(item.end()));
     let (x, y) = if d.phase == Phase::Down {
         (d.start_x, d.start_y)
     } else {
@@ -308,7 +311,12 @@ pub(super) fn drag(s: &mut State, d: &mut Drag, lane: usize, mods: rune_ui::Mods
         let Some(i) = index else { return };
         let n = notes[i];
         let origin = grabbed.map_or_else(|| n.start + f.beat_at(x) - f.fold(f.beat_at(x)), |(_, _, origin)| origin);
-        let at = time_at(s, &f, x, origin, n, fine || direct && mods.shift);
+        let at = time_at(s, &f, x, origin, fine || direct && mods.shift).min(n.length);
+        // The visible caps sit inside the note. A press there means the exact boundary.
+        let at = if direct && !mods.alt {
+            let px = (n.length as f32 * f.per_beat * 0.45).min(f.row * 0.5);
+            if x <= f.x(origin) + px { 0. } else if x >= f.x(origin + n.length) - px { n.length } else { at }
+        } else { at };
         let initial = curve(item, &n, Expr::Pitch).map_or(0., |e| e.value_at(at));
         let mut points = kind.and_then(|k| curve(item, &n, k)).map(|e| e.points.clone()).unwrap_or_default();
         let tool = if mods.alt {
@@ -381,12 +389,14 @@ pub(super) fn drag(s: &mut State, d: &mut Drag, lane: usize, mods: rune_ui::Mods
             direct,
             initial: existing.unwrap_or(initial),
             first_row: f.first,
+            original_at: points.get(index).map_or(at, |p| p.at),
         });
         if let Some(k) = kind {
             s.piano.expr_drag = Some(ExprDrag {
                 item: r,
                 note: i,
                 points,
+                length: None,
                 last: None,
                 inline: k == Expr::Pitch,
             });
@@ -428,16 +438,33 @@ pub(super) fn drag(s: &mut State, d: &mut Drag, lane: usize, mods: rune_ui::Mods
             pitch_value(s, m.original, value, true)
         };
     }
-    let at = time_at(s, &f, x, m.origin, m.original, fine);
+    let moving = direct && m.tool == Tool::Points;
+    let px = if moving { f.x(m.origin + m.original_at) + d.dx } else { x };
+    let at = time_at(s, &f, px, m.origin, fine);
+    let max_length = (clip_end - m.origin).min(f.period.map_or(f64::INFINITY, |len| len - m.original.start));
+    let min_at = (clip_start - m.origin).max(0.);
+    let at = at.min(if moving { max_length } else { m.original.length });
     let Some(active) = s.piano.expr_drag.as_mut() else { return };
     match m.tool {
         Tool::Draw => expr_paint(s, &f, m.original, f.x(m.origin + at.min((m.original.length - 1e-9).max(0.))), value),
         Tool::Points => {
             let left = m.index.checked_sub(1).map_or(0., |i| active.points[i].at + 1e-7);
-            let right = active.points.get(m.index + 1).map_or(m.original.length, |p| p.at - 1e-7);
+            let last = direct && m.index + 1 == active.points.len();
+            let resize = last && (m.original_at - m.original.length).abs() * f.per_beat as f64 <= 1.;
+            let right = active.points.get(m.index + 1).map_or(if last { max_length } else { m.original.length }, |p| p.at - 1e-7);
             let point = &mut active.points[m.index];
-            if d.phase == Phase::Move && d.dx.abs() > 2. && !(direct && mods.shift) {
-                point.at = at.clamp(left, right.max(left));
+            if d.phase == Phase::Move {
+                let lower = if direct { left.max(min_at) } else { left };
+                let lower = if resize { lower.max(1. / 960.) } else { lower };
+                point.at = if d.dx.abs() > 2. && !(direct && mods.shift) && lower <= right {
+                    at.clamp(lower, right)
+                } else {
+                    m.original_at
+                };
+                active.length = (last && point.at != m.original_at && (resize || point.at > m.original.length)).then_some(point.at);
+                if direct && d.dy.abs() < 1. {
+                    value = m.initial;
+                }
             }
             // A click selects an existing point without rounding its time or pitch.
             value = existing.unwrap_or(value);
@@ -493,8 +520,11 @@ fn nearest_point(
                 continue;
             }
             let Some(c) = curve(item, n, kind) else { continue };
+            let (_, inset) = bend_outline(f.x(start + shift), f.x(end + shift), f.row);
             for (index, point) in c.points.iter().enumerate() {
+                if start + point.at > end { continue; }
                 let x = f.x(start + shift + point.at);
+                let x = if limits.is_none() { inset([x, 0.])[0] } else { x };
                 let y = limits.map_or_else(
                     || f.note_y(n.pitch) + (0.5 - point.value) * f.row,
                     |range| point_y(range, point.value, h),
@@ -633,7 +663,7 @@ pub(super) fn roll_points(
             {
                 continue;
             }
-            let Some((start, end)) = f.span(n) else { continue };
+            let Some((start, end)) = f.preview_span(i, n, live) else { continue };
             let Some(points) = live
                 .filter(|d| d.note == i)
                 .map(|d| &d.points)
@@ -641,9 +671,11 @@ pub(super) fn roll_points(
             else {
                 continue;
             };
+            let (width, inset) = bend_outline(f.x(start + shift), f.x(end + shift), f.row);
+            let scale = (width / 15.).min(1.);
             let mut last = -20.;
             for p in points {
-                let x = f.x(start + shift + p.at);
+                let x = inset([f.x(start + shift + p.at), 0.])[0];
                 if !(0.0..=w).contains(&x) || start + p.at > end {
                     continue;
                 }
@@ -651,7 +683,7 @@ pub(super) fn roll_points(
                 if x - last < 10. && points.last() != Some(p) {
                     continue;
                 }
-                sh = crate::views::curve::point_dot(sh, [x, y], CYAN(), selected.get(i).copied().unwrap_or(false));
+                sh = crate::views::curve::scaled_point_dot(sh, [x, y], CYAN(), selected.get(i).copied().unwrap_or(false), scale);
                 last = x;
             }
         }
@@ -695,7 +727,7 @@ fn lane_shape(s: &State, item: &Item, f: &Frame, lane: usize, w: f32, h: f32, ti
                 if picked[i] != selected || !f.filter.passes(n) {
                     continue;
                 }
-                let Some((start, end)) = f.span(n) else { continue };
+                let Some((start, end)) = f.preview_span(i, n, s.piano.expr_drag.as_ref()) else { continue };
                 let origin = start + shift;
                 let x = f.x(origin);
                 let a = x.max(0.);
@@ -860,6 +892,52 @@ mod tests {
         let bend = curve(item, edited, Expr::Pitch).unwrap();
         assert_eq!(bend.points.iter().map(|p| p.value).collect::<Vec<_>>(), [0., 7., -2.]);
         assert_eq!(bend.value_at(note.length), -2.);
+    }
+
+    #[test]
+    fn dragging_the_visible_pitch_cap_resizes_the_note_in_one_edit() {
+        let mut s = State::new();
+        crate::demo::midi(&mut s);
+        s.piano.expression.direct = true;
+        s.piano.low = 56;
+        s.piano.fitted = Some(target(&s).unwrap().1.id);
+        s.snap = false;
+        let mut rt = window(s);
+        let [x, y, w, h] = rect(&rt, "piano-grid");
+        let item = target(&rt.state).unwrap().1;
+        let f = frame(&rt.state, item, [w, h]);
+        let n = item.notes().unwrap()[1];
+        let base = y + f.note_y(n.pitch) + f.row * 0.5;
+        let end = |length: f64| x + f.x(length) - (f.row - 1.) * 0.5;
+        let mut time = 0.3;
+        drag_with(&mut rt, (end(n.length), base), (0., -2. * f.row), Default::default(), &mut time);
+        let check = |s: &State, length: f64| {
+            let item = target(s).unwrap().1;
+            let edited = item.notes().unwrap()[1];
+            let bend = curve(item, &edited, Expr::Pitch).unwrap();
+            assert!((edited.length - length).abs() < 1e-5, "{edited:?}");
+            assert_eq!(bend.points.len(), 2);
+            assert_eq!(bend.points[0].at, 0.);
+            assert_eq!(bend.points[1].at, edited.length);
+            assert_eq!(bend.points[1].value, 2.);
+        };
+        check(&rt.state, n.length);
+        let cap = (end(n.length), base - 2. * f.row);
+        drag_with(&mut rt, cap, (f.per_beat, 0.), rune_ui::Mods { shift: true, ..Default::default() }, &mut time);
+        check(&rt.state, n.length);
+        drag_with(&mut rt, cap, (f.per_beat, 0.), Default::default(), &mut time);
+        check(&rt.state, n.length + 1.);
+        rt.state.undo();
+        check(&rt.state, n.length);
+        drag_with(&mut rt, cap, (-0.5 * f.per_beat, 0.), Default::default(), &mut time);
+        check(&rt.state, n.length - 0.5);
+        rt.state.undo();
+        rt.state.snap = true;
+        drag_with(&mut rt, cap, (f.per_beat * (2. - n.length as f32) + 3., 0.), Default::default(), &mut time);
+        check(&rt.state, 2.);
+        let boundary = f.period.unwrap_or(f.beats).min(f.beats);
+        drag_with(&mut rt, (end(2.), cap.1), (w, 0.), Default::default(), &mut time);
+        check(&rt.state, boundary);
     }
 
     #[test]
