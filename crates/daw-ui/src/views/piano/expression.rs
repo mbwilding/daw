@@ -578,9 +578,9 @@ fn pitch_label(pitch: u8, value: f32) -> String {
     };
     let offset = cents - nearest * 100;
     if offset == 0 {
-        format!("{name}  ({})", bend_text(value))
+        name
     } else {
-        format!("{name} {offset:+} ct  ({})", bend_text(value))
+        format!("{name} {offset:+} ct")
     }
 }
 
@@ -592,7 +592,7 @@ pub(super) fn readout(s: &State, f: &Frame, lane: usize, w: f32, h: f32, direct:
     let kind = m.kind?;
     let (at, value) = s.piano.expr_drag.as_ref()?.last?;
     let (label, width) = if kind == Expr::Pitch {
-        (pitch_label(m.original.pitch, value), 178_f32)
+        (pitch_label(m.original.pitch, value), 94_f32)
     } else {
         (format!("{:.1}%", value * 100.), 64.)
     };
@@ -938,8 +938,9 @@ mod tests {
 
     #[test]
     fn shape_menu_edits_the_pressure_segment_and_readout_tracks_the_drag() {
-        assert!(pitch_label(60, 1.75).starts_with("D4 -25 ct"));
-        assert!(pitch_label(60, -1.75).starts_with("A#3 +25 ct"));
+        assert_eq!(pitch_label(60, 7.), "G4");
+        assert_eq!(pitch_label(60, 1.75), "D4 -25 ct");
+        assert_eq!(pitch_label(60, -1.75), "A#3 +25 ct");
         let spec = rune_ui::AppSpec::new("daw", (1600., 960.), State::new, crate::app::view);
         let mut rt = rune_ui::App::new(spec)
             .in_window_popup_menus(true)

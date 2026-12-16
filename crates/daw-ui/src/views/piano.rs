@@ -2323,20 +2323,6 @@ fn bend_at(s: &State, f: &Frame, n: &Note, y: f32, whole: bool) -> f32 {
     expression::pitch_value(s, *n, v.clamp(-127.0, 127.0), whole)
 }
 
-/// A bend as people read one: semitones and cents, signed.
-pub fn bend_text(v: f32) -> String {
-    let cents = (v * 100.0).round() as i32;
-    let sign = if cents < 0 { "−" } else { "+" };
-    let (st, c) = (cents.abs() / 100, cents.abs() % 100);
-    match (st, c) {
-        (0, c) => format!("{sign}{c} c"),
-        (st, 0) => format!("{sign}{st} st"),
-        (st, c) => format!("{sign}{st} st {c} c"),
-    }
-}
-
-/// The furthest each visible note bends, written beside its curve; while one is being drawn,
-/// where the pointer has it.
 /// Each note's name or velocity, or both, as the View options draw them on notes wide and
 /// tall enough to hold them.
 fn note_labels(s: &State, item: &Item, notes: &[Note], selected: &[bool], [w, h]: [f32; 2]) -> Vec<El> {
@@ -2400,29 +2386,6 @@ fn lane_readout(s: &State, item: &Item, notes: &[Note], w: f32) -> Option<El> {
         _ => return None,
     };
     Some(row().absolute((x + 10.0).min(w - 90.0).max(0.0), 2.0).h(16.0).px(5.0).center_y().radius(4.0).fill(PANEL().alpha(0.9)).child(text(label).font(TINY).color(TEXT())))
-}
-
-fn bend_labels(s: &State, r: ItemRef, item: &Item, notes: &[Note], [w, h]: [f32; 2], view: Roll) -> Vec<El> {
-    let f = frame_in(s, item, [w, h], view);
-    let live = s.piano.expr_drag.as_ref().filter(|d| d.inline && d.item == r);
-    let mut out = Vec::new();
-    for (i, n) in notes.iter().enumerate().filter(|(_, n)| f.row_of(n.pitch).is_some()) {
-        let Some((a, _)) = f.span(n) else { continue };
-        let at = match live.filter(|d| d.note == i) {
-            Some(d) => d.last,
-            None => curve(item, n, Expr::Pitch).and_then(|e| e.points.iter().max_by(|p, q| p.value.abs().total_cmp(&q.value.abs())).map(|p| (p.at, p.value))),
-        };
-        let Some((t, v)) = at.filter(|(_, v)| v.abs() >= 0.005) else { continue };
-        let (x, y) = (f.x(a + t), f.note_y(n.pitch) + f.row * 0.5 - v * f.row);
-        if !(-40.0..=w).contains(&x) || !(0.0..=h + 16.0).contains(&y) {
-            continue;
-        }
-        out.push(row().absolute((x + 4.0).min(w - 56.0).max(0.0), (y - 17.0).max(0.0)).h(14.0).px(4.0).center_y().radius(4.0).fill(PANEL().alpha(0.85)).child(text(bend_text(v)).font(TINY).color(TEXT())));
-        if out.len() >= 64 {
-            break;
-        }
-    }
-    out
 }
 
 /// Each note's expression of one kind, drawn over the note's length from its neutral line.
@@ -3070,7 +3033,6 @@ pub fn view(s: &State) -> El {
         .clip_rounded(0.0)
         .cursor(drag_cursor(s, r).or(s.fx_ui.hovered("piano-grid")).unwrap_or(Cursor::Crosshair))
         .child(roll_canvas(s, "piano-roll".into(), r, item, shown, selected, color, [w, h], Roll::Dock))
-        .children(bend_labels(s, r, item, shown, [w, h], Roll::Dock))
         .children(note_labels(s, item, shown, selected, [w, h]))
         .children(loop_marker(&f))
         .child(ruler::line(s, item, &f).key("midi-playhead"))
@@ -3338,7 +3300,6 @@ pub fn inline_view(s: &State, r: ItemRef, item: &Item, w: f32, h: f32, color: ru
         .role("group")
         .label("Notes: click to add, drag to move or stretch, double or right click to delete, E or Escape to close")
         .child(roll_canvas(s, format!("inline-roll-{}", item.id.0), r, item, shown, &selected, color, [w, h], Roll::Inline))
-        .children(bend_labels(s, r, item, shown, [w, h], Roll::Inline))
         .children(labels)
         .on_any_press(|s: &mut State, _, p: rune_ui::PointerEvent, _| s.midi_focus = (0.0..=p.w).contains(&p.x) && (0.0..=p.h).contains(&p.y))
         .pointer_buttons([rune_ui::PointerButton::Primary, rune_ui::PointerButton::Secondary])
@@ -3658,7 +3619,7 @@ mod tests {
     }
 
     #[test]
-    fn ctrl_alt_drawing_on_a_note_bends_it_in_place_and_says_by_how_much() {
+    fn ctrl_alt_drawing_bends_the_note_without_a_persistent_pitch_label() {
         let mut s = State::new();
         crate::demo::midi(&mut s);
         let item = target(&s).map(|(_, i)| i.clone()).unwrap();
@@ -3681,7 +3642,7 @@ mod tests {
         let top = bend.points.iter().map(|p| p.value).fold(f32::MIN, f32::max);
         assert_eq!(top, 2.0, "two rows up with Shift is two whole semitones");
         assert_eq!(rt.state.history.undo_label(), Some("Draw note pitch"));
-        assert!(rt.elements().iter().any(|e| e.text.as_deref() == Some("+2 st")), "the bend is written beside it");
+        assert!(!rt.elements().iter().any(|e| e.text.as_deref() == Some("+2 st")));
         rt.update(|s, _| s.piano.selected = vec![index]);
         rt.update(|s, _| crate::views::menus::pick(s, "notes-clear-pitch", &mut rune_ui::Tx::default()));
         let item = target(&rt.state).map(|(_, i)| i.clone()).unwrap();
@@ -3689,10 +3650,7 @@ mod tests {
     }
 
     #[test]
-    fn bends_read_in_semitones_and_cents_and_notes_warm_with_velocity() {
-        assert_eq!(bend_text(2.0), "+2 st");
-        assert_eq!(bend_text(-0.35), "−35 c");
-        assert_eq!(bend_text(1.5), "+1 st 50 c");
+    fn notes_warm_with_velocity() {
         let warmth = |v: u8| velocity_tone(v).r - velocity_tone(v).b;
         assert!(warmth(1) < warmth(64) && warmth(64) < warmth(127), "quiet notes are cool and loud ones hot");
     }
