@@ -610,7 +610,7 @@ pub(crate) fn run_command(s: &mut State, id: &str, cx: &mut Ctx) -> Result<bool,
             let path = s.path.clone().ok_or("the project has no file yet: use the file tool with a path")?;
             s.try_save(&path)?;
         }
-        Ran::Ui(Ui::Open | Ui::OpenTab | Ui::OpenVersion | Ui::SaveAs | Ui::Render) => return Err("this asks for a file: use the file tool with a path".into()),
+        Ran::Ui(Ui::ChooseTemplate(_) | Ui::SaveProjectTemplate | Ui::Open | Ui::OpenTab | Ui::OpenVersion | Ui::SaveAs | Ui::Render) => return Err("this asks for a file: use the file tool with a path".into()),
         Ran::Ui(Ui::InsertMedia) => return Err("this asks for files: use import_audio with their paths".into()),
         Ran::Ui(Ui::Rename(_)) => return Err("use edit with Rename".into()),
         Ran::Ui(Ui::RenameItem(_)) => return Err("use edit with SetItem, changing the active take's name".into()),
@@ -1371,6 +1371,12 @@ fn comp(s: &mut State, a: CompArgs, _: &mut Ctx) -> Result<Value, String> {
 #[derive(Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum FileAction {
+    /// Save a reusable project snapshot at path without adopting that path.
+    SaveTemplate,
+    /// Start an untitled copy of the template at path.
+    FromTemplate,
+    /// Set the default project template to path, or clear it when omitted.
+    DefaultTemplate,
     New,
     /// Open a .daw project at `path` or import an .rpp file into a new
     /// project that prompts for a .daw filename on save.
@@ -1411,6 +1417,27 @@ pub struct FileArgs {
 
 fn file(s: &mut State, a: FileArgs, _: &mut Ctx) -> Result<Value, String> {
     match a.action {
+        FileAction::SaveTemplate => {
+            s.project_io.ready()?;
+            let path = a.path.ok_or("save_template needs a path")?;
+            if s.has_open_path(&path) { return Err("Choose a separate template file".into()); }
+            s.capture_plugins();
+            let mut project = s.project.clone();
+            project.monitor_fx.clear();
+            daw_core::file::save_snapshot(project, &path).map_err(|e| e.to_string())?;
+            s.menu_files_changed();
+        }
+        FileAction::FromTemplate => {
+            s.project_io.ready()?;
+            let opened = daw_session::open(&a.path.ok_or("from_template needs a path")?)?;
+            if !s.tab_ready() { return Err("Cannot switch projects right now".into()); }
+            if s.history.dirty() || s.path.is_some() || s.import_report.is_some() { s.new_tab(); }
+            s.accept_template(opened, false);
+        }
+        FileAction::DefaultTemplate => {
+            s.settings.project_template = a.path;
+            s.save_settings();
+        }
         FileAction::New => s.new_project(),
         FileAction::Open => s.try_open(&a.path.ok_or("open needs a path")?)?,
         FileAction::Missing => s.find_missing(),

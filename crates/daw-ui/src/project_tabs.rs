@@ -1,7 +1,10 @@
 //! Only the active project owns the audio engine. Inactive tabs hold the document and
 //! editor state by value, with no second device, callback, or idle plugin instances.
 use crate::{app::State, kit, theme::*, views, media::ItemRef};
-use daw_core::{History, Project, TrackId};
+use daw_core::{History, Project, TrackId, settings::Startup};
+
+mod startup;
+pub(crate) use startup::templates;
 use rune_ui::{CloseResponse, El, Tx, row, text};
 use std::{mem, path::PathBuf};
 
@@ -9,6 +12,7 @@ use std::{mem, path::PathBuf};
 pub(crate) struct Tabs {
     // The active document occupies the gap at 'current'.
     parked: Vec<Document>,
+    restoring: Option<startup::Restore>,
     current: usize,
     prompt: Option<Prompt>,
     after_save: Option<Next>,
@@ -17,6 +21,7 @@ pub(crate) struct Tabs {
 }
 
 enum Prompt {
+    Startup,
     Open(PathBuf),
     Unsaved(Next),
 }
@@ -42,6 +47,7 @@ macro_rules! document {
     ($($field:ident: $ty:ty),* $(,)?) => {
         struct Document {
             project: Project,
+            pending: Option<(PathBuf, daw_core::file::Found, Vec<PathBuf>)>,
             path: Option<PathBuf>,
             rows_y: f32,
             media_dir: Option<PathBuf>,
@@ -52,10 +58,23 @@ macro_rules! document {
         }
 
         impl Document {
+            // Inactive projects only need their document until the first switch.
+            fn loaded(source: PathBuf, opened: daw_session::Opened) -> Self {
+                let mut doc = Self {
+                    pending: Some((source, opened.found, opened.missing)),
+                    project: opened.project, path: opened.path, rows_y: 0.,
+                    media_dir: None, project_dir: None, rate: 1., autosave: Default::default(),
+                    $($field: Default::default(),)*
+                };
+                doc.import_report = opened.report;
+                doc
+            }
+
             fn park(s: &mut State) -> Self {
                 s.capture_plugins();
                 s.detach_monitors();
                 Self {
+                    pending: None,
                     autosave: s.park_autosave(),
                     project: mem::take(&mut s.project),
                     path: s.path.take(),
@@ -69,6 +88,12 @@ macro_rules! document {
 
             fn resume(self, s: &mut State) {
                 let interactive = s.waker.is_some();
+                if let Some((source, found, missing)) = self.pending {
+                    let opened = daw_session::Opened { project: self.project, path: self.path, report: self.import_report, found, missing };
+                    s.accept_open(&source, opened, interactive);
+                    if interactive { s.track_project_load(s.project.name.clone()); }
+                    return;
+                }
                 s.install_project(self.project, self.path, interactive);
                 s.browser.project_dir = self.project_dir;
                 if let Some(dir) = self.media_dir { s.browse_media(dir); }
@@ -111,6 +136,7 @@ document! {
     fx_focus: Option<usize>,
     fx_inside: Option<(Option<TrackId>, Vec<u32>)>,
     import_report: Option<Vec<String>>,
+    imported_from: Option<PathBuf>,
     missing: Option<views::missing::Missing>,
     render_folder: Option<PathBuf>,
     render_pattern: Option<String>,
@@ -264,7 +290,13 @@ impl State {
             Next::Close => self.close_current(),
             Next::CloseParked(index) => self.close_parked(index),
             Next::Quit => {
-                self.close_current();
+                if self.tabs.parked.iter().all(|d| !d.history.dirty()) {
+                    self.finish_exit();
+                    tx.quit();
+                    return;
+                }
+                // Keep a successfully saved tab in the session while resolving other edits.
+                if self.history.dirty() { self.close_current(); }
                 if self.request_exit() == CloseResponse::Close { tx.quit(); }
             }
         }
@@ -301,9 +333,14 @@ impl State {
             self.notice = Some("Save or close this project before quitting.".into());
             return CloseResponse::Defer;
         }
+        self.finish_exit();
+        CloseResponse::Close
+    }
+
+    fn finish_exit(&mut self) {
+        self.remember_session();
         self.autosave.replaced();
         for d in &mut self.tabs.parked { d.autosave.clear(); }
-        CloseResponse::Close
     }
 }
 
@@ -325,13 +362,14 @@ pub fn strip(s: &State) -> Option<El> {
     });
     Some(row().w_full().gap(6.).px(10.).py(4.).center_y().fill(SIDE().mix(CYAN(), 0.045))
         .child(kit::scroll_bar_x(row().key("project-tabs").gap(5.).min_w(0.).shrink().scroll_x().children(tabs)))
-        .child(kit::text_button("new-project-tab", "+", None).size(24., 24.).px(0.).radius(6.).help("New project tab").on_press(|s: &mut State| s.new_tab())))
+        .child(kit::text_button("new-project-tab", "+", None).size(24., 24.).px(0.).radius(6.).help("New project tab").on_press(|s: &mut State| s.create_project(true))))
 }
 
 pub fn confirmation(s: &State) -> Option<El> {
     let cancel = kit::text_button("tab-cancel", "Cancel", None).on_press(|s: &mut State| s.tabs.cancel());
     let current = if s.project.name.is_empty() { "Untitled" } else { &s.project.name };
     let card = match s.tabs.prompt.as_ref()? {
+        Prompt::Startup => startup::prompt(s),
         Prompt::Open(path) => {
             let file = path.file_name().unwrap_or_default().to_string_lossy();
             kit::dialog::<State>("tab-open", "Open project", 440., 18.).gap(12.)

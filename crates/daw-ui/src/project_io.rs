@@ -6,6 +6,8 @@ use std::{path::PathBuf, sync::mpsc::{Receiver, TryRecvError}};
 enum ResultOfJob {
     Open { opened: Box<daw_session::Opened>, new_tab: bool },
     Save(daw_session::Saved),
+    TemplateSaved,
+    Template(Box<daw_session::Opened>, bool),
     Removed(Gathered),
 }
 
@@ -87,6 +89,41 @@ impl Drop for ProjectIo {
 }
 
 impl State {
+    pub(crate) fn accept_template(&mut self, opened: daw_session::Opened, interactive: bool) {
+        let mut project = opened.project;
+        project.name = "Untitled".into();
+        self.install_project(project, None, interactive);
+        self.missing = crate::views::missing::Missing::new(opened.missing);
+        self.plugin_status.pending = interactive;
+    }
+
+    pub(crate) fn use_template(&mut self, path: PathBuf, tab: bool) {
+        if !self.tab_ready() { return; }
+        let tab = tab || self.history.dirty();
+        let input = path.clone();
+        match self.on_thread("read-template", move || daw_session::open(&input).map(|p| ResultOfJob::Template(Box::new(p), tab))) {
+            Ok(done) => self.project_io.job = Some(Job { path, revision: self.history.revision(), dialog: None, writing: false, stale: false, done }),
+            Err(e) => self.notice = Some(e),
+        }
+    }
+
+    pub(crate) fn save_template_copy(&mut self, path: PathBuf) {
+        if !self.tab_ready() { return; }
+        if self.has_open_path(&path) {
+            self.notice = Some("Choose a separate file for the project template".into());
+            return;
+        }
+        self.capture_plugins();
+        let mut snapshot = self.project.clone();
+        snapshot.monitor_fx.clear();
+        let output = path.clone();
+        match self.on_thread("write-template", move || daw_core::file::save_snapshot(snapshot, &output)
+            .map(|_| ResultOfJob::TemplateSaved).map_err(|e| e.to_string())) {
+            Ok(done) => self.project_io.job = Some(Job { path, revision: self.history.revision(), dialog: None, writing: true, stale: false, done }),
+            Err(e) => self.notice = Some(e),
+        }
+    }
+
     pub(crate) fn begin_open(&mut self, path: PathBuf, new_tab: bool) -> Result<(), String> {
         self.project_io.ready()?;
         let input = path.clone();
@@ -213,6 +250,16 @@ impl State {
                 }
                 if let Some(d) = job.dialog { self.save_dialog = Some(d); }
                 self.notice = Some(e);
+            }
+            Ok(ResultOfJob::TemplateSaved) => {
+                self.menu_files_changed();
+                self.notice = Some(format!("Saved project template {}", daw_session::project_name(&job.path)));
+            }
+            Ok(ResultOfJob::Template(opened, tab)) => {
+                if !self.tab_ready() { return true; }
+                if tab || !unchanged { self.new_tab(); }
+                self.accept_template(*opened, true);
+                self.track_project_load(daw_session::project_name(&job.path));
             }
             Ok(ResultOfJob::Open { opened, new_tab }) => {
                 if !self.tab_ready() { return true; }

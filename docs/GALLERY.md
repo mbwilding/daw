@@ -32,6 +32,7 @@ Open an image at 2560 × 1440 or follow its guide. The arrangement uses the [dem
 | [Actions](images/actions.png) | [Settings and actions](SETTINGS.md) |
 | [Metronome](images/metronome.png) | [Recording](RECORDING.md) |
 | [Docked analyzer](images/docked-analyzer.png) | [Panels and windows](WINDOWS.md) |
+| [Startup choices](images/startup.png) | [Projects and recovery](PROJECTS.md) |
 | [Project tabs](images/project-tabs.png) | [Projects and recovery](PROJECTS.md) |
 | [Collaboration](images/collab-host.png) | [Collaboration](COLLABORATION.md) |
 | [Render](images/render.png) | [Render](RENDER.md) |

@@ -15,6 +15,7 @@ struct Names {
     scripts: Vec<String>,
     palettes: Vec<String>,
     templates: Vec<String>,
+    projects: Vec<std::path::PathBuf>,
 }
 
 #[derive(Default)]
@@ -55,6 +56,7 @@ impl State {
                 ports: daw_engine::Engine::midi_outputs(),
                 scripts: crate::scripts::names(),
                 palettes: crate::palette::names(),
+                projects: crate::project_tabs::templates(),
                 templates: store.map_or_else(Vec::new, |bank| bank.list(daw_core::preset::TRACK_TEMPLATES)),
             }).ok();
         }
@@ -203,12 +205,22 @@ fn code_menu(s: &State) -> PopupMenu {
 }
 
 fn file_menu(s: &State) -> PopupMenu {
+    let mut templates = PopupMenu::new()
+        .item(item("project-template-save", "Save as project template…").enabled(s.project_io.ready().is_ok()))
+        .item(item("project-template-open", "Browse templates…"));
+    if !s.menu_sources.names.projects.is_empty() {
+        templates = templates.separator();
+        for (i, path) in s.menu_sources.names.projects.iter().enumerate() {
+            templates = templates.item(item(&format!("project-template-use-{i}"), &daw_session::project_name(path)));
+        }
+    }
     let queued = PopupMenu::new()
         .item(item("render-queue", &format!("Render all ({})", s.render_queue.len())).enabled(!s.render_queue.is_empty() && !s.render_queue_running))
         .item(item("render-queue-clear", "Clear the queue").enabled(!s.render_queue.is_empty()));
     PopupMenu::new()
         .item(item("new", "New project"))
         .item(item("new-project-tab", "New project tab"))
+        .submenu("Project templates", templates)
         .item(item("close-project-tab", "Close project tab"))
         .item(item("next-project-tab", "Next project tab"))
         .item(item("prev-project-tab", "Previous project tab"))
@@ -769,6 +781,12 @@ pub enum Cmd {
     BackupKeep(usize),
     BackupBrowse,
     BackupReset,
+    Startup(daw_core::settings::Startup),
+    ProjectTemplate,
+    ClearTemplate,
+    SaveProjectTemplate,
+    BrowseTemplate,
+    UseTemplate(usize),
     CleanRecovery,
     SaveMedia(daw_core::gather::MediaMode),
     ModelFolder,
@@ -1300,6 +1318,12 @@ impl Cmd {
             "backup-timestamped" => Cmd::BackupTimestamped,
             "backup-browse" => Cmd::BackupBrowse,
             "backup-reset" => Cmd::BackupReset,
+            "project-template-save" => Cmd::SaveProjectTemplate,
+            "project-template-default" => Cmd::ProjectTemplate,
+            "project-template-clear" => Cmd::ClearTemplate,
+            "project-template-open" => Cmd::BrowseTemplate,
+            n if n.starts_with("project-template-use-") => Cmd::UseTemplate(n.strip_prefix("project-template-use-")?.parse().ok()?),
+            n if n.starts_with("startup-") => Cmd::Startup(daw_core::settings::Startup::OPTIONS.into_iter().find(|(_, id, _)| *id == n)?.0),
             "clean-recovery" => Cmd::CleanRecovery,
             r if r.starts_with("backup-keep-") => Cmd::BackupKeep(r[12..].parse().ok()?),
             "save-media-leave" => Cmd::SaveMedia(daw_core::gather::MediaMode::Leave),
@@ -1787,6 +1811,8 @@ fn recent_menu(s: &State) -> PopupMenu {
 /// What a command leaves to the window: a file dialog, quitting, or a text field.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Ui {
+    ChooseTemplate(bool),
+    SaveProjectTemplate,
     BackupFolder,
     ModelFolder,
     Open,
@@ -1868,9 +1894,8 @@ pub enum Ran {
 pub fn run(s: &mut State, cmd: Cmd) -> Ran {
     use daw_core::Edit;
     match cmd {
-        Cmd::New if s.history.dirty() => s.new_tab(),
-        Cmd::New => s.new_project(),
-        Cmd::NewTab => s.new_tab(),
+        Cmd::New => s.create_project(s.history.dirty()),
+        Cmd::NewTab => s.create_project(true),
         Cmd::CloseTab => s.request_tab_close(),
         Cmd::CycleTab(back) => s.cycle_tab(back),
         Cmd::Example => s.replace_project(daw_core::example::song(), None),
@@ -2005,6 +2030,14 @@ pub fn run(s: &mut State, cmd: Cmd) -> Ran {
             s.settings.backups.folder = None;
             s.save_settings();
         }
+        Cmd::Startup(mode) => { s.settings.startup = mode; s.save_settings(); }
+        Cmd::ProjectTemplate => return Ran::Ui(Ui::ChooseTemplate(true)),
+        Cmd::BrowseTemplate => return Ran::Ui(Ui::ChooseTemplate(false)),
+        Cmd::SaveProjectTemplate => return Ran::Ui(Ui::SaveProjectTemplate),
+        Cmd::ClearTemplate => { s.settings.project_template = None; s.save_settings(); }
+        Cmd::UseTemplate(i) => if let Some(path) = s.menu_sources.names.projects.get(i).cloned() {
+            s.use_template(path, s.path.is_some() || s.import_report.is_some() || s.history.dirty());
+        },
         Cmd::CleanRecovery => {
             s.settings.clean_recovery_copies ^= true;
             s.save_settings();
@@ -2822,6 +2855,8 @@ pub fn pick(s: &mut State, id: &str, tx: &mut Tx) {
 /// Do in the window what a command left to it.
 pub fn finish(s: &mut State, ui: Ui, tx: &mut Tx) {
     match ui {
+        Ui::ChooseTemplate(default) => s.choose_project_template(default, tx),
+        Ui::SaveProjectTemplate => s.save_project_template(tx),
         Ui::Open => s.open(tx),
         Ui::OpenTab => s.open_in_tab(tx),
         Ui::OpenVersion => s.open_version(tx),

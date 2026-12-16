@@ -40,6 +40,7 @@ pub struct State {
     pub(crate) tabs: crate::project_tabs::Tabs,
     pub(crate) project_io: crate::project_io::ProjectIo,
     pub path: Option<PathBuf>,
+    pub(crate) imported_from: Option<PathBuf>,
     pub engine: Option<Engine>,
     pub lives: Lives,
     /// What the effect editors keep while shown.
@@ -637,6 +638,7 @@ impl State {
             tabs: Default::default(),
             project_io: Default::default(),
             path: None,
+            imported_from: None,
             engine: None,
             lives: Lives::new(),
             fx_ui: Default::default(),
@@ -1707,6 +1709,7 @@ impl State {
         }
         self.browser.project_dir = None;
         self.path = path;
+        self.imported_from = None;
         self.import_report = None;
         self.report_open = false;
         self.plugin_status = Default::default();
@@ -1838,6 +1841,7 @@ impl State {
         }
         self.install_project(project, opened.path, interactive);
         if !restored { self.project_media(path); }
+        self.imported_from = opened.report.as_ref().map(|_| path.to_owned());
         self.import_report = opened.report;
         self.plugin_status.pending = interactive;
         self.missing = views::missing::Missing::new(opened.missing);
@@ -2036,6 +2040,8 @@ fn setup(s: &mut State, wake: Waker) {
     if fresh && s.settings_import.is_none() { s.open_audio_settings(); s.save_settings(); }
     if let Some(path) = OPTIONS.get().and_then(|o| o.project.as_deref()) {
         s.open_path(path);
+    } else if !fresh {
+        s.start_projects(s.settings.startup);
     }
     s.mcp = crate::mcp::listen(wake);
 }
@@ -2143,7 +2149,7 @@ pub(crate) fn tick(s: &mut State, t: f64) -> bool {
     let lane = s.lives.lane_width.get();
     s.autosave_tick();
     s.fit_piano();
-    let mut rebuild = s.advance_open(t) | s.poll_project_io() | s.poll_missing() | s.notice_tick(t) | s.pace_effects(dt) | s.collab_tick(t);
+    let mut rebuild = s.advance_open(t) | s.poll_project_io() | s.poll_startup_tabs() | s.poll_missing() | s.notice_tick(t) | s.pace_effects(dt) | s.collab_tick(t);
     rebuild |= s.recovery_cleanup_poll();
     rebuild |= s.correction_poll();
     rebuild |= s.poll_tuner(t);
@@ -3206,6 +3212,12 @@ pub fn run(options: Options) {
                 crate::demo::items(s);
                 s.project.name = "Drum edit".into();
                 s.open_path(Path::new("Guitar edit.rpp"));
+            }),
+            ("startup", |s| {
+                s.settings.last_tabs = ["Drum edit.daw", "Guitar edit.daw", "Mix.daw"].map(PathBuf::from).to_vec();
+                s.settings.last_active = Some(PathBuf::from("Guitar edit.daw"));
+                s.settings.project_template = Some(PathBuf::from("Tracking.daw"));
+                s.start_projects(daw_core::settings::Startup::Prompt);
             }),
             ("project-tabs", |s| {
                 crate::demo::items(s);

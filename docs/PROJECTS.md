@@ -8,6 +8,31 @@ Open a native `.daw` file or import an `.rpp` project. Imports open without a sa
 
 When media has moved, the loader looks for matching filenames in the project folder and its subfolders. It favors matching parent folders, then shallower paths. Equally good matches stay offline for you to choose. In **Missing media**, use **Browse** to pick a replacement, including a renamed file, or **Search folder** to look for all remaining files. Searches examine up to 100,000 entries through eight levels of subfolders. **Skip** leaves one file offline. **Offline all** keeps all remaining paths for later. Use **File → Find missing media** to try again. Save to keep new links.
 
+## Startup and project templates
+
+In **Options > Search settings**, search for **Open projects on startup**. You can also find it in **Preferences > Project**.
+
+| Startup choice | What opens |
+| --- | --- |
+| Last project tabs (default) | Reopens file-backed tabs from the last clean exit in order, with the previous active project selected. Other tabs load their plugins when you switch to them. |
+| Last active project | Reopens only the active file, falling back to the first saved tab if necessary. |
+| New project | Starts an untitled project using your default template, if set. |
+| New project, ignore default template | Starts with an empty project. |
+| Prompt | Lets you choose a previous session, a new project or a file at launch. |
+
+![Startup choices](images/startup.png)
+
+Opening a specific file at launch takes priority. Imported projects reopen from their source until saved as a native project. Restore uses files on disk. Save edits and untitled tabs before quitting to keep them. Crash recovery is separate.
+
+### Project templates
+
+1. Set up tracks, routing, instruments and effects. Remove any clips you don't want in future projects.
+2. Choose **File > Project templates > Save as project template**. Save the copy in the suggested **Project Templates** folder to list it in that menu. Media stays linked to its original files.
+3. Pick a template in that menu to start an untitled copy. **Browse templates** lets you use a project stored elsewhere.
+4. To use the same setup for new projects and new tabs, search for **Default project template** and choose a `.daw` file. Clear the setting to start empty again.
+
+Saving a template leaves the current file and its unsaved edits in place. Saving a new project created from a template asks for its own destination.
+
 ## Project tabs
 
 When a project is open, opening another file lets you choose **Open in new tab** or **Replace current**. Replacing a changed project prompts you to save or discard the edits. A blank tab opens the file directly. Choosing an already open native project switches to its tab.

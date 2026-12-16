@@ -30,6 +30,7 @@ const VIEWS: &[(&str, &str, &str, &str, &str)] = &[
     ("actions", "actions", "workspace", "SETTINGS", "Actions"),
     ("metronome", "metronome", "workspace", "RECORDING", "Metronome"),
     ("docked-analyzer", "docked-analyzer", "workspace", "WINDOWS", "Docked analyzer"),
+    ("startup", "startup", "workspace", "PROJECTS", "Startup choices"),
     ("project-tabs", "project-tabs", "workspace", "PROJECTS", "Project tabs"),
     ("collab-host", "collab-host", "workspace", "COLLABORATION", "Collaboration"),
     ("render", "render", "workspace", "RENDER", "Render"),

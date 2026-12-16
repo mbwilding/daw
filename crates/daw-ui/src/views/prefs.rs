@@ -176,6 +176,15 @@ fn project_defaults(s: &State) -> Vec<Row> {
     let files = PopupMenu::picker([("save-media-leave", "Leave files in place"), ("save-media-copy", "Copy media"), ("save-media-move", "Move media")],
         match save.media { MediaMode::Leave => "save-media-leave", MediaMode::Copy => "save-media-copy", MediaMode::Move => "save-media-move" });
     vec![
+        Row::Group("Startup"),
+        choice("Open projects on startup", PopupMenu::picker(
+            daw_core::settings::Startup::OPTIONS.map(|(_, id, label)| (id, label)),
+            daw_core::settings::Startup::OPTIONS.iter().find(|(mode, _, _)| *mode == s.settings.startup).unwrap().1,
+        )),
+        Row::Group("Default project template"),
+        Row::Text(s.settings.project_template.as_deref().map(kit::shown).unwrap_or_else(|| "Empty project".into())),
+        button("project-template-default", "Choose default project template…"),
+        button("project-template-clear", "Clear default project template").enabled(s.settings.project_template.is_some()),
         Row::Group("Save As defaults"),
         toggle("save-subfolder", "Create a project subfolder", save.subfolder),
         choice("Project media handling", files),
@@ -831,6 +840,7 @@ fn matches(page: &Page, group: &str, row: &Row, query: &str) -> bool {
         Row::Toggle { id, .. } if id == "project-master-outputs" => "global device routing import override",
         Row::Choice { title, .. } if title.starts_with("MPE ") => "per note pitch bend range device controller slide pressure timbre",
         Row::Choice { title, .. } if title == "Default master outputs" => "remember hardware routing speakers headphones pairs new project",
+        Row::Choice { title, .. } if title == "Open projects on startup" => "launch reopen restore previous session last active project tabs prompt start up",
         Row::Choice { title, .. } if title == "Versions to keep per project" => "history retention limit timestamp backups",
         Row::Button { id, .. } if id.starts_with("backup-") => "backup directory path location",
         Row::Button { id, .. } if id == "plugin-pictures" => "plugin pictures images screenshots thumbnails regenerate missing previews",
@@ -1016,6 +1026,7 @@ fn row_el(s: &State, fields: &[(String, TextEdit)], r: Row, n: usize) -> Option<
                 _ => current(&menu).unwrap_or_default(),
             };
             let key = match title.as_str() {
+                "Open projects on startup" => "pref-startup".to_owned(),
                 "Versions to keep per project" => "pref-backup-keep".to_owned(),
                 "MPE input pitch bend range" => "pref-mpe-input".to_owned(),
                 "MPE output pitch bend range" => "pref-mpe-output".to_owned(),
@@ -1246,13 +1257,14 @@ mod tests {
         macro_rules! coverage {
             ($($field:ident => $query:literal),+ $(,)?) => {{
                 let daw_core::Settings {
-                    floating: _, dock_tabs: _, frames: _, recent: _, layouts: _, folded: _,
+                    floating: _, dock_tabs: _, frames: _, recent: _, last_tabs: _, last_active: _, layouts: _, folded: _,
                     custom_colors: _, recent_colors: _, recent_plugins: _, $($field: _,)+
                 } = daw_core::Settings::default();
                 [$( (stringify!($field), $query) ),+]
             }};
         }
         let queries = coverage! {
+            startup => "open projects on startup", project_template => "default project template",
             mpe => "mpe input pitch", plugin_folders => "vst3 paths",
             audio => "audio device", input_ports => "input names", output_ports => "output names",
             master_output_pairs => "default master outputs", use_project_master_outputs => "saved project master outputs",
@@ -1451,6 +1463,7 @@ mod tests {
         menus::pick(&mut rt.state, "settings-search", &mut Tx::default());
         let mut t = 0.2;
         for (query, key) in [
+            ("reopen session", "pref-startup"),
             ("backup previous", "pref-backup-previous"),
             ("backup retention", "pref-backup-keep"),
             ("backup timestamped", "pref-backup-timestamped"),
@@ -1459,6 +1472,11 @@ mod tests {
             rt.update(|s, _| s.settings_search.as_mut().unwrap().query = TextEdit::new(query));
             rt.frame(t);
             crate::cursor::click_with(&mut rt, key, Default::default(), &mut t);
+            if key == "pref-startup" {
+                rt.frame(t + 0.05);
+                crate::cursor::click_with(&mut rt, "popup-item-startup-prompt", Default::default(), &mut t);
+                assert_eq!(rt.state.settings.startup, daw_core::settings::Startup::Prompt);
+            }
             if key == "pref-backup-keep" {
                 rt.frame(t + 0.05);
                 crate::cursor::click_with(&mut rt, "popup-item-backup-keep-10", Default::default(), &mut t);

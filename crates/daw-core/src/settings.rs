@@ -96,8 +96,37 @@ impl MpePorts {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum Startup {
+    LastActive,
+    #[default]
+    LastTabs,
+    New,
+    Blank,
+    Prompt,
+}
+
+impl Startup {
+    pub const OPTIONS: [(Self, &'static str, &'static str); 5] = [
+        (Self::LastActive, "startup-active", "Last active project"),
+        (Self::LastTabs, "startup-tabs", "Last project tabs"),
+        (Self::New, "startup-new", "New project"),
+        (Self::Blank, "startup-blank", "New project, ignore default template"),
+        (Self::Prompt, "startup-prompt", "Prompt"),
+    ];
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct Settings {
+    #[serde(default)]
+    pub startup: Startup,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project_template: Option<std::path::PathBuf>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub last_tabs: Vec<std::path::PathBuf>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_active: Option<std::path::PathBuf>,
     #[serde(default, skip_serializing_if = "crate::serde_util::is_default")]
     pub mpe: MpePorts,
     #[serde(default, skip_serializing_if = "crate::serde_util::is_default")]
