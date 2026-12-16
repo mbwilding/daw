@@ -836,6 +836,33 @@ mod tests {
     use crate::cursor::{drag_with, rect, window};
 
     #[test]
+    fn one_note_can_bend_up_in_the_middle_and_back_down_at_the_end() {
+        let mut s = State::new();
+        crate::demo::midi(&mut s);
+        s.piano.expression.direct = true;
+        // Keep both endpoints in view so dragging doesn't scroll the keys.
+        s.piano.low = 56;
+        s.piano.row_h = 8.;
+        s.piano.fitted = Some(target(&s).unwrap().1.id);
+        let mut rt = window(s);
+        let [x, y, w, h] = rect(&rt, "piano-grid");
+        let item = target(&rt.state).unwrap().1;
+        let f = frame(&rt.state, item, [w, h]);
+        let note = item.notes().unwrap()[1];
+        let base = y + f.note_y(note.pitch) + f.row * 0.5;
+        assert!(base - 7. * f.row > y + 3. && base + 2. * f.row < y + h - 3., "{base} {y} {h}");
+        let mut time = 0.3;
+        drag_with(&mut rt, (x + f.x(note.length / 2.), base), (0., -7. * f.row), Default::default(), &mut time);
+        drag_with(&mut rt, (x + f.x(note.length) - 1., base - 7. * f.row), (0., 9. * f.row), Default::default(), &mut time);
+        let item = target(&rt.state).unwrap().1;
+        let edited = &item.notes().unwrap()[1];
+        assert_eq!((edited.start, edited.length, edited.pitch), (note.start, note.length, note.pitch));
+        let bend = curve(item, edited, Expr::Pitch).unwrap();
+        assert_eq!(bend.points.iter().map(|p| p.value).collect::<Vec<_>>(), [0., 7., -2.]);
+        assert_eq!(bend.value_at(note.length), -2.);
+    }
+
+    #[test]
     fn direct_pitch_snaps_to_key_and_the_bent_body_remains_editable() {
         let mut s = State::new();
         crate::demo::midi(&mut s);

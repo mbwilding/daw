@@ -536,6 +536,20 @@ fn bend_samples(left: f32, right: f32, center: impl Fn(f32) -> f32) -> impl Iter
     })
 }
 
+// Keep round caps inside the note's time span. Only ease the last diameter
+// at each end inward, leaving the pitch and timing of interior points intact.
+fn bend_outline(x0: f32, x1: f32, row: f32) -> (f32, impl Fn([f32; 2]) -> [f32; 2]) {
+    let span = x1 - x0;
+    let width = (row - 2.).min((span - 1.5).max(1.));
+    let inset = ((width + 1.) * 0.5).min(span * 0.45);
+    let reach = (inset * 2.).min(span * 0.5).max(f32::EPSILON);
+    (width, move |[x, y]| {
+        let start = (1. - (x - x0) / reach).max(0.);
+        let end = (1. - (x1 - x) / reach).max(0.);
+        [x + inset * (start - end), y]
+    })
+}
+
 fn touches_bend([x, y]: [f32; 2], radius: f32, mut path: impl Iterator<Item = [f32; 2]>) -> bool {
     let Some([mut ax, mut ay]) = path.next() else { return false };
     for [bx, by] in path {
@@ -561,8 +575,9 @@ fn hit(f: &Frame, item: &Item, notes: &[Note], x: f32, y: f32) -> Option<(usize,
             let base = f.note_y(n.pitch) + radius;
             let inside = if let Some(bend) = curve(item, n, Expr::Pitch).filter(|e| !e.points.is_empty()) {
                 let center = |px| base - f.row * bend.value_at(f.beat_at(px) - shift - a);
-                // Only segments within one radius can reach the pointer.
-                touches_bend([x, y], radius, bend_samples((x - radius).max(x0), (x + radius).min(x1), center))
+                let (_, inset) = bend_outline(x0, x1, f.row);
+                // Include the inset of the round ends in the pick region.
+                touches_bend([x, y], radius, bend_samples((x - f.row).max(x0), (x + f.row).min(x1), center).map(inset))
             } else {
                 (y - base).abs() <= radius
             };
@@ -2706,27 +2721,28 @@ fn roll(s: &State, item: &Item, notes: &[Note], ghosts: &[Note], selected: &[boo
         let drawn = live.filter(|d| d.note == i).map(|d| NoteExpression { note: 0, kind: Expr::Pitch, points: d.points.clone() });
         let bend = drawn.as_ref().or_else(|| curve(item, n, Expr::Pitch)).filter(|e| !e.points.is_empty());
         if let Some(bend) = bend {
-            let left = (x0 + 0.5).max(0.);
-            let right = (x1 - 0.5).min(w);
+            let left = x0.max(-row);
+            let right = x1.min(w + row);
             if right > left {
                 let origin = shift + n.start;
                 let center = |x| y + row * (0.5 - bend.value_at(f.beat_at(x) - origin));
-                let path: Vec<_> = bend_samples(left, right, center).collect();
+                let (width, inset) = bend_outline(x0, x1, row);
+                let path: Vec<_> = bend_samples(left, right, center).map(inset).collect();
                 let mut highlight = Vec::new();
-                if s.settings.midi_view.velocity_handles && view == Roll::Dock && row >= 6. && !s.piano.expression.direct {
+                if s.settings.midi_view.velocity_handles && view == Roll::Dock && width >= 4. && !s.piano.expression.direct {
                     let end = x0 + (x1 - x0) * n.velocity as f32 / 127.;
                     for (k, &[x, v]) in path.iter().enumerate().take_while(|(_, p)| p[0] <= end) {
                         let [ax, ay] = path[k.saturating_sub(1)];
                         let [bx, by] = path[(k + 1).min(path.len() - 1)];
-                        let scale = (row * 0.5 - 2.5) / (bx - ax).hypot(by - ay).max(f32::EPSILON);
+                        let scale = (width * 0.5 - 1.5) / (bx - ax).hypot(by - ay).max(f32::EPSILON);
                         highlight.push([x + (by - ay) * scale, v - (bx - ax) * scale]);
                     }
                 }
                 if picked {
-                    sh = sh.stroke_with(path.clone(), false, row, rune_ui::LineCap::Butt, fg(0.9));
+                    sh = sh.stroke(path.clone(), width + 2., fg(0.9));
                 }
                 let body = note_body(n, picked);
-                sh = sh.stroke_with(path, false, row - 2., rune_ui::LineCap::Butt, if picked { body } else { body.alpha(a) });
+                sh = sh.stroke(path, width, if picked { body } else { body.alpha(a) });
                 if highlight.len() >= 2 {
                     sh = sh.stroke(highlight, 1.5, fg(0.55));
                 }
@@ -2734,14 +2750,15 @@ fn roll(s: &State, item: &Item, notes: &[Note], ghosts: &[Note], selected: &[boo
             }
         }
         let rect = [x0 + 0.5, y + 1.0, (x1 - x0 - 1.0).max(2.0), row - 2.0];
+        let radius = rect[2].min(rect[3]) * 0.5;
         if picked {
-            sh = sh.rounded_rect([rect[0] - 1.0, rect[1] - 1.0, rect[2] + 2.0, rect[3] + 2.0], 4.0, fg(0.9));
+            sh = sh.rounded_rect([rect[0] - 1.0, rect[1] - 1.0, rect[2] + 2.0, rect[3] + 2.0], radius + 1., fg(0.9));
         }
         let body = note_body(n, picked);
-        sh = sh.rounded_rect(rect, 3.0, if picked { body } else { body.alpha(a) });
-        sh = sh.rect([x0 + 0.5, y + 1.0, 2.0, row - 2.0], fg(if n.muted { 0.25 } else { 0.6 }));
-        if s.settings.midi_view.velocity_handles && view == Roll::Dock && row >= 6.0 && rect[2] > 6.0 {
-            sh = sh.rect([rect[0] + 3.0, y + 2.0, ((rect[2] - 4.0) * n.velocity as f32 / 127.0).max(1.0), 1.5], fg(if n.muted { 0.2 } else { 0.55 }));
+        sh = sh.rounded_rect(rect, radius, if picked { body } else { body.alpha(a) });
+        let usable = rect[2] - 2. * radius;
+        if s.settings.midi_view.velocity_handles && view == Roll::Dock && row >= 6.0 && usable >= 1. {
+            sh = sh.rounded_rect([rect[0] + radius, y + 1.75, (usable * n.velocity as f32 / 127.).max(1.), 1.5], 0.75, fg(if n.muted { 0.2 } else { 0.55 }));
         }
     }
     }
@@ -4141,6 +4158,18 @@ wide world"), "it reads back as it was written");
         rt.pointer_up(x(5.56), y);
         rt.frame(0.3);
         assert_eq!(read(&mut rt, pitches), [(2.0, 64), (expected, 64)]);
+    }
+
+    #[test]
+    fn rounded_bends_keep_their_pitch_and_leave_a_gap_between_notes() {
+        for span in [3., 8., 64., 200.] {
+            let (width, inset) = bend_outline(0., span, 11.);
+            let [start, y0] = inset([0., 187.]);
+            let [end, y1] = inset([span, 0.]);
+            assert_eq!((y0, y1), (187., 0.));
+            assert!(start < end && start >= width / 2. && end + width / 2. <= span);
+            assert_eq!(inset([span / 2., 90.]), [span / 2., 90.]);
+        }
     }
 
     #[test]
