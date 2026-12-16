@@ -37,6 +37,8 @@ Solo keeps a soloed track's feeders audible, so a soloed bus still hears what se
 
 ## Wire tracks and buses
 
+Use the [recording input](RECORDING.md) selector above the inserts to choose a mono, stereo or MIDI source. In a short mixer, open **I/O** and use **Recording input**. The output under the track name controls playback.
+
 Routing is patched with cables. On the mixer screen, drag from a strip's node in the routing band onto another strip to send there; drag a cable's plug to another strip to move it, off the strips to remove a send, or an output's plug onto a folder or the master. Every strip, docked or not, has an I/O handle: drag it onto another strip to send there, or click it to pick one.
 
 Cables that would feed back are refused. Outputs are drawn thick and sends thin, in the track's color; side chain keys are dashed and a plugin's extra outputs a double line. A cable that lands anywhere but a strip's main input ends at a socket beside it with a pill naming the route, such as "Key · Compressor", "Out 3/4", "Pre", "Ø", "MIDI" or "3/4→5/6", stacked when several land on one strip.

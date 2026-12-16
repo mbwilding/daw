@@ -45,6 +45,8 @@ pub fn body(s: &State, owner: Option<TrackId>, base: &str) -> El {
     let add_recv = format!("{base}-add-receive");
     col()
         .gap(10.0)
+        .child(row().center_y().gap(10.).child(kit::caption("Recording input").w(NAME_W))
+            .child(super::arrange::input_selector(s, t, format!("{base}-input"), 260., 28.)))
         .child(kit::caption("Parent send"))
         .child(
             row()

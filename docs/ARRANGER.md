@@ -4,6 +4,8 @@
 
 ![Arranger in DAW](images/daw.png)
 
+Click the [recording input](RECORDING.md) beside a track name to choose a source before arming. If the header is too narrow, right-click **R** or open **I/O**.
+
 Drag the divider between the track controls and the timeline to widen the track headers. Nested tracks share the available indentation space. Widen the headers to spread the levels apart. Double-click the divider to reset it. DAW remembers the width across projects. You can also search settings for **Track header width**.
 
 Choose a grid division through 1/128 beside **Snap**. Choose the plain note for straight timing, the bracketed 3 for triplets or the dotted note for dotted timing. Hover for a label. Reset, custom colors and the parent color switch stay visible when the palette scrolls. Use **+** or **Palette…** to open the color picker. Narrow regions and clips hide labels that cannot fit. Hover a region for its full name. Search Preferences for **Clip shine** to adjust the highlight across all projects.

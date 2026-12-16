@@ -1178,8 +1178,12 @@ fn header(s: &State, t: &Track, info: RowInfo, indent: f32) -> El {
             .child(text("Render").font(SMALL).color(VIOLET()))
     });
     let tall = base_h(t) >= 72.0;
+    // Reserve the track name and pan controls before making room for the input.
+    let input_width = panel - if tall { 184. } else { 138. };
+    let input = (input_width >= 58. && s.renaming != Some(id) && frozen.is_none() && rendered.is_none())
+        .then(|| input_selector(s, t, format!("track-input-{}", id.0), input_width.min((s.track_panel_width() - 196.).clamp(60., 124.)), if tall { 21. } else { 18. }));
     let title = row().gap(6.0).center_y()
-        .child(lead).child(name).children(super::plugin_status::warning(s, Some(id))).children(super::groups::marks(s, t)).children(frozen).children(freezing).children(rendered).child(crate::tighten::track_button(s, t).h(if tall { 24.0 } else { 18.0 }));
+        .child(lead).child(name).children(input).children(super::plugin_status::warning(s, Some(id))).children(super::groups::marks(s, t)).children(frozen).children(freezing).children(rendered).child(crate::tighten::track_button(s, t).h(if tall { 24.0 } else { 18.0 }));
     let body = if tall {
         let readout = text("−∞")
             .key(format!("db-{}", id.0))
@@ -1276,9 +1280,24 @@ const RECORD_MODES: [(daw_core::RecordMode, &str); 6] = [
     (daw_core::RecordMode::Disabled, "Record: disable (input monitoring only)"),
 ];
 
+/// All recording surfaces open the same menu, built only on demand.
+pub(super) fn input_selector(s: &State, t: &Track, key: String, width: f32, height: f32) -> El {
+    let id = t.id;
+    let full = s.input_label(&t.input);
+    let tint = if t.armed { REC() } else { TEXT_2() };
+    let value = if height >= 26. { full.clone() } else { s.compact_input_label(&t.input) };
+    row().key(key.as_str()).size(width, height).px(5.).gap(3.).center_y().radius(5.)
+        .fill(if t.armed { REC().alpha(0.11) } else { fg(0.04) }).border(1., tint.alpha(0.18)).hover_fill(tint.alpha(0.14))
+        .role("button").focusable(true).cursor(Cursor::Pointer)
+        .label(format!("{} recording input: {full}", t.name)).help(format!("Recording input: {full}. Click to change input, recording mode or monitoring."))
+        .child(text(value).font(if height >= 26. { BODY } else { SMALL }).color(tint).truncate().min_w(0.).grow(1.))
+        .child(icon::CHEVRON_DOWN.el(10., tint))
+        .on_press(move |s: &mut State, tx: &mut Tx| input_menu(s, id, key.clone(), tx))
+}
+
 /// The record arm button's menu: the input (none, a mono or stereo device input,
 /// or MIDI from every port or one, on every channel or one), the record mode and monitoring.
-fn input_menu(s: &mut State, id: daw_core::TrackId, at: rune_ui::PointerPress, tx: &mut Tx) {
+fn input_menu(s: &mut State, id: daw_core::TrackId, at: impl Into<rune_ui::PopupAnchor>, tx: &mut Tx) {
     use daw_core::Input;
     let Some((armed, monitor, input, mode)) = s.project.track(id).map(|t| (t.armed, t.monitor, t.input.clone(), t.record_mode)) else { return };
     let channels = s.in_channels();
@@ -4742,6 +4761,43 @@ mod tests {
         s.new_midi_item();
         let item = s.project.track(id).unwrap().items.last().unwrap().clone();
         assert!((item.position - 20.0).abs() < 1e-9 && (item.length - 3.5).abs() < 1e-9, "a time selection sets where it starts and ends");
+    }
+
+    #[test]
+    fn unarmed_input_pickers_share_the_recording_menu() {
+        use crate::cursor::click_with;
+        let spec = rune_ui::AppSpec::new("daw", (1600., 960.), State::new, crate::app::view);
+        let mut rt = rune_ui::App::new(spec).in_window_popup_menus(true).on_popup_menu(crate::popup::open)
+            .headless_runtime((1600., 960.), rune_ui::Env::new(true, 1.));
+        rt.state.add_track();
+        let id = rt.state.project.tracks[0].id;
+        rt.state.selected = Some(id);
+        let mut time = 0.5;
+        rt.frame(time);
+        rt.frame(0.6);
+        time = 0.8;
+        for key in [format!("track-input-{}", id.0), format!("dock-strip-input-{}", id.0), "io-input".to_owned()] {
+            if key == "io-input" {
+                menus::pick(&mut rt.state, "settings-search", &mut Tx::default());
+                rt.state.settings_search.as_mut().unwrap().query = rune_ui::TextEdit::new("mono recording input");
+                rt.frame(time);
+                click_with(&mut rt, "pref-track-io", Default::default(), &mut time);
+            }
+            click_with(&mut rt, key.as_str(), Default::default(), &mut time);
+            rt.frame(time + 0.05);
+            let expected = if key == "io-input" {
+                click_with(&mut rt, "popup-sub-5", Default::default(), &mut time);
+                rt.frame(time + 0.05);
+                click_with(&mut rt, "popup-item-in-2", Default::default(), &mut time);
+                daw_core::Input::Audio { channel: 1, stereo: false }
+            } else {
+                click_with(&mut rt, "popup-item-in-0", Default::default(), &mut time);
+                daw_core::Input::None
+            };
+            let track = rt.state.project.track(id).unwrap();
+            assert_eq!(track.input, expected);
+            assert!(!track.armed);
+        }
     }
 
     #[test]

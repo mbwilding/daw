@@ -1,6 +1,10 @@
 # Recording
 
-Right-click **R** on a track to pick a mono or stereo device input, no input, or a MIDI input and channel. Choose separate MIDI devices for two keyboards to record independent parts. Adding an instrument to a track with the default input selects all MIDI inputs.
+Choose the recording input on the track header or mixer strip before arming. For one microphone or guitar plugged into the first channel, choose **Input: Mono > In 1**. For a stereo source, choose **Input: Stereo > In 1/2**. The selector shows your channel alias, such as **Mic**. Hover to see the physical channel and alias together.
+
+If space is tight, right-click **R** or open **I/O > Recording input**. The **Parent send** controls which channels go to the parent or master. It does not select a recording source.
+
+Choose **Input: MIDI** to select a device and channel, or **Input: None** to disconnect the source. Choose separate MIDI devices for two keyboards to record independent parts. Adding an instrument to a track with the default input selects all MIDI inputs.
 
 ![Recording in DAW](images/recording.png)
 

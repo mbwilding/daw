@@ -54,6 +54,27 @@ impl State {
         named(self.short(k), [p.name(c), p.name(c + 1)])
     }
 
+    pub(crate) fn compact_input_label(&self, input: &Input) -> String {
+        match input {
+            Input::Midi { device, channel } => match (device, channel) {
+                (None, 0) => "MIDI All".into(),
+                (None, n) => format!("MIDI {n}"),
+                (Some(name), 0) => name.clone(),
+                (Some(name), n) => format!("{n} / {name}"),
+            },
+            Input::Audio { channel, stereo } => {
+                let ports = self.in_ports();
+                let c = usize::from(ports.first) + usize::from(*channel);
+                match (ports.name(c), if *stereo { ports.name(c + 1) } else { None }) {
+                    (Some(l), Some(r)) if l != r => format!("{l}/{r}"),
+                    (Some(n), _) | (_, Some(n)) => n.into(),
+                    _ => self.input_label(input),
+                }
+            }
+            Input::None => input.label(),
+        }
+    }
+
     /// An input's name, such as "In 1 · Vocal".
     pub fn input_label(&self, i: &Input) -> String {
         let Some((c, stereo)) = i.audio() else { return i.label() };

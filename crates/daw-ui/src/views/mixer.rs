@@ -929,6 +929,16 @@ fn strip(s: &State, spec: StripSpec, g: Geo) -> El {
         },
         None => super::strip::master_buttons(s, &|k| g.key(k), width - 20.0),
     };
+    // Measure the same header on every strip. The master's fader well sets
+    // the meter height for the whole mixer, including tracks with inputs.
+    let show_input = g.height >= 270.;
+    let output = output_line(sub, id, &name, g.part("output", &key));
+    let (subtitle, selector) = match (show_input, track) {
+        (true, Some(t)) => (output, Some(super::arrange::input_selector(s, t, g.part("strip-input", &key), width - if docked { 16. } else { 20. }, 20.))),
+        (true, None) => (text(format!("{} ch", s.project.master.channels)).font(SUB).color(FAINT()),
+            Some(output.h(20.).px(5.).radius(5.).fill(fg(0.04)).border(1., fg(0.13)).child(el().grow(1.)).child(icon::CHEVRON_DOWN.el(10., TEXT_2())))),
+        _ => (output, None),
+    };
     let mut card = col()
         .key(g.part("strip", &key))
         .w(width)
@@ -944,18 +954,19 @@ fn strip(s: &State, spec: StripSpec, g: Geo) -> El {
                 let anchor = key.clone();
                 el().key(key).w_full().h(6.0).radius(3.0).fill(color).box_shadow(glow(color, 14.0, 0.9)).hover_fill(color.mix(fg(1.0), 0.3)).cursor(rune_ui::Cursor::Pointer).role("button").label(format!("{name} color")).help("Click to color this track, or every selected track when it's one of them; Ctrl or Shift click selects").on_press(move |s: &mut State, tx: &mut Tx| s.color_bar_press(tid, anchor.clone(), tx.mods()))
             }
-            None => el().w_full().h(4.0).radius(2.0).fill(color).box_shadow(glow(color, 14.0, 0.9)),
+            None => el().w_full().h(6.0).radius(3.0).fill(color).box_shadow(glow(color, 14.0, 0.9)),
         })
         .child(
             row()
                 .gap(6.0)
                 .children(track.and_then(|t| fold_in_mixer(s, t, &g.part("mixer-fold", &key))))
-                .child(col().gap(2.0).grow(1.0).min_w(0.0).child(row().gap(6.0).center_y().child(text(name.clone()).font(NAME).color(TEXT()).truncate().min_w(0.0)).children(track.and_then(|t| super::groups::marks(s, t)))).child(output_line(sub, id, &name, g.part("output", &key))))
+                .child(col().gap(2.0).grow(1.0).min_w(0.0).child(row().gap(6.0).center_y().child(text(name.clone()).font(NAME).color(TEXT()).truncate().min_w(0.0)).children(track.and_then(|t| super::groups::marks(s, t)))).child(subtitle))
                 .children(master.then(|| kit::icon_button(&g.key("pin-master"), icon::PIN, [18.; 2], (!s.settings.scroll_master).then_some(CYAN()),
                     if s.settings.scroll_master { "Pin master while scrolling" } else { "Unpin master while scrolling" })
                     .on_press(|s: &mut State| { menus::run(s, menus::Cmd::MasterPin); })))
                 .child(io_handle(id, &name, g.part("io", &key))),
         )
+        .children(selector)
         .children((g.inserts > 0).then(|| insert_list(s, fx, &name, id, g)))
         .children(g.sends.then(|| send_list(s, track, color, &g.part("sends", &key))))
         .child(pan_row.h(if short { 34. } else { 40. }).children(track.map(|t| mono_switch(t, &name, g.part("mono", &key)))))
