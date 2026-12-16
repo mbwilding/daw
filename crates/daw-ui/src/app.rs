@@ -1653,7 +1653,7 @@ impl State {
         });
         self.port_keys = crate::ports::keys(engine.info());
         self.engine = Some(engine);
-        if blank { self.project.master.outputs = self.default_master_outputs(); }
+        if blank { self.project.master.outputs = self.default_master_outputs(); } else { self.apply_device_master_outputs(); }
         self.sync_reopened_audio();
         let at = self.cursor;
         self.seek(at);
@@ -1694,6 +1694,7 @@ impl State {
         self.midi.last_builtin_param = None;
         self.clipboard.new_project();
         self.project = project;
+        self.apply_device_master_outputs();
         self.project.monitor_fx.clear();
         for slot in self.project.tracks.iter_mut().flat_map(|t| t.fx.iter_mut()) {
             let format = slot.format;

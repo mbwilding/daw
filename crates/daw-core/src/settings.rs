@@ -84,6 +84,9 @@ pub struct Settings {
     /// Physical first channels of preferred master pairs, by output device.
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub master_output_pairs: std::collections::BTreeMap<String, Vec<usize>>,
+    /// Prefer saved project destinations over this device's remembered master pairs.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub use_project_master_outputs: bool,
     /// Your name and port for shared sessions.
     #[serde(default)]
     pub collab: CollabSettings,

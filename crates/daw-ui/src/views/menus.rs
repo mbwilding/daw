@@ -884,6 +884,7 @@ pub enum Cmd {
     /// Turn a track's send to its folder or the master on or off with `None`, or an output pair.
     Output(Option<u16>),
     MasterOutput(u16),
+    ProjectMasterOutputs,
     DefaultMasterOutput(u16),
     Palette(Option<String>),
     Effects(daw_core::settings::Effects),
@@ -1672,6 +1673,7 @@ impl Cmd {
             p if p.starts_with("palette-") => Cmd::Palette(Some(p[8..].to_string())),
             o if o.starts_with("output-") => Cmd::Output(Some(o[7..].parse().ok()?)),
             o if o.starts_with("master-out-") => Cmd::MasterOutput(o[11..].parse().ok()?),
+            "project-master-outputs" => Cmd::ProjectMasterOutputs,
             o if o.starts_with("default-master-out-") => Cmd::DefaultMasterOutput(o.strip_prefix("default-master-out-")?.parse().ok()?),
             "auto-override-off" => Cmd::AutoOverride(None),
             m if m.starts_with("auto-override-") => Cmd::AutoOverride(Some(daw_core::Mode::ALL.into_iter().find(|x| x.label().eq_ignore_ascii_case(&m[14..]))?)),
@@ -1912,6 +1914,10 @@ pub fn run(s: &mut State, cmd: Cmd) -> Ran {
         }
         Cmd::DriverPanel => s.open_driver_panel(),
         Cmd::MasterOutput(k) => s.toggle_master_output(k),
+        Cmd::ProjectMasterOutputs => {
+            s.settings.use_project_master_outputs ^= true;
+            s.save_settings();
+        }
         Cmd::DefaultMasterOutput(k) => {
             if usize::from(k) < s.out_pairs() {
                 let mut outputs = s.default_master_outputs();

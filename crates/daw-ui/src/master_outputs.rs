@@ -20,7 +20,31 @@ fn resolve(saved: Option<&[usize]>, first: usize, count: usize) -> Vec<HwOut> {
     outputs
 }
 
+// Match surviving destinations first. A moved send keeps its level, mute,
+// polarity, pan and source channels. Never reconnect a disconnected master.
+fn retarget(current: &[HwOut], mut destinations: Vec<HwOut>) -> Vec<HwOut> {
+    if current.is_empty() { return Vec::new(); }
+    let mut moved = current.iter().filter(|o| !destinations.iter().any(|d| d.pair == o.pair)).collect::<Vec<_>>().into_iter();
+    for out in &mut destinations {
+        let pair = out.pair;
+        if let Some(source) = current.iter().find(|o| o.pair == pair).or_else(|| moved.next()).or_else(|| current.first()) {
+            *out = source.clone();
+            out.pair = pair;
+        }
+    }
+    destinations
+}
+
 impl State {
+    pub(crate) fn apply_device_master_outputs(&mut self) {
+        if self.settings.use_project_master_outputs || !self.settings.master_output_pairs.contains_key(&self.port_keys.0)
+            || self.engine.as_ref().is_some_and(|e| e.info().error.is_some()) { return; }
+        let outputs = self.default_master_outputs();
+        if !self.same_master_pairs(&outputs) {
+            self.project.master.outputs = retarget(&self.project.master.outputs, outputs);
+        }
+    }
+
     fn first_channel(&self) -> usize {
         self.settings.output_ports.get(&self.port_keys.0).map_or(0, |p| usize::from(p.first))
     }
@@ -102,15 +126,50 @@ mod tests {
     }
 
     #[test]
-    fn imported_default_respects_explicit_hardware_routes() {
+    fn moving_destinations_keeps_send_controls_and_existing_matches() {
+        let mut moved = HwOut::new(0);
+        moved.mute = true;
+        moved.pan = 0.25;
+        moved.level_db = -8.;
+        moved.from = 1;
+        let same = HwOut::new(1);
+        let result = retarget(&[moved.clone(), same.clone()], vec![HwOut::new(1), HwOut::new(2)]);
+        moved.pair = 2;
+        assert_eq!(result, [same, moved]);
+        assert!(retarget(&[], vec![HwOut::new(1)]).is_empty());
+    }
+
+    #[test]
+    fn installed_projects_follow_the_device_without_changing_the_preference() {
+        let mut s = State::new();
+        s.port_keys.0 = "ASIO/Studio".into();
+        s.settings.master_output_pairs.insert(s.port_keys.0.clone(), vec![0]);
+        let mut project = Project::default();
+        project.master.outputs = vec![HwOut::new(1)];
+        s.install_project(project.clone(), None, false);
+        assert_eq!(s.project.master.outputs, [HwOut::new(0)]);
+        assert!(!s.history.dirty());
+        s.settings.use_project_master_outputs = true;
+        s.install_project(project, None, false);
+        assert_eq!(s.project.master.outputs, [HwOut::new(1)]);
+        assert_eq!(s.settings.master_output_pairs["ASIO/Studio"], [0]);
+    }
+
+    #[test]
+    fn imported_default_respects_explicit_hardware_routes_when_requested() {
         let mut s = State::new();
         s.port_keys.0 = "ASIO/Studio".into();
         s.settings.master_output_pairs.insert(s.port_keys.0.clone(), vec![]);
+        s.settings.use_project_master_outputs = true;
         let path = std::env::temp_dir().join(format!("master-route-{}.rpp", std::process::id()));
         for (route, expected) in [("", vec![]), ("MASTERHWOUT 0 0 1 0 0 0 0", vec![HwOut::new(0)])] {
             std::fs::write(&path, format!("<REAPER_PROJECT\n{route}\n>\n")).unwrap();
             s.try_open(&path).unwrap();
             assert_eq!(s.project.master.outputs, expected);
+            s.settings.use_project_master_outputs = false;
+            s.try_open(&path).unwrap();
+            assert!(s.project.master.outputs.is_empty());
+            s.settings.use_project_master_outputs = true;
         }
         std::fs::remove_file(path).unwrap();
     }

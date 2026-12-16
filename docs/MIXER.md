@@ -75,7 +75,9 @@ A plugin with more than one stereo output, such as a drum sampler, shows "Tracks
 
 ## Monitor FX
 
-The master strip shows your channel names, or pair numbers when unnamed. A count such as **+1** means another pair is active. Hover for the full list. Changing destinations remembers the pairs for that device. New sessions and imports without explicit master routing use this default. Saved project routes take precedence. Use **Options → Search settings → Default master outputs** to change the default without rerouting the current session.
+The master strip shows your channel names, or pair numbers when unnamed. A count such as **+1** means another pair is active. Hover for the full list. Selecting master destinations remembers the physical pairs for that device. New sessions, opened projects, imports and resumed tabs use those pairs. A disconnected master stays disconnected. Direct hardware sends from individual tracks are unaffected.
+
+Under **Options > Search settings**, choose **Default master outputs** to set the device's pairs without rerouting the current session. Enable **Use saved project master outputs** before opening a project to keep its own routing instead. Saving a project records the active master routes.
 
 **MON FX** focuses an existing monitor window or starts on the first available master destination. Switching outputs inside the editor keeps its location and size. If both outputs already have editors, they exchange places. The selector only changes which chain you edit.
 

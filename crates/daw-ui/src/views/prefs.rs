@@ -210,7 +210,8 @@ fn audio(s: &State) -> Vec<Row> {
         Row::Group("Device"),
         button("audio-settings", "Audio device settings…"),
         choice("Default master outputs", pairs).enabled(!s.port_keys.0.is_empty()),
-        Row::Note("Changing master destinations also updates this device’s defaults for new projects."),
+        toggle("project-master-outputs", "Use saved project master outputs", s.settings.use_project_master_outputs),
+        Row::Note("Otherwise, opening a project uses the last master outputs selected on this device."),
         button("monitor-fx", "Monitor FX by output pair…"),
         button("driver-panel", "Audio driver settings…").enabled(s.engine.as_ref().is_some_and(|e| e.has_driver_panel())),
         Row::Note("The device, sample rate, buffer size and channel names apply when you press Apply in the device window, which reopens the device."),
@@ -786,6 +787,7 @@ fn matches(page: &Page, group: &str, row: &Row, query: &str) -> bool {
     let aliases = match row {
         Row::Toggle { id, .. } if id == "clean-recovery" => "clean up cleanup autosave duplicates restore files",
         Row::Toggle { id, .. } if id.starts_with("backup-") => "history backup previous copies",
+        Row::Toggle { id, .. } if id == "project-master-outputs" => "global device routing import override",
         Row::Choice { title, .. } if title == "Default master outputs" => "remember hardware routing speakers headphones pairs new project",
         Row::Choice { title, .. } if title == "Versions to keep per project" => "history retention limit timestamp backups",
         Row::Button { id, .. } if id.starts_with("backup-") => "backup directory path location",
@@ -1208,7 +1210,7 @@ mod tests {
         let queries = coverage! {
             plugin_folders => "vst3 paths",
             audio => "audio device", input_ports => "input names", output_ports => "output names",
-            master_output_pairs => "default master outputs",
+            master_output_pairs => "default master outputs", use_project_master_outputs => "saved project master outputs",
             collab => "host session", default_track_fx => "default fx chain", record => "guitar timing",
             theme => "theme", ui_scale => "interface size", effects => "blur", palette => "colors file",
             ambient => "ambient", hide_browser => "browser", hide_toolbar => "pin top toolbar", auto_audition => "auto audition media", favorite_folders => "favorite media folder", hide_track_colors => "track color palette",
@@ -1291,6 +1293,18 @@ mod tests {
         let escape = KeyEvent { key: Key::Escape, mods: Default::default() };
         assert!(crate::app::on_key_capture(&mut rt.state, &escape, &mut Tx::default()));
         assert!(rt.state.settings_search.is_none() && rt.state.actions.is_none());
+    }
+
+    #[test]
+    fn search_can_restore_saved_project_routing() {
+        let mut s = State::new();
+        menus::pick(&mut s, "settings-search", &mut Tx::default());
+        s.settings_search.as_mut().unwrap().query = TextEdit::new("global master outputs");
+        let mut rt = crate::cursor::window(s);
+        let mut t = 0.2;
+        crate::cursor::click_with(&mut rt, "pref-project-master-outputs", Default::default(), &mut t);
+        assert!(rt.state.settings.use_project_master_outputs);
+        assert!(!rt.state.history.dirty());
     }
 
     #[test]
