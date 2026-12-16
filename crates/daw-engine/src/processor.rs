@@ -49,6 +49,7 @@ pub struct Lead {
 /// A MIDI message for live tracks, or for one track when `track` isn't zero.
 #[derive(Clone, Copy, Debug)]
 pub struct LiveMidi {
+    pub wide_cents: i16,
     /// Physical member pitch range. Zero selects ordinary MIDI.
     pub range: u8,
     pub track: u64,
@@ -602,7 +603,7 @@ fn run_chain((chain, wet, overs, quiet): (&mut [(usize, crate::graph::Stage)], &
         f.start(buf, own);
     }
     let crate::over::Overs { each, spans, dry, .. } = overs;
-    let mut passed = [daw_host::Event { frame: 0, data: [0; 3] }; PASSED_MIDI];
+    let mut passed = [daw_host::Event { wide_cents: 0, frame: 0, data: [0; 3] }; PASSED_MIDI];
     let mut passed_len = None;
     let mut sysex: &[u8] = &[];
     if flowing {
@@ -753,7 +754,7 @@ fn run_chain((chain, wet, overs, quiet): (&mut [(usize, crate::graph::Stage)], &
                 if let Some(out) = p.midi_out() {
                     let m = out.len().min(PASSED_MIDI);
                     for (d, e) in passed[..m].iter_mut().zip(out) {
-                        *d = daw_host::Event { frame: e.frame / factor as u32, data: e.data };
+                        *d = daw_host::Event { wide_cents: e.wide_cents, frame: e.frame / factor as u32, data: e.data };
                     }
                     passed_len = Some(m);
                     sysex = p.sysex_out();
@@ -889,7 +890,7 @@ fn play<P: AsMut<[f32]> + AsRef<[f32]>>(stage: &mut crate::graph::Stage, (buf, p
                     v.render(&mut buf[at..k]);
                     at = k;
                 }
-                v.message(e.data);
+                v.expression(e.data, e.wide_cents);
             }
             v.render(&mut buf[at..]);
             (v.take_meters(), v.take_power())
@@ -1090,7 +1091,7 @@ fn sources(node: &mut crate::graph::Node, buf: &mut [f32], playing: bool, span: 
         let last = n.saturating_sub(1);
         for e in crate::graph::window(&node.midi, pos, pos + span.moved()).iter().filter(|_| !back) {
             if node.events.len() < node.events.capacity() {
-                node.events.push(daw_host::Event { frame: span.frame(e.frame as f64).min(last) as u32, data: e.message });
+                node.events.push(daw_host::Event { wide_cents: e.wide_cents, frame: span.frame(e.frame as f64).min(last) as u32, data: e.message });
             }
         }
     }
@@ -1443,7 +1444,7 @@ impl Processor {
         }
         for node in self.graph.nodes.iter_mut().filter(|n| n.events.capacity() >= RELEASE.len()) {
             node.events.truncate(node.events.capacity() - RELEASE.len());
-            node.events.extend(RELEASE.map(|data| daw_host::Event { frame: 0, data }));
+            node.events.extend(RELEASE.map(|data| daw_host::Event { wide_cents: 0, frame: 0, data }));
         }
         for i in 0..self.graph.nodes.len() {
             if let Some(out) = self.graph.nodes[i].out {
@@ -1463,7 +1464,7 @@ impl Processor {
             for v in node.fx.iter_mut().filter_map(|(_, s)| instrument(s)) {
                 v.reset_controllers();
                 for e in before {
-                    v.message(e.message);
+                    v.expression(e.message, e.wide_cents);
                 }
             }
         }
@@ -1488,7 +1489,7 @@ impl Processor {
                 }
                 if node.events.len() < node.events.capacity() {
                     self.idle = Idle::default();
-                    node.events.push(daw_host::Event { frame: 0, data: message });
+                    node.events.push(daw_host::Event { wide_cents: m.wide_cents, frame: 0, data: message });
                 }
                 if let Some(out) = node.out {
                     let channel = if m.range > 0 && message[0] & 15 != 0 { message[0] & 15 } else { out.1 };

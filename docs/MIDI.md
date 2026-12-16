@@ -44,18 +44,26 @@ Edit > MIDI names, text and lyrics > Export item to MIDI file… writes one item
 
 ## Per-note expression
 
-Select a note in the piano roll and turn on **Expression**. If several notes start together, click the pitch you want in the roll first. Its curves and points stand out against the rest of the chord.
+Turn on **Pitch** to bend a note directly in the piano roll. Drag on the note where the pitch should change. The first bend inside a note leaves its start anchored. The note body follows the bend, and the label beside the pointer shows the sounding note and cents. Turn **Pitch** off to move or trim the note at its new shape.
+
+- Drag vertically to snap to semitones. With a key chosen and **Snap** enabled, points land on the closest scale degree. The glide between points stays continuous.
+- Hold **Shift** to lock the point's time. **Ctrl** (Command on macOS) gives fine pitch adjustment and bypasses key and time snapping. With grid snapping on, points otherwise snap within six pixels of a grid line.
+- **Alt**-drag between points to change curvature. Right-click a point for segment shapes or removal.
+
+For independent lanes, turn on **Expression**. If several notes start together, click the pitch you want in the roll first. Its curves and points stand out against the rest of the chord.
 
 - **Points** adds a point on click. Drag to move it. While you drag a pitch point, a label beside it shows the sounding note, fine tuning in cents and the bend from the original note. **Draw** paints a continuous gesture. **Curve** bends the segment between two points when you drag vertically. Alt-drag is a shortcut for Curve.
 - Right-click a point to **Remove point** or choose **Linear**, **Square**, **Slow start/end**, **Fast start**, **Fast end** or **Bezier**. The shape affects the segment after that point. The last point edits the segment leading into it. A single point has no segment to shape.
-- **Pitch** shows semitones above and below the original note. Click **Auto** beside the lane to cycle through fixed ranges of 2, 5, 12, 24 and 48 semitones. Shift snaps to semitones. With a project key and **Snap** enabled, pitch follows the scale. You can also Ctrl+Alt-drag directly on the piano roll note, one row per semitone.
-- For precise tuning, click the note name and cents value in the Expression toolbar. Enter a starting offset such as `-25` for a quarter semitone flat. This shifts each selected note's curve, preserving its shape within the 48-semitone limit. **Listen** previews pitch lane edits while stopped.
+- Click the range beside the **Pitch** lane to select **Auto** or a fixed range of 2, 5, 12, 24, 48 or 127 semitones each way. Auto starts at two semitones for detail and expands to fit existing bends. In this lane Shift snaps to semitones, the project key follows **Snap**, and Ctrl bypasses snapping.
+- For precise tuning, click the note name and cents value in the Expression toolbar. Enter a starting offset such as `-25` for a quarter semitone flat. This shifts each selected note's curve, preserving its shape within 127 semitones of the source note. **Listen** previews edits in both pitch views while stopped.
 - Toggle **Pressure**, **Timbre**, **Velocity** and **Release** to choose what to see. Drag the divider above a lane to resize it. Velocity controls the attack. Release sets the note-off velocity for instruments that respond to it.
 - **Copy** takes the first selected note's expression curves. Select the destinations and choose **Paste** to fit those curves to each note's length. This leaves velocities and any lanes absent from the source untouched.
 
 For playback, overlapping clips on a track share MIDI channels 2 through 16. Each expressive note gets its own free channel. If all member channels are busy, extra notes play on channel 1 without individual expression so they cannot bend a held note. See [Recording](RECORDING.md) to match a controller or external instrument's pitch bend range.
 
-The built-in Synthesizer and sampler follow per-note pitch. In the Synthesizer, assign Aftertouch, Pitch bend or Timbre as modulation sources. CLAP instruments using native note events receive tuning, pressure and brightness.
+The built-in Synthesizer and sampler can glide from one end of the MIDI keyboard to the other without retriggering. External instruments have their own tuning limits. The VST3 tuning expression spans 120 semitones each way. Raw MPE output carries up to 48 semitones each way, and the receiving device may support less.
+
+In the Synthesizer, assign Aftertouch, Pitch bend or Timbre as modulation sources. CLAP instruments using native note events receive tuning, pressure and brightness.
 
 A VST3 plugin gets each note with an id of its own, its bend as a tuning note expression, its pressure as poly pressure and its slide as brightness; pitch bend, channel pressure and controllers such as the mod wheel and sustain reach it through the parameters its MIDI mapping names, since VST3 has no MIDI controllers of its own. VST2 and AU plugins get MPE.
 

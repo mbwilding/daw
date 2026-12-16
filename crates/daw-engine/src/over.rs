@@ -70,7 +70,7 @@ impl Over {
             high: (0..pairs).map(|_| room(MAX_BLOCK * 2 * factor)).collect(),
             key: Oversampler::new(factor),
             key_high: room(MAX_BLOCK * 2 * factor),
-            events: vec![Event { frame: 0, data: [0; 3] }; EVENTS].into_boxed_slice(),
+            events: vec![Event { wide_cents: 0, frame: 0, data: [0; 3] }; EVENTS].into_boxed_slice(),
             pad: 0,
             pads: Box::new([]),
             extra: Box::new([]),
@@ -207,7 +207,7 @@ fn raise_rest<'a>((ko, key_high, ev, f): (&mut Oversampler, &'a mut [f32], &'a m
     });
     let m = events.len().min(ev.len());
     for (d, e) in ev.iter_mut().zip(&events[..m]) {
-        *d = Event { frame: e.frame * f as u32, data: e.data };
+        *d = Event { wide_cents: e.wide_cents, frame: e.frame * f as u32, data: e.data };
     }
     (key, &ev[..m])
 }
@@ -537,7 +537,7 @@ mod tests {
                 buf[20] = 1.0;
                 own[0][21] = 1.0;
             }
-            let h = o.up(&buf[..n * 2], &own, None, &[Event { frame: 5, data: [0x90, 60, 100] }]);
+            let h = o.up(&buf[..n * 2], &own, None, &[Event { wide_cents: 0, frame: 5, data: [0x90, 60, 100] }]);
             assert_eq!((h.buf.len(), h.pairs.len()), (n * 2 * factor, 1));
             assert_eq!(h.events[0].frame, 5 * factor as u32, "events land at the same time at the higher rate");
             lines[0].run(h.buf);
@@ -568,7 +568,7 @@ mod tests {
         let mut buf = vec![0.0f32; 64 * 4 * 2].into_boxed_slice();
         let mut own: [Box<[f32]>; 0] = [];
         let key = [0.5f32; 128];
-        let h = o.up_inside(&mut buf, &mut own, Some(&key), &[Event { frame: 3, data: [0x90, 60, 100] }]);
+        let h = o.up_inside(&mut buf, &mut own, Some(&key), &[Event { wide_cents: 0, frame: 3, data: [0x90, 60, 100] }]);
         assert_eq!(h.buf.len(), 64 * 16 * 2, "four times again what the span raised");
         assert_eq!(h.key.unwrap().len(), 64 * 16 * 2, "the key from the project's rate, sixteen times");
         assert_eq!(h.events[0].frame, 48);

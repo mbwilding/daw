@@ -40,10 +40,10 @@ fn a_js_effect_runs_saves_and_restores() {
     let mut run = p.activate(48000.0, 64, 2).unwrap();
     let mut buf = vec![0.5f32; 128];
     run.set_transport(&Transport { tempo: 90.0, playing: true, ..Transport::default() });
-    let events = [Event { frame: 2, data: [0x90, 60, 100] }];
+    let events = [Event { wide_cents: 0, frame: 2, data: [0x90, 60, 100] }];
     assert_no_alloc::assert_no_alloc(|| run.process(&mut buf, &events));
     assert!((buf[0] - 0.5 * 0.501).abs() < 0.001 && (buf[1] - buf[0]).abs() < 1e-6, "{:?}", &buf[..2]);
-    assert_eq!(run.midi_out(), Some(&[Event { frame: 2, data: [0x90, 48, 100] }][..]));
+    assert_eq!(run.midi_out(), Some(&[Event { wide_cents: 0, frame: 2, data: [0x90, 48, 100] }][..]));
     p.idle();
     assert_eq!(p.values()[2], 1.0, "a slider the code moves is heard on the main thread");
     let mut r = info.reference();

@@ -294,9 +294,13 @@ impl Voices {
 
     /// Play a note, controller or pitch bend message. Channels 2 to 16 are MPE members: their
     /// pitch bend (48 semitones each way), pressure and CC 74 move only their own notes.
-    pub fn message(&mut self, [status, a, b]: [u8; 3]) {
+    pub fn message(&mut self, data: [u8; 3]) {
+        self.expression(data, 0);
+    }
+
+    pub fn expression(&mut self, [status, a, b]: [u8; 3], wide_cents: i16) {
         if let Kind::Synthesizer(e) = &mut self.kind {
-            return e.message([status, a, b]);
+            return e.expression([status, a, b], wide_cents);
         }
         let (a, b) = (a & 0x7F, b & 0x7F);
         let ch = status & 0x0F;
@@ -304,6 +308,7 @@ impl Voices {
         match status & 0xF0 {
             0x90 if b > 0 => self.note_on_channel(ch, a, b),
             0x80 | 0x90 => self.note_off_channel(ch, a),
+            0xE0 if ch > 0 && wide_cents != 0 => m.bend = f32::from(wide_cents) / 100.,
             0xE0 if ch > 0 => m.bend = (((b as i32) << 7 | a as i32) - 8192) as f32 / 8192.0 * daw_core::expression::PITCH_RANGE,
             0xD0 if ch > 0 => m.pressure = a as f32 / 127.0,
             0xB0 if ch > 0 && a == 74 => m.timbre = b as f32 / 127.0,
@@ -505,6 +510,13 @@ mod tests {
         v.message([0xE1, (up & 0x7F) as u8, (up >> 7) as u8]);
         let bent = pitch(&mut v);
         assert!((bent as f32 / alone as f32 - 2.0).abs() < 0.1, "{alone} {bent}");
+        let wide = crate::graph::MidiEvent::expression(0, 1, daw_core::Expr::Pitch, 60.);
+        assert_eq!(wide.message,[0xe1,127,127]);
+        v.expression(wide.message,wide.wide_cents);
+        let high = pitch(&mut v);
+        // A3 + five octaves = 7040 Hz. Count directly over the last 2399
+        // intervals rather than multiplying the phase error of a short A3 window.
+        assert!(high.abs_diff(352) <= 1, "expected 7040 Hz, got {high} crossings");
     }
 
     #[test]

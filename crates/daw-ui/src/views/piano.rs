@@ -414,6 +414,11 @@ impl Frame {
         self.row_of(pitch).map_or(-1e4, |k| k as f32 * self.row)
     }
 
+    // A bend may enter the viewport while its source key is off screen.
+    fn note_y(&self, pitch:u8) -> f32 {
+        if self.all { (127. - pitch as f32 - self.first as f32) * self.row } else { self.y(pitch) }
+    }
+
     fn beat_at(&self, x: f32) -> f64 {
         self.origin + (x / self.per_beat) as f64
     }
@@ -525,13 +530,15 @@ fn in_key(s: &State, pitch: u8) -> u8 {
 
 /// The note under `x` and `y` in whichever pass of a looped source it falls, and whether it's
 /// at the note's end.
-fn hit(f: &Frame, notes: &[Note], x: f32, y: f32) -> Option<(usize, bool)> {
-    let pitch = f.pitch_at(y);
+fn hit(f: &Frame, item: &Item, notes: &[Note], x: f32, y: f32) -> Option<(usize, bool)> {
     f.shifts().find_map(|(_, shift)| {
         notes.iter().enumerate().rev().filter(|(_, n)| f.filter.passes(n)).find_map(|(i, n)| {
             let (a, b) = f.span(n)?;
             let (x0, x1) = (f.x(a + shift), f.x(b + shift));
-            (n.pitch == pitch && x >= x0 && x <= x1.max(x0 + 3.0)).then_some((i, x >= x1 - EDGE.min((x1 - x0) / 3.0)))
+            if x < x0 || x > x1.max(x0 + 3.) || (!f.all && f.row_of(n.pitch).is_none()) { return None; }
+            let offset = curve(item, n, Expr::Pitch).map_or(0., |e| e.value_at(f.beat_at(x) - shift - a));
+            let center = f.note_y(n.pitch) + (0.5 - offset) * f.row;
+            ((y - center).abs() <= f.row * 0.5).then_some((i, x >= x1 - EDGE.min((x1 - x0) / 3.0)))
         })
     })
 }
@@ -539,7 +546,8 @@ fn hit(f: &Frame, notes: &[Note], x: f32, y: f32) -> Option<(usize, bool)> {
 /// Arrows over a note's end, a hand over the rest of it, and a crosshair where a click adds one.
 fn note_cursor(s: &State, r: ItemRef, item: &Item, p: &rune_ui::PointerEvent, roll: Roll) -> Cursor {
     let f = frame_in(s, item, [p.w, p.h], roll);
-    match hit(&f, notes(s, r, item), p.x, p.y) {
+    if roll == Roll::Dock && s.piano.expression.direct { return Cursor::Crosshair; }
+    match hit(&f, item, notes(s, r, item), p.x, p.y) {
         Some((_, true)) => Cursor::ResizeEw,
         Some(_) => Cursor::Grab,
         None => Cursor::Crosshair,
@@ -569,7 +577,13 @@ fn sound_all(s: &State, r: ItemRef, pitches: &[u8], velocity: u8) {
 }
 
 fn grid_drag(s: &mut State, d: &mut Drag, tx: &mut Tx) {
-    grid_drag_in(s, d, tx, Roll::Dock);
+    if s.piano.expression.direct {
+        if tx.button() != rune_ui::PointerButton::Secondary {
+            expression::drag(s, d, 0, tx.mods(), true);
+        }
+    } else {
+        grid_drag_in(s, d, tx, Roll::Dock);
+    }
 }
 
 fn grid_drag_in(s: &mut State, d: &mut Drag, tx: &mut Tx, roll: Roll) {
@@ -581,6 +595,7 @@ fn grid_drag_in(s: &mut State, d: &mut Drag, tx: &mut Tx, roll: Roll) {
             let list = item.notes().unwrap_or(&[]).to_vec();
             let (x, y) = (d.start_x, d.start_y);
             let mods = tx.mods();
+            let under = hit(&f, item, &list, x, y);
             s.piano.erasing = false;
             s.piano.paint = None;
             if tx.button() == rune_ui::PointerButton::Secondary {
@@ -588,7 +603,7 @@ fn grid_drag_in(s: &mut State, d: &mut Drag, tx: &mut Tx, roll: Roll) {
                 return;
             }
             if crate::kit::double(d.clicks) {
-                match hit(&f, &list, x, y) {
+                match under {
                     Some((index, _)) => {
                         if act_for(&s.settings, "midi-note-double", mods) == Act::Delete && s.piano.added.take() != Some(list[index]) {
                             let kept = list.iter().enumerate().filter(|&(i, _)| i != index).map(|(_, n)| *n).collect();
@@ -607,7 +622,7 @@ fn grid_drag_in(s: &mut State, d: &mut Drag, tx: &mut Tx, roll: Roll) {
                 return;
             }
             s.piano.added = None;
-            let drag = match hit(&f, &list, x, y) {
+            let drag = match under {
                 Some((index, edge)) => {
                     let act = act_for(&s.settings, if edge { "midi-note-edge" } else { "midi-note" }, mods);
                     if act == Act::NotePitch && !edge {
@@ -969,7 +984,7 @@ fn roll_click(s: &mut State, f: &Frame, r: ItemRef, list: Vec<Note>, x: f32, y: 
 /// Take away the notes under `x`, `y`, as a drag erasing them goes.
 fn erase_at(s: &mut State, f: &Frame, r: ItemRef, x: f32, y: f32, label: &str, g: Gesture) {
     let Some(mut item) = s.item(r).cloned() else { return };
-    let Some((index, _)) = item.notes().and_then(|n| hit(f, n, x, y)) else {
+    let Some((index, _)) = item.notes().and_then(|n| hit(f, &item, n, x, y)) else {
         if g == Gesture::Begin {
             s.gesture(label, Edit::SetItem { track: r.track, index: r.index, item: Box::new(item) }, g);
         }
@@ -1025,7 +1040,7 @@ fn note_menu_at(s: &mut State, at: rune_ui::PointerEvent, roll: Roll, tx: &mut T
     let Some((_, item)) = target(s) else { return };
     let f = frame_in(s, item, [at.w, at.h], roll);
     let notes = item.notes().unwrap_or(&[]);
-    if let Some((index, _)) = hit(&f, notes, at.x, at.y)
+    if let Some((index, _)) = hit(&f, item, notes, at.x, at.y)
         && !s.piano.selected.contains(&index)
     {
         s.piano.selected = vec![index];
@@ -2157,7 +2172,7 @@ fn right_drag(s: &mut State, d: &mut Drag, roll: Roll) {
 
 /// Pick the note under `x, y` the first time a touching drag passes it, or turn its pick over.
 fn touch_at(s: &mut State, notes: &[Note], f: &Frame, x: f32, y: f32) {
-    let Some((index, _)) = hit(f, notes, x, y) else { return };
+    let Some((index, _)) = target(s).and_then(|(_, item)| hit(f, item, notes, x, y)) else { return };
     let Some((toggle, seen)) = s.piano.touching.as_mut() else { return };
     if seen.contains(&index) {
         return;
@@ -2249,8 +2264,8 @@ fn expr_commit(s: &mut State, r: ItemRef, kind: Expr, canceled: bool) {
 /// The bend in semitones a point `y` in the roll gives note `n`: a row a semitone, measured
 /// from the middle of the note's own row, to whole semitones with Shift.
 fn bend_at(s: &State, f: &Frame, n: &Note, y: f32, whole: bool) -> f32 {
-    let v = (f.y(n.pitch) + f.row * 0.5 - y) / f.row;
-    expression::pitch_value(s, *n, v.clamp(-48.0, 48.0), whole)
+    let v = (f.note_y(n.pitch) + f.row * 0.5 - y) / f.row;
+    expression::pitch_value(s, *n, v.clamp(-127.0, 127.0), whole)
 }
 
 /// A bend as people read one: semitones and cents, signed.
@@ -2299,7 +2314,8 @@ fn note_labels(s: &State, item: &Item, notes: &[Note], selected: &[bool], [w, h]
             } else {
                 on_accent(note_body(n, false).mix(WELL(), 0.1))
             };
-            out.push(text(label).font(TINY).color(ink).absolute(x0 + 5.0, f.y(n.pitch) + (f.row - 11.0) / 2.0));
+            let offset = curve(item, n, Expr::Pitch).map_or(0., |e| e.value_at(f.beat_at(x0) - shift - n.start));
+            out.push(text(label).font(TINY).color(ink).absolute(x0 + 5.0, f.note_y(n.pitch) - f.row*offset + (f.row - 11.0) / 2.0));
             if out.len() >= 256 {
                 return out;
             }
@@ -2340,7 +2356,7 @@ fn bend_labels(s: &State, r: ItemRef, item: &Item, notes: &[Note], [w, h]: [f32;
             None => curve(item, n, Expr::Pitch).and_then(|e| e.points.iter().max_by(|p, q| p.value.abs().total_cmp(&q.value.abs())).map(|p| (p.at, p.value))),
         };
         let Some((t, v)) = at.filter(|(_, v)| v.abs() >= 0.005) else { continue };
-        let (x, y) = (f.x(a + t), f.y(n.pitch) + f.row * 0.5 - v * f.row);
+        let (x, y) = (f.x(a + t), f.note_y(n.pitch) + f.row * 0.5 - v * f.row);
         if !(-40.0..=w).contains(&x) || !(0.0..=h + 16.0).contains(&y) {
             continue;
         }
@@ -2386,7 +2402,7 @@ fn expressions(s: &State, item: &Item, notes: &[Note], selected: &[bool], kind: 
         for p in line.points.iter().filter(|_| spaced) {
             let x = f.x(n.start + p.at);
             if (a..=b).contains(&x) {
-                sh = sh.rounded_rect([x - 2.0, expr_y(range, p.value) - 2.0, 4.0, 4.0], 2.0, fg(0.8));
+                sh = super::curve::point_dot(sh, [x, expr_y(range, p.value)], tone, sel);
             }
         }
     }
@@ -2625,7 +2641,7 @@ fn roll(s: &State, item: &Item, notes: &[Note], ghosts: &[Note], selected: &[boo
     let visible = |n: &Note| f.row_of(n.pitch).is_some();
     for n in ghosts.iter().filter(|n| visible(n)) {
         let (x0, x1) = (f.x(n.start), f.x(n.start + n.length));
-        sh = sh.rounded_rect([x0 + 0.5, f.y(n.pitch) + 1.0, (x1 - x0 - 1.0).max(2.0), row - 2.0], 3.0, fg(0.07));
+        sh = sh.rounded_rect([x0 + 0.5, f.note_y(n.pitch) + 1.0, (x1 - x0 - 1.0).max(2.0), row - 2.0], 3.0, fg(0.07));
     }
     if let Some(len) = f.period {
         for (k, shift) in f.shifts() {
@@ -2636,15 +2652,42 @@ fn roll(s: &State, item: &Item, notes: &[Note], ghosts: &[Note], selected: &[boo
     }
     for (pass, shift) in f.shifts() {
     let ghost = if pass == 0 { 1.0 } else { 0.45 };
-    for (i, n) in notes.iter().enumerate().filter(|(_, n)| visible(n)) {
+    for (i, n) in notes.iter().enumerate().filter(|(i, n)| visible(n) || (f.all && (n.id != 0 || live.is_some_and(|d| d.note == *i)))) {
         let Some((a, b)) = f.span(n) else { continue };
         let (x0, x1) = (f.x(a + shift), f.x(b + shift));
         if x1 < 0.0 || x0 > w {
             continue;
         }
-        let y = f.y(n.pitch);
+        let y = f.note_y(n.pitch);
         let picked = selected.get(i).copied().unwrap_or(false);
         let a = ghost * if n.muted { 0.2 } else { 0.9 } * if f.filter.passes(n) { 1.0 } else { 0.25 };
+        let drawn = live.filter(|d| d.note == i).map(|d| NoteExpression { note: 0, kind: Expr::Pitch, points: d.points.clone() });
+        let bend = drawn.as_ref().or_else(|| curve(item, n, Expr::Pitch)).filter(|e| !e.points.is_empty());
+        if let Some(bend) = bend {
+            let left = (x0 + 0.5).max(0.);
+            let right = (x1 - 0.5).min(w);
+            if right > left {
+                let origin = shift + n.start;
+                let center = |x| y + row * (0.5 - bend.value_at(f.beat_at(x) - origin));
+                let steps = ((right-left)/2.).ceil() as usize;
+                let path: Vec<_> = (0..=steps).map(|k| {
+                    let x = left + (right-left) * (k as f32 / steps as f32);
+                    [x, center(x)]
+                }).collect();
+                let ribbon = |half| path.iter().map(|&[x,v]| [x, v-half])
+                    .chain(path.iter().rev().map(|&[x,v]| [x,v+half])).collect::<Vec<_>>();
+                if picked { sh = sh.fill(ribbon(row*0.5), fg(0.9)); }
+                let body = note_body(n,picked);
+                sh = sh.fill(ribbon(row*0.5-1.), if picked { body } else { body.alpha(a) });
+                sh = sh.rect([left, center(left)-row*0.5+1., 2., row-2.], fg(0.6));
+                if s.settings.midi_view.velocity_handles && view == Roll::Dock && row >= 6. && !s.piano.expression.direct {
+                    let end = x0 + (x1-x0)*n.velocity as f32/127.;
+                    let top: Vec<_> = path.iter().take_while(|p|p[0]<=end).map(|p| [p[0],p[1]-row*0.5+2.5]).collect();
+                    if top.len()>=2 { sh = sh.stroke(top,1.5,fg(0.55)); }
+                }
+                continue;
+            }
+        }
         let rect = [x0 + 0.5, y + 1.0, (x1 - x0 - 1.0).max(2.0), row - 2.0];
         if picked {
             sh = sh.rounded_rect([rect[0] - 1.0, rect[1] - 1.0, rect[2] + 2.0, rect[3] + 2.0], 4.0, fg(0.9));
@@ -2655,13 +2698,10 @@ fn roll(s: &State, item: &Item, notes: &[Note], ghosts: &[Note], selected: &[boo
         if s.settings.midi_view.velocity_handles && view == Roll::Dock && row >= 6.0 && rect[2] > 6.0 {
             sh = sh.rect([rect[0] + 3.0, y + 2.0, ((rect[2] - 4.0) * n.velocity as f32 / 127.0).max(1.0), 1.5], fg(if n.muted { 0.2 } else { 0.55 }));
         }
-        let drawn = live.filter(|d| d.note == i).map(|d| NoteExpression { note: 0, kind: Expr::Pitch, points: d.points.clone() });
-        if let Some(bend) = drawn.as_ref().or_else(|| curve(item, n, Expr::Pitch)).filter(|e| !e.points.is_empty() && x1 > 0.0 && x0 < w) {
-            let (a, b) = (x0.max(0.0), x1.min(w));
-            let path: Vec<[f32; 2]> = (0..=((b - a) / 2.0) as usize).map(|k| a + k as f32 * 2.0).chain([b]).map(|x| [x, y + row * 0.5 - bend.value_at(f.beat_at(x) - shift - n.start) * row]).collect();
-            sh = sh.stroke(path, 1.5, fg(0.85 * ghost));
-        }
     }
+    }
+    if view == Roll::Dock && s.piano.expression.direct {
+        sh = expression::roll_points(sh, item, &f, notes, selected, live, w);
     }
     if let Some([x0, y0, x1, y1]) = s.piano.marquee.filter(|_| s.piano.marquee_roll == view) {
         let rect = [x0.min(x1), y0.min(y1), (x1 - x0).abs(), (y1 - y0).abs()];
@@ -2688,6 +2728,7 @@ fn roll_canvas(s: &State, id: String, r: ItemRef, item: &Item, notes: &[Note], s
     }
     (notes.len(), ghosts.len(), selected, [w, h, color.r, color.g, color.b, color.a].map(f32::to_bits)).hash(&mut k);
     (s.settings.midi_view, format!("{:?}", f.filter), f.origin.to_bits(), f.beats.to_bits(), f.anchor.to_bits(), &f.order[f.first..f.count], f.rows, f.row.to_bits(), step(s).to_bits(), s.project.key, view == Roll::Dock, f.period.map(f64::to_bits)).hash(&mut k);
+    s.piano.expression.direct.hash(&mut k);
     super::arrange::tempo_key(&s.project.tempo).hash(&mut k);
     s.piano.marquee.filter(|_| s.piano.marquee_roll == view).map(|m| m.map(f32::to_bits)).hash(&mut k);
     let live = s.piano.expr_drag.as_ref().filter(|d| d.inline && d.item == r);
@@ -2901,6 +2942,13 @@ fn toolbar(s: &State, item: &Item, count: usize) -> El {
         .px(14.0)
         .gap(10.0)
         .center_y()
+        .child(text_button("piano-pitch", "Pitch", (s.piano.expression.direct && s.piano.mode == MidiMode::PianoRoll).then(CYAN))
+            .help("Drag a note to bend it. Shift locks time, Ctrl fine-tunes, Alt curves a segment. Right-click a dot for shapes.")
+            .on_press(|s: &mut State| {
+                expression::stop(s);
+                s.piano.expression.direct = !s.piano.expression.direct || s.piano.mode != MidiMode::PianoRoll;
+                s.piano.mode = MidiMode::PianoRoll;
+            }))
         .child(text_button("piano-expression", "Expression", (s.piano.expression.open && s.piano.mode == MidiMode::PianoRoll).then(CYAN))
             .help("Edit pitch, pressure, timbre and velocity on individual notes")
             .on_press(|s: &mut State| {
@@ -2916,7 +2964,7 @@ fn toolbar(s: &State, item: &Item, count: usize) -> El {
                 .child(text_button("piano-root", root_label, key.map(|_| VIOLET())).help("The key's root note").on_press(|s: &mut State, tx: &mut Tx| root_menu(s, tx)))
                 .child(text_button("piano-scale", scale_label, key.map(|_| VIOLET())).help("The key's scale").on_press(|s: &mut State, tx: &mut Tx| scale_menu(s, tx)))
                 .child(
-                    chip("piano-key-snap", "Snap", snap, VIOLET(), "Snap new and moved notes to the key", 50.0).on_press(|s: &mut State| match s.project.key {
+                    chip("piano-key-snap", "Snap", snap, VIOLET(), "Snap notes and pitch points to the key", 50.0).on_press(|s: &mut State| match s.project.key {
                         Some(k) => s.set_key(Some(k), !s.project.key_snap),
                         None => s.notice = Some("Pick a scale first to snap notes to it".into()),
                     }),
@@ -2967,9 +3015,14 @@ pub fn view(s: &State) -> El {
         .children(note_labels(s, item, shown, selected, [w, h]))
         .children(loop_marker(&f))
         .child(ruler::line(s, item, &f).key("midi-playhead"))
+        .children(expression::readout(s, &f, 0, w, h, true))
         .pointer_buttons([rune_ui::PointerButton::Primary, rune_ui::PointerButton::Secondary])
         .on_drag(grid_drag)
-        .on_secondary_press_local(|s: &mut State, at: rune_ui::PointerEvent, tx: &mut Tx| note_menu_at(s, at, Roll::Dock, tx))
+        .on_secondary_press_local(|s: &mut State, at: rune_ui::PointerEvent, tx: &mut Tx| {
+            if s.piano.expression.direct {
+                expression::point_menu(s, Expr::Pitch, None, at, tx);
+            } else { note_menu_at(s, at, Roll::Dock, tx); }
+        })
         .on_wheel(|s: &mut State, e: WheelEvent, tx: &mut Tx| {
             let at = (e.x / s.lives.piano_size.get()[0].max(1.0)) as f64;
             wheel(s, e, Some(at), tx)
@@ -3010,7 +3063,7 @@ pub fn view(s: &State) -> El {
             .cursor(Cursor::Crosshair)
             .child(canvas(expressions(s, item, shown, selected, kind, color, w)).absolute(0.0, 0.0).size(w, LANE_H))
             .on_drag(move |s: &mut State, d: &mut Drag, _| expr_drag(s, d, kind))
-            .on_secondary_press_local(move |s: &mut State, at: rune_ui::PointerEvent, tx: &mut Tx| expression::point_menu(s, kind, shown_range(kind), at, tx)),
+            .on_secondary_press_local(move |s: &mut State, at: rune_ui::PointerEvent, tx: &mut Tx| expression::point_menu(s, kind, Some(shown_range(kind)), at, tx)),
         Lane::Text => super::midi_extras::text_lane(r, item, w, |b| f.x(b)).help("Double click to add a text event at the edit cursor; click one to edit it, right click to delete it").on_double_press(|s: &mut State, tx: &mut Tx| s.ask_text_event(daw_core::midi_text::TextKind::Text, Some(tx))),
     };
     let picker = col()

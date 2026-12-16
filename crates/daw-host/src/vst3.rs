@@ -1294,7 +1294,7 @@ impl Vst3Audio {
             0xE0 => {
                 let raw = ((b as i32) << 7 | a as i32) as f64;
                 match voice {
-                    Some(id) => expression(&mut ev, id, NoteExpressionTypeIDs_::kTuningTypeID, 0.5 + (raw - 8192.0) / 8192.0 * MPE_BEND / (2.0 * TUNING_RANGE)),
+                    Some(id) => expression(&mut ev, id, NoteExpressionTypeIDs_::kTuningTypeID, 0.5 + (if e.wide_cents != 0 { f64::from(e.wide_cents) / 100. } else { (raw - 8192.0) / 8192.0 * MPE_BEND }) / (2.0 * TUNING_RANGE)),
                     None => return controller(ControllerNumbers_::kPitchBend as usize, raw / 16383.0),
                 }
             }
@@ -1400,7 +1400,7 @@ impl Audio for Vst3Audio {
         }
         let list = unsafe { &mut *self.events.list.get() };
         list.clear();
-        for e in events {
+        for e in crate::audio::native_events(events, true) {
             self.translate(e, list);
         }
         if let Some(bus) = self.main_in.and_then(|i| self.ins.get_mut(i)) {

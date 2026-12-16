@@ -1465,7 +1465,11 @@ impl SynthEngine {
     }
 
     /// Play a note, controller or bend. Channels 2 to 16 are MPE members.
-    pub fn message(&mut self, [status, a, b]: [u8; 3]) {
+    pub fn message(&mut self, data: [u8; 3]) {
+        self.expression(data, 0);
+    }
+
+    pub fn expression(&mut self, [status, a, b]: [u8; 3], wide_cents: i16) {
         let (a, b) = (a & 0x7F, b & 0x7F);
         let ch = status & 0x0F;
         let m = &mut self.members[ch as usize];
@@ -1482,6 +1486,7 @@ impl SynthEngine {
                     v.pressure = b as f32 / 127.0;
                 }
             }
+            0xE0 if ch > 0 && wide_cents != 0 => m.bend = f32::from(wide_cents) / 100.,
             0xE0 if ch > 0 => m.bend = bend * daw_core::expression::PITCH_RANGE,
             0xD0 if ch > 0 => m.pressure = a as f32 / 127.0,
             0xB0 if ch > 0 && a == 74 => m.timbre = b as f32 / 127.0,

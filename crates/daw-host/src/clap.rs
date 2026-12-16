@@ -817,14 +817,14 @@ enum Native {
     Expression(clap_note_expression, i16, f64),
 }
 
-fn native(data: [u8; 3]) -> Option<Native> {
+fn native(data: [u8; 3], wide_cents: i16) -> Option<Native> {
     let [status, a, b] = data;
     let ch = (status & 0x0F) as i16;
     let (a, b) = (a & 0x7F, b & 0x7F);
     Some(match status & 0xF0 {
         0x90 if b > 0 => Native::Note(CLAP_EVENT_NOTE_ON, ch, a as i16, b as f64 / 127.0),
         0x80 | 0x90 => Native::Note(CLAP_EVENT_NOTE_OFF, ch, a as i16, b as f64 / 127.0),
-        0xE0 if ch > 0 => Native::Expression(CLAP_NOTE_EXPRESSION_TUNING, ch, ((b as i32) << 7 | a as i32) as f64 / 8192.0 * MPE_BEND - MPE_BEND),
+        0xE0 if ch > 0 => Native::Expression(CLAP_NOTE_EXPRESSION_TUNING, ch, if wide_cents != 0 { f64::from(wide_cents) / 100. } else { ((b as i32) << 7 | a as i32) as f64 / 8192.0 * MPE_BEND - MPE_BEND }),
         0xD0 if ch > 0 => Native::Expression(CLAP_NOTE_EXPRESSION_PRESSURE, ch, a as f64 / 127.0),
         0xB0 if ch > 0 && a == 74 => Native::Expression(CLAP_NOTE_EXPRESSION_BRIGHTNESS, ch, b as f64 / 127.0),
         _ => return None,
@@ -962,14 +962,14 @@ impl Audio for ClapAudio {
         self.notes.clear();
         self.expressions.clear();
         let mut sent = 0;
-        for e in events.iter().take(MAX_EVENTS) {
+        for e in crate::audio::native_events(&events[..events.len().min(MAX_EVENTS)], self.native) {
             let time = e.frame.min(last);
             while let Some(p) = self.params.get(sent).filter(|p| p.header.time <= time) {
                 self.events.list.push(&p.header as *const _);
                 sent += 1;
             }
             let header = |type_, size: usize| clap_event_header { size: size as u32, time, space_id: CLAP_CORE_EVENT_SPACE_ID, type_, flags: 0 };
-            let at = match self.native.then(|| native(e.data)).flatten() {
+            let at = match self.native.then(|| native(e.data, e.wide_cents)).flatten() {
                 Some(Native::Note(type_, channel, key, velocity)) => {
                     self.notes.push(clap_event_note { header: header(type_, size_of::<clap_event_note>()), note_id: -1, port_index: 0, channel, key, velocity });
                     &self.notes[self.notes.len() - 1].header as *const _

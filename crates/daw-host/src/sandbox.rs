@@ -15,7 +15,7 @@ use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
-const MAGIC: &[u8; 8] = b"DAWSBX01";
+const MAGIC: &[u8; 8] = b"DAWSBX02";
 const MAX_EVENTS: usize = 512;
 const MAX_PARAMS: usize = 512;
 const MAX_PAIRS: usize = 8;
@@ -203,6 +203,7 @@ mod op {
 #[derive(Clone, Copy)]
 struct Ev {
     frame: u32,
+    wide_cents: i16,
     data: [u8; 4],
 }
 
@@ -249,8 +250,8 @@ struct Header {
 // Both Windows workers exchange this exact layout through a shared mapping.
 #[cfg(windows)]
 const _: () = {
-    assert!(std::mem::size_of::<Header>() == 20632);
-    assert!(std::mem::offset_of!(Header, param_in) == 4248);
+    assert!(std::mem::size_of::<Header>() == 22680);
+    assert!(std::mem::offset_of!(Header, param_in) == 6296);
 };
 
 const WIDE: usize = crate::audio::MAX_WIDTH;
@@ -904,7 +905,7 @@ impl Audio for RemoteAudio {
             }
             let n = events.len().min(MAX_EVENTS);
             for (slot, e) in hd.event.iter_mut().zip(&events[..n]) {
-                *slot = Ev { frame: e.frame, data: [e.data[0], e.data[1], e.data[2], 0] };
+                *slot = Ev { wide_cents: e.wide_cents, frame: e.frame, data: [e.data[0], e.data[1], e.data[2], 0] };
             }
             hd.events = n as u32;
             let mut p = 0;
@@ -1237,7 +1238,7 @@ impl Host {
                     }
                     let frames = (hd.frames as usize).min(max);
                     events.clear();
-                    events.extend(hd.event[..(hd.events as usize).min(MAX_EVENTS)].iter().map(|e| Event { frame: e.frame, data: [e.data[0], e.data[1], e.data[2]] }));
+                    events.extend(hd.event[..(hd.events as usize).min(MAX_EVENTS)].iter().map(|e| Event { wide_cents: e.wide_cents, frame: e.frame, data: [e.data[0], e.data[1], e.data[2]] }));
                     let ch = |k: usize| unsafe { std::slice::from_raw_parts_mut(s.channel(k, max), frames) };
                     let ins: [&[f32]; WIDE] = std::array::from_fn(|c| if c < width { &*ch(c) } else { &[] });
                     let mut outs: [&mut [f32]; WIDE] = std::array::from_fn(|c| if c < width { ch(out_at(wide) + c) } else { Default::default() });

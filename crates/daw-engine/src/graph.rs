@@ -14,6 +14,8 @@ pub type Buffer = [f32; MAX_BLOCK * 2];
 /// A MIDI message at a timeline frame.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct MidiEvent {
+    /// Native pitch outside the MIDI wheel range, in cents. Zero uses the MIDI bytes.
+    pub wide_cents: i16,
     pub frame: i64,
     pub message: [u8; 3],
 }
@@ -26,7 +28,7 @@ impl MidiEvent {
     /// A note on, or off with no velocity, on `channel`.
     pub fn note_on(frame: i64, channel: u8, pitch: u8, velocity: u8) -> Self {
         let ch = channel & 0x0F;
-        MidiEvent { frame, message: if velocity > 0 { [0x90 | ch, pitch, velocity] } else { [0x80 | ch, pitch, 0] } }
+        MidiEvent { wide_cents: 0, frame, message: if velocity > 0 { [0x90 | ch, pitch, velocity] } else { [0x80 | ch, pitch, 0] } }
     }
 
     /// Note offs first, then controllers, then note ons.
@@ -57,7 +59,7 @@ impl MidiEvent {
             Expr::Pressure => [0xD0 | ch, byte(value), 0],
             Expr::Timbre => [0xB0 | ch, 74, byte(value)],
         };
-        MidiEvent { frame, message }
+        MidiEvent { frame, message, wide_cents: if kind == Expr::Pitch { daw_core::expression::wide_cents(value) } else { 0 } }
     }
 }
 
@@ -109,7 +111,7 @@ fn mpe<'a>(items: impl Iterator<Item = &'a daw_core::Item>, tempo: &daw_core::Te
         let member = (0..15).min_by_key(|&c| free_at[c]).filter(|&c| free_at[c] <= start);
         let ch = member.map_or(0, |c| c as u8 + 1);
         midi.push(MidiEvent::note_on(start, ch, n.pitch, n.velocity.clamp(1, 127)));
-        midi.push(MidiEvent { frame: end, message: [0x80 | ch, n.pitch, n.release_velocity.min(127)] });
+        midi.push(MidiEvent { wide_cents: 0, frame: end, message: [0x80 | ch, n.pitch, n.release_velocity.min(127)] });
         let Some(c) = member else { continue };
         free_at[c] = end;
         for kind in daw_core::Expr::ALL {
@@ -132,7 +134,7 @@ fn mpe<'a>(items: impl Iterator<Item = &'a daw_core::Item>, tempo: &daw_core::Te
                     if frame >= end { break 'segments; }
                     let value = daw_core::expression::segment_value(a, b, at);
                     let event = MidiEvent::expression(frame, ch, kind, value);
-                    if event.message != last.message {
+                    if event.message != last.message || event.wide_cents != last.wide_cents {
                         midi.push(event);
                         last = event;
                     }
@@ -154,12 +156,12 @@ fn controllers<T: daw_core::Timing>(item: &daw_core::Item, tempo: &T, frames: &d
         let Some(ch) = item.midi_channel.map(c.channel) else { continue };
         let at = clock.secs(c.beat);
         if at >= from && at < to {
-            midi.push(MidiEvent { frame: frames(at.max(item.position)), message: daw_core::Cc::message_of(c.controller, c.value, ch) });
+            midi.push(MidiEvent { wide_cents: 0, frame: frames(at.max(item.position)), message: daw_core::Cc::message_of(c.controller, c.value, ch) });
         }
         for (beat, v) in daw_core::Cc::glide(cc, k) {
             let secs = clock.secs(beat);
             if secs >= from && secs < to {
-                midi.push(MidiEvent { frame: frames(secs.max(item.position)), message: daw_core::Cc::message_of(c.controller, v, ch) });
+                midi.push(MidiEvent { wide_cents: 0, frame: frames(secs.max(item.position)), message: daw_core::Cc::message_of(c.controller, v, ch) });
             }
         }
     }
@@ -2009,7 +2011,7 @@ pub fn compile(project: &Project, sample_rate: f64, generation: u64, clips: &dyn
                             continue;
                         }
                         midi.push(MidiEvent::note_on(frames(start), ch, n.pitch, n.velocity.max(1)));
-                        midi.push(MidiEvent { frame: frames(end), message: [0x80 | ch, n.pitch, n.release_velocity.min(127)] });
+                        midi.push(MidiEvent { wide_cents: 0, frame: frames(end), message: [0x80 | ch, n.pitch, n.release_velocity.min(127)] });
                     }
                     controllers(i, &tempo, &frames, &mut midi);
                 }

@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 /// What a note's expression changes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, schemars::JsonSchema)]
 pub enum Expr {
-    /// Bend in semitones, up to 48 either way.
+    /// Bend in semitones, up to the width of the MIDI keyboard.
     Pitch,
     /// Pressure after the strike, from 0 to 1.
     Pressure,
@@ -29,7 +29,7 @@ impl Expr {
 
     pub fn range(self) -> (f32, f32) {
         match self {
-            Expr::Pitch => (-PITCH_RANGE, PITCH_RANGE),
+            Expr::Pitch => (-KEY_SPAN, KEY_SPAN),
             Expr::Pressure | Expr::Timbre => (0.0, 1.0),
         }
     }
@@ -45,6 +45,14 @@ impl Expr {
 
 /// Semitones a member channel's pitch bend covers each way, MPE's default.
 pub const PITCH_RANGE: f32 = 48.0;
+/// The distance between MIDI keys 0 and 127, independent of the MPE wire format.
+pub const KEY_SPAN: f32 = 127.0;
+
+/// Only wide glides need a separate native value. Ordinary bends retain full
+/// wheel precision and stay bit-identical to recorded controller gestures.
+pub fn wide_cents(value: f32) -> i16 {
+    if value.abs() > PITCH_RANGE { (value.clamp(-KEY_SPAN, KEY_SPAN) * 100.).round() as i16 } else { 0 }
+}
 
 /// A value at a beat from the note's start.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
@@ -132,11 +140,11 @@ pub fn set_curve(notes: &mut [Note], expression: &mut Vec<NoteExpression>, index
 pub fn tune(notes: &mut [Note], curves: &mut Vec<NoteExpression>, i: usize, cents: f32) {
     let Some(note) = notes.get(i) else { return };
     if !cents.is_finite() { return; }
-    let start = (cents / 100.).clamp(-PITCH_RANGE, PITCH_RANGE);
+    let start = (cents / 100.).clamp(-KEY_SPAN, KEY_SPAN);
     if let Some(curve) = curves.iter_mut().find(|c| note.id != 0 && c.note == note.id && c.kind == Expr::Pitch && !c.points.is_empty()) {
         let shift = start - curve.value_at(0.);
         for point in &mut curve.points {
-            point.value = (point.value + shift).clamp(-PITCH_RANGE, PITCH_RANGE);
+            point.value = (point.value + shift).clamp(-KEY_SPAN, KEY_SPAN);
         }
     } else if start != 0. {
         let _ = set_curve(notes, curves, i, Expr::Pitch, vec![ExprPoint { shape: Default::default(), at: 0., value: start, tension: 0. }]);
@@ -228,9 +236,9 @@ mod tests {
     fn a_curve_names_its_note_and_reads_between_points() {
         let mut notes = vec![note(0.0), note(1.0)];
         let mut e = Vec::new();
-        set_curve(&mut notes, &mut e, 1, Expr::Pitch, vec![ExprPoint { shape: Default::default(), tension: 0., at: 0.5, value: 2.0 }, ExprPoint { shape: Default::default(), tension: 0., at: 0.0, value: 0.0 }, ExprPoint { shape: Default::default(), tension: 0., at: 0.75, value: 99.0 }]).unwrap();
+        set_curve(&mut notes, &mut e, 1, Expr::Pitch, vec![ExprPoint { shape: Default::default(), tension: 0., at: 0.5, value: 2.0 }, ExprPoint { shape: Default::default(), tension: 0., at: 0.0, value: 0.0 }, ExprPoint { shape: Default::default(), tension: 0., at: 0.75, value: 199.0 }]).unwrap();
         assert_eq!((notes[0].id, notes[1].id), (0, 1));
-        assert_eq!(e[0].points[2].value, PITCH_RANGE, "clamped");
+        assert_eq!(e[0].points[2].value, KEY_SPAN, "clamped");
         assert_eq!(e[0].value_at(0.25), 1.0);
         assert_eq!(e[0].value_at(-1.0), 0.0);
         set_curve(&mut notes, &mut e, 0, Expr::Timbre, vec![ExprPoint { shape: Default::default(), tension: 0., at: 0.0, value: 0.9 }]).unwrap();

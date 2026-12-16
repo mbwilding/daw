@@ -3857,6 +3857,7 @@ pub fn run(options: Options) {
                 s.piano.low = 43;
                 s.seek(1.5);
                 s.piano.selected = vec![5];
+                s.piano.expression.direct = true;
                 s.piano.expression.open = true;
                 for (kind, amount) in [(daw_core::Expr::Pressure, 0.85), (daw_core::Expr::Timbre, 0.58)] {
                     let points = curve(&|t| 0.1 + amount * (std::f64::consts::PI * t).sin() as f32, 1.75);

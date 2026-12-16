@@ -6,6 +6,8 @@
 /// with the block: [`Event::sysex_start`] reads it and [`sysex_at`] finds them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Event {
+    /// Signed pitch in cents for glides beyond the MPE wheel. Zero uses raw MIDI.
+    pub wide_cents: i16,
     pub frame: u32,
     pub data: [u8; 3],
 }
@@ -13,13 +15,41 @@ pub struct Event {
 impl Event {
     /// A SysEx message whose bytes start at `at` in the block's SysEx bytes.
     pub fn sysex(frame: u32, at: usize) -> Event {
-        Event { frame, data: [0xF0, at as u8, (at >> 8) as u8] }
+        Event { wide_cents: 0, frame, data: [0xF0, at as u8, (at >> 8) as u8] }
     }
 
     /// Where a SysEx message's bytes start, when it is one.
     pub fn sysex_start(&self) -> Option<usize> {
         (self.data[0] == 0xF0).then(|| self.data[1] as usize | (self.data[2] as usize) << 8)
     }
+}
+
+/// MPE sets the member wheel before note-on. Native note expressions need a
+/// voice first. Defer just the member controls for notes starting at this frame.
+/// Preserve raw MIDI order and keep the audio path allocation-free.
+pub(crate) fn native_events(events: &[Event], native: bool) -> impl Iterator<Item = &Event> {
+    events.chunk_by(|a, b| a.frame == b.frame).flat_map(move |group| {
+        let mut starting = 0u16;
+        if native && group.len() > 1 {
+            for e in group {
+                if matches!(e.data, [0x91..=0x9f, _, 1..=127]) {
+                    starting |= 1 << (e.data[0] & 15);
+                }
+            }
+        }
+        let defer = move |e: &Event| starting & (1 << (e.data[0] & 15)) != 0
+            && matches!(e.data, [0xd1..=0xdf | 0xe1..=0xef, _, _] | [0xb1..=0xbf, 74, _]);
+        group.iter().filter(move |e| !defer(e))
+            .chain(group.iter().take(if starting == 0 { 0 } else { group.len() }).filter(move |e| defer(e)))
+    })
+}
+
+#[test]
+fn native_bends_follow_the_new_voice_without_changing_midi_order() {
+    let group = [[0x81, 57, 0], [0xe1, 127, 127], [0x91, 60, 100]]
+        .map(|data| Event { frame: 2, data, wide_cents: if data[0] == 0xe1 { 6000 } else { 0 } });
+    assert!(native_events(&group, true).copied().eq([group[0], group[2], group[1]]));
+    assert!(native_events(&group, false).copied().eq(group));
 }
 
 /// The SysEx message starting at `at` in `bytes`: up to and including its `F7`.
@@ -298,7 +328,7 @@ impl Processor {
         let width = audio.width().clamp(2, MAX_WIDTH);
         let extra = (0..audio.extra_pairs()).map(|_| vec![0.0; max_frames * 2].into_boxed_slice()).collect();
         let mut audio = audio;
-        let events = || vec![Event { frame: 0, data: [0; 3] }; MIDI_PASSED].into_boxed_slice();
+        let events = || vec![Event { wide_cents: 0, frame: 0, data: [0; 3] }; MIDI_PASSED].into_boxed_slice();
         let midi = audio.midi_out().map(|_| (events(), 0));
         let takes_sysex = audio.sysex_in(&[]);
         let sysex = midi.as_ref().map(|_| (vec![0; SYSEX].into_boxed_slice(), 0));
@@ -496,7 +526,7 @@ impl Processor {
                     }
                     let frame = e.frame + start;
                     kept[*len] = match (e.sysex_start(), &mut self.sysex) {
-                        (None, _) => Event { frame, data: e.data },
+                        (None, _) => Event { wide_cents: e.wide_cents, frame, data: e.data },
                         (Some(at), Some((bytes, used))) => {
                             let msg = sysex_at(from, at);
                             if msg.is_empty() || *used + msg.len() > bytes.len() {
@@ -638,7 +668,7 @@ mod tests {
         p.set_transport(&Transport { playing: true, ..Default::default() });
         let mut buf = std::array::from_fn::<_, 32, _>(|i| (i / 2) as f32);
         let key = buf;
-        let events = [0, 4, 5, 15].map(|frame| Event { frame, data: [0x90, 60, 50] });
+        let events = [0, 4, 5, 15].map(|frame| Event { wide_cents: 0, frame, data: [0x90, 60, 50] });
         assert_no_alloc::assert_no_alloc(|| {
             for (frame, value) in [(12, 3.0), (5, 2.0), (5, 2.0), (0, 1.0)] {
                 assert!(p.schedule_step(ParamPoint { frame, id: 0, value }));

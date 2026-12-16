@@ -448,11 +448,7 @@ fn draw(s: &State, f: &Frame, pts: &[Point], dots: usize, picked: &[usize]) -> S
         if at[0] < -HIT || at[0] > f.shown + HIT {
             continue;
         }
-        if picked.contains(&i) {
-            sh = sh.fill(circle(at, 7.5), c.alpha(0.35)).fill(circle(at, 6.0), TEXT()).fill(circle(at, 4.5), c);
-        } else {
-            sh = sh.fill(circle(at, 5.5), BG().alpha(0.9)).fill(circle(at, 4.0), c);
-        }
+        sh = point_dot(sh, at, c, picked.contains(&i));
         if let Some(h) = f.handle(t, pts, i) {
             sh = sh.fill(circle(h, 4.0), c.alpha(0.9)).fill(circle(h, 2.5), BG());
         }
@@ -469,6 +465,14 @@ fn frame_key(f: &Frame) -> [u64; 12] {
 
 fn points_key(pts: &[Point]) -> u64 {
     pts.iter().fold(pts.len() as u64, |h, p| h.rotate_left(7) ^ p.at.to_bits() ^ p.value.to_bits().rotate_left(17) ^ p.tension.to_bits().rotate_left(31) ^ p.shape as u64)
+}
+
+pub(super) fn point_dot(sh: Shape, at: [f32; 2], c: rune_ui::Color, picked: bool) -> Shape {
+    if picked {
+        sh.fill(circle(at, 7.5), c.alpha(0.35)).fill(circle(at, 6.0), TEXT()).fill(circle(at, 4.5), c)
+    } else {
+        sh.fill(circle(at, 5.5), BG().alpha(0.9)).fill(circle(at, 4.0), c)
+    }
 }
 
 fn circle([x, y]: [f32; 2], r: f32) -> Vec<[f32; 2]> {

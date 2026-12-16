@@ -398,12 +398,14 @@ fn clap_notes(apart: bool) {
         buf[64]
     };
     let quiet = block(&[]);
-    let held = block(&[daw_host::Event { frame: 0, data: [0x91, 60, 100] }]);
+    let held = block(&[daw_host::Event { wide_cents: 0, frame: 0, data: [0x91, 60, 100] }]);
     assert!((held - quiet - 0.25).abs() < 1e-3, "the note arrives: {quiet} {held}");
+    let wide = block(&[daw_host::Event { wide_cents: 6000, frame: 0, data: [0xE1, 127, 127] }]);
+    assert!((wide - held - 0.60).abs() < 1e-3, "native tuning goes beyond the MIDI wheel: {held} {wide}");
     let up = 8192 + 8192 / 4;
-    let bent = block(&[daw_host::Event { frame: 0, data: [0xE1, (up & 0x7F) as u8, (up >> 7) as u8] }]);
+    let bent = block(&[daw_host::Event { wide_cents: 0, frame: 0, data: [0xE1, (up & 0x7F) as u8, (up >> 7) as u8] }]);
     assert!((bent - held - 0.12).abs() < 1e-3, "a 12 semitone bend on its channel tunes it: {held} {bent}");
-    let off = block(&[daw_host::Event { frame: 0, data: [0x81, 60, 0] }]);
+    let off = block(&[daw_host::Event { wide_cents: 0, frame: 0, data: [0x81, 60, 0] }]);
     assert!((off - quiet - 0.12).abs() < 1e-3, "{off}");
 }
 
@@ -473,15 +475,17 @@ fn vst3_notes(apart: bool) {
         buf[64]
     };
     let quiet = block(0.0, &[]);
-    let held = block(0.0, &[daw_host::Event { frame: 0, data: [0x91, 60, 100] }]);
+    let held = block(0.0, &[daw_host::Event { wide_cents: 0, frame: 0, data: [0x91, 60, 100] }]);
     assert!((held - quiet - 0.25).abs() < 1e-3, "the note arrives: {quiet} {held}");
+    let wide = block(0.0, &[daw_host::Event { wide_cents: 6000, frame: 0, data: [0xE1, 127, 127] }]);
+    assert!((wide - held - 0.60).abs() < 1e-3, "native tuning goes beyond the MIDI wheel: {held} {wide}");
     let up = 8192 + 8192 / 4;
-    let bent = block(0.0, &[daw_host::Event { frame: 0, data: [0xE1, (up & 0x7F) as u8, (up >> 7) as u8] }]);
+    let bent = block(0.0, &[daw_host::Event { wide_cents: 0, frame: 0, data: [0xE1, (up & 0x7F) as u8, (up >> 7) as u8] }]);
     assert!((bent - held - 0.12).abs() < 1e-3, "a 12 semitone bend on its channel tunes its note: {held} {bent}");
-    let off = block(0.0, &[daw_host::Event { frame: 0, data: [0x81, 60, 0] }]);
+    let off = block(0.0, &[daw_host::Event { wide_cents: 0, frame: 0, data: [0x81, 60, 0] }]);
     assert!((off - quiet - 0.12).abs() < 1e-3, "{off}");
     let level = block(0.1, &[]) - off;
-    let loud = block(0.1, &[daw_host::Event { frame: 0, data: [0xB0, 7, 127] }]) - off;
+    let loud = block(0.1, &[daw_host::Event { wide_cents: 0, frame: 0, data: [0xB0, 7, 127] }]) - off;
     assert!(loud > level * 3.0, "MIDI volume turns the gain up through the plugin's mapping: {level} {loud}");
 }
 

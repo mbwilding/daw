@@ -1441,7 +1441,7 @@ impl Engine {
                     if let Some(message) = message.filter(|m| bytes.len() >= 3 || m[0] & 0xF0 == 0xD0)
                         && let Ok(mut r) = ring.lock()
                     {
-                        let _ = r.push(LiveMidi { range: input_range.load(Ordering::Relaxed), track: 0, port: port_key, message });
+                        let _ = r.push(LiveMidi { wide_cents: 0, range: input_range.load(Ordering::Relaxed), track: 0, port: port_key, message });
                         shared.fresh.store(true, Ordering::Release);
                     }
                 },
@@ -1520,8 +1520,12 @@ impl Engine {
 
     /// Play a MIDI message on one track's instrument, as the piano roll's keys do.
     pub fn send_midi(&self, track: daw_core::TrackId, message: [u8; 3]) {
+        self.send_expression(track, message, 0);
+    }
+
+    pub fn send_expression(&self, track: daw_core::TrackId, message: [u8; 3], wide_cents: i16) {
         if let Ok(mut r) = self.midi_in.lock() {
-            let _ = r.push(LiveMidi { range: 48, track: track.0, port: 0, message });
+            let _ = r.push(LiveMidi { wide_cents, range: 48, track: track.0, port: 0, message });
         }
     }
 
@@ -4130,7 +4134,7 @@ mod stream_tests {
         engine.play();
         run(&mut proc, 480);
         assert!(peak(&run(&mut proc, 480)) == 0.0);
-        engine.midi_in.lock().unwrap().push(LiveMidi { range: 48, track: 0, port: 0, message: [0x90, 69, 100] }).unwrap();
+        engine.midi_in.lock().unwrap().push(LiveMidi { wide_cents: 0, range: 48, track: 0, port: 0, message: [0x90, 69, 100] }).unwrap();
         run(&mut proc, 9_600)
     }
 
@@ -4392,9 +4396,9 @@ mod stream_tests {
         engine.seek(1.0);
         engine.play();
         run(&mut proc, 480);
-        engine.midi_in.lock().unwrap().push(LiveMidi { range: 48, track: 0, port: 0, message: [0x90, 60, 100] }).unwrap();
+        engine.midi_in.lock().unwrap().push(LiveMidi { wide_cents: 0, range: 48, track: 0, port: 0, message: [0x90, 60, 100] }).unwrap();
         assert!(peak(&run(&mut proc, 4800)) > 0.05);
-        engine.midi_in.lock().unwrap().push(LiveMidi { range: 48, track: 0, port: 0, message: [0x80, 60, 0] }).unwrap();
+        engine.midi_in.lock().unwrap().push(LiveMidi { wide_cents: 0, range: 48, track: 0, port: 0, message: [0x80, 60, 0] }).unwrap();
         run(&mut proc, 64);
         engine.poll();
         assert_eq!(engine.take_midi(), vec![(48_480, 0, [0x90, 60, 100]), (48_000 + 480 + 4800, 0, [0x80, 60, 0])]);
@@ -4415,9 +4419,9 @@ mod stream_tests {
         run(&mut proc, 480);
         let keys = daw_core::midi_port_key("Keys");
         let mut heard = |port: u32, status: u8| {
-            engine.midi_in.lock().unwrap().push(LiveMidi { range: 48, track: 0, port, message: [status, 60, 100] }).unwrap();
+            engine.midi_in.lock().unwrap().push(LiveMidi { wide_cents: 0, range: 48, track: 0, port, message: [status, 60, 100] }).unwrap();
             let loud = peak(&run(&mut proc, 4800)) > 0.05;
-            engine.midi_in.lock().unwrap().push(LiveMidi { range: 48, track: 0, port, message: [status - 0x10, 60, 0] }).unwrap();
+            engine.midi_in.lock().unwrap().push(LiveMidi { wide_cents: 0, range: 48, track: 0, port, message: [status - 0x10, 60, 0] }).unwrap();
             run(&mut proc, 24_000);
             loud
         };

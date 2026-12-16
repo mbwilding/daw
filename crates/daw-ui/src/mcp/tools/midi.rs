@@ -66,8 +66,8 @@ fn note_expression(s: &mut State, a: ExpressionArgs, _: &mut Ctx) -> Result<Valu
     indices.dedup();
     if indices.is_empty() { return Err("select at least one note".into()); }
     if a.tuning_cents.is_some() && a.pitch.is_some() { return Err("use tuning_cents or pitch, not both".into()); }
-    if a.tuning_cents.is_some_and(|v| !v.is_finite() || v.abs() > expression::PITCH_RANGE * 100.) {
-        return Err("tuning_cents must be between -4800 and 4800".into());
+    if a.tuning_cents.is_some_and(|v| !v.is_finite() || v.abs() > expression::KEY_SPAN * 100.) {
+        return Err("tuning_cents must be between -12700 and 12700".into());
     }
     if a.release_velocity.is_some_and(|v| v > 127) { return Err("release_velocity must be 0 to 127".into()); }
     let changes = [(Expr::Pitch, a.pitch), (Expr::Pressure, a.pressure), (Expr::Timbre, a.timbre)];

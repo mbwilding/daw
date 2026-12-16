@@ -273,7 +273,7 @@ impl crate::Driver for Driver {
             queue,
             transport: daw_jsfx::Transport::default(),
             midi_in: vec![MidiEvent::default(); MIDI_IN].into_boxed_slice(),
-            midi_out: vec![Event { frame: 0, data: [0; 3] }; MIDI_OUT].into_boxed_slice(),
+            midi_out: vec![Event { wide_cents: 0, frame: 0, data: [0; 3] }; MIDI_OUT].into_boxed_slice(),
             out_len: 0,
             blank: blank_rx,
             filled: filled_tx,
@@ -448,7 +448,7 @@ impl Audio for JsAudio {
         let out = self.inst.midi_out();
         self.out_len = out.len().min(self.midi_out.len());
         for (d, e) in self.midi_out.iter_mut().zip(out) {
-            *d = Event { frame: e.frame, data: e.data };
+            *d = Event { wide_cents: 0, frame: e.frame, data: e.data };
         }
         if let Ok(mut buf) = self.blank.pop() {
             self.inst.save_state(&mut buf);
