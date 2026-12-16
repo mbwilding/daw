@@ -44,7 +44,9 @@ Edit > MIDI names, text and lyrics > Export item to MIDI file… writes one item
 
 ## Per-note expression
 
-Turn on **Pitch** to bend a note directly in the piano roll. Drag on the note where the pitch should change. The first bend inside a note leaves its start anchored. The note body follows the bend, and the label beside the pointer shows the sounding note and cents. Turn **Pitch** off to move or trim the note at its new shape.
+Drag in the **Velocity** lane to adjust a note. Its value appears during the drag and clears on release.
+
+Turn on **Pitch** to bend a note directly in the piano roll. Drag on the note where the pitch should change. The first bend inside a note leaves its start anchored. The note keeps its thickness through steep bends, and the label beside the pointer shows the sounding note and cents. Turn **Pitch** off to move or trim the note at its new shape.
 
 - Drag vertically to snap to semitones. With a key chosen and **Snap** enabled, points land on the closest scale degree. The glide between points stays continuous.
 - Hold **Shift** to lock the point's time. **Ctrl** (Command on macOS) gives fine pitch adjustment and bypasses key and time snapping. With grid snapping on, points otherwise snap within six pixels of a grid line.

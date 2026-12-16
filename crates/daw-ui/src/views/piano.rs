@@ -528,6 +528,28 @@ fn in_key(s: &State, pitch: u8) -> u8 {
     }
 }
 
+// Sample the same centerline for painting and picking, even on steep glides.
+fn bend_samples(left: f32, right: f32, center: impl Fn(f32) -> f32) -> impl Iterator<Item = [f32; 2]> {
+    let steps = ((right - left) * 0.5).ceil().max(1.) as usize;
+    (0..=steps).map(move |k| {
+        let x = left + (right - left) * (k as f32 / steps as f32);
+        [x, center(x)]
+    })
+}
+
+fn touches_bend([x, y]: [f32; 2], radius: f32, mut path: impl Iterator<Item = [f32; 2]>) -> bool {
+    let Some([mut ax, mut ay]) = path.next() else { return false };
+    for [bx, by] in path {
+        let (dx, dy) = (bx - ax, by - ay);
+        let t = (((x - ax) * dx + (y - ay) * dy) / (dx * dx + dy * dy).max(f32::EPSILON)).clamp(0., 1.);
+        if (x - ax - t * dx).powi(2) + (y - ay - t * dy).powi(2) <= radius * radius {
+            return true;
+        }
+        (ax, ay) = (bx, by);
+    }
+    false
+}
+
 /// The note under `x` and `y` in whichever pass of a looped source it falls, and whether it's
 /// at the note's end.
 fn hit(f: &Frame, item: &Item, notes: &[Note], x: f32, y: f32) -> Option<(usize, bool)> {
@@ -536,9 +558,16 @@ fn hit(f: &Frame, item: &Item, notes: &[Note], x: f32, y: f32) -> Option<(usize,
             let (a, b) = f.span(n)?;
             let (x0, x1) = (f.x(a + shift), f.x(b + shift));
             if x < x0 || x > x1.max(x0 + 3.) || (!f.all && f.row_of(n.pitch).is_none()) { return None; }
-            let offset = curve(item, n, Expr::Pitch).map_or(0., |e| e.value_at(f.beat_at(x) - shift - a));
-            let center = f.note_y(n.pitch) + (0.5 - offset) * f.row;
-            ((y - center).abs() <= f.row * 0.5).then_some((i, x >= x1 - EDGE.min((x1 - x0) / 3.0)))
+            let radius = f.row * 0.5;
+            let base = f.note_y(n.pitch) + radius;
+            let inside = if let Some(bend) = curve(item, n, Expr::Pitch).filter(|e| !e.points.is_empty()) {
+                let center = |px| base - f.row * bend.value_at(f.beat_at(px) - shift - a);
+                // Only segments within one radius can reach the pointer.
+                touches_bend([x, y], radius, bend_samples((x - radius).max(x0), (x + radius).min(x1), center))
+            } else {
+                (y - base).abs() <= radius
+            };
+            inside.then_some((i, x >= x1 - EDGE.min((x1 - x0) / 3.0)))
         })
     })
 }
@@ -1577,6 +1606,7 @@ fn velocity_drag(s: &mut State, d: &mut Drag) {
             for &i in &group {
                 notes[i].velocity = level(d.start_y);
             }
+            s.piano.lane_at = Some([x, d.start_y]);
             s.piano.drag = Some(NoteDrag { item: r, lead: index, group, mode: NoteMode::Velocity, original: list, notes, sounding: Vec::new(), label: "Velocity", act: crate::mouse::Act::Velocity, click: None });
         }
         Phase::Move => {
@@ -2327,18 +2357,20 @@ fn note_labels(s: &State, item: &Item, notes: &[Note], selected: &[bool], [w, h]
 /// What the lane under the notes reads under the pointer: the nearest event's value, or the
 /// value a press there would set.
 fn lane_readout(s: &State, item: &Item, notes: &[Note], w: f32) -> Option<El> {
-    let [x, y] = s.piano.lane_at?;
     let f = frame(s, item, [w, LANE_H]);
-    let from_y = ((LANE_H - 4.0 - y) / (LANE_H - 8.0) * 127.0).round().clamp(0.0, 127.0) as u8;
-    let label = match s.piano.lane {
+    let (x, label) = match s.piano.lane {
         Lane::Velocity => {
-            let near = f.shifts().flat_map(|(_, k)| notes.iter().filter(|n| f.span(n).is_some()).map(move |n| (n, k))).map(|(n, k)| (n.velocity, (f.x(n.start + k) - x).abs())).filter(|(_, d)| *d < 6.0).min_by(|a, b| a.1.total_cmp(&b.1));
-            format!("Velocity {}", near.map_or(from_y.max(1), |(v, _)| v))
+            let drag = s.piano.drag.as_ref().filter(|d| d.mode == NoteMode::Velocity)?;
+            let n = notes.get(drag.lead)?;
+            let x = s.piano.lane_at.map_or_else(|| f.x(n.start), |p| p[0]);
+            (x, format!("Velocity {}", n.velocity))
         }
         Lane::Cc(number) => {
+            let [x, y] = s.piano.lane_at?;
+            let from_y = cc_value(y, LANE_H);
             let near = item.cc().iter().filter(|c| c.controller == number).map(|c| (c.value, (f.x(c.beat) - x).abs())).filter(|(_, d)| *d < CC_REACH).min_by(|a, b| a.1.total_cmp(&b.1));
             let v = near.map_or(from_y, |(v, _)| v);
-            if number == Cc::PITCH_BEND { format!("Pitch {:+}", v as i32 - 64) } else { format!("CC{number} {v}") }
+            (x, if number == Cc::PITCH_BEND { format!("Pitch {:+}", v as i32 - 64) } else { format!("CC{number} {v}") })
         }
         _ => return None,
     };
@@ -2669,21 +2701,24 @@ fn roll(s: &State, item: &Item, notes: &[Note], ghosts: &[Note], selected: &[boo
             if right > left {
                 let origin = shift + n.start;
                 let center = |x| y + row * (0.5 - bend.value_at(f.beat_at(x) - origin));
-                let steps = ((right-left)/2.).ceil() as usize;
-                let path: Vec<_> = (0..=steps).map(|k| {
-                    let x = left + (right-left) * (k as f32 / steps as f32);
-                    [x, center(x)]
-                }).collect();
-                let ribbon = |half| path.iter().map(|&[x,v]| [x, v-half])
-                    .chain(path.iter().rev().map(|&[x,v]| [x,v+half])).collect::<Vec<_>>();
-                if picked { sh = sh.fill(ribbon(row*0.5), fg(0.9)); }
-                let body = note_body(n,picked);
-                sh = sh.fill(ribbon(row*0.5-1.), if picked { body } else { body.alpha(a) });
-                sh = sh.rect([left, center(left)-row*0.5+1., 2., row-2.], fg(0.6));
+                let path: Vec<_> = bend_samples(left, right, center).collect();
+                let mut highlight = Vec::new();
                 if s.settings.midi_view.velocity_handles && view == Roll::Dock && row >= 6. && !s.piano.expression.direct {
-                    let end = x0 + (x1-x0)*n.velocity as f32/127.;
-                    let top: Vec<_> = path.iter().take_while(|p|p[0]<=end).map(|p| [p[0],p[1]-row*0.5+2.5]).collect();
-                    if top.len()>=2 { sh = sh.stroke(top,1.5,fg(0.55)); }
+                    let end = x0 + (x1 - x0) * n.velocity as f32 / 127.;
+                    for (k, &[x, v]) in path.iter().enumerate().take_while(|(_, p)| p[0] <= end) {
+                        let [ax, ay] = path[k.saturating_sub(1)];
+                        let [bx, by] = path[(k + 1).min(path.len() - 1)];
+                        let scale = (row * 0.5 - 2.5) / (bx - ax).hypot(by - ay).max(f32::EPSILON);
+                        highlight.push([x + (by - ay) * scale, v - (bx - ax) * scale]);
+                    }
+                }
+                if picked {
+                    sh = sh.stroke_with(path.clone(), false, row, rune_ui::LineCap::Butt, fg(0.9));
+                }
+                let body = note_body(n, picked);
+                sh = sh.stroke_with(path, false, row - 2., rune_ui::LineCap::Butt, if picked { body } else { body.alpha(a) });
+                if highlight.len() >= 2 {
+                    sh = sh.stroke(highlight, 1.5, fg(0.55));
                 }
                 continue;
             }
@@ -3085,7 +3120,7 @@ pub fn view(s: &State) -> El {
         .children(lane_readout(s, item, shown, w))
         .child(ruler::line(s, item, &f))
         .on_pointer_move_local(|s: &mut State, p: rune_ui::PointerEvent, _: &mut Tx| {
-            if s.piano.lane_at != Some([p.x, p.y]) {
+            if matches!(s.piano.lane, Lane::Cc(_)) && s.piano.lane_at != Some([p.x, p.y]) {
                 s.piano.lane_at = Some([p.x, p.y]);
             }
         })
@@ -4093,6 +4128,31 @@ wide world"), "it reads back as it was written");
         rt.pointer_up(x(5.56), y);
         rt.frame(0.3);
         assert_eq!(read(&mut rt, pitches), [(2.0, 64), (expected, 64)]);
+    }
+
+    #[test]
+    fn steep_bends_keep_a_full_width_hit_target() {
+        let center = |x: f32| 240. - x * 17.;
+        let hit = |x| touches_bend([x, 70.], 6., bend_samples(0., 20., center));
+        assert!(hit(15.));
+        assert!(!hit(17.));
+    }
+
+    #[test]
+    fn velocity_readout_only_appears_during_an_edit() {
+        let mut rt = window(with_item(vec![note(0., 60, 0)], Vec::new()));
+        let (x, y) = crate::cursor::middle(&rt, "piano-vel");
+        let visible = |rt: &rune_ui::Runtime<State>| rt.elements().iter().any(|e| e.text.as_deref().is_some_and(|s| s.starts_with("Velocity ")));
+        rt.pointer_move(x, y);
+        rt.frame(0.3);
+        assert!(!visible(&rt));
+        rt.pointer_down(x, y);
+        rt.pointer_move(x, y + 8.);
+        rt.frame(0.4);
+        assert!(visible(&rt));
+        rt.pointer_up(x, y + 8.);
+        rt.frame(0.5);
+        assert!(!visible(&rt));
     }
 
     #[test]
