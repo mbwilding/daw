@@ -496,6 +496,17 @@ pub fn marker_menu(s: &State) -> PopupMenu {
         .submenu("Marker timebase", super::menus::anchor_menu(s, "marker", s.project.marker_timebase))
 }
 
+/// Anchor both rulers' labels to bar zero so they stay in phase during playback.
+pub(super) fn ruler_spacing(per: f32, unit: daw_core::timecode::TimeUnit) -> (usize, usize) {
+    let step = [1usize, 2, 4, 8, 16, 32, 64].into_iter().find(|k| per * *k as f32 >= 28.0).unwrap_or(128);
+    let label_width = if unit == daw_core::timecode::TimeUnit::Hmsf { 110.0 } else { 88.0 };
+    let mut secondary = step;
+    while per > 0.0 && per * (secondary as f32) < label_width && secondary < 65536 {
+        secondary *= 2;
+    }
+    (step, secondary)
+}
+
 /// The ruler's right click menu: the loop points, the time selection, then
 /// inserting markers and regions.
 pub fn ruler_menu(s: &State) -> PopupMenu {
@@ -611,14 +622,8 @@ fn ruler(s: &State, lane: f32) -> El {
         }
     }
     let per = lane / bars;
-    let step = [1usize, 2, 4, 8, 16, 32, 64].into_iter().find(|k| per * *k as f32 >= 28.0).unwrap_or(128);
     let (unit, rate, sample_rate) = s.clock_shown();
-    // Anchor labels to bar zero so they don't change phase as the view follows playback.
-    let label_width = if unit == daw_core::timecode::TimeUnit::Hmsf { 110.0 } else { 88.0 };
-    let mut secondary = step;
-    while per > 0.0 && per * (secondary as f32) < label_width && secondary < 65536 {
-        secondary *= 2;
-    }
+    let (step, secondary) = ruler_spacing(per, unit);
     let first = (s.view.floor() as usize / secondary) * secondary;
     let last = padded_end(s).ceil() as usize;
     for bar in (first..=last).step_by(step) {
@@ -910,6 +915,10 @@ fn hand_scroll(s: &mut State, d: &Drag, tx: &mut Tx) {
 /// Run the left-click action `act` at offset `x` in the ruler.
 fn ruler_click(s: &mut State, x: f32, act: Act) {
     let at = if act.free() { secs_free(s, x) } else { secs_at(s, x) };
+    ruler_click_at(s, at, act);
+}
+
+pub(super) fn ruler_click_at(s: &mut State, at: f64, act: Act) {
     match act {
         Act::Cursor | Act::CursorFree => s.click_seek(at, Clicked::Ruler),
         Act::LoopExtend | Act::LoopExtendFree => {
@@ -2103,7 +2112,7 @@ pub struct Jog {
 /// paused, a jog or scrub plays at the mouse's speed, either way, and stays put when the mouse
 /// does, and a looped jog or scrub repeats a short segment where the mouse is. Anything else
 /// just moves the cursor.
-fn heard_drag(s: &mut State, act: Act, phase: Phase, at: f64) {
+pub(super) fn heard_drag(s: &mut State, act: Act, phase: Phase, at: f64) {
     use daw_engine::ScrubMode;
     match phase {
         Phase::Down => {

@@ -4,6 +4,8 @@
 //! a lane edits velocities or a controller.
 
 pub(crate) mod expression;
+mod ruler;
+pub(crate) use ruler::sync_transport;
 
 use crate::app::{Dock, State};
 use crate::kit::{chip, empty_state, icon, text_button};
@@ -228,6 +230,7 @@ pub enum MidiMode {
 #[derive(Clone, Debug)]
 pub struct Piano {
     pub(crate) expression: expression::Editor,
+    ruler_drag: Option<(f64, f64)>,
     pub filter: NoteFilter,
     pub filter_open: bool,
     pub mode: MidiMode,
@@ -297,7 +300,7 @@ pub struct Piano {
 
 impl Default for Piano {
     fn default() -> Self {
-        Piano { expression: Default::default(), filter: NoteFilter::default(), filter_open: false, mode: MidiMode::PianoRoll, row_h: ROW, row_remainder: 0.0, scroll_grab: None, lane_at: None, zoom: 1.0, scroll: 0.0, pitch_cursor: 60, low: 48, drag: None, cc_drag: None, expr_drag: None, marquee: None, marquee_roll: Roll::Dock, marquee_pick: Pick::Add, marquee_time: None, touching: None, paint: None, right: None, inline: None, inline_low: 48, selected: Vec::new(), velocity: 100, length: None, key: None, fitted: None, added: None, erasing: false, chord: Chord::Single, ghosts: true, lane: Lane::Velocity, cc_shape: (daw_core::Shape::Square, 0.0), rows: RowView::All, first: 0, channel: 0, cc_selected: Vec::new(), cc_marquee: None, row_drag: None, loop_drag: None }
+        Piano { ruler_drag: None, expression: Default::default(), filter: NoteFilter::default(), filter_open: false, mode: MidiMode::PianoRoll, row_h: ROW, row_remainder: 0.0, scroll_grab: None, lane_at: None, zoom: 1.0, scroll: 0.0, pitch_cursor: 60, low: 48, drag: None, cc_drag: None, expr_drag: None, marquee: None, marquee_roll: Roll::Dock, marquee_pick: Pick::Add, marquee_time: None, touching: None, paint: None, right: None, inline: None, inline_low: 48, selected: Vec::new(), velocity: 100, length: None, key: None, fitted: None, added: None, erasing: false, chord: Chord::Single, ghosts: true, lane: Lane::Velocity, cc_shape: (daw_core::Shape::Square, 0.0), rows: RowView::All, first: 0, channel: 0, cc_selected: Vec::new(), cc_marquee: None, row_drag: None, loop_drag: None }
     }
 }
 
@@ -2202,7 +2205,7 @@ fn expr_paint(s: &mut State, f: &Frame, n: Note, x: f32, value: f32) {
         let t = if count == 0 { 1.0 } else { k as f64 / count as f64 };
         let b = from + (at - from) * t;
         drag.points.retain(|p| (p.at - b).abs() > fine * 0.5 - 1e-9);
-        drag.points.push(ExprPoint { tension: 0., at: b, value: from_value + (value - from_value) * t as f32 });
+        drag.points.push(ExprPoint { shape: Default::default(), tension: 0., at: b, value: from_value + (value - from_value) * t as f32 });
     }
     drag.points.sort_by(|a, b| a.at.total_cmp(&b.at));
     drag.last = Some((at, value));
@@ -2347,16 +2350,6 @@ fn bend_labels(s: &State, r: ItemRef, item: &Item, notes: &[Note], [w, h]: [f32;
         }
     }
     out
-}
-
-fn expr_erase(s: &mut State, x: f32, w: f32, kind: Expr) {
-    let Some((r, mut item)) = target(s).map(|(r, i)| (r, i.clone())) else { return };
-    let f = frame(s, &item, [w, 1.0]);
-    let Some(index) = note_at(s, item.notes().unwrap_or(&[]), &f, x) else { return };
-    if let Some((notes, expr)) = item.expression_mut() {
-        daw_core::expression::set_curve(notes, expr, index, kind, Vec::new());
-    }
-    s.set_item(&format!("Clear {}", kind.label().to_lowercase()), r, item);
 }
 
 /// Each note's expression of one kind, drawn over the note's length from its neutral line.
@@ -2691,14 +2684,14 @@ fn roll_canvas(s: &State, id: String, r: ItemRef, item: &Item, notes: &[Note], s
     ghosts.iter().for_each(|n| note(n, &mut k));
     for e in item.expression().iter().filter(|e| e.kind == Expr::Pitch) {
         e.note.hash(&mut k);
-        e.points.iter().for_each(|p| (p.at.to_bits(), p.value.to_bits(), p.tension.to_bits()).hash(&mut k));
+        e.points.iter().for_each(|p| (p.at.to_bits(), p.value.to_bits(), p.shape as u8, p.tension.to_bits()).hash(&mut k));
     }
     (notes.len(), ghosts.len(), selected, [w, h, color.r, color.g, color.b, color.a].map(f32::to_bits)).hash(&mut k);
     (s.settings.midi_view, format!("{:?}", f.filter), f.origin.to_bits(), f.beats.to_bits(), f.anchor.to_bits(), &f.order[f.first..f.count], f.rows, f.row.to_bits(), step(s).to_bits(), s.project.key, view == Roll::Dock, f.period.map(f64::to_bits)).hash(&mut k);
     super::arrange::tempo_key(&s.project.tempo).hash(&mut k);
     s.piano.marquee.filter(|_| s.piano.marquee_roll == view).map(|m| m.map(f32::to_bits)).hash(&mut k);
     let live = s.piano.expr_drag.as_ref().filter(|d| d.inline && d.item == r);
-    live.map(|d| (d.note, d.points.iter().map(|p| (p.at.to_bits(), p.value.to_bits(), p.tension.to_bits())).collect::<Vec<_>>())).hash(&mut k);
+    live.map(|d| (d.note, d.points.iter().map(|p| (p.at.to_bits(), p.value.to_bits(), p.shape as u8, p.tension.to_bits())).collect::<Vec<_>>())).hash(&mut k);
     memo(id, k.finish(), || canvas(roll(s, item, notes, &ghosts, selected, color, [w, h], view, live)).absolute(0.0, 0.0).size(w, h))
 }
 
@@ -2973,6 +2966,7 @@ pub fn view(s: &State) -> El {
         .children(bend_labels(s, r, item, shown, [w, h], Roll::Dock))
         .children(note_labels(s, item, shown, selected, [w, h]))
         .children(loop_marker(&f))
+        .child(ruler::line(s, item, &f).key("midi-playhead"))
         .pointer_buttons([rune_ui::PointerButton::Primary, rune_ui::PointerButton::Secondary])
         .on_drag(grid_drag)
         .on_secondary_press_local(|s: &mut State, at: rune_ui::PointerEvent, tx: &mut Tx| note_menu_at(s, at, Roll::Dock, tx))
@@ -3016,7 +3010,7 @@ pub fn view(s: &State) -> El {
             .cursor(Cursor::Crosshair)
             .child(canvas(expressions(s, item, shown, selected, kind, color, w)).absolute(0.0, 0.0).size(w, LANE_H))
             .on_drag(move |s: &mut State, d: &mut Drag, _| expr_drag(s, d, kind))
-            .on_secondary_press_local(move |s: &mut State, at: rune_ui::PointerEvent, _| expr_erase(s, at.x, at.w, kind)),
+            .on_secondary_press_local(move |s: &mut State, at: rune_ui::PointerEvent, tx: &mut Tx| expression::point_menu(s, kind, shown_range(kind), at, tx)),
         Lane::Text => super::midi_extras::text_lane(r, item, w, |b| f.x(b)).help("Double click to add a text event at the edit cursor; click one to edit it, right click to delete it").on_double_press(|s: &mut State, tx: &mut Tx| s.ask_text_event(daw_core::midi_text::TextKind::Text, Some(tx))),
     };
     let picker = col()
@@ -3036,6 +3030,7 @@ pub fn view(s: &State) -> El {
         .clip_rounded(0.0)
         .child(strip)
         .children(lane_readout(s, item, shown, w))
+        .child(ruler::line(s, item, &f))
         .on_pointer_move_local(|s: &mut State, p: rune_ui::PointerEvent, _: &mut Tx| {
             if s.piano.lane_at != Some([p.x, p.y]) {
                 s.piano.lane_at = Some([p.x, p.y]);
@@ -3052,8 +3047,8 @@ pub fn view(s: &State) -> El {
     })).child(el().w(BAR));
     let across = row().h(BAR).child(el().w(KEYS_W)).child(roll_bar(s, &f, w, false)).child(el().w(BAR));
     let body = match s.piano.mode {
-        MidiMode::PianoRoll => col().key("piano-body").hover_group_pointer().grow(1.0).min_h(0.0).child(lane)
-            .child(if s.piano.expression.open { expression::view(s, item, w) } else { vel }).child(across),
+        MidiMode::PianoRoll => col().key("piano-body").hover_group_pointer().grow(1.0).min_h(0.0).child(ruler::view(s, item, &f, w)).child(lane)
+            .child(if s.piano.expression.open { expression::view(s, item, &f, w) } else { vel }).child(across),
         MidiMode::EventList => crate::kit::scroll_bar_x(row().key("event-list-across").grow(1.).min_h(0.).w_full().scroll_x()
             .child(event_list(s, item, f.anchor).min_w(490.))),
     };

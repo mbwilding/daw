@@ -54,11 +54,7 @@ pub fn save(format: PluginFormat, id: &str, picture: Picture) -> Result<PathBuf,
         std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
     }
     let p = shrink(picture);
-    let mut bytes = Vec::new();
-    let mut enc = png::Encoder::new(&mut bytes, p.width, p.height);
-    enc.set_color(png::ColorType::Rgba);
-    enc.set_depth(png::BitDepth::Eight);
-    enc.write_header().and_then(|mut w| w.write_image_data(&p.rgba)).map_err(|e| e.to_string())?;
+    let bytes = encode(p)?;
     // Publish a complete PNG, preserving the previous picture on failed recapture.
     let tmp = path.with_extension(format!("{}.tmp", std::process::id()));
     if let Err(e) = std::fs::write(&tmp, bytes).and_then(|()| std::fs::rename(&tmp, &path)) {
@@ -68,8 +64,20 @@ pub fn save(format: PluginFormat, id: &str, picture: Picture) -> Result<PathBuf,
     Ok(path)
 }
 
+fn encode(p: Picture) -> Result<Vec<u8>, String> {
+    let mut bytes = Vec::new();
+    let mut enc = png::Encoder::new(&mut bytes, p.width, p.height);
+    enc.set_color(png::ColorType::Rgba);
+    enc.set_depth(png::BitDepth::Eight);
+    enc.write_header().and_then(|mut w| w.write_image_data(&p.rgba)).map_err(|e| e.to_string())?;
+    Ok(bytes)
+}
+
 fn load(path: &Path) -> Option<Pixels> {
-    let bytes = std::fs::read(path).ok()?;
+    decode(&std::fs::read(path).ok()?)
+}
+
+fn decode(bytes: &[u8]) -> Option<Pixels> {
     let mut reader = png::Decoder::new(std::io::Cursor::new(bytes)).read_info().ok()?;
     let mut buf = vec![0; reader.output_buffer_size()?];
     let info = reader.next_frame(&mut buf).ok()?;
@@ -80,13 +88,56 @@ fn load(path: &Path) -> Option<Pixels> {
     Some(Pixels::from_rgba(info.width, info.height, buf))
 }
 
+/// Capture stock editors in an isolated, disposable profile. Never touch the
+/// running session or load the user's default presets into shipped artwork.
+#[cfg(debug_assertions)]
+pub fn capture_builtins() -> Result<(), Box<dyn std::error::Error>> {
+    let exe = std::env::current_exe()?;
+    let home = daw_core::scratch::path("builtin-previews");
+    std::fs::create_dir_all(&home)?;
+    let dest = Path::new(env!("CARGO_MANIFEST_DIR")).join("previews");
+    std::fs::create_dir_all(&dest)?;
+    let snap = home.join("editor.png");
+    for kind in daw_core::fx::Builtin::KINDS.into_iter().chain(crate::views::devices::INSTRUMENTS) {
+        for theme in ["dark", "light"] {
+            let mut cmd = std::process::Command::new(&exe);
+            for key in ["HOME", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME"] {
+                cmd.env(key, &home);
+            }
+            let result = cmd.env("DAW_PREVIEW_KIND", kind)
+                .args(["--scene", "builtin-preview", "--theme", theme, "--size", "1120x760", "--scale", "1", "--at", "0.45", "--snap"])
+                .arg(&snap).output()?;
+            if !result.status.success() { return Err(format!("{kind}: {}", String::from_utf8_lossy(&result.stderr)).into()); }
+            let mut reader = png::Decoder::new(std::io::BufReader::new(std::fs::File::open(&snap)?)).read_info()?;
+            let mut rgba = vec![0; reader.output_buffer_size().ok_or("invalid capture size")?];
+            let info = reader.next_frame(&mut rgba)?;
+            if info.color_type != png::ColorType::Rgba || info.bit_depth != png::BitDepth::Eight {
+                return Err(format!("Unexpected format for {kind}: {:?}", info.color_type).into());
+            }
+            let bytes = encode(shrink(Picture { width: info.width, height: info.height, rgba }))?;
+            std::fs::write(dest.join(format!("{kind}-{theme}.png")), bytes)?;
+            std::fs::remove_file(&snap)?;
+        }
+    }
+    std::fs::remove_dir_all(home)?;
+    Ok(())
+}
+
 /// Pictures read from disk as they're first shown.
 #[derive(Default)]
 pub struct Pictures {
     cache: RefCell<HashMap<String, Option<Pixels>>>,
 }
 
+const BUILTINS: &[(&str, &[u8])] = include!(concat!(env!("OUT_DIR"), "/previews.rs"));
+
 impl Pictures {
+    pub fn builtin(&self, kind: &str, light: bool) -> Option<Pixels> {
+        let key = format!("{kind}-{}", if light { "light" } else { "dark" });
+        let index = BUILTINS.binary_search_by_key(&key.as_str(), |&(name, _)| name).ok()?;
+        self.cache.borrow_mut().entry(key).or_insert_with(|| decode(BUILTINS[index].1)).clone()
+    }
+
     pub fn get(&self, format: PluginFormat, id: &str) -> Option<Pixels> {
         let key = format!("{format:?}|{id}");
         self.cache.borrow_mut().entry(key).or_insert_with(|| path(format, id).and_then(|p| load(&p))).clone()

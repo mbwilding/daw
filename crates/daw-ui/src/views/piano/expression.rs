@@ -163,7 +163,7 @@ fn tools(s: &State) -> El {
                 (
                     Tool::Points,
                     "Points",
-                    "Click to add a point, drag to move it, right click to remove it",
+                    "Click to add a point, drag to move it, right-click for curve shapes or removal",
                 ),
                 (Tool::Draw, "Draw", "Draw a continuous gesture"),
                 (Tool::Curve, "Curve", "Drag a segment up or down to bend it"),
@@ -324,6 +324,7 @@ fn drag(s: &mut State, d: &mut Drag, lane: usize, mods: rune_ui::Mods) {
                         points.insert(
                             index,
                             ExprPoint {
+                                shape: Default::default(),
                                 at,
                                 value: 0.,
                                 tension: 0.,
@@ -401,6 +402,9 @@ fn drag(s: &mut State, d: &mut Drag, lane: usize, mods: rune_ui::Mods) {
         Tool::Curve => {
             let next = active.points[m.index + 1];
             let point = &mut active.points[m.index];
+            if d.phase == Phase::Move {
+                point.shape = daw_core::Shape::Bezier;
+            }
             point.tension = (m.tension + (next.value - point.value).signum() * d.dy / 60.).clamp(-1., 1.);
             value = daw_core::expression::segment_value(point, &next, at);
             active.last = Some((at, value));
@@ -416,44 +420,137 @@ fn drag(s: &mut State, d: &mut Drag, lane: usize, mods: rune_ui::Mods) {
     }
 }
 
-fn erase(s: &mut State, lane: usize, x: f32, w: f32) {
-    let Some(kind) = KINDS[lane] else { return };
-    let Some((r, item)) = target(s) else { return };
-    let f = frame(s, item, [w, 1.]);
-    let notes = item.notes().unwrap();
-    let Some(i) = hit(s, notes, &f, x) else { return };
-    let n = &notes[i];
-    let Some(c) = curve(item, n, kind) else { return };
-    let local = f.fold(f.beat_at(x)) - n.start;
-    let Some((index, p)) = c
-        .points
-        .iter()
-        .enumerate()
-        .min_by(|(_, a), (_, b)| (a.at - local).abs().total_cmp(&(b.at - local).abs()))
-    else {
-        return;
-    };
-    if (f.x(p.at) - f.x(local)).abs() > 8. {
-        return;
-    }
-    let mut points = c.points.clone();
-    points.remove(index);
-    s.edit(
-        "Remove expression point",
-        Edit::NoteExpression {
-            track: r.track,
-            index: r.index,
-            note: i,
-            kind,
-            points,
-        },
-    );
+fn point_y((lo, hi): (f32, f32), value: f32, h: f32) -> f32 {
+    h - 4. - (value.clamp(lo, hi) - lo) / (hi - lo) * (h - 8.)
 }
 
-fn lane_shape(s: &State, item: &Item, lane: usize, w: f32, h: f32, tint: rune_ui::Color) -> Shape {
-    let f = frame(s, item, [w, h]);
+/// Prefer the selected voice at coincident dots, but allow a visible point
+/// from another voice to be targeted by its actual vertical position.
+pub(super) fn point_menu(s: &mut State, kind: Expr, limits: (f32, f32), p: rune_ui::PointerEvent, tx: &mut Tx) {
+    let Some((r, item)) = target(s) else { return };
+    let f = frame(s, item, [p.w, p.h]);
+    let notes = item.notes().unwrap_or_default();
+    let mut best = None;
+    let mut distance = 8.;
+    let picked = marks(&s.piano.selected, notes.len());
+    for (i, n) in notes.iter().enumerate() {
+        if n.id == 0 || !f.filter.passes(n) {
+            continue;
+        }
+        let Some((start, end)) = f.span(n) else { continue };
+        for (_, shift) in f.shifts() {
+            if p.x < f.x(start + shift) - 8. || p.x > f.x(end + shift) + 8. {
+                continue;
+            }
+            let Some(c) = curve(item, n, kind) else { continue };
+            for (index, point) in c.points.iter().enumerate() {
+                let x = f.x(start + shift + point.at);
+                let d = (x - p.x).hypot(point_y(limits, point.value, p.h) - p.y);
+                if d < distance || (d == distance && picked[i]) {
+                    best = Some((i, index, c));
+                    distance = d;
+                }
+            }
+        }
+    }
+    let Some((i, index, c)) = best else { return };
+    // The last point controls the incoming segment because it has no outgoing segment.
+    let segment = index.min(c.points.len().saturating_sub(2));
+    let mut menu = PopupMenu::new();
+    if c.points.len() > 1 {
+        for shape in daw_core::Shape::ALL {
+            menu = menu.item(PopupItem::new(format!("expr-{shape:?}"), shape.label()).checked(c.points[segment].interpolation() == shape));
+        }
+        menu = menu.separator();
+    }
+    menu = menu.item(PopupItem::new("expr-remove", "Remove point"));
+    let original = c.clone();
+    s.piano.selected = vec![i];
+    tx.popup_menu(menu, p.window(), move |s: &mut State, choice, _| {
+        let Some(choice) = choice else { return };
+        let Some(item) = s.item(r) else { return };
+        if s.item != Some(r) || item.notes().and_then(|notes| notes.get(i)).and_then(|n| curve(item, n, kind)) != Some(&original) {
+            return;
+        }
+        let mut points = original.points.clone();
+        let label = if choice == "expr-remove" {
+            points.remove(index);
+            "Remove expression point"
+        } else {
+            let Some(shape) = daw_core::Shape::ALL.into_iter().find(|shape| format!("expr-{shape:?}") == choice) else {
+                return;
+            };
+            let point = &mut points[segment];
+            if point.interpolation() == shape {
+                return;
+            }
+            point.shape = shape;
+            point.tension = if shape == daw_core::Shape::Bezier { 0.5 } else { 0. };
+            "Change expression shape"
+        };
+        s.edit(
+            label,
+            Edit::NoteExpression {
+                track: r.track,
+                index: r.index,
+                note: i,
+                kind,
+                points,
+            },
+        );
+    });
+}
+
+fn pitch_label(pitch: u8, value: f32) -> String {
+    let cents = (value * 100.).round() as i32;
+    let nearest = (cents as f32 / 100.).round() as i32;
+    let target = i32::from(pitch) + nearest;
+    let name = if (0..=127).contains(&target) {
+        note_name(target as u8)
+    } else {
+        let names = ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"];
+        format!("{}{}", names[target.rem_euclid(12) as usize], target.div_euclid(12) - 1)
+    };
+    let offset = cents - nearest * 100;
+    if offset == 0 {
+        format!("{name}  ({})", bend_text(value))
+    } else {
+        format!("{name} {offset:+} ct  ({})", bend_text(value))
+    }
+}
+
+fn readout(s: &State, f: &Frame, lane: usize, w: f32, h: f32) -> Option<El> {
+    let m = s.piano.expression.motion.as_ref()?;
+    if s.item != Some(m.item) || m.kind != KINDS[lane] {
+        return None;
+    }
+    let kind = m.kind?;
+    let (at, value) = s.piano.expr_drag.as_ref()?.last?;
+    let (label, width) = if kind == Expr::Pitch {
+        (pitch_label(m.original.pitch, value), 178_f32)
+    } else {
+        (format!("{:.1}%", value * 100.), 64.)
+    };
+    let width = width.min(w);
+    let x = f.x(m.origin + at);
+    let left = if x + width + 12. <= w { x + 10. } else { x - width - 10. };
+    let y = point_y(m.range, value, h);
+    Some(
+        el().key("expr-readout")
+            .absolute(left.clamp(0., (w - width).max(0.)), (y - 12.).clamp(0., (h - 24.).max(0.)))
+            .w(width)
+            .h(24.)
+            .radius(5.)
+            .fill(BG())
+            .border(1., fg(0.3))
+            .center()
+            .child(text(label).font(SMALL).color(TEXT())),
+    )
+}
+
+fn lane_shape(s: &State, item: &Item, f: &Frame, lane: usize, w: f32, h: f32, tint: rune_ui::Color) -> Shape {
     let (lo, hi) = range(s, item, lane);
-    let y = |value: f32| h - 4. - (value.clamp(lo, hi) - lo) / (hi - lo) * (h - 8.);
+    let y = |value| point_y((lo, hi), value, h);
     let kind = KINDS[lane];
     let mut sh = Shape::new().rect([0., y(kind.map_or(0., Expr::neutral)), w, 1.], fg(0.12));
     let notes = item.notes().unwrap_or_default();
@@ -544,7 +641,7 @@ fn lane_shape(s: &State, item: &Item, lane: usize, w: f32, h: f32, tint: rune_ui
     sh.view_box(w, h)
 }
 
-pub(super) fn view(s: &State, item: &Item, w: f32) -> El {
+pub(super) fn view(s: &State, item: &Item, f: &Frame, w: f32) -> El {
     let editor = &s.piano.expression;
     let colors = [CYAN(), VIOLET(), TEAL(), ORANGE(), AMBER()];
     let mut lanes = col()
@@ -590,13 +687,21 @@ pub(super) fn view(s: &State, item: &Item, w: f32) -> El {
             .clip_rounded(0.)
             .cursor(Cursor::Crosshair)
             .help(if i < 3 {
-                "Select a note above to isolate it. Shift snaps pitch to semitones. Right click removes a point."
+                "Select a note above to isolate it. Shift snaps pitch to semitones. Right-click a point to change the curve or remove it."
             } else {
                 "Drag to set the selected note's velocity"
             })
-            .child(canvas(lane_shape(s, item, i, w, h, color)).absolute(0., 0.).size(w, h))
+            .child(canvas(lane_shape(s, item, f, i, w, h, color)).absolute(0., 0.).size(w, h))
+            .child(ruler::line(s, item, f))
+            .children(readout(s, f, i, w, h))
             .on_drag(move |s: &mut State, d: &mut Drag, tx: &mut Tx| drag(s, d, i, tx.mods()))
-            .on_secondary_press_local(move |s: &mut State, p: rune_ui::PointerEvent, _| erase(s, i, p.x, p.w));
+            .on_secondary_press_local(move |s: &mut State, p: rune_ui::PointerEvent, tx: &mut Tx| {
+                if let Some(kind) = KINDS[i]
+                    && let Some((_, item)) = target(s)
+                {
+                    point_menu(s, kind, range(s, item, i), p, tx);
+                }
+            });
         let title = col()
             .w(KEYS_W)
             .h(h)
@@ -655,6 +760,46 @@ mod tests {
         }
         s.undo();
         assert_eq!(target(s).unwrap().1.expression().len(), 1);
+    }
+
+    #[test]
+    fn shape_menu_edits_the_segment_and_pitch_readout_tracks_the_drag() {
+        assert!(pitch_label(60, 1.75).starts_with("D4 -25 ct"));
+        assert!(pitch_label(60, -1.75).starts_with("A#3 +25 ct"));
+        let spec = rune_ui::AppSpec::new("daw", (1600., 960.), State::new, crate::app::view);
+        let mut rt = rune_ui::App::new(spec)
+            .in_window_popup_menus(true)
+            .on_popup_menu(crate::popup::open)
+            .headless_runtime((1600., 960.), rune_ui::Env::new(true, 1.));
+        crate::demo::midi(&mut rt.state);
+        rt.state.piano.selected = vec![1];
+        rt.state.piano.expression.open = true;
+        rt.frame(0.);
+        rt.frame(0.1);
+        let [x, y, _, h] = rect(&rt, "expr-lane-0");
+        let mid = y + h / 2.;
+        rt.pointer_down(x + 14., mid);
+        rt.pointer_move(x + 18., mid);
+        rt.frame(0.2);
+        assert!(rect(&rt, "expr-readout")[2] > 0.);
+        rt.pointer_up(x + 18., mid);
+        rt.frame(0.3);
+        rt.pointer_down(x + 68., mid - 20.);
+        rt.pointer_up(x + 68., mid - 20.);
+        rt.frame(0.4);
+        rt.secondary_down(x + 18., mid);
+        rt.secondary_up(x + 18., mid);
+        rt.frame(0.5);
+        rt.frame(0.6);
+        crate::cursor::click_with(&mut rt, "popup-item-expr-FastEnd", Default::default(), &mut 0.7);
+        let current = |s: &State| target(s).unwrap().1.expression()[0].clone();
+        let curve = current(&rt.state);
+        assert_eq!(curve.points.len(), 2);
+        assert_eq!(curve.points[0].shape, daw_core::Shape::FastEnd);
+        let midpoint = (curve.points[0].at + curve.points[1].at) / 2.;
+        assert!((curve.value_at(midpoint) - curve.points[1].value / 8.).abs() < 0.001);
+        rt.state.undo();
+        assert_eq!(current(&rt.state).points[0].shape, daw_core::Shape::Linear);
     }
 
     #[test]

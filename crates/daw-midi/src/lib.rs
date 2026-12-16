@@ -203,7 +203,7 @@ pub fn passes(events: &[(i64, [u8; 3])], from: i64, end: i64, loop_end: Option<i
                     match points.last_mut() {
                         Some(l) if (at - l.at).abs() < 1e-9 => l.value = value,
                         Some(l) if (value - l.value).abs() < step(kind) && (i + 1 < all.len() || (value - l.value).abs() < 1e-6) => {}
-                        _ => points.push(ExprPoint { at, value, tension: 0. }),
+                        _ => points.push(ExprPoint { shape: Default::default(), at, value, tension: 0. }),
                     }
                 }
                 if !points.is_empty() {

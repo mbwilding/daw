@@ -14,7 +14,7 @@ pub fn tools() -> [super::Tool; 4] {
     [
         tool(
             "note_expression",
-            "Set per-note tuning, release velocity or expression curves on a MIDI item in one undo step. Pass zero-based note indices or omit notes for the current piano roll selection. Curves replace the named dimension. Each point has at (beats from note start), value and optional tension (-1 to 1). An empty curve clears that dimension. Omitted dimensions remain unchanged.",
+            "Set per-note tuning, release velocity or expression curves on a MIDI item in one undo step. Pass zero-based note indices or omit notes for the current piano roll selection. Curves replace the named dimension. Each point has at (beats from note start), value, optional shape (Linear, Square, Slow, FastStart, FastEnd or Bezier) and optional tension (-1 to 1). An empty curve clears that dimension. Omitted dimensions remain unchanged.",
             note_expression,
         ),
         tool(

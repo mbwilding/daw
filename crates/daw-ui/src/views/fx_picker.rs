@@ -372,6 +372,22 @@ mod tests {
     }
 
     #[test]
+    fn all_stock_editors_have_both_previews_and_the_picker_opens_without_inserting() {
+        let mut s = State::new();
+        for name in daw_core::fx::Builtin::KINDS.into_iter().chain(devices::INSTRUMENTS) {
+            for light in [false, true] {
+                assert!(s.pictures.builtin(name, light).is_some(), "missing {name} preview (light={light})");
+            }
+        }
+        s.add_track();
+        s.fx_picker = Some(FxPicker { owner: Some(s.project.tracks[0].id), query: TextEdit::new("Synthesizer"), ..Default::default() });
+        let mut rt = crate::cursor::window(s);
+        rt.frame(0.1);
+        assert!(crate::cursor::rect(&rt, "fx-preview-image")[2] > 0.);
+        assert!(rt.state.chain(Some(rt.state.project.tracks[0].id)).is_empty() && rt.state.picture_run.is_none());
+    }
+
+    #[test]
     fn right_click_on_a_picker_plugin_offers_preview_without_inserting() {
         let format = PluginFormat::Vst3;
         if !crate::pictures::supported(format) { return; }

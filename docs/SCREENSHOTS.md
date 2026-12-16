@@ -4,6 +4,10 @@
 
 The screenshot task uses DAW's debug renderer. You can refresh a single guide without opening windows or arranging a desktop.
 
+## Built-in editor previews
+
+After adding a built-in or changing its editor, run `cargo run --locked -p daw --bin daw -- capture-builtins` from the repository root. This debug command captures each effect and instrument in both themes using an isolated profile. Review and commit the PNGs in `crates/daw-ui/previews/`. The next build embeds them in the app. Run `cargo screenshots fx-picker` afterward to refresh the guide.
+
 ## Refresh images
 
 Complete the [platform setup](DEVELOPMENT.md#building) and run `cargo ffmpeg` once per checkout. Run the following commands from the repository root.

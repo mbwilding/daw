@@ -100,7 +100,7 @@ impl Device {
     pub fn picture(&self, s: &State) -> Option<rune_ui::Pixels> {
         match &self.kind {
             Kind::Plugin { format, id } => s.pictures.get(*format, id),
-            _ => None,
+            Kind::Effect(kind) | Kind::Instrument(kind) => s.pictures.builtin(kind, is_light()),
         }
     }
 }

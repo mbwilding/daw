@@ -37,6 +37,7 @@
 
 ### Visual documentation
 
+- When adding or changing a built-in editor, regenerate and inspect both themes of its Add FX preview using the [capture instructions](docs/SCREENSHOTS.md#built-in-editor-previews). Commit the previews with the change.
 - Document each new or changed user-facing feature in its [view guide](docs/README.md). For a new window, add a guide and link it from the index.
 - Add or update a representative headless scene and its entry in `crates/xtask/src/screenshots.rs`. Follow [the capture guide](docs/SCREENSHOTS.md). Use portable demo content and keep personal paths, device names and third-party artwork out of captures.
 - Run `cargo screenshots <id>` for affected views or `cargo screenshots` for shared layout changes. Inspect the 2560 x 1440 images, embed them in the relevant guides, and feature major views near the top of the root README. Commit the updated PNGs and gallery with the feature. Run `cargo screenshots --check` before committing.

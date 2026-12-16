@@ -100,6 +100,9 @@ enum Command {
     /// List the plugins in one file, for a scan that keeps each plugin in its own process.
     #[command(hide = true)]
     ScanPlugin { #[arg(long)] watch_parent: bool, format: String, path: PathBuf },
+    /// Refresh bundled Add FX thumbnails from the built-in editors.
+    #[cfg(debug_assertions)]
+    CaptureBuiltins,
     /// Open one plugin's window out of sight and keep a picture of it.
     #[command(hide = true)]
     SnapPlugin { #[arg(long)] watch_parent: bool, format: String, path: PathBuf, id: String },
@@ -247,6 +250,11 @@ fn main() -> ExitCode {
         Some(Command::Script { file, project, save, call, args }) => daw_ui::run_script(daw_ui::ScriptCli { file, project, save, call, args }),
         Some(Command::Lsp) => daw_ui::lsp::serve(),
         Some(Command::ScanPlugin { watch_parent, format, path }) => daw_ui::plugins::scan_one(&format, &path, watch_parent),
+        #[cfg(debug_assertions)]
+        Some(Command::CaptureBuiltins) => match daw_ui::pictures::capture_builtins() {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(e) => { eprintln!("Preview capture failed: {e}"); ExitCode::FAILURE }
+        },
         Some(Command::SnapPlugin { watch_parent, format, path, id }) => daw_ui::pictures::snap_one(&format, &path, &id, watch_parent),
         Some(Command::PluginHost) => ExitCode::from(daw_engine::daw_host::sandbox::serve().clamp(0, 255) as u8),
         None => {

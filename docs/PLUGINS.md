@@ -18,9 +18,9 @@ Click **FX** on an empty track to search for its first effect. When a chain exis
 
 </details>
 
-**Rigs** beside **+ Add** opens your saved chains. A cable’s **+** searches at that insertion point. Move the pointer over a result or use the arrow keys to preview its saved editor picture. **Capture preview** opens an external editor in a separate background process and saves a picture without adding anything to your project. Search results show VST3 first, then CLAP, VST2 and the remaining formats.
+**Rigs** beside **+ Add** opens your saved chains. A cable’s **+** searches at that insertion point. Move the pointer over a result or use the arrow keys to preview its editor. Built-in effects and instruments include light and dark previews, so you can see them before adding anything or scanning for plugins. **Capture preview** opens an external editor in a separate background process and saves a picture without adding anything to your project. Search results show VST3 first, then CLAP, VST2 and the remaining formats.
 
-Read the operation and destination at the top of the picker before choosing a result. Click a result or press Enter to apply it. Press Escape or click the close button to cancel. Right-click a plugin in the FX picker to capture or regenerate its preview. **Preferences > Plug-ins > Generate missing previews** processes supported external effects and instruments with no saved image. Canceling keeps completed captures.
+Read the operation and destination at the top of the picker before choosing a result. Click a result or press Enter to apply it. Press Escape or click the close button to cancel. Right-click a supported external plugin in the FX picker to capture or regenerate its preview. **Preferences > Plug-ins > Generate missing previews** processes supported external effects and instruments with no saved image. Canceling keeps completed captures.
 
 ## Scan for plugins
 

@@ -24,6 +24,7 @@ The root MIT license covers the project's own code. Retain copyright and license
 
 The [daw project](../demo/README.md) includes original MIDI, four stereo WAV swells made from the Arp track’s built-in synth and delay and a [VBR MP3 preview](../demo/daw.mp3) rendered from the project. The [screenshots](GALLERY.md) come from DAW's headless renderer using the demo project and example scenes. Neither requires third-party samples or plugin artwork.
 
+- `crates/daw-ui/previews/` contains light and dark thumbnails rendered from the built-in editors using the project's own example scenes. They include no external plugin artwork.
 - `crates/daw-dsp/tests/nam/`: test-only NAM fixtures, input and reference outputs from NeuralAmpModelerCore, MIT, with its `LICENSE` beside them.
 - `crates/daw-engine/tests/golden/`: renders made by our own engine.
 - `crates/signalsmith-stretch/`: the `signalsmith-stretch` crate (Colin Marc) with the Signalsmith Stretch and Signalsmith Linear headers it compiles, all MIT, each license beside its code. Vendored only to add `Stretch::seed`.

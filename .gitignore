@@ -5,6 +5,7 @@
 .vscode/
 *.png
 !docs/images/*.png
+!crates/daw-ui/previews/*.png
 .direnv/
 /result
 /dist-plugins/

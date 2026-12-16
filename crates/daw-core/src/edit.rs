@@ -2010,7 +2010,7 @@ mod tests {
         assert_eq!(counts(0), vec![(0.0, 2), (2.0, 1), (2.0, 2)]);
         assert_eq!(counts(1), vec![(2.0, 2)]);
 
-        let bend = vec![crate::ExprPoint { tension: 0., at: 0.0, value: 0.0 }, crate::ExprPoint { tension: 0., at: 1.0, value: 2.0 }];
+        let bend = vec![crate::ExprPoint { shape: Default::default(), tension: 0., at: 0.0, value: 0.0 }, crate::ExprPoint { shape: Default::default(), tension: 0., at: 1.0, value: 2.0 }];
         let undo = Edit::NoteExpression { track: a, index: 0, note: 1, kind: crate::Expr::Pitch, points: bend }.apply(&mut p).unwrap();
         let curved = |p: &Project, t: usize, i: usize| p.tracks[t].items[i].expression().len();
         assert_eq!((curved(&p, 0, 0), curved(&p, 1, 0), curved(&p, 0, 1)), (1, 1, 0), "pooled copies follow");

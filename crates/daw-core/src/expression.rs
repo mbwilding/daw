@@ -49,7 +49,10 @@ pub const PITCH_RANGE: f32 = 48.0;
 /// A value at a beat from the note's start.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct ExprPoint {
-    /// Shape of the outgoing segment, from fast start (-1) to fast end (+1).
+    /// Interpolation from here to the next point.
+    #[serde(default, skip_serializing_if = "crate::serde_util::is_default")]
+    pub shape: crate::Shape,
+    /// Bezier curvature, from fast start (-1) to fast end (+1).
     #[serde(default, skip_serializing_if = "crate::serde_util::is_default")]
     pub tension: f32,
     pub at: f64,
@@ -64,10 +67,20 @@ pub struct NoteExpression {
     pub points: Vec<ExprPoint>,
 }
 
+impl ExprPoint {
+    pub fn interpolation(self) -> crate::Shape {
+        // Earlier projects stored only tension.
+        match self.shape.base() {
+            crate::Shape::Linear if self.tension != 0. => crate::Shape::Bezier,
+            shape => shape,
+        }
+    }
+}
+
 /// Evaluate the same segment in the editor and the playback scheduler.
 pub fn segment_value(a: &ExprPoint, b: &ExprPoint, at: f64) -> f32 {
     let t = ((at - a.at) / (b.at - a.at).max(1e-12)).clamp(0., 1.);
-    let eased = if a.tension == 0. { t } else { crate::Shape::Bezier.ease(a.tension as f64, t) };
+    let eased = a.interpolation().ease(a.tension as f64, t);
     a.value + (b.value - a.value) * eased as f32
 }
 
@@ -126,7 +139,7 @@ pub fn tune(notes: &mut [Note], curves: &mut Vec<NoteExpression>, i: usize, cent
             point.value = (point.value + shift).clamp(-PITCH_RANGE, PITCH_RANGE);
         }
     } else if start != 0. {
-        let _ = set_curve(notes, curves, i, Expr::Pitch, vec![ExprPoint { at: 0., value: start, tension: 0. }]);
+        let _ = set_curve(notes, curves, i, Expr::Pitch, vec![ExprPoint { shape: Default::default(), at: 0., value: start, tension: 0. }]);
     }
 }
 
@@ -202,8 +215,8 @@ mod tests {
 
     #[test]
     fn curved_segments_keep_endpoints_and_bend_in_both_directions() {
-        let b = ExprPoint { at: 1., value: 1., tension: 0. };
-        let mut a = ExprPoint { at: 0., value: 0., tension: -0.7 };
+        let b = ExprPoint { shape: Default::default(), at: 1., value: 1., tension: 0. };
+        let mut a = ExprPoint { shape: Default::default(), at: 0., value: 0., tension: -0.7 };
         assert!(segment_value(&a, &b, 0.5) > 0.5);
         a.tension = 0.7;
         assert!(segment_value(&a, &b, 0.5) < 0.5);
@@ -215,12 +228,12 @@ mod tests {
     fn a_curve_names_its_note_and_reads_between_points() {
         let mut notes = vec![note(0.0), note(1.0)];
         let mut e = Vec::new();
-        set_curve(&mut notes, &mut e, 1, Expr::Pitch, vec![ExprPoint { tension: 0., at: 0.5, value: 2.0 }, ExprPoint { tension: 0., at: 0.0, value: 0.0 }, ExprPoint { tension: 0., at: 0.75, value: 99.0 }]).unwrap();
+        set_curve(&mut notes, &mut e, 1, Expr::Pitch, vec![ExprPoint { shape: Default::default(), tension: 0., at: 0.5, value: 2.0 }, ExprPoint { shape: Default::default(), tension: 0., at: 0.0, value: 0.0 }, ExprPoint { shape: Default::default(), tension: 0., at: 0.75, value: 99.0 }]).unwrap();
         assert_eq!((notes[0].id, notes[1].id), (0, 1));
         assert_eq!(e[0].points[2].value, PITCH_RANGE, "clamped");
         assert_eq!(e[0].value_at(0.25), 1.0);
         assert_eq!(e[0].value_at(-1.0), 0.0);
-        set_curve(&mut notes, &mut e, 0, Expr::Timbre, vec![ExprPoint { tension: 0., at: 0.0, value: 0.9 }]).unwrap();
+        set_curve(&mut notes, &mut e, 0, Expr::Timbre, vec![ExprPoint { shape: Default::default(), tension: 0., at: 0.0, value: 0.9 }]).unwrap();
         assert_eq!(notes[0].id, 2);
         set_curve(&mut notes, &mut e, 1, Expr::Pitch, Vec::new()).unwrap();
         assert_eq!(e.len(), 1, "no points takes the curve away");

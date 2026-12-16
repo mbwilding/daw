@@ -2323,7 +2323,7 @@ mod tests {
         let note = daw_core::Note { start: 0., length: 4., pitch, velocity: 100, release_velocity: 45, id: 0, muted: false, channel: 0 };
         let mut item = daw_core::Item::midi(position, 1., vec![note]);
         let (notes, expr) = item.expression_mut().unwrap();
-        daw_core::expression::set_curve(notes, expr, 0, daw_core::Expr::Pitch, vec![daw_core::ExprPoint { at: 0., value: bend, tension: 0. }]).unwrap();
+        daw_core::expression::set_curve(notes, expr, 0, daw_core::Expr::Pitch, vec![daw_core::ExprPoint { shape: Default::default(), at: 0., value: bend, tension: 0. }]).unwrap();
         item
     }
 
@@ -2351,9 +2351,9 @@ mod tests {
         let curve = &mut item.expression_mut().unwrap().1[0];
         curve.points[0].tension = 0.7;
         curve.points.extend([
-            ExprPoint { at: 0.5, value: 2., tension: 0. },
-            ExprPoint { at: 0.502, value: 8., tension: 0. },
-            ExprPoint { at: 0.504, value: 2., tension: 0. },
+            ExprPoint { shape: Default::default(), at: 0.5, value: 2., tension: 0. },
+            ExprPoint { shape: Default::default(), at: 0.502, value: 8., tension: 0. },
+            ExprPoint { shape: Default::default(), at: 0.504, value: 2., tension: 0. },
         ]);
         let expected = curve.value_at(0.25);
         let tempo = daw_core::TempoMap::new(daw_core::Tempo::new(120., 4, 4));
@@ -2386,7 +2386,7 @@ mod tests {
         let n = |start, pitch| Note { start, length: 1.0, pitch, velocity: 100, release_velocity: 0, id: 0, muted: false, channel: 0 };
         let mut item = Item::midi(0.0, 4.0, vec![n(0.0, 60), n(0.0, 64), n(2.0, 67)]);
         let (notes, expr) = item.expression_mut().unwrap();
-        daw_core::expression::set_curve(notes, expr, 1, Expr::Pitch, vec![ExprPoint { at: 0.0, value: 0.0, tension: 0. }, ExprPoint { at: 1.0, value: 12.0, tension: 0. }]).unwrap();
+        daw_core::expression::set_curve(notes, expr, 1, Expr::Pitch, vec![ExprPoint { shape: Default::default(), at: 0.0, value: 0.0, tension: 0. }, ExprPoint { shape: Default::default(), at: 1.0, value: 12.0, tension: 0. }]).unwrap();
         t.items.push(item);
         p.tracks.push(t);
         let g = compile(&p, 48_000.0, 1, &|_| None, &mut |_, _, _| None);

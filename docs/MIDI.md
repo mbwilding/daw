@@ -2,6 +2,8 @@
 
 A new MIDI item opens in the piano roll, where a note added takes the length and velocity of the note last clicked or edited. In the piano roll Shift+Alt drag paints notes, Ctrl+Alt a straight line of them and Ctrl+Alt+Shift chords; a right drag boxes notes or CC points (Shift adds, Ctrl turns over, Alt sets the time selection too, Ctrl+Alt picks the notes it touches).
 
+The ruler shows project bars and the same secondary clock as the arranger. Right-click the ruler to choose **Secondary time unit**. Click to position the cursor, drag the cyan handle to jog, or drag across the ruler to set the loop and time selection. The cyan line follows playback through the notes and controller lanes. A gray line marks the edit position during playback. When zoomed in, the roll follows playback in pages or keeps the playhead centered using the arranger's **Center playhead** setting.
+
 ![Piano roll in DAW](images/midi-expression.png)
 
 In a CC lane a drag moves the point under it, draws where there's none (editing the picked points when some are), and drags a segment's ends up or down; Ctrl draws ignoring the pick, Alt deletes, Shift inserts a point, Ctrl+Shift ramps a line, Alt on a segment bends it, and a double click resets a point or adds one. Ctrl-click (⌘ on macOS) a track's header or mixer strip to select several tracks, Shift-click for a run of them: muting, soloing, arming or monitoring one of them does them all, and moving one's fader or pan moves the others by as much.
@@ -44,7 +46,8 @@ Edit > MIDI names, text and lyrics > Export item to MIDI file… writes one item
 
 Select a note in the piano roll and turn on **Expression**. If several notes start together, click the pitch you want in the roll first. Its curves and points stand out against the rest of the chord.
 
-- **Points** adds a point on click. Drag to move it or right-click to delete it. **Draw** paints a continuous gesture. **Curve** bends the segment between two points when you drag vertically. Alt-drag is a shortcut for Curve.
+- **Points** adds a point on click. Drag to move it. While you drag a pitch point, a label beside it shows the sounding note, fine tuning in cents and the bend from the original note. **Draw** paints a continuous gesture. **Curve** bends the segment between two points when you drag vertically. Alt-drag is a shortcut for Curve.
+- Right-click a point to **Remove point** or choose **Linear**, **Square**, **Slow start/end**, **Fast start**, **Fast end** or **Bezier**. The shape affects the segment after that point. The last point edits the segment leading into it. A single point has no segment to shape.
 - **Pitch** shows semitones above and below the original note. Click **Auto** beside the lane to cycle through fixed ranges of 2, 5, 12, 24 and 48 semitones. Shift snaps to semitones. With a project key and **Snap** enabled, pitch follows the scale. You can also Ctrl+Alt-drag directly on the piano roll note, one row per semitone.
 - For precise tuning, click the note name and cents value in the Expression toolbar. Enter a starting offset such as `-25` for a quarter semitone flat. This shifts each selected note's curve, preserving its shape within the 48-semitone limit. **Listen** previews pitch lane edits while stopped.
 - Toggle **Pressure**, **Timbre**, **Velocity** and **Release** to choose what to see. Drag the divider above a lane to resize it. Velocity controls the attack. Release sets the note-off velocity for instruments that respond to it.
@@ -56,6 +59,6 @@ The built-in Synthesizer and sampler follow per-note pitch. In the Synthesizer, 
 
 A VST3 plugin gets each note with an id of its own, its bend as a tuning note expression, its pressure as poly pressure and its slide as brightness; pitch bend, channel pressure and controllers such as the mod wheel and sustain reach it through the parameters its MIDI mapping names, since VST3 has no MIDI controllers of its own. VST2 and AU plugins get MPE.
 
-Over MCP, use `note_expression` with a track ID, item index and optional note indices (defaulting to the piano roll selection). Set `tuning_cents`, `release_velocity` or arrays of `pitch`, `pressure` and `timbre` points. Each point takes `at` in beats from the note start, a `value` and optional `tension`. An empty array clears that curve.
+Over MCP, use `note_expression` with a track ID, item index and optional note indices (defaulting to the piano roll selection). Set `tuning_cents`, `release_velocity` or arrays of `pitch`, `pressure` and `timbre` points. Each point takes `at` in beats from the note start, a `value` and optional `shape` and `tension`. An empty array clears that curve.
 
 [All guides](README.md)

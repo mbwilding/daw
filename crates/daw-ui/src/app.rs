@@ -2335,6 +2335,7 @@ pub(crate) fn tick(s: &mut State, t: f64) -> bool {
     }
     let shown = if !feed.playing && (s.jog.is_some() || seeking) { s.cursor } else { secs };
     s.lives.place_playhead(&s.project, s.clock_shown(), shown, s.bars);
+    rebuild |= views::piano::sync_transport(s, shown, feed.playing);
     if s.video_shown() {
         rebuild |= s.video.follow(&s.project, if feed.playing { heard } else { s.cursor });
         s.fit_video_window();
@@ -2882,6 +2883,16 @@ fn strip_controls(s: &mut State) {
     s.lives.master.clip.set(1.0);
 }
 
+#[cfg(debug_assertions)]
+fn preview_view(s: &State, cx: &mut Cx<State>) -> El {
+    theme_for(s, cx);
+    let (w, h) = cx.window_size();
+    s.fx_ui.fx_lives.room.set(cx.layout_size("fx-editor").unwrap_or([w, h]));
+    if let Some(size) = cx.layout_size("fx-display") { s.fx_ui.fx_lives.size.set(size); }
+    rune_ui::col().w_full().h_full().padding(12.).fill(crate::theme::BG())
+        .child(views::fx::editor(s, s.selected, s.fx_focus))
+}
+
 pub fn run(options: Options) {
     let rune = options.rune.clone();
     WINDOWED.store(!rune.iter().any(|a| HEADLESS_FLAGS.contains(&a.as_str())), Ordering::Relaxed);
@@ -2889,6 +2900,8 @@ pub fn run(options: Options) {
     #[cfg(debug_assertions)]
     let view = if !windowed() && rune.windows(2).any(|a| a == ["--scene", "tuner-display"]) {
         crate::tuner::expanded as fn(&State, &mut Cx<State>) -> El
+    } else if !windowed() && rune.windows(2).any(|a| a == ["--scene", "builtin-preview"]) {
+        preview_view
     } else {
         view
     };
@@ -3830,7 +3843,7 @@ pub fn run(options: Options) {
             ("midi-expression", |s| {
                 crate::demo::midi(s);
                 let Some(r) = s.item else { return };
-                let curve = |f: &dyn Fn(f64) -> f32, len: f64| (0..=16).map(|k| daw_core::ExprPoint { tension: 0., at: len * k as f64 / 16.0, value: f(k as f64 / 16.0) }).collect::<Vec<_>>();
+                let curve = |f: &dyn Fn(f64) -> f32, len: f64| (0..=16).map(|k| daw_core::ExprPoint { shape: Default::default(), tension: 0., at: len * k as f64 / 16.0, value: f(k as f64 / 16.0) }).collect::<Vec<_>>();
                 let bends: [(usize, Vec<daw_core::ExprPoint>); 4] = [
                     (0, curve(&|t| (t * 4.0).min(1.0) as f32 * 2.0, 1.75)),
                     (3, curve(&|t| (t * 25.0).sin() as f32 * 0.4 * t as f32, 0.25)),
@@ -3842,6 +3855,7 @@ pub fn run(options: Options) {
                 }
                 s.piano.fitted = s.item(r).map(|item| item.id);
                 s.piano.low = 43;
+                s.seek(1.5);
                 s.piano.selected = vec![5];
                 s.piano.expression.open = true;
                 for (kind, amount) in [(daw_core::Expr::Pressure, 0.85), (daw_core::Expr::Timbre, 0.58)] {
@@ -3883,6 +3897,20 @@ pub fn run(options: Options) {
             ("1080-main", |s| { crate::demo::big(s); s.settings.panels_in_windows = Some(true); }),
             ("1080-track", |s| { crate::demo::big(s); s.settings.panels_in_windows = Some(true); s.settings.hide_dock = true; }),
             ("1080-perf", |s| { crate::demo::big(s); s.settings.panels_in_windows = Some(true); s.settings.hide_performance = false; }),
+            #[cfg(debug_assertions)]
+            ("builtin-preview", |s| {
+                let kind = std::env::var("DAW_PREVIEW_KIND").expect("missing built-in name");
+                match kind.as_str() {
+                    "EQ" | "Multiband" | "Compressor" => fx_scene(s),
+                    "Synthesizer" => synth_scene(s, views::synthesizer::SynthTab::Sound),
+                    name if views::devices::INSTRUMENTS.contains(&name) => {
+                        s.add_track();
+                        s.add_instrument(s.project.tracks.last().unwrap().id, name);
+                    }
+                    name => builtin_scene(s, name),
+                }
+                s.fx_focus = Some(s.chain(s.selected).iter().position(|f| f.name == kind).expect("missing built-in slot"));
+            }),
             ("fx-picker", |s| {
                 crate::demo::items(s);
                 let docs = std::env::var_os("DAW_DOCS_PANEL").is_some();

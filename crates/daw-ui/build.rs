@@ -26,6 +26,18 @@ struct Entry {
 
 fn main() {
     let manifest = PathBuf::from(env::var_os("CARGO_MANIFEST_DIR").expect("Cargo manifest directory"));
+    let previews = manifest.join("previews");
+    println!("cargo:rerun-if-changed={}", previews.display());
+    let mut files: Vec<_> = fs::read_dir(previews).unwrap().map(|entry| entry.unwrap().path())
+        .filter(|p| p.extension().is_some_and(|ext| ext == "png")).collect();
+    files.sort();
+    let mut table = String::from("&[\n");
+    for file in files {
+        let key = file.file_stem().unwrap().to_str().unwrap();
+        table += &format!("    ({key:?}, include_bytes!({:?}) as &[u8]),\n", file.to_str().unwrap());
+    }
+    table += "]";
+    fs::write(PathBuf::from(env::var("OUT_DIR").unwrap()).join("previews.rs"), table).unwrap();
     let lock = manifest.join("../../Cargo.lock");
     println!("cargo:rerun-if-changed={}", lock.display());
     println!("cargo:rerun-if-changed=build.rs");
