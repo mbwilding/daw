@@ -264,7 +264,12 @@ fn time_at(s: &State, f: &Frame, x: f32, origin: f64, free: bool) -> f64 {
     (beat - origin).max(0.)
 }
 
-pub(super) fn drag(s: &mut State, d: &mut Drag, lane: usize, mods: rune_ui::Mods, direct: bool) {
+pub(super) fn drag(s: &mut State, d: &mut Drag, lane: usize, tx: &mut Tx, direct: bool) {
+    // Keep the gesture with its original tool when it crosses another note.
+    if direct && d.phase != Phase::Down && s.piano.expression.motion.is_none() {
+        return grid_drag_in(s, d, tx, Roll::Dock);
+    }
+    let mods = tx.mods();
     if d.phase == Phase::Up {
         stop(s);
         let Some(m) = s.piano.expression.motion.take() else { return };
@@ -308,7 +313,12 @@ pub(super) fn drag(s: &mut State, d: &mut Drag, lane: usize, mods: rune_ui::Mods
         } else {
             hit(s, notes, &f, x)
         };
-        let Some(i) = index else { return };
+        let Some(i) = index else {
+            if direct {
+                grid_drag_in(s, d, tx, Roll::Dock);
+            }
+            return;
+        };
         let n = notes[i];
         let origin = grabbed.map_or_else(|| n.start + f.beat_at(x) - f.fold(f.beat_at(x)), |(_, _, origin)| origin);
         let at = time_at(s, &f, x, origin, fine || direct && mods.shift).min(n.length);
@@ -836,7 +846,7 @@ pub(super) fn view(s: &State, item: &Item, f: &Frame, w: f32) -> El {
             .child(canvas(lane_shape(s, item, f, i, w, h, color)).absolute(0., 0.).size(w, h))
             .child(ruler::line(s, item, f))
             .children(readout(s, f, i, w, h, false))
-            .on_drag(move |s: &mut State, d: &mut Drag, tx: &mut Tx| drag(s, d, i, tx.mods(), false))
+            .on_drag(move |s: &mut State, d: &mut Drag, tx: &mut Tx| drag(s, d, i, tx, false))
             .on_secondary_press_local(move |s: &mut State, p: rune_ui::PointerEvent, tx: &mut Tx| {
                 if let Some(kind) = KINDS[i]
                 {
@@ -866,6 +876,37 @@ pub(super) fn view(s: &State, item: &Item, f: &Frame, w: f32) -> El {
 mod tests {
     use super::*;
     use crate::cursor::{drag_with, rect, window};
+
+    #[test]
+    fn pitch_mode_places_notes_on_empty_rows_and_bends_existing_notes() {
+        let mut s = State::new();
+        crate::demo::midi(&mut s);
+        s.piano.expression.direct = true;
+        s.piano.low = 56;
+        s.piano.length = Some(1.);
+        s.piano.fitted = Some(target(&s).unwrap().1.id);
+        let mut rt = window(s);
+        let [x, y, w, h] = rect(&rt, "piano-grid");
+        let item = target(&rt.state).unwrap().1;
+        let count = item.notes().unwrap().len();
+        let f = frame(&rt.state, item, [w, h]);
+        let at = (x + f.x(0.51), y + f.note_y(62) + f.row * 0.5);
+        rt.pointer_down(at.0, at.1);
+        rt.pointer_up(at.0, at.1);
+        rt.frame(0.3);
+        let item = target(&rt.state).unwrap().1;
+        let notes = item.notes().unwrap();
+        assert_eq!(notes.len(), count + 1);
+        let n = notes.iter().find(|n| n.pitch == 62).unwrap();
+        assert_eq!(n.length, 1.);
+        assert!(item.expression().is_empty());
+        let middle = (x + f.x(n.start + 0.5), at.1);
+        drag_with(&mut rt, middle, (0., -f.row), Default::default(), &mut 0.7);
+        let item = target(&rt.state).unwrap().1;
+        assert_eq!(item.notes().unwrap().len(), count + 1);
+        assert_eq!(item.expression().len(), 1);
+        assert!(rt.state.piano.expression.direct);
+    }
 
     #[test]
     fn one_note_can_bend_up_in_the_middle_and_back_down_at_the_end() {

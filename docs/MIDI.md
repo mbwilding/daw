@@ -46,7 +46,7 @@ Edit > MIDI names, text and lyrics > Export item to MIDI file… writes one item
 
 Drag in the **Velocity** lane to adjust a note. Its value appears during the drag and clears on release.
 
-With the piano roll focused, press **P** or click **Pitch** to toggle pitch editing directly on notes. Drag on the note where the pitch should change. The first bend inside a note leaves its start anchored. The rounded ends mark the note's start and end. While you drag, the pointer shows the sounding note and any cents offset from the nearest semitone. The readout disappears on release. Turn **Pitch** off to move or trim the note at its new shape.
+With the piano roll focused, press **P** or click **Pitch** to toggle pitch editing directly on notes. Click empty space to place a note using the usual piano roll controls. Drag on an existing note where the pitch should change. The first bend inside a note leaves its start anchored. The rounded ends mark the note's start and end. While you drag, the pointer shows the sounding note and any cents offset from the nearest semitone. The readout disappears on release. Turn **Pitch** off to move or trim the note at its new shape.
 
 - To bend up and back down on one note, drag its middle up, then drag the raised end down. Add more points anywhere along the note. Each segment can have its own curve.
 - Drag the end point horizontally to lengthen or shorten the note. Earlier points stay in place. Drag the last interior point past the end to extend the note. The dots sit inside the rounded ends and snap to the actual time boundaries.

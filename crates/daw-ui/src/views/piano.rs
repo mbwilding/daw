@@ -630,7 +630,7 @@ fn sound_all(s: &State, r: ItemRef, pitches: &[u8], velocity: u8) {
 fn grid_drag(s: &mut State, d: &mut Drag, tx: &mut Tx) {
     if s.piano.expression.direct {
         if tx.button() != rune_ui::PointerButton::Secondary {
-            expression::drag(s, d, 0, tx.mods(), true);
+            expression::drag(s, d, 0, tx, true);
         }
     } else {
         grid_drag_in(s, d, tx, Roll::Dock);
@@ -2979,7 +2979,7 @@ fn toolbar(s: &State, item: &Item, count: usize) -> El {
         .gap(10.0)
         .center_y()
         .child(text_button("piano-pitch", "Pitch", (s.piano.expression.direct && s.piano.mode == MidiMode::PianoRoll).then(CYAN))
-            .help("P toggles pitch editing. Drag notes to bend, Shift locks time, Ctrl fine-tunes, Alt curves a segment. Right-click a dot for shapes.")
+            .help("P toggles pitch editing. Click empty space to add notes. Drag notes to bend, Shift locks time, Ctrl fine-tunes, Alt curves a segment. Right-click a dot for shapes.")
             .on_press(toggle_pitch))
         .child(text_button("piano-expression", "Expression", (s.piano.expression.open && s.piano.mode == MidiMode::PianoRoll).then(CYAN))
             .help("Edit pressure, timbre and velocity on individual notes")

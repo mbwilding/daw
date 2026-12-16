@@ -309,12 +309,17 @@ impl State {
         self.save_settings();
     }
 
-    /// Open the windows the settings say are floating that aren't open yet.
+    fn panels_to_restore(&self) -> Vec<Panel> {
+        self.settings.floating.iter().copied()
+            .filter(|&p| !self.panel_shown(p))
+            // Keep the placement for the next clip without opening an empty editor.
+            .filter(|&p| p != Panel::Midi || crate::views::piano::target(self).is_some())
+            .collect()
+    }
+
     pub fn open_floating(&mut self, tx: &mut Tx) {
-        for p in self.settings.floating.clone() {
-            if !self.panel_shown(p) {
-                self.float_panel(p, Some(tx));
-            }
+        for p in self.panels_to_restore() {
+            self.float_panel(p, Some(tx));
         }
     }
 
@@ -716,6 +721,20 @@ pub(crate) fn assert_caption(rt: &rune_ui::Runtime<State>, neighbor: &str, width
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn startup_skips_a_floating_midi_editor_until_a_clip_is_opened() {
+        let mut s = State::new();
+        s.settings.floating = vec![Panel::Midi, Panel::Video];
+        assert_eq!(s.panels_to_restore(), vec![Panel::Video]);
+        s.windows_tick(0., &mut Tx::default());
+        assert!(s.is_floating(Panel::Midi));
+        s.add_track();
+        s.new_midi_item();
+        assert_eq!(s.panels_to_restore(), vec![Panel::Midi, Panel::Video]);
+        s.show_dock(Panel::Midi);
+        assert_eq!(s.pending_panel, Some(Panel::Midi));
+    }
 
     #[cfg(windows)]
     #[test]

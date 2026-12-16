@@ -16,7 +16,7 @@ Drag the top edge of the bottom panel to resize all tabs together. The Mixer, MI
 
 Space plays or stops and Enter plays or pauses from the tuner, inspectors and FX windows. Text fields and menus keep those keys while you edit. On Windows, DAW also forwards both keys from native plugin editors. Plugins that draw their own text fields may hide text focus from the host.
 
-On Windows, the main window, floating panels, tuner and DAW-hosted plugin editors share the same minimize, maximize and close controls. Closing a floating window leaves the session open.
+On Windows, the main window, floating panels, tuner and DAW-hosted plugin editors share the same minimize, maximize and close controls. Closing a floating window leaves the session open. The floating MIDI editor remembers its placement and stays closed on startup when no MIDI clip is selected.
 
 Use the fullscreen button or **F11** in a floating panel to fill the screen with its content. **Escape** returns to the window. You can also double-click the picture in the floating Video panel.
 
