@@ -388,6 +388,33 @@ fn toggle_preview(s: &mut State, path: &Path) {
     s.preview((!s.previewing(path)).then(|| path.to_path_buf()));
 }
 
+fn auditionable(path: &Path) -> bool {
+    !daw_media::is_image(path) && !daw_midi::smf::is_midi(path)
+}
+
+/// Keep navigation local to the browser, including its search field.
+fn media_key(s: &mut State, event: &rune_ui::KeyEvent, tx: &mut Tx) -> bool {
+    use rune_ui::Key;
+    if event.mods != Mods::default() || !matches!(event.key, Key::Up | Key::Down) { return false; }
+    let audition = s.settings.auto_audition;
+    let path = s.browser.with_shown(|entries| {
+        let current = s.browser.selected.as_ref().and_then(|path| entries.iter().position(|e| &e.path == path));
+        let eligible = |e: &&Entry| !e.dir && (!audition || auditionable(&e.path));
+        let next = if event.key == Key::Down {
+            entries[current.map_or(0, |i| i + 1)..].iter().find(eligible)
+        } else {
+            entries[..current.unwrap_or(entries.len())].iter().rfind(eligible)
+        };
+        next.map(|e| e.path.clone())
+    });
+    if let Some(path) = path {
+        s.browser.click(&path, Mods::default());
+        tx.scroll_into_view(format!("entry-{}", path.display()));
+        if audition { s.preview(Some(path)); }
+    }
+    true
+}
+
 fn entry_row(e: &Entry, selected: bool, playing: bool, show_dir: bool) -> El {
     let path = e.path.clone();
     let dir = e.dir;
@@ -420,6 +447,7 @@ fn entry_row(e: &Entry, selected: bool, playing: bool, show_dir: bool) -> El {
         .on_press(move |s: &mut State, tx: &mut Tx| {
             let mods = tx.mods();
             let plain = !(mods.shift || mods.cmd || mods.ctrl);
+            tx.focus("browser", false);
             if dir {
                 s.browse_media(path.clone());
                 return;
@@ -461,7 +489,11 @@ fn entry_row(e: &Entry, selected: bool, playing: bool, show_dir: bool) -> El {
             let path = e.path.clone();
             let (glyph, help) = if playing { (icon::STOP, "Stop preview") } else { (icon::PLAY, "Preview audio") };
             kit::icon_button(&format!("preview-{}", path.display()), glyph, [24.; 2], playing.then(CYAN), help)
-                .on_press(move |s: &mut State| toggle_preview(s, &path))
+                .on_press(move |s: &mut State, tx: &mut Tx| {
+                    tx.focus("browser", false);
+                    if !s.browser.picked.contains(&path) { s.browser.click(&path, Mods::default()); }
+                    toggle_preview(s, &path);
+                })
         }));
     if media {
         let from = e.path.clone();
@@ -554,8 +586,13 @@ pub(super) fn content(s: &State, window_h: f32, legacy: bool, width: f32) -> El 
             }))
             .child(kit::icon_button("auto-audition", icon::PLAY, [26.; 2], s.settings.auto_audition.then(|| accent_text(hex(0x39D980))),
                 if s.settings.auto_audition { "Audition on · Stop automatically previewing selections" } else { "Audition off · Automatically preview selected audio" })
-                .on_press(|s: &mut State, tx: &mut Tx| super::menus::pick(s, "auto-audition", tx))));
-    let panel = col().key("browser").w_full().h_full().gap(14.0).padding(14.0).fill(SIDE().alpha(0.72)).child(top);
+                .checked(s.settings.auto_audition)
+                .help("Audition: use Up and Down to preview samples as you browse.")
+                .on_press(|s: &mut State, tx: &mut Tx| {
+                    super::menus::pick(s, "auto-audition", tx);
+                    tx.focus("browser", false);
+                })));
+    let panel = col().key("browser").focusable(true).on_key_preview(media_key).w_full().h_full().gap(14.0).padding(14.0).fill(SIDE().alpha(0.72)).child(top);
     if !q.is_empty() {
         return panel.child(results(s, q));
     }
@@ -666,10 +703,20 @@ mod tests {
         s.browser.go(root.clone());
         s.settings.auto_audition = true;
         s.media.insert(Arc::new(daw_media::Clip::from_planes(boom.clone(), 48000, [vec![0.; 48000], vec![0.; 48000]])));
-        assert_eq!(finish_search(&mut s.browser, "boom").len(), 2);
+        let matches = finish_search(&mut s.browser, "boom");
+        assert_eq!(matches.len(), 2);
         let mut rt = crate::cursor::window(s);
         let mut t = 0.2;
         rt.frame(t);
+        crate::cursor::click_with(&mut rt, "browser-search", Mods::default(), &mut t);
+        for entry in matches.iter() {
+            rt.key(rune_ui::KeyEvent { key: rune_ui::Key::Down, mods: Mods::default() });
+            t += 0.1;
+            rt.frame(t);
+            assert_eq!(rt.state.browser.selected.as_ref(), Some(&entry.path));
+            assert_eq!(rt.state.browser.search.text, "boom");
+        }
+        rt.state.preview(None);
         crate::cursor::click_with(&mut rt, format!("entry-{}", boom.display()).as_str(), Mods::default(), &mut t);
         assert_eq!(rt.state.browser.search.text, "boom");
         assert_eq!(rt.state.browser.dir.as_ref(), Some(&root));
@@ -683,6 +730,40 @@ mod tests {
         assert_eq!(b.search.text, "", "the search clears");
         assert_eq!(b.dir.as_deref(), Some(root.join("Kicks").join("Deep").as_path()), "it goes to the file's folder");
         assert_eq!(b.selected.as_deref(), Some(boom.as_path()), "and picks the file there");
+    }
+
+    #[test]
+    fn browser_arrows_follow_selection_and_audition_only_when_enabled() {
+        use rune_ui::{Key, KeyEvent};
+        let mut s = State::new();
+        s.browser.dir = None;
+        s.browser.error = None;
+        s.browser.entries = ["folder", "kick.wav", "loop.mid", "cover.png", "snare.wav"].into_iter()
+            .map(|name| Entry { path: name.into(), name: name.into(), dir: name == "folder", size: 10 }).collect();
+        for path in ["kick.wav", "snare.wav"] {
+            s.media.insert(Arc::new(daw_media::Clip::from_planes(path, 48000, [vec![0.; 4800], vec![0.; 4800]])));
+        }
+        let mut rt = crate::cursor::window(s);
+        let mut time = 0.2;
+        let arrow = |rt: &mut rune_ui::Runtime<State>, key, time: &mut f64| {
+            rt.key(KeyEvent { key, mods: Mods::default() });
+            *time += 0.1;
+            rt.frame(*time);
+        };
+        crate::cursor::click_with(&mut rt, "entry-kick.wav", Mods::default(), &mut time);
+        arrow(&mut rt, Key::Down, &mut time);
+        assert_eq!(rt.state.browser.selected.as_deref(), Some(Path::new("loop.mid")));
+        assert!(rt.state.preview.is_none());
+        crate::cursor::click_with(&mut rt, "auto-audition", Mods::default(), &mut time);
+        for (key, path) in [(Key::Up, "kick.wav"), (Key::Down, "snare.wav"), (Key::Down, "snare.wav"), (Key::Up, "kick.wav")] {
+            arrow(&mut rt, key, &mut time);
+            assert_eq!(rt.state.browser.selected.as_deref(), Some(Path::new(path)));
+            assert!(rt.state.previewing(Path::new(path)));
+        }
+        crate::cursor::click_with(&mut rt, "auto-audition", Mods::default(), &mut time);
+        arrow(&mut rt, Key::Down, &mut time);
+        assert!(rt.state.preview.is_none());
+        assert_eq!(rt.state.browser.selected.as_deref(), Some(Path::new("loop.mid")));
     }
 
     #[test]
