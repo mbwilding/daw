@@ -1149,6 +1149,7 @@ pub struct Processor {
     shared: Arc<Shared>,
     sample_rate: f32,
     playing: bool,
+    chase_notes: bool,
     pos: i64,
     start_pos: i64,
     playhead: Playhead,
@@ -1287,6 +1288,7 @@ impl Processor {
             shared,
             sample_rate,
             playing: false,
+            chase_notes: false,
             pos: 0,
             start_pos: 0,
             playhead: Playhead::new(),
@@ -1458,6 +1460,9 @@ impl Processor {
     /// Set each instrument's controllers to their values at the playhead, so a jump into the
     /// middle of a bend or a held pedal plays as it would from the start.
     fn chase(&mut self) {
+        // Defer note-ons until the next nonempty playing segment. This also
+        // coalesces seeks and handles a loop wrap exactly at a block boundary.
+        self.chase_notes = self.playing;
         let pos = self.pos;
         for node in self.graph.nodes.iter_mut() {
             let before = &node.controllers[..node.controllers.partition_point(|e| e.frame < pos)];
@@ -2028,6 +2033,7 @@ impl Processor {
         let mix = &mut self.mix[offset * 2..(offset + n) * 2];
         for sum in &mut g.master_sum { sum[..n * 2].fill(0.0); }
         let (pos, end, fade, playing) = (self.pos, self.pos + moved, self.fade, self.playing);
+        let chase = playing && std::mem::take(&mut self.chase_notes);
         let heard = playing || self.scrub.on;
         {
             let input = (g.monitoring && self.in_ch > 0).then_some((&self.in_buf[..n * self.in_ch], self.in_ch));
@@ -2055,6 +2061,15 @@ impl Processor {
                 {
                     node.took.0 = 0;
                     return;
+                }
+                if chase && let Some(index) = &node.chase && node.events.capacity() != 0 {
+                    // Reserve room for the real events in this block, especially note-offs.
+                    let limit = node.events.capacity().saturating_sub(crate::graph::window(&node.midi, pos, end).len());
+                    index.emit(&node.midi, pos, |e| {
+                        if node.events.len() < limit {
+                            node.events.push(daw_host::Event { frame: 0, data: e.message, wide_cents: e.wide_cents });
+                        }
+                    });
                 }
                 let missed = sources(node, buf, heard, span, fade, input);
                 if missed > 0 {
@@ -2305,6 +2320,11 @@ impl Processor {
                     }
                 }
             } else if playing {
+                if chase && let Some(index) = &node.chase {
+                    index.emit(&node.midi, pos, |e| {
+                        let _ = self.midi_out.push(OutMidi::routed(port, clock, e.message, status(e.message[0])));
+                    });
+                }
                 for e in crate::graph::window(&node.midi, pos, end) {
                     let at = span.frame(e.frame as f64).min(n - 1) as i64;
                     let _ = self.midi_out.push(OutMidi::routed(port, clock + at, e.message, status(e.message[0])));

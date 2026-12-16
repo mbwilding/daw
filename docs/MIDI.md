@@ -1,5 +1,7 @@
 # MIDI editor
 
+Starting playback, resuming, seeking during playback or looping into a held note triggers it at the cursor with its original velocity and current pitch. The note ends at its scheduled time. The instrument starts a fresh attack. Moving the cursor while stopped stays silent.
+
 A new MIDI item opens in the piano roll, where a note added takes the length and velocity of the note last clicked or edited. In the piano roll Shift+Alt drag paints notes, Ctrl+Alt a straight line of them and Ctrl+Alt+Shift chords; a right drag boxes notes or CC points (Shift adds, Ctrl turns over, Alt sets the time selection too, Ctrl+Alt picks the notes it touches).
 
 The ruler shows project bars and the same secondary clock as the arranger. Right-click the ruler to choose **Secondary time unit**. Click to position the cursor, drag the cyan handle to jog, or drag across the ruler to set the loop and time selection. The cyan line follows playback through the notes and controller lanes. A gray line marks the edit position during playback. When zoomed in, the roll follows playback in pages or keeps the playhead centered using the arranger's **Center playhead** setting.

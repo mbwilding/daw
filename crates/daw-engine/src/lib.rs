@@ -4244,6 +4244,76 @@ mod stream_tests {
     }
 
     #[test]
+    fn seeking_into_a_midi_note_waits_for_play_and_retriggers_without_allocating() {
+        let mut p = Project { metronome: false, ..Default::default() };
+        let mut t = p.new_track();
+        t.fx.push(daw_core::FxSlot::instrument(daw_core::Instrument::Synthesizer(Default::default())));
+        let note = daw_core::Note { start: 1., length: 1., pitch: 69, velocity: 100, release_velocity: 0, id: 0, muted: false, channel: 0 };
+        t.items.push(daw_core::Item::midi(0., 4., vec![note]));
+        p.tracks.push(t);
+        let (mut engine, mut proc) = Engine::offline(&p, 48_000);
+        engine.sync(&p, |_| None);
+        engine.seek(0.75);
+        assert_eq!(peak(&run(&mut proc, 128)), 0.);
+        engine.play();
+        let mut audio = [0.; 4096];
+        assert_no_alloc::assert_no_alloc(|| proc.process(&mut audio, 2));
+        assert!(peak(&audio) > 0.05);
+        run(&mut proc, 48_000);
+        assert!(peak(&run(&mut proc, 256)) < 1e-5);
+        engine.seek(0.65);
+        assert_no_alloc::assert_no_alloc(|| proc.process(&mut audio, 2));
+        assert!(peak(&audio) > 0.05);
+    }
+
+    #[test]
+    fn held_note_restarts_after_pause_and_at_a_loop_block_boundary() {
+        let mut p = Project { metronome: false, looping: true, loop_range: (0.5, 0.51), ..Default::default() };
+        let mut t = p.new_track();
+        t.midi_out = Some(daw_core::MidiOut { port: "Synth".into(), channel: 0 });
+        let note = daw_core::Note { start: 0., length: 3., pitch: 64, velocity: 90, release_velocity: 0, id: 0, muted: false, channel: 0 };
+        t.items.push(daw_core::Item::midi(0., 4., vec![note]));
+        p.tracks.push(t);
+        let (mut engine, mut proc) = Engine::offline(&p, 48_000);
+        engine.midi_out = Some(midi_out::Sender::fake(vec!["Synth".into()]));
+        let mut ring = engine.midi_out_ring.take().unwrap();
+        engine.sync(&p, |_| None);
+        engine.seek(0.5);
+        engine.play();
+        run(&mut proc, 480);
+        run(&mut proc, 64);
+        engine.pause();
+        run(&mut proc, 64);
+        engine.play();
+        run(&mut proc, 64);
+        let starts: Vec<_> = std::iter::from_fn(|| ring.pop().ok()).filter(|e| e.message == [0x90, 64, 90]).map(|e| e.clock).collect();
+        assert_eq!(starts, [0, 480, 608]);
+    }
+
+    #[test]
+    fn midi_output_chases_once_and_keeps_the_scheduled_release() {
+        let mut p = Project { metronome: false, ..Default::default() };
+        let mut t = p.new_track();
+        t.midi_out = Some(daw_core::MidiOut { port: "Synth".into(), channel: 2 });
+        let note = daw_core::Note { start: 1., length: 1., pitch: 60, velocity: 97, release_velocity: 31, id: 0, muted: false, channel: 0 };
+        t.items.push(daw_core::Item::midi(0., 4., vec![note, daw_core::Note { pitch: 67, muted: true, ..note }]));
+        p.tracks.push(t);
+        for (from, expected) in [(0.5, 24_000), (0.75, 12_000), (1., 0)] {
+            let (mut engine, mut proc) = Engine::offline(&p, 48_000);
+            engine.midi_out = Some(midi_out::Sender::fake(vec!["Synth".into()]));
+            let mut ring = engine.midi_out_ring.take().unwrap();
+            engine.sync(&p, |_| None);
+            engine.seek(from);
+            engine.play();
+            run(&mut proc, 25_000);
+            let events: Vec<_> = std::iter::from_fn(|| ring.pop().ok()).filter(|e| e.message[0] & 0xf0 != 0xb0).map(|e| (e.clock, e.message)).collect();
+            let mut wanted = vec![(expected, [0x82, 60, 31])];
+            if from < 1. { wanted.insert(0, (0, [0x92, 60, 97])); }
+            assert_eq!(events, wanted, "start at {from}");
+        }
+    }
+
+    #[test]
     fn midi_items_play_through_the_track_instrument_and_stop_cleanly() {
         let mut p = Project { metronome: false, ..Default::default() };
         let mut t = p.new_track();

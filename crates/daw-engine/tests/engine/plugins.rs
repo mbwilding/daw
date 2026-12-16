@@ -206,6 +206,18 @@ fn an_instrument_plugin_plays_the_tracks_notes() {
     assert_eq!(at(1.25), 0.0, "silent after it");
     let first = out.as_chunks::<2>().0.iter().position(|f| f[0] != 0.0).unwrap();
     assert_eq!(first, 24_000, "it starts on the beat");
+
+    let (mut engine, mut proc) = Engine::offline(&project, 48_000);
+    engine.set_catalog(catalog);
+    engine.sync(&project, |_| None);
+    engine.seek(0.75);
+    engine.play();
+    let mut block = [0.; 1024];
+    assert_no_alloc::assert_no_alloc(|| proc.process(&mut block, 2));
+    assert!((block[1000] - at(0.75)).abs() < 1e-4, "the plugin receives the held note");
+    let mut tail = vec![0.; 24_000];
+    proc.process(&mut tail, 2);
+    assert_eq!(tail[23_998], 0., "the original note-off reaches the plugin");
 }
 
 #[test]

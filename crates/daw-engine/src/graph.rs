@@ -70,6 +70,69 @@ pub fn window(midi: &[MidiEvent], pos: i64, end: i64) -> &[MidiEvent] {
     &rest[..rest.partition_point(|e| e.frame < end)]
 }
 
+struct NoteSpan {
+    on: MidiEvent,
+    end: i64,
+    furthest_end: i64,
+}
+
+/// Built with the graph, never on the audio thread. Each controller lane
+/// stores indices into the sorted timeline so seeking needs no scratch buffer.
+pub(crate) struct NoteChase {
+    notes: Vec<NoteSpan>,
+    expression: Vec<Vec<usize>>,
+}
+
+impl NoteChase {
+    fn compile(midi: &mut [MidiEvent]) -> Option<Box<Self>> {
+        // Both ordinary and MPE clips emit each on/off pair together before
+        // sorting. Preserve the exact end even for overlapping unisons.
+        let mut notes = Vec::new();
+        for pair in midi.windows(2) {
+            let [on, off] = [pair[0], pair[1]];
+            if on.message[0] & 0xf0 != 0x90 { continue; }
+            debug_assert_eq!(off.message[..2], [on.message[0] - 0x10, on.message[1]]);
+            notes.push(NoteSpan { on, end: off.frame, furthest_end: off.frame });
+        }
+        midi.sort_by_key(MidiEvent::order);
+        if notes.is_empty() { return None; }
+        notes.sort_by_key(|n| n.on.frame);
+        let mut furthest = i64::MIN;
+        for n in &mut notes {
+            furthest = furthest.max(n.end);
+            n.furthest_end = furthest;
+        }
+        let mut lanes = std::collections::BTreeMap::<u8, Vec<usize>>::new();
+        for (i, event) in midi.iter().enumerate() {
+            let [status, key, _] = event.message;
+            if matches!(status & 0xf0, 0xd0 | 0xe0) || (status & 0xf0 == 0xb0 && key == 74) {
+                lanes.entry(status).or_default().push(i);
+            }
+        }
+        Some(Box::new(Self { notes, expression: lanes.into_values().collect() }))
+    }
+
+    pub(crate) fn emit(&self, midi: &[MidiEvent], pos: i64, mut send: impl FnMut(MidiEvent)) {
+        let end = self.notes.partition_point(|n| n.on.frame < pos);
+        let start = self.notes[..end].partition_point(|n| n.furthest_end <= pos);
+        let held = &self.notes[start..end];
+        if held.is_empty() { return; }
+        let channels = held.iter().filter(|n| n.end > pos).fold(0u16, |mask, n| mask | (1 << (n.on.message[0] & 15)));
+        for lane in &self.expression {
+            let i = lane.partition_point(|&i| midi[i].frame < pos);
+            if i > 0 {
+                let event = midi[lane[i - 1]];
+                if channels & (1 << (event.message[0] & 15)) != 0 {
+                    send(MidiEvent { frame: pos, ..event });
+                }
+            }
+        }
+        for note in held.iter().filter(|n| n.end > pos) {
+            send(MidiEvent { frame: pos, ..note.on });
+        }
+    }
+}
+
 /// How finely an expression curve is sent between its points, in beats.
 const EXPRESSION_STEP: f64 = 1.0 / 64.0;
 
@@ -189,6 +252,7 @@ pub struct Node {
     pub mono: bool,
     /// The track's notes and controllers in time order, offs before ons at the same frame.
     pub midi: Vec<MidiEvent>,
+    pub(crate) chase: Option<Box<NoteChase>>,
     /// The controllers in `midi`, for an instrument to catch up on after a jump.
     pub controllers: Vec<MidiEvent>,
     /// Where the graph this one replaces had the track, set by the engine.
@@ -2016,8 +2080,8 @@ pub fn compile(project: &Project, sample_rate: f64, generation: u64, clips: &dyn
                     controllers(i, &tempo, &frames, &mut midi);
                 }
                 mpe(heard.iter().map(|h| h.item.as_ref()), &tempo, &frames, &mut midi);
-                midi.sort_by_key(MidiEvent::order);
             }
+            let chase = NoteChase::compile(&mut midi);
             let controllers = if instruments { midi.iter().filter(|e| e.is_controller()).copied().collect() } else { Vec::new() };
             let live = t.input.midi_filter().filter(|_| t.armed && (plays || t.midi_out.is_some() || sends_midi));
             let input = t.input.audio().filter(|_| t.armed && t.monitor && !plays).map(|(c, stereo)| (c, stereo.then_some(c + 1)));
@@ -2069,7 +2133,7 @@ pub fn compile(project: &Project, sample_rate: f64, generation: u64, clips: &dyn
                 VcaLead { volume_db: l.volume_db, pan: l.pan, auto: autos(l, &[]), pre_fx: daw_core::group::vca_pre_fx(&project.tracks, &project.groups, slot, j) }
             }).collect();
             let stage = t.stage(project.pan_law);
-            (rank[slot], Node { track: t.id, slot, gain: vca_stage(stage, &leads[slot], &project.tracks, &project.groups, slot).gains(), feeding: feeding[slot], vca, parent, to_master, audible: audible[slot], can_rest_source, idle: Default::default(), items, clicks, input, mono: t.mono, midi, controllers, prev: None, live, out: None, fx, wet, quiet, compensates, over, flow, stage, auto, sends, events: Vec::with_capacity(if has_plugins || instruments || sends_midi || hears || t.fx.iter().any(|s| s.modulation.hears_notes()) { EVENTS } else { 0 }), sent: Vec::new(), sent_sysex: Vec::new(), passes_midi: false, faded: None, took: (0, 0), source_delay: None, out_delay: None, cost: 0, compensation: 0, input_latency: 0, stage_inputs: Vec::new(), latency: 0, keys, hw, outs, parent_chans, voices: Vec::new() })
+            (rank[slot], Node { track: t.id, slot, gain: vca_stage(stage, &leads[slot], &project.tracks, &project.groups, slot).gains(), feeding: feeding[slot], vca, parent, to_master, audible: audible[slot], can_rest_source, idle: Default::default(), items, clicks, input, mono: t.mono, midi, chase, controllers, prev: None, live, out: None, fx, wet, quiet, compensates, over, flow, stage, auto, sends, events: Vec::with_capacity(if has_plugins || instruments || sends_midi || hears || t.fx.iter().any(|s| s.modulation.hears_notes()) { EVENTS } else { 0 }), sent: Vec::new(), sent_sysex: Vec::new(), passes_midi: false, faded: None, took: (0, 0), source_delay: None, out_delay: None, cost: 0, compensation: 0, input_latency: 0, stage_inputs: Vec::new(), latency: 0, keys, hw, outs, parent_chans, voices: Vec::new() })
         })
         .collect();
     nodes.sort_by_key(|n| n.0);
@@ -2327,6 +2391,30 @@ mod tests {
         let (notes, expr) = item.expression_mut().unwrap();
         daw_core::expression::set_curve(notes, expr, 0, daw_core::Expr::Pitch, vec![daw_core::ExprPoint { shape: Default::default(), at: 0., value: bend, tension: 0. }]).unwrap();
         item
+    }
+
+    #[test]
+    fn chase_restarts_only_held_voices_with_current_member_expression() {
+        let mut p = Project::default();
+        let mut t = p.new_track();
+        t.midi_out = Some(daw_core::MidiOut { port: "out".into(), channel: 0 });
+        t.items = vec![bent_clip(0., 60, 60.), bent_clip(0.25, 67, -3.)];
+        p.tracks.push(t);
+        let g = compile(&p, 48_000., 1, &|_| None, &mut |_, _, _| None);
+        let n = &g.nodes[0];
+        let events = |pos| {
+            let mut events = Vec::with_capacity(16);
+            assert_no_alloc::assert_no_alloc(|| n.chase.as_ref().unwrap().emit(&n.midi, pos, |e| events.push(e)));
+            events
+        };
+        assert!(events(0).is_empty());
+        assert_eq!(events(12000).last(), Some(&MidiEvent::note_on(12000, 1, 60, 100)));
+        let chord = events(24000);
+        assert!(chord.contains(&MidiEvent::expression(24000, 1, daw_core::Expr::Pitch, 60.)));
+        assert!(chord.contains(&MidiEvent::expression(24000, 2, daw_core::Expr::Pitch, -3.)));
+        assert_eq!(chord.iter().filter(|e| !e.is_controller()).count(), 2);
+        assert!(events(48000).iter().all(|e| e.message[0] & 15 == 2));
+        assert!(events(60000).is_empty());
     }
 
     #[test]
