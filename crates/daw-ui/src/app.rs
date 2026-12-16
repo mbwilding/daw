@@ -506,10 +506,20 @@ pub enum Wheel {
 const NOTCH: f32 = 60.0;
 
 impl Wheel {
+    /// The track headers and piano keyboard use Ctrl+wheel for vertical zoom.
+    pub fn panel_resize(e: &rune_ui::WheelEvent) -> Option<Wheel> {
+        let mouse = !e.precise && !e.touch && (e.notch || !cfg!(windows));
+        (mouse && (e.mods.ctrl || e.mods.cmd)).then(|| Wheel::Taller((e.unrouted_dy.unwrap_or(e.dy) * 0.002).exp()))
+    }
+
+    pub fn panel_magnify(e: &rune_ui::MagnifyEvent, mods: rune_ui::Mods) -> Option<Wheel> {
+        if e.wheel && (mods.ctrl || mods.cmd) { Self::of_ctrl_notch(e.delta, true) } else { None }
+    }
+
     /// Resolve physical mouse notches the same way over both timeline editors.
     /// Shift can reroute a vertical wheel to X. A real horizontal wheel has
     /// no original Y delta and must keep panning.
-    pub fn timeline(e: &rune_ui::WheelEvent, trackpad: bool, ruler: bool, wheel_zooms_time: bool) -> Wheel {
+    pub fn timeline(e: &rune_ui::WheelEvent, trackpad: bool, ruler: bool, wheel_scrolls_tracks: bool) -> Wheel {
         let dy = e.unrouted_dy.unwrap_or(e.dy);
         let horizontal = e.unrouted_dy.is_none() && e.dx.abs() > dy.abs();
         let ctrl = e.mods.ctrl || e.mods.cmd;
@@ -517,7 +527,7 @@ impl Wheel {
             if horizontal && e.mods.alt && !e.mods.shift {
                 return Wheel::ZoomAcross((-e.dx * 0.004).exp());
             }
-            if !horizontal && !e.mods.alt && !wheel_zooms_time {
+            if !horizontal && !e.mods.alt && wheel_scrolls_tracks {
                 if e.mods.shift { return Wheel::ZoomAcross((-dy * 0.004).exp()); }
                 if !ruler { return Wheel::Down(-dy); }
             }
@@ -525,15 +535,15 @@ impl Wheel {
         Self::of(e.dx, dy, e.mods, trackpad, ruler)
     }
 
-    /// Wheel defaults. Ctrl (Cmd) changes track height, Alt or Shift scrolls
-    /// horizontally, and Ctrl+Alt scrolls vertically. A horizontal wheel also
+    /// Wheel defaults. Ctrl (Cmd) scrolls vertically, Alt or Shift scrolls
+    /// horizontally, and Ctrl+Alt adjusts height. A horizontal wheel also
     /// scrolls horizontally. Precise input scrolls except over the ruler, where
     /// it zooms. Ctrl zooms and Ctrl+Alt adjusts track height on a trackpad.
     pub fn of(dx: f32, dy: f32, mods: rune_ui::Mods, precise: bool, ruler: bool) -> Wheel {
         let ctrl = mods.cmd || mods.ctrl;
         if ctrl && mods.alt && precise {
             Wheel::Taller((dy * 0.002).exp())
-        } else if ctrl && mods.alt {
+        } else if ctrl && !precise && !mods.alt && !mods.shift {
             Wheel::Down(-dy)
         } else if ctrl && precise {
             Wheel::ZoomAcross((-dy * 0.004).exp())
@@ -552,17 +562,17 @@ impl Wheel {
 
     /// What Ctrl and a mouse wheel do, which arrive as a magnify `delta` of whole notches
     /// (`1.2^notches - 1`), or `None` for a pinch.
-    pub fn of_ctrl_notch(delta: f32, alt: bool) -> Option<Wheel> {
+    pub fn of_ctrl_notch(delta: f32, resize: bool) -> Option<Wheel> {
         let notches = (1.0 + delta).max(1e-6).ln() / 1.2f32.ln();
         let whole = notches.round();
-        ((notches - whole).abs() < 0.02 && whole != 0.0).then(|| if alt { Wheel::Down(-whole * NOTCH) } else { Wheel::Taller(1.15f32.powf(whole)) })
+        ((notches - whole).abs() < 0.02 && whole != 0.0).then(|| if resize { Wheel::Taller(1.15f32.powf(whole)) } else { Wheel::Down(-whole * NOTCH) })
     }
 
     /// What Ctrl held with a wheel does when it arrives as a magnify `delta`: whole notches from
     /// a mouse wheel, or a trackpad's swipe (`dy / 200`), with the other modifiers as the
     /// wheel's.
     pub fn of_ctrl_magnify(delta: f32, mods: rune_ui::Mods) -> Option<Wheel> {
-        Wheel::of_ctrl_notch(delta, mods.alt).or_else(|| (delta != 0.0).then(|| Wheel::of(0.0, delta * 200.0, rune_ui::Mods { ctrl: true, ..mods }, true, false)))
+        Wheel::of_ctrl_notch(delta, mods.alt || mods.shift).or_else(|| (delta != 0.0).then(|| Wheel::of(0.0, delta * 200.0, rune_ui::Mods { ctrl: true, ..mods }, true, false)))
     }
 }
 
@@ -588,13 +598,13 @@ mod wheel_tests {
         let ctrl = Mods { ctrl: true, cmd: true, ..none };
         let alt = Mods { alt: true, ..none };
         assert!(matches!(Wheel::of(0.0, 120.0, none, false, false), Wheel::ZoomAcross(f) if f < 1.0), "forward zooms in");
-        assert!(matches!(Wheel::of(0.0, 120.0, ctrl, false, false), Wheel::Taller(f) if f > 1.0), "Ctrl makes the tracks taller");
+        assert!(matches!(Wheel::of(0.0, 120.0, Mods { alt: true, ..ctrl }, false, false), Wheel::Taller(f) if f > 1.0), "Ctrl+Alt makes the tracks taller");
         assert_eq!(Wheel::of(0.0, 120.0, alt, false, false), Wheel::Across(-120.0));
-        assert_eq!(Wheel::of(0.0, 120.0, Mods { alt: true, ..ctrl }, false, false), Wheel::Down(-120.0));
+        assert_eq!(Wheel::of(0.0, 120.0, ctrl, false, false), Wheel::Down(-120.0));
         assert_eq!(Wheel::of(-50.0, 3.0, none, true, false), Wheel::Across(50.0));
         assert_eq!(Wheel::of(0.0, 30.0, none, true, false), Wheel::List, "a trackpad swipe scrolls the list");
-        assert!(matches!(Wheel::of_ctrl_notch(0.2, false), Some(Wheel::Taller(f)) if f > 1.0));
-        assert_eq!(Wheel::of_ctrl_notch(1.0 / 1.2 - 1.0, true), Some(Wheel::Down(super::NOTCH)));
+        assert!(matches!(Wheel::of_ctrl_magnify(0.2, Mods { alt: true, ..ctrl }), Some(Wheel::Taller(f)) if f > 1.0));
+        assert_eq!(Wheel::of_ctrl_magnify(1.0 / 1.2 - 1.0, ctrl), Some(Wheel::Down(super::NOTCH)));
         assert_eq!(Wheel::of_ctrl_notch(0.05, false), None, "a pinch zooms");
         assert!(matches!(Wheel::of_ctrl_magnify(0.05, ctrl), Some(Wheel::ZoomAcross(f)) if f < 1.0), "Ctrl and a trackpad swipe zoom in across, as a pinch does");
         assert!(matches!(Wheel::of_ctrl_magnify(-0.05, ctrl), Some(Wheel::ZoomAcross(f)) if f > 1.0));

@@ -10,10 +10,15 @@ Use **Preferences > Mouse modifiers** to customize clicks and drags. Ctrl means 
 
 | Input | Default behavior over the arranger and MIDI editor |
 | --- | --- |
-| Wheel | Scroll vertically through tracks or MIDI rows |
-| Shift+wheel | Zoom in time at the pointer |
+| Wheel | Zoom in time at the pointer |
+| Ctrl+wheel | Scroll vertically through tracks or MIDI rows |
 | Alt+wheel | Scroll horizontally |
-| Ctrl+wheel | Adjust track height or MIDI row height |
+| Ctrl+Alt+wheel | Adjust track height or MIDI row height |
+| Ctrl+Shift+wheel | Adjust selected track heights in the arranger |
+| Wheel over the left track controls | Scroll tracks vertically |
+| Ctrl+wheel over the left track controls | Resize tracks |
+| Wheel over the piano keys | Scroll pitches vertically |
+| Ctrl+wheel over the piano keys | Resize MIDI rows |
 | Wheel over the ruler | Zoom in time |
 | Trackpad | Scroll in the direction of the gesture |
 | Ctrl+trackpad | Zoom in time |

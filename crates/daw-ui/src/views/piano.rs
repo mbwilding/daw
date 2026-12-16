@@ -2443,10 +2443,10 @@ fn keys_drag(s: &mut State, d: &mut Drag) {
 fn wheel(s: &mut State, e: WheelEvent, at: Option<f64>, tx: &mut Tx) -> bool {
     use crate::app::Wheel;
     let trackpad = e.precise || (cfg!(windows) && !e.notch && !e.touch);
-    if s.settings.wheel_zooms_time && e.mods.shift && !trackpad && !s.piano.selected.is_empty() {
+    if !s.settings.wheel_scrolls_tracks && e.mods.shift && !e.mods.ctrl && !e.mods.cmd && !e.mods.alt && !trackpad && !s.piano.selected.is_empty() {
         s.wheel_velocity(e.ticks.unwrap_or(e.unrouted_dy.unwrap_or(e.dy) / 40.0));
     } else {
-        match Wheel::timeline(&e, trackpad, false, s.settings.wheel_zooms_time) {
+        match Wheel::timeline(&e, trackpad, false, s.settings.wheel_scrolls_tracks) {
             Wheel::List => {
                 scroll_rows(s, e.dy);
             }
@@ -2496,9 +2496,10 @@ fn scroll_rows(s: &mut State, dy: f32) {
     let Some((_, item)) = target(s) else { return };
     let f = frame(s, item, s.lives.piano_size.get());
     let max = f.count.saturating_sub(f.rows);
-    let by = s.piano.row_remainder - dy / f.row;
-    let first = (f.first as f32 + by.trunc()).clamp(0.0, max as f32) as usize;
-    s.piano.row_remainder = if first == 0 && by < 0.0 || first == max && by > 0.0 { 0.0 } else { by.fract() };
+    // Round the absolute position so reversing a fractional scroll returns to the same pitch.
+    let position = (f.first as f32 + s.piano.row_remainder - dy / f.row).clamp(0.0, max as f32);
+    let first = position.round() as usize;
+    s.piano.row_remainder = position - first as f32;
     set_top(s, f.all, max, first);
 }
 
@@ -2543,7 +2544,21 @@ fn roll_bar(s: &State, f: &Frame, length: f32, vertical: bool) -> El {
         })
 }
 
+fn key_magnify(s: &mut State, e: rune_ui::MagnifyEvent, tx: &mut Tx) -> bool {
+    if let Some(resize) = crate::app::Wheel::panel_magnify(&e, tx.mods()) {
+        piano_wheel(s, resize, None);
+        tx.instant();
+        return true;
+    }
+    magnify(s, e, None, tx)
+}
+
 fn key_wheel(s: &mut State, e: WheelEvent, tx: &mut Tx) -> bool {
+    if let Some(resize) = crate::app::Wheel::panel_resize(&e) {
+        piano_wheel(s, resize, None);
+        tx.instant();
+        return true;
+    }
     if e.mods.ctrl || e.mods.cmd || e.mods.alt || e.mods.shift || e.dx.abs() > e.dy.abs() {
         return wheel(s, e, None, tx);
     }
@@ -2964,9 +2979,9 @@ pub fn view(s: &State) -> El {
     let lane = row()
         .grow(1.0)
         .min_h(0.0)
-        .child(keyboard(&f, h, s.piano.key, s.project.key, &super::midi_extras::row_names(s, r.track, f.shown()), s.settings.midi_view.key_names).children(f.shown().find(|&(_, p)| p == s.piano.pitch_cursor).map(|(k, _)| el().key("pitch-cursor").absolute(0.0, k as f32 * f.row).size(4.0, f.row).fill(AMBER()))).cursor(Cursor::Pointer).on_drag(|s: &mut State, d: &mut Drag, _| keys_drag(s, d)).on_wheel(key_wheel))
+        .child(keyboard(&f, h, s.piano.key, s.project.key, &super::midi_extras::row_names(s, r.track, f.shown()), s.settings.midi_view.key_names).children(f.shown().find(|&(_, p)| p == s.piano.pitch_cursor).map(|(k, _)| el().key("pitch-cursor").absolute(0.0, k as f32 * f.row).size(4.0, f.row).fill(AMBER()))).cursor(Cursor::Pointer).on_drag(|s: &mut State, d: &mut Drag, _| keys_drag(s, d)).on_wheel(key_wheel).on_magnify(key_magnify))
         .child(grid)
-        .child(roll_bar(s, &f, h, true).on_wheel(key_wheel));
+        .child(roll_bar(s, &f, h, true).on_wheel(key_wheel).on_magnify(key_magnify));
     let strip = match s.piano.lane {
         Lane::Velocity => el().key("piano-vel").grow(1.0).h_full().min_w(0.0).cursor(Cursor::ResizeNs).child(canvas(velocities(s, item, shown, selected, w)).absolute(0.0, 0.0).size(w, LANE_H)).on_drag(|s: &mut State, d: &mut Drag, _| velocity_drag(s, d)),
         Lane::Cc(n) => {
@@ -3374,18 +3389,26 @@ mod tests {
         let all = shown(&s);
         let mut tx = Tx::default();
         let notch = || WheelEvent::new(0., 120.).notch(true);
+        s.settings.wheel_scrolls_tracks = true;
         wheel(&mut s, notch(), Some(0.75), &mut tx);
         assert_eq!(shown(&s), all);
         wheel(&mut s, notch().mods(crate::cursor::mods(false, false, true)), Some(0.75), &mut tx);
         assert!(shown(&s) < all, "Shift+wheel zooms even with notes selected");
         assert_eq!(velocity(&s), original);
-        s.settings.wheel_zooms_time = true;
+        s.settings.wheel_scrolls_tracks = false;
         let zoomed = shown(&s);
         wheel(&mut s, notch(), Some(0.75), &mut tx);
         assert!(shown(&s) < zoomed);
         let rows = s.piano.row_h;
-        piano_wheel(&mut s, Wheel::of(0.0, 120.0, rune_ui::Mods { cmd: true, ctrl: true, ..Default::default() }, false, false), None);
-        assert!(s.piano.row_h > rows, "Ctrl makes the rows taller");
+        let ctrl = crate::cursor::mods(true, false, false);
+        s.piano.low = 50;
+        wheel(&mut s, notch().mods(ctrl), Some(0.75), &mut tx);
+        assert!(s.piano.low > 50);
+        assert_eq!(s.piano.row_h, rows);
+        key_wheel(&mut s, WheelEvent::new(0., -120.).notch(true), &mut tx);
+        assert_eq!(s.piano.low, 50);
+        key_wheel(&mut s, notch().mods(ctrl), &mut tx);
+        assert!(s.piano.row_h > rows, "Ctrl over the keyboard makes the rows taller");
         assert!(matches!(Wheel::of(0.0, 30.0, Default::default(), true, false), Wheel::List), "a trackpad swipe scrolls");
     }
 

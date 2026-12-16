@@ -2480,7 +2480,7 @@ pub fn run(s: &mut State, cmd: Cmd) -> Ran {
             s.save_settings();
         }
         Cmd::WheelScrollsTracks => {
-            s.settings.wheel_zooms_time ^= true;
+            s.settings.wheel_scrolls_tracks ^= true;
             s.save_settings();
         }
         Cmd::HideAdjustCursor => {

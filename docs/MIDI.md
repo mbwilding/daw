@@ -6,7 +6,9 @@ A new MIDI item opens in the piano roll, where a note added takes the length and
 
 In a CC lane a drag moves the point under it, draws where there's none (editing the picked points when some are), and drags a segment's ends up or down; Ctrl draws ignoring the pick, Alt deletes, Shift inserts a point, Ctrl+Shift ramps a line, Alt on a segment bends it, and a double click resets a point or adds one. Ctrl-click (⌘ on macOS) a track's header or mixer strip to select several tracks, Shift-click for a run of them: muting, soloing, arming or monitoring one of them does them all, and moving one's fader or pan moves the others by as much.
 
-In the arranger and MIDI piano roll, the mouse wheel scrolls vertically. **Shift+wheel** zooms time around the pointer, even over selected notes. Over the arranger ruler, plain wheel also zooms. Turn off **Mouse wheel scrolls tracks and MIDI rows** in Settings for plain-wheel timeline zoom. In that mode Shift+wheel adjusts selected note velocities. Ctrl adjusts all track heights and Ctrl+Shift adjusts selected tracks. Alt scrolls horizontally, Ctrl+Alt scrolls vertically, and Alt+Shift scrolls a page at a time. A horizontal wheel scrolls across, or zooms with Alt. Swipe on the trackpad to scroll and pinch to zoom.
+In the arranger and MIDI piano roll, the wheel zooms time around the pointer. **Ctrl+wheel** scrolls vertically and **Alt+wheel** scrolls horizontally. Over the piano keys, the wheel scrolls pitches and **Ctrl+wheel** resizes rows. **Ctrl+Alt+wheel** adjusts track or MIDI row height. In the arranger, Ctrl+Shift resizes selected tracks and Alt+Shift scrolls a page at a time. In the piano roll, Shift+wheel adjusts selected note velocities. Swipe on the trackpad to scroll and pinch to zoom.
+
+To scroll tracks or MIDI rows with the wheel alone, enable **Mouse wheel scrolls tracks and MIDI rows** in Settings. Shift+wheel then zooms even over selected notes. The ruler always zooms with the wheel.
 
 ## MIDI names, text and lyrics
 

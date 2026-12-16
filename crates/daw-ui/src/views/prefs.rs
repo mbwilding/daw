@@ -267,7 +267,7 @@ fn mouse(s: &State) -> Vec<Row> {
     let mut rows = vec![
         Row::Group("Faders and knobs"),
         toggle("wheel-adjusts", "Adjust volume, pan and effect controls with the mouse wheel or trackpad", s.settings.wheel_adjusts),
-        toggle("wheel-scrolls-tracks", "Mouse wheel scrolls tracks and MIDI rows, Shift+wheel zooms", !s.settings.wheel_zooms_time),
+        toggle("wheel-scrolls-tracks", "Mouse wheel scrolls tracks and MIDI rows, Shift+wheel zooms", s.settings.wheel_scrolls_tracks),
         toggle("hide-adjust-cursor", "Hide and hold the pointer while dragging faders and knobs", !s.settings.show_adjust_cursor),
     ];
     rows.extend(PLACES
@@ -1225,7 +1225,7 @@ mod tests {
             metronome => "metronome", model_folders => "amp model folder", recent_max => "recent projects",
             macros => "macros", keys => "keys", triggers => "bindings", mouse => "mouse modifiers",
             wheel_adjusts => "mouse wheel", show_adjust_cursor => "hide pointer", fx_locks => "preset output",
-            wheel_zooms_time => "mouse wheel scrolls tracks",
+            wheel_scrolls_tracks => "mouse wheel scrolls tracks",
             mixer_top_level => "mixer top level", master_left => "mixer master left", mixer_center => "mixer center", scroll_master => "pin master", hide_performance => "pin right panel", mixer_routing => "mixer routing",
             midi_view => "midi velocity handles", no_item_grouping => "enable grouping", media_match => "razor grouping",
             transients => "transient detection", dynamic_split => "dynamic split", clock => "secondary time unit",
@@ -1515,13 +1515,13 @@ mod tests {
     #[test]
     fn search_toggles_arranger_wheel_without_enabling_dials() {
         let mut s = State::new();
-        assert!(!s.settings.wheel_zooms_time);
+        assert!(!s.settings.wheel_scrolls_tracks);
         menus::pick(&mut s, "settings-search", &mut Tx::default());
         s.settings_search.as_mut().unwrap().query = TextEdit::new("arranger wheel zoom");
         let mut rt = crate::cursor::window(s);
         let mut t = 0.2;
         crate::cursor::click_with(&mut rt, "pref-wheel-scrolls-tracks", Default::default(), &mut t);
-        assert!(rt.state.settings.wheel_zooms_time);
+        assert!(rt.state.settings.wheel_scrolls_tracks);
         assert!(!rt.state.settings.wheel_adjusts);
     }
 

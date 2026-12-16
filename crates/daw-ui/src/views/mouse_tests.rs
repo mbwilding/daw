@@ -676,7 +676,6 @@ fn a_stopped_drag_keeps_the_playhead_under_the_mouse_while_the_scrub_catches_up(
 #[test]
 fn the_wheel_zooms_around_the_bar_under_the_mouse() {
     let (mut rt, id, _) = setup();
-    rt.state.settings.wheel_zooms_time = true;
     let mut clock = 1.0;
     rt.update(|s, _| s.show_bars(0.0, 32.0));
     settle(&mut rt, &mut clock);

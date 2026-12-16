@@ -82,7 +82,7 @@ The test runs at 44.1 kHz with 128, 256, 512 and 1,024 frames. To compare a ligh
 - [x] Stabilize clip and master/folder preview positions and visibility while zooming, including MIDI at viewport edges.
 - [x] Distinguish process CPU from audio deadlines, verify the toolbar and Performance panel across threads and buffering modes.
 - [x] Add the expanded tuner as an insertable built-in effect. Reuse the detector and display, pass audio through unchanged and keep the transport tuner independent.
-- [x] Scroll tracks with the wheel by default, support wheel modifiers, and offer plain-wheel timeline zoom as a searchable option.
+- [x] Offer vertical scrolling with the wheel alone as a searchable option.
 - [x] Reduce UI stalls while preparing large projects.
 - [x] Add a new-files-only plugin scan. Group scan commands in one menu across the FX picker, settings and plugin status.
 - [x] Reveal scrollbars on hover and during drags without changing layout or wheel behavior.
@@ -168,7 +168,7 @@ The test runs at 44.1 kHz with 128, 256, 512 and 1,024 frames. To compare a ligh
 - [x] Fit floating FX windows to native plugin editors, keep oversized controls reachable and check built-in editor sizing.
 - [x] Add a focused-effect toolbar for presets, parameter actions, routing, mix and bypass. Add a hover-highlighted remove control and a draggable mix percentage for blended nodes.
 - [x] Share compact caption buttons across all DAW windows.
-- [x] Zoom the arranger and MIDI editor under the pointer with Shift+wheel while plain wheel scrolls tracks and Alt+wheel scrolls horizontally.
+- [x] Zoom the arranger and MIDI editor under the pointer with the wheel, scroll vertically with Ctrl+wheel and horizontally with Alt+wheel.
 - [x] Move Monitor FX to the audio toolbar and identify active output pairs.
 - [x] Remember master output pairs per device and show compact custom names without an Out prefix.
 - [x] Add content-only fullscreen for floating panels including video.

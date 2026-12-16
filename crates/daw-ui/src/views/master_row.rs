@@ -165,15 +165,15 @@ mod tests {
         let mut rt = crate::cursor::window(s);
         let (x, y) = crate::cursor::middle(&rt, "master-lane");
         let before = rt.state.bars;
-        rt.wheel_event(WheelEvent::new(0., -120.).at(x, y).notch(true));
+        rt.wheel_event(WheelEvent::new(0., -120.).at(x, y).mods(crate::cursor::mods(true, false, false)).notch(true));
         rt.frame(0.05);
         assert!(rt.state.lives.rows_y.get() > 0.);
         assert_eq!(rt.state.bars, before);
-        rt.wheel_event(WheelEvent::new(0., 120.).at(x, y).notch(true));
+        rt.wheel_event(WheelEvent::new(0., 120.).at(x, y).mods(crate::cursor::mods(true, false, false)).notch(true));
         rt.frame(0.1);
         assert!(rt.state.lives.rows_y.get() < 1.);
         let anchor = rt.state.view + before as f64 * 0.5;
-        rt.wheel_event(WheelEvent::new(0., 120.).at(x, y).mods(crate::cursor::mods(false, false, true)).notch(true));
+        rt.wheel_event(WheelEvent::new(0., 120.).at(x, y).notch(true));
         rt.frame(0.2);
         assert!(rt.state.bars < before);
         assert!((rt.state.view + rt.state.bars as f64 * 0.5 - anchor).abs() < 0.05);

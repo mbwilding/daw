@@ -217,7 +217,7 @@ fn wheel(s: &mut State, e: WheelEvent, tx: &mut Tx, ruler: bool) -> bool {
     let gesture = if !ctrl && e.mods.alt && e.mods.shift && !trackpad && dy != 0.0 {
         Wheel::Down(-dy.signum() * s.lives.rows_h.get())
     } else {
-        Wheel::timeline(&e, trackpad, ruler, s.settings.wheel_zooms_time)
+        Wheel::timeline(&e, trackpad, ruler, s.settings.wheel_scrolls_tracks)
     };
     let handled = apply_wheel(s, e.x, gesture, e.mods, tx);
     if handled {
@@ -261,9 +261,23 @@ fn magnify(s: &mut State, e: MagnifyEvent, tx: &mut Tx) -> bool {
     true
 }
 
-/// Over the controls the wheel navigates the track list. Keep modified and
-/// horizontal gestures consistent with the timeline.
+/// Windows may deliver a physical Ctrl+wheel as a magnify event.
+fn panel_magnify(s: &mut State, mut e: MagnifyEvent, tx: &mut Tx) -> bool {
+    let mods = tx.mods();
+    if let Some(resize) = crate::app::Wheel::panel_magnify(&e, mods) {
+        tx.instant();
+        return apply_wheel(s, 0.0, resize, mods, tx);
+    }
+    e.x = 0.0;
+    magnify(s, e, tx)
+}
+
+/// Over track controls the wheel scrolls the list and Ctrl resizes tracks.
 fn panel_wheel(s: &mut State, mut e: WheelEvent, tx: &mut Tx) -> bool {
+    if let Some(resize) = crate::app::Wheel::panel_resize(&e) {
+        tx.instant();
+        return apply_wheel(s, 0.0, resize, e.mods, tx);
+    }
     if !e.mods.ctrl && !e.mods.cmd && !e.mods.shift && !e.mods.alt && e.dy.abs() >= e.dx.abs() {
         tx.instant();
         return s.wheel(0.0, crate::app::Wheel::Down(-e.dy), tx);
@@ -282,7 +296,8 @@ pub(super) fn pinned_navigation(panel: El) -> El {
         wheel(s, e, tx, false) || s.wheel(0., crate::app::Wheel::Down(-dy), tx)
     })
     .on_magnify(|s: &mut State, mut e: MagnifyEvent, tx: &mut Tx| {
-        e.x = (e.x - s.track_panel_width()).max(0.);
+        if e.x < s.track_panel_width() { return panel_magnify(s, e, tx); }
+        e.x -= s.track_panel_width();
         magnify(s, e, tx)
     })
     .on_smart_magnify(|s: &mut State, _, _, tx: &mut Tx| fit(s, tx))
@@ -512,7 +527,7 @@ fn selection_x(s: &State) -> Option<(f32, f32)> {
 fn ruler(s: &State, lane: f32) -> El {
     let p = &s.project;
     let bars = s.bars;
-    let ruler = el().key("ruler").grow(1.0).h(header_h(s)).clip_rounded(0.0).fill(SIDE().alpha(0.6)).role("slider").label("Timeline: right click to set tempo or time signature (Shift ignores snap), click to move the cursor, drag to set loop points, drag the loop's edges or bar to change it, wheel or pinch to zoom, Ctrl-wheel to resize tracks, Alt-wheel to scroll across, Ctrl-Alt-wheel to scroll vertically. Above it, the region and marker lanes: drag to scroll, Shift adds a marker, Alt draws a region");
+    let ruler = el().key("ruler").grow(1.0).h(header_h(s)).clip_rounded(0.0).fill(SIDE().alpha(0.6)).role("slider").label("Timeline: right click to set tempo or time signature (Shift ignores snap), click to move the cursor, drag to set loop points, drag the loop's edges or bar to change it, wheel or pinch to zoom, Ctrl-wheel to scroll vertically, Alt-wheel to scroll across, Ctrl-Alt-wheel to resize tracks. Above it, the region and marker lanes: drag to scroll, Shift adds a marker, Alt draws a region");
     let mut r = exact(el().absolute(0., 0.).size(lane + s.lives.follow_pad.get(), header_h(s)).live_offset(&s.lives.follow_offset));
     for k in 1..(3 + marker_lanes(s)) {
         r = r.child(el().absolute(0.0, k as f32 * RULER_LANE - 0.5).w_full().h(1.0).fill(fg(0.05)));
@@ -1206,10 +1221,7 @@ fn header(s: &State, t: &Track, info: RowInfo, indent: f32) -> El {
         .pl(indent)
         .fill(SIDE())
         .on_wheel(panel_wheel)
-        .on_magnify(|s: &mut State, mut e: MagnifyEvent, tx: &mut Tx| {
-            e.x = 0.0;
-            magnify(s, e, tx)
-        })
+        .on_magnify(panel_magnify)
         .child(row().key(format!("track-panel-{}", id.0)).w(panel).h_full()
         .fill(if selected { PANEL().mix(color, 0.14) } else if s.settings.tint.track_panel && t.color.is_some() { PANEL().mix(color, 0.035) } else { PANEL().alpha(0.55) })
         .children(selected.then(|| el().key(format!("track-picked-{}", id.0)).absolute(0.0, 0.0).w(panel).h_full().border(1.0, color.alpha(0.55))))
@@ -4107,6 +4119,7 @@ pub fn view(s: &State, height: f32) -> El {
             wheel(s, e, tx, false)
         })
         .on_magnify(|s: &mut State, e: MagnifyEvent, tx: &mut Tx| {
+            if e.x < s.track_panel_width() { return panel_magnify(s, e, tx); }
             let mut e = e;
             e.x -= s.track_panel_width();
             magnify(s, e, tx)
@@ -4516,7 +4529,7 @@ mod tests {
     }
 
     #[test]
-    fn wheel_over_clips_and_lanes_scrolls_tracks_and_the_ruler_still_zooms() {
+    fn ctrl_wheel_over_clips_and_lanes_scrolls_tracks_and_the_ruler_still_zooms() {
         let mut s = State::new();
         for _ in 0..20 { s.add_track(); }
         let track = s.project.tracks[0].id;
@@ -4528,7 +4541,7 @@ mod tests {
         for key in [clip, format!("lane-{}", track.0)] {
             let (x, y) = crate::cursor::middle(&rt, &key);
             for dy in [-120., 120.] {
-                rt.wheel_event(WheelEvent::new(0., dy).at(x, y).notch(true));
+                rt.wheel_event(WheelEvent::new(0., dy).at(x, y).mods(crate::cursor::mods(true, false, false)).notch(true));
                 rt.frame(time);
                 rt.frame(time + 0.25);
                 time += 0.4;
@@ -4545,6 +4558,7 @@ mod tests {
     #[test]
     fn shift_wheel_zooms_at_the_pointer_even_when_windows_redirects_the_notch() {
         let mut s = State::new();
+        s.settings.wheel_scrolls_tracks = true;
         s.add_track();
         let track = s.project.tracks[0].id;
         s.edit("Item", Edit::SetItems { track, items: vec![Item::audio("guitar.wav", 0., 2.)] });
@@ -4592,7 +4606,7 @@ mod tests {
         rt.frame(0.7);
         rt.frame(1.0);
         assert!((rt.state.lives.rows_y.get() - height).abs() < 1.);
-        rt.wheel_event(at(0., 120., mods(true, true, false)));
+        rt.wheel_event(at(0., 120., mods(true, false, false)));
         rt.frame(1.1);
         rt.frame(1.4);
         assert!(rt.state.lives.rows_y.get() < height);
@@ -4618,7 +4632,7 @@ mod tests {
     }
 
     #[test]
-    fn wheel_over_the_track_controls_resizes_the_tracks() {
+    fn ctrl_wheel_over_the_track_controls_resizes_the_tracks() {
         let mut s = State::new();
         s.add_track();
         let id = s.project.tracks[0].id;

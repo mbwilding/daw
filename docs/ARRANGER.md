@@ -8,7 +8,9 @@ Drag the divider between the track controls and the timeline to widen the track 
 
 Choose a grid division through 1/128 beside **Snap**. Choose the plain note for straight timing, the bracketed 3 for triplets or the dotted note for dotted timing. Hover for a label. Reset, custom colors and the parent color switch stay visible when the palette scrolls. Use **+** or **Palette…** to open the color picker. Narrow regions and clips hide labels that cannot fit. Hover a region for its full name. Search Preferences for **Clip shine** to adjust the highlight across all projects.
 
-In the arranger and MIDI piano roll, the mouse wheel scrolls vertically. **Shift+wheel** zooms time around the pointer, even over selected notes. Over the arranger ruler, plain wheel also zooms. Turn off **Mouse wheel scrolls tracks and MIDI rows** in Settings for plain-wheel timeline zoom. In that mode Shift+wheel adjusts selected note velocities. Ctrl adjusts all track heights and Ctrl+Shift adjusts selected tracks. Alt scrolls horizontally, Ctrl+Alt scrolls vertically, and Alt+Shift scrolls a page at a time. A horizontal wheel scrolls across, or zooms with Alt. Swipe on the trackpad to scroll and pinch to zoom.
+In the arranger and MIDI piano roll, the wheel zooms time around the pointer. **Ctrl+wheel** scrolls vertically and **Alt+wheel** scrolls horizontally. Over the left track controls, the wheel scrolls the track list and **Ctrl+wheel** resizes tracks. **Ctrl+Alt+wheel** adjusts track or MIDI row height. In the arranger, Ctrl+Shift resizes selected tracks and Alt+Shift scrolls a page at a time. In the piano roll, Shift+wheel adjusts selected note velocities. Swipe on the trackpad to scroll and pinch to zoom.
+
+To scroll tracks or MIDI rows with the wheel alone, enable **Mouse wheel scrolls tracks and MIDI rows** in Settings. Shift+wheel then zooms even over selected notes. The ruler always zooms with the wheel.
 
 ## Master and folder previews
 
