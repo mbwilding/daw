@@ -30,7 +30,7 @@ env -u NoDefaultCurrentDirectoryInExePath cargo ffmpeg
 
 ### macOS and Linux
 
-On Linux and Apple Silicon Macs, `flake.nix` provides Rust and native dependencies. Run `nix develop`, or `direnv allow` once to load it whenever you're in the checkout, then build as above. The Rust version comes from `rust-toolchain.toml`. Running `nix flake update` moves the other tools and libraries to newer versions.
+On Linux and Apple Silicon Macs, follow the [NixOS and Nix guide](NIXOS.md) to enter the pinned development shell, build FFmpeg and run daw. The shell includes Rust and `cargo-vcpkg`.
 
 Without Nix you install them yourself. You need Git, a C and C++ compiler, `make`, CMake, Ninja, autotools, `nasm`, `pkg-config` and libclang:
 

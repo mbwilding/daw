@@ -32,5 +32,5 @@
 
 - [Menus](MENUS.md) · [Mouse controls](MOUSE.md)
 - [JS effects](JSFX.md) · [Scripts and MCP](SCRIPTS.md) · [Gear captures](CAPTURING.md)
-- [Build, test and release](DEVELOPMENT.md) · [Capture screenshots](SCREENSHOTS.md) · [RPP render checks](RPP-RENDER-CHECKS.md)
+- [Build, test and release](DEVELOPMENT.md) · [NixOS and Nix](NIXOS.md) · [Capture screenshots](SCREENSHOTS.md) · [RPP render checks](RPP-RENDER-CHECKS.md)
 - [Project plan](PLAN.md) · [Open work](TODO.md) · [Licensing](LICENSING.md)

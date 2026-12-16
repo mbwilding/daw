@@ -117,8 +117,9 @@
             // lib.optionalAttrs stdenv.hostPlatform.isLinux {
               shellHook = ''
                 # Overrides .cargo/config.toml, which alone would hide the libraries above.
-                export ${pkgConfigVar}="$(git rev-parse --show-toplevel)/target/vcpkg/installed/${vcpkgTriplet}/lib/pkgconfig:$PKG_CONFIG_PATH"
-                export LD_LIBRARY_PATH="${lib.makeLibraryPath loaded}''${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+                export ${pkgConfigVar}="$(git rev-parse --show-toplevel 2>/dev/null || pwd)/target/vcpkg/installed/${vcpkgTriplet}/lib/pkgconfig:$PKG_CONFIG_PATH"
+                # Prefer an existing JACK provider (including PipeWire) over the fallback.
+                export LD_LIBRARY_PATH="${lib.makeLibraryPath loaded}''${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}:${lib.makeLibraryPath [ pkgs.libjack2 ]}"
               '';
             }
           );

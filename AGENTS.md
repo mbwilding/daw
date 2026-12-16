@@ -10,7 +10,7 @@
 ## Development
 
 - Build in Cargo's standard `target/` directory. Use debug builds for iteration and the `release-fast` profile for optimized checks.
-- Install `cargo-vcpkg` and run `cargo ffmpeg` before the first native build or after removing `target/vcpkg`. On Windows x64 this also installs the ASIO SDK. Run `cargo remote` after changing the embedded web client.
+- Install `cargo-vcpkg` or enter the [Nix development shell](docs/NIXOS.md). Run `cargo ffmpeg` before the first native build or after removing `target/vcpkg`. On Windows x64 this also installs the ASIO SDK. Run `cargo remote` after changing the embedded web client.
 - Keep the app self-contained. Implement helpers as subcommands or threads. Register every built-in effect in the shared Rust catalog in `crates/daw-core/src/fx.rs` so CLAP and VST3 export it automatically. Test both formats with `cargo test --locked -p daw-plugins`.
 - Use snake_case for modules and reuse shared UI components. Avoid repeated work in view builders. Keep blocking I/O off the UI thread. Preallocate audio buffers and never allocate, lock or format on the audio thread.
 - Make project changes through ID-based `daw_core::Edit` operations. Check `Edit::scope`, synchronization, undo and missing resources. Preserve local selection, monitoring and input choices during collaboration.
